@@ -208,8 +208,9 @@ All values are percentages. Each run is scored once, after its last epoch.
   loses 3.9.
 - Books and training steps grow together here, so "more books" also means
   "more steps".
-- The two Wikidata-genre runs ran out of memory and are queued again. Only
-  1,758 of the 300,000 books have such genres.
+- A goal on books that share a Wikidata genre (`--wg`, 1,758 of the 300,000
+  books have one) does not help: five-book 56.4 at weight 0.05 and 55.9 at 0.2,
+  against 56.8 and 58.4 for two seeds without it.
 
 ## Keeping other languages
 
@@ -270,8 +271,8 @@ The student always reads the description only, and is scored on authors it did
 not train on (five folds, three seeds, about 1,670 books each). The teacher and
 student rows search different numbers of books, so compare within each group.
 So full text helps when it is added to the description, and a small part of
-that reaches the student. The passage-and-description pair ran out of memory
-and is queued again. These are mostly old public-domain novels.
+that reaches the student. A pair of a passage and the
+description as a further goal changes nothing (0.0, -0.3 to 0.3). These are mostly old public-domain novels.
 
 ## Data sources allowed for training
 
@@ -435,6 +436,23 @@ The goal keeps most of its gain at this size, but less than on 100,000 books,
 where own book was 46.6. 300,000 books at weights 1 and 3 come next
 (`night3.sh`).
 
+### The bar for replacing stock Bekko
+
+Set by fritz-fritz on 2026-12-26: at least 55% same-genre on the test books
+(five-book); no more than 2 points below stock on series, on every
+cross-language measure and on "a description finds its own book"; and an 8-bit
+pack that passes the shipped check. `final-q4h06-second-1m` misses only on own
+book. Finding the right book is a main goal from here on, well above stock.
+
+### Where the corpus and the weights are
+
+The private bucket `bookclerk-training`, sent and verified on 2026-12-26 (97
+files, 11 GB, sizes and SHA-256 records, one file downloaded and compared):
+`snapshots/2026-12-26-ol20261130-wd20261221/` and `models/` with
+`final-q4h06-best-300k`, `final-q4h06-best-1m` and `final-q4h06-second-1m`. No
+transcripts. The working copy stays on the training machine until the trials
+end and fritz-fritz confirms.
+
 ### The 8-bit form of that model
 
 On the shipped pack's 64 check texts, one text at a time as the plugin runs
@@ -545,3 +563,16 @@ for it is not needed. Cosine between the two forms, over 1,634 library texts:
 mean 0.9961 and lowest 0.9884 for the trained model, 0.9967 and 0.9931 for
 stock. The pack's bar of 0.992 is measured on its own check texts, so the final
 model has to pass there; if it does not, one more layer stays in full precision.
+
+## Finding the right book
+
+**A larger test** (`held.py`, `own_big.py`): a quarter of the Gutenberg authors,
+by name, 3,323 books, 2,298 of them with a real description. No own-text goal
+uses their books.
+
+**Generated blurbs** (`llm.py blurbs`): a store-style description of 80 to 150
+words and one sentence for each Gutenberg book, written by Gemma 4 12B (Apache
+2.0, Google's 4-bit file) on llama.cpp from every other sampled passage.
+Training and tests pair a blurb only with the passages it was not written from.
+About 3,300 an hour on the RTX 5070, six at a time; 5% are dropped, mostly for
+holding the title.

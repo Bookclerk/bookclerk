@@ -7,7 +7,7 @@ p = argparse.ArgumentParser(); A = p.add_argument
 A("--tag", required=True); A("--teachers", default=""); A("--wt", type=float, default=1.0); A("--wp", type=float, default=0.3); A("--wg", type=float, default=0.0); A("--gbs", type=int, default=128)
 A("--tt", type=float, default=0.03); A("--ts", type=float, default=0.05); A("--lr", type=float, default=1e-4); A("--epochs", type=int, default=3); A("--bs", type=int, default=256)
 A("--n", type=int, default=0); A("--maxlen", type=int, default=320); A("--final", action="store_true", help="also score the test sets"); A("--init", default=""); A("--seed", type=int, default=0)
-A("--wa", type=float, default=0.0, help="anchor to stock Bekko on general text"); A("--wx", type=float, default=0.0, help="translation pairs"); A("--bal", action="store_true", help="half of each batch not English"); A("--xbs", type=int, default=128); A("--group", type=float, default=0.0, help="share of each batch made of groups of four books by one author"); A("--wself", type=float, default=0.0, help="anchor to stock Bekko on the book texts themselves"); A("--wo", type=float, default=0.0, help="a description against its own book's passages"); A("--wpp", type=float, default=0.0, help="passages of one book against each other"); A("--own", default="data/pg_passages.jsonl", help="files with passages, comma separated"); A("--obs", type=int, default=48); A("--ws", type=float, default=0.0, help="two different descriptions of one work against each other"); A("--second", default="data/second.jsonl"); A("--wt2", type=float, default=0.0, help="a book against a few of its subject tags"); A("--ckpt", action="store_true", help="recompute instead of keeping activations"); A("--pairs", default="data/pairs.jsonl", help="translation pairs to train on"); A("--drop", default="", help="JSON list of author ids whose books, and pairs, are not trained on")
+A("--wa", type=float, default=0.0, help="anchor to stock Bekko on general text"); A("--wx", type=float, default=0.0, help="translation pairs"); A("--bal", action="store_true", help="half of each batch not English"); A("--xbs", type=int, default=128); A("--group", type=float, default=0.0, help="share of each batch made of groups of four books by one author"); A("--wself", type=float, default=0.0, help="anchor to stock Bekko on the book texts themselves"); A("--wo", type=float, default=0.0, help="a description against its own book's passages"); A("--wpp", type=float, default=0.0, help="passages of one book against each other"); A("--own", default="data/pg_passages.jsonl", help="files with passages, comma separated"); A("--obs", type=int, default=48); A("--ws", type=float, default=0.0, help="two different descriptions of one work against each other"); A("--second", default="data/second.jsonl"); A("--held", default="", help="Gutenberg numbers kept out of the own-text goals"); A("--blurbs", default="", help="generated blurbs, used in half of the --wo draws and against the real descriptions"); A("--wq", type=float, default=0.0, help="a search phrase against its book"); A("--phrases", default="data/phrases.jsonl"); A("--wt2", type=float, default=0.0, help="a book against a few of its subject tags"); A("--ckpt", action="store_true", help="recompute instead of keeping activations"); A("--pairs", default="data/pairs.jsonl", help="translation pairs to train on"); A("--drop", default="", help="JSON list of author ids whose books, and pairs, are not trained on")
 a = p.parse_args(); torch.manual_seed(a.seed); np.random.seed(a.seed); guard()
 st = SentenceTransformer(BEKKO[0], revision=BEKKO[1], device="cuda", model_kwargs={"dtype": torch.float32}); tok, net = st.tokenizer, st[0].auto_model
 if a.init: net.load_state_dict(torch.load(a.init, map_location="cuda"))
@@ -93,10 +93,17 @@ def own_books():
     for d in X:
         if d["text"]: d["text"] = re.split(r"\W*\b(?:Summary|Introduction|Description|Dedicated proof)\b[- ](?:by|listen)", d["text"])[0]
         out[int(__import__("hashlib").sha256(d["authors"][0].encode()).hexdigest()[:8], 16) % 10 == 0].append(d)
-    return out
+    return out if not a.held else ([d for d in out[0] + out[1] if d["gutenberg"] not in HELD], out[1])
+HELD = set(json.load(open(a.held))) if a.held else set(); BLURB = {b["gutenberg"]: b for b in map(json.loads, open(a.blurbs)) if b["gutenberg"] not in HELD} if a.blurbs else {}
 if a.wo or a.wpp:
-    OW, OV = own_books(); OD = [d for d in OW if d["text"]]; OV = [d for d in OV if d["text"]][:600]; print("own-text books", len(OW), "with a description", len(OD), "held out", len(OV), flush=True)
-if a.ws: SD = [{**x, "authors": [x["g"]]} for x in map(json.loads, open(a.second)) if x["g"] not in DROP]; print("second descriptions", len(SD), flush=True)
+    OW, OV = own_books(); OD = [d for d in OW if d["text"] or d["gutenberg"] in BLURB]; OV = [d for d in OV if d["text"]][:600]; print("own-text books", len(OW), "with a description", len(OD), "held out", len(OV), flush=True)
+if a.wq: PH = [d for d in map(json.loads, open(a.phrases)) if d["g"] not in DROP]; [d.update(authors=[d["g"]]) for d in PH]; print("books with phrases", len(PH), flush=True)
+def own_query(g, d):
+    """A book's real description or generated blurb, and three passages; a blurb never meets a passage it was written from."""
+    b = BLURB.get(d["gutenberg"]); n = len(d["passages"])
+    if b and (not d["text"] or g.rand() < 0.5): return (b["blurb"] if g.rand() < 0.7 else b["line"]), g.choice(np.arange(1, n, 2), 3, replace=False)
+    return d["text"], g.choice(n, 3, replace=False)
+if a.ws: SD = [{**x, "authors": [x["g"]]} for x in map(json.loads, open(a.second)) if x["g"] not in DROP]; BT = [{"a": d["text"], "b": BLURB[d["gutenberg"]]["blurb"], "authors": d["authors"]} for f in a.own.split(",") for d in map(json.loads, open(f)) if BLURB and d["text"] and d["gutenberg"] in BLURB]; SD += BT; print("second descriptions", len(SD), "of them blurbs", len(BT), flush=True)
 if a.wt2: TG = json.load(open("data/tags.json"))[:N]; ti = np.array([i for i in use if TG[i]]); print("books with tags", len(ti), flush=True)
 def tag_loss(g, m=64):
     """A book against up to three of its tags; another book that has one of the same tags is not a wrong answer."""
@@ -160,11 +167,12 @@ for ep in range(a.epochs):
                 for d in (384, 128): L = F.normalize(U[:, :d], dim=-1) @ F.normalize(V[:, :d], dim=-1).T / 0.05; loss2 = loss2 + (F.cross_entropy(L, y) + F.cross_entropy(L.T, y)) / 4
                 (a.wx * loss2 * (1.0 if X is XT else 0.5)).backward()
         if a.wo:  # the content vector is the mean of single passage vectors, as in use
-            D = distinct(g, OD, a.obs); C = enc_batch([d["passages"][j] for d in D for j in g.choice(len(d["passages"]), 3, replace=False)], 192, 72).view(len(D), 3, -1).mean(1); (a.wo * nce(enc_batch([d["text"] for d in D], a.maxlen, 48), C)).backward()
+            D = distinct(g, OD, a.obs); Q = [own_query(g, d) for d in D]; C = enc_batch([d["passages"][j] for d, (_, J) in zip(D, Q) for j in J], 192, 72).view(len(D), 3, -1).mean(1); (a.wo * nce(enc_batch([q for q, _ in Q], a.maxlen, 48), C)).backward()
         if a.wpp:  # title and one passage against three others
             D = distinct(g, OW, a.obs); J = [g.choice(len(d["passages"]), 4, replace=False) for d in D]
             C = enc_batch([d["passages"][i] for d, j in zip(D, J) for i in j[:3]], 192, 72).view(len(D), 3, -1).mean(1); (a.wpp * nce(enc_batch([d["title"] + "\n" + d["passages"][j[3]] for d, j in zip(D, J)], 192, 48), C)).backward()
         if a.wt2: (a.wt2 * tag_loss(g)).backward()
+        if a.wq: D = distinct(g, PH, 64); (a.wq * nce(enc([d["phrases"][g.randint(len(d["phrases"]))] for d in D], 48), enc_batch([d["text"] for d in D], a.maxlen, 64))).backward()
         if a.ws:  # half of the time without the title, so that the words have to do the work
             D = distinct(g, SD, 64); (a.ws * nce(enc_batch([d["a"] if g.rand() < 0.5 else d["a"].split("\n", 1)[-1] for d in D], a.maxlen, 64), enc_batch([d["b"] for d in D], a.maxlen, 64))).backward()
         torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0); opt.step(); sched.step(); step += 1
