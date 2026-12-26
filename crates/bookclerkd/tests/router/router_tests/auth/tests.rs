@@ -3909,14 +3909,14 @@ async fn passwords_keep_their_outer_spaces() {
         .unwrap()
         .unwrap();
     let next = format!("{padded} ");
-    for (password, status) in [
-        (next.as_str(), StatusCode::OK),
-        ("       ", StatusCode::BAD_REQUEST),
-        ("short", StatusCode::BAD_REQUEST),
+    for (case, password, status) in [
+        ("padded", next.as_str(), StatusCode::OK),
+        ("blank", "       ", StatusCode::BAD_REQUEST),
+        ("short", "short", StatusCode::BAD_REQUEST),
     ] {
         let body = serde_json::json!({ "user_id": user.id, "password": password });
         let got = send("PUT", "/api/auth/password", operator(), body.to_string()).await;
-        assert_eq!(got, status, "{password:?}");
+        assert_eq!(got, status, "{case}");
     }
     assert_eq!(sign_in(&next).await, StatusCode::OK);
 }
