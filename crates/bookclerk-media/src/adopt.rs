@@ -251,9 +251,16 @@ impl Adoption {
                     let Some(top) = entry.path.components().next() else {
                         continue;
                     };
-                    if moved.insert(top) {
-                        std::fs::rename(staging.path().join(top), taken.path().join(top))
-                            .map_err(|err| MediaError::Archive(format!("{top}: {err}")))?;
+                    if !moved.insert(top) {
+                        continue;
+                    }
+                    match std::fs::rename(staging.path().join(top), taken.path().join(top)) {
+                        Ok(()) => {}
+                        // Where names ignore case, `Disc` and `disc` are one
+                        // folder and it has moved already. The check below
+                        // refuses a report whose files are not there.
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(err) => return Err(MediaError::Archive(format!("{top}: {err}"))),
                     }
                 }
                 check_report(report, taken.path(), &limits)?;

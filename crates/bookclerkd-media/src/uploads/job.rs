@@ -91,6 +91,26 @@ fn outcome(member_no: u32, outcome: MemberOutcome, reason: &str) -> OutcomeUpdat
     }
 }
 
+/// The outcomes [`settle_expansion`] records when `archive` does not fit:
+/// the archive and its entries waiting to be stored, numbered from `first`,
+/// fail together.
+fn unsettled(archive: u32, first: u32, entries: &[ExpandedEntry]) -> Vec<OutcomeUpdate> {
+    let waiting = (first..)
+        .zip(entries)
+        .filter(|(_, entry)| entry.outcome == MemberOutcome::Pending)
+        .map(|(member_no, _)| member_no);
+    std::iter::once(archive)
+        .chain(waiting)
+        .map(|member_no| {
+            outcome(
+                member_no,
+                MemberOutcome::Failed,
+                stop_code(StopReason::TotalExceeded),
+            )
+        })
+        .collect()
+}
+
 /// Runs the `ingest_batch` job named by `payload`.
 ///
 /// # Returns
@@ -380,7 +400,7 @@ impl Run<'_> {
                     summary.expanded += 1;
                     candidates.extend(children);
                 }
-                Err(failed) => self.record(summary, &[failed]).await?,
+                Err(failed) => self.record(summary, &failed).await?,
             }
         }
         Ok(candidates)
@@ -424,17 +444,24 @@ impl Run<'_> {
     ///
     /// # Returns
     ///
-    /// The written entries to group, or the archive's failure.
+    /// The written entries to group, or the failure of the archive and of
+    /// any entry already recorded.
     async fn expand(
         &self,
         member: &IngestMember,
         path: &Path,
-    ) -> anyhow::Result<Result<Vec<Candidate>, OutcomeUpdate>> {
+    ) -> anyhow::Result<Result<Vec<Candidate>, Vec<OutcomeUpdate>>> {
         let uploads = &self.cfg.uploads;
         // One archive at a time, so two never spend the same room.
         let _turn = turn_of(&EXPANDING, || self.check_cancelled()).await?;
         self.check_cancelled()?;
-        let disk_full = || outcome(member.member_no, MemberOutcome::Failed, "disk_full");
+        let disk_full = || {
+            vec![outcome(
+                member.member_no,
+                MemberOutcome::Failed,
+                "disk_full",
+            )]
+        };
         let floor = uploads.free_disk_floor();
         let room = staging::above_floor(self.files_dir, floor);
         let Some(disk) = staging::room_for(room, member.size, floor) else {
@@ -463,11 +490,11 @@ impl Run<'_> {
                 } else {
                     "archive_unreadable"
                 };
-                return Ok(Err(outcome(
+                return Ok(Err(vec![outcome(
                     member.member_no,
                     MemberOutcome::Failed,
                     reason,
-                )));
+                )]));
             }
         };
         if let Some(stop) = report.stopped {
@@ -475,11 +502,11 @@ impl Run<'_> {
             if stop == StopReason::TotalExceeded && limits.max_total_bytes == disk {
                 return Ok(Err(disk_full()));
             }
-            return Ok(Err(outcome(
+            return Ok(Err(vec![outcome(
                 member.member_no,
                 MemberOutcome::Failed,
                 stop_code(stop),
-            )));
+            )]));
         }
         let stem = archive_stem(&member.path);
         let mut entries = Vec::with_capacity(report.written.len() + report.refused.len());
@@ -535,11 +562,7 @@ impl Run<'_> {
         .await?;
         if !fits {
             let _ = tokio::fs::remove_dir_all(&out).await;
-            return Ok(Err(outcome(
-                member.member_no,
-                MemberOutcome::Failed,
-                stop_code(StopReason::TotalExceeded),
-            )));
+            return Ok(Err(unsettled(member.member_no, first, &entries)));
         }
         let mut children = Vec::new();
         for (offset, (entry, source)) in entries.iter().zip(sources).enumerate() {
@@ -1319,6 +1342,28 @@ mod tests {
         assert_eq!(quota_for_expansion(100, 60, 60), 100);
         assert_eq!(quota_for_expansion(100, 90, 60), 70);
         assert_eq!(quota_for_expansion(100, 170, 60), 0);
+    }
+
+    #[test]
+    fn an_archive_that_does_not_fit_fails_with_its_waiting_entries() {
+        let entry = |outcome| ExpandedEntry {
+            path: "Book/one.mp3".into(),
+            size: 1,
+            outcome,
+            reason: None,
+        };
+        let entries = [
+            entry(MemberOutcome::Pending),
+            entry(MemberOutcome::Refused),
+            entry(MemberOutcome::Pending),
+        ];
+        let failed = unsettled(2, 7, &entries);
+        let members: Vec<_> = failed.iter().map(|update| update.member_no).collect();
+        assert_eq!(members, [2, 7, 9]);
+        let mut summary = IngestSummary::default();
+        summary.count(&failed);
+        assert_eq!(summary.failed, 3);
+        assert_eq!(summary.refused, 0);
     }
 
     #[test]

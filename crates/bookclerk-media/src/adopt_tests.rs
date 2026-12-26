@@ -132,18 +132,52 @@ async fn packaging_ignores_a_path_the_worker_names() {
 
 /// A worker's reply that it expanded one 3-byte file, `cd1/one.mp3`.
 fn one_file_expanded() -> String {
+    expanded(&["cd1/one.mp3"])
+}
+
+/// A worker's reply that it expanded a 3-byte file at each of `paths`.
+fn expanded(paths: &[&str]) -> String {
     let mut report = bookclerk_archive::ExtractReport::new(bookclerk_archive::ArchiveFormat::Zip);
-    report.written.push(bookclerk_archive::WrittenEntry {
-        path: bookclerk_archive::EntryPath::admit("cd1/one.mp3").expect("path"),
-        bytes: 3,
-    });
-    report.total_bytes = 3;
+    for path in paths {
+        report.written.push(bookclerk_archive::WrittenEntry {
+            path: bookclerk_archive::EntryPath::admit(path).expect("path"),
+            bytes: 3,
+        });
+        report.total_bytes += 3;
+    }
     serde_json::to_string(&crate::MediaJobReply::Ok(
         crate::MediaJobOutput::Extracted {
             report: Box::new(report),
         },
     ))
     .expect("reply")
+}
+
+/// Folders whose names differ only in case are one folder on some file
+/// systems (macOS and Windows by default) and two on others; both keep
+/// every file.
+#[tokio::test]
+async fn folders_that_differ_only_in_case_are_both_kept() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let reply = expanded(&["Disc/one.mp3", "disc/two.mp3"]);
+    let pool = pool_running(
+        dir.path(),
+        &format!(
+            "mkdir -p \"$out/Disc\"\nmkdir -p \"$out/disc\"\n\
+             printf abc >\"$out/Disc/one.mp3\"\nprintf abc >\"$out/disc/two.mp3\"\n\
+             printf '%s' '{reply}'"
+        ),
+    );
+    let out = dir.path().join("out");
+    pool.run(MediaJob::ExtractArchive {
+        input: dir.path().join("book.zip"),
+        output_dir: out.clone(),
+        limits: Limits::UPLOAD_DEFAULTS,
+    })
+    .await
+    .expect("adopted");
+    assert!(out.join("Disc/one.mp3").is_file());
+    assert!(out.join("disc/two.mp3").is_file());
 }
 
 /// What a worker writes beside the files it reports is under no limit, so
