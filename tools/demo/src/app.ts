@@ -6,6 +6,7 @@
 // check (routes.ts) before the request reaches the visitor's own container.
 
 import { CACHE_CONTROL } from "./cache-control.ts";
+import { clientNetwork } from "./client-network.ts";
 import { classify } from "./routes.ts";
 import {
   loadsDocument,
@@ -161,8 +162,9 @@ function sessionId(env: ConfiguredEnv, token: string): Promise<string> {
 }
 
 /**
- * The address hash for rate limits, salted with the UTC day so rows cannot
- * be linked across days or reversed by trying addresses without the key.
+ * The hash of an address's network (client-network.ts) for rate limits,
+ * salted with the UTC day so rows cannot be linked across days or reversed
+ * by trying addresses without the key.
  *
  * @param env - Worker env.
  * @param ip - Client address.
@@ -170,7 +172,8 @@ function sessionId(env: ConfiguredEnv, token: string): Promise<string> {
  * @returns The hash (hex, 32 characters).
  */
 async function ipHash(env: ConfiguredEnv, ip: string, nowSeconds: number): Promise<string> {
-  return (await hmacHex(env.SESSION_KEY, `ip|${utcDay(nowSeconds)}|${ip}`)).slice(0, 32);
+  const network = clientNetwork(ip);
+  return (await hmacHex(env.SESSION_KEY, `ip|${utcDay(nowSeconds)}|${network}`)).slice(0, 32);
 }
 
 /**

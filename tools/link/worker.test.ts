@@ -389,6 +389,27 @@ describe("relay", () => {
     assert.equal((await call(`/v1/sessions/${id}/pickup`)).status, 429);
   });
 
+  it("counts every address of an IPv6 /64 as one client", async () => {
+    env = {
+      ...env,
+      LIMIT_REGISTER: new CountingLimiter(1),
+      LIMIT_BROWSER: new CountingLimiter(1),
+      LIMIT_PICKUP: new CountingLimiter(1),
+    };
+    const id = "A".repeat(22);
+    for (const [path, init] of [
+      ["/v1/sessions", { method: "POST", body: "{}" }],
+      [`/v1/start/${id}`, {}],
+      [`/v1/sessions/${id}/pickup`, {}],
+    ] as const) {
+      const from = async (address: string) =>
+        (await call(path, { ...init, headers: { "CF-Connecting-IP": address } })).status;
+      assert.notEqual(await from("2001:db8:1:2::1"), 429, path);
+      assert.equal(await from("2001:db8:1:2:a:b:c:d"), 429, path);
+      assert.notEqual(await from("2001:db8:1:3::1"), 429, path);
+    }
+  });
+
   it("answers robots, unknown paths and wrong methods", async () => {
     assert.match(await (await call("/robots.txt")).text(), /Disallow: \//);
     assert.equal((await call("/")).status, 404);

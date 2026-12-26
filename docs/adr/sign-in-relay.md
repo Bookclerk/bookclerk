@@ -62,8 +62,9 @@ holds the PKCE verifier and the tokens, and the tokens never leave it.
    callback consumes it. A pickup secret is stored only as a hash. A
    success must name the provider's issuer (`iss`, RFC 9207).
 6. **Rate limits without storing addresses.** Cloudflare's rate limiter
-   counts registrations, browser requests and pickups per client IP, and
-   registrations against a global cap. No address is stored or logged.
+   counts registrations, browser requests and pickups per client (an IPv4
+   address, or the `/64` network of an IPv6 address), and registrations
+   against a global cap. No address is stored or logged.
    Invocation logs stay off, since a callback URL carries a code.
 7. **Untrusted input is parsed sans-IO.** Registration bodies, return URLs
    and callback queries go through `requests.ts`, fuzzed against
