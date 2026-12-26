@@ -200,6 +200,13 @@ const SHARED_BRANCH_JOIN_OPEN_RETRIES: u32 = 3;
 /// overflowed there before it bound a listener.
 pub const DAEMON_STACK_BYTES: usize = 8 * 1024 * 1024;
 
+/// Fewest threads that run the daemon's tasks. Tokio starts one per core the
+/// process may use, which is one on a single-core server or in a container
+/// with less than two cores: a task that computes for a while (ranking a
+/// shelf, reading a large reply) then stops every request, the health check
+/// included. With a second thread the system shares the core between them.
+const LEAST_WORKERS: usize = 2;
+
 /// Runs [`run`] on its own Tokio runtime, on a thread with
 /// [`DAEMON_STACK_BYTES`] of stack, and waits for it.
 ///
@@ -209,6 +216,8 @@ pub const DAEMON_STACK_BYTES: usize = 8 * 1024 * 1024;
 /// through the source pipeline into a database read) needs more than
 /// Tokio's default 2 MiB of poll frames, and a debug daemon aborted with a
 /// stack overflow when it stored a download.
+///
+/// The runtime has at least two worker threads, also on a single core.
 ///
 /// # Arguments
 ///
@@ -224,11 +233,14 @@ pub const DAEMON_STACK_BYTES: usize = 8 * 1024 * 1024;
 /// Resumes a panic raised on the daemon thread.
 pub fn run_on_daemon_thread(args: Args) -> anyhow::Result<()> {
     on_daemon_thread(move || {
-        tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .thread_stack_size(DAEMON_STACK_BYTES)
-            .build()?
-            .block_on(run(args))
+        let mut runtime = tokio::runtime::Builder::new_multi_thread();
+        runtime.enable_all().thread_stack_size(DAEMON_STACK_BYTES);
+        // An operator who set Tokio's own variable has decided.
+        let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        if workers < LEAST_WORKERS && std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
+            runtime.worker_threads(LEAST_WORKERS);
+        }
+        runtime.build()?.block_on(run(args))
     })
 }
 

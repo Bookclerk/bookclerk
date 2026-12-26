@@ -24429,7 +24429,7 @@ function normalizeIdentifier(scheme, raw) {
       out = value.replace(/[a-z]/g, (c) => c.toUpperCase());
       break;
     case "isbn": {
-      const compact = value.replace(/[- ‐-―]/g, "").replace(/[a-z]/g, (c) => c.toUpperCase());
+      const compact = value.replace(/[- \u2010-\u2015]/g, "").replace(/[a-z]/g, (c) => c.toUpperCase());
       out = isbn10To13(compact) ?? compact;
       break;
     }

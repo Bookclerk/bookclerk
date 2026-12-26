@@ -55,6 +55,7 @@ const ROUTE: &str = "POST /api/discover/taste/radar";
 /// small machine.
 const EMBED_DEADLINE: Duration = Duration::from_secs(15);
 pub use bookclerkd_core::taste_profiles::KeptProfile;
+use bookclerkd_core::taste_profiles::WorkLine;
 
 /// Most of the caller's own books an axis names for one book.
 const AXIS_EXAMPLES: usize = 3;
@@ -419,6 +420,16 @@ impl TasteRadar {
 /// `profile` with the titles of its works, from the cache when the
 /// subject's profile of this revision was last read against `matrix`.
 ///
+/// # Arguments
+///
+/// * `state` - The daemon.
+/// * `library` - The library the works are read from.
+/// * `subject_key` - Whose profile it is.
+/// * `choices` - What the subject set for its axes, which weighs them;
+///   `None` keeps the profile as stored.
+/// * `profile` - The stored profile.
+/// * `matrix` - The vectors to read it against.
+///
 /// # Errors
 ///
 /// A 500 when the works cannot be read.
@@ -426,49 +437,91 @@ async fn kept_profile(
     state: &AppState,
     library: &LibraryStore,
     subject_key: String,
-    weighing: Option<String>,
-    profile: SemanticProfile,
+    choices: Option<&TasteChoices>,
+    profile: &SemanticProfile,
     matrix: &Arc<WorkMatrix>,
 ) -> Result<Arc<KeptProfile>, Response> {
     let cache = &state.work_vectors.radars;
-    if let Some(kept) = cache
-        .get(&subject_key, weighing.as_deref(), &profile.revision, matrix)
-        .await
-    {
+    let weighing = choices.map(weighing_key);
+    let kept = || cache.get(&subject_key, weighing.as_deref(), &profile.revision, matrix);
+    if let Some(kept) = kept().await {
         return Ok(kept);
     }
-    let ids: Vec<String> = profile
-        .axes
-        .iter()
-        .flat_map(|axis| axis.members.iter().map(|member| member.work_id.clone()))
-        .filter(|id| matrix.vector_of(id).is_some())
-        .collect();
-    let works = library
-        .works_by_ids(&ids)
-        .await
-        .map_err(|err| read_failed(ROUTE, &err).into_response())?;
-    let listed: Vec<bookclerk_library::WorkRecord> = works.values().cloned().collect();
-    let wished = wish_texts(library, &listed).await?;
-    let mut titles = HashMap::with_capacity(works.len());
-    let mut genres = HashMap::with_capacity(works.len());
-    let mut narrowest = HashMap::with_capacity(works.len());
-    for (id, work) in works {
-        // Read as the profile was named: a work only a wish names
-        // carries the wish's genres.
-        let line = bookclerk_discover::AxisBook::of_wished(&work, wished.get(&id), 1.0).genres;
-        let line = line.as_deref().unwrap_or_default();
-        let keys = bookclerk_discover::genre_paths(line);
-        if !keys.is_empty() {
-            genres.insert(id.clone(), keys);
-            narrowest.insert(
-                id.clone(),
+    // The lists of one page ask at once: the first reads, the rest wait.
+    let reading = cache.reading(&subject_key);
+    let _reading = reading.lock().await;
+    if let Some(kept) = kept().await {
+        return Ok(kept);
+    }
+    let profile = match choices {
+        Some(choices) => profile.clone().weighing_choices(choices),
+        None => profile.clone(),
+    };
+    let earlier = cache.lines(&subject_key).await;
+    let mut lines: HashMap<String, WorkLine> = HashMap::new();
+    let mut ids: Vec<String> = Vec::new();
+    for member in profile.axes.iter().flat_map(|axis| axis.members.iter()) {
+        let id = &member.work_id;
+        let Some(stamp) = matrix.stamp_of(id) else {
+            continue;
+        };
+        let same = earlier
+            .as_ref()
+            .and_then(|earlier| earlier.get(id))
+            .filter(|line| line.stamp == stamp);
+        match same {
+            Some(line) => {
+                lines.insert(id.clone(), line.clone());
+            }
+            None => ids.push(id.clone()),
+        }
+    }
+    if !ids.is_empty() {
+        let works = library
+            .works_by_ids(&ids)
+            .await
+            .map_err(|err| read_failed(ROUTE, &err).into_response())?;
+        let listed: Vec<bookclerk_library::WorkRecord> = works.values().cloned().collect();
+        let wished = wish_texts(library, &listed).await?;
+        for (id, work) in works {
+            let Some(stamp) = matrix.stamp_of(&id) else {
+                continue;
+            };
+            // Read as the profile was named: a work only a wish names
+            // carries the wish's genres.
+            let line = bookclerk_discover::AxisBook::of_wished(&work, wished.get(&id), 1.0).genres;
+            let line = line.as_deref().unwrap_or_default();
+            let genres = bookclerk_discover::genre_paths(line);
+            let narrowest = if genres.is_empty() {
+                Vec::new()
+            } else {
                 bookclerk_discover::narrowest_genres(line)
                     .iter()
                     .map(bookclerk_discover::GenreRung::path)
-                    .collect(),
+                    .collect()
+            };
+            let stamp = stamp.to_owned();
+            lines.insert(
+                id,
+                WorkLine {
+                    stamp,
+                    title: work.title,
+                    genres,
+                    narrowest,
+                },
             );
         }
-        titles.insert(id, work.title);
+        cache.keep_lines(&subject_key, lines.clone()).await;
+    }
+    let mut titles = HashMap::with_capacity(lines.len());
+    let mut genres = HashMap::with_capacity(lines.len());
+    let mut narrowest = HashMap::with_capacity(lines.len());
+    for (id, line) in lines {
+        if !line.genres.is_empty() {
+            genres.insert(id.clone(), line.genres);
+            narrowest.insert(id.clone(), line.narrowest);
+        }
+        titles.insert(id, line.title);
     }
     let kept = Arc::new(KeptProfile {
         subject: subject_key,
@@ -582,21 +635,21 @@ pub async fn taste_in_scope(
     // A list waits for these, so the reads that do not need one another
     // are made together.
     let (stored, standing, choices) = tokio::join!(
-        bookclerk_discover::stored_profile(library, &subject),
+        stored_taste(state, library, &subject),
         Standing::read(state, library, route),
-        library.taste_choices(&subject),
+        library.taste_weights(&subject),
     );
+    let stored = stored.ok().flatten()?;
     let profile = stored
-        .ok()
-        .flatten()?
         .profile
+        .as_ref()
         .filter(|profile| !profile.axes.is_empty())?;
     let standing = standing.ok()?;
     if standing.similar() != MeaningState::Ready || !profile.serves(&standing.reading) {
         return None;
     }
     let (visible, matrix) = tokio::join!(
-        shows_only_visible(library, scope, &profile),
+        shows_only_visible(library, scope, profile),
         matrix(state, library, &standing.reading, route),
     );
     if !visible.ok()? {
@@ -605,18 +658,46 @@ pub async fn taste_in_scope(
     }
     // The taste as the caller weighed it, as their shelves are ranked by.
     let choices = choices.ok()?;
-    let weighing = weighing_key(&choices);
-    let profile = profile.weighing_choices(&choices);
     kept_profile(
         state,
         library,
         subject_key,
-        Some(weighing),
+        Some(&choices),
         profile,
         &matrix.ok()?,
     )
     .await
     .ok()
+}
+
+/// The profile stored with `subject`'s taste
+/// ([`bookclerk_discover::stored_profile`]), read again only when the
+/// subject's taste was built again: it is a large document whose digest is
+/// checked on every decode, and every list of a page asks for it.
+///
+/// # Errors
+///
+/// Returns the library read error.
+async fn stored_taste(
+    state: &AppState,
+    library: &LibraryStore,
+    subject: &bookclerk_library::DiscoverSubject,
+) -> anyhow::Result<Option<Arc<bookclerk_discover::StoredProfile>>> {
+    let cache = &state.work_vectors.radars;
+    let Some(generation) = library.active_taste_generation(subject).await? else {
+        return Ok(None);
+    };
+    if let Some(stored) = cache.stored(&generation).await {
+        return Ok(Some(stored));
+    }
+    let Some(stored) = bookclerk_discover::stored_profile(library, subject).await? else {
+        return Ok(None);
+    };
+    // A taste built between the two reads is kept under the generation
+    // before it, which no pointer names again.
+    let stored = Arc::new(stored);
+    cache.keep_stored(generation, Arc::clone(&stored)).await;
+    Ok(Some(stored))
 }
 
 /// Names how `choices` weigh a profile's axes: each axis whose importance
@@ -1825,7 +1906,7 @@ pub(crate) async fn taste_radar(
         .map_err(IntoResponse::into_response)?;
     let subject =
         crate::auth::discover_subject(&subject_key).map_err(IntoResponse::into_response)?;
-    let Some(stored) = bookclerk_discover::stored_profile(&library, &subject)
+    let Some(stored) = stored_taste(&state, &library, &subject)
         .await
         .map_err(|err| {
             tracing::error!(error = %err, route = ROUTE, "could not read the stored taste");
@@ -1873,6 +1954,7 @@ pub(crate) async fn taste_radar(
     let seeded = stored.seeded;
     let Some(profile) = stored
         .profile
+        .as_ref()
         .filter(|profile| profile.serves(&standing.reading))
     else {
         // A taste that names no seed work has nothing to be built from.
@@ -1885,7 +1967,7 @@ pub(crate) async fn taste_radar(
     if profile.axes.is_empty() {
         return Ok(TasteRadar::empty(RadarState::NoTaste));
     }
-    if !shows_only_visible(&library, scope.as_ref(), &profile).await? {
+    if !shows_only_visible(&library, scope.as_ref(), profile).await? {
         crate::my_taste::rebuild(&state, &subject).await;
         return Ok(TasteRadar::empty(RadarState::Rebuilding));
     }
@@ -3016,6 +3098,72 @@ pub(crate) mod tests {
         assert_eq!(answer.state, RadarState::Ready);
     }
 
+    /// A rebuilt index costs a read of the works whose vectors changed; the
+    /// others keep what was read of them.
+    #[tokio::test]
+    async fn a_rebuilt_index_reads_only_the_changed_works_again() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let (state, library) = library(&files, Some(&model)).await;
+        embed(&state, &library).await;
+        let tale = work(&library, "A Dragon Tale").await.work_id.unwrap();
+        let returns = work(&library, "The Dragon Returns").await.work_id.unwrap();
+        let standing = Standing::read(&state, &library, ROUTE).await.unwrap();
+        let profile = dragon_profile(
+            &standing.reading,
+            "Dragons",
+            [tale.as_str(), returns.as_str()],
+        );
+        let read = |matrix: Arc<WorkMatrix>| {
+            let (state, library, profile) = (&state, &library, &profile);
+            async move {
+                kept_profile(state, library, "operator".into(), None, profile, &matrix)
+                    .await
+                    .map_err(|response| response.status())
+                    .unwrap()
+            }
+        };
+        let first_matrix = matrix(&state, &library, &standing.reading, ROUTE)
+            .await
+            .unwrap();
+        let first = read(Arc::clone(&first_matrix)).await;
+        assert!(Arc::ptr_eq(&first, &read(Arc::clone(&first_matrix)).await));
+        // Marks what is kept, so a work read again is told from one that
+        // was not.
+        let cache = &state.work_vectors.radars;
+        let mut lines = HashMap::clone(&*cache.lines("operator").await.unwrap());
+        for line in lines.values_mut() {
+            line.title.push('*');
+        }
+        cache.keep_lines("operator", lines).await;
+        let dims = first_matrix.vector_of(&tale).unwrap().len();
+        let mut vector = vec![0.0_f32; dims];
+        vector[0] = 3.0;
+        library
+            .put_vectors(
+                bookclerk_library::VECTOR_KIND_WORK,
+                &standing.reading,
+                i64::try_from(dims).unwrap(),
+                &[bookclerk_library::NewVector {
+                    target_id: &tale,
+                    vector: &bookclerk_discover::vector_to_bytes(&vector),
+                    text_hash: "changed",
+                }],
+            )
+            .await
+            .unwrap();
+        state.work_vectors.changed().await;
+        let next_matrix = matrix(&state, &library, &standing.reading, ROUTE)
+            .await
+            .unwrap();
+        assert!(!Arc::ptr_eq(&first_matrix, &next_matrix));
+        let next = read(Arc::clone(&next_matrix)).await;
+        assert_eq!(next.titles[&tale], "A Dragon Tale");
+        assert_eq!(next.titles[&returns], "The Dragon Returns*");
+        assert_eq!(next.genres, first.genres);
+        assert_eq!(next.narrowest, first.narrowest);
+    }
+
     #[tokio::test]
     async fn a_radar_names_only_works_the_caller_may_see() {
         let files = tempfile::tempdir().unwrap();
@@ -3041,7 +3189,7 @@ pub(crate) mod tests {
         let matrix = matrix(&state, &library, &standing.reading, ROUTE)
             .await
             .unwrap();
-        let kept = kept_profile(&state, &library, "operator".into(), None, profile, &matrix)
+        let kept = kept_profile(&state, &library, "operator".into(), None, &profile, &matrix)
             .await
             .unwrap();
         let book = matrix.vector_of(&song).unwrap().to_vec();

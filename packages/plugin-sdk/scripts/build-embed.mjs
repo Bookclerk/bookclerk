@@ -1,17 +1,21 @@
 #!/usr/bin/env node
 /**
- * Bundle `dist/workerd.js` into the single-file isolate embed
- * `embed/bookclerk_plugin.js`.
+ * Bundle `dist/workerd.js` into the single-file isolate embeds
+ * `embed/bookclerk_plugin.js` and `embed/bookclerk_plugin.min.js`.
  *
- * `bookclerk-workerd` injects the embed into every plugin isolate under the
- * `@bookclerk/plugin-sdk/workerd` and `@bookclerk/plugin-sdk` module names,
+ * `bookclerk-workerd` injects the minified one into every plugin isolate as
+ * `@bookclerk/plugin-sdk/workerd`, which `@bookclerk/plugin-sdk` re-exports:
+ * V8 keeps the source of every module, so its size is memory in each plugin
+ * process. The readable one is for plugin authors (the sparse workerd
+ * configs and the SDK mirrors). The bundle is loaded by module name,
  * so it must be one self-contained ES module: the author runtime
  * (`plugin.ts`), the generated Cap'n Proto codecs (`generated-wire.ts`) the
  * adapter decodes `/invoke` bodies with, and the typed SQL helpers. Only
  * `cloudflare:workers` and `cloudflare:sockets` stay external.
  *
- * The output is committed; CI rebuilds it and fails on drift. The Rust SDK
- * crate and the Python SDK ship byte-identical mirrors kept in step by
+ * Both outputs are committed; CI rebuilds them and fails on drift. The Rust
+ * SDK crate and the Python SDK ship byte-identical mirrors of the readable
+ * one, kept in step by
  * `scripts/gen-plugin-abi.py` / `scripts/sync-workerd-pin.py`.
  */
 import { build } from "esbuild";
@@ -32,9 +36,9 @@ const banner = `/**
  * relative embed path. Native guests use Rust \`serve\` / \`PluginWorker\` instead.
  */`;
 
-await build({
+/** Options both builds share. */
+const common = {
   entryPoints: [join(root, "../dist/workerd.js")],
-  outfile: join(root, "../embed/bookclerk_plugin.js"),
   bundle: true,
   format: "esm",
   platform: "neutral",
@@ -43,12 +47,30 @@ await build({
   // workerd (`crypto.subtle` is always present there).
   external: ["cloudflare:workers", "cloudflare:sockets", "node:*"],
   legalComments: "none",
+  sourcemap: false,
+  logLevel: "warning",
+};
+
+await build({
+  ...common,
+  outfile: join(root, "../embed/bookclerk_plugin.js"),
   // Keep the bundle readable and byte-stable across machines.
   minify: false,
-  sourcemap: false,
   charset: "utf8",
-  logLevel: "warning",
   banner: { js: banner },
 });
 
-console.log("bundled embed/bookclerk_plugin.js");
+await build({
+  ...common,
+  outfile: join(root, "../embed/bookclerk_plugin.min.js"),
+  minify: true,
+  // Class and function names reach error messages and plugin logs.
+  keepNames: true,
+  // V8 stores a source with any character past Latin-1 at two bytes each.
+  charset: "ascii",
+  banner: {
+    js: "/* GENERATED FILE - do not edit. Minified embed/bookclerk_plugin.js (scripts/build-embed.mjs). */",
+  },
+});
+
+console.log("bundled embed/bookclerk_plugin.js and embed/bookclerk_plugin.min.js");

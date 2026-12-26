@@ -2003,6 +2003,8 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
     app = app.layer(middleware::from_fn(crate::clerk_token::hold_clerk_token));
     // Portal session lookups answer once per read-only request.
     app = app.layer(middleware::from_fn(crate::auth::with_request_memo));
+    // Background jobs give way while a request is being answered.
+    app = app.layer(middleware::from_fn(count_as_foreground));
 
     if let Some(dist) = ui_dist {
         if dist.is_dir() {
@@ -2356,6 +2358,17 @@ pub fn trusted_traceparent(headers: &axum::http::HeaderMap) -> Option<TraceParen
         return None;
     }
     single_traceparent(headers)
+}
+
+/// Counts a request as being answered until its response is ready, so that
+/// background jobs give way to it on a small server
+/// ([`bookclerk_config::foreground`]).
+///
+/// A streamed body and an upgraded socket live on after their response and
+/// are not counted: a book that plays for hours leaves the host quiet.
+async fn count_as_foreground(request: Request, next: Next) -> Response {
+    let _answering = bookclerk_config::foreground::enter();
+    next.run(request).await
 }
 
 /// Continues the caller's trace on an Accounts (portal) request whose

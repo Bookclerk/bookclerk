@@ -19,8 +19,8 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use bookclerk_library::{
-    LibraryStore, NewVector, VectorSpace, WorkRecord, VECTOR_KIND_NARRATIVE, VECTOR_KIND_TEXT,
-    VECTOR_KIND_WORK,
+    LibraryStore, NewVector, SpaceCoverage, VectorSpace, WorkRecord, VECTOR_KIND_NARRATIVE,
+    VECTOR_KIND_TEXT, VECTOR_KIND_WORK,
 };
 use sha2::{Digest, Sha256};
 
@@ -1077,26 +1077,31 @@ pub async fn embed_dirty_works_from(
 ///
 /// Returns the library read error.
 pub async fn serving_space(library: &LibraryStore, current: &VectorSpace) -> Result<VectorSpace> {
-    let works = library.count_works().await?;
-    let mut covering: Vec<_> = library
-        .work_vector_spaces()
-        .await?
-        .into_iter()
+    let (works, spaces) = tokio::try_join!(library.count_works(), library.work_vector_spaces())?;
+    Ok(serving_of(works, &spaces, current))
+}
+
+/// [`serving_space`], given how many works the library has and the spaces
+/// that hold work vectors: for a caller that asks more of the same reads.
+#[must_use]
+pub fn serving_of(works: u64, spaces: &[SpaceCoverage], current: &VectorSpace) -> VectorSpace {
+    let mut covering: Vec<_> = spaces
+        .iter()
         .filter(|coverage| coverage.works >= works)
         .collect();
     if works == 0 {
-        return Ok(current.clone());
+        return current.clone();
     }
     if let Some(found) = covering.iter().find(|c| c.space.same_as(current)) {
         if !is_stand_in(current) {
-            return Ok(found.space.clone());
+            return found.space.clone();
         }
     }
     covering.sort_by_key(|cover| std::cmp::Reverse(cover.newest));
     if let Some(model) = covering.iter().find(|c| !is_stand_in(&c.space)) {
-        return Ok(model.space.clone());
+        return model.space.clone();
     }
-    Ok(stand_in_space())
+    stand_in_space()
 }
 
 /// Removes vectors nobody reads any more: text vectors unused for

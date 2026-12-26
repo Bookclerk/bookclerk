@@ -731,7 +731,15 @@ async fn execute_claimed(
         anyhow::bail!("cancelled");
     }
     let cmd = JobCommand::from_record(job)?;
-    InProcessJobTransport::new(state).execute(cmd, ctx).await
+    let transport = InProcessJobTransport::new(state);
+    let run = transport.execute(cmd, ctx);
+    // Upkeep steps aside for page loads on a small server. The lease
+    // heartbeat runs outside this, so a job that waits keeps its claim.
+    if job.kind.is_background() {
+        bookclerk_config::foreground::background(run).await
+    } else {
+        run.await
+    }
 }
 
 pub use bookclerkd_core::job_worker::jittered_delay;

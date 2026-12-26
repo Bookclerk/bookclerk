@@ -2001,6 +2001,45 @@ impl JobKind {
         Self::Invalid,
     ];
 
+    /// True for upkeep nobody waits for. On a small server such a job gives
+    /// way to page loads (`bookclerk_config::foreground`).
+    ///
+    /// Work a person asked for and watches (an acquire, an upload, an
+    /// outgoing message) is not background, nor is a scan: connecting an
+    /// account starts one.
+    #[must_use]
+    pub fn is_background(self) -> bool {
+        match self {
+            Self::ListenSync
+            | Self::IntegrationScan
+            | Self::PluginScheduled
+            | Self::DiscoverCandidates
+            | Self::DiscoverFeed
+            | Self::DiscoverRequestQueue
+            | Self::CatalogFill
+            | Self::FollowCheck
+            | Self::DiscoverEmbed
+            | Self::CacheSweep
+            | Self::SearchIndexRebuild
+            | Self::LibraryIndexRebuild
+            | Self::ChapterAlign
+            | Self::FileProbe
+            | Self::FileFingerprint
+            | Self::EditionLookup
+            | Self::PassageLookup
+            | Self::PersonLookup => true,
+            Self::Scan
+            | Self::Acquire
+            | Self::PluginCopy
+            | Self::IntakeDrain
+            | Self::BranchRequest
+            | Self::IngestBatch
+            | Self::NotifySend
+            | Self::PersonalSync
+            | Self::Invalid => false,
+        }
+    }
+
     /// Returns the canonical snake_case wire string.
     #[must_use]
     pub fn as_str(self) -> &'static str {

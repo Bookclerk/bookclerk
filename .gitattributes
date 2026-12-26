@@ -17,3 +17,6 @@ crates/bookclerk-plugins/optional/notifier-email/test/fixtures/*.eml -text
 # EDItEUR's files are bundled byte for byte as published.
 crates/bookclerk-genres/vocab/editeur/*_en.json -text
 crates/bookclerk-genres/vocab/editeur/*.xlsx binary
+# Minified build output: a line diff of it says nothing. CI rebuilds it and
+# fails on drift.
+packages/plugin-sdk/embed/bookclerk_plugin.min.js -diff linguist-generated

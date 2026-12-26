@@ -48,6 +48,9 @@ a later change supersedes one, its **Status** says so.
 - [Audio codecs in Rust](rust-audio-decoders.md): every codec but the
   MP3 encoder is Rust, and FFmpeg, FDK AAC and libopus in C are only test
   references.
+- [Responsive on small servers](responsive-small-servers.md): background
+  jobs give way to pages, reads are made once, and repeated work is paced
+  by what it costs.
 - [Event delivery model](event-delivery-model.md): events fan out to
   every subscriber, jobs have one handler, and subscriptions follow
   deployments.

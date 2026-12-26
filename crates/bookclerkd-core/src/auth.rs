@@ -1377,7 +1377,7 @@ async fn read_session_user(
     library: &bookclerk_library::LibraryStore,
     user_id: i64,
 ) -> Result<Option<bookclerk_library::UserRecord>, CallerRefusal> {
-    match timeout(AUTH_DB_TIMEOUT, library.get_user(user_id)).await {
+    match timeout(AUTH_DB_TIMEOUT, request_user(library, user_id)).await {
         Ok(Ok(user)) => Ok(user),
         Ok(Err(err)) => {
             tracing::warn!(user_id, error = %err, "session user lookup failed");
@@ -1563,9 +1563,10 @@ static PORTAL_IN_FLIGHT: std::sync::LazyLock<
 /// Runs one HTTP request with an empty per-request memo of portal session
 /// lookups, so the request's handlers and guards look its session up once.
 ///
-/// Only `GET` and `HEAD` requests get a memo: they change no session, user
-/// or identity, so nothing the memo holds goes stale while they run. Other
-/// methods read the library on every lookup. The memo lives only as long as
+/// Only `GET` and `HEAD` requests and the [`READING_POSTS`] get a memo: they
+/// change no session, user or identity, so nothing the memo holds goes stale
+/// while they run. Every other request reads the library on every lookup.
+/// The user row a lookup reads is kept the same way ([`request_user`]). The memo lives only as long as
 /// the request and only answers for the same cookie or card; a failed or
 /// timed-out lookup is never kept. Work a request spawns onto another task
 /// does not see it and reads the library.
@@ -1575,12 +1576,63 @@ pub async fn with_request_memo(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     let method = request.method();
-    if method != axum::http::Method::GET && method != axum::http::Method::HEAD {
+    let reads = method == axum::http::Method::GET
+        || method == axum::http::Method::HEAD
+        || (method == axum::http::Method::POST && READING_POSTS.contains(&request.uri().path()));
+    if !reads {
         return next.run(request).await;
     }
     PORTAL_MEMO
-        .scope(std::cell::RefCell::new(None), next.run(request))
+        .scope(
+            std::cell::RefCell::new(None),
+            USER_MEMO.scope(std::cell::RefCell::new(None), next.run(request)),
+        )
         .await
+}
+
+/// Routes that only read, asked with `POST` because their question is too
+/// long for a query string. A page sends several of each. A route belongs
+/// here only while its handler changes no session, user or identity.
+const READING_POSTS: [&str; 6] = [
+    "/api/discover/purchase-hints",
+    "/api/discover/purchase-hints/batch",
+    "/api/discover/taste/matches",
+    "/api/discover/taste/radar",
+    "/api/discover/title-meta",
+    "/api/discover/title-meta/batch",
+];
+
+/// The user `user_id`, read once per request: the session lookup, the
+/// second-factor rule and the patron's scope each ask for the row.
+///
+/// Inside a request with a memo ([`with_request_memo`]) the first read
+/// answers the later ones; anywhere else every call reads the library. A
+/// failed read is never kept.
+///
+/// # Errors
+///
+/// Returns the store's error when the read fails.
+#[doc(hidden)]
+pub async fn request_user(
+    library: &bookclerk_library::LibraryStore,
+    user_id: i64,
+) -> bookclerk_library::Result<Option<bookclerk_library::UserRecord>> {
+    let key = (library.browse_epoch(), user_id);
+    let kept = USER_MEMO
+        .try_with(|memo| {
+            memo.borrow()
+                .as_ref()
+                .filter(|(of, _)| *of == key)
+                .map(|(_, user)| user.clone())
+        })
+        .ok()
+        .flatten();
+    if let Some(user) = kept {
+        return Ok(user);
+    }
+    let user = library.get_user(user_id).await?;
+    let _ = USER_MEMO.try_with(|memo| *memo.borrow_mut() = Some((key, user.clone())));
+    Ok(user)
 }
 
 /// What this request already found for the credential hashed as `key`.
@@ -1677,7 +1729,7 @@ async fn portal_lookup_uncached(
         }
     };
     if let Some(user_id) = identity.user_id {
-        match timeout(AUTH_DB_TIMEOUT, library.get_user(user_id)).await {
+        match timeout(AUTH_DB_TIMEOUT, request_user(library, user_id)).await {
             Ok(Ok(Some(user))) if matches!(user.status, UserStatus::Disabled) => {
                 tracing::info!(user_id, "rejecting disabled user session");
                 return PortalLookup::SignedOut;
@@ -1836,7 +1888,7 @@ async fn patron_link_identity(
         }
     };
     if let Some(user_id) = identity.user_id {
-        match timeout(AUTH_DB_TIMEOUT, library.get_user(user_id)).await {
+        match timeout(AUTH_DB_TIMEOUT, request_user(library, user_id)).await {
             Ok(Ok(Some(user))) if matches!(user.status, UserStatus::Disabled) => {
                 return PortalLookup::SignedOut;
             }
@@ -2391,12 +2443,68 @@ tokio::task_local! {
     /// same question four times (preferences, scope, prices, the route's
     /// own guard), each a session, identity and user read.
     static PORTAL_MEMO: std::cell::RefCell<Option<(String, Option<PortalIdentity>)>>;
+
+    /// The user row the current HTTP request read last, by library and user
+    /// id ([`request_user`]).
+    static USER_MEMO: std::cell::RefCell<Option<((Uuid, i64), Option<bookclerk_library::UserRecord>)>>;
 }
 
 /// The auth test helpers, under the path the moved tests name them by.
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A request that only reads asks for its user row once, whichever
+    /// method it uses; one that writes sees every change at once.
+    #[tokio::test]
+    async fn only_requests_that_read_keep_their_user_row() {
+        use tower::ServiceExt as _;
+        let files = tempfile::tempdir().unwrap();
+        let (_state, library) = crate::node_api::tests::test_state(&files).await;
+        let user = library
+            .create_user(bookclerk_library::UserRole::Owner, Some("Olive"), None)
+            .await
+            .unwrap();
+        // Reads the row, changes it, and answers the name read after that.
+        let handler = {
+            let library = library.clone();
+            move || async move {
+                let first = request_user(&library, user.id).await.unwrap().unwrap();
+                let next = format!("{}+", first.display_name.clone().unwrap_or_default());
+                library
+                    .set_user_display_name(user.id, Some(&next))
+                    .await
+                    .unwrap();
+                let second = request_user(&library, user.id).await.unwrap().unwrap();
+                if first.display_name == second.display_name {
+                    "kept"
+                } else {
+                    "read again"
+                }
+            }
+        };
+        let app = axum::Router::new()
+            .fallback(handler)
+            .layer(axum::middleware::from_fn(with_request_memo));
+        for (method, path, expected) in [
+            ("GET", "/api/library/works", "kept"),
+            ("POST", "/api/discover/taste/radar", "kept"),
+            ("POST", "/api/discover/taste/radar/", "read again"),
+            ("POST", "/api/jobs/scan", "read again"),
+            ("DELETE", "/api/discover/taste/radar", "read again"),
+        ] {
+            let request = axum::http::Request::builder()
+                .method(method)
+                .uri(path)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            let body = axum::body::to_bytes(response.into_body(), 64)
+                .await
+                .unwrap();
+            assert_eq!(body, expected.as_bytes(), "{method} {path}");
+        }
+    }
 
     /// An attempt from before a reload that raised the cap lifts a lockout
     /// that needed it, by the cap the lockout started at.

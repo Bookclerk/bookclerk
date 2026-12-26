@@ -289,9 +289,78 @@ export interface LiveRefreshOptions {
   openPollMs?: number;
 }
 
+/** How many times as long as a refresh took it is left alone afterwards. */
+const REST_TIMES = 4;
+
+/** Longest a refresh is left alone, however slow the server is. */
+export const REST_MAX_MS = 10_000;
+
+/** A refresh with no answer by now no longer holds up the next one. */
+export const REFRESH_LOST_MS = 30_000;
+
+/**
+ * Paces refreshes that live updates ask for by how fast the server answers.
+ *
+ * A job that writes rows changes a topic many times a minute, and each change
+ * asks for the panel's routes again. On a small server those reads take
+ * longer than the next change takes to arrive, so they would pile up behind
+ * the page the reader is waiting for. Here one refresh runs at a time and
+ * then rests {@link REST_TIMES} times as long as it took, up to
+ * {@link REST_MAX_MS}; whatever changed meanwhile is read by one refresh
+ * when the rest ends. A fast server is asked at once, as before.
+ *
+ * @param refresh - Re-reads the panel's routes. One that returns nothing is
+ *   over at once and never waits.
+ * @returns `ask` to refresh now or as soon as the pace allows, and `stop` to
+ *   drop a waiting refresh.
+ */
+export function paced(refresh: () => void | Promise<void>): { ask: () => void; stop: () => void } {
+  let busy = false;
+  let waiting = false;
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const after = (ms: number, then: () => void) => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      then();
+    }, ms);
+  };
+  const ready = () => {
+    busy = false;
+    if (waiting && !stopped) run();
+  };
+  const run = () => {
+    waiting = false;
+    const answer = refresh();
+    if (!answer) return;
+    busy = true;
+    const started = Date.now();
+    let over = false;
+    const end = () => {
+      if (over || stopped) return;
+      over = true;
+      after(Math.min(REST_MAX_MS, (Date.now() - started) * REST_TIMES), ready);
+    };
+    after(REFRESH_LOST_MS, end);
+    answer.then(end, end);
+  };
+  return {
+    ask: () => {
+      if (busy) waiting = true;
+      else run();
+    },
+    stop: () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+    },
+  };
+}
+
 /**
  * Calls `refresh` when one of `topics` changes, and polls on a timer
- * while the socket is down (and, with `openPollMs`, while it is up).
+ * while the socket is down (and, with `openPollMs`, while it is up). A slow
+ * server is asked less often ({@link paced}).
  *
  * @param client - The live client.
  * @param topics - Topics that should trigger a refresh.
@@ -302,9 +371,10 @@ export interface LiveRefreshOptions {
 export function watchLive(
   client: LiveClient,
   topics: readonly LiveTopic[],
-  refresh: () => void,
+  refresh: () => void | Promise<void>,
   options: LiveRefreshOptions,
 ): () => void {
+  const pace = paced(refresh);
   let timer: ReturnType<typeof setInterval> | null = null;
   let every: number | undefined;
   const schedule = (state: LiveState) => {
@@ -315,14 +385,15 @@ export function watchLive(
     if (timer) clearInterval(timer);
     timer = null;
     every = ms;
-    if (ms && ms > 0) timer = setInterval(refresh, ms);
+    if (ms && ms > 0) timer = setInterval(pace.ask, ms);
   };
   const stopState = client.onState(schedule);
-  const unsubscribe = client.subscribe(topics, () => refresh());
+  const unsubscribe = client.subscribe(topics, pace.ask);
   schedule(client.state);
   return () => {
     stopState();
     unsubscribe();
+    pace.stop();
     if (timer) clearInterval(timer);
   };
 }
@@ -359,7 +430,7 @@ export function useLiveRefresh(
     return watchLive(
       liveClient(),
       key.split(",").filter(Boolean) as LiveTopic[],
-      () => void latest.current(),
+      () => latest.current(),
       { pollMs, openPollMs },
     );
   }, [enabled, key, pollMs, openPollMs]);

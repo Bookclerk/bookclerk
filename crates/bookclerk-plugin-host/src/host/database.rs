@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use bookclerk_config::{Config, DatabasePluginKind};
@@ -50,6 +50,11 @@ use bookclerk_library::{
     prove_plugin_migration_sequence, sql_string_literal, DbAtomicParams, PluginMigrationHistory,
     PluginMigrationSequence, SchemaState, BOOKCLERK_SCHEMA_NAMESPACE, SCHEMA_MIGRATIONS_DDL,
 };
+
+/// The longest a background job's statement waits for page loads to finish,
+/// and how long the job's statements then run without waiting again
+/// ([`bookclerk_config::foreground`]). A few statements' worth.
+const STATEMENT_TURN: Duration = Duration::from_millis(100);
 
 #[cfg(test)]
 tokio::task_local! {
@@ -2754,6 +2759,8 @@ impl RpcDatabaseProxy {
             }
             return Ok(reply);
         }
+        // Only here, outside every transaction: a wait must not hold a lock.
+        bookclerk_config::foreground::give_way(STATEMENT_TURN).await;
         let cancel = Arc::new(AtomicBool::new(false));
         let mut stamped =
             stamp_prepared_adapter_request(req, &catalog.stamp(), IsolationReq::AtomicBatch)?;
@@ -3507,6 +3514,8 @@ impl bookclerk_library::TypedAtomicExec for RpcAtomicBackend {
             .map_err(|err| AbiPluginError::invalid_params(err.to_string()))?;
         self.caps
             .admit_proven_execute(&envelope.request, &envelope.proofs)?;
+        // A batch is a transaction of its own, so nothing is locked yet.
+        bookclerk_config::foreground::give_way(STATEMENT_TURN).await;
         let validate_req = envelope.request.clone();
         let envelope = with_library_notices(envelope, &self.caps);
         let cancel = Arc::new(AtomicBool::new(false));

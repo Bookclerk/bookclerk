@@ -18,7 +18,7 @@ use std::time::Duration;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use bookclerk_library::{VectorSpace, WorkPageQuery};
+use bookclerk_library::{SpaceCoverage, VectorSpace, WorkPageQuery};
 use bookclerk_search::MeaningMatch;
 use serde::{Deserialize, Serialize};
 
@@ -139,10 +139,18 @@ pub(crate) async fn nearly_covering(
     library: &bookclerk_library::LibraryStore,
     current: &VectorSpace,
 ) -> bookclerk_library::Result<Option<VectorSpace>> {
-    let works = library.count_works().await?;
-    let mut spaces: Vec<_> = library
-        .work_vector_spaces()
-        .await?
+    let (works, spaces) = tokio::try_join!(library.count_works(), library.work_vector_spaces())?;
+    Ok(nearly_covering_of(works, spaces, current))
+}
+
+/// [`nearly_covering`], given how many works the library has and the spaces
+/// that hold work vectors.
+fn nearly_covering_of(
+    works: u64,
+    spaces: Vec<SpaceCoverage>,
+    current: &VectorSpace,
+) -> Option<VectorSpace> {
+    let mut spaces: Vec<_> = spaces
         .into_iter()
         .filter(|coverage| {
             !bookclerk_discover::is_stand_in(&coverage.space)
@@ -156,7 +164,7 @@ pub(crate) async fn nearly_covering(
             std::cmp::Reverse(coverage.newest),
         )
     });
-    Ok(spaces.into_iter().next().map(|coverage| coverage.space))
+    spaces.into_iter().next().map(|coverage| coverage.space)
 }
 
 impl Standing {
@@ -184,14 +192,11 @@ impl Standing {
             .map_or_else(bookclerk_discover::stand_in_space, |model| {
                 model.vector_space().clone()
             });
-        let serving = bookclerk_discover::serving_space(library, &current)
-            .await
+        let (works, spaces) = tokio::try_join!(library.count_works(), library.work_vector_spaces())
             .map_err(|err| failed(&err))?;
+        let serving = bookclerk_discover::serving_of(works, &spaces, &current);
         let reading = if bookclerk_discover::is_stand_in(&serving) {
-            nearly_covering(library, &current)
-                .await
-                .map_err(|err| failed(&err))?
-                .unwrap_or_else(|| serving.clone())
+            nearly_covering_of(works, spaces, &current).unwrap_or_else(|| serving.clone())
         } else {
             serving.clone()
         };

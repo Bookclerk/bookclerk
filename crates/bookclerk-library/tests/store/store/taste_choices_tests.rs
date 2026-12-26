@@ -117,6 +117,15 @@ async fn choices_round_trip_under(profile: Profile) {
     assert_eq!(weighted.name.as_deref(), Some("Cosy mysteries"));
     assert_eq!(weighted.importance, TasteImportance::More);
 
+    // What weighs a list is the axes alone.
+    let weights = store.taste_weights(&alice).await.unwrap();
+    assert_eq!(
+        weights.axes,
+        store.taste_choices(&alice).await.unwrap().axes
+    );
+    assert_eq!(weights.axes.len(), 1);
+    assert!(store.taste_weights(&bob).await.unwrap().is_empty());
+
     assert!(store
         .set_taste_exclusion(&alice, &work("w1"), true)
         .await
