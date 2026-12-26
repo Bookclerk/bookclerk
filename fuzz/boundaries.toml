@@ -582,6 +582,13 @@ input_from = "store"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.media_job_reply]
+crate = "bookclerk-media"
+boundary = "A media worker's reply to one job: the kind of result, chapters, stream ranges and an archive expansion's report"
+input_from = "media worker"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.media_pcm_wire]
 crate = "bookclerk-media"
 boundary = "PCM worker frames (requests the worker reads, replies and reply streams the host reads while a player plays or a book sample is cut)"

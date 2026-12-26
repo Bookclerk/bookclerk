@@ -296,6 +296,46 @@ fn child_media_worker_shape(job_dir: &Path, files_dir: &Path) -> Result<(), Stri
         return Err("media job wrote into the files dir".to_string());
     }
 
+    // Codecs start threads, but nothing that could outlive the worker.
+    std::thread::Builder::new()
+        .spawn(|| ())
+        .map_err(|err| format!("a thread could not start: {err}"))?
+        .join()
+        .map_err(|_| "the thread panicked".to_string())?;
+    #[cfg(unix)]
+    no_new_process()?;
+    Ok(())
+}
+
+/// Tries every way to start a process; each must be refused.
+#[cfg(unix)]
+#[allow(unsafe_code)] // Raw `fork` and `clone` have no safe wrapper.
+fn no_new_process() -> Result<(), String> {
+    let refused = |how: &str, pid: i64| match pid {
+        // SAFETY: ends the child at once, running nothing of this process.
+        0 => unsafe { libc::_exit(0) },
+        ..=-1 => Ok(()),
+        _ => Err(format!("{how} started a process")),
+    };
+    // SAFETY: a child, if there is one, only calls `_exit`.
+    refused("fork", i64::from(unsafe { libc::fork() }))?;
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: as above; no flag shares memory with the child.
+        let pid = unsafe { libc::syscall(libc::SYS_clone, libc::SIGCHLD, 0, 0, 0, 0) };
+        refused("clone", pid)?;
+        // `struct clone_args`: only the exit signal, the fifth field, is set.
+        let args: [u64; 8] = [0, 0, 0, 0, libc::SIGCHLD as u64, 0, 0, 0];
+        // SAFETY: `args` outlives the call and its size is passed.
+        let pid = unsafe {
+            libc::syscall(
+                libc::SYS_clone3,
+                args.as_ptr(),
+                std::mem::size_of_val(&args),
+            )
+        };
+        refused("clone3", pid)?;
+    }
     Ok(())
 }
 

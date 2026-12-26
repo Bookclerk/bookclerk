@@ -88,7 +88,8 @@ pub struct EncryptedDownload {
     pub cenc_key: Option<String>,
     /// True when the file still needs decrypt (native Adrm or CENC).
     pub needs_decrypt: bool,
-    /// Pdf URL.
+    /// Signed address of the title's PDF, when it has one. It is as good as
+    /// a credential, so it stays in the guest and out of the logs.
     pub pdf_url: Option<String>,
 }
 

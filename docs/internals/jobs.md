@@ -887,6 +887,8 @@ remote rescan). Acquire retries skip titles already `acquired`, except when
 `download_pdf` is on and the companion PDF is not stored (`pdf_status` is
 not `acquired`, or `pdf_storage_key` is missing/empty). Those rows stay in
 the job target list so a later acquire can resume the PDF-only side effect.
+The storefront plugin downloads the PDF and streams it with the title's
+other files; the host never requests its address.
 A companion PDF that exceeds the remaining scratch budget is soft-failed
 (`pdf_status=error`) so the audio acquire can succeed; a store that
 answers the resumed PDF with `rateLimited` fails the title instead, so the

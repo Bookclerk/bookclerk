@@ -235,11 +235,11 @@ pub use ingest::{
     create_upload_batch, delete_finished_before, final_batches_on, finish_batch,
     first_active_owner, idle_upload_batches, load_batch, load_member, mark_committed,
     parse_upload_manifest, parse_upload_offset, patron_holding_id, record_ingest_acquired,
-    record_received, review_items, set_member_outcomes, staged_bytes, start_batch, user_batches,
-    CreateRefusal, ExpandedEntry, IngestBatch, IngestBatchId, IngestMember, IngestSource,
-    IngestState, IntakeRef, ManifestError, ManifestFile, MemberOutcome, MemberSpec, OutcomeUpdate,
-    ReviewItem, Sha256Hex, UploadManifest, UploadQuota, MAX_BATCH_FILES, MAX_INTAKE_REF_BYTES,
-    MAX_REASON_BYTES,
+    record_received, review_items, set_member_outcomes, settle_expansion, staged_bytes,
+    start_batch, user_batches, CreateRefusal, ExpandedEntry, IngestBatch, IngestBatchId,
+    IngestMember, IngestSource, IngestState, IntakeRef, ManifestError, ManifestFile, MemberOutcome,
+    MemberSpec, OutcomeUpdate, ReviewItem, Sha256Hex, StagingQuota, UploadManifest, UploadQuota,
+    MAX_BATCH_FILES, MAX_INTAKE_REF_BYTES, MAX_REASON_BYTES,
 };
 pub use ingress::{
     accept_reported_origin, activate_ingress, deactivate_ingress, ingress_settings,

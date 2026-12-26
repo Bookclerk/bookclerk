@@ -986,7 +986,7 @@ export type HoldingAccess = (typeof HOLDING_ACCESSS)[number];
  *
  * Ordinal-ordered `FetchedFileRole` wire names (index = Cap'n Proto ordinal).
  */
-export const FETCHED_FILE_ROLES = ["unspecified", "part", "whole", "cover", "catalogRecord", "annotations", "archive"] as const;
+export const FETCHED_FILE_ROLES = ["unspecified", "part", "whole", "cover", "catalogRecord", "annotations", "archive", "companionPdf"] as const;
 
 /** Union of `FETCHED_FILE_ROLES` wire names. */
 export type FetchedFileRole = (typeof FETCHED_FILE_ROLES)[number];

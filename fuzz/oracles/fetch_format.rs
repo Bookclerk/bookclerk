@@ -8,24 +8,28 @@
 //! - [`extension_for`] answers exactly what a separate table gives the
 //!   content type's essence (the text before any `;`, trimmed, compared
 //!   ignoring ASCII case), and MP4 audio is `m4b` exactly for the whole
-//!   edition;
+//!   edition, and a companion PDF is `pdf` whatever type it claims;
 //! - [`sniff_extension`] answers exactly what a separate list of magic
 //!   numbers, checked in order, gives the head (an EBML header is WebM
 //!   exactly when its `DocType` element, whole in the head, says `webm`),
 //!   and reads no byte past
 //!   [`SNIFF_HEAD_BYTES`];
+//! - [`looks_like_pdf`] says yes exactly when a `%PDF-` found by a plain
+//!   search of the whole input ends within the first 1024 bytes;
 //! - every answer is one of [`FETCHED_EXTENSIONS`], so acquire never sees a
 //!   guest-chosen file extension.
 
 use bookclerk_plugin_abi::{
-    extension_for, sniff_extension, FetchedFileRole, FETCHED_EXTENSIONS, SNIFF_HEAD_BYTES,
+    extension_for, looks_like_pdf, sniff_extension, FetchedFileRole, FETCHED_EXTENSIONS,
+    SNIFF_HEAD_BYTES,
 };
 
-/// Largest input worth reading: a short content type and a file head.
-pub const MAX_INPUT_BYTES: usize = 512;
+/// Largest input worth reading: a short content type and a file head that
+/// runs past the bytes the PDF check looks at.
+pub const MAX_INPUT_BYTES: usize = 1200;
 
 /// Every role, picked by the input's first byte.
-const ROLES: [FetchedFileRole; 7] = [
+const ROLES: [FetchedFileRole; 8] = [
     FetchedFileRole::Unspecified,
     FetchedFileRole::Part,
     FetchedFileRole::Whole,
@@ -33,6 +37,7 @@ const ROLES: [FetchedFileRole; 7] = [
     FetchedFileRole::CatalogRecord,
     FetchedFileRole::Annotations,
     FetchedFileRole::Archive,
+    FetchedFileRole::CompanionPdf,
 ];
 
 /// The content types the host knows, by essence, and their extension; `""`
@@ -75,6 +80,9 @@ fn mp4_for(role: FetchedFileRole) -> &'static str {
 
 /// The oracle's answer for a content type.
 fn expected_for_type(content_type: Option<&str>, role: FetchedFileRole) -> Option<&'static str> {
+    if role == FetchedFileRole::CompanionPdf {
+        return Some("pdf");
+    }
     let raw = content_type?;
     let essence = match raw.find(';') {
         Some(at) => &raw[..at],
@@ -199,6 +207,13 @@ pub fn check(data: &[u8]) {
     assert_eq!(
         sniffed,
         sniff_extension(&head[..head.len().min(SNIFF_HEAD_BYTES)], role)
+    );
+    let pdf_at =
+        (0..head.len()).find(|&at| head[at..].starts_with(&[0x25, 0x50, 0x44, 0x46, 0x2D]));
+    assert_eq!(
+        looks_like_pdf(head),
+        pdf_at.is_some_and(|at| at + 5 <= 1024),
+        "PDF header in {head:?}"
     );
     for ext in [named, sniffed].into_iter().flatten() {
         assert!(

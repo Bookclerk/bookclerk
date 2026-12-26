@@ -2075,6 +2075,21 @@ fn plain_fetch_seeds_are_current() {
             ]),
         ),
         (
+            "companion_pdf.bin",
+            audio(vec![
+                file("book-m4b", FetchedFileRole::Whole),
+                file("companion-pdf", FetchedFileRole::CompanionPdf),
+            ]),
+        ),
+        (
+            "second_companion_pdf.bin",
+            audio(vec![
+                file("book-m4b", FetchedFileRole::Whole),
+                file("maps-pdf", FetchedFileRole::CompanionPdf),
+                file("notes-pdf", FetchedFileRole::CompanionPdf),
+            ]),
+        ),
+        (
             "bad_key.bin",
             audio(vec![
                 file("book-m4b", FetchedFileRole::Whole),

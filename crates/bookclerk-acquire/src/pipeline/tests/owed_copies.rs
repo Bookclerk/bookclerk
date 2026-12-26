@@ -98,7 +98,7 @@ impl Shelf {
     ) -> Result<AcquireResult> {
         let source = RealAudioSource {
             fetches: self.fetches.clone(),
-            pdf_url: None,
+            companion_pdf: None,
             mp3: false,
             chapters: Vec::new(),
         };
@@ -371,7 +371,7 @@ async fn a_fill_makes_a_failed_copy_in_chapters_whole() {
     req.filling = Some(Filling::Failed);
     let source = RealAudioSource {
         fetches: shelf.fetches.clone(),
-        pdf_url: None,
+        companion_pdf: None,
         mp3: false,
         chapters: Vec::new(),
     };
@@ -456,7 +456,7 @@ async fn a_language_that_fails_is_retried_alone() {
             cover_path: None,
             chapters: Vec::new(),
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
-            pdf_url: None,
+            companion_pdf: None,
             store_records: Default::default(),
             timeline_cut: Default::default(),
         }

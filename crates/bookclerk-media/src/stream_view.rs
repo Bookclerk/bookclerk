@@ -184,7 +184,6 @@ impl MediaPool {
         let MediaJobOutput::StreamView {
             source_start,
             source_len,
-            ..
         } = done?
         else {
             return Err(refused("the worker answered another job's output"));

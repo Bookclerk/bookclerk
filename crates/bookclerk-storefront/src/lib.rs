@@ -44,7 +44,7 @@ pub use text::{
 pub use types::{
     AccountMatch, CatalogHit, CatalogSearchField, CatalogSearchOpts, CatalogSearchSort,
     CatalogSortDir, ChapterKind, ConfigOptionValue, EntityKind, EntityPage, EntityQuery,
-    ExpandSeed, FeedHit, FeedHits, FeedQuery, ImportCredentialsOptions, LoginOptions,
+    ExpandSeed, FeedHit, FeedHits, FeedQuery, FetchedPdf, ImportCredentialsOptions, LoginOptions,
     OAuthProgress, PlainAudioPart, PlainFetch, PriceLookup, PricedAnswer, PricedListing,
     PurchaseHintOpts, ScanOptions, ScanSummary, SignInHttpRequest, SignInHttpResponse, SignInRoute,
     SourceAccount, SourceConfigOption, SourceFetch, SourcePurchaseHint, StoreRecords, TimelineCut,

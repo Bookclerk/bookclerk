@@ -3,8 +3,10 @@
 //!
 //! The worker walks the archive with `bookclerk-archive` into an empty folder
 //! the host created, under caps the host chose. Its report is untrusted (the
-//! worker just parsed hostile bytes), so [`extract_archive`] validates it and
-//! checks every listed file on disk before handing it back.
+//! worker just parsed hostile bytes), so it is validated when it is read,
+//! only the entries it lists are taken out of the worker's folder, and
+//! [`check_report`] looks at each of them before [`extract_archive`] hands
+//! the report back.
 
 use std::path::Path;
 
@@ -18,8 +20,9 @@ use crate::pool::pool;
 /// worker, then checks the result.
 ///
 /// The report is validated against `limits` ([`ExtractReport::validate`]),
-/// and every file it lists must be a regular file (not a link) at its path
-/// under `output_dir`, with the size the report states. A stopped walk is
+/// and every file it lists must be a regular file (not a link, nor reached
+/// through one) at its path under `output_dir`, with the size the report
+/// states. Nothing else the worker wrote is kept. A stopped walk is
 /// returned as is: the caller discards the folder.
 ///
 /// # Arguments
@@ -61,11 +64,11 @@ pub async fn extract_archive(
             "the worker answered with another job's result".into(),
         ));
     };
-    check_report(&report, output_dir, &limits)?;
     Ok(*report)
 }
 
-/// Checks a worker's report against the limits and the files on disk.
+/// Checks a worker's report against the limits and the files on disk, which
+/// the worker must no longer be able to change.
 ///
 /// # Errors
 ///
@@ -75,13 +78,23 @@ pub fn check_report(report: &ExtractReport, output_dir: &Path, limits: &Limits) 
         .validate(limits)
         .map_err(|err| MediaError::Archive(err.to_string()))?;
     for entry in &report.written {
-        let path = entry
-            .path
-            .components()
-            .fold(output_dir.to_path_buf(), |dir, part| dir.join(part));
-        let meta = std::fs::symlink_metadata(&path)
-            .map_err(|err| MediaError::Archive(format!("{}: {err}", entry.path)))?;
-        if !meta.file_type().is_file() || meta.len() != entry.bytes {
+        let mut path = output_dir.to_path_buf();
+        let mut parts = entry.path.components().peekable();
+        let mut as_stated = false;
+        while let Some(part) = parts.next() {
+            path.push(part);
+            let meta = std::fs::symlink_metadata(&path)
+                .map_err(|err| MediaError::Archive(format!("{}: {err}", entry.path)))?;
+            as_stated = if parts.peek().is_some() {
+                meta.file_type().is_dir()
+            } else {
+                meta.file_type().is_file() && meta.len() == entry.bytes
+            };
+            if !as_stated {
+                break;
+            }
+        }
+        if !as_stated {
             return Err(MediaError::Archive(format!(
                 "{} is not the file the report describes",
                 entry.path
@@ -119,6 +132,26 @@ mod tests {
                 .unwrap();
             assert!(check_report(&report, dir.path(), &limits).is_err());
         }
+    }
+
+    /// A link among an entry's folders leads outside however honest the file
+    /// at its end looks.
+    #[cfg(unix)]
+    #[test]
+    fn the_check_refuses_an_entry_reached_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (outside, out) = (dir.path().join("outside"), dir.path().join("out"));
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::create_dir(&out).unwrap();
+        std::fs::write(outside.join("one.mp3"), b"abc").unwrap();
+        std::os::unix::fs::symlink(&outside, out.join("cd1")).unwrap();
+        let mut report = ExtractReport::new(bookclerk_archive::ArchiveFormat::Zip);
+        report.written.push(bookclerk_archive::WrittenEntry {
+            path: bookclerk_archive::EntryPath::admit("cd1/one.mp3").unwrap(),
+            bytes: 3,
+        });
+        report.total_bytes = 3;
+        assert!(check_report(&report, &out, &Limits::UPLOAD_DEFAULTS).is_err());
     }
 
     #[test]

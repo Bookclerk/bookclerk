@@ -24,7 +24,7 @@ async fn stored_book(
     }
     let source = RealAudioSource {
         fetches: Arc::new(AtomicUsize::new(0)),
-        pdf_url: None,
+        companion_pdf: None,
         mp3: false,
         chapters: Vec::new(),
     };

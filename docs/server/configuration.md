@@ -501,8 +501,10 @@ idle_ttl_hours = 24              # cancel an upload with no new bytes for this l
 ```
 
 Each node checks its own limits when an upload starts and before each
-file's bytes are written. A request that would pass one is refused before
-anything is stored. The floor is capped at 90% and the idle time is at
+file's bytes are written, and an archive expands only as far as they allow.
+A request that would pass one is refused before
+anything is stored. A node that cannot read its free disk refuses uploads
+unless the floor is 0. The floor is capped at 90% and the idle time is at
 least an hour. Changes apply to the next request after a reload. Who may
 upload is the **Upload** member control, not this table; see
 [Uploads](uploads.md).
