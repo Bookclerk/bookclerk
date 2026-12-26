@@ -28,7 +28,7 @@ fn a_taken_secret_stays_available_but_is_not_inherited() {
     assert_eq!(secret_var(SECRET).as_deref(), Some("first-value"));
     assert_eq!(std::env::var(PLAIN).as_deref(), Ok("/library"));
 
-    let mut restart = Command::new("bookclerkd");
+    let mut restart = Command::new("this-program");
     hand_secrets_to_restart(&mut restart);
     let handed: Vec<_> = restart.get_envs().collect();
     assert!(handed.contains(&(OsStr::new(SECRET), Some(OsStr::new("first-value")))));
