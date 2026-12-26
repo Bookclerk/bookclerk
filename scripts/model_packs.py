@@ -1659,14 +1659,55 @@ def pieces_text(pieces: Sequence[str], tokens: Sequence[int]) -> str:
     return " ".join(joined.replace("\u2581", " ").split())
 
 
+#: Words of reference text for each word the plugin may hear differently.
+#: An 8-bit model's sums are not the same on every processor (a runtime
+#: without the exact 8-bit multiply-add instruction saturates), so a word
+#: the model is unsure of can come out differently in two runtimes.
+SPEECH_WORDS_PER_SLIP = 25
+
+
+def words_apart(found: str, expected: str) -> int:
+    """Counts the words that differ between two texts.
+
+    Args:
+        found: One text.
+        expected: The other text.
+
+    Returns:
+        The fewest words to insert, drop or replace to turn one text into
+        the other (the edit distance over words split at white space).
+    """
+    left, right = found.split(), expected.split()
+    row = list(range(len(right) + 1))
+    for i, word in enumerate(left, 1):
+        previous, row[0] = row[0], i
+        for j, other in enumerate(right, 1):
+            previous, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, previous + (word != other))
+    return row[len(right)]
+
+
+def speech_slips_allowed(words: int) -> int:
+    """Says how many differing words a speech check accepts.
+
+    Args:
+        words: Words in the reference texts of all recordings.
+
+    Returns:
+        One for every `SPEECH_WORDS_PER_SLIP` whole words.
+    """
+    return words // SPEECH_WORDS_PER_SLIP
+
+
 def check_speech(spec: SpeechSpec, work: Path, out: Path, examples: Path) -> dict[str, Any]:
     """Checks a built speech pack against the published model.
 
     Every pinned recording is resampled to 16 kHz and transcribed twice: by
     ONNX Runtime with the published feature graph and this script's own
     decoding loop, and by the plugin's `transcribe` example from the pack.
-    The two texts must be equal, which checks the plugin's features, its
-    runtime and its decoding together.
+    The two texts must agree, which checks the plugin's features, its
+    runtime and its decoding together: no recording may differ by more than
+    one word, and all recordings together by no more than
+    `speech_slips_allowed` words.
 
     Args:
         spec: The model.
@@ -1675,11 +1716,12 @@ def check_speech(spec: SpeechSpec, work: Path, out: Path, examples: Path) -> dic
         examples: Directory holding the plugin's `transcribe` example.
 
     Returns:
-        A summary: recording count and the words transcribed.
+        A summary: recording count, the words transcribed and how many of
+        them the plugin heard differently.
 
     Raises:
         PackError: An upstream file is not the pinned one, a recording is
-            not 16-bit mono, or a text differs.
+            not 16-bit mono, or the texts differ by more than is allowed.
     """
     # Before the imports, so a missing file is reported even where the
     # check's packages are not installed.
@@ -1698,7 +1740,7 @@ def check_speech(spec: SpeechSpec, work: Path, out: Path, examples: Path) -> dic
         return onnxruntime.InferenceSession(str(graph), options, providers=["CPUExecutionProvider"])
 
     features, encoder, decoder = session(work / spec.features_graph.local_name), session(directory / ENCODER_NAME), session(directory / DECODER_NAME)
-    words = 0
+    words, slips = 0, 0
     with tempfile.TemporaryDirectory() as scratch:
         for recording in spec.recordings:
             with wave.open(str(work / recording.local_name), "rb") as audio:
@@ -1733,10 +1775,16 @@ def check_speech(spec: SpeechSpec, work: Path, out: Path, examples: Path) -> dic
             command = [str(examples / "transcribe"), str(directory), str(pcm), str(spec.max_audio_ms // 1000), "2"]
             done = subprocess.run(command, capture_output=True, check=True)
             found = " ".join(json.loads(line)["text"] for line in done.stdout.decode().splitlines()[:-1])
-            if not expected or found != expected:
+            apart = words_apart(found, expected)
+            if not expected or apart > 1:
                 raise PackError(f"{recording.local_name}: the plugin heard {found!r}, the published model {expected!r}")
+            if apart:
+                print(f"note: {recording.local_name}: the plugin heard {found!r}, the published model {expected!r}", file=sys.stderr)
             words += len(expected.split())
-    return {"model": spec.model_id, "recordings": len(spec.recordings), "words": words}
+            slips += apart
+    if slips > speech_slips_allowed(words):
+        raise PackError(f"the plugin heard {slips} of {words} words differently from the published model; {speech_slips_allowed(words)} are allowed")
+    return {"model": spec.model_id, "recordings": len(spec.recordings), "words": words, "words_apart": slips}
 
 
 # ---------------------------------------------------------------------------

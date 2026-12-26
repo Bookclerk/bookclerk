@@ -11,7 +11,8 @@
 # the plugin from the pack: token ids must be equal and vectors as close as
 # the pack's 8-bit weights allow. For a speech model every pinned recording
 # is transcribed by ONNX Runtime with the published feature graph and by the
-# plugin from the pack: the texts must be equal. The build must also be the pinned one: the SHA-256 of its
+# plugin from the pack: the texts must agree but for a word in 25 (8-bit sums
+# differ by processor). The build must also be the pinned one: the SHA-256 of its
 # `model.json` and of its OCI manifest are in models.json, so what a node
 # downloads is what this workflow built from the reviewed sources.
 #

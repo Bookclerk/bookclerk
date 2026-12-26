@@ -679,6 +679,19 @@ class SpeechPackTest(unittest.TestCase):
         with self.assertRaises(mp.PackError):
             mp.build_speech(spec, "https://github.com/example/repo", work, self.dir / "out")
 
+    def test_words_apart_counts_dropped_added_and_changed_words(self) -> None:
+        self.assertEqual(mp.words_apart("a b c", "a b c"), 0)
+        self.assertEqual(mp.words_apart("hacer por tu", "hacer tú por tu"), 1)
+        self.assertEqual(mp.words_apart("a b c d", "a x c"), 2)
+        self.assertEqual(mp.words_apart("", "a b"), 2)
+        self.assertEqual(mp.words_apart("a b", ""), 2)
+        self.assertEqual(mp.words_apart("b a", "a b"), 2)
+
+    def test_a_speech_check_allows_one_differing_word_in_25(self) -> None:
+        self.assertEqual(mp.speech_slips_allowed(24), 0)
+        self.assertEqual(mp.speech_slips_allowed(25), 1)
+        self.assertEqual(mp.speech_slips_allowed(63), 2)
+
     def test_greedy_decoding_follows_tokens_and_durations(self) -> None:
         # Blank is 5; durations skip 0, 1 or 2 frames. The script is what the
         # decoder answers, in order: (token, duration index).

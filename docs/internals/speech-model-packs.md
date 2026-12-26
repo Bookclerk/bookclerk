@@ -176,11 +176,20 @@ twice:
 - with the plugin's `transcribe` example from the pack: the plugin's own
   features, `rten`, and the plugin's decoding and word assembly.
 
-The two texts must be equal. They are, for all four recordings (63
-words), so the plugin's features, its runtime and its decoding agree with
-the published ones on real speech in four languages. The workflow runs
-this on every pull request that touches the builder, the pack layout or
-the plugin.
+The two texts must agree: no recording may differ by more than one word,
+and all recordings together by no more than one word in 25. So the
+plugin's features, its runtime and its decoding agree with the published
+ones on real speech in four languages. The workflow runs this on every
+pull request that touches the builder, the pack layout or the plugin.
+
+The allowance exists because an 8-bit model's sums depend on the
+processor: a runtime on a processor without the exact 8-bit multiply-add
+instruction (AVX-512 VNNI) saturates some sums, so a word the model is
+unsure of can differ. Measured on the four recordings (63 words): on a
+processor with the instruction the texts are equal; on the workflow's
+runners, which lack it, ONNX Runtime hears one more word (`tú`) in the
+Spanish recording than the plugin does. The plugin gave the same text on
+both.
 
 ### Speed and memory
 
