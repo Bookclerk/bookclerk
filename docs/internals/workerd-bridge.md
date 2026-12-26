@@ -102,6 +102,13 @@ drops proxy and hop-by-hop headers, and adds TLS for `https` (Mozilla's
 roots, the hosts' rustls provider). TLS and HTTP stay inside the jail; the
 host only parses the `CONNECT` line, as it does for native guests.
 
+On Linux both launcher sockets, the relay and the granted-capability one,
+have abstract names. Those are random, but `/proc/net/unix` shows them to
+every user on the machine, and an abstract socket has no permissions. So on
+Linux and macOS the launcher asks the kernel which process dialed
+(`bookclerk_workerd::workerd_peer`) and drops every connection that did not
+come from the workerd it started, with a warning for the first one.
+
 ### STARTTLS through the relay
 
 The pinned workerd can't upgrade a socket it relays through the egress

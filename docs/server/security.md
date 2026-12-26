@@ -185,6 +185,10 @@ default:
 - When either helper is missing, Bookclerk refuses the work instead of
   running it unconfined.
 
+On Linux, run kernel 6.12 or later where you can and give Bookclerk a user
+of its own. Older kernels leave small gaps in the jail that
+[Managing plugins](plugins.md#kernel-version-on-linux) names.
+
 Details: [Managing plugins → Isolation modes](plugins.md#isolation-modes)
 and [Media worker](media.md).
 

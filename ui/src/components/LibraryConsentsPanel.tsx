@@ -41,6 +41,7 @@ import {
 } from "@/lib/join";
 import { backoffDelay, useLiveRefresh } from "@/lib/live";
 import { domainLabel } from "@/lib/networkGrant";
+import { pluginLabel, pluginOrigin } from "@/lib/pluginNames";
 import { cn } from "@/lib/utils";
 import { useKeyChanged, useLoad } from "@/lib/hooks";
 
@@ -418,13 +419,15 @@ function ConsentRow({
   }
 
   const approved = row.grant != null;
+  const name = requested.pluginId ?? pluginLabel(row.plugin_key);
+  const origin = pluginOrigin(row.plugin_key);
   return (
     <li className="space-y-3 py-4">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-semibold text-ink">{requested.pluginId ?? row.plugin_key}</span>
+        <span className="font-semibold text-ink">{name}</span>
         <span className="font-mono text-[11px] text-ink/70">{row.requested_version}</span>
         <StateBadge state={row.state} />
-        <span className="break-all font-mono text-[11px] text-ink/70">{row.plugin_key}</span>
+        {origin ? <span className="break-words text-xs text-ink/70">{origin}</span> : null}
       </div>
       <p className="text-xs text-ink/70">
         From library <span className="font-mono">{row.library_id}</span>
@@ -545,7 +548,7 @@ function ConsentRow({
             <fieldset className="space-y-1 sm:col-span-2" disabled={busy}>
               <legend className="text-xs font-medium text-ink/70">What it learns and sends</legend>
               <ConsentScopes
-                pluginName={requested.pluginId ?? row.plugin_key}
+                pluginName={name}
                 scopes={scopeRows}
                 selected={scopes}
                 disabled={busy}

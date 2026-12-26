@@ -1585,6 +1585,7 @@ fn operator_or_admin_routes() -> OpenApiRouter<Arc<AppState>> {
             crate::observability_query::post_observability_query
         ))
         .routes(routes!(crate::observability_query::get_observability_trace))
+        .routes(routes!(crate::plugin_names_api::get_plugin_names))
 }
 
 /// Routes for the operator alone (configuration, plugins, settings, diagnostics, database migration).

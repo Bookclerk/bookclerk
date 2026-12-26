@@ -467,6 +467,29 @@ function storeIcon(id: string): Answer {
   };
 }
 
+/**
+ * The key of a plugin loaded from a folder, as development installs and the
+ * hosted demo run them. No page may show it.
+ *
+ * @param id - The plugin.
+ * @returns Its plugin key.
+ */
+export function folderKey(id: string): string {
+  return `path:file:///opt/bookclerk/plugins/${id}`;
+}
+
+/** Plugin ids and what each is called. */
+const PLUGIN_NAMES: Record<string, string> = {
+  audiobookshelf: "Audiobookshelf",
+  chirp: "Chirp",
+  discord: "Discord",
+  echo: "Echo Books",
+  finished: "Finished",
+  hardcover: "Hardcover",
+  libro: "Libro.fm",
+  "podcast-feed": "Podcast feed",
+};
+
 /** Deliveries in every state the Activity page lists: the plugin, the state, and what differs. */
 const DELIVERIES: [string, string, Record<string, unknown>][] = [
   ["hardcover", "running", {}],
@@ -474,7 +497,10 @@ const DELIVERIES: [string, string, Record<string, unknown>][] = [
   [
     "discord",
     "dead_letter",
-    { attemptCount: 5, errorMessage: "the server refused the message (404)" },
+    {
+      attemptCount: 5,
+      errorMessage: `${folderKey("discord")}: the server refused the message (404)`,
+    },
   ],
   ["podcast-feed", "pending", { hasCheckpoint: true, invocationSequence: 2 }],
   ["finished", "acked", { outcome: "ack" }],
@@ -864,14 +890,19 @@ function workDetail(id: string) {
         listings: [
           {
             id: `l-${b.id}`,
-            plugin_key: b.store,
+            plugin_key: folderKey(b.store),
+            store: b.store,
             marketplace: "us",
             product_id: `p-${b.edition}`,
             url: null,
             holdings: [
               {
                 id: `h-${b.id}`,
-                holder: { kind: "account", plugin_key: b.store, account_id: `robin@${b.store}` },
+                holder: {
+                  kind: "account",
+                  plugin_key: folderKey(b.store),
+                  account_id: `robin@${b.store}`,
+                },
                 entitlement: "purchase",
                 access: "available",
                 purchased_at: ago(b.boughtDaysAgo * DAY),
@@ -896,7 +927,8 @@ function workDetail(id: string) {
     ],
     store_genres: [
       {
-        plugin_key: b.store,
+        plugin_key: folderKey(b.store),
+        store: b.store,
         labels: ["Literature & Fiction > Classics", "Literature & Fiction > Literary Fiction"],
       },
       { plugin_key: null, labels: ["Fiction", "Sea Stories"] },
@@ -1148,8 +1180,8 @@ const PLUGINS = [
     name: "Echo Books",
     version: "0.4.0",
     entrypoints: ["storefront"],
-    plugin_key: "echo",
-    provenance: "platform_bundled",
+    plugin_key: folderKey("echo"),
+    provenance: "local_development",
     display_name: "Echo Books",
     plugin_instance_id: "echo-default",
     is_default: true,
@@ -1164,8 +1196,8 @@ const PLUGINS = [
     name: "Libro.fm",
     version: "0.2.0",
     entrypoints: ["storefront"],
-    plugin_key: "libro",
-    provenance: "platform_bundled",
+    plugin_key: folderKey("libro"),
+    provenance: "local_development",
     plugin_instance_id: "libro-default",
     is_default: true,
     config_revision: 1,
@@ -1304,11 +1336,11 @@ function reportLookup(id: string) {
 /** The storefront's network request, which nobody approved yet. */
 const ECHO_CONSENT = {
   plugin_id: "echo",
-  plugin_key: "echo",
-  provenance: "platform_bundled",
+  plugin_key: folderKey("echo"),
+  provenance: "local_development",
   runtime: "workerd",
   request: {
-    pluginKey: "echo",
+    pluginKey: folderKey("echo"),
     pluginId: "echo",
     entrypoints: ["catalog", "library", "download"],
     scopes: [
@@ -1421,11 +1453,11 @@ const ALLOWED: Record<
  */
 function pluginConsent(id: string) {
   const allowed = ALLOWED[id];
-  if (!allowed) return { ...ECHO_CONSENT, plugin_id: id, plugin_key: id };
+  if (!allowed) return { ...ECHO_CONSENT, plugin_id: id, plugin_key: folderKey(id) };
   const { name, domains, bg = null, fg = null, accent = null } = allowed;
   const request = {
     ...ECHO_CONSENT.request,
-    pluginKey: id,
+    pluginKey: folderKey(id),
     pluginId: id,
     networkMode: domains.length > 0 ? "domains" : "deny",
     domains,
@@ -1434,7 +1466,7 @@ function pluginConsent(id: string) {
   return {
     ...ECHO_CONSENT,
     plugin_id: id,
-    plugin_key: id,
+    plugin_key: folderKey(id),
     request,
     existing: { ...request, approvedAt: "2025-11-03T12:00:00Z" },
     covered: true,
@@ -1574,7 +1606,7 @@ const FACETS: Record<string, (b: Book) => string[]> = {
   author: (b) => [b.authors],
   narrator: (b) => b.narrators.split(", "),
   series: (b) => [b.series ?? ""],
-  source: (b) => [b.store],
+  source: (b) => [folderKey(b.store)],
   publisher: () => ["Quill & Ink Audio"],
   library_tag: () => ["Classics"],
   collection: () => [],
@@ -1608,7 +1640,11 @@ function libraryAnswer(pathname: string, search: string): Answer | undefined {
     for (const value of BOOKS.flatMap((b) => FACETS[facet]?.(b) ?? [])) {
       if (value) counts.set(value, (counts.get(value) ?? 0) + 1);
     }
-    const values = [...counts].map(([value, works]) => ({ value, works }));
+    const values = [...counts].map(([value, works]) => ({
+      value,
+      works,
+      ...(facet === "source" && { store: value.slice(value.lastIndexOf("/") + 1) }),
+    }));
     return { json: { values: values.sort((a, b) => (a.value < b.value ? -1 : 1)) } };
   }
   if (pathname !== "/api/library/works") return undefined;
@@ -1686,7 +1722,7 @@ function observabilityAnswer(body: unknown): Answer {
           : sql.includes("dropped")
             ? []
             : sql.includes("FROM data_points")
-              ? ["libro", "chirp"]
+              ? [folderKey("libro"), folderKey("chirp")]
               : ["INFO", "WARN", "ERROR"];
     const timed = sql.includes("AS added_calls");
     const rows: unknown[][] = [];
@@ -1719,7 +1755,7 @@ function observabilityAnswer(body: unknown): Answer {
           2410.7,
           "error",
           "bookclerk",
-          "libro",
+          folderKey("libro"),
           "9c1e5b7d4e8a9c0f1a2b3c4d5e6f7a8b",
         ],
       ],
@@ -1747,8 +1783,17 @@ function observabilityAnswer(body: unknown): Answer {
     return reply(
       ["time", "dataset", "index1", "blob1", "blob2", "double1", "_sample_interval", "plugin"],
       [
-        [storeTime(4_000), "downloads", "libro", "libro", null, 412_000_000, 1, "libro"],
-        [storeTime(65_000), "downloads", "chirp", "chirp", null, 288_500_000, 4, "chirp"],
+        [storeTime(4_000), "downloads", "libro", "libro", null, 412_000_000, 1, folderKey("libro")],
+        [
+          storeTime(65_000),
+          "downloads",
+          "chirp",
+          "chirp",
+          null,
+          288_500_000,
+          4,
+          folderKey("chirp"),
+        ],
       ],
     );
   }
@@ -1759,9 +1804,9 @@ function observabilityAnswer(body: unknown): Answer {
       [
         storeTime(65_000),
         "ERROR",
-        "scan failed: the store asked to sign in again",
+        `scan failed: plugin ${folderKey("libro")}: the store asked to sign in again`,
         "bookclerk",
-        "libro",
+        folderKey("libro"),
         "9c1e5b7d4e8a9c0f1a2b3c4d5e6f7a8b",
       ],
       [
@@ -1769,7 +1814,7 @@ function observabilityAnswer(body: unknown): Answer {
         "WARN",
         "retrying the library page after 2 s",
         "bookclerk",
-        "libro",
+        folderKey("libro"),
         null,
       ],
     ],
@@ -1833,10 +1878,17 @@ function observabilityTrace(): Answer {
             "2b3c4d5e6f708192",
             "00f067aa0ba902b7",
             "plugin call libro.lookup",
-            "libro",
+            folderKey("libro"),
             "error",
           ),
-          span(60, 88, "3c4d5e6f708192a3", "2b3c4d5e6f708192", "fetch libro.fm", "libro"),
+          span(
+            60,
+            88,
+            "3c4d5e6f708192a3",
+            "2b3c4d5e6f708192",
+            "fetch libro.fm",
+            folderKey("libro"),
+          ),
         ],
         truncated: false,
       },
@@ -1848,7 +1900,7 @@ function observabilityTrace(): Answer {
             "WARN",
             "lookup took longer than its deadline",
             "bookclerk",
-            "libro",
+            folderKey("libro"),
             "2b3c4d5e6f708192",
             SAMPLE_TRACE,
           ],
@@ -2243,12 +2295,22 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         },
       ],
     }),
+    "GET /api/plugins/names": () => ({
+      json: {
+        names: Object.fromEntries(
+          Object.entries(PLUGIN_NAMES).flatMap(([id, name]) => [
+            [id, name],
+            [folderKey(id), name],
+          ]),
+        ),
+      },
+    }),
     "GET /api/events/deliveries": () => ({
-      json: DELIVERIES.map(([pluginId, state, more]) => ({
-        id: `evt-${pluginId}:${pluginId}`,
-        eventId: `evt-${pluginId}`,
-        pluginId,
-        queueName: pluginId,
+      json: DELIVERIES.map(([plugin, state, more]) => ({
+        id: `evt-${plugin}:${folderKey(plugin)}`,
+        eventId: `evt-${plugin}`,
+        pluginId: folderKey(plugin),
+        queueName: folderKey(plugin),
         state,
         attemptCount: 1,
         leaseGeneration: 1,
@@ -2272,7 +2334,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
           {
             account_id: "robin@echo",
             source: "echo",
-            plugin_key: "echo",
+            plugin_key: folderKey("echo"),
             label: "Robin",
             connection_status: "active",
             source_enabled: true,
@@ -2299,7 +2361,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
           {
             account_id: "robin@libro",
             source: "libro",
-            plugin_key: "libro",
+            plugin_key: folderKey("libro"),
             label: null,
             connection_status: "revoked",
             source_enabled: true,
@@ -3505,7 +3567,7 @@ export const SCENARIOS = {
         consents: [
           {
             library_id: "lib-maple",
-            plugin_key: "echo",
+            plugin_key: folderKey("echo"),
             requested_version: "0.4.0",
             requested_grant: {
               pluginId: "echo",

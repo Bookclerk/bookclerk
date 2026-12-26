@@ -8770,6 +8770,123 @@
         "x-bookclerk-access": "The operator, or a signed-in Administrator, Owner or user allowed to acquire."
       }
     },
+    "/api/plugins/names": {
+      "get": {
+        "tags": [
+          "Plugins"
+        ],
+        "summary": "Lists the names of the plugins installed into the library or in this\nnode's plugin folders, to show in place of the plugin keys and instance\nids that jobs, deliveries and observability records carry. An uninstalled\nplugin keeps the name of its last version. A plugin that is only in\nanother node's folders has no entry for its key.",
+        "operationId": "get_plugin_names",
+        "responses": {
+          "200": {
+            "description": "Every installed plugin's name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginNamesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the credential is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller's role does not allow this route. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or a signed-in Administrator, Owner or user allowed to acquire."
+      }
+    },
     "/api/status/media": {
       "get": {
         "tags": [
@@ -81051,6 +81168,14 @@
             "description": "The value, as `value` of `GET /api/library/works` takes it. For\n`genre`, the vocabulary concept's name.",
             "example": "Science Fiction"
           },
+          "store": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For `source`: the store's plugin id, to show in place of `value`, which\nis the plugin's key and may hold a folder's path.",
+            "example": null
+          },
           "works": {
             "type": "integer",
             "format": "int64",
@@ -93678,6 +93803,29 @@
               "$ref": "#/components/schemas/OfferedModelView"
             },
             "description": "Every offered model, ascending by id."
+          }
+        }
+      },
+      "PluginNamesResponse": {
+        "type": "object",
+        "description": "Body of `GET /api/plugins/names`.",
+        "required": [
+          "names"
+        ],
+        "properties": {
+          "names": {
+            "type": "object",
+            "description": "Names by what a record may refer to the plugin by: its plugin key,\nits id, or the id of one of its instances.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            },
+            "example": {
+              "audible": "Audible",
+              "path:file:///opt/bookclerk/plugins/audible": "Audible"
+            }
           }
         }
       },

@@ -229,6 +229,7 @@ export const NAV: NavSpec[] = [
       "adr/README",
       "adr/plugin-capabilities-v3",
       "adr/plugin-workers-rpc-workerd",
+      "adr/linux-jail-kernels",
       "adr/first-party-identity",
       "adr/plugin-oidc-clients",
       "adr/sql-database-contract",

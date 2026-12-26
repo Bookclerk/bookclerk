@@ -2,6 +2,7 @@ import { normalizeThemePreference, type ThemePreference } from "@/lib/theme";
 import { coversSettled } from "@/lib/coverLoads";
 import { createLookupBatcher } from "@/lib/lookupBatcher";
 import { clearLookupCaches, createLookupCache, lookupGeneration } from "@/lib/lookupCache";
+import type { PluginNames } from "@/lib/pluginNames";
 import { announceSessionChange } from "@/lib/sessionSync";
 import { parseInboxPage, type InboxPageView } from "@/lib/notifications";
 import { languageName } from "@/lib/recording";
@@ -181,6 +182,8 @@ export const MAX_WORKS_FILTER_VALUES = 40;
 export interface FacetValue {
   /** The value, as {@link WorksQuery.value} takes it; for `genre`, the concept's name. */
   value: string;
+  /** For `source`: the store's id, shown in place of `value`, a plugin key. */
+  store?: string;
   /** How many held works have it. */
   works: number;
   /** For `genre`: the vocabulary concept's id (also a valid {@link WorksQuery.value}). */
@@ -3764,6 +3767,18 @@ export interface LibraryStatusResponse extends NodesResponse {
 export async function fetchLibraryStatus(): Promise<LibraryStatusResponse> {
   const res = await fetch("/api/library-status", { credentials: "include" });
   return parseJson(res);
+}
+
+/**
+ * What each plugin is called, by whatever a job, a delivery or a stored
+ * record may refer to it by: its plugin key, its id or an instance's id.
+ *
+ * @returns The names of the plugins installed on this branch.
+ */
+export async function fetchPluginNames(): Promise<PluginNames> {
+  const res = await fetch("/api/plugins/names", { credentials: "include" });
+  const { names } = await parseJson<{ names: Record<string, string> }>(res);
+  return new Map(Object.entries(names));
 }
 
 /** One cell of an observability answer: text (times are RFC 3339 UTC), a number, a boolean or null. */
