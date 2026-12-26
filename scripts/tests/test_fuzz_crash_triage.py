@@ -47,6 +47,8 @@ def _load() -> ModuleType:
 
 
 triage = _load()
+sys.path.insert(0, str(ROOT / "scripts"))
+import fuzz_shard  # noqa: E402
 
 # A real libFuzzer + AddressSanitizer report of a Rust panic raised from a
 # fuzz target (an oracle failure), recorded from the run-fuzzers image.
@@ -496,12 +498,92 @@ class WorkflowTest(unittest.TestCase):
         hand_over = next(s for s in jobs["triage"]["steps"] if s.get("id") == "seal")
         self.assertIn("--kind fuzz-crashes", hand_over["run"])
         for step in jobs["file"]["steps"][-2:]:
-            self.assertIn("needs.triage.result == 'success' && github.ref == 'refs/heads/main'", step["if"])
+            self.assertIn("github.ref == 'refs/heads/main'", step["if"])
+
+    def test_every_shard_is_fuzzed_triaged_and_pruned(self) -> None:
+        """The jobs that split the targets agree on the split, and no shard's crashes are dropped."""
+        jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "cflite-batch.yml").read_text(encoding="utf-8"))["jobs"]
+        sharded = {name for name, job in jobs.items() if "CFL_EXTRA_FUZZ_SHARD" in json.dumps(job)}
+        self.assertEqual(sharded, {"batch", "triage", "prune"})
+        shards = jobs["batch"]["strategy"]["matrix"]["shard"]
+        count = len(shards)
+        self.assertEqual(shards, list(range(1, count + 1)))
+        for name in sharded:
+            self.assertEqual(jobs[name]["strategy"]["matrix"]["shard"], shards, name)
+            self.assertEqual(jobs[name]["env"]["CFL_EXTRA_FUZZ_SHARD"], f"${{{{ matrix.shard }}}}/{count}", name)
+            self.assertIn(f"shard ${{{{ matrix.shard }}}}/{count}", jobs[name]["name"])
+        for name, output in (("batch", "crashes"), ("triage", "report")):
+            self.assertEqual(
+                jobs[name]["outputs"],
+                {f"{output}-{i}": f"${{{{ matrix.shard == {i} && steps.seal.outputs.id || '' }}}}" for i in shards},
+            )
+        file_job = jobs["file"]
+        for i in shards:
+            self.assertIn(f"needs.triage.outputs.report-{i} != ''", file_job["if"])
+        read_back = next(step for step in file_job["steps"] if step.get("name") == "Read back the triage output")
+        self.assertIn(f"for shard in {' '.join(map(str, shards))}; do", read_back["run"])
+        # One shard's failure never keeps another's crashes unsealed or unfiled.
+        for step in file_job["steps"][2:]:
+            self.assertIn("!cancelled()", step["if"], step["name"])
+            self.assertNotIn("needs.triage.result", step["if"], step["name"])
+        for name in ("Read back the triage output", "Seal triage output", "File new crashes"):
+            run = next(step["run"] for step in file_job["steps"] if step.get("name") == name)
+            self.assertIn("|| status=1", run)
+            self.assertTrue(run.rstrip().endswith('exit "$status"'), name)
+        # Each shard hands crashes over twice and stores one triage report; a
+        # second run the same day must fit under the collector's caps too.
+        kinds = (ROOT / "tools" / "diagnostics-collector" / "sealed-reports.ts").read_text(encoding="utf-8")
+        cap = int(re.search(r'label: "Fuzz crashes.*?dailyUploads: (\d+)', kinds, re.DOTALL).group(1))
+        self.assertGreaterEqual(cap, 2 * 2 * count)
+
+    def test_the_build_drops_what_filled_the_disk(self) -> None:
+        """Coverage needs no debug info and no second copy of its build tree."""
+        build = (ROOT / ".clusterfuzzlite" / "build.sh").read_text(encoding="utf-8")
+        coverage = build.split('if [ "$SANITIZER" = coverage ]; then', 1)[1].split("\nelse\n", 1)[0]
+        self.assertIn("CARGO_INCREMENTAL=0 cargo build --bins", coverage)
+        self.assertIn("-C debuginfo=0", coverage)
+        self.assertNotIn("cargo fuzz build", coverage)
+        self.assertIn('fuzz_shard.py --manifest Cargo.toml --shard "$CFL_EXTRA_FUZZ_SHARD"', build)
 
     def test_timeout_inputs_are_kept(self) -> None:
         """ClusterFuzzLite drops timeout inputs unless told to keep them."""
         action = (CFLITE_ACTIONS / "private-run" / "action.yml").read_text(encoding="utf-8")
         self.assertIn('REPORT_TIMEOUTS: "True"', action)
+
+
+class FuzzShardTest(unittest.TestCase):
+    """``scripts/fuzz_shard.py`` on the checked-in manifest, checked with a TOML parser."""
+
+    MANIFEST = (ROOT / "fuzz" / "Cargo.toml").read_text(encoding="utf-8")
+
+    def test_shards_cover_every_target_once(self) -> None:
+        whole = tomllib.loads(self.MANIFEST)
+        names = sorted(entry["name"] for entry in whole["bin"])
+        for count in (1, 2, 3, 7):
+            seen: list[str] = []
+            sizes = []
+            for index in range(1, count + 1):
+                keep = fuzz_shard.shard_targets(fuzz_shard.target_names(self.MANIFEST), index, count)
+                narrowed = tomllib.loads(fuzz_shard.narrow(self.MANIFEST, set(keep)))
+                self.assertEqual(sorted(entry["name"] for entry in narrowed["bin"]), keep)
+                self.assertEqual({k: v for k, v in narrowed.items() if k != "bin"}, {k: v for k, v in whole.items() if k != "bin"})
+                self.assertTrue(all(entry in whole["bin"] for entry in narrowed["bin"]))
+                seen += keep
+                sizes.append(len(keep))
+            self.assertEqual(sorted(seen), names)
+            self.assertLessEqual(max(sizes) - min(sizes), 1)
+
+    def test_bad_shards_change_nothing(self) -> None:
+        for text in ("", "0/3", "4/3", "1/33", "1", "1/3/3", "-1/3", " 1/3", "1/3\n", "1/03", "a/b"):
+            with self.assertRaises(ValueError, msg=text):
+                fuzz_shard.parse_shard(text)
+        self.assertEqual(fuzz_shard.parse_shard("2/3"), (2, 3))
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp, "Cargo.toml")
+            manifest.write_text('[[bin]]\nname = "one"\n', encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(fuzz_shard.main(["--manifest", str(manifest), "--shard", "2/2"]), 2)
+            self.assertEqual(manifest.read_text(encoding="utf-8"), '[[bin]]\nname = "one"\n')
 
 
 class RouteAndRenderTest(unittest.TestCase):
@@ -548,6 +630,25 @@ class RouteAndRenderTest(unittest.TestCase):
             Path(tmp, "findings.json").write_text("[]")
             self.assertEqual(triage.main(["meta", "--triage", tmp, "--out", str(out)]), 0)
             self.assertEqual(json.loads(out.read_text()), {"actionable": True, "retires": False})
+
+    def test_a_shard_left_untried_keeps_the_runs_crashes(self) -> None:
+        """Any shard's triage report retires the crashes of the whole run."""
+        with tempfile.TemporaryDirectory() as tmp:
+            run, out = Path(tmp, "run"), Path(tmp, "meta.json")
+            for shard in ("1", "2"):
+                (run / shard).mkdir(parents=True)
+                (run / shard / "findings.json").write_text("[]")
+            argv = ["meta", "--triage", str(run / "1"), "--run", str(run), "--out", str(out)]
+            self.assertEqual(triage.main(argv), 0)
+            self.assertEqual(json.loads(out.read_text()), {"actionable": False})
+            # The other shard's crashes had no binary, then sent nothing at all.
+            (run / "2" / triage.UNEVALUATED).write_text("1\n")
+            self.assertEqual(triage.main(argv), 0)
+            self.assertEqual(json.loads(out.read_text()), {"actionable": False, "retires": False})
+            for path in (run / "2").iterdir():
+                path.unlink()
+            self.assertEqual(triage.main(argv), 0)
+            self.assertEqual(json.loads(out.read_text()), {"actionable": False, "retires": False})
 
     def test_a_crash_without_a_binary_is_marked_unevaluated(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

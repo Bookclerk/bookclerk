@@ -10,9 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
 import random
-import subprocess
 import sys
 import tempfile
 import tomllib
@@ -22,6 +20,7 @@ from types import ModuleType
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
 
 
 def _load() -> ModuleType:
@@ -71,75 +70,32 @@ class ParseTest(unittest.TestCase):
             self.assertEqual([len(p) for p in parsed], [min(len(e), mr.MAX_LINE) for e in expected])
 
 
-DIFF = """\
-diff --git a/crates/a/src/lib.rs b/crates/a/src/lib.rs
---- a/crates/a/src/lib.rs
-+++ b/crates/a/src/lib.rs
-@@ -1 +1 @@
--const X: u32 = 1;
-+const X: u32 = 2;
-diff --git a/crates/b/src/api.rs b/crates/b/src/api.rs
---- a/crates/b/src/api.rs
-+++ b/crates/b/src/api.rs
-@@ -3 +3 @@
--    a < b
-+    a <= b
-diff --git a/crates/c/src/gone.rs b/crates/c/src/gone.rs
---- a/crates/c/src/gone.rs
-+++ /dev/null
-@@ -1 +0,0 @@
--fn f() {}
-diff --git a/docs/x.md b/docs/x.md
---- a/docs/x.md
-+++ b/docs/x.md
-@@ -1 +1 @@
--a
-+b
-"""
+PATH = "crates/a/src/lib.rs"
 
 
-class WidenTest(unittest.TestCase):
-    """Changed Rust files the diff gave no mutant are mutated whole."""
+def plan_of(jobs: int = 1, *, which: str = "changed", widened: list[str] | None = None) -> dict:
+    """A run's ``plan.json``: one package per job, ``a`` with two functions."""
+    return {
+        "pass": which,
+        "functions": {"a": {PATH: {"f": 1, "g": 1}}},
+        "state": {"security": {}},
+        "jobs": [[{"package": "abc"[n], "mutants": ["m"]}] * 2 for n in range(jobs)],
+        "widened": widened or [],
+    }
 
-    def test_changed_rust_files(self) -> None:
-        self.assertEqual(mr.changed_rust_files(DIFF), ["crates/a/src/lib.rs", "crates/b/src/api.rs"])
-        self.assertEqual(mr.changed_rust_files(DIFF + DIFF), ["crates/a/src/lib.rs", "crates/b/src/api.rs"])
 
-    def test_files_without_a_mutant_are_widened(self) -> None:
-        listed = "crates/b/src/api.rs:3:7: replace <= with > in f\n"
-        self.assertEqual(mr.files_to_widen(DIFF, listed), ["crates/a/src/lib.rs"])
-        self.assertEqual(mr.files_to_widen(DIFF, ""), ["crates/a/src/lib.rs", "crates/b/src/api.rs"])
-        both = listed + "crates/a/src/lib.rs:9:1: replace g -> u32 with 0\n"
-        self.assertEqual(mr.files_to_widen(DIFF, both), [])
+#: The state after a run that left ``g`` untested.
+WAITING = {"waiting": {PATH: {"base": "a" * 40, "done": ["f"]}}, "security": {}}
 
-    def test_widen_command(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            diff, listed = Path(tmp) / "pr.diff", Path(tmp) / "listed.txt"
-            diff.write_text(DIFF, encoding="utf-8")
-            listed.write_text("crates/b/src/api.rs:3:7: replace <= with > in f\n", encoding="utf-8")
-            with mock.patch("sys.stdout") as stdout:
-                self.assertEqual(mr.main(["widen", "--diff", str(diff), "--listed", str(listed)]), 0)
-        self.assertEqual("".join(c.args[0] for c in stdout.write.call_args_list), "crates/a/src/lib.rs\n")
 
-    def test_widened_files_are_named_when_mutated(self) -> None:
-        out = mr.Results()
-        out.mutants[Outcome.CAUGHT] = ["crates/a/src/lib.rs:9:1: replace g -> u32 with 0"]
-        text = mr.render(out, mr.Run.CLEAN, stopped=None, widened=["crates/a/src/lib.rs", "crates/a/tests/t.rs"])
-        self.assertIn("the functions in them were mutated instead", text)
-        self.assertNotIn("mutants, more than one run tests", text)
-        self.assertIn("- `crates/a/src/lib.rs`", text)
-        # A widened file that yielded no mutant (a test file) is not named.
-        self.assertNotIn("tests/t.rs", text)
-        self.assertNotIn("functions in them", mr.render(out, mr.Run.CLEAN, stopped=None))
-        # The note counts the widened mutants that ran, not those admitted
-        # (an unviable one, or one a stopped run never reached, did not run).
-        out.mutants[Outcome.UNVIABLE] = ["crates/a/src/lib.rs:12:1: replace h with ()"]
-        out.mutants[Outcome.MISSED] = ["crates/b/src/api.rs:3:7: replace <= with > in f"]
-        sampled = mr.render(out, mr.Run.CLEAN, stopped=None, widened=["crates/a/src/lib.rs"], sample=mr.Sample(300, 15))
-        self.assertIn("including any not listed, hold 300 mutants", sampled)
-        self.assertIn("so 1 spread across them were tested", sampled)
-        everything = mr.render(out, mr.Run.CLEAN, stopped=None, widened=["crates/a/src/lib.rs"], sample=mr.Sample(9, 9))
-        self.assertNotIn("hold 9 mutants", everything)
+def job(found: object, run: object, stopped: object = None, number: int = 0) -> object:
+    """One job of a run."""
+    return mr.Job(number, ["abc"[number]], found, [("abc"[number], run)] if stopped is None else [], stopped, ended=True)
+
+
+def render(found: object, run: object, stopped: object = None) -> str:
+    """The summary of a run with one job."""
+    return mr.render([job(found, run, stopped)], plan_of(), WAITING)
 
 
 class IssueTest(unittest.TestCase):
@@ -173,41 +129,69 @@ class ScoreTest(unittest.TestCase):
 
 
 class RenderTest(unittest.TestCase):
-    """The summary reports the score, the counts and the missed mutants."""
+    """The summary reports the score, the counts, the missed mutants and what still waits."""
 
     def test_missed_mutants_are_listed(self) -> None:
         out = mr.Results()
         out.mutants[Outcome.CAUGHT] = [CAUGHT] * 3
         out.mutants[Outcome.MISSED] = [MISSED]
-        text = mr.render(out, mr.Run.MISSED, stopped=None)
-        self.assertIn("**75%** of the 4 mutants", text)
+        text = render(out, mr.Run.MISSED)
+        self.assertTrue(text.startswith("## Mutation testing (Rust)\n"))
+        self.assertIn("**75%** of 4 mutants", text)
         self.assertIn("| 3 | 1 | 0 | 0 |", text)
         self.assertIn(f"- `{MISSED}`", text)
-        self.assertIn("Daily run", text)
-        self.assertNotIn("time limit", text)
+        self.assertIn("Packages tested: `a`.", text)
+        self.assertNotIn("[!NOTE]", text)
+
+    def test_jobs_are_added_up(self) -> None:
+        jobs = [job(results(caught=1, missed=1), mr.Run.MISSED), job(results(caught=2), mr.Run.ERROR, mr.Stop.LOW_DISK, 1), job(mr.Results(), mr.Run.BASELINE_FAILED, None, 2)]
+        text = mr.render(jobs, plan_of(3), WAITING)
+        self.assertIn("| 3 | 1 | 0 | 0 |", text)
+        self.assertIn("Packages tested: `a`, `b`, `c`.", text)
+        self.assertNotIn("Job 0", text)
+        self.assertIn(f"> [!NOTE]\n> Job 1: {mr.STOP_NOTES[mr.Stop.LOW_DISK]}\n>\n> Job 2: Without any mutant, `c` failed to build", text)
 
     def test_long_lists_are_cut(self) -> None:
-        text = mr.render(results(missed=mr.MAX_LISTED + 7), mr.Run.MISSED, stopped=mr.Stop.TIME_LIMIT)
-        self.assertEqual(text.count("\n- `"), mr.MAX_LISTED)
+        text = render(results(missed=mr.MAX_MISSED + 7), mr.Run.MISSED)
+        self.assertEqual(text.count("\n- `"), mr.MAX_MISSED)
         self.assertIn("and 7 more", text)
-        self.assertIn("time limit", text)
+
+    def test_widened_files_are_named(self) -> None:
+        text = mr.render([job(results(caught=1), mr.Run.CLEAN)], plan_of(widened=[PATH]), WAITING)
+        self.assertIn(f"a few of the functions in them were mutated instead:\n\n- `{PATH}`\n", text)
+        self.assertNotIn("functions in them", render(results(caught=1), mr.Run.CLEAN))
 
     def test_other_states(self) -> None:
-        self.assertIn("failed to build or its tests failed", mr.render(mr.Results(), mr.Run.BASELINE_FAILED, stopped=None))
-        self.assertIn("did not finish", mr.render(mr.Results(), mr.Run.ERROR, stopped=None))
-        self.assertIn("No mutants to test", mr.render(mr.Results(), mr.Run.CLEAN, stopped=None))
-        only_unviable = mr.render(results(unviable=2), mr.Run.CLEAN, stopped=None)
+        self.assertIn("failed to build or its tests failed", render(mr.Results(), mr.Run.BASELINE_FAILED))
+        self.assertIn("did not finish", render(mr.Results(), mr.Run.ERROR))
+        self.assertIn("No mutants to test", mr.render([], plan_of(0), WAITING))
+        only_unviable = render(results(unviable=2), mr.Run.CLEAN)
         self.assertIn("| 0 | 0 | 0 | 2 |", only_unviable)
         self.assertNotIn("%**", only_unviable)
 
     def test_an_error_after_partial_results_is_flagged(self) -> None:
-        partial = mr.render(results(caught=1), mr.Run.ERROR, stopped=None)
-        self.assertIn("**100%**", partial)
-        self.assertIn("results are incomplete", partial)
-        # The time-limit note already explains a stopped run.
-        stopped = mr.render(results(caught=1), mr.Run.ERROR, stopped=mr.Stop.TIME_LIMIT)
-        self.assertNotIn("results are incomplete", stopped)
-        self.assertNotIn("results are incomplete", mr.render(results(caught=1), mr.Run.CLEAN, stopped=None))
+        self.assertIn("results are incomplete", render(results(caught=1), mr.Run.ERROR))
+        self.assertNotIn("results are incomplete", render(results(caught=1), mr.Run.CLEAN))
+        # A stop note already explains a stopped run.
+        self.assertEqual(set(mr.STOP_NOTES), set(mr.Stop))
+        for stop, needle in ((mr.Stop.TIME_LIMIT, "time limit"), (mr.Stop.LOW_DISK, "disk space"), (mr.Stop.LOW_MEMORY, "memory")):
+            text = render(results(caught=1), mr.Run.ERROR, stop)
+            self.assertIn(f"> Job 0: {mr.STOP_NOTES[stop]}", text)
+            self.assertIn(needle, text)
+            self.assertNotIn("results are incomplete", text)
+
+    def test_what_still_waits(self) -> None:
+        self.assertIn("1 changed functions in 1 files still wait", render(results(caught=1), mr.Run.CLEAN))
+        self.assertIn("0 changed functions in 0 files", mr.render([], plan_of(0), {"waiting": {}, "security": {}}))
+        security = mr.render([], plan_of(0, which="security"), {"waiting": {}, "security": {PATH: ["f"]}})
+        self.assertTrue(security.startswith("## Mutation testing (Rust, security pass)\n"))
+        self.assertIn("has tested 1 of 2 functions", security)
+        # An empty table is a finished round only when there was one.
+        plan, empty = plan_of(which="security"), {"waiting": {}, "security": {}}
+        self.assertIn("has tested 0 of 2 functions", mr.render([job(mr.Results(), mr.Run.BASELINE_FAILED)], plan, empty))
+        self.assertIn("starts over", mr.render([job(results(caught=1), mr.Run.CLEAN)], plan, empty))
+        plan["state"]["security"] = {PATH: ["f"]}
+        self.assertIn("starts over", mr.render([], plan, empty))
 
     def test_backticks_stay_in_code(self) -> None:
         self.assertEqual(mr._code("a"), "`a`")
@@ -216,195 +200,80 @@ class RenderTest(unittest.TestCase):
 
 
 class MainTest(unittest.TestCase):
-    """The script reads a ``mutants.out`` directory and appends to the summary file."""
+    """The script reads each job's folder and appends to the summary file."""
+
+    def run_main(self, root: Path, jobs: int, *extra: str) -> tuple[int, str]:
+        """Run ``main`` on ``root/results`` and return its exit code and output."""
+        (root / "plan.json").write_text(json.dumps(plan_of(jobs)), encoding="utf-8")
+        (root / "state.json").write_text(json.dumps(WAITING), encoding="utf-8")
+        argv = ["--plan", str(root / "plan.json"), "--results", str(root / "results"), "--state", str(root / "state.json"), "--summary", "", *extra]
+        with mock.patch("sys.stdout") as stdout:
+            code = mr.main(argv)
+        return code, "".join(c.args[0] for c in stdout.write.call_args_list)
+
+    @staticmethod
+    def write_job(root: Path, number: int, code: str, batches: list[tuple[int | None, dict[str, str]]], stopped: str = "") -> None:
+        """Write a job's folder as the workflow does, from each batch's exit code and lists."""
+        folder = root / "results" / f"mutants-rust-{number}"
+        folder.mkdir(parents=True)
+        (folder / "code").write_text(code + "\n", encoding="utf-8")
+        if stopped:
+            (folder / "stopped").write_text(stopped + "\n", encoding="utf-8")
+        entries = [{"batch": n, "package": "abc"[number], "code": batch} for n, (batch, _) in enumerate(batches)]
+        (folder / "batches.json").write_text(json.dumps(entries), encoding="utf-8")
+        for n, (_, lists) in enumerate(batches):
+            (folder / str(n) / "mutants.out").mkdir(parents=True)
+            for name, text in lists.items():
+                (folder / str(n) / "mutants.out" / f"{name}.txt").write_text(text + "\n", encoding="utf-8")
 
     def test_end_to_end(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "mutants.out"
-            out.mkdir()
-            (out / "missed.txt").write_text(MISSED + "\n", encoding="utf-8")
-            (out / "caught.txt").write_text(CAUGHT + "\n", encoding="utf-8")
-            summary = Path(tmp) / "summary.md"
+            root = Path(tmp)
+            self.write_job(root, 0, "0", [(2, {"missed": MISSED}), (0, {"caught": CAUGHT})])
+            self.write_job(root, 1, "0", [(0, {"caught": CAUGHT})])
+            summary, issue = root / "summary.md", root / "issue.md"
             summary.write_text("before\n", encoding="utf-8")
-            with mock.patch("sys.stdout"):
-                self.assertEqual(mr.main(["--out", str(out), "--exit-code", "2", "--summary", str(summary)]), 0)
-            text = summary.read_text(encoding="utf-8")
-            self.assertTrue(text.startswith("before\n## Mutation testing (Rust)"))
-            self.assertIn("**50%** of the 2 mutants", text)
+            code, text = self.run_main(root, 2, "--summary", str(summary), "--issue", str(issue))
+            self.assertEqual(code, 0)
+            self.assertIn("**67%** of 3 mutants", text)
+            self.assertEqual(summary.read_text(encoding="utf-8"), "before\n" + text)
+            self.assertEqual(issue.read_text(encoding="utf-8"), text)
 
-    def test_missing_directory_reports_an_error(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp, mock.patch("sys.stdout") as stdout:
-            # The range was not tested: the run fails so the next one retries it.
-            self.assertEqual(mr.main(["--out", str(Path(tmp) / "none"), "--exit-code", "1", "--summary", ""]), 1)
-        self.assertIn("did not finish", "".join(c.args[0] for c in stdout.write.call_args_list))
+    def test_untested_packages_fail_the_run(self) -> None:
+        cases = (("0", 4, "Without any mutant, `b` failed"), ("0", 1, "cargo-mutants did not finish `b`"), ("137", None, "The job did not finish"), ("1", 0, "The job did not finish"))
+        for code, batch, note in cases:
+            with self.subTest(note), tempfile.TemporaryDirectory() as tmp:
+                self.write_job(Path(tmp), 0, "0", [(0, {"caught": CAUGHT})])
+                self.write_job(Path(tmp), 1, code, [(batch, {})])
+                result, text = self.run_main(Path(tmp), 2)
+                self.assertEqual(result, 1)
+                self.assertIn(f"> Job 1: {note}", text)
+                self.assertIn("| 1 | 0 | 0 | 0 |", text)
+
+    def test_a_job_without_results_fails_the_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            result, text = self.run_main(Path(tmp), 1)
+        self.assertEqual(result, 1)
+        self.assertIn("> Job 0: The job did not finish", text)
+
+    def test_a_stopped_job_does_not(self) -> None:
+        for stop in mr.Stop:
+            with self.subTest(stop), tempfile.TemporaryDirectory() as tmp:
+                self.write_job(Path(tmp), 0, "124", [(0, {"caught": CAUGHT}), (None, {"caught": CAUGHT})], stop.value)
+                result, text = self.run_main(Path(tmp), 1)
+                self.assertEqual(result, 0)
+                self.assertIn("| 2 | 0 | 0 | 0 |", text)
 
     def test_usable(self) -> None:
-        self.assertTrue(mr.usable(mr.Run.CLEAN, None))
-        self.assertTrue(mr.usable(mr.Run.MISSED, None))
-        self.assertTrue(mr.usable(mr.Run.TIMEOUTS, None))
-        self.assertFalse(mr.usable(mr.Run.BASELINE_FAILED, None))
-        self.assertFalse(mr.usable(mr.Run.ERROR, None))
-        # Stopped at the time limit, or before the runner ran out of disk or
-        # memory (SIGINT reads as an error): what it tested stands.
-        for stop in mr.Stop:
-            self.assertTrue(mr.usable(mr.Run.ERROR, stop))
-
-    def test_stop_notes_name_the_reason(self) -> None:
-        self.assertEqual(set(mr.STOP_NOTES), set(mr.Stop))
-        for stop, needle in ((mr.Stop.TIME_LIMIT, "time limit"), (mr.Stop.LOW_DISK, "disk space"), (mr.Stop.LOW_MEMORY, "memory")):
-            text = mr.render(results(caught=1), mr.Run.ERROR, stopped=stop)
-            self.assertIn(f"> {mr.STOP_NOTES[stop]}", text)
-            self.assertIn(needle, text)
-            self.assertNotIn("results are incomplete", text)
-
-    def test_stopped_flag(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "mutants.out"
-            out.mkdir()
-            (out / "caught.txt").write_text(CAUGHT + "\n", encoding="utf-8")
-            cases = (([], 1, None), (["--stopped"], 0, mr.Stop.TIME_LIMIT), (["--stopped", "low-disk"], 0, mr.Stop.LOW_DISK), (["--stopped", "low-memory"], 0, mr.Stop.LOW_MEMORY))
-            for extra, code, stop in cases:
-                with self.subTest(extra=extra), mock.patch("sys.stdout") as stdout:
-                    self.assertEqual(mr.main(["--out", str(out), "--exit-code", "130", "--summary", "", *extra]), code)
-                    text = "".join(c.args[0] for c in stdout.write.call_args_list)
-                    for other in mr.Stop:
-                        (self.assertIn if other is stop else self.assertNotIn)(mr.STOP_NOTES[other], text)
-            with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
-                mr.main(["--out", str(out), "--exit-code", "130", "--stopped", "tired"])
+        for run in mr.Run:
+            self.assertEqual(mr.usable(run, None), run not in (mr.Run.BASELINE_FAILED, mr.Run.ERROR))
+            for stop in mr.Stop:
+                self.assertTrue(mr.usable(run, stop))
 
 
 def names_of(job: dict) -> list[str | None]:
     """The job's step names, in order."""
     return [s.get("name") for s in job["steps"]]
-
-
-def listing(*spans: tuple[str, int, int]) -> str:
-    """A ``cargo mutants --list --json`` listing of mutants with these spans."""
-    return json.dumps(
-        [{"file": path, "name": f"{path}:{start}:1: m", "span": {"start": {"line": start, "column": 1}, "end": {"line": end, "column": 9}}} for path, start, end in spans]
-    )
-
-
-class SampleTest(unittest.TestCase):
-    """Widened files' mutants are marked line by line, within the budget."""
-
-    LISTED = listing(*(("crates/a/src/lib.rs", line, line) for line in range(1, 11)))
-
-    def test_within_budget_every_line_is_marked(self) -> None:
-        lines, sample = mr.sample_lines(self.LISTED, budget=10, seed=7)
-        self.assertEqual(lines, {"crates/a/src/lib.rs": list(range(1, 11))})
-        self.assertEqual(sample, mr.Sample(10, 10))
-
-    def test_past_the_budget_a_rotating_spread_is_marked(self) -> None:
-        picks = []
-        for seed in range(3):
-            lines, sample = mr.sample_lines(self.LISTED, budget=4, seed=seed)
-            self.assertEqual(sample, mr.Sample(10, 4))
-            picks.append(lines["crates/a/src/lib.rs"])
-        self.assertEqual(picks[0], [1, 4, 7, 10])
-        self.assertNotEqual(picks[0], picks[1])
-
-    def test_a_small_file_is_not_crowded_out(self) -> None:
-        """Each widened file gets a line, however many mutants the others hold."""
-        spans = [("big.rs", line, line) for line in range(1, 101)] + [("small.rs", 5, 5)]
-        for seed in range(150):
-            lines, sample = mr.sample_lines(listing(*spans), budget=15, seed=seed)
-            self.assertEqual(lines.get("small.rs"), [5], seed)
-            self.assertEqual(sample, mr.Sample(101, 15))
-
-    def test_shared_spans_count_against_the_budget(self) -> None:
-        """Regression: body replacements span their function, so one line admits all of them."""
-        functions = [("f.rs", 10 * i + 1, 10 * i + 9) for i in range(15)]
-        spans = [s for f in functions for s in (f, f)] + [("f.rs", start + 3, start + 3) for _, start, _ in functions]
-        for budget in (1, 5, 15, 29):
-            for seed in range(4):
-                lines, sample = mr.sample_lines(listing(*spans), budget=budget, seed=seed)
-                admitted = sum(1 for path, start, end in spans if any(start <= line <= end for line in lines.get(path, [])))
-                self.assertEqual(sample.tested, admitted)
-                self.assertEqual(sample.total, 45)
-                # A function's line admits at least its two body replacements
-                # and the operator on it; below that, the smallest line still runs.
-                self.assertLessEqual(admitted, max(budget, 3))
-                self.assertGreater(admitted, 0)
-
-    def test_fuzz_admitted_matches_an_independent_count(self) -> None:
-        rng = random.Random(575)
-        for _ in range(300):
-            spans = []
-            for _ in range(rng.randrange(0, 30)):
-                start = rng.randrange(1, 40)
-                spans.append((rng.choice(["a.rs", "b.rs"]), start, start + rng.choice([0, 0, 1, 5, 20])))
-            budget, seed = rng.randrange(0, 35), rng.randrange(0, 1000)
-            lines, sample = mr.sample_lines(listing(*spans), budget=budget, seed=seed)
-            admitted = sum(1 for path, start, end in spans if any(start <= line <= end for line in lines.get(path, [])))
-            self.assertEqual(sample, mr.Sample(len(spans), admitted))
-            smallest = min((sum(1 for p, s, e in spans if p == path and s <= start <= e) for path, start, _ in spans), default=0)
-            self.assertLessEqual(admitted, max(budget, 1, smallest))
-            self.assertEqual(admitted > 0, bool(spans))
-            if len(spans) <= max(budget, 1):
-                self.assertEqual(admitted, len(spans))
-
-    def test_malformed_listings(self) -> None:
-        for bad in ("", "{", "{}", "[1]", '[{"file": "a.rs"}]', '[{"file": "a.rs", "span": {"start": {"line": 0}, "end": {"line": 1}}}]',
-                    '[{"file": "a.rs", "span": {"start": {"line": 3}, "end": {"line": 2}}}]', '[{"file": 1, "span": {"start": {"line": 1}, "end": {"line": 1}}}]'):
-            self.assertEqual(mr.parse_spans(bad), [], bad)
-            self.assertEqual(mr.sample_lines(bad, 5, 0), ({}, mr.Sample(0, 0)))
-
-    def test_drop_files(self) -> None:
-        self.assertEqual(mr.changed_rust_files(mr.drop_files(DIFF, {"crates/a/src/lib.rs"})), ["crates/b/src/api.rs"])
-        self.assertIn("docs/x.md", mr.drop_files(DIFF, {"crates/a/src/lib.rs"}))
-        self.assertEqual(mr.drop_files(DIFF, set()), DIFF)
-
-    def test_line_hunks(self) -> None:
-        source = "a\nb\r\nc\nd\n"
-        self.assertEqual(
-            mr.line_hunks("x.rs", source, [1, 2, 4, 9]),
-            "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -0,0 +1,2 @@\n+a\n+b\n@@ -3,0 +4,1 @@\n+d\n",
-        )
-        self.assertEqual(mr.line_hunks("x.rs", "a", [1]).splitlines()[-1], "+a")
-        self.assertEqual(mr.line_hunks("x.rs", source, [9]), "")
-
-    def test_line_hunks_apply_with_git(self) -> None:
-        """Oracle: git applies each section to an empty file of as many lines."""
-        rng = random.Random(573)
-        for _ in range(40):
-            count = rng.randrange(1, 12)
-            text = [f"line {i} {rng.choice(['', 'x', '{ }'])}" for i in range(1, count + 1)]
-            picked = sorted(rng.sample(range(1, count + 1), rng.randrange(1, count + 1)))
-            section = mr.line_hunks("f.rs", "\n".join(text) + "\n", picked)
-            with tempfile.TemporaryDirectory() as tmp:
-                # The old side: the file without the picked lines.
-                Path(tmp, "f.rs").write_text("".join(t + "\n" for i, t in enumerate(text, 1) if i not in picked), encoding="utf-8")
-                subprocess.run(["git", "init", "-q", tmp], check=True)
-                Path(tmp, "p.diff").write_text(section, encoding="utf-8")
-                subprocess.run(["git", "-C", tmp, "apply", "--unidiff-zero", "--whitespace=nowarn", "p.diff"], check=True)
-                self.assertEqual(Path(tmp, "f.rs").read_text(encoding="utf-8"), "\n".join(text) + "\n")
-
-    def test_sample_command(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            cwd = os.getcwd()
-            os.chdir(tmp)
-            try:
-                Path("crates/a/src").mkdir(parents=True)
-                Path("crates/a/src/lib.rs").write_text("".join(f"fn f{i}() {{}}\n" for i in range(1, 11)), encoding="utf-8")
-                Path("pr.diff").write_text(DIFF, encoding="utf-8")
-                Path("listed.txt").write_text(self.LISTED, encoding="utf-8")
-                argv = ["sample", "--diff", "pr.diff", "--listed", "listed.txt", "--budget", "5", "--seed", "1", "--record", "s.json"]
-                self.assertEqual(mr.main(argv), 0)
-                diff = Path("pr.diff").read_text(encoding="utf-8")
-                record = mr.read_sample(Path("s.json").read_text(encoding="utf-8"))
-            finally:
-                os.chdir(cwd)
-        self.assertEqual(record, mr.Sample(10, 5))
-        # The original section of the widened file is replaced by its marked lines.
-        self.assertNotIn("const X", diff)
-        self.assertEqual(diff.count("+fn f"), 5)
-        self.assertIn("crates/b/src/api.rs", diff)
-
-    def test_read_sample(self) -> None:
-        self.assertEqual(mr.read_sample('{"total": 3, "tested": 1}'), mr.Sample(3, 1))
-        for bad in ("", "[]", "{}", '{"total": -1, "tested": 0}', '{"total": 3, "tested": 4}', '{"total": "x", "tested": 1}'):
-            self.assertIsNone(mr.read_sample(bad), bad)
 
 
 class WiringTest(unittest.TestCase):
@@ -422,7 +291,6 @@ class WiringTest(unittest.TestCase):
     def test_settings_match_ci(self) -> None:
         import yaml
 
-        sys.path.insert(0, str(ROOT / "scripts"))
         from ci_plan import execute
 
         mutants = tomllib.loads((ROOT / ".cargo" / "mutants.toml").read_text(encoding="utf-8"))
@@ -442,49 +310,78 @@ class WiringTest(unittest.TestCase):
         workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "mutation.yml").read_text(encoding="utf-8"))
         triggers = workflow.get("on", workflow.get(True))
         self.assertEqual(sorted(triggers), ["schedule", "workflow_dispatch"])
-        self.assertIn("base", triggers["workflow_dispatch"]["inputs"])
+        self.assertEqual(sorted(triggers["workflow_dispatch"]["inputs"]), ["base", "pass"])
         self.assertEqual(workflow["permissions"], {"contents": "read"})
-        job = workflow["jobs"]["rust"]
-        self.assertEqual(job["permissions"], {"contents": "read", "actions": "read"})
-        steps = {s.get("name"): s for s in job["steps"]}
-        self.assertFalse(job["steps"][0]["with"]["persist-credentials"])
-        # The default branch with full history; its diff against the last
-        # successful run's commit is what gets mutated.
-        self.assertNotIn("ref", job["steps"][0]["with"])
-        self.assertEqual(job["steps"][0]["with"]["fetch-depth"], 0)
-        diff = steps["Diff the code merged since the last run"]["run"]
-        self.assertIn("scripts/mutation_base.py --workflow mutation.yml", diff)
-        self.assertIn('git diff "$base" HEAD > "$RUNNER_TEMP/pr.diff"', diff)
-        run = steps["Test the mutants"]["run"]
-        self.assertIn('--in-diff "$RUNNER_TEMP/pr.diff"', run)
-        # Every workspace member, not only the default members.
-        self.assertIn("--workspace", run)
+        # Each run reads the list the one before it wrote.
+        self.assertEqual(workflow["concurrency"], {"group": "mutation-rust", "cancel-in-progress": False})
+        jobs = workflow["jobs"]
+        plan, rust, report = jobs["plan"], jobs["rust"], jobs["report"]
+        # Only the job that reads the last run's list may read Actions.
+        self.assertEqual(plan["permissions"], {"contents": "read", "actions": "read"})
+        self.assertNotIn("permissions", rust)
+        for name in ("plan", "rust", "report"):
+            self.assertFalse(jobs[name]["steps"][0]["with"]["persist-credentials"])
+            self.assertNotIn("ref", jobs[name]["steps"][0]["with"])
+        # Waiting files are diffed against old commits.
+        self.assertEqual(plan["steps"][0]["with"]["fetch-depth"], 0)
+        steps = {s.get("name"): s for s in plan["steps"]}
+        self.assertEqual(steps["Choose the mutants"]["env"]["SEED"], "${{ github.run_number }}")
+        self.assertIn("scripts/mutation_plan.py plan", steps["Choose the mutants"]["run"])
+        # The security pass runs on the second schedule, and only then.
+        crons = [entry["cron"] for entry in triggers["schedule"]]
+        self.assertEqual(len(crons), 2)
+        self.assertTrue(crons[1].endswith("* * 0"))
+        self.assertIn(f'[ "$SCHEDULE" = "{crons[1]}" ]', steps["Choose the pass"]["run"])
+
+    def test_the_mutants_job(self) -> None:
+        import yaml
+
+        import mutation_plan
+
+        jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "mutation.yml").read_text(encoding="utf-8"))["jobs"]
+        rust = jobs["rust"]
+        self.assertEqual(rust["strategy"]["matrix"]["job"], "${{ fromJSON(needs.plan.outputs.jobs) }}")
+        self.assertFalse(rust["strategy"]["fail-fast"])
+        steps = {s.get("name"): s for s in rust["steps"]}
+        test = steps["Test the mutants"]
+        run = test["run"]
+        self.assertIn("python3 scripts/mutation_plan.py run", run)
         self.assertIn("timeout --signal=INT", run)
         # The cache step exports CARGO_INCREMENTAL=0; only a step value wins.
-        self.assertEqual(steps["Test the mutants"]["env"]["CARGO_INCREMENTAL"], "1")
-        self.assertIn("python3 scripts/mutation_report.py", steps["Report"]["run"])
-        self.assertIn('--widened "$RUNNER_TEMP/widened.txt"', steps["Report"]["run"])
-        self.assertIn('--sample "$RUNNER_TEMP/sample.json"', steps["Report"]["run"])
-        widen_step = steps["Widen to files changed outside functions"]
-        self.assertEqual(widen_step["env"]["SEED"], "${{ github.run_number }}")
-        self.assertGreater(int(widen_step["env"]["WIDEN_BUDGET"]), 0)
-        widen = steps["Widen to files changed outside functions"]["run"]
-        self.assertIn("--list", widen)
-        self.assertIn("mutation_report.py widen", widen)
-        self.assertIn("mutation_report.py sample", widen)
-        self.assertLess(names_of(job).index("Widen to files changed outside functions"), names_of(job).index("Test the mutants"))
+        self.assertEqual(test["env"]["CARGO_INCREMENTAL"], "1")
         prereqs = steps["Build the test prerequisites"]["run"]
         self.assertIn("ci-exec.py resolve --force-full", prereqs)
         self.assertIn("ci-exec.py prereqs rust_test --github-env", prereqs)
-        names = [s.get("name") for s in job["steps"]]
+        names = names_of(rust)
         self.assertLess(names.index("Build the test prerequisites"), names.index("Test the mutants"))
-        # The run's time limit leaves room to report inside the job's.
-        limit = int(steps["Test the mutants"]["env"]["TIME_LIMIT_MIN"])
+        # The planned time fits the run's limit, and that fits the job's.
+        limit = int(test["env"]["TIME_LIMIT_MIN"])
         self.assertIn('"${TIME_LIMIT_MIN}m"', run)
         self.assertIn("$((TIME_LIMIT_MIN * 60))", run)
-        self.assertGreaterEqual(job["timeout-minutes"], limit + 10)
-        self.assertIn('--issue "$RUNNER_TEMP/issue/rust.md"', steps["Report"]["run"])
-        assert_files_issues(self, workflow, "rust", "rust")
+        self.assertGreaterEqual(rust["timeout-minutes"], limit + 10)
+        self.assertLess(mutation_plan.JOB_SECONDS, limit * 60)
+        self.assertEqual(steps["Upload the results"]["with"]["name"], "mutants-rust-${{ matrix.job }}")
+
+    def test_the_report_job(self) -> None:
+        import yaml
+
+        import mutation_plan
+
+        workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "mutation.yml").read_text(encoding="utf-8"))
+        report = workflow["jobs"]["report"]
+        steps = {s.get("name"): s for s in report["steps"]}
+        # Only a scheduled run moves the list on, and it does so before the
+        # report can fail the job.
+        store = steps["Store the waiting list"]
+        self.assertEqual(store["if"], "github.event_name == 'schedule'")
+        self.assertEqual(store["with"]["name"], mutation_plan.STATE_ARTIFACT)
+        self.assertTrue(store["with"]["path"].endswith(f"/{mutation_plan.STATE_FILE}"))
+        names = names_of(report)
+        self.assertLess(names.index("Store the waiting list"), names.index("Report"))
+        # A failed job must not lose what the others tested.
+        self.assertIn("!cancelled()", report["if"])
+        self.assertIn('--issue "$RUNNER_TEMP/issue/$AREA.md"', steps["Report"]["run"])
+        assert_files_issues(self, workflow, "report", "rust")
 
     def test_issue_workflow(self) -> None:
         import yaml

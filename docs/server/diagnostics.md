@@ -1503,8 +1503,8 @@ it on the overview.
   of a report's advisories are closed or published, it is deleted 14 days
   after the last one; an advisory reopened before then gives it back its
   90 days.
-- **Limits.** 32 MiB per report, and per kind a day: 10 crash reports,
-  10 triage reports and 100 OSV reports, kept or not. A
+- **Limits.** 32 MiB per report, and per kind a day: 30 crash reports,
+  30 triage reports and 100 OSV reports, kept or not. A
   report must also unpack to at most 32 MiB and hold at most 1,000 files,
   so agents can read it ([MCP server for agents](#mcp-server-for-agents));
   `scripts/sealed_report.py` checks before it uploads.

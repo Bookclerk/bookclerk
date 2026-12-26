@@ -1709,10 +1709,15 @@ def cmd_meta(args: argparse.Namespace) -> int:
     A missing ``findings.json`` means ``reproduce`` failed, and an
     ``unevaluated`` file means some crash files had no target binary: the
     report is then kept for its logs, and ``retires`` false keeps the run's
-    crashes report, which holds the inputs a retry needs.
+    crashes report, which holds the inputs a retry needs. A run splits its
+    targets over several shards, each with a triage report, and any of those
+    retires the crashes reports of the whole run, so ``retires`` is also false
+    while another shard's output is missing or incomplete.
 
     Args:
-        args: ``--triage`` (the ``reproduce`` output directory) and ``--out``.
+        args: ``--triage`` (the ``reproduce`` output directory), ``--run``
+            (the directory holding one such directory per shard that kept
+            crashes, empty when its triage sent nothing) and ``--out``.
 
     Returns:
         0 on completion.
@@ -1727,6 +1732,10 @@ def cmd_meta(args: argparse.Namespace) -> int:
     )
     if (Path(args.triage) / UNEVALUATED).exists():
         meta = {**meta, "actionable": True, "retires": False}
+    if args.run and not all(
+        (shard / "findings.json").exists() and not (shard / UNEVALUATED).exists() for shard in Path(args.run).iterdir()
+    ):
+        meta["retires"] = False
     Path(args.out).write_text(json.dumps(meta), encoding="utf-8")
     return 0
 
@@ -1757,6 +1766,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     met = sub.add_parser("meta", help="write the sealed triage report's meta file")
     met.add_argument("--triage", required=True, help="output directory of `reproduce`")
+    met.add_argument("--run", default="", help="directory with every shard's `reproduce` output")
     met.add_argument("--out", required=True, help="meta file to write")
     args = parser.parse_args(argv)
     handlers: dict[str, Callable[[argparse.Namespace], int]] = {

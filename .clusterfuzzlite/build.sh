@@ -1,5 +1,7 @@
 #!/bin/bash -eu
-# Builds every cargo-fuzz target and packages its checked-in seed corpus.
+# Builds the cargo-fuzz targets and packages each one's checked-in seed corpus:
+# every target, or the ones of shard i/n when CFL_EXTRA_FUZZ_SHARD=i/n is set
+# (ClusterFuzzLite passes only CFL_EXTRA_* variables into this container).
 # Invoked by ClusterFuzzLite inside the image from .clusterfuzzlite/Dockerfile;
 # $SRC, $OUT and the sanitizer flags come from the base image.
 
@@ -18,12 +20,32 @@ cpus=$(nproc)
 [ "$jobs" -ge 1 ] || jobs=1
 export CARGO_BUILD_JOBS=$jobs
 echo "building with $jobs parallel jobs ($cpus CPUs, $((mem_kib / 1024)) MiB of memory)"
-# Keep overflow checks and debug assertions on: -O alone turns them off, and
-# integer overflow in the parsers is a bug class the targets must report.
-cargo fuzz build -O --debug-assertions
 
-release_dir="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release"
+# This is the image's own copy of the checkout, so the manifest can be cut down
+# to the shard's targets (docs/contributing/fuzzing.md#build-disk-use).
+if [ -n "${CFL_EXTRA_FUZZ_SHARD:-}" ]; then
+  python3 ../scripts/fuzz_shard.py --manifest Cargo.toml --shard "$CFL_EXTRA_FUZZ_SHARD"
+fi
 targets=$(cargo fuzz list)
+
+if [ "$SANITIZER" = coverage ]; then
+  # What the base image's cargo wrapper does in place of cargo-fuzz (a plain
+  # `cargo build`, with the target sources mapped to absolute paths), without
+  # what filled the disk: it built incrementally and with debug info, and then
+  # copied the whole build tree. Coverage reads the map embedded in each
+  # binary and needs neither (docs/contributing/fuzzing.md#build-disk-use).
+  for dir in $(find . -name '*.rs' -not -path './target/*' | cut -d/ -f2 | sort -u); do
+    RUSTFLAGS="$RUSTFLAGS --remap-path-prefix $dir=$PWD/$dir"
+  done
+  export RUSTFLAGS="$RUSTFLAGS -C debug-assertions=no -C debuginfo=0"
+  CARGO_INCREMENTAL=0 cargo build --bins
+  built="$CARGO_TARGET_DIR/debug"
+else
+  # Keep overflow checks and debug assertions on: -O alone turns them off, and
+  # integer overflow in the parsers is a bug class the targets must report.
+  cargo fuzz build -O --debug-assertions
+  built="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release"
+fi
 
 # The sanitized binaries carry debug info for every dependency, so together
 # they take most of the runner's disk, and $OUT is on that same disk. Copying
@@ -36,7 +58,7 @@ bins="$PWD/target-bins"
 rm -rf "$bins"
 mkdir "$bins"
 for target in $targets; do
-  mv "$release_dir/$target" "$bins/"
+  mv "$built/$target" "$bins/"
 done
 df -h "$OUT"
 rm -rf "$CARGO_TARGET_DIR"
