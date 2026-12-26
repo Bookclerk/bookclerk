@@ -214,18 +214,31 @@ pub async fn read_object(
     limit: u64,
 ) -> Result<bytes::Bytes> {
     let (probe, body) = backend.get_stream(key, None).await?;
-    if probe.size > limit {
+    read_sized_body(body, probe.size, limit).await
+}
+
+/// Reads a body that must hold exactly `size` bytes, at most `limit`.
+///
+/// # Errors
+///
+/// [`StorageError::PayloadTooLarge`] when `size` or the body is larger than
+/// `limit`, [`StorageError::Integrity`] when the body holds another number
+/// of bytes than `size`, and [`StorageError::Io`] when it cannot be read.
+async fn read_sized_body(
+    body: Pin<Box<dyn AsyncRead + Send>>,
+    size: u64,
+    limit: u64,
+) -> Result<bytes::Bytes> {
+    if size > limit {
         return Err(StorageError::PayloadTooLarge(format!(
-            "object of {} bytes exceeds {limit}",
-            probe.size
+            "object of {size} bytes exceeds {limit}"
         )));
     }
     let bytes = read_scalar_body(body, limit).await?;
-    if bytes.len() as u64 != probe.size {
+    if bytes.len() as u64 != size {
         return Err(StorageError::Integrity(format!(
-            "object body of {} bytes, expected {}",
-            bytes.len(),
-            probe.size
+            "object body of {} bytes, expected {size}",
+            bytes.len()
         )));
     }
     Ok(bytes)
@@ -317,6 +330,21 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, StorageError::PayloadTooLarge(_)));
+    }
+
+    #[tokio::test]
+    async fn a_body_that_differs_from_its_size_is_an_integrity_error() {
+        let read =
+            |len: usize, size| read_sized_body(Box::pin(Cursor::new(vec![1u8; len])), size, 32);
+        assert_eq!(read(20, 20).await.unwrap().len(), 20);
+        for (len, size) in [(19, 20), (21, 20), (0, 1)] {
+            let err = read(len, size).await.unwrap_err();
+            assert!(matches!(err, StorageError::Integrity(_)), "{err:?}");
+        }
+        for (len, size) in [(33, 33), (33, 32)] {
+            let err = read(len, size).await.unwrap_err();
+            assert!(matches!(err, StorageError::PayloadTooLarge(_)), "{err:?}");
+        }
     }
 
     #[test]
