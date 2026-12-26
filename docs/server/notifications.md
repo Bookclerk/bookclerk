@@ -7,7 +7,8 @@ The design is in the [notifications ADR](../adr/notifications.md).
 
 > [!NOTE]
 > Routing, the delivery log, the inbox, the web app's bell with browser
-> and desktop notifications, the web API, the
+> and desktop notifications, the
+> [settings pages](#in-the-web-app), the web API, the
 > [webhook notifier](#the-webhook-notifier), the
 > [Discord webhook notifier](#the-discord-webhook-notifier), the
 > [email notifier](#the-email-notifier) and
@@ -16,9 +17,7 @@ The design is in the [notifications ADR](../adr/notifications.md).
 > [recovery codes](sign-in.md#recovery-codes) in place of a lost second
 > factor, and [recovery without a second factor](sign-in.md#recovery-without-a-second-factor)
 > by administrator approval or after a waiting period) are built. The
-> other chat, paging and push notifiers come later, and so does a settings
-> page for channels, routes, offers and patrons' own addresses: for now
-> those are set through the web API.
+> other chat, paging and push notifiers come later.
 
 ## How a notification travels
 
@@ -91,6 +90,27 @@ offer for `new_books`).
 > book twice. For now, turn new books on in only one of them for any one
 > channel.
 
+## In the web app
+
+Two pages under **Settings** set everything below:
+
+- **Library notifications**, for Owners and Administrators. **Channels**
+  adds, renames, tests, resumes and removes channels. **What goes where**
+  sends each kind of notification to channels and to the bell of Owners and
+  Administrators, from a severity up. **What patrons may have sent** offers
+  each kind through a plugin, to a role and those above it, on from the
+  start or not. **Newest sends** lists the last sends to channels. What a
+  patron had sent to their own address is not listed there.
+- **Your notifications**, for each patron. **Where to send them** adds and
+  removes the patron's own addresses, such as a Discord webhook. **What is
+  sent** picks which address gets which kind. The page shows only what the
+  patron's role is offered.
+
+An address is never shown again once it is saved. To change one, remove it
+and add it again.
+
+The sections below name the web API routes the pages use.
+
 ## Channels and routes (administrators)
 
 A **channel** is a library-wide destination: one notifier instance,
@@ -149,9 +169,17 @@ addresses. The address is a flat object
 of strings, checked against the notifier's declared address fields and
 then by the notifier itself, which may normalise it. The notifier must be
 running to check it (`409` otherwise). The stored address is at most
-1 KiB of JSON, and no more than the library database's cell limit, or it
-is refused with `400`. Two requests racing for a patron's last free slot
+1 KiB of JSON, and no more than the library database's cell limit once it is
+sealed, or it is refused with `400`. Two requests racing for a patron's last free slot
 cannot both take it, on any database.
+
+An address may hold a secret: whoever has a webhook link can post with it.
+So the library key seals each address before it is written, for that one
+row, notifier instance and patron ([sealed values](../adr/sealed-values.md)),
+and only a send opens it. No route answers it. When the key is missing or is
+not the one that sealed the address, the send is dropped, the delivery log
+says that the address could not be opened, and the address is not paused.
+Library channels hold no address of their own: their plugin's settings do.
 
 For each patron type, a patron's notifications go to:
 
@@ -272,8 +300,7 @@ To set up a channel:
 
 Patrons can use the same plugin for their own endpoints once an
 administrator offers it: a personal address holds a `url` and a `secret`,
-kept in the library database as entered, and the patron sees only the URL's
-host.
+sealed in the library database, and the patron sees only the URL's host.
 
 Each delivery is one `POST` with these headers:
 
@@ -315,12 +342,13 @@ To set up a shared channel:
 1. Install the plugin and approve its network grant, which is
    `discord.com` only.
 2. Paste the link into the instance's **Webhook link** setting.
-3. Add the instance as a channel.
-4. Send it the `test` notification.
-5. Route the types you want to the channel, for example `job_failed`,
-   `store_sign_in_expired` and `library_new_books`.
+3. Open **Settings** > **Library notifications**, then **Add a channel**.
+   Pick the plugin and select **Add**.
+4. Open the channel and select **Send a test**.
+5. Under **What goes where**, open each kind you want, tick the channel and
+   select **Save**.
 
-Steps 3 to 5 use the web API, signed in as an Owner or Administrator (see
+The same through the web API (see
 [Channels and routes](#channels-and-routes-administrators)):
 
 | Request | Body |
@@ -331,9 +359,14 @@ Steps 3 to 5 use the web API, signed in as an Owner or Administrator (see
 
 To let patrons use webhooks of their own:
 
-1. Offer the instance for the types you allow, each with the lowest role it
-   is open to. The instance needs no link of its own for this.
-2. Each patron adds their link, and picks what it gets.
+1. Under **Library notifications** > **What patrons may have sent**, open
+   each kind you allow, tick the plugin, pick who may have it and select
+   **Save**. The plugin needs no link of its own for this.
+2. Each patron opens **Settings** > **Your notifications**, pastes their
+   link under **Add a place**, and picks what it gets under **What is
+   sent**.
+
+The same through the web API:
 
 | Request | Who | Body |
 | --- | --- | --- |
@@ -341,9 +374,8 @@ To let patrons use webhooks of their own:
 | `POST /api/me/notifications/destinations` | Patron | `{"plugin_instance_id": "…", "address": {"webhook_url": "…"}}` |
 | `PUT /api/me/notifications/choices/new_books` | Patron | `{"enabled": true, "destination_ids": ["…"]}` |
 
-The library's own link is sealed. A patron's link is kept in the library
-database as they entered it, so protect the database and its backups; the
-patron sees only the last four digits of the webhook's id afterwards. A
+The library's own link and each patron's are sealed with the library key.
+The patron sees only the last four digits of the webhook's id afterwards. A
 patron who points their webhook at a channel other people read shows them
 what it gets.
 

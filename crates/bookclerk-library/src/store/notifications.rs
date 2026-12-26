@@ -33,7 +33,7 @@ use crate::models::{
 use crate::notifications::{
     severity_reaches, DeliveryRecord, DeliveryState, Destination, DestinationKind, FailedAttempt,
     FailureEffect, InboxEntry, NewDestination, NewNotification, PatronChoice, PatronOffer,
-    PendingDelivery, Route, Routed, SendWork, StallOutcome, StalledSend, StoredNotification,
+    PendingDelivery, Route, Routed, SealedAddress, SendWork, StallOutcome, StalledSend, StoredNotification,
     IN_APP_DESTINATION, MAX_DESTINATION_LABEL_BYTES, MAX_ROUTES_PER_TYPE,
     NOTIFICATION_RETENTION_DAYS, PAUSE_AFTER_FAILURES,
 };
@@ -172,7 +172,10 @@ fn destination(row: notify_destinations::Model) -> Result<Destination> {
         kind,
         user_id: row.user_id,
         label: row.label,
-        address_json: row.address_json,
+        address: (!row.address_sealed.is_empty()).then_some(SealedAddress {
+            sealed: row.address_sealed,
+            nonce: row.address_nonce,
+        }),
         failure_count: row.failure_count,
         paused_at: row.paused_at,
         paused_reason: row.paused_reason,
@@ -1909,7 +1912,8 @@ impl LibraryStore {
     /// an address, a personal destination without an owner, or one past
     /// the owner's [`MAX_ROUTES_PER_TYPE`] addresses;
     /// [`LibraryError::NotFound`] when the owner does not exist; an error
-    /// when the batch fails.
+    /// when the library key that seals a personal address is unavailable or
+    /// the batch fails.
     pub async fn create_notify_destination(&self, new: &NewDestination) -> Result<Destination> {
         check_label(&new.label)?;
         if new.plugin_instance_id.trim().is_empty() {
@@ -1917,8 +1921,8 @@ impl LibraryStore {
                 "a destination names its notifier instance".into(),
             ));
         }
-        match (new.kind, new.user_id) {
-            (DestinationKind::Channel, None) if new.address_json.is_empty() => {}
+        let owner = match (new.kind, new.user_id) {
+            (DestinationKind::Channel, None) if new.address_json.is_empty() => None,
             (DestinationKind::Channel, _) => {
                 return Err(LibraryError::Invalid(
                     "a channel destination has no owner and no address".into(),
@@ -1926,28 +1930,38 @@ impl LibraryStore {
             }
             (DestinationKind::Personal, Some(user)) => {
                 self.require_user(user).await?;
+                Some(user)
             }
             (DestinationKind::Personal, None) => {
                 return Err(LibraryError::Invalid(
                     "a personal destination belongs to a patron".into(),
                 ));
             }
-        }
-        // A stored address must read back on every database: refuse one
-        // past the address limit or the advertised cell limit instead of
-        // storing a row that later reads fail on.
-        let cell_cap = self.db_capabilities().max_cell_bytes;
-        let max = match usize::try_from(cell_cap) {
-            Ok(0) | Err(_) => crate::notifications::MAX_ADDRESS_BYTES,
-            Ok(cap) => cap.min(crate::notifications::MAX_ADDRESS_BYTES),
         };
+        let too_long = |what: &str, len: usize, max: usize| {
+            LibraryError::Invalid(format!(
+                "the {what} is {len} bytes; this library stores at most {max}"
+            ))
+        };
+        let max = crate::notifications::MAX_ADDRESS_BYTES;
         if new.address_json.len() > max {
-            return Err(LibraryError::Invalid(format!(
-                "the address is {} bytes; this library stores at most {max}",
-                new.address_json.len()
-            )));
+            return Err(too_long("address", new.address_json.len(), max));
         }
         let id = uuid::Uuid::new_v4().to_string();
+        let address = owner
+            .map(|user| {
+                SealedAddress::seal(&new.address_json, &id, &new.plugin_instance_id, user)
+            })
+            .transpose()?;
+        // A stored address must read back on every database: refuse one
+        // past the advertised cell limit instead of storing a row that
+        // later reads fail on. Zero means the database advertises none.
+        let cell_cap = usize::try_from(self.db_capabilities().max_cell_bytes).unwrap_or(0);
+        if let Some(sealed) = &address {
+            if cell_cap > 0 && sealed.sealed.len() > cell_cap {
+                return Err(too_long("sealed address", sealed.sealed.len(), cell_cap));
+            }
+        }
         let now = super::now_str();
         // A patron's default fanout is every one of their addresses on a
         // default-on notifier, written in the routing batch with the
@@ -1970,8 +1984,8 @@ impl LibraryStore {
         let insert_index = statements.len();
         statements.push(batch::exec(
             "INSERT INTO notify_destinations (id, plugin_instance_id, kind, user_id, \
-                     label, address_json, failure_count, created_at, updated_at) \
-                     SELECT ?, ?, ?, ?, ?, ?, 0, ?, ? WHERE ? = 'channel' OR \
+                     label, address_sealed, address_nonce, failure_count, created_at, updated_at) \
+                     SELECT ?, ?, ?, ?, ?, ?, ?, 0, ?, ? WHERE ? = 'channel' OR \
                      (SELECT COUNT(*) FROM notify_destinations \
                      WHERE kind = 'personal' AND user_id = ?) < ?",
             vec![
@@ -1980,7 +1994,8 @@ impl LibraryStore {
                 batch::text(new.kind.as_str()),
                 batch::int_opt(new.user_id),
                 batch::text(new.label.trim()),
-                batch::text(&new.address_json),
+                batch::text(address.as_ref().map_or("", |a| a.sealed.as_str())),
+                batch::text(address.as_ref().map_or("", |a| a.nonce.as_str())),
                 batch::text(&now),
                 batch::text(&now),
                 batch::text(new.kind.as_str()),
@@ -2008,7 +2023,7 @@ impl LibraryStore {
             kind: new.kind,
             user_id: new.user_id,
             label: new.label.trim().to_string(),
-            address_json: new.address_json.clone(),
+            address,
             failure_count: 0,
             paused_at: None,
             paused_reason: None,

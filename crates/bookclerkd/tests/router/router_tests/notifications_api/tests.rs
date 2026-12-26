@@ -120,6 +120,14 @@ async fn only_an_administrator_reaches_the_routing_routes() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(catalog["types"][0]["id"], "test");
     assert_eq!(catalog["types"][0]["audience"], "operational");
+    // Each patron type says which roles it may be offered to.
+    let lowest = |id: &str| {
+        let types = catalog["types"].as_array().unwrap();
+        types.iter().find(|t| t["id"] == id).unwrap()["lowest_role"].clone()
+    };
+    assert!(lowest("test").is_null());
+    assert_eq!(lowest("new_books"), "member");
+    assert_eq!(lowest("staff_alerts"), "administrator");
 }
 
 #[tokio::test]
@@ -399,6 +407,7 @@ async fn an_offer_for_an_operational_type_reaches_no_patron() {
                 severity: "info".into(),
                 title: "New book".into(),
                 source: "relay".into(),
+                lowest_role: Some("member".into()),
             },
             super::NotificationTypeJson {
                 id: "relay:sync_failed".into(),
@@ -406,6 +415,7 @@ async fn an_offer_for_an_operational_type_reaches_no_patron() {
                 severity: "warning".into(),
                 title: "Sync failed".into(),
                 source: "relay".into(),
+                lowest_role: None,
             },
         ],
         notifiers: Vec::new(),
@@ -933,7 +943,7 @@ async fn a_posted_address_is_stored_as_the_running_notifier_normalised_it() {
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].label, "hooks.example.com");
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&stored[0].address_json).unwrap(),
+        serde_json::from_str::<serde_json::Value>(&stored[0].open_address().unwrap()).unwrap(),
         serde_json::json!({ "url": "https://hooks.example.com/bookclerk", "secret": SECRET }),
     );
 

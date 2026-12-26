@@ -173,6 +173,20 @@ pub struct NotificationTypeJson {
     /// The plugin that raises it; empty for a host type.
     #[schema(example = "ntfy_relay")]
     pub source: String,
+    /// The lowest role a patron type's offers may be open to: `member`,
+    /// `administrator` or `owner`. `null` for an operational type, which
+    /// goes to channels and is not offered.
+    #[schema(example = "member")]
+    pub lowest_role: Option<String>,
+}
+
+/// The lowest role offers for a type may be open to; `None` unless patrons
+/// choose the type.
+fn lowest_offer_role(audience: NotificationAudience, id: &str) -> Option<String> {
+    match audience {
+        NotificationAudience::Patron => Some(lowest_role(id).as_str().to_string()),
+        NotificationAudience::Operational | NotificationAudience::Account => None,
+    }
 }
 
 /// One field a patron fills in for a personal destination.
@@ -269,6 +283,7 @@ async fn catalog(
             severity: t.severity.wire_name().to_string(),
             title: t.title.to_string(),
             source: String::new(),
+            lowest_role: lowest_offer_role(t.audience, t.id),
         })
         .collect();
     let config = state.config.read().await.clone();
@@ -295,8 +310,10 @@ async fn catalog(
     for plugin in &discovered {
         let manifest = &plugin.manifest;
         for t in &manifest.notifications.types {
+            let id = qualified_plugin_type(&manifest.id, &t.id);
             plugin_types.push(NotificationTypeJson {
-                id: qualified_plugin_type(&manifest.id, &t.id),
+                lowest_role: lowest_offer_role(t.audience, &id),
+                id,
                 audience: t.audience.wire_name().to_string(),
                 severity: t.severity.wire_name().to_string(),
                 title: t.title.clone(),

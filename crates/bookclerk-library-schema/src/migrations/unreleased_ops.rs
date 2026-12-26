@@ -3149,9 +3149,10 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     // Notifications (`store::notifications`, `docs/adr/notifications.md`).
     // A destination is where a notifier instance sends: a library channel
-    // the instance's own settings point at (`user_id` NULL, `address_json`
-    // empty) or one patron's personal address (the fields the notifier's
-    // `[[notifier.address_fields]]` declare). Consecutive permanent failures
+    // the instance's own settings point at (`user_id` NULL, no
+    // address) or one patron's personal address (the fields the notifier's
+    // `[[notifier.address_fields]]` declare). An address can hold a secret
+    // (a webhook link), so it is sealed with the library key. Consecutive permanent failures
     // are counted, and the destination is paused after too many.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS notify_destinations (
@@ -3160,7 +3161,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         kind TEXT NOT NULL CHECK (kind IN ('channel', 'personal')),
         user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
         label TEXT NOT NULL,
-        address_json TEXT NOT NULL DEFAULT '',
+        address_sealed TEXT NOT NULL DEFAULT '',
+        address_nonce TEXT NOT NULL DEFAULT '',
         failure_count INTEGER NOT NULL DEFAULT 0,
         paused_at TEXT,
         paused_reason TEXT,

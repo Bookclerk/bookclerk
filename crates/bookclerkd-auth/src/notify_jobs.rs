@@ -166,7 +166,21 @@ pub async fn run_notify_send(
             work.plugin_instance_id
         ));
     };
-    let params = send_params(state, &work).await;
+    let address_json = match destination.open_address() {
+        Ok(address) => address,
+        Err(err) => {
+            // The library key is missing or is not the one that sealed the
+            // address. That is the host's fault, so the delivery is dropped
+            // and never counts toward a pause.
+            warn!(destination = %destination.id, error = %err, "could not open a notification address");
+            let reason = "the stored address could not be opened";
+            library
+                .record_notify_dropped(delivery_id, reason, fence)
+                .await?;
+            return Err(JobFailedForGood(reason.into()).into());
+        }
+    };
+    let params = send_params(state, &work, &address_json).await;
     if let Err(err) = check_send_params(&params) {
         // A stored message or address the checks refuse cannot improve on
         // a retry. It is the host's fault, not the destination's, so it is
@@ -284,8 +298,9 @@ async fn fail(
 
 /// The params of one send: the stored message with its link, home page and
 /// (for a patron's own address) one-click unsubscribe link built from the
-/// public origin, and the destination.
-async fn send_params(state: &AppState, work: &SendWork) -> NotifySendParams {
+/// public origin, and the destination with its opened address (empty for a
+/// channel).
+async fn send_params(state: &AppState, work: &SendWork, address_json: &str) -> NotifySendParams {
     let origin = state.config.read().await.integrations.public_origin.clone();
     let stored = &work.notification;
     let link = link_for(origin.as_deref(), stored.notification.link_path.as_deref());
@@ -295,7 +310,7 @@ async fn send_params(state: &AppState, work: &SendWork) -> NotifySendParams {
         .map_or_else(NotifyDestination::default, |d| NotifyDestination {
             kind: d.kind.wire(),
             destination_id: d.id.clone(),
-            address_json: d.address_json.clone(),
+            address_json: address_json.to_owned(),
         });
     let mut message =
         stored

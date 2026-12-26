@@ -18,9 +18,12 @@ pub struct Model {
     pub user_id: Option<i64>,
     /// Name shown to administrators or the patron; never a secret.
     pub label: String,
-    /// Canonical address document of a personal destination; empty for a
-    /// channel. May hold secrets, so it is never logged.
-    pub address_json: String,
+    /// Address document of a personal destination, sealed with the library
+    /// key for this row, its notifier instance and its owner (base64);
+    /// empty for a channel.
+    pub address_sealed: String,
+    /// Nonce of [`Self::address_sealed`] (base64); empty for a channel.
+    pub address_nonce: String,
     /// Permanent send failures since the last delivery.
     pub failure_count: i64,
     /// RFC 3339 time the destination was paused; `None` while active.

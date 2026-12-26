@@ -239,6 +239,10 @@ patron may have a webhook of their own.
   routed. A type may have a floor of its own that an offer cannot go below:
   `staff_alerts`, which carries failed jobs and expired store sign-ins to
   a person's own address, is never offered below Administrator.
+- **Every address of a patron's own is sealed.** A webhook link lets
+  whoever holds it post, so the host does not ask which parts of an address
+  are secret: it seals the whole document for its row
+  ([sealed values](sealed-values.md)) and opens it only for a send.
 - **Library news does not fill inboxes.** `new_books` and `staff_alerts` are
   raised only for patrons who have an address they go to. This narrows
   decision 9, which would put every arrival in every inbox.

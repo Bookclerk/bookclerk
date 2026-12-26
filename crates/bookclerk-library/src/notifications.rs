@@ -37,9 +37,10 @@ use serde::{Deserialize, Serialize};
 /// paused destination by hand.
 pub const PAUSE_AFTER_FAILURES: i64 = 5;
 
-/// Longest stored destination address, in bytes of its JSON text. A
-/// database whose cell limit is smaller lowers it further. 1 KiB keeps the
-/// insert inside the smallest statement payload any adapter advertises.
+/// Longest destination address, in bytes of its JSON text before it is
+/// sealed. A database whose cell limit is smaller than the sealed text
+/// lowers it further. 1 KiB keeps the insert inside the smallest statement
+/// payload any adapter advertises.
 pub const MAX_ADDRESS_BYTES: usize = 1024;
 
 /// Send attempts one delivery may make, retries included. A delivery whose
@@ -1577,8 +1578,8 @@ pub struct Destination {
     pub user_id: Option<i64>,
     /// Name shown to people.
     pub label: String,
-    /// Canonical address document (empty for a channel). May hold secrets.
-    pub address_json: String,
+    /// The sealed address of a personal destination; `None` for a channel.
+    pub address: Option<SealedAddress>,
     /// Permanent failures since the last delivery.
     pub failure_count: i64,
     /// When it was paused; `None` while active.
@@ -1587,6 +1588,112 @@ pub struct Destination {
     pub paused_reason: Option<String>,
     /// RFC 3339 creation time.
     pub created_at: String,
+}
+
+impl Destination {
+    /// Opens the address document for the notifier. Only a send needs it:
+    /// everything else about a destination reads without the library key.
+    ///
+    /// # Returns
+    ///
+    /// The canonical address document; empty for a channel. It may hold a
+    /// secret, so never log it or answer it to a client.
+    ///
+    /// # Errors
+    ///
+    /// An error when the library key is unavailable, or the stored address
+    /// does not open for this destination, notifier instance and owner.
+    pub fn open_address(&self) -> crate::error::Result<zeroize::Zeroizing<String>> {
+        let Some(sealed) = &self.address else {
+            return Ok(zeroize::Zeroizing::new(String::new()));
+        };
+        let user_id = self.user_id.ok_or_else(|| {
+            crate::error::LibraryError::Invalid(format!(
+                "destination {} has an address and no owner",
+                self.id
+            ))
+        })?;
+        sealed.open(&self.id, &self.plugin_instance_id, user_id)
+    }
+}
+
+/// A personal address as stored: sealed with the library key for one
+/// destination, notifier instance and owner, so a copy on another row does
+/// not open (`docs/adr/sealed-values.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SealedAddress {
+    /// Ciphertext, base64.
+    pub(crate) sealed: String,
+    /// Its nonce, base64.
+    pub(crate) nonce: String,
+}
+
+impl SealedAddress {
+    /// Seals `address_json` for its row.
+    ///
+    /// # Errors
+    ///
+    /// An error when the library key is unavailable or sealing fails.
+    pub(crate) fn seal(
+        address_json: &str,
+        destination_id: &str,
+        plugin_instance_id: &str,
+        user_id: i64,
+    ) -> crate::error::Result<Self> {
+        use base64::Engine as _;
+        let dek = crate::master_key::require_master_key(None)?;
+        let (sealed, nonce) = crate::master_key::seal_with_dek(
+            address_json.as_bytes(),
+            &dek,
+            &crate::sealed_for::SealedFor::NotifyAddress {
+                destination_id,
+                plugin_instance_id,
+                user_id,
+            },
+        )?;
+        let engine = base64::engine::general_purpose::STANDARD;
+        Ok(Self {
+            sealed: engine.encode(sealed),
+            nonce: engine.encode(nonce),
+        })
+    }
+
+    /// Opens the address for the row it was read from.
+    ///
+    /// # Errors
+    ///
+    /// An error when the library key is unavailable, the stored text is
+    /// malformed, or it was sealed for another row.
+    fn open(
+        &self,
+        destination_id: &str,
+        plugin_instance_id: &str,
+        user_id: i64,
+    ) -> crate::error::Result<zeroize::Zeroizing<String>> {
+        use base64::Engine as _;
+        let malformed = || {
+            crate::error::LibraryError::Invalid(format!(
+                "the stored address of destination {destination_id} is malformed"
+            ))
+        };
+        let engine = base64::engine::general_purpose::STANDARD;
+        let sealed = engine.decode(&self.sealed).map_err(|_| malformed())?;
+        let nonce = engine.decode(&self.nonce).map_err(|_| malformed())?;
+        let dek = crate::master_key::require_master_key(None)?;
+        let plain = zeroize::Zeroizing::new(crate::master_key::unseal_with_dek(
+            &sealed,
+            &nonce,
+            &dek,
+            &crate::sealed_for::SealedFor::NotifyAddress {
+                destination_id,
+                plugin_instance_id,
+                user_id,
+            },
+        )?);
+        std::str::from_utf8(&plain)
+            .map(|text| zeroize::Zeroizing::new(text.to_owned()))
+            .map_err(|_| malformed())
+    }
 }
 
 /// A destination to create.
@@ -1601,8 +1708,8 @@ pub struct NewDestination {
     /// Name shown to people; one line, at most
     /// [`MAX_DESTINATION_LABEL_BYTES`].
     pub label: String,
-    /// Canonical address document the notifier validated (empty for a
-    /// channel).
+    /// Canonical address document the notifier validated, in plain text
+    /// (empty for a channel). The store seals it.
     pub address_json: String,
 }
 
@@ -1764,7 +1871,7 @@ mod tests {
             kind: DestinationKind::Personal,
             user_id: Some(7),
             label: "Mail".into(),
-            address_json: String::new(),
+            address: None,
             failure_count: 0,
             paused_at: None,
             paused_reason: None,

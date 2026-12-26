@@ -284,6 +284,8 @@ async fn an_operational_notification_goes_to_the_routes_its_severity_reaches_und
 
 #[tokio::test]
 async fn a_patron_notification_follows_offers_defaults_and_choices_under_every_profile() {
+    let _dek = crate::master_key::master_key_test_read_lock_async().await;
+    crate::master_key::ensure_shared_test_dek();
     for profile in Profile::ALL {
         let name = profile.name();
         let store = memory(profile).await.into_store();
@@ -730,6 +732,8 @@ async fn send_outcomes_move_deliveries_once_under_every_profile() {
 
 #[tokio::test]
 async fn a_paused_destination_resumes_and_routes_refuse_bad_targets_under_every_profile() {
+    let _dek = crate::master_key::master_key_test_read_lock_async().await;
+    crate::master_key::ensure_shared_test_dek();
     for profile in Profile::ALL {
         let name = profile.name();
         let store = memory(profile).await.into_store();
@@ -1210,13 +1214,16 @@ async fn pause(store: &LibraryStore, destination: &str) {
 
 #[tokio::test]
 async fn an_address_past_the_cell_limit_is_refused_under_every_profile() {
+    let _dek = crate::master_key::master_key_test_read_lock_async().await;
+    crate::master_key::ensure_shared_test_dek();
     for profile in Profile::ALL {
         let name = profile.name();
         let store = memory(profile).await.into_store();
         let riley = member(&store, "Riley").await;
         let cap = match usize::try_from(store.db_capabilities().max_cell_bytes).unwrap() {
             0 => MAX_ADDRESS_BYTES,
-            cell => cell.min(MAX_ADDRESS_BYTES),
+            // The stored text is base64 of the address and a 16-byte tag.
+            cell => (cell / 4 * 3 - 16).min(MAX_ADDRESS_BYTES),
         };
         // `{"chatId":"…"}` around the padding.
         let overhead = r#"{"chatId":""}"#.len();
@@ -1232,7 +1239,7 @@ async fn an_address_past_the_cell_limit_is_refused_under_every_profile() {
             .await
             .unwrap_or_else(|err| panic!("{name}: an address at the limit refused: {err:?}"));
         let read = store.notify_destination(&fits.id).await.unwrap().unwrap();
-        assert_eq!(read.address_json.len(), cap, "{name}");
+        assert_eq!(read.open_address().unwrap().len(), cap, "{name}");
         let over = store
             .create_notify_destination(&NewDestination {
                 plugin_instance_id: "telegram-1".into(),
@@ -1251,6 +1258,98 @@ async fn an_address_past_the_cell_limit_is_refused_under_every_profile() {
             1,
             "{name}"
         );
+    }
+}
+
+/// A patron's address is stored sealed, and opens only for the row, the
+/// notifier and the patron it was given for.
+#[tokio::test]
+async fn an_address_is_sealed_for_its_own_row_under_every_profile() {
+    use crate::entities::notify_destinations;
+    use crate::store_support::batch;
+    use sea_orm::EntityTrait as _;
+    let _dek = crate::master_key::master_key_test_read_lock_async().await;
+    crate::master_key::ensure_shared_test_dek();
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let riley = member(&store, "Riley").await;
+        let sam = member(&store, "Sam").await;
+        let own = personal(&store, riley, "telegram-1").await;
+        let other = personal(&store, sam, "telegram-1").await;
+        let row = |id: String| {
+            let store = &store;
+            async move {
+                notify_destinations::Entity::find_by_id(id)
+                    .one(store.db())
+                    .await
+                    .unwrap()
+                    .unwrap()
+            }
+        };
+        let stored = row(own.clone()).await;
+        assert!(!stored.address_sealed.is_empty(), "{name}");
+        assert!(!format!("{stored:?}").contains("chatId"), "{name}");
+        let opened = |id: String| {
+            let store = &store;
+            async move {
+                let found = store.notify_destination(&id).await.unwrap().unwrap();
+                found.open_address().map(|a| a.to_string())
+            }
+        };
+        let plain = r#"{"chatId":"42"}"#;
+        assert_eq!(opened(own.clone()).await.unwrap(), plain, "{name}");
+
+        let set = |id: &str, column: &str, value: bookclerk_plugin_abi::DbValue| {
+            batch::exec(
+                &format!("UPDATE notify_destinations SET {column} = ? WHERE id = ?"),
+                vec![value, batch::text(id)],
+            )
+        };
+        let write = |statements| {
+            let store = &store;
+            async move {
+                store
+                    .execute_host_batch(batch::request(
+                        &format!("test-{}", uuid::Uuid::new_v4()),
+                        statements,
+                    ))
+                    .await
+                    .unwrap();
+            }
+        };
+        // Copied onto another patron's row, it does not open there.
+        write(vec![
+            set(
+                &other,
+                "address_sealed",
+                batch::text(&stored.address_sealed),
+            ),
+            set(&other, "address_nonce", batch::text(&stored.address_nonce)),
+        ])
+        .await;
+        assert!(opened(other.clone()).await.is_err(), "{name}");
+        // Neither does a row moved to another notifier or patron.
+        for (column, moved, back) in [
+            (
+                "plugin_instance_id",
+                batch::text("discord-1"),
+                batch::text("telegram-1"),
+            ),
+            ("user_id", batch::int(sam), batch::int(riley)),
+        ] {
+            write(vec![set(&own, column, moved)]).await;
+            assert!(opened(own.clone()).await.is_err(), "{name}: {column}");
+            write(vec![set(&own, column, back)]).await;
+            assert_eq!(
+                opened(own.clone()).await.unwrap(),
+                plain,
+                "{name}: {column}"
+            );
+        }
+        // Text that is not base64 is an error, not a panic.
+        write(vec![set(&own, "address_sealed", batch::text("%%"))]).await;
+        assert!(opened(own.clone()).await.is_err(), "{name}");
     }
 }
 
@@ -1522,6 +1621,8 @@ async fn the_inbox_page_carries_its_unread_total_under_every_profile() {
 
 #[tokio::test]
 async fn one_click_unsubscribe_turns_off_one_type_at_one_address_under_every_profile() {
+    let _dek = crate::master_key::master_key_test_read_lock_async().await;
+    crate::master_key::ensure_shared_test_dek();
     use crate::unsubscribe::UnsubscribeScope;
     for profile in Profile::ALL {
         let name = profile.name();
@@ -1659,6 +1760,8 @@ async fn one_click_unsubscribe_turns_off_one_type_at_one_address_under_every_pro
 #[tokio::test]
 #[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
 async fn postgres_unsubscribes_racing_on_the_defaults_keep_both_addresses_off() {
+    let _dek = crate::master_key::master_key_test_read_lock_async().await;
+    crate::master_key::ensure_shared_test_dek();
     use crate::unsubscribe::UnsubscribeScope;
     use sea_orm::{ConnectionTrait as _, TransactionTrait as _};
     let store = super::tests::postgres_test_store().await;
@@ -1735,6 +1838,8 @@ async fn postgres_unsubscribes_racing_on_the_defaults_keep_both_addresses_off() 
 /// nothing, and the one chosen instead gets its copy.
 #[tokio::test]
 async fn a_choice_changed_while_routing_is_followed_under_every_profile() {
+    let _dek = crate::master_key::master_key_test_read_lock_async().await;
+    crate::master_key::ensure_shared_test_dek();
     use sea_orm::ConnectionTrait as _;
     for profile in Profile::ALL {
         let name = profile.name();
@@ -1928,6 +2033,8 @@ async fn an_alert_is_stored_once_per_group_and_only_when_routed_under_every_prof
 /// floor.
 #[tokio::test]
 async fn an_offer_reaches_only_the_roles_it_is_open_to_under_every_profile() {
+    let _dek = crate::master_key::master_key_test_read_lock_async().await;
+    crate::master_key::ensure_shared_test_dek();
     use crate::notifications::{NEW_BOOKS_NOTIFICATION_TYPE, STAFF_ALERTS_NOTIFICATION_TYPE};
 
     for profile in Profile::ALL {

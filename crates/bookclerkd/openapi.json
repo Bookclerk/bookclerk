@@ -88066,6 +88066,14 @@
             "type": "string",
             "description": "The plugin that raises it; empty for a host type.",
             "example": "ntfy_relay"
+          },
+          "lowest_role": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The lowest role a patron type's offers may be open to: `member`,\n`administrator` or `owner`. `null` for an operational type, which\ngoes to channels and is not offered.",
+            "example": "member"
           }
         }
       },
