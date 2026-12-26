@@ -263,20 +263,27 @@ async fn a_secret_may_hold_a_small_key_file_and_no_more() {
     let instance = create_plugin_instance(&store, &operator(), "platform:bookclerk/fixture", "")
         .await
         .expect("instance");
-    for (len, stored) in [
-        (0, false),
-        (crate::MAX_INSTANCE_SECRET_BYTES, true),
-        (crate::MAX_INSTANCE_SECRET_BYTES + 1, false),
+    const MAX: usize = crate::MAX_INSTANCE_SECRET_BYTES;
+    for (character, len, stored) in [
+        ("k", 0, false),
+        ("k", MAX, true),
+        ("k", MAX + 1, false),
+        // Two bytes each as JSON, and the quotes around them.
+        ("\n", MAX - 1, true),
+        ("\n", MAX, false),
+        // Six bytes each as JSON.
+        ("\u{1}", 1024, true),
+        ("\u{1}", MAX, false),
     ] {
         let sealed = seal_instance_secret(
             &store,
             &instance.id,
             &instance.plugin_key,
             "key_file",
-            &"k".repeat(len),
+            &character.repeat(len),
         )
         .await;
-        assert_eq!(sealed.is_ok(), stored, "{len} bytes");
+        assert_eq!(sealed.is_ok(), stored, "{len} of {character:?}");
     }
 }
 

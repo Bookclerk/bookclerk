@@ -20,8 +20,7 @@
 //! the setting's text and as a file encoded in wrapped lines, and the text is
 //! decoded here a second time, bit by bit. The invariants:
 //!
-//! - blank text is no setting;
-//! - any other text is accepted exactly when it is base64 of an accepted
+//! - the text is accepted exactly when it is base64 of an accepted
 //!   file, white space aside;
 //! - a refusal names the setting, and its reason is the one for the file, or
 //!   one fixed text when there is no file to read, so it cannot quote the
@@ -103,10 +102,8 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
 
 /// Checks the setting's invariants for one text.
 fn check_setting(text: &str) {
-    let own = OwnDevice::from_secrets(&serde_json::json!({ OWN_DEVICE_SETTING: text }));
-    let blank = text.chars().all(char::is_whitespace);
-    assert_eq!(own.is_none(), blank, "blank text and no setting differ");
-    let Some(own) = own else { return };
+    let own = OwnDevice::from_secrets(&serde_json::json!({ OWN_DEVICE_SETTING: text }))
+        .expect("the setting is there, blank or not");
 
     let expected = match decode_base64(text) {
         Some(file) => check_wvd(&file).map_err(|err| err.to_string()),

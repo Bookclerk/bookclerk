@@ -250,6 +250,14 @@ pub async fn run(
             if dotted == BRANCH_ENROLLMENT_ENABLED_KEY {
                 return set_branch_enrollment(config, &value, format).await;
             }
+            if dotted == "output.widevine_cdm" {
+                anyhow::bail!(
+                    "output.widevine_cdm was removed: the Audible plugin could not read the file. \
+                     Store it in the plugin's `widevine_device` setting instead: \
+                     openssl base64 -A -in device.wvd | \
+                     bookclerk plugins config set audible widevine_device --secret"
+                );
+            }
             apply_setting_overrides(&mut cfg, &[(&dotted, value.as_str())]);
             let path = cfg.paths().config_file.clone();
             cfg.write_toml_file(&path)?;
@@ -1722,5 +1730,22 @@ mod tests {
             let read: Config = toml::from_str(&written).expect("parse");
             assert_eq!(lookup(&read, "media.fingerprints").as_deref(), Some(value));
         }
+    }
+
+    #[tokio::test]
+    async fn setting_the_removed_device_path_fails_and_names_the_new_setting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = Config::load(Some(dir.path().to_path_buf()), None).expect("config");
+        let written = || std::fs::read(&config.paths().config_file).ok();
+        let before = written();
+        let set = ConfigCommand::Set {
+            key: "output.widevine_cdm".into(),
+            value: "/tmp/device.wvd".into(),
+        };
+        let err = run(set, &config, OutputFormat::Text)
+            .await
+            .expect_err("refused");
+        assert!(err.to_string().contains("widevine_device"), "{err}");
+        assert_eq!(written(), before, "nothing is written");
     }
 }

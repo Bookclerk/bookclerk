@@ -63,11 +63,12 @@ impl OwnDevice {
     ///
     /// # Returns
     ///
-    /// `None` when the setting is unset or blank.
+    /// `None` when the setting is unset. Blank text is a device that does
+    /// not load, so a mistake never falls back to the service.
     #[must_use]
     pub fn from_secrets(secrets: &Value) -> Option<Self> {
         let text = secrets.get(OWN_DEVICE_SETTING)?.as_str()?;
-        (!text.trim().is_empty()).then(|| Self(text.to_owned()))
+        Some(Self(text.to_owned()))
     }
 
     /// Checks that a fetch could use the setting: that its base64 decodes to
@@ -536,6 +537,8 @@ pub(crate) mod tests {
         let creds = credentials("SERIAL-OWN");
         let own = |text: &str| OwnDevice::from_secrets(&json!({ OWN_DEVICE_SETTING: text }));
 
+        let blank = refusal(own(" \n").as_ref(), &creds, &server.uri()).await;
+        assert!(blank.contains(OWN_DEVICE_SETTING), "{blank}");
         for broken in ["own.wvd", &STANDARD.encode(b"WVD")] {
             let err = refusal(own(broken).as_ref(), &creds, &server.uri()).await;
             assert!(err.contains(OWN_DEVICE_SETTING), "{err}");
@@ -564,13 +567,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_unset_or_blank_setting_is_no_device() {
-        for secrets in [
-            Value::Null,
-            json!({}),
-            json!({ OWN_DEVICE_SETTING: " \n" }),
-            json!({ OWN_DEVICE_SETTING: 7 }),
-        ] {
+    fn an_unset_setting_is_no_device() {
+        for secrets in [Value::Null, json!({}), json!({ OWN_DEVICE_SETTING: 7 })] {
             assert_eq!(OwnDevice::from_secrets(&secrets), None);
         }
     }

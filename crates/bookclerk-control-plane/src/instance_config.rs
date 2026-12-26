@@ -41,8 +41,9 @@ pub const MAX_INSTANCE_SECRET_REFS: usize = 16;
 pub const MAX_INSTANCE_SETTING_BYTES: usize = 1024;
 
 /// Maximum UTF-8 size of one secret: room for a small key file in base64,
-/// such as a Widevine device file. [`MAX_INSTANCE_SECRET_REFS`] of those
-/// still fit in one node frame.
+/// such as a Widevine device file. As a JSON string it may be twice this
+/// ([`seal_instance_secret`]), so [`MAX_INSTANCE_SECRET_REFS`] of the largest
+/// still fit in one node frame, whatever characters they escape.
 pub const MAX_INSTANCE_SECRET_BYTES: usize = 16 * 1024;
 
 /// One setting value: a scalar, or the rows of a table setting.
@@ -786,8 +787,9 @@ pub async fn resolve_instance_bindings_with(
 ///
 /// # Errors
 ///
-/// Returns an error when the value is empty or longer than
-/// [`MAX_INSTANCE_SECRET_BYTES`], or the seal fails.
+/// Returns an error when the value is empty, is longer than
+/// [`MAX_INSTANCE_SECRET_BYTES`] or escapes to more than twice that as JSON,
+/// or when the seal fails.
 pub async fn seal_instance_secret(
     store: &LibraryStore,
     instance_id: &PluginInstanceId,
@@ -798,6 +800,9 @@ pub async fn seal_instance_secret(
     validate_key(name, "secret name")?;
     if plaintext.is_empty() || plaintext.len() > MAX_INSTANCE_SECRET_BYTES {
         return Err(invalid("secret value must be 1 to 16384 bytes"));
+    }
+    if Value::from(plaintext).to_string().len() > 2 * MAX_INSTANCE_SECRET_BYTES {
+        return Err(invalid("secret value has too many control characters"));
     }
     let record = build_sealed_record(
         plaintext.as_bytes(),
