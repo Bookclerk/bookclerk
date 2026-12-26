@@ -242,6 +242,16 @@ describe("storeOffers", () => {
       { source: "audible", url: "https://www.audible.com/pd/B01" },
     ]);
   });
+
+  it("links the store of a plugin loaded from a folder", () => {
+    const held = work();
+    for (const listing of held.editions.flatMap((e) => e.listings)) {
+      listing.plugin_key = `path:file:///opt/plugins/${listing.plugin_key}`;
+    }
+    expect(storeLinksOf(held)).toEqual([
+      { source: "audible", url: "https://www.audible.com/pd/B01" },
+    ]);
+  });
 });
 
 it("searches the library by an identifier before the title", () => {

@@ -950,6 +950,7 @@ dependencies = [
  "tracing-log",
  "tracing-opentelemetry",
  "tracing-subscriber",
+ "url",
  "utoipa",
  "windows-sys 0.101.0",
  "zeroize",
@@ -1016,6 +1017,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "url",
  "uuid",
 ]
 
@@ -1091,7 +1093,7 @@ name = "bookclerk-fingerprint"
 version = "0.1.0"
 dependencies = [
  "rusty-chromaprint",
- "sha2 0.11.0",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
 ]
 
@@ -1430,6 +1432,7 @@ dependencies = [
  "flate2",
  "fs4 1.1.1",
  "hex",
+ "percent-encoding",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -1608,6 +1611,7 @@ dependencies = [
  "chacha20poly1305 0.11.0",
  "chrono",
  "hex",
+ "hkdf",
  "hmac 0.13.0",
  "rand 0.10.5",
  "serde",

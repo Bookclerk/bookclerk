@@ -25,6 +25,7 @@ pub mod guest_receipt;
 pub mod locks;
 mod lower;
 pub mod notify;
+pub mod pg_transport;
 pub mod proxy_txn;
 mod schema_postgres;
 pub mod sql_v1;

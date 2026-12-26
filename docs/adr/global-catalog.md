@@ -984,6 +984,127 @@ Ed25519 key, not the node's identity, sealed in the library and used only
 to contribute; reads keep the passing keys of [Sign-in](#sign-in). No IP
 addresses are stored.
 
+### Fingerprint intake
+
+The first contributions the Worker takes are audio fingerprints
+([Audio fingerprints](audio-fingerprints.md)). Three routes take them,
+and none publishes anything: they fill the intake database and an inbox in
+the bucket, which a later fold reads.
+
+**A lasting key.** `POST /catalog/v1/keys` registers a contributor key. Its
+body has the sign-in's shape, signed over
+`bookclerk-catalog-register:v1:<route address>:<key>:<at>:<nonce>`, and that
+text's SHA-256 must start with 24 zero bits: about 17 million tries, a
+minute of work where a sign-in takes a second. The answer is the key's id,
+`{"key": "<SHA-256 of the public key>"}`; registering twice changes
+nothing. The database keeps the key and the day it registered.
+
+**Signed requests.** Every contribution carries three headers:
+`x-catalog-key` (the public key), `x-catalog-at` (seconds since the Unix
+epoch, within five minutes of the Worker's clock) and `x-catalog-signature`,
+an Ed25519 signature over
+`bookclerk-catalog-signed:v1:<route address>:<key>:<at>:<SHA-256 of the body>`.
+The Worker looks the key up before it reads the body, so a sender that
+never registered has no bytes buffered, and counts the request against the
+key's rate limit only once the signature holds, so naming a key cannot use
+up its allowance. A request sent twice inside the five minutes is taken as
+a second request: it counts against the rate limit again, a repeated offer
+is answered as it stands now and renews its ask's hour, and a repeated
+upload whose ask the first one closed answers 409. A plugin that lost the
+answer to an upload offers the print again and is told `counted`.
+
+**Offers.** A plugin does not upload first. It posts up to 50 offers to
+`POST /catalog/v1/fingerprints/offer`, one per audio file of an edition:
+
+```json
+{
+  "v": 1,
+  "offers": [
+    {
+      "ids": [["isbn", "9780261102217"]],
+      "part": 0,
+      "parts": 1,
+      "algorithm": "chromaprint-1",
+      "digest": "<SHA-256 of the print>",
+      "hashes": 291000,
+      "duration_ms": 36028000
+    }
+  ]
+}
+```
+
+- `ids` are the edition's strong identifiers, at most eight, in the
+  schemes of the [identifier index](#identifier-index); a title is never
+  one. Each is normalized. An offer with an identifier that is not valid
+  for its scheme, or with any other field out of bounds, is answered
+  `refused` by itself, so one bad store ISBN does not cost a plugin the
+  rest of its batch; only a body that is malformed as a whole answers 400.
+- `part` and `parts` place the file in its copy. A print is filed under a
+  subject, `<scheme>:<value>#<part>/<parts>`, so a single-file copy and
+  the same book in forty chapter files are never compared file against
+  file. Linking them is the work of the later comparison job.
+- The answer is `{"answers": [...]}`, one per offer: `send` (upload it
+  within the hour), `counted` (the catalog holds that print and now has
+  this key as a witness, without an upload), `full` (the file has the
+  prints the catalog keeps), `later` (the key has 400 uploads
+  outstanding) or `refused`.
+
+**Uploads.** `POST /catalog/v1/fingerprints` takes one print as
+`application/octet-stream`: a byte with Chromaprint's algorithm number,
+then every 32-bit hash, big-endian, at most 3 million hashes (about 103
+hours). Those are the bytes a node hashes into the print's digest, so the
+SHA-256 the signature already covers is the digest the offer named. The
+Worker accepts the upload only against an open ask of the same key with
+that digest and hash count, and answers 409 otherwise: the catalog never
+stores a print it did not ask for. A key has one ask for a print however
+many offers name it, and the ask collects every subject the print was
+offered for, so one upload witnesses them all. An upload closes the ask
+for the subjects it found there; a subject offered while the print was
+being stored keeps the ask open for the upload that offer was told to
+send. The bytes go to
+`inbox/fingerprints/<digest>` in the bucket.
+
+**Bounds.** A subject keeps at most four different prints over all keys,
+and one key may witness two of them, so junk prints for one book fill four
+slots and stop. Both bounds are conditions of the statement that records
+a witness, not only of the answer to the offer, so two uploads that arrive
+together cannot both take the last place. A print is one object however
+many keys or subjects name it.
+
+**Same recording.** When a print arrives, or a print the catalog holds is
+offered for a subject it was not filed under, the Worker compares it with
+the other prints of its subjects and records each verdict once. A verdict
+that cannot be reached, because the other print could not be read, does
+not fail the upload; it is tried again when either print is next offered. Two prints are
+the same recording when their lengths agree within one percent and fewer
+than 20 percent of their bits differ at the best of nine alignments (up to
+four hashes either way). Measured over 993 books, re-encoded copies differ
+in at most 9 percent of their bits and the closest different book in 34
+percent.
+
+**Vesting.** A print is vested for a subject once at least two keys have
+witnessed it, or prints that are the same recording as it, and their
+weights add up to one. A key's weight grows evenly from nothing on the day
+it registers to one after 30 days, so two keys minted today vest nothing,
+and a new library's print vests beside an established one's. A subject
+whose prints are not all one recording is in conflict; cutting the weight
+of the key that was wrong comes with the fold. Until a print is vested it
+is in no published file.
+
+**What the database keeps.** Keys, asks, which key witnessed which print
+for which subject, and the comparison verdicts
+(`tools/catalog/migrations/0001_intake.sql`). Times are kept as whole
+days, with one exception: an ask's expiry is kept in seconds, because it
+bounds an hour, and so says when its key last offered that print. The
+upload removes the ask. An ask that lapses instead stays until its key
+next offers anything, and for good if the key never returns; sweeping
+those is left to the fold. No IP address is stored, and a print is never published with its
+witnesses. The binding is left out of `wrangler.toml` until the database
+exists; without it the three routes answer 503.
+
+Folding vested prints into published files, the match route and source
+ids beyond the identifier index's schemes are later steps.
+
 ### Data and licensing
 
 - The catalog's own dataset (merged, corrected and contributed facts) is
@@ -1059,7 +1180,7 @@ normalization, id and sign-in rules, and
 - Updates to the base wait for the next import; node contributions
   appear within an hour of vesting through the delta files; ratings and reviews at once through D1.
 - Every untrusted boundary here (dump lines, gzip data, identifiers, and
-  later contribution batches and the plugin's reads) ships with fuzz
+  contribution bodies and headers, and later the plugin's reads) ships with fuzz
   tests in the Worker's own language, checked against an independent
   oracle: `inflate.ts` against `node:zlib`, `ol-dump.ts`,
   `librivox-feed.ts`, `identifiers.ts` and `names.ts` against independent

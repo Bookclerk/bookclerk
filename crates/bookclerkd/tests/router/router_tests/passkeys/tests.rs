@@ -405,14 +405,15 @@ async fn an_unnamed_sign_in_trusts_no_claim() {
 }
 
 /// Refused passkeys count toward the client's lockout, which then holds
-/// both steps; beginning a sign-in clears nothing, and finishing one does.
+/// both steps. Neither beginning nor finishing a sign-in clears it: one's own
+/// passkey says nothing about misses against other accounts.
 #[tokio::test]
 async fn passkey_sign_in_shares_the_lockout() {
     let mut kit = passkey_harness("op-token-passkey-lockout").await;
     let auth = kit.state.auth_snapshot().await;
     let owner = handle(kit.owner);
 
-    // One short of the lockout, then a real sign-in: the count starts over.
+    // One short of the lockout, then a real sign-in, which adds nothing.
     for _ in 1..MAX_FAILURES {
         let answer = kit.answer(None).await;
         assert_eq!(kit.finish(&answer).await, StatusCode::UNAUTHORIZED);
@@ -421,11 +422,9 @@ async fn passkey_sign_in_shares_the_lockout() {
     assert_eq!(kit.finish(&answer).await, StatusCode::OK);
 
     let good = kit.answer(Some(&owner)).await;
-    for _ in 0..MAX_FAILURES {
-        // Each begins a sign-in first, which must not clear the count.
-        let answer = kit.answer(None).await;
-        assert_eq!(kit.finish(&answer).await, StatusCode::UNAUTHORIZED);
-    }
+    // The next miss is the last one allowed.
+    let answer = kit.answer(None).await;
+    assert_eq!(kit.finish(&answer).await, StatusCode::UNAUTHORIZED);
     assert!(auth.login_throttle_check(THROTTLE_KEY).await.is_some());
     assert_eq!(kit.begin().await.0, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(kit.finish(&good).await, StatusCode::TOO_MANY_REQUESTS);

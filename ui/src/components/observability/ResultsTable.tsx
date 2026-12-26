@@ -1,18 +1,22 @@
+import { usePluginNames } from "@/components/usePluginNames";
 import type { ObservabilityAnswer, ObservabilityCell } from "@/lib/api";
 import { isTraceId, timeMs } from "@/lib/observability";
+import { namePluginKeys, type PluginNames } from "@/lib/pluginNames";
 import { cn } from "@/lib/utils";
 
 /** Columns whose text is a time. */
 const TIME_COLUMNS = new Set(["time", "start_time", "end_time", "bucket"]);
 
 /**
- * A cell as text: times in local time with milliseconds, the rest as sent.
+ * A cell as text: times in local time with milliseconds, plugins by name,
+ * the rest as sent.
  *
  * @param column - The cell's column.
  * @param value - The cell.
+ * @param names - The plugins' names.
  * @returns What the table shows.
  */
-function cellText(column: string, value: ObservabilityCell): string {
+function cellText(column: string, value: ObservabilityCell, names: PluginNames): string {
   if (value === null) return "—";
   if (typeof value === "string" && TIME_COLUMNS.has(column)) {
     const ms = timeMs(value);
@@ -33,7 +37,7 @@ function cellText(column: string, value: ObservabilityCell): string {
     const rounded = value.toLocaleString("en-US", { maximumFractionDigits: 3 });
     return value !== 0 && Math.abs(value) < 0.001 ? value.toExponential(3) : rounded;
   }
-  return String(value);
+  return namePluginKeys(String(value), names);
 }
 
 /**
@@ -50,6 +54,7 @@ export function ResultsTable({
   caption: string;
   onOpenTrace?: (traceId: string) => void;
 }) {
+  const names = usePluginNames();
   if (!answer.rows.length) {
     return (
       <p className="rounded-xl bg-card px-4 py-8 text-center text-ink/70 shadow-sm ring-1 ring-ink/5">
@@ -106,7 +111,7 @@ export function ResultsTable({
                         </button>
                       ) : (
                         <span className={cn(column.endsWith("_id") && "font-mono")}>
-                          {cellText(column, value)}
+                          {cellText(column, value, names)}
                         </span>
                       )}
                     </td>
