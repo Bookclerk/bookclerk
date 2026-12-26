@@ -2674,7 +2674,9 @@ Multi-region storefronts are deferred (US default for now).
 A wish answers as fast as a database write, and the store calls it needs
 run later in one job with every other wish made meanwhile:
 
-1. `POST /api/wishlist` reads only the shared pool. A wish naming an
+1. `POST /api/wishlist` reads only the shared pool. A wish that joins a
+   request-queue entry is for that entry's work and edition (see
+   [Joining an entry](#joining-an-entry)). Any other wish naming an
    edition the pool lists is for that listing's work; otherwise its own
    title, authors and identifiers find the work, with no store call. The
    route saves the wish and the card's store rows, appends one
@@ -2697,7 +2699,8 @@ run later in one job with every other wish made meanwhile:
    time only leaves fewer rows.
 4. It points the wish at the work of the first edition the stores placed,
    or cancels it in favour of the wisher's earlier open wish for that
-   work, one wish at a time so two that converge on a work fold into one;
+   work, one wish at a time so two that converge on a work fold into one.
+   A wish that joined a queue entry stays where the entry put it;
    the store rows of a cancelled wish move to the wish it folded into. A
    fold is one atomic batch: the wish is cancelled and a surviving wish
    for any recording takes its track together, or neither changes.
@@ -3205,6 +3208,32 @@ held the Discover gate and slowed every Wishlist load as libraries grew.
    read queues a pass and still answers with what it has. The day limit
    covers taste changes no event announces, such as a removed book.
 
+#### Joining an entry
+
+A wish made from a queue row, or from the page of a book opened from one,
+sends the row's `work_id` and `recording` as `queue_entry` in
+`POST /api/wishlist`. The row's text can't stand in for them: a wish a
+follow made names a work and an edition but has no ASIN, ISBN or store
+edition.
+
+- The server looks the entry up among the open wishes, by work and
+  recording compared field by field. The wish takes the entry's work and
+  the edition of its newest wish that names one, so it is for the same
+  recording as the row.
+- The entry must be one the queue shows: it has an open wish, and the
+  stored ranking does not hide it as already in the library. Everyone who
+  may read the queue sees the same rows, so nothing more depends on the
+  caller. Otherwise the wish is placed from its own text and identifiers,
+  as a wish naming no entry is.
+- The [drain](#batched-intake) still adds the stores' rows and prices to
+  the wish, but leaves it on the entry's edition. A wish that joined a row
+  for any recording stays on that row's work, and takes an edition only
+  when a store places one the card names on that work.
+
+The field only picks among rows the server read, and none of it is stored.
+Its shape is a fuzzed boundary (`queue_entry_request` in
+[Fuzzing](../contributing/fuzzing.md)).
+
 > [!NOTE]
 > Store titles and prices for the queue live in the shared store listing
 > pool, not in this table.
@@ -3337,7 +3366,7 @@ it.
 | `q` | Query (min 2 chars) |
 | `page_size` | Default 24, clamp 1–48 (`limit` still accepted) |
 | `cursor` | Opaque hex cursor (per-source page counters + query fingerprint) |
-| `sort` | `relevance` (default) / `popularity` / `rating` / `title` / `author` / `price` / `length` / `for_you` ([the taste match](#the-taste-match)) — storefront rank (`rankHint`, declared by Audible today) for relevance/popularity; host re-ranks price/length/rating/title/author. Rating sort uses a Bayesian average of `rating_overall` with `rating_count` (prior mean 4.0, strength 100) so tiny sample 5.0s do not outrank high-volume 4.8s |
+| `sort` | `relevance` (default) / `popularity` / `rating` / `title` / `author` / `price` / `length` / `for_you` ([the taste match](#the-taste-match)) — storefront rank (`rankHint`: every bundled store declares it for relevance, only Audible for popularity; hits without one come after the ranked ones); host re-ranks price/length/rating/title/author. Rating sort uses a Bayesian average of `rating_overall` with `rating_count` (prior mean 4.0, strength 100) so tiny sample 5.0s do not outrank high-volume 4.8s |
 | `sort_dir` | `asc` / `desc` (defaults: desc for relevance/popularity/rating/price; asc for title/author/length). Relevance ignores direction for ranking |
 | `field` | Optional scoped search: `author` / `narrator` / `series` / `genre` |
 | `rank` | `meaning` (default) / `store` — how a `relevance` page is ordered; see [Ordering a page with its meaning](#ordering-a-page-with-its-meaning) |
@@ -3585,20 +3614,24 @@ a work of the book model and its audio editions:
    feed first names it. A sweep every 10 minutes queues the job when a
    row is due, so a new feed entry is looked up within about 10 minutes.
 2. Each batch asks the metadata providers' `editions` method (see
-   [Metadata providers](../plugins/abi.md#metadata-providers)) for 50
+   [Metadata providers](../plugins/abi.md#metadata-providers)) for 20
    due ISBNs with the audio media kind, at most 20 batches per job with
-   a 2-second pause between them. The job stops early when a whole batch
+   a 2-second pause between them. A batch is smaller than the contract
+   allows, so a provider that spaces its requests to a rate limit still
+   answers within the call timeout. The job stops early when a whole batch
    fails, such as when every provider is rate limited.
 3. An answer that places the ISBN in an edition group with work
    identifiers creates or finds the catalog work the same way a wished
    listing does (by strong identifiers, never by title), records the
-   provider's work ids in `work_identifiers`, and stores up to 16 audio
-   ISBNs of the group. The row becomes `placed` and is looked up again
+   providers' work ids in `work_identifiers` (at most 11), and stores up
+   to 16 audio ISBNs. When several providers know the ISBN their answers
+   are added together, and a group without work identifiers (Hardcover)
+   still adds its audio ISBNs. The row becomes `placed` and is looked up again
    after 30 days.
-4. A clean answer without a group is a miss, and a failed answer is
-   retried. Both back off from one minute, doubling per attempt, up to
-   one hour. A failed refresh of a placed row keeps its work and audio
-   ISBNs.
+4. A clean answer that names no work is a miss, asked again after 30
+   days. A failed answer is retried after one minute, doubling per
+   attempt, up to one hour. A refresh of a placed row that fails or
+   misses keeps its work and audio ISBNs.
 
 The `discover recommend` CLI path, which ranks without the stored pool,
 reads the same feeds straight from each store that answers them and

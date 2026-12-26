@@ -301,6 +301,22 @@ pub enum LibraryCommand {
         /// Title ids (uuid, ASIN, ISBN, product id) of the books to convert.
         asins: Vec<String>,
     },
+    /// Give each destination the stored books it lacks, copied from another
+    /// destination and never downloaded: after adding a destination, or
+    /// widening its filter (queued for the daemon, like acquire).
+    Fill {
+        #[arg(long)]
+        /// Only the books of this account id, stem, or nickname, which
+        /// leaves out the ones only a branch shares.
+        account: Option<String>,
+        #[arg(long)]
+        /// Queue the jobs and print their ids without waiting.
+        no_wait: bool,
+        #[arg(value_name = "ID")]
+        /// Title ids (uuid, ASIN, ISBN, product id) of stored books. Every
+        /// stored book when none is named.
+        asins: Vec<String>,
+    },
     /// Manage saved quick filters.
     Filters {
         #[command(subcommand)]
@@ -580,6 +596,7 @@ pub async fn run(command: LibraryCommand, config: &Config) -> anyhow::Result<()>
                     library_copies: bookclerk_acquire::LibraryCopySource::default(),
                     destination_keys: bookclerk_acquire::DestinationKeys::default(),
                     record_as: None,
+                    filling: None,
                     edition: None,
                 };
                 let key = bookclerk_acquire::planned_storage_key(&store, &req).await;
@@ -823,6 +840,23 @@ pub async fn run(command: LibraryCommand, config: &Config) -> anyhow::Result<()>
                     account: account.as_deref(),
                     copy: &copy,
                     force,
+                    wait: !no_wait,
+                },
+            )
+            .await?;
+            Ok(())
+        }
+        LibraryCommand::Fill {
+            account,
+            no_wait,
+            asins,
+        } => {
+            queued::fill(
+                &store,
+                config,
+                queued::FillArgs {
+                    titles: &asins,
+                    account: account.as_deref(),
                     wait: !no_wait,
                 },
             )

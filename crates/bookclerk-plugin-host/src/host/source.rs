@@ -52,6 +52,7 @@ use super::sign_in_refresh::{
 use super::store_download::StoreDownload;
 use crate::discover::DiscoveredPlugin;
 use crate::jail::plugin_data_dir;
+use crate::no_follow::{walk, EntryKind, Unreadable, WalkError, WalkLimits};
 use crate::protocol::{
     CatalogDetailParams, FetchTitleParams, ListDealsParams, LoginCompleteParams, LoginParams,
     LoginResult, OriginHeader, RevokeAccountParams, ScanParams, SearchCatalogParams, SignInRequest,
@@ -114,7 +115,9 @@ impl FetchStop {
                 dir_paths(&self.dir).await.ok()
             },
             start: match self.budget {
-                Some(_) => dir_bytes(&self.dir).await,
+                // Too large to measure now is too large at the first poll,
+                // which ends the fetch.
+                Some(_) => dir_bytes(&self.dir).await.unwrap_or(0),
                 None => 0,
             },
         }
@@ -182,7 +185,8 @@ impl FetchStop {
     ///
     /// The error the call ends with: [`bookclerk_plugin_sdk::PluginError::cancelled`]
     /// or, over budget, [`bookclerk_plugin_sdk::PluginError::limit_exceeded`]
-    /// (`unavailable` when the budget cannot be checked).
+    /// (`unavailable` when the budget cannot be checked). A scratch of more
+    /// files than [`SCRATCH_WALK`] is over budget whatever they weigh.
     async fn until_stopped(&self, start: u64) -> bookclerk_plugin_sdk::PluginError {
         loop {
             tokio::time::sleep(FETCH_STOP_POLL).await;
@@ -194,7 +198,24 @@ impl FetchStop {
                 return bookclerk_plugin_sdk::PluginError::cancelled("the acquire was cancelled");
             }
             if let Some(budget) = &self.budget {
-                let used = dir_bytes(&self.dir).await.saturating_sub(start);
+                let used = match dir_bytes(&self.dir).await {
+                    Ok(bytes) => bytes.saturating_sub(start),
+                    Err(WalkError::TooLarge) => {
+                        let most = u64::try_from(SCRATCH_WALK.entries).unwrap_or(u64::MAX);
+                        return bookclerk_plugin_sdk::PluginError::limit_exceeded(
+                            bookclerk_plugin_abi::LimitExceeded::new(
+                                "files in the plugin's scratch folder",
+                                most,
+                                most.saturating_add(1),
+                            ),
+                        );
+                    }
+                    Err(WalkError::Io(err)) => {
+                        return bookclerk_plugin_sdk::PluginError::unavailable(format!(
+                            "the plugin's scratch folder cannot be measured: {err}"
+                        ));
+                    }
+                };
                 if let Err(why) = budget.cover(used).await {
                     return super::fetch_drain::denied(why);
                 }
@@ -292,49 +313,81 @@ struct FetchBaseline {
     start: u64,
 }
 
+/// How much of a guest's scratch the host walks: more than any title
+/// unpacks to, and little enough to walk on every [`FETCH_STOP_POLL`].
+const SCRATCH_WALK: WalkLimits = WalkLimits {
+    entries: 100_000,
+    depth: 64,
+};
+
+/// How much of a guest's scratch the host lists to remove what a stopped
+/// fetch left there: well past [`SCRATCH_WALK`], because a fetch stopped for
+/// having written too much is the one whose files most need to go.
+const CLEANUP_WALK: WalkLimits = WalkLimits {
+    entries: 1_000_000,
+    depth: 128,
+};
+
 /// Every path under `dir`, relative to it, folders included; symbolic
 /// links are listed, not followed.
 ///
 /// # Errors
 ///
-/// Returns the error of any folder that cannot be listed whole.
-async fn dir_paths(dir: &std::path::Path) -> std::io::Result<std::collections::BTreeSet<PathBuf>> {
-    let mut paths = std::collections::BTreeSet::new();
-    let mut stack = vec![PathBuf::new()];
-    while let Some(relative) = stack.pop() {
-        let mut entries = tokio::fs::read_dir(dir.join(&relative)).await?;
-        while let Some(entry) = entries.next_entry().await? {
-            let path = relative.join(entry.file_name());
-            if entry.file_type().await?.is_dir() {
-                stack.push(path.clone());
-            }
-            paths.insert(path);
-        }
-    }
-    Ok(paths)
+/// Returns the error of any folder that cannot be listed whole, and
+/// [`WalkError::TooLarge`] past [`CLEANUP_WALK`].
+async fn dir_paths(
+    dir: &std::path::Path,
+) -> std::result::Result<std::collections::BTreeSet<PathBuf>, WalkError> {
+    walk_scratch(dir, |dir| {
+        let mut paths = std::collections::BTreeSet::new();
+        walk(dir, CLEANUP_WALK, Unreadable::Fails, |path, _| {
+            paths.insert(path.to_path_buf());
+        })?;
+        Ok(paths)
+    })
+    .await
 }
 
 /// Bytes the files under `root` take together; a directory that cannot be
 /// read, or a file that vanishes while it is walked, counts as empty.
-async fn dir_bytes(root: &std::path::Path) -> u64 {
-    let mut total = 0u64;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
-            continue;
-        };
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let Ok(meta) = entry.metadata().await else {
-                continue;
-            };
-            if meta.is_dir() {
-                stack.push(entry.path());
-            } else {
-                total = total.saturating_add(meta.len());
-            }
+///
+/// # Errors
+///
+/// [`WalkError::TooLarge`] when `root` holds more than [`SCRATCH_WALK`]
+/// lets the host look at.
+async fn dir_bytes(root: &std::path::Path) -> std::result::Result<u64, WalkError> {
+    walk_scratch(root, |root| {
+        let mut total = 0u64;
+        let walked = walk(
+            root,
+            SCRATCH_WALK,
+            Unreadable::Skipped,
+            |_, stat| match stat.kind {
+                EntryKind::Folder => {}
+                EntryKind::File | EntryKind::Other => total = total.saturating_add(stat.len),
+            },
+        );
+        match walked {
+            Ok(()) | Err(WalkError::Io(_)) => Ok(total),
+            Err(WalkError::TooLarge) => Err(WalkError::TooLarge),
         }
-    }
-    total
+    })
+    .await
+}
+
+/// Runs `work` on `dir` off the async threads.
+///
+/// # Errors
+///
+/// The work's own error, and [`WalkError::Io`] when it did not finish.
+async fn walk_scratch<T: Send + 'static>(
+    dir: &std::path::Path,
+    work: impl FnOnce(&std::path::Path) -> std::result::Result<T, WalkError> + Send + 'static,
+) -> std::result::Result<T, WalkError> {
+    let dir = dir.to_path_buf();
+    bookclerk_config::task::spawn_blocking(move || work(&dir))
+        .await
+        .unwrap_or_else(|err| Err(WalkError::Io(std::io::Error::other(err))))
 }
 
 /// Longest a guest may spend signing an account out at the store before the
@@ -4080,6 +4133,36 @@ mod tests {
         let listed: Vec<&str> = rows.iter().map(|b| b.product_id.as_str()).collect();
         assert_eq!(listed, ["p2", "p3"]);
         assert_eq!(removed, ids(&["p1"]));
+    }
+
+    /// The scratch's size and listing leave out what a link in it points at,
+    /// and a tree past the walk's limits is an error rather than a size.
+    #[tokio::test]
+    async fn the_scratch_is_measured_without_leaving_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("own.bin"), [0u8; 10]).unwrap();
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            std::fs::write(outside.path().join("big.bin"), [0u8; 4096]).unwrap();
+            std::os::unix::fs::symlink(outside.path(), dir.path().join("out")).unwrap();
+            assert!(dir_bytes(dir.path()).await.unwrap() < 4096);
+            let paths = dir_paths(dir.path()).await.unwrap();
+            assert_eq!(paths.len(), 2, "{paths:?}");
+            std::fs::remove_file(dir.path().join("out")).unwrap();
+        }
+        assert_eq!(dir_bytes(dir.path()).await.unwrap(), 10);
+        let missing = dir.path().join("missing");
+        assert_eq!(dir_bytes(&missing).await.unwrap(), 0);
+        assert!(dir_paths(&missing).await.is_err());
+
+        let deep = (0..=SCRATCH_WALK.depth).fold(dir.path().to_path_buf(), |at, _| at.join("d"));
+        std::fs::create_dir_all(deep).unwrap();
+        let err = dir_bytes(dir.path()).await.unwrap_err();
+        assert!(matches!(err, WalkError::TooLarge), "{err}");
+        // What is too much to measure is still listed, so it is removed.
+        let paths = dir_paths(dir.path()).await.unwrap();
+        assert_eq!(paths.len(), SCRATCH_WALK.depth + 2);
     }
 
     /// A guest fetch stops once the acquire is cancelled, and once the

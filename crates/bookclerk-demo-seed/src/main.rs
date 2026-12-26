@@ -1,7 +1,8 @@
 //! `bookclerk-demo-seed`: fills a fresh hosted-demo library with sample data
 //! (see the library docs), then exits. The demo image runs it once before
 //! bookclerkd, with the same environment, so it opens the same library the
-//! same way the CLI does.
+//! same way the CLI does. A run that was interrupted leaves its storefront
+//! records beside the library, and the next one finishes it with them.
 //!
 //! `bookclerk-demo-seed --write-records <path>` instead looks the sample
 //! titles up and writes the records it found to `<path>` (the crate's
@@ -22,10 +23,11 @@ use anyhow::{bail, Context};
 use bookclerk_config::Config;
 use bookclerk_control_plane::strip_install_state;
 use bookclerk_demo_seed::{
-    best_match, committed_records, configure_store, covers, deploy_on_node, distinct_records,
-    finish_install_files, lookups, merge_records, pages, parse_mode, queue_visitor_fetch,
-    records_json, search_query, seed, seed_visitor, JobLimits, Lookup, Mode, Seeded, StoreRecords,
-    VisitorSeeded, OBSERVABILITY_STORE, STOREFRONTS, VISITOR_PASSWORD_ENV,
+    begin_seed, best_match, committed_records, configure_store, covers, deploy_on_node,
+    distinct_records, finish_install_files, finish_seed, lookups, merge_records, pages, parse_mode,
+    pending_records, queue_visitor_fetch, records_json, search_query, seed, seed_visitor,
+    JobLimits, Lookup, Mode, SeedStart, Seeded, StoreRecords, VisitorSeeded, OBSERVABILITY_STORE,
+    STOREFRONTS, VISITOR_PASSWORD_ENV,
 };
 use bookclerk_plugin_host::{consent_request, HostControlPlane, PluginGrantStore, SessionServices};
 use bookclerk_source::{CatalogHit, CatalogSearchOpts};
@@ -116,33 +118,27 @@ async fn run() -> anyhow::Result<()> {
         );
         return Ok(());
     }
-    if host
-        .store
-        .get_user_by_login_name(bookclerk_demo_seed::SAMPLE_LOGIN)
-        .await?
-        .is_some()
-    {
-        eprintln!("bookclerk-demo-seed: already seeded");
-        return Ok(());
-    }
-    // The storefronts enroll without a grant, so none is deployed yet; the
-    // Worker enables them through bookclerkd only after /health. Enable
-    // them here the same way, then reopen so their deployments are present.
-    let records = match enable_demo_plugins(&host).await {
-        Ok(()) => match bookclerk_plugin_host::open_host_control_plane(&config).await {
-            Ok(enabled) => store_records(&enabled).await,
-            Err(err) => {
-                eprintln!("bookclerk-demo-seed: could not reopen the library ({err}); using sample fields");
-                StoreRecords::new()
+    let files_dir = &host.config.paths().files_dir;
+    let (start, records) = match pending_records(files_dir)? {
+        Some(records) => {
+            eprintln!("bookclerk-demo-seed: finishing an interrupted seed");
+            (SeedStart::Resume, records)
+        }
+        None => {
+            if host
+                .store
+                .get_user_by_login_name(bookclerk_demo_seed::SAMPLE_LOGIN)
+                .await?
+                .is_some()
+            {
+                eprintln!("bookclerk-demo-seed: already seeded");
+                return Ok(());
             }
-        },
-        Err(err) => {
-            eprintln!("bookclerk-demo-seed: could not enable the storefronts ({err:#}); using sample fields");
-            StoreRecords::new()
+            let records = seed_records(&config, &host).await?;
+            begin_seed(files_dir, &records)?;
+            (SeedStart::Fresh, records)
         }
     };
-    // A store that refuses the demo's network still gets its real records.
-    let records = merge_records(records, committed_records()?);
     let missing = lookups().len().saturating_sub(records.len());
     if missing > 0 {
         eprintln!(
@@ -151,6 +147,7 @@ async fn run() -> anyhow::Result<()> {
     }
     match seed(
         &host.store,
+        start,
         &host.session.library_id,
         &plugin_keys,
         &records,
@@ -166,17 +163,43 @@ async fn run() -> anyhow::Result<()> {
     }
     // Only the bake passes the visitor's password; a seed at boot leaves the
     // Owner to the Worker's bootstrap.
-    let Ok(password) = std::env::var(VISITOR_PASSWORD_ENV) else {
-        eprintln!(
+    match std::env::var(VISITOR_PASSWORD_ENV) {
+        Ok(password) => match seed_visitor(&host.store, &password).await? {
+            VisitorSeeded::Wrote { .. } => eprintln!("bookclerk-demo-seed: added the visitor"),
+            VisitorSeeded::HasOwner => eprintln!("bookclerk-demo-seed: the library has an Owner"),
+        },
+        Err(_) => eprintln!(
             "bookclerk-demo-seed: no {VISITOR_PASSWORD_ENV}; the visitor is left to bootstrap"
-        );
-        return Ok(());
-    };
-    match seed_visitor(&host.store, &password).await? {
-        VisitorSeeded::Wrote { .. } => eprintln!("bookclerk-demo-seed: added the visitor"),
-        VisitorSeeded::HasOwner => eprintln!("bookclerk-demo-seed: the library has an Owner"),
+        ),
     }
-    Ok(())
+    finish_seed(files_dir)
+}
+
+/// The storefront records a first seed writes: what the storefronts answer
+/// now, and the committed record of each title they did not.
+///
+/// # Errors
+///
+/// Returns an error when the committed records cannot be parsed.
+async fn seed_records(config: &Config, host: &HostControlPlane) -> anyhow::Result<StoreRecords> {
+    // The storefronts enroll without a grant, so none is deployed yet; the
+    // Worker enables them through bookclerkd only after /health. Enable
+    // them here the same way, then reopen so their deployments are present.
+    let records = match enable_demo_plugins(host).await {
+        Ok(()) => match bookclerk_plugin_host::open_host_control_plane(config).await {
+            Ok(enabled) => store_records(&enabled).await,
+            Err(err) => {
+                eprintln!("bookclerk-demo-seed: could not reopen the library ({err}); using sample fields");
+                StoreRecords::new()
+            }
+        },
+        Err(err) => {
+            eprintln!("bookclerk-demo-seed: could not enable the storefronts ({err:#}); using sample fields");
+            StoreRecords::new()
+        }
+    };
+    // A store that refuses the demo's network still gets its real records.
+    Ok(merge_records(records, committed_records()?))
 }
 
 /// Looks every sample title up in its storefront's public catalog, through

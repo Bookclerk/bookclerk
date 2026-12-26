@@ -362,6 +362,7 @@ jobs:
           paths: ${{ steps.cargo-cache.outputs.paths }}
 
   issue:
+    cache-mode: none
     needs: rust
     if: ${{ !cancelled() }}
     permissions:

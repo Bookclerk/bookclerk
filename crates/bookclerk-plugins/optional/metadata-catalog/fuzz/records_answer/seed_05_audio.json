@@ -1,0 +1,105 @@
+{
+  "generation": "ol-2026-12-01",
+  "sources": {
+    "wikidata": "wd-2026-12-02"
+  },
+  "records": {
+    "2496c": [
+      {
+        "id": "W14JV21GZ8C7CH9FMVD3RCS3HB9",
+        "type": "work",
+        "data": {
+          "title": "Project Hail Mary",
+          "authors": [
+            "P28MRJAGNAK19HEDZN3YGHP9XV1"
+          ],
+          "subjects": [
+            "Astronauts"
+          ]
+        },
+        "editions": [
+          "E3P8NNBJTAPJSFZJJVJ7TQN33X4",
+          "E50M6HA7955MTKTHADANEPAVBNF"
+        ],
+        "audio": [
+          {
+            "id": "E50M6HA7955MTKTHADANEPAVBNF",
+            "identifiers": [
+              [
+                "olid",
+                "OL400M"
+              ],
+              [
+                "isbn",
+                "9781603935470"
+              ],
+              [
+                "asin",
+                "B08G9PRS1K"
+              ],
+              [
+                "oclc",
+                "1176322139"
+              ]
+            ]
+          }
+        ],
+        "description": {
+          "text": "Description 5.",
+          "source": "openlibrary"
+        },
+        "wikidata": {
+          "qid": "Q15",
+          "authors": [],
+          "series": [
+            {
+              "qid": "Q9",
+              "label": "Hail Mary",
+              "ordinal": "1"
+            }
+          ],
+          "genres": [
+            {
+              "qid": "Q8",
+              "label": "science fiction"
+            }
+          ],
+          "awards": [],
+          "published": "2021-05-04"
+        },
+        "plot": {
+          "text": "Plot of book 5. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while.",
+          "article": "Article 5",
+          "revision": "1005",
+          "licence": "CC-BY-SA-4.0"
+        },
+        "resolved": {
+          "genres": [
+            {
+              "value": "science fiction",
+              "source": "wikidata"
+            },
+            {
+              "value": "Astronauts",
+              "source": "openlibrary"
+            }
+          ],
+          "series": [
+            {
+              "value": {
+                "name": "Hail Mary",
+                "place": "1"
+              },
+              "source": "wikidata"
+            }
+          ],
+          "published": {
+            "value": "2021-05-04",
+            "source": "wikidata"
+          }
+        }
+      }
+    ]
+  },
+  "truncated": []
+}

@@ -612,7 +612,7 @@ artifacts = ["bookclerk"]
 
 [targets.archive_extract]
 crate = "bookclerk-archive"
-boundary = "Archives people upload (ZIP and tar, plain or gzip): entry names, links, sizes and ratios, expanded in the media worker's extract job"
+boundary = "Archives people upload (ZIP and tar, plain or gzip): entry names, links, sizes and ratios, expanded in the media worker's extract job; and the plugin packages a registry serves, expanded by the installer"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
@@ -740,6 +740,13 @@ artifacts = ["bookclerk"]
 crate = "bookclerk-node-proto"
 boundary = "A library card's token exchange, the POST /api/clerk/v1/token body and its match against the stored code"
 input_from = "peer"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.branch_confirm_request]
+crate = "bookclerk-node-proto"
+boundary = "What a signed-in caller sends to let a branch in: the body of POST /api/config/node-invites, and the second factor that body and the one of POST /api/auth/branch-consent carry"
+input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
@@ -1009,6 +1016,20 @@ input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.passkey_claim]
+crate = "bookclerk-library"
+boundary = "The user handle and credential id of a passkey sign-in with no username, from POST /api/auth/passkeys/login/finish"
+input_from = "anyone who can reach the library"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.queue_entry_request]
+crate = "bookclerk-library"
+boundary = "The request-queue entry a wish joins, the queue_entry field of POST /api/wishlist"
+input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.pace_request]
 crate = "bookclerk-library"
 boundary = "A person's pace for one of their store accounts, from POST /api/portal/sources/{source}/connections/{account_id}/pace"
@@ -1160,7 +1181,7 @@ artifacts = ["bookclerk"]
 
 [targets.plan_authz]
 crate = "bookclerk-control-plane"
-boundary = "Scan and acquire requests a Member sends (over HTTP or through their Host), authorized against the store accounts linked to them"
+boundary = "Scan, acquire and fill requests a Member sends (over HTTP or through their Host), authorized against the store accounts linked to them, and an operator's fill request"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
@@ -1185,6 +1206,13 @@ crate = "bookclerk-sentencepiece"
 boundary = "The embedder plugin's tokenizer: a tokenizer file, and the book descriptions and search queries it is given"
 input_from = "store"
 side = "guest"
+artifacts = ["bookclerk"]
+
+[targets.artifact_url]
+crate = "bookclerk-plugin-catalog"
+boundary = "The address a registry's package manifest names for its archive, and the recorded package coordinate that says whether a file on this host may be named instead"
+input_from = "store"
+side = "host"
 artifacts = ["bookclerk"]
 
 [targets.model_fetch]

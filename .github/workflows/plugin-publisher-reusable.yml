@@ -57,6 +57,10 @@ permissions:
   attestations: write
   artifact-metadata: write
 
+# No job here may restore or save a cache
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: none
+
 jobs:
   package:
     name: ${{ matrix.bookclerk_target }}
@@ -76,6 +80,39 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # A caller may pass on text somebody else wrote (a tag, a release
+      # title), and this job can sign attestations. Inputs reach scripts only
+      # through `env`, and only once they look like what they should be.
+      - name: Check the inputs
+        shell: bash
+        env:
+          PKG: ${{ inputs.plugin_package }}
+          PLUGIN_ID: ${{ inputs.plugin_id }}
+          KIND: ${{ inputs.kind }}
+          PLUGIN_TOML: ${{ inputs.plugin_toml }}
+          VERSION: ${{ inputs.version }}
+          TOOLCHAIN: ${{ inputs.rust_toolchain }}
+        run: |
+          set -euo pipefail
+          check() {
+            local LC_ALL=C
+            if [[ ! "$2" =~ $3 ]]; then
+              echo "::error::$1 is not valid: use only letters, digits and . _ + - (and / in plugin_toml), starting with a letter or digit"
+              exit 1
+            fi
+          }
+          word='^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$'
+          check plugin_package "$PKG" "$word"
+          check plugin_id "$PLUGIN_ID" "$word"
+          check kind "$KIND" "$word"
+          check rust_toolchain "$TOOLCHAIN" "$word"
+          check plugin_toml "$PLUGIN_TOML" '^[A-Za-z0-9._][A-Za-z0-9._+/-]{0,255}$'
+          if [[ -n "$VERSION" ]]; then
+            check version "$VERSION" "$word"
+          fi
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -85,20 +122,25 @@ jobs:
       - name: Resolve version
         id: ver
         shell: bash
+        env:
+          PKG: ${{ inputs.plugin_package }}
+          VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          if [[ -n "${{ inputs.version }}" ]]; then
-            echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          if [[ -n "$VERSION" ]]; then
+            echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           else
             v=$(cargo metadata --no-deps --format-version 1 \
-              | python3 -c "import json,sys; d=json.load(sys.stdin); \
-                print(next(p['version'] for p in d['packages'] if p['name']=='${{ inputs.plugin_package }}'))")
+              | python3 -c "import json,os,sys; d=json.load(sys.stdin); \
+                print(next(p['version'] for p in d['packages'] if p['name']==os.environ['PKG']))")
             echo "version=$v" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build release plugin
         shell: bash
-        run: cargo build --release -p "${{ inputs.plugin_package }}"
+        env:
+          PKG: ${{ inputs.plugin_package }}
+        run: cargo build --release -p "$PKG"
 
       - name: Check + pack archive (bookclerk-plugin-tools when present)
         id: pack

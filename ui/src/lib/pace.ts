@@ -22,8 +22,9 @@ export function shortTime(iso: string, now: Date = new Date()): string {
 }
 
 /**
- * What an account downloaded by itself lately, and when it goes on. The gap
- * between two downloads is left to the form that sets it.
+ * What an account downloaded lately, a person's own downloads included, and
+ * when its automatic ones go on. The gap between two downloads is left to the
+ * form that sets it.
  *
  * @param pace - The account's pace.
  * @param now - The current time.
@@ -31,7 +32,7 @@ export function shortTime(iso: string, now: Date = new Date()): string {
  */
 export function paceSummary(pace: PortalPace, now: Date = new Date()): string {
   const { downloads_last_day: done, downloads_per_day: most } = pace;
-  const downloads = `automatic ${(most ?? done) === 1 ? "download" : "downloads"}`;
+  const downloads = (most ?? done) === 1 ? "download" : "downloads";
   const counted =
     most === null
       ? `${done} ${downloads} in the last 24 hours, with no daily limit.`
@@ -40,7 +41,7 @@ export function paceSummary(pace: PortalPace, now: Date = new Date()): string {
     return `${counted} Paused by the store until ${shortTime(pace.cooldown_until, now)}.`;
   }
   if (pace.next_automatic_at) {
-    return `${counted} Next one at ${shortTime(pace.next_automatic_at, now)}.`;
+    return `${counted} Next automatic one at ${shortTime(pace.next_automatic_at, now)}.`;
   }
   return counted;
 }

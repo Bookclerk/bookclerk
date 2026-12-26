@@ -26,6 +26,7 @@ import {
   bookDetail,
   freshen,
   isHeld,
+  joinedQueueEntry,
   librarySearchFor,
   titleOfWork,
   wishOn,
@@ -468,6 +469,8 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
       published_at: detail.published_at ?? undefined,
       genres: detail.categories ?? undefined,
       language: detail.language ?? undefined,
+      queue_entry:
+        joinedQueueEntry(found.title, queue, "work" in route ? route.work : null) ?? undefined,
       notes: "Wishlisted from the book's page",
     });
     await readWishes();

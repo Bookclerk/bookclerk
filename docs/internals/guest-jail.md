@@ -131,8 +131,8 @@ each jail once from an unsandboxed parent on every OS.
 What each jail grants is decided entirely by the host. The gateway jail is
 `LocalIpc`: no IP socket at all on Linux and macOS (its RPC bridge to the
 pinned `workerd` is a Unix socket), and on Windows only the in-container
-loopback the bridge needs (`privateNetworkClientServer`, no
-`internetClient`). An isolate's front door gets the same jail; its egress
+loopback the bridge needs, which takes no network capability, so neither the
+internet nor the local network is reachable. An isolate's front door gets the same jail; its egress
 leaves as tunnels the host checks (see
 [the egress relay](workerd-bridge.md#the-egress-relay)). It may write
 only the host-owned `<plugin state root>/session-<nonce>/` (the plugin state
@@ -191,7 +191,8 @@ the session drops.
 Plus the system read paths every process needs to start (the loader, shared
 libraries, the CA bundle — including `/var/lib/ca-certificates` on
 openSUSE/SLE where `/etc/ssl` only symlinks there — resolver config) and a
-writable `/dev/null`.
+writable `/dev/null`. [The macOS profile](#the-macos-profile) lists what that
+means on macOS.
 
 On Linux, a jail that runs `workerd` (the gateway, or an isolate's front door)
 may also read `/sys/devices/system/node/node<N>/cpulist`, one file per NUMA
@@ -320,13 +321,71 @@ Rust opens files `O_CLOEXEC`; the point is that this stops being a property
 of every library the host links, re-checked on every dependency bump, and
 becomes a property of the jail.
 
+## Guests have no terminal
+
+The host starts every plugin jail in a session of its own
+(`bookclerk_sandbox::start_in_new_session`) on Linux and macOS. A process that
+shares a session with the terminal the host was started from can queue input on
+that terminal (`TIOCSTI`) as if someone had typed it, and the shell then runs it
+outside the jail. In its own session a guest has no controlling terminal to
+write to.
+
+A media worker stays in the host's session, so a signal from that terminal still
+ends it with the host. Its jail opens no terminal: Landlock doesn't list one,
+and the macOS profile refuses it along with every `ioctl` on it.
+
+The session is also a process group led by the jail, which is what teardown
+signals. A Ctrl+C in the host's terminal reaches the host and not its plugins,
+which the host then stops itself.
+
+## The macOS profile
+
+Seatbelt matches rules on physical paths and refuses what no rule allows. The
+profile is broader than the Linux policy, because the loader and libSystem need
+more before a program can start. It allows:
+
+| Area | Allowed |
+| --- | --- |
+| Devices | `/dev/null`, `/dev/zero`, `/dev/random` and `/dev/urandom`, for reading and `ioctl`; only `/dev/null` for writing. No terminal |
+| System files | `/bin`, `/sbin`, `/System/Library`, the dyld cache, and `bin`, `lib`, `libexec`, `sbin` and `share` under `/usr` |
+| Package managers | The program and library folders of Homebrew (`/opt/homebrew`, `/usr/local`) and MacPorts (`/opt/local`), and their OpenSSL and CA folders. Not `var` or the rest of `etc`, which hold the user's own services |
+| `/Library` | `Frameworks` and `Apple` (Rosetta) only |
+| `/etc` | `ssl`, `hosts`, `resolv.conf`, `protocols`, `services`, `passwd`, `group` and `localtime` |
+| Mach services | Logging and user lookup. A jail with outbound network also gets resolver and proxy configuration (`configd`) and certificate evaluation (`trustd`). The `local` destination also gets file change notifications (`FSEvents`), for its [`watch` setting](../server/output.md#watching-the-folder) |
+| Unix sockets | Only in the folders the host names. A jail with outbound network can also reach the system resolver's (`/var/run/mDNSResponder`) |
+| Special sockets | None. A jail with outbound network gets the two families the resolver uses |
+| `sysctl` | Reading |
+| File metadata | Everywhere: a guest can tell that a path exists and how large it is, but not read it |
+
+The keychain, the pasteboard, the preferences daemon, LaunchServices and Darwin
+notifications are refused. A native macOS plugin that needs another service or
+folder gets an error from that call. There is no setting that widens the
+profile.
+
+A native plugin's jail has no outbound network of its own, so it can't reach
+`trustd` either: that service downloads whatever address a certificate names,
+which would be a way around the network grant. A plugin that does its own TLS
+over the [socket proxy](workerd-bridge.md) brings its own root certificates, or
+reads `/etc/ssl/cert.pem`. The Rust SDK does the first.
+
+A rule names its path exactly. A path that holds a line break, or that is not
+UTF-8, can't be written into a profile, so the launch fails and the error names
+the path.
+
+> [!WARNING]
+> On macOS a guest can read the arguments and environment of every process of
+> the same user, the host's included (`KERN_PROCARGS2`). The kernel answers
+> without asking the sandbox, so no profile rule refuses it. Keep secrets out of
+> the host's environment there; see [Security](../server/security.md).
+
 ## Windows confinement
 
 Windows cannot confine a process after it has started. `bookclerk-jail` therefore
 `CreateProcess`es the guest into an AppContainer (via
 `bookclerk_sandbox::spawn::run_appcontainer`), ACLs the policy's **explicit**
 read/write paths for a **per-launch** Package SID, maps `NetPolicy` to
-capability names (`internetClient`, `privateNetworkClientServer`, …), places the
+capability names (`internetClient` for `Outbound`, none for `Deny` and
+`LocalIpc`), places the
 guest in a kill-on-close Job Object, and proxies stdio until the guest exits.
 
 Native-behind-workerd guests get a **second** AppContainer (`NetPolicy::Deny`,

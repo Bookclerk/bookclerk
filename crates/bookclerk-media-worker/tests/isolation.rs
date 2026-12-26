@@ -125,6 +125,7 @@ fn media_spec(job: &MediaJob, confinement: Confinement) -> Spec {
         inherit_handles: Vec::new(),
         cgroup_dir: None,
         unix_socket_dirs: None,
+        file_events: false,
     }
 }
 

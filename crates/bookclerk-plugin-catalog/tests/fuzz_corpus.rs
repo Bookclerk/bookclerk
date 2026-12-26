@@ -4,6 +4,8 @@
 //! holds the embedder package's model list to the pins the pack builder
 //! publishes under.
 //!
+//! The `artifact_url` corpus has its own module.
+//!
 //! `UPDATE_FUZZ_SEEDS=1` rewrites the generated seeds; without it the test
 //! fails when a generated seed no longer matches its file.
 // Test code: a failed assertion or a missing corpus file is the test failing.
@@ -15,6 +17,9 @@ use bookclerk_plugin_catalog::{parse_token_reply, ModelOffers};
 
 #[path = "../../../fuzz/oracles/model_fetch.rs"]
 mod oracle;
+
+#[path = "fuzz_corpus/artifact_url.rs"]
+mod artifact_url;
 
 /// The repository root.
 fn root() -> PathBuf {

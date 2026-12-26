@@ -67,7 +67,7 @@ bookclerk-plugin-source-audible = { path = "../crates/bookclerk-plugins/optional
 bookclerk-library = { path = "../crates/bookclerk-library" }
 bookclerk-search = { path = "../crates/bookclerk-search" }
 bookclerk-library-schema = { path = "../crates/bookclerk-library-schema" }
-# plan_authz drives the scan and acquire planners over an in-memory library.
+# plan_authz drives the scan, acquire and fill planners over an in-memory library.
 bookclerk-control-plane = { path = "../crates/bookclerk-control-plane" }
 bookclerk-player-api = { path = "../crates/bookclerk-player-api" }
 bookclerk-plugin-database-sqlite = { path = "../crates/bookclerk-plugins/platform/database-sqlite", features = ["host-helpers"] }
@@ -696,6 +696,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "branch_confirm_request"
+path = "fuzz_targets/branch_confirm_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "patron_link_request"
 path = "fuzz_targets/patron_link_request.rs"
 test = false
@@ -880,6 +887,20 @@ bench = false
 [[bin]]
 name = "taste_request"
 path = "fuzz_targets/taste_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "passkey_claim"
+path = "fuzz_targets/passkey_claim.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "queue_entry_request"
+path = "fuzz_targets/queue_entry_request.rs"
 test = false
 doc = false
 bench = false
@@ -1188,6 +1209,13 @@ bench = false
 [[bin]]
 name = "sentencepiece_model"
 path = "fuzz_targets/sentencepiece_model.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "artifact_url"
+path = "fuzz_targets/artifact_url.rs"
 test = false
 doc = false
 bench = false

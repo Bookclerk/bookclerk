@@ -3,7 +3,7 @@
  *
  * @module
  */
-import type { RecordingTrack } from "@/lib/api";
+import type { QueueEntryRef, RecordingTrack } from "@/lib/api";
 
 /**
  * The key the server builds for a track (`narration:full:en`, `*` for no
@@ -16,6 +16,25 @@ import type { RecordingTrack } from "@/lib/api";
 export function recordingKey(track: RecordingTrack | null | undefined): string {
   if (!track) return "";
   return `${track.kind}:${track.abridged ? "abridged" : "full"}:${track.language || "*"}`;
+}
+
+/**
+ * How a wish names the request-queue entry it joins.
+ *
+ * @param entry - The entry's work id and track.
+ * @param entry.work_id - The library work the entry is for.
+ * @param entry.recording - The entry's track; absent for any recording.
+ * @returns The pair the server reads, or null for an entry with no work.
+ */
+export function queueEntryRef(entry: {
+  work_id?: string | null;
+  recording?: RecordingTrack | null;
+}): QueueEntryRef | null {
+  const work_id = entry.work_id?.trim();
+  if (!work_id) return null;
+  if (!entry.recording) return { work_id };
+  const { kind, abridged, language } = entry.recording;
+  return { work_id, recording: { kind, abridged, language } };
 }
 
 /**
@@ -90,6 +109,25 @@ export function languageName(code: string, locale?: string): string {
     name = undefined;
   }
   return name ?? code.toUpperCase();
+}
+
+/**
+ * A language as a store writes it, for reading: a code's name
+ * ({@link languageName}), or the store's own word with a capital
+ * (`english` -> `English`).
+ *
+ * @param language - The store's language, if any.
+ * @param locale - The reader's locale.
+ * @returns The name, or `null` for none.
+ */
+export function writtenLanguage(
+  language: string | null | undefined,
+  locale?: string,
+): string | null {
+  const written = language?.trim();
+  if (!written) return null;
+  if (/^[a-z]{2,3}(-|$)/i.test(written)) return languageName(written, locale);
+  return written.charAt(0).toLocaleUpperCase(locale) + written.slice(1);
 }
 
 /**

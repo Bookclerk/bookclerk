@@ -100,6 +100,10 @@ const OL_WORKS: &[&str] = &["OL1W", "OL2W"];
 const HC_BOOKS: &[&str] = &["101", "102"];
 /// Hardcover edition ids.
 const HC_EDITIONS: &[&str] = &["201", "202"];
+/// Global catalog edition ids; the first two normalise to the same value.
+const CATALOG_EDITIONS: &[&str] = &["E00000000000000000000000001", "e00000000000000000000000001"];
+/// Global catalog work ids, and one too short to be one.
+const CATALOG_WORKS: &[&str] = &["W00000000000000000000000001", "W1"];
 /// Product ids, shared across plugins and marketplaces.
 const PRODUCTS: &[&str] = &["P1", "P2", "P3", "P4", "P5", "P6", "SHOW1", "SHOW2"];
 /// Languages, including a spelling that differs only by case.
@@ -153,6 +157,8 @@ fn decode(cursor: &mut Cursor<'_>) -> (ListingDraft, HoldingDraft, bool) {
             IdentifierScheme::OpenLibraryWork => cursor.pick(OL_WORKS),
             IdentifierScheme::HardcoverBook => cursor.pick(HC_BOOKS),
             IdentifierScheme::HardcoverEdition => cursor.pick(HC_EDITIONS),
+            IdentifierScheme::CatalogEdition => cursor.pick(CATALOG_EDITIONS),
+            IdentifierScheme::CatalogWork => cursor.pick(CATALOG_WORKS),
         };
         let marketplace = cursor.pick(&[None, Some("us"), Some("uk")]);
         identifiers.push((scheme, value.to_string(), marketplace.map(str::to_string)));

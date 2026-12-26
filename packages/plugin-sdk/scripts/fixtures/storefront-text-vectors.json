@@ -94,6 +94,31 @@
       "expected": "OL1W",
       "input": "OL1W ",
       "scheme": "openLibraryWork"
+    },
+    {
+      "expected": "W06AFKFDX4VVWS5XJ6GN2T8YHQ3",
+      "input": " w06afkfdx4vvws5xj6gn2t8yhq3",
+      "scheme": "catalogWork"
+    },
+    {
+      "expected": "E7ZZZZZZZZZZZZZZZZZZZZZZZZZ",
+      "input": "E7ZZZZZZZZZZZZZZZZZZZZZZZZZ",
+      "scheme": "catalogEdition"
+    },
+    {
+      "expected": null,
+      "input": "E8ZZZZZZZZZZZZZZZZZZZZZZZZZ",
+      "scheme": "catalogEdition"
+    },
+    {
+      "expected": null,
+      "input": "W06AFKFDX4VVWS5XJ6GN2T8YHQ3",
+      "scheme": "catalogEdition"
+    },
+    {
+      "expected": null,
+      "input": "W06AFKFDX4VVWS5XJ6GN2T8YHQI",
+      "scheme": "catalogWork"
     }
   ],
   "languages": [

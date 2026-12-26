@@ -94,6 +94,20 @@ describe("jobTitle", () => {
 
   it("tells a copy and a PDF from a download", () => {
     expect(jobTitle(job({ convert: "mp3:128k" }))).toBe("Making a copy of Dracula as MP3");
+    expect(jobTitle(job({ copies_only: true }))).toBe(
+      "Copying Dracula to the destinations missing it",
+    );
+    expect(
+      jobTitle(
+        job({
+          copies_only: true,
+          book: null,
+          title_id: null,
+          status: "succeeded",
+          progress: "filled=3 failed=0",
+        }),
+      ),
+    ).toBe("Copied stored books to the destinations missing them");
     expect(jobTitle(job({ pdf_only: true, status: "succeeded" }))).toBe(
       "Downloaded the PDF of Dracula",
     );

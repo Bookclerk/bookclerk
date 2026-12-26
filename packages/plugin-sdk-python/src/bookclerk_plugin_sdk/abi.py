@@ -125,6 +125,8 @@ IdentifierScheme = Literal[
     "openLibraryWork",
     "hardcoverBook",
     "hardcoverEdition",
+    "catalogEdition",
+    "catalogWork",
 ]
 """Scheme of an external identifier. The scheme fixes whether the id names a
 work or an edition, and whether it is strong (unique) or weak (shared).
@@ -7449,8 +7451,8 @@ class MetadataEditionGroup(TypedDict):
 
     Attributes:
         identifier: The asked identifier this group answers, as the host sent it.
-        workIdentifiers: Identifiers naming the work (an Open Library work id); empty
-            when the provider knows the identifier but not its work. At most
+        workIdentifiers: Identifiers naming the work (an Open Library or catalog work
+            id); empty when the provider knows the identifier but not its work. At most
             `maxMetadataGroupIdentifiers`.
         editions: Editions of that work in a wanted carrier, each with its `mediaKind`
             set and its own identifiers; at most `maxMetadataGroupEditions`. The asked

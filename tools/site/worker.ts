@@ -249,6 +249,17 @@ const MAIN_TTL = 5 * 60;
 /** A commit of the docs repository as a URL or the shell names it: 7 to 40 lowercase hex digits. */
 const COMMIT_RE = /^[0-9a-f]{7,40}$/;
 
+/**
+ * The asset listing every commit the docs repository published, one full id
+ * a line (build.ts writes it). GitHub answers for any commit of the
+ * repository's fork network under the repository's own address, so a commit
+ * is rendered only when this list has it.
+ */
+export const PUBLISHED_COMMITS_PATH = "/docs-commits.txt";
+
+/** A full commit id. */
+const FULL_COMMIT_RE = /^[0-9a-f]{40}$/;
+
 /** Edge cache lifetime of a missing docs file, in seconds, so a new tag shows up soon. */
 const MISSING_TTL = 60;
 
@@ -284,16 +295,59 @@ function isSnapshot(shell: DocsShell, version: DocsVersion): boolean {
 }
 
 /**
+ * Finds the published docs commit a snapshot names.
+ *
+ * @param list - The published commits' full ids, one a line.
+ * @param ref - The commit as the URL names it.
+ * @returns The full id of the one commit that starts with `ref`, or null
+ *   when `ref` is no commit id, no published commit starts with it or more
+ *   than one does.
+ */
+export function publishedCommit(list: string, ref: string): string | null {
+  if (!COMMIT_RE.test(ref)) return null;
+  let found: string | null = null;
+  for (const line of list.split("\n")) {
+    if (!line.startsWith(ref) || !FULL_COMMIT_RE.test(line) || line === found) continue;
+    if (found !== null) return null;
+    found = line;
+  }
+  return found;
+}
+
+/**
+ * Checks a snapshot against the published docs commits.
+ *
+ * @param version - The version a request named.
+ * @param deps - The shell and assets.
+ * @returns The version itself when the site was built with it, a snapshot
+ *   with its full commit, or null for a commit the docs repository never
+ *   published or when the list cannot be read.
+ */
+async function servedVersion(
+  version: DocsVersion,
+  deps: Pick<DocsDeps, "shell" | "assets">,
+): Promise<DocsVersion | null> {
+  if (!isSnapshot(deps.shell, version)) return version;
+  const answer = await deps.assets.fetch(new URL(PUBLISHED_COMMITS_PATH, deps.shell.origin));
+  const commit = answer.ok ? publishedCommit(await answer.text(), version.ref) : null;
+  return commit === null ? null : { ...version, commit };
+}
+
+/**
  * Names where a docs version's files are read in the docs repository: the
- * commit the deploy baked for it, the commit itself for a snapshot, and
+ * commit the deploy baked for it, the published commit a snapshot names, and
  * otherwise its ref.
  *
  * @param shell - The baked page shell.
- * @param version - The docs version.
+ * @param version - The docs version, a snapshot as servedVersion() gave it.
  * @returns A commit, `main` or a release tag.
+ * @throws {Error} For a snapshot that was not checked by servedVersion().
  */
 export function docsSource(shell: DocsShell, version: DocsVersion): string {
-  if (isSnapshot(shell, version)) return version.ref;
+  if (isSnapshot(shell, version)) {
+    if (version.commit === undefined) throw new Error(`unchecked docs commit ${version.ref}`);
+    return version.commit;
+  }
   const commit = Object.hasOwn(shell.commits, version.ref) ? shell.commits[version.ref] : undefined;
   return commit !== undefined && COMMIT_RE.test(commit) ? commit : version.ref;
 }
@@ -419,7 +473,8 @@ export type DocsTarget =
  * (the first) is served without the prefix, so its prefixed URLs redirect.
  * A `<ref>` that is no version but reads as a commit id (COMMIT_RE) selects
  * a snapshot: a version of its own, not in `versions`, whose ref is the
- * commit as written and whose pages live under `/docs/v/<commit>/`.
+ * commit as written and whose pages live under `/docs/v/<commit>/`. Whether
+ * the docs repository published that commit is servedVersion()'s to check.
  * A path may name a page or a folder (`plugins` → `plugins` or
  * `plugins/README`); the slash form (`plugins/`) is looked up too, and the
  * caller redirects it to the page's slash-free URL. A page's Markdown copy
@@ -885,13 +940,15 @@ async function serveDocs(request: Request, url: URL, deps: DocsDeps): Promise<Re
   const target = docsTarget(url.pathname, deps.shell.versions);
   if (target.kind === "redirect") return redirect(url, target.location);
   if (target.kind === "missing") return toDocsHome(url, "/docs/", url.pathname.endsWith(".md"));
+  const version = await servedVersion(target.version, deps);
+  if (version === null) return toDocsHome(url, "/docs/", target.kind === "markdown");
   const format =
     target.kind === "search"
       ? null
       : target.kind === "markdown" || prefersMarkdown(request.headers.get("Accept"))
         ? "md"
         : "html";
-  return throughCache(request, url, deps, url.pathname, format, target.version);
+  return throughCache(request, url, deps, url.pathname, format, version);
 }
 
 /**
@@ -1542,10 +1599,14 @@ export async function render(request: Request, env: Env, docs: DocsOptions): Pro
   if (format === undefined) return refused;
   if (url.pathname === "/docs" || url.pathname.startsWith("/docs/")) {
     const target = docsTarget(url.pathname, deps.shell.versions);
-    if (target.kind === "search" && format === null) return renderSearchIndex(deps, target.version);
-    if ((target.kind === "page" || target.kind === "markdown") && format !== null)
-      return renderDocs(url, deps, target, target.kind === "markdown" || format === "md");
-    return refused;
+    if (target.kind === "redirect" || target.kind === "missing") return refused;
+    const version = await servedVersion(target.version, deps);
+    if (version === null) return refused;
+    if (target.kind === "search")
+      return format === null ? renderSearchIndex(deps, version) : refused;
+    if (format === null) return refused;
+    const markdown = target.kind === "markdown" || format === "md";
+    return renderDocs(url, deps, { ...target, version }, markdown);
   }
   if ((url.pathname === SITEMAP_PATH || SECTION_PATH_RE.test(url.pathname)) && format === null)
     return renderSitemap(url, deps);

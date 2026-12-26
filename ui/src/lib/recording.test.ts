@@ -4,9 +4,11 @@ import {
   languagesDiffer,
   notableRecording,
   queueEntryKey,
+  queueEntryRef,
   recordingKey,
   recordingLabel,
   sameRecording,
+  writtenLanguage,
 } from "@/lib/recording";
 
 const narrated: RecordingTrack = { kind: "narration", abridged: false, language: "en" };
@@ -24,6 +26,14 @@ describe("recording", () => {
     expect(sameRecording(narrated, dramatised)).toBe(false);
     expect(sameRecording(null, undefined)).toBe(true);
     expect(sameRecording(narrated, null)).toBe(false);
+  });
+
+  it("names a language as a store writes it", () => {
+    expect(writtenLanguage("english", "en")).toBe("English");
+    expect(writtenLanguage("de", "en")).toBe("German");
+    expect(writtenLanguage("en-US", "en")).toBe("American English");
+    expect(writtenLanguage(" ", "en")).toBeNull();
+    expect(writtenLanguage(null)).toBeNull();
   });
 
   it("labels a track", () => {
@@ -51,6 +61,13 @@ describe("recording", () => {
     expect(languagesDiffer(items, "w")).toBe(true);
     expect(languagesDiffer(items, "x")).toBe(false);
     expect(languagesDiffer(items, null)).toBe(false);
+  });
+
+  it("names the entry a wish joins by its work and track alone", () => {
+    expect(queueEntryRef({ work_id: " w ", recording: null })).toEqual({ work_id: "w" });
+    const row = { work_id: "w", recording: { ...narrated, more: 1 }, title: "Emma" };
+    expect(queueEntryRef(row)).toEqual({ work_id: "w", recording: narrated });
+    expect(queueEntryRef({ work_id: null, recording: narrated })).toBeNull();
   });
 
   it("keys a queue entry by its work and track, apart from its metadata", () => {

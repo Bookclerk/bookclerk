@@ -267,6 +267,128 @@ async fn an_extra_copy_that_fails_beside_the_main_one_is_retried_alone() {
     );
 }
 
+/// Names English as the language of every recorded stream, so a copy made
+/// per language is known to be whole and may be made from a stored one.
+async fn name_the_language(shelf: &Shelf) {
+    use sea_orm::ConnectionTrait as _;
+    shelf
+        .store
+        .db()
+        .execute_unprepared("UPDATE edition_file_streams SET language = 'en'")
+        .await
+        .unwrap();
+}
+
+/// A copy in one file per chapter that waits is written again, although a
+/// chapter's file is there: that one does not say the others are.
+#[tokio::test]
+async fn a_waiting_copy_in_chapters_is_not_settled_by_one_file() {
+    let shelf = Shelf::new("B00PARTS").await;
+    let mut destinations = shelf.destinations();
+    let split = output_copy("mp3_chapters:64k");
+    destinations.items[0].options.copies = vec![split.clone()];
+    shelf.acquire("B00PARTS", &destinations).await.unwrap();
+    name_the_language(&shelf).await;
+    let there = shelf
+        .store
+        .edition_audio_files(&shelf.edition)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|file| file.copy.as_ref() == Some(&split))
+        .expect("a chapter's file");
+    assert!(shelf.local(&there.storage_key).exists());
+    shelf
+        .store
+        .set_copy_pending(
+            &shelf.edition,
+            "local",
+            &CopyLabel::new(Some(split.clone()), None),
+            "stopped after a chapter",
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+
+    let again = shelf.acquire("B00PARTS", &destinations).await.unwrap();
+    assert!(
+        again.written_keys.contains(&there.storage_key),
+        "{:?}",
+        again.written_keys
+    );
+    let after = rows(&shelf.store, &shelf.edition).await;
+    assert!(after.iter().all(|row| row.2 == CopyState::Stored));
+    assert_eq!(shelf.fetches.load(Ordering::SeqCst), 1);
+}
+
+/// A fill does not take one chapter's file for the whole copy either, on a
+/// destination where every copy failed for good.
+#[tokio::test]
+async fn a_fill_makes_a_failed_copy_in_chapters_whole() {
+    let shelf = Shelf::new("B00FILL").await;
+    let mut destinations = shelf.destinations();
+    let split = output_copy("mp3_chapters:64k");
+    let mut second = title_named_destinations(&shelf.tmp.path().join("second"), Arc::default())
+        .items
+        .remove(0);
+    second.id = DestinationId::new("second").unwrap();
+    destinations.items.push(second);
+    for item in &mut destinations.items {
+        item.options.format = bookclerk_config::OutputFormat::EnrichedM4b;
+        item.options.copies = vec![split.clone()];
+    }
+    shelf.acquire("B00FILL", &destinations).await.unwrap();
+    name_the_language(&shelf).await;
+    for row in stored_rows(&shelf).await {
+        if row.destination == "second" {
+            for _ in 0..bookclerk_library::MAX_COPY_ATTEMPTS {
+                shelf
+                    .store
+                    .set_copy_pending(
+                        &shelf.edition,
+                        "second",
+                        &row.label,
+                        "stopped after a chapter",
+                        chrono::Utc::now(),
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+    let there = shelf
+        .store
+        .edition_audio_files(&shelf.edition)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|file| file.destination == "second" && file.copy.as_ref() == Some(&split))
+        .expect("a chapter's file");
+
+    destinations.store = StoreAccess::NotThisRun;
+    let cache = shelf.tmp.path().join("cache");
+    let mut req = edition_req(&cache, shelf.job.clone(), "B00FILL", "user-1");
+    req.filling = Some(Filling::Failed);
+    let source = RealAudioSource {
+        fetches: shelf.fetches.clone(),
+        pdf_url: None,
+        mp3: false,
+        chapters: Vec::new(),
+    };
+    let filled = acquire_book(&shelf.store, &destinations, req, &source)
+        .await
+        .unwrap();
+    assert!(
+        filled.written_keys.contains(&there.storage_key),
+        "{:?}",
+        filled.written_keys
+    );
+    let after = rows(&shelf.store, &shelf.edition).await;
+    assert_eq!(after.len(), 4);
+    assert!(after.iter().all(|row| row.2 == CopyState::Stored));
+    assert_eq!(shelf.fetches.load(Ordering::SeqCst), 1);
+}
+
 /// A waiting copy the library no longer makes is forgotten by the next
 /// acquire that writes something, so it is not retried for good; a stored
 /// one stays recorded.

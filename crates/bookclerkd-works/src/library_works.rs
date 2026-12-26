@@ -476,7 +476,7 @@ pub struct WorkSummaryJson {
     /// audio edition beside a held ebook, or a second narration).
     #[schema(example = 1)]
     acquirable_editions: u64,
-    /// Narrators of the work's editions, by name.
+    /// Narrators of the recordings the library holds, by name.
     #[schema(example = json!(["George Guidall"]))]
     narrators: Vec<String>,
     /// The stores the work is held through: the id of the deployed
@@ -709,6 +709,10 @@ pub(crate) enum IdentifierSchemeJson {
     HardcoverBook,
     /// Hardcover edition id (decimal).
     HardcoverEdition,
+    /// Global catalog id of the edition (`E…`).
+    CatalogEdition,
+    /// Global catalog id of the work (`W…`).
+    CatalogWork,
 }
 
 impl From<IdentifierScheme> for IdentifierSchemeJson {
@@ -720,6 +724,8 @@ impl From<IdentifierScheme> for IdentifierSchemeJson {
             IdentifierScheme::OpenLibraryWork => Self::OpenlibraryWork,
             IdentifierScheme::HardcoverBook => Self::HardcoverBook,
             IdentifierScheme::HardcoverEdition => Self::HardcoverEdition,
+            IdentifierScheme::CatalogEdition => Self::CatalogEdition,
+            IdentifierScheme::CatalogWork => Self::CatalogWork,
         }
     }
 }
