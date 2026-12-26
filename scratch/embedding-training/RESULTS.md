@@ -402,6 +402,70 @@ The chosen settings, both teachers, 10 passes, 2 hours 29 minutes on the RTX
 No difference is larger than the spread between seeds. More books, with more
 steps, no longer improve this student; what it is taught does.
 
+### With second descriptions
+
+`final-q4h06-second-1m`: the same with `--ws 1`. 3 hours 28 minutes. Intervals
+are 95%, over books or pairs drawn again (`ci.py`).
+
+| Measure | stock Bekko | without | with | with minus stock | with minus without |
+| --- | --- | --- | --- | --- | --- |
+| test, five-book | 43.2 (41.6 to 44.8) | 57.4 (55.6 to 59.3) | 57.7 (55.9 to 59.5) | 14.5 (13.1 to 16.0) | 0.3 (-0.2 to 0.8) |
+| series, Wikidata | 79.7 (77.1 to 82.1) | 75.2 (72.5 to 77.7) | 79.5 (76.9 to 81.9) | -0.2 (-2.3 to 1.9) | 4.2 (2.6 to 6.0) |
+| other description | 78.9 (77.1 to 80.8) | 78.1 (76.3 to 80.0) | 80.0 (78.1 to 81.8) | 1.1 (-0.3 to 2.5) | 1.9 (0.6 to 3.2) |
+| description, other language | 63.5 (58.7 to 68.1) | 60.9 (56.0 to 65.7) | 68.1 (63.3 to 72.7) | 4.6 (1.6 to 7.8) | 7.2 (4.0 to 10.7) |
+| dev genre | 49.9 (48.6 to 51.2) | 63.9 (62.6 to 65.3) | 64.0 (62.6 to 65.4) | 14.1 (13.2 to 15.0) | 0.1 (-0.2 to 0.4) |
+| test, one book | 30.4 (28.6 to 32.2) | 42.8 (40.7 to 45.1) | 42.9 (40.6 to 45.2) | 12.5 (11.1 to 13.9) | 0.0 (-0.6 to 0.7) |
+| listing finds book | 89.2 (86.8 to 91.2) | 95.9 (94.5 to 97.3) | 95.9 (94.4 to 97.3) | 6.8 (4.7 to 8.9) | 0.0 (-0.9 to 0.9) |
+| title en-de | 77.6 (73.1 to 82.2) | 76.4 (71.9 to 81.3) | 76.7 (71.9 to 81.0) | -0.9 (-3.6 to 1.8) | 0.3 (-1.5 to 2.1) |
+| title en-es | 82.6 (79.7 to 85.5) | 84.1 (81.2 to 86.8) | 81.9 (78.9 to 84.7) | -0.7 (-2.5 to 1.0) | -2.2 (-3.7 to -0.9) |
+| title en-fr | 78.5 (74.7 to 82.1) | 77.6 (73.8 to 81.2) | 78.1 (74.0 to 81.9) | -0.5 (-2.9 to 1.8) | 0.5 (-1.6 to 2.5) |
+| Wikipedia genre en | 30.1 (28.4 to 31.9) | 52.9 (50.6 to 55.4) | 51.9 (49.6 to 54.4) | 21.8 (20.1 to 23.5) | -1.0 (-1.7 to -0.3) |
+| Wikipedia genre es | 25.0 (23.5 to 26.6) | 45.2 (42.8 to 47.6) | 44.9 (42.7 to 47.3) | 19.9 (18.1 to 21.6) | -0.3 (-1.0 to 0.5) |
+| Wikipedia genre fr | 20.9 (19.1 to 22.7) | 43.0 (39.9 to 46.1) | 42.8 (39.8 to 45.8) | 21.9 (19.5 to 24.1) | -0.2 (-1.1 to 0.7) |
+| Wikipedia genre de | 19.4 (17.6 to 21.3) | 34.7 (31.8 to 37.7) | 33.7 (30.9 to 36.7) | 14.3 (12.1 to 16.7) | -0.9 (-1.9 to 0.1) |
+| Wikipedia genre en-de | 21.5 (20.2 to 22.9) | 40.6 (38.5 to 42.8) | 40.0 (38.0 to 42.2) | 18.5 (16.9 to 20.1) | -0.6 (-1.4 to 0.2) |
+| Wikipedia genre en-es | 27.6 (26.0 to 29.2) | 49.5 (47.1 to 51.9) | 49.7 (47.2 to 52.1) | 22.1 (20.4 to 23.8) | 0.2 (-0.5 to 0.9) |
+| same work en-es | 98.4 (97.5 to 99.2) | 97.8 (96.6 to 98.8) | 97.5 (96.4 to 98.5) | -0.9 (-1.7 to -0.3) | -0.3 (-1.1 to 0.5) |
+| library genre | 28.4 (26.2 to 30.7) | 37.4 (34.8 to 40.0) | 36.6 (33.9 to 39.2) | 8.1 (6.6 to 9.7) | |
+| library series | 95.4 (93.1 to 97.2) | 93.6 (91.3 to 95.9) | 94.6 (92.3 to 96.7) | | |
+| own book | 49.2 (45.1 to 53.2) | 37.8 (33.9 to 42.0) | 43.1 (38.9 to 47.3) | -6.1 (-9.7 to -2.6) | 5.3 (2.2 to 8.4) |
+| own book, first five | 72.3 (68.6 to 76.1) | 62.0 (57.8 to 65.9) | 67.5 (63.5 to 71.4) | | |
+
+The goal keeps most of its gain at this size, but less than on 100,000 books,
+where own book was 46.6. 300,000 books at weights 1 and 3 come next
+(`night3.sh`).
+
+### The 8-bit form of that model
+
+On the shipped pack's 64 check texts, one text at a time as the plugin runs
+(`check64.py`): stock's least cosine is 0.9922, as published. This model, with
+the same one layer left in full precision, gets 0.9880 on one text (a line of
+an ISBN, an ASIN and a web address), below the build's limit of 0.99. Leaving
+`/layers.1/mlp/Wo/MatMul` in full precision as well gives 0.9924, for 1.3 MB
+more (`keep.py`). That layer was picked on the same 64 texts.
+
+| One text at a time (`agree.py`) | stock | 300,000 | second, one layer | second, two layers |
+| --- | --- | --- | --- | --- |
+| 545 library descriptions, mean, least | 0.9979, 0.9964 | 0.9985, 0.9969 | 0.9986, 0.9974 | 0.9987, 0.9975 |
+| 363 transcript passages, mean, least | 0.9976, 0.9954 | 0.9968, 0.9922 | 0.9907, 0.9703 | 0.9922, 0.9694 |
+
+Transcript passages move more than before. The scores hold, measured with one
+layer left: five-book 57.6 against 58.0, library genre 36.5 against 36.7, own
+book 42.6 against 42.4, same work en→es 97.0 against 97.4.
+
+## Subject tags
+
+A book against up to three of its cleaned Open Library subjects (`--wt2`,
+`subject_tags.py`: 6,157 tags, three quarters of the books), 100,000 books:
+
+| Weight | test, five-book | dev | library genre | library series | own book | against none |
+| --- | --- | --- | --- | --- | --- | --- |
+| none | 56.5 | 62.6 | 35.8 | 93.1 | 38.2 | |
+| 0.1 | 56.4 | 62.7 | 35.4 | 93.3 | 36.7 | -1.5 (-3.5 to 0.6) |
+| 0.3 | 56.6 | 62.9 | 35.4 | 93.6 | 36.1 | -2.0 (-4.2 to 0.0) |
+
+No gain, so the tags are left out.
+
 ## A description finds its own book's text
 
 A further goal on 100,000 books, with the chosen settings: a book's description
@@ -426,7 +490,10 @@ to use the books LibriVox has a summary of as well (`fetch_lv.py`,
 `fetch_own.py`), but the file they read was empty; `own4.sh` runs that again
 with 7,100 books at weights 0.3 and 0.1. At 0.3: own book 45.3 (41.1 to 49.2),
 library genre 34.5, library series 93.1, five-book 53.0, Wikipedia genre en
-46.0, same work en→es 94.4. More books help the goal more and cost more genre.
+46.0, same work en→es 94.4. More books help the goal more and cost more genre. At 0.1: own
+book 43.9 (39.6 to 48.1), +5.7 (2.4 to 9.2), library genre 35.3, library series
+94.4, five-book 54.6, Wikipedia genre en 47.4, same work en→es 95.9.
+Second descriptions gain as much and cost less, so own text is left out.
 
 ## Second descriptions
 

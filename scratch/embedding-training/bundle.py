@@ -2,16 +2,16 @@
 
 The named runs go to models/<run>/ (weights and scores), listed in models/MANIFEST.json.
 
-Run it when no job is writing. Files are hard links, so they take no extra room. Holds the export, the usable teachers'
+Run it when no job is writing. Large files are hard links, so they take no extra room; small ones are copies. Holds the export, the usable teachers'
 vectors, the test files and the scripts. Leaves out models, test vectors of teachers whose licence rules them out,
 Wikipedia text and transcripts. Nothing is uploaded or deleted."""
-import glob, hashlib, json, os, platform, subprocess, sys, time
+import glob, hashlib, json, os, platform, shutil, subprocess, sys, time
 import numpy as np
 from gpu import INSTRS, BEKKO
 OUT = "corpus"; TEACHERS = {"h270": "microsoft/harrier-oss-v1-270m", "h06": "microsoft/harrier-oss-v1-0.6b", "q4": "Qwen/Qwen3-Embedding-4B"}
 if subprocess.run(["pgrep", "-f", "^venv/bin/python -u (encode|train_gpu|fetch_pg|export)"], capture_output=True).stdout: sys.exit("a job is still writing; run this later")
-take = {f"data/{n}": f"export/{n}" for n in ("train.jsonl", "val.jsonl", "counts.json", "gutenberg.jsonl", "pg_passages.jsonl", "pairs.jsonl", "general.jsonl", "general-val.jsonl")}
-take |= {f"data/{n}": f"tests/{n}" for n in ("pairs-dev.jsonl", "series-dev.jsonl", "drop-authors.json")}
+take = {f"data/{n}": f"export/{n}" for n in ("train.jsonl", "val.jsonl", "counts.json", "gutenberg.jsonl", "pg_passages.jsonl", "pairs.jsonl", "general.jsonl", "general-val.jsonl", "second.jsonl", "own_passages.jsonl", "librivox.jsonl", "tags.json")}
+take |= {f"data/{n}": f"tests/{n}" for n in ("pairs-dev.jsonl", "series-dev.jsonl", "second-dev.jsonl", "drop-authors.json")}
 rev, vec = {}, {}
 for t, name in TEACHERS.items():
     p = glob.glob(f"hf/hub/models--{name.replace('/', '--')}/refs/main"); rev[t] = {"model": name, "revision": open(p[0]).read().strip() if p else None}
@@ -26,7 +26,9 @@ for f in sorted(glob.glob("*.py") + glob.glob("*.sh") + glob.glob("*.json") + gl
 def add(src, d):
     os.makedirs(os.path.dirname(d), exist_ok=True)
     if os.path.exists(d): os.remove(d)
-    os.link(src, d); h = hashlib.sha256()
+    if os.path.getsize(src) < 5e7: shutil.copy2(src, d)  # later runs add to the small files
+    else: os.link(src, d)
+    h = hashlib.sha256()
     with open(d, "rb") as g:
         while b := g.read(1 << 24): h.update(b)
     return {"bytes": os.path.getsize(d), "sha256": h.hexdigest()}
@@ -35,6 +37,7 @@ if sys.argv[1:]:
     runs = {}; [runs.update({r["tag"]: r}) for r in map(json.loads, open("runs.jsonl"))]; mf = {}
     for tag in sys.argv[1:]:
         mf[f"{tag}/weights.pt"] = add(f"models/{tag}.pt", f"models/{tag}/weights.pt"); tmp = f"models/{tag}.scores.json"
+        if os.path.exists(f"models/{tag}.int8.onnx"): mf[f"{tag}/int8.onnx"] = add(f"models/{tag}.int8.onnx", f"models/{tag}/int8.onnx")
         with open(tmp, "w") as g: json.dump(runs[tag], g, indent=1)  # KeyError: the run was never scored
         mf[f"{tag}/scores.json"] = add(tmp, f"models/{tag}/scores.json"); os.remove(tmp)
     with open("models/MANIFEST.json", "w") as g: json.dump({"files": mf}, g, indent=1)
