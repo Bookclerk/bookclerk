@@ -460,9 +460,19 @@ and closes the socket with code 4401 once the card is signed out, revoked,
 expired, its user disabled, or its person must enroll a second factor (a
 new socket then gets 403 `mfa_enrollment_required`). A socket the clerk
 leaves silent for 60 seconds is closed, as is one that has not taken a
-frame within 10 seconds, and a library serves at most 512 clerk sockets at
-once (more get 503 `clerk_sockets_busy`). A frame from the clerk is at
-most 64 KiB.
+frame within 10 seconds. A frame from the clerk is at most 64 KiB.
+
+How many sockets a library serves at once:
+
+| Limit | Sockets | Answer past it |
+| --- | --- | --- |
+| One library card | 8 | 429 `too_many_clerk_sockets` |
+| All of one patron's cards and patron links | 32 | 429 `too_many_clerk_sockets` |
+| The whole library | 512 | 503 `clerk_sockets_busy` |
+
+Both answers carry `Retry-After`. On one socket the library takes 100
+frames at once and then 10 a second; a clerk that sends faster waits and
+loses nothing.
 
 ### Patron links
 

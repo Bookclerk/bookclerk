@@ -691,6 +691,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "branch_confirm_request"
+path = "fuzz_targets/branch_confirm_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "patron_link_request"
 path = "fuzz_targets/patron_link_request.rs"
 test = false
