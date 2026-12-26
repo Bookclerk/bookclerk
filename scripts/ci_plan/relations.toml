@@ -212,6 +212,8 @@ paths = [
     "fuzz/oracles/notify_address_body.rs",
     "fuzz/corpus/notify_raise/**",
     "fuzz/oracles/notify_raise.rs",
+    "fuzz/corpus/notify_report/**",
+    "fuzz/oracles/notify_report.rs",
     "fuzz/corpus/ai_run_reply/**",
     "fuzz/oracles/ai_run_reply.rs",
     "fuzz/corpus/ai_run/**",

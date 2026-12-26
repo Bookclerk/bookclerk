@@ -714,6 +714,7 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
             ["destinations", strings(notifier, "destinations")],
             ["account_mail", bool(notifier, "account_mail")],
             ["deliverability_check", trueOnly(notifier, "deliverability_check")],
+            ["delivery_reports", nonEmptyStrings(notifier, "delivery_reports")],
             ["formats", notifier.formats === undefined ? ["text"] : strings(notifier, "formats")],
             [
               "address_fields",

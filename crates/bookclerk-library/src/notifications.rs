@@ -27,7 +27,7 @@
 use bookclerk_plugin_abi::notifications::{check_link_path, check_message, NotificationError};
 use bookclerk_plugin_abi::{
     NotificationAlertAction, NotificationAudience, NotificationField, NotificationMessage,
-    NotificationSeverity, NotifyDestinationKind,
+    NotificationSeverity, NotifyDestinationKind, NotifyReportKind, NotifySendState,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -119,8 +119,13 @@ impl DestinationKind {
 pub enum DeliveryState {
     /// Waiting for its send job, or between retries.
     Pending,
-    /// The notifier delivered it.
+    /// The service took responsibility for it (for at least one recipient);
+    /// whether it arrived is not known unless the service reports it.
+    Accepted,
+    /// The recipient's service itself has it.
     Delivered,
+    /// Handed over with no answer: it may or may not have been accepted.
+    Ambiguous,
     /// The notifier refused it for good, or it ran out of attempts.
     Failed,
     /// Not sent: its destination was paused or removed, or its notifier
@@ -130,14 +135,23 @@ pub enum DeliveryState {
 
 impl DeliveryState {
     /// Every state, in the order of the `state` column's CHECK list.
-    pub const ALL: [Self; 4] = [Self::Pending, Self::Delivered, Self::Failed, Self::Dropped];
+    pub const ALL: [Self; 6] = [
+        Self::Pending,
+        Self::Accepted,
+        Self::Delivered,
+        Self::Ambiguous,
+        Self::Failed,
+        Self::Dropped,
+    ];
 
     /// The stored spelling.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Pending => "pending",
+            Self::Accepted => "accepted",
             Self::Delivered => "delivered",
+            Self::Ambiguous => "ambiguous",
             Self::Failed => "failed",
             Self::Dropped => "dropped",
         }
@@ -148,12 +162,89 @@ impl DeliveryState {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "pending" => Some(Self::Pending),
+            "accepted" => Some(Self::Accepted),
             "delivered" => Some(Self::Delivered),
+            "ambiguous" => Some(Self::Ambiguous),
             "failed" => Some(Self::Failed),
             "dropped" => Some(Self::Dropped),
             _ => None,
         }
     }
+}
+
+/// Sends to one recipient that may end with no answer before the host stops
+/// trying: an operational or account message goes out once more after the
+/// first, since missing it is worse than getting it twice.
+pub const MAX_AMBIGUOUS_ANSWERS: i64 = 2;
+
+/// Whether a message for `audience` is sent again after a send that ended
+/// with no answer. A patron's never is: their inbox has a copy, and a
+/// repeated message is the worse outcome.
+///
+/// # Arguments
+///
+/// * `audience` - Who the message is for.
+/// * `answers` - Sends that ended with no answer so far.
+#[must_use]
+pub fn resends_ambiguous(audience: NotificationAudience, answers: i64) -> bool {
+    match audience {
+        NotificationAudience::Operational | NotificationAudience::Account => {
+            answers < MAX_AMBIGUOUS_ANSWERS
+        }
+        NotificationAudience::Patron => false,
+    }
+}
+
+/// What a notifier's service reported about a message after it took it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryReport {
+    /// What happened.
+    pub kind: NotifyReportKind,
+    /// Short machine code (`550 5.1.1`).
+    pub code: Option<String>,
+    /// RFC 3339 time it happened.
+    pub at: String,
+}
+
+/// One recipient of a delivery to several.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryRecipient {
+    /// The notifier's own key; never an address.
+    pub recipient: String,
+    /// Masked name shown to administrators.
+    pub label: String,
+    /// How far the copy got.
+    pub state: NotifySendState,
+    /// Machine code of the service's answer.
+    pub code: Option<String>,
+    /// What the service reported later.
+    pub report: Option<DeliveryReport>,
+}
+
+/// What recording a sent message came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SentEffect {
+    /// The delivery is over, as accepted, delivered or ambiguous.
+    Ended(DeliveryState),
+    /// Some recipients (or the whole message, after no answer) are tried
+    /// again.
+    Retry {
+        /// Send attempts made, this one included.
+        attempts: i64,
+    },
+    /// Every recipient was refused for good; the failure is counted.
+    Failed(FailureEffect),
+}
+
+/// What a delivery report did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportEffect {
+    /// It changed the delivery log.
+    Recorded,
+    /// It was seen before, or says less than the log already knows.
+    Ignored,
+    /// It names no message the instance sent (or several).
+    Unmatched,
 }
 
 /// How long a delivered or failed account-mail record is kept.
@@ -288,6 +379,23 @@ pub struct AccountMail {
     /// the account a recovery alert is about; `None` when the library sent
     /// it on its own or that user is gone.
     pub requested_by: Option<i64>,
+    /// Why the last attempt failed or why it was dropped.
+    pub reason: Option<String>,
+    /// What the service reported later.
+    pub report: Option<DeliveryReport>,
+    /// RFC 3339 time it was queued.
+    pub created_at: String,
+    /// RFC 3339 time it last changed.
+    pub updated_at: String,
+}
+
+/// One account mail as the Administrators' log shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountMailEntry {
+    /// The message.
+    pub mail: AccountMail,
+    /// The user's name, sign-in name or address, the first one set.
+    pub user_name: Option<String>,
 }
 
 /// The link token an account-mail send mints: the raw value goes into the
@@ -1476,7 +1584,8 @@ pub struct StalledSend {
 pub enum StallOutcome {
     /// The job was claimed, retried or ended meanwhile; nothing changed.
     NotStalled,
-    /// The job was cancelled; it had no pending delivery to fail.
+    /// The job was cancelled; it had no pending delivery to fail, or the
+    /// delivery had already reached somebody and ended as that.
     Cancelled,
     /// The job was cancelled and its delivery dropped, because the
     /// destination was already paused; nothing was counted.
@@ -1595,6 +1704,8 @@ pub struct SendWork {
     pub notification: StoredNotification,
     /// The destination; `None` when it was removed.
     pub destination: Option<Destination>,
+    /// Keys of the recipients still to try; empty for all of them.
+    pub recipients: Vec<String>,
 }
 
 /// One delivery-log row, joined with what a reader needs to show it.
@@ -1616,8 +1727,14 @@ pub struct DeliveryRecord {
     pub state: DeliveryState,
     /// Attempts made.
     pub attempts: i64,
-    /// The service's id for the delivered message.
+    /// The service's id for the message.
     pub provider_id: Option<String>,
+    /// The id the notifier gave the message itself.
+    pub message_id: Option<String>,
+    /// What the service reported later about the whole message.
+    pub report: Option<DeliveryReport>,
+    /// Each recipient, by key, when the notifier told them apart.
+    pub recipients: Vec<DeliveryRecipient>,
     /// Last failure or retry reason.
     pub reason: Option<String>,
     /// RFC 3339 creation time.
@@ -1642,6 +1759,10 @@ pub enum FailureEffect {
     Counted,
     /// This failure paused the destination.
     Paused,
+    /// Nothing was counted: an earlier attempt had reached somebody
+    /// ([`DeliveryState::Accepted`]) or may have
+    /// ([`DeliveryState::Ambiguous`]), and the delivery ended as that.
+    Kept(DeliveryState),
 }
 
 /// Whether recording a failed delivery spends one more attempt.

@@ -18,12 +18,13 @@ import {
   SERVER_SETTING,
   randomBoundary,
   randomToken,
+  recipientKey,
   readSettings,
   type Outside,
   type Settings,
 } from "../src/notifier.ts";
 import { SmtpFailure } from "../src/smtp.ts";
-import { accepting, decodeQp, seen, type Seen } from "./server.ts";
+import { type ServerScript, accepting, decodeQp, seen, type Seen } from "./server.ts";
 
 /**
  * A grant whose `server` setting is in `state` at `destination`.
@@ -181,11 +182,12 @@ function openRelay(over: Record<string, unknown> = {}): Settings {
 /**
  * An accepting server and what it saw.
  *
+ * @param script - How it behaves.
  * @returns The `connect()` and the record.
  */
-function server(): [TestConnect, Seen] {
+function server(script: ServerScript = {}): [TestConnect, Seen] {
   const s = seen();
-  return [createTestConnect({ serve: (conn) => accepting(conn, {}, s) }), s];
+  return [createTestConnect({ serve: (conn) => accepting(conn, script, s) }), s];
 }
 
 /**
@@ -199,13 +201,17 @@ function sendParams(kind: "channel" | "personal", addressJson = ""): NotifySendP
   return {
     message: MESSAGE,
     destination: { kind, destinationId: kind === "personal" ? "p1" : "c1", addressJson },
+    recipients: [],
   };
 }
 
 test("a personal send goes to the patron", async () => {
   const [connect, s] = server();
   const notifier = new EmailNotifier(openRelay(), outside(connect));
-  assert.deepEqual(await notifier.send(sendParams("personal", '{"email":"Pat@Example.org"}')), {});
+  assert.deepEqual(await notifier.send(sendParams("personal", '{"email":"Pat@Example.org"}')), {
+    messageId: "n-7.p1@example.com",
+    state: "accepted",
+  });
   assert.equal(s.commands[0], "EHLO example.com");
   assert.match(s.commands[1]!, /^MAIL FROM:<Clerk@example\.com> SIZE=\d+$/);
   assert.equal(s.commands[2], "RCPT TO:<Pat@example.org>");
@@ -233,6 +239,94 @@ test("a channel send goes to the to setting", async () => {
   await new EmailNotifier(openRelay(), outside(connect)).send(sendParams("channel"));
   assert.equal(s.commands[2], "RCPT TO:<ops@example.com>");
   assert.equal(s.commands[3], "RCPT TO:<oncall@example.com>");
+});
+
+test("a channel is answered address by address, and tried again only where asked", async () => {
+  const [connect, s] = server({
+    rcpt: { "gone@example.com": "550 5.1.1 no such user", "busy@example.com": "450 4.2.1 later" },
+  });
+  const to = "ops@example.com, gone@example.com, busy@example.com";
+  const notifier = new EmailNotifier(openRelay({ to }), outside(connect));
+  const first = await notifier.send(sendParams("channel"));
+  assert.equal(first.messageId, "n-7.c1@example.com");
+  assert.deepEqual(
+    first.recipients?.map(({ label, state, code }) => [label, state, code]),
+    [
+      ["o***@example.com", "accepted", undefined],
+      ["g***@example.com", "rejected", "550 5.1.1"],
+      ["b***@example.com", "deferred", "450 4.2.1"],
+    ],
+  );
+  // One message, for the address the server took.
+  assert.equal(s.commands.filter((c) => c === "DATA").length, 1);
+  assert.ok(!JSON.stringify(first).includes("ops@"), "no address reaches the log");
+
+  const busy = first.recipients![2]!.recipient;
+  assert.equal(busy, await recipientKey("c1", "busy@example.com"));
+  s.commands.length = 0;
+  const again = await notifier.send({ ...sendParams("channel"), recipients: [busy, "0ld"] });
+  assert.deepEqual(
+    s.commands.filter((c) => c.startsWith("RCPT")),
+    ["RCPT TO:<busy@example.com>"],
+  );
+  assert.ok(!s.commands.includes("DATA"), "nobody took it, so nothing is sent");
+  assert.deepEqual(
+    again.recipients?.map(({ recipient, state, code }) => [recipient, state, code]),
+    [
+      ["0ld", "rejected", "removed"],
+      [busy, "deferred", "450 4.2.1"],
+    ],
+  );
+});
+
+test("a refused only recipient fails the send", async () => {
+  const [connect] = server({ rcpt: { "pat@example.org": "550 5.1.1 Pat left" } });
+  await assert.rejects(
+    new EmailNotifier(openRelay(), outside(connect)).send(
+      sendParams("personal", '{"email":"pat@example.org"}'),
+    ),
+    (err: unknown) =>
+      err instanceof SmtpFailure && err.code === "not_found" && err.message.endsWith("(550 5.1.1)"),
+  );
+});
+
+test("a lost answer says the message may have gone out", async () => {
+  const [connect] = server({ accept: null });
+  const notifier = new EmailNotifier(openRelay(), outside(connect));
+  const personal = await notifier.send(sendParams("personal", '{"email":"pat@example.org"}'));
+  assert.deepEqual(personal, { messageId: "n-7.p1@example.com", state: "ambiguous" });
+  const channel = await notifier.send(sendParams("channel"));
+  assert.deepEqual(
+    channel.recipients?.map((r) => r.state),
+    ["ambiguous", "ambiguous"],
+  );
+});
+
+test("delivery notices are asked for only when set and offered", async () => {
+  const params = sendParams("personal", '{"email":"pat@example.org"}');
+  params.message.sensitive = false;
+  const envelope = async (dsn: boolean, over: Record<string, unknown>): Promise<string[]> => {
+    const [connect, s] = server({ dsn });
+    await new EmailNotifier(openRelay(over), outside(connect)).send(params);
+    return s.commands.slice(1, 3).map((c) => c.replace(/ SIZE=\d+/, ""));
+  };
+  const plain = ["MAIL FROM:<Clerk@example.com>", "RCPT TO:<pat@example.org>"];
+  assert.deepEqual(await envelope(true, {}), plain, "off by default");
+  assert.deepEqual(await envelope(false, { delivery_notices: true }), plain, "not offered");
+  assert.deepEqual(
+    await envelope(true, { delivery_notices: true, bounce_address: "bounces@example.com" }),
+    [
+      "MAIL FROM:<bounces@example.com> RET=HDRS ENVID=n-7.p1@example.com",
+      "RCPT TO:<pat@example.org> NOTIFY=FAILURE,DELAY",
+    ],
+  );
+  params.message.sensitive = true;
+  assert.deepEqual(
+    await envelope(true, { delivery_notices: true }),
+    plain,
+    "never for a message with a sign-in link",
+  );
+  assert.equal(code(config({ bounce_address: "nope" }), APPROVED), "invalid_params");
 });
 
 test("a renderer that fails falls back to the plain HTML without the logo", async () => {

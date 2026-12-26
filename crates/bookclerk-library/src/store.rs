@@ -8265,6 +8265,7 @@ test_visible_mod! {
     mod listing_ids;
     mod listing_reads;
     mod notifications;
+    mod notify_reports;
     mod overrides;
     mod pacing;
     mod patron_activity;

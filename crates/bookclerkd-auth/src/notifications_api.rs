@@ -17,8 +17,8 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::{Extension, Json};
 use bookclerk_library::notifications::{
-    host_notification_type, qualified_plugin_type, DeliveryRecord, Destination, DestinationKind,
-    InboxEntry, NewDestination, NewNotification, PatronChoice, PatronOffer, Route,
+    host_notification_type, qualified_plugin_type, DeliveryRecord, DeliveryReport, Destination,
+    DestinationKind, InboxEntry, NewDestination, NewNotification, PatronChoice, PatronOffer, Route,
     HOST_NOTIFICATION_TYPES, TEST_NOTIFICATION_TYPE,
 };
 use bookclerk_library::{LibraryError, LibraryStore, NotifyCursor};
@@ -217,6 +217,11 @@ pub struct NotifierJson {
     /// password resets).
     #[schema(example = false)]
     account_mail: bool,
+    /// What it reports about messages after its service took them:
+    /// `delivered`, `delayed`, `bounced` and `complaint`. Empty for one that
+    /// hears nothing back, whose log can only say `accepted`.
+    #[schema(example = json!(["delivered", "bounced"]))]
+    delivery_reports: Vec<String>,
 }
 
 /// Everything the routing screens pick from.
@@ -329,6 +334,11 @@ async fn catalog(
                     })
                     .collect(),
                 account_mail: notifier.account_mail,
+                delivery_reports: notifier
+                    .delivery_reports
+                    .iter()
+                    .map(|kind| kind.wire_name().to_string())
+                    .collect(),
             });
         }
     }
@@ -1368,6 +1378,8 @@ pub async fn put_offers(
 pub struct DeliveryQuery {
     /// Only this destination's deliveries.
     pub destination_id: Option<String>,
+    /// Only what this notifier instance sends.
+    pub plugin_instance_id: Option<String>,
     /// `next_cursor` of the previous page.
     pub cursor: Option<String>,
     /// Page size (default 50): a whole number, where 0 is read as 1 and
@@ -1376,6 +1388,47 @@ pub struct DeliveryQuery {
     /// a plain-text 400. A page may hold fewer rows than asked when the
     /// library's database returns fewer per read.
     pub limit: Option<u64>,
+}
+
+/// What the service said about a message after it took it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct DeliveryReportJson {
+    /// `delivered` (the recipient's own service has it), `delayed`,
+    /// `bounced` (returned for good) or `complaint` (reported as spam).
+    #[schema(example = "bounced")]
+    kind: String,
+    /// The service's short machine code, when it gave one.
+    #[schema(example = "5.1.1")]
+    code: Option<String>,
+    /// When it happened (RFC 3339).
+    #[schema(example = "2026-11-21T10:05:00+00:00")]
+    at: String,
+}
+
+impl From<DeliveryReport> for DeliveryReportJson {
+    fn from(report: DeliveryReport) -> Self {
+        Self {
+            kind: report.kind.wire_name().to_string(),
+            code: report.code,
+            at: report.at,
+        }
+    }
+}
+
+/// What became of one recipient of a delivery to several.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct DeliveryRecipientJson {
+    /// Masked name of the recipient.
+    #[schema(example = "o***@example.com")]
+    label: String,
+    /// `accepted`, `delivered`, `ambiguous`, `deferred` or `rejected`.
+    #[schema(example = "rejected")]
+    state: String,
+    /// The service's short machine code, when it gave one.
+    #[schema(example = "550 5.1.1")]
+    code: Option<String>,
+    /// What the service said later.
+    report: Option<DeliveryReportJson>,
 }
 
 /// One delivery-log row.
@@ -1399,15 +1452,26 @@ pub(crate) struct DeliveryJson {
     /// The notifier instance.
     #[schema(example = "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b")]
     plugin_instance_id: String,
-    /// `pending`, `delivered`, `failed` or `dropped`.
-    #[schema(example = "delivered")]
+    /// What sending it came to: `pending`, `accepted` (the service took it;
+    /// not proof that it arrived), `delivered` (the recipient's own service
+    /// has it), `ambiguous` (no answer came, so it may or may not have been
+    /// sent), `failed` or `dropped`.
+    #[schema(example = "accepted")]
     state: String,
     /// Send attempts made.
     #[schema(example = 1)]
     attempts: i64,
-    /// The service's id for the delivered message.
+    /// The service's id for the message.
     #[schema(example = "1700000000.000200")]
     provider_id: Option<String>,
+    /// The id the notifier gave the message, such as an email's
+    /// `Message-ID`.
+    #[schema(example = "1b2c3d4e.8a7b6c5d@example.com")]
+    message_id: Option<String>,
+    /// What the service said later, for a notifier with `delivery_reports`.
+    report: Option<DeliveryReportJson>,
+    /// Each recipient, for a destination that sends to several.
+    recipients: Vec<DeliveryRecipientJson>,
     /// The last failure or retry reason.
     #[schema(example = "rate_limited: slow down")]
     reason: Option<String>,
@@ -1431,6 +1495,18 @@ impl From<DeliveryRecord> for DeliveryJson {
             state: d.state.as_str().to_string(),
             attempts: d.attempts,
             provider_id: d.provider_id,
+            message_id: d.message_id,
+            report: d.report.map(DeliveryReportJson::from),
+            recipients: d
+                .recipients
+                .into_iter()
+                .map(|r| DeliveryRecipientJson {
+                    label: r.label,
+                    state: r.state.wire_name().to_string(),
+                    code: r.code,
+                    report: r.report.map(DeliveryReportJson::from),
+                })
+                .collect(),
             reason: d.reason,
             created_at: d.created_at,
             updated_at: d.updated_at,
@@ -1484,7 +1560,12 @@ pub async fn list_deliveries(
         .clamp(1, bookclerk_library::MAX_NOTIFY_PAGE);
     let library = state.library_snapshot().await;
     let page = library
-        .notify_deliveries(query.destination_id.as_deref(), before.as_ref(), limit)
+        .notify_deliveries_of(
+            query.destination_id.as_deref(),
+            query.plugin_instance_id.as_deref(),
+            before.as_ref(),
+            limit,
+        )
         .await
         .map_err(|err| store_error("list_deliveries", err))?;
     let rows = page.items;

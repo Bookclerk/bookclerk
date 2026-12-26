@@ -116,6 +116,10 @@ async function closeQuietly(socket: TcpSocket): Promise<void> {
 /**
  * Runs one session over a fresh connection to `server`.
  *
+ * A connection that fails once the whole message is written is not an
+ * error: the server may have it, so the session ends with those copies
+ * `ambiguous` ({@link Session.lost}).
+ *
  * @param connect - Where sockets come from.
  * @param server - The approved server.
  * @param security - How the connection is protected.
@@ -210,6 +214,9 @@ export async function converse(
       }
       await written;
     }
+  } catch (err) {
+    if (!(err instanceof SmtpFailure) || !session.unanswered()) throw err;
+    session.lost();
   } finally {
     await closeQuietly(socket);
   }

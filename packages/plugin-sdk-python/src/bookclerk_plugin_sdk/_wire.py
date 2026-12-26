@@ -6355,42 +6355,169 @@ def _write_notify_send_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
         _notification_message_codec.write(s.init_struct(0, 1, 12), v["message"], caps)
     if v.get("destination") is not None:
         _notify_destination_codec.write(s.init_struct(1, 1, 2), v["destination"], caps)
+    s.set_text_list(2, v["recipients"])
 
 
 def _read_notify_send_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "message": _notification_message_codec.read(s.get_struct(0, 1, 12), caps),
         "destination": _notify_destination_codec.read(s.get_struct(1, 1, 2), caps),
+        "recipients": s.get_text_list(2),
     }
 
 
-_notify_send_params_codec = _Codec(0, 2, _write_notify_send_params, _read_notify_send_params)
-"""Wire codec for ``NotifySendParams`` (0 data words, 2 pointers)."""
+_notify_send_params_codec = _Codec(0, 3, _write_notify_send_params, _read_notify_send_params)
+"""Wire codec for ``NotifySendParams`` (0 data words, 3 pointers)."""
+
+
+def _write_notify_recipient_result(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["recipient"])
+    s.set_text(1, v["label"])
+    s.set_u16(0, _ord(A.NOTIFY_SEND_STATES, v["state"], "NotifySendState"))
+    if v.get("code") is not None:
+        s.set_text(2, v["code"])
+
+
+def _read_notify_recipient_result(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "recipient": s.get_text(0),
+        "label": s.get_text(1),
+        "state": _from_ord(A.NOTIFY_SEND_STATES, s.get_u16(0), "NotifySendState"),
+    }
+    code = s.get_text(2)
+    if not (code == ""):
+        out["code"] = code
+    return out
+
+
+_notify_recipient_result_codec = _Codec(1, 3, _write_notify_recipient_result, _read_notify_recipient_result)
+"""Wire codec for ``NotifyRecipientResult`` (1 data words, 3 pointers)."""
 
 
 def _write_notify_sent(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("providerId") is not None:
         s.set_text(0, v["providerId"])
+    s.set_u16(0, _ord(A.NOTIFY_SEND_STATES, v["state"], "NotifySendState"))
+    if v.get("messageId") is not None:
+        s.set_text(1, v["messageId"])
+    items = s.init_struct_list(2, len(v["recipients"]), 1, 3)
+    for item, elem in zip(items, v["recipients"], strict=True):
+        _notify_recipient_result_codec.write(item, elem, caps)
 
 
 def _read_notify_sent(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
+        "state": _from_ord(A.NOTIFY_SEND_STATES, s.get_u16(0), "NotifySendState"),
+        "recipients": [_notify_recipient_result_codec.read(item, caps) for item in s.get_struct_list(2, 1, 3)],
     }
     provider_id = s.get_text(0)
     if not (provider_id == ""):
         out["providerId"] = provider_id
+    message_id = s.get_text(1)
+    if not (message_id == ""):
+        out["messageId"] = message_id
     return out
 
 
-_notify_sent_codec = _Codec(0, 1, _write_notify_sent, _read_notify_sent)
-"""Wire codec for ``NotifySent`` (0 data words, 1 pointers)."""
+_notify_sent_codec = _Codec(1, 3, _write_notify_sent, _read_notify_sent)
+"""Wire codec for ``NotifySent`` (1 data words, 3 pointers)."""
+
+
+def _write_notify_delivery_report(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["eventId"])
+    s.set_u16(0, _ord(A.NOTIFY_REPORT_KINDS, v["kind"], "NotifyReportKind"))
+    s.set_text(1, v["message"])
+    if v.get("recipient") is not None:
+        s.set_text(2, v["recipient"])
+    if v.get("code") is not None:
+        s.set_text(3, v["code"])
+    s.set_u64(1, v["occurredAtMs"])
+
+
+def _read_notify_delivery_report(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "eventId": s.get_text(0),
+        "kind": _from_ord(A.NOTIFY_REPORT_KINDS, s.get_u16(0), "NotifyReportKind"),
+        "message": s.get_text(1),
+        "occurredAtMs": s.get_u64(1),
+    }
+    recipient = s.get_text(2)
+    if not (recipient == ""):
+        out["recipient"] = recipient
+    code = s.get_text(3)
+    if not (code == ""):
+        out["code"] = code
+    return out
+
+
+_notify_delivery_report_codec = _Codec(2, 4, _write_notify_delivery_report, _read_notify_delivery_report)
+"""Wire codec for ``NotifyDeliveryReport`` (2 data words, 4 pointers)."""
+
+
+def _write_notify_report_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["reports"]), 2, 4)
+    for item, elem in zip(items, v["reports"], strict=True):
+        _notify_delivery_report_codec.write(item, elem, caps)
+
+
+def _read_notify_report_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "reports": [_notify_delivery_report_codec.read(item, caps) for item in s.get_struct_list(0, 2, 4)],
+    }
+
+
+_notify_report_params_codec = _Codec(0, 1, _write_notify_report_params, _read_notify_report_params)
+"""Wire codec for ``NotifyReportParams`` (0 data words, 1 pointers)."""
+
+
+def _write_notify_reported(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_u32(0, v["recorded"])
+    s.set_u32(1, v["ignored"])
+    s.set_text_list(0, v["unmatched"])
+
+
+def _read_notify_reported(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "recorded": s.get_u32(0),
+        "ignored": s.get_u32(1),
+        "unmatched": s.get_text_list(0),
+    }
+
+
+_notify_reported_codec = _Codec(1, 1, _write_notify_reported, _read_notify_reported)
+"""Wire codec for ``NotifyReported`` (1 data words, 1 pointers)."""
+
+
+def _write_notify_report_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _notify_reported_codec.write(s.init_struct(0, 1, 1), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown NotifyReportReply union member: {kind}")
+
+
+def _read_notify_report_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _notify_reported_codec.read(s.get_struct(0, 1, 1), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown NotifyReportReply union member: {disc}")
+
+
+_notify_report_reply_codec = _Codec(1, 1, _write_notify_report_reply, _read_notify_report_reply)
+"""Wire codec for ``NotifyReportReply`` (1 data words, 1 pointers)."""
 
 
 def _write_notify_send_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     kind = v["kind"]
     if kind == "ok":
         s.set_u16(0, 0)
-        _notify_sent_codec.write(s.init_struct(0, 0, 1), v["value"], caps)
+        _notify_sent_codec.write(s.init_struct(0, 1, 3), v["value"], caps)
     elif kind == "err":
         s.set_u16(0, 1)
         _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
@@ -6401,7 +6528,7 @@ def _write_notify_send_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
 def _read_notify_send_reply(s: _StructReader, caps: _CapTable) -> Any:
     disc = s.get_u16(0)
     if disc == 0:
-        return {"kind": "ok", "value": _notify_sent_codec.read(s.get_struct(0, 0, 1), caps)}
+        return {"kind": "ok", "value": _notify_sent_codec.read(s.get_struct(0, 1, 3), caps)}
     elif disc == 1:
         return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
     raise ValueError(f"unknown NotifySendReply union member: {disc}")
@@ -15256,12 +15383,12 @@ _notifier_health_results_codec = _Codec(0, 1, _write_notifier_health_results, _r
 
 def _write_notifier_send_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("params") is not None:
-        _notify_send_params_codec.write(s.init_struct(0, 0, 2), v["params"], caps)
+        _notify_send_params_codec.write(s.init_struct(0, 0, 3), v["params"], caps)
 
 
 def _read_notifier_send_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "params": _notify_send_params_codec.read(s.get_struct(0, 0, 2), caps),
+        "params": _notify_send_params_codec.read(s.get_struct(0, 0, 3), caps),
     }
 
 
@@ -15372,6 +15499,36 @@ def _read_notification_raiser_raise_results(s: _StructReader, caps: _CapTable) -
 
 _notification_raiser_raise_results_codec = _Codec(0, 1, _write_notification_raiser_raise_results, _read_notification_raiser_raise_results)
 """Wire codec for ``NotificationRaiserRaiseResults`` (0 data words, 1 pointers)."""
+
+
+def _write_notification_raiser_report_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _notify_report_params_codec.write(s.init_struct(0, 0, 1), v["params"], caps)
+
+
+def _read_notification_raiser_report_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _notify_report_params_codec.read(s.get_struct(0, 0, 1), caps),
+    }
+
+
+_notification_raiser_report_params_codec = _Codec(0, 1, _write_notification_raiser_report_params, _read_notification_raiser_report_params)
+"""Wire codec for ``NotificationRaiserReportParams`` (0 data words, 1 pointers)."""
+
+
+def _write_notification_raiser_report_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _notify_report_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_notification_raiser_report_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _notify_report_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_notification_raiser_report_results_codec = _Codec(0, 1, _write_notification_raiser_report_results, _read_notification_raiser_report_results)
+"""Wire codec for ``NotificationRaiserReportResults`` (0 data words, 1 pointers)."""
 
 
 def _write_ai_models_health_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

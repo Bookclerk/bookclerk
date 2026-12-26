@@ -3,6 +3,7 @@
 use axum::http::{header, StatusCode};
 use bookclerk_library::notifications::AccountMailKind;
 use bookclerk_library::{JobPayload, LibraryStore, NotifyQueueLimits, UserRole, UserStatus};
+use bookclerk_plugin_abi::notifications::{SentMessage, WholeState};
 
 /// The operator token of these tests.
 const TOKEN: &str = "op-token-password-reset";
@@ -98,9 +99,10 @@ async fn turn_on(
         .await
         .expect("test mail");
     assert!(library
-        .record_account_mail_delivered(&mail, None)
+        .record_account_mail_sent(&mail, &SentMessage::whole(WholeState::Accepted), None)
         .await
-        .expect("delivered"));
+        .expect("delivered")
+        .is_some());
     (instance, files)
 }
 

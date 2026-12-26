@@ -1,6 +1,7 @@
 //! Notification routing, the delivery log and the inbox, under every
 //! database profile.
 
+use bookclerk_plugin_abi::notifications::{SentMessage, WholeState};
 use bookclerk_plugin_abi::{
     NotificationAlertAction, NotificationAudience, NotificationField, NotificationSeverity,
 };
@@ -11,7 +12,8 @@ use crate::error::LibraryError;
 use crate::models::{JobFence, JobKind, UserRole, UserStatus};
 use crate::notifications::{
     DeliveryState, DestinationKind, FailedAttempt, FailureEffect, NewDestination, NewNotification,
-    PatronChoice, PatronOffer, Route, IN_APP_DESTINATION, MAX_ADDRESS_BYTES, PAUSE_AFTER_FAILURES,
+    PatronChoice, PatronOffer, Route, SentEffect, IN_APP_DESTINATION, MAX_ADDRESS_BYTES,
+    PAUSE_AFTER_FAILURES,
 };
 use crate::store_support::{changed_topics, live_revisions, LiveTopic};
 use crate::test_support::{sqlite::memory, Profile};
@@ -46,6 +48,11 @@ async fn all_deliveries(
             return out;
         }
     }
+}
+
+/// A send the service took responsibility for.
+fn accepted() -> SentMessage {
+    SentMessage::whole(WholeState::Accepted)
 }
 
 /// An operational notification of `notification_type` at `severity`.
@@ -171,7 +178,7 @@ async fn an_operational_notification_goes_to_the_routes_its_severity_reaches_und
                         .unwrap();
                 } else {
                     store
-                        .record_notify_delivered(&delivery.id, Some("msg-1"), None)
+                        .record_notify_sent(&delivery.id, &accepted(), None)
                         .await
                         .unwrap();
                 }
@@ -591,15 +598,23 @@ async fn send_outcomes_move_deliveries_once_under_every_profile() {
             Some(2),
             "{name}"
         );
-        assert!(store
-            .record_notify_delivered(&retried, None, None)
-            .await
-            .unwrap());
+        assert_eq!(
+            store
+                .record_notify_sent(&retried, &accepted(), None)
+                .await
+                .unwrap(),
+            Some(SentEffect::Ended(DeliveryState::Accepted)),
+            "{name}"
+        );
         // A finished delivery does not move again.
-        assert!(!store
-            .record_notify_delivered(&retried, None, None)
-            .await
-            .unwrap());
+        assert_eq!(
+            store
+                .record_notify_sent(&retried, &accepted(), None)
+                .await
+                .unwrap(),
+            None,
+            "{name}"
+        );
         assert_eq!(
             store
                 .record_notify_failed(&retried, "late", FailedAttempt::New, None)
@@ -657,10 +672,14 @@ async fn send_outcomes_move_deliveries_once_under_every_profile() {
             owner: "worker".into(),
             generation: 1,
         };
-        assert!(!store
-            .record_notify_delivered(&stale, None, Some(&fence))
-            .await
-            .unwrap());
+        assert_eq!(
+            store
+                .record_notify_sent(&stale, &accepted(), Some(&fence))
+                .await
+                .unwrap(),
+            None,
+            "{name}"
+        );
         assert_eq!(
             store
                 .record_notify_retry(&stale, "429", Some(&fence))
@@ -685,7 +704,7 @@ async fn send_outcomes_move_deliveries_once_under_every_profile() {
         let log = all_deliveries(&store, Some(&ops)).await;
         let state_of = |id: &str| log.iter().find(|d| d.id == id).unwrap().clone();
         let r = state_of(&retried);
-        assert_eq!(r.state, DeliveryState::Delivered, "{name}");
+        assert_eq!(r.state, DeliveryState::Accepted, "{name}");
         assert_eq!(r.attempts, 3, "{name}");
         assert_eq!(r.reason, None, "{name}");
         assert_eq!(state_of(&dropped).state, DeliveryState::Dropped, "{name}");

@@ -18,10 +18,24 @@ pub struct Model {
     pub address: String,
     /// The notifier instance that sends it.
     pub plugin_instance_id: String,
-    /// `pending`, `delivered`, `failed` or `dropped`.
+    /// `pending`, `accepted`, `delivered`, `ambiguous`, `failed` or
+    /// `dropped`.
     pub state: String,
     /// Send attempts made.
     pub attempts: i64,
+    /// Sends that ended with no answer.
+    pub ambiguous_attempts: i64,
+    /// The service's id for the message.
+    pub provider_id: Option<String>,
+    /// The id the notifier gave the message itself (its `Message-ID`).
+    pub message_id: Option<String>,
+    /// What the service reported later: `delayed`, `delivered`, `bounced`
+    /// or `complaint`.
+    pub report: Option<String>,
+    /// Machine code of the report.
+    pub report_code: Option<String>,
+    /// RFC 3339 time the reported event happened.
+    pub reported_at: Option<String>,
     /// Why the last attempt failed or why it was dropped.
     pub reason: Option<String>,
     /// The `notify_send` job that sends it, once enqueued.

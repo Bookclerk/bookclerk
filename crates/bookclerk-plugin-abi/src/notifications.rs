@@ -4,7 +4,8 @@
 //! code that the fuzz targets and the host share:
 //!
 //! - **A notifier's reply** to `Notifier.send` ([`classify_send_reply`]):
-//!   delivered, retry later or failed for good. The plugin's error text is
+//!   sent (and how far it got), retry later or failed for good. The
+//!   plugin's error text is
 //!   cut to a short single line ([`sanitize_reason`]) before the delivery
 //!   log stores it.
 //! - **A destination address document** ([`parse_address_document`]): the
@@ -16,7 +17,9 @@
 //! - **A plugin's raise** on the `NOTIFY` binding ([`check_raise_params`]):
 //!   a declared type id, labelled fields, an optional patron and a path
 //!   inside the library.
-//!
+//! - **A notifier's delivery reports** on the same binding
+//!   ([`check_report_params`]): what a service said about messages it had
+//!   accepted, by message id and event id.
 //! - **A notifier's deliverability report** ([`check_deliverability_report`]):
 //!   the checks and advice shown to the operator, bounded and cut to
 //!   single lines, with report links kept only when they are `https`.
@@ -25,17 +28,19 @@
 //! before a notifier sees it, so a bug in a renderer cannot hand a plugin
 //! an oversized body or a link to somewhere other than the library.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use crate::{
     NotificationAlertAction, NotificationField, NotificationMessage, NotificationSeverity,
     NotifyCheckOutcome, NotifyDeliverabilityAdvice, NotifyDeliverabilityCheck,
-    NotifyDeliverabilityReport, NotifyDestinationKind, NotifyRaiseParams, NotifySendParams,
-    NotifySent, NotifyValidated, PluginError, PluginErrorCode, MAX_DELIVERABILITY_ADVICE,
-    MAX_DELIVERABILITY_CHECKS, MAX_NOTIFICATION_FIELDS, MAX_NOTIFICATION_FIELD_BYTES,
-    MAX_NOTIFICATION_HTML_BYTES, MAX_NOTIFICATION_TEXT_BYTES, MAX_NOTIFICATION_TITLE_BYTES,
-    MAX_NOTIFIER_ADDRESS_BYTES,
+    NotifyDeliverabilityReport, NotifyDestinationKind, NotifyRaiseParams, NotifyRecipientResult,
+    NotifyReportParams, NotifySendParams, NotifySendState, NotifySent, NotifyValidated,
+    PluginError, PluginErrorCode, MAX_DELIVERABILITY_ADVICE, MAX_DELIVERABILITY_CHECKS,
+    MAX_NOTIFICATION_FIELDS, MAX_NOTIFICATION_FIELD_BYTES, MAX_NOTIFICATION_HTML_BYTES,
+    MAX_NOTIFICATION_TEXT_BYTES, MAX_NOTIFICATION_TITLE_BYTES, MAX_NOTIFIER_ADDRESS_BYTES,
+    MAX_NOTIFY_CODE_BYTES, MAX_NOTIFY_RECIPIENTS, MAX_NOTIFY_RECIPIENT_KEY_BYTES,
+    MAX_NOTIFY_REPORTS,
 };
 
 /// The `address` object of a patron's
@@ -133,6 +138,11 @@ pub enum NotificationError {
     /// [`MAX_DELIVERABILITY_CHECKS`] checks or
     /// [`MAX_DELIVERABILITY_ADVICE`] pieces of advice.
     TooManyDeliverabilityEntries,
+    /// A send names more than [`MAX_NOTIFY_RECIPIENTS`] recipients, or one
+    /// twice.
+    BadRecipients,
+    /// A report call carries no report, or more than [`MAX_NOTIFY_REPORTS`].
+    BadReportCount,
 }
 
 impl std::fmt::Display for NotificationError {
@@ -165,6 +175,13 @@ impl std::fmt::Display for NotificationError {
                 "deliverability report lists more than {MAX_DELIVERABILITY_CHECKS} checks or \
                  {MAX_DELIVERABILITY_ADVICE} pieces of advice"
             ),
+            Self::BadRecipients => write!(
+                f,
+                "notification names a recipient twice or more than {MAX_NOTIFY_RECIPIENTS} of them"
+            ),
+            Self::BadReportCount => {
+                write!(f, "a report call takes 1 to {MAX_NOTIFY_REPORTS} reports")
+            }
         }
     }
 }
@@ -244,6 +261,66 @@ pub fn is_qualified_notification_type(id: &str) -> bool {
 #[must_use]
 pub fn is_notify_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_NOTIFY_ID_BYTES && id.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// Whether `key` may name one recipient of a message with several: 1 to
+/// [`MAX_NOTIFY_RECIPIENT_KEY_BYTES`] printable ASCII bytes, no spaces.
+///
+/// # Arguments
+///
+/// * `key` - The recipient key.
+///
+/// # Returns
+///
+/// True when the key is well formed.
+#[must_use]
+pub fn is_recipient_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= cap(MAX_NOTIFY_RECIPIENT_KEY_BYTES)
+        && key.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// Whether `code` is a short machine code (`550 5.1.1`,
+/// `mailbox_full`): 1 to [`MAX_NOTIFY_CODE_BYTES`] ASCII letters, digits,
+/// spaces, `.`, `_` and `-`, starting and ending with a letter or digit. The
+/// alphabet has no `@`, so an address cannot reach the delivery log as a
+/// code.
+///
+/// # Arguments
+///
+/// * `code` - The code.
+///
+/// # Returns
+///
+/// True when the code is well formed.
+#[must_use]
+pub fn is_notify_code(code: &str) -> bool {
+    let edge = |b: Option<&u8>| b.is_some_and(u8::is_ascii_alphanumeric);
+    let bytes = code.as_bytes();
+    bytes.len() <= cap(MAX_NOTIFY_CODE_BYTES)
+        && edge(bytes.first())
+        && edge(bytes.last())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'.' | b'_' | b'-'))
+}
+
+/// Whether `id` may name a message or an event at a service: 1 to
+/// [`MAX_NOTIFICATION_FIELD_BYTES`] bytes of one line without control or
+/// [layout](is_layout_char) characters.
+///
+/// # Arguments
+///
+/// * `id` - The service's id.
+///
+/// # Returns
+///
+/// True when the id is well formed.
+#[must_use]
+pub fn is_service_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= cap(MAX_NOTIFICATION_FIELD_BYTES)
+        && !id.chars().any(|c| c.is_control() || is_layout_char(c))
 }
 
 /// Whether `c` breaks a line or reorders text without being a control
@@ -716,8 +793,9 @@ pub fn check_address_against_fields(
 ///
 /// # Errors
 ///
-/// The message's [`check_message`] error, a bad destination id, or an
-/// address that does not fit the destination kind.
+/// The message's [`check_message`] error, a bad destination id, an
+/// address that does not fit the destination kind, or a malformed list of
+/// recipient keys.
 pub fn check_send_params(params: &NotifySendParams) -> Result<(), NotificationError> {
     check_message(&params.message)?;
     let destination = &params.destination;
@@ -735,6 +813,18 @@ pub fn check_send_params(params: &NotifySendParams) -> Result<(), NotificationEr
                 return Err(NotificationError::AddressKindMismatch);
             }
             parse_address_document(&destination.address_json)?;
+        }
+    }
+    if params.recipients.len() > cap(MAX_NOTIFY_RECIPIENTS) {
+        return Err(NotificationError::BadRecipients);
+    }
+    let mut seen = BTreeSet::new();
+    for key in &params.recipients {
+        if !is_recipient_key(key) {
+            return Err(NotificationError::BadId("recipients"));
+        }
+        if !seen.insert(key) {
+            return Err(NotificationError::BadRecipients);
         }
     }
     Ok(())
@@ -831,16 +921,100 @@ pub fn check_raise_params(params: &NotifyRaiseParams) -> Result<(), Notification
     check_alert(params.alert_action, params.alert_key.as_deref())
 }
 
+/// Checks the delivery reports a notifier sent on its `NOTIFY` binding.
+/// Whether the plugin declared the kinds, and whether each message is one
+/// its instance sent, are the host's checks. An empty `recipient` or `code`
+/// counts as absent, as it does on the wire.
+///
+/// # Arguments
+///
+/// * `params` - The reports.
+///
+/// # Errors
+///
+/// [`NotificationError::BadReportCount`], or the first bad id or code.
+pub fn check_report_params(params: &NotifyReportParams) -> Result<(), NotificationError> {
+    if params.reports.is_empty() || params.reports.len() > cap(MAX_NOTIFY_REPORTS) {
+        return Err(NotificationError::BadReportCount);
+    }
+    for report in &params.reports {
+        if !is_service_id(&report.event_id) {
+            return Err(NotificationError::BadId("eventId"));
+        }
+        if !is_service_id(&report.message) {
+            return Err(NotificationError::BadId("message"));
+        }
+        if let Some(key) = report.recipient.as_deref().filter(|k| !k.is_empty()) {
+            if !is_recipient_key(key) {
+                return Err(NotificationError::BadId("recipient"));
+            }
+        }
+        if let Some(code) = report.code.as_deref().filter(|c| !c.is_empty()) {
+            if !is_notify_code(code) {
+                return Err(NotificationError::BadText("code"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How far a message without named recipients got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WholeState {
+    /// The service took responsibility for it; whether it arrives is not
+    /// known.
+    Accepted,
+    /// The recipient's service itself has it.
+    Delivered,
+    /// Handed over with no answer: it may or may not have been accepted.
+    Ambiguous,
+}
+
+/// How far a sent message got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SentResult {
+    /// The notifier did not tell recipients apart.
+    Whole(WholeState),
+    /// One entry per recipient tried, at least one: well-formed distinct
+    /// keys, labels cut to one line, malformed codes dropped.
+    Recipients(Vec<NotifyRecipientResult>),
+}
+
+/// A `Notifier.send` success, checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentMessage {
+    /// The service's id for the message; dropped when malformed
+    /// ([`is_service_id`]).
+    pub provider_id: Option<String>,
+    /// The id the notifier gave the message itself; dropped when malformed.
+    pub message_id: Option<String>,
+    /// How far it got.
+    pub result: SentResult,
+}
+
+impl SentMessage {
+    /// A message without ids or named recipients that got as far as
+    /// `state`.
+    ///
+    /// # Arguments
+    ///
+    /// * `state` - How far it got.
+    #[must_use]
+    pub fn whole(state: WholeState) -> Self {
+        Self {
+            provider_id: None,
+            message_id: None,
+            result: SentResult::Whole(state),
+        }
+    }
+}
+
 /// What the host does with one destination after a `Notifier.send` reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SendOutcome {
-    /// Delivered; the service's id for the message, when it gave a usable
-    /// one.
-    Delivered {
-        /// Service message id, at most [`MAX_NOTIFICATION_FIELD_BYTES`] of
-        /// printable text; dropped when malformed.
-        provider_id: Option<String>,
-    },
+    /// The notifier handed the message over, for at least some recipients
+    /// or without knowing.
+    Sent(SentMessage),
     /// Try again later.
     Retry {
         /// How long the service asked for, capped at
@@ -856,13 +1030,73 @@ pub enum SendOutcome {
     },
 }
 
+/// Reads the `ok` arm of a `Notifier.send` reply.
+///
+/// # Arguments
+///
+/// * `sent` - The notifier's answer.
+///
+/// # Returns
+///
+/// The outcome; see [`classify_send_reply`] for what a malformed part
+/// becomes.
+fn classify_sent(sent: &NotifySent) -> SendOutcome {
+    let id = |id: &Option<String>| id.clone().filter(|id| is_service_id(id));
+    let result = if sent.recipients.is_empty() {
+        SentResult::Whole(match sent.state {
+            NotifySendState::Accepted => WholeState::Accepted,
+            NotifySendState::Delivered => WholeState::Delivered,
+            NotifySendState::Ambiguous => WholeState::Ambiguous,
+            NotifySendState::Deferred => {
+                return SendOutcome::Retry {
+                    after: None,
+                    reason: "the notifier deferred the message".into(),
+                }
+            }
+            NotifySendState::Rejected => {
+                return SendOutcome::Failed {
+                    reason: "the notifier rejected the message".into(),
+                }
+            }
+        })
+    } else {
+        let mut seen = BTreeSet::new();
+        let recipients: Vec<NotifyRecipientResult> = sent
+            .recipients
+            .iter()
+            .take(cap(MAX_NOTIFY_RECIPIENTS))
+            .filter(|r| is_recipient_key(&r.recipient) && seen.insert(r.recipient.as_str()))
+            .map(|r| NotifyRecipientResult {
+                recipient: r.recipient.clone(),
+                label: cut_line(&r.label, cap(MAX_NOTIFICATION_TITLE_BYTES)),
+                state: r.state,
+                code: r.code.clone().filter(|code| is_notify_code(code)),
+            })
+            .collect();
+        if recipients.is_empty() {
+            SentResult::Whole(WholeState::Ambiguous)
+        } else {
+            SentResult::Recipients(recipients)
+        }
+    };
+    SendOutcome::Sent(SentMessage {
+        provider_id: id(&sent.provider_id),
+        message_id: id(&sent.message_id),
+        result,
+    })
+}
+
 /// Turns a `Notifier.send` reply into what the host does next.
 ///
 /// `rate_limited`, `unavailable`, `deadline_exceeded` and `cancelled` are
 /// retried, `rate_limited` after the
 /// service's `retryAfterMs` when it gave one; every other error is a
-/// permanent failure for this destination. A delivered reply with a
-/// malformed provider id is still delivered, without the id.
+/// permanent failure for this destination. A sent reply with a malformed
+/// id is still sent, without the id; recipients past
+/// [`MAX_NOTIFY_RECIPIENTS`], repeated or with a malformed key are dropped,
+/// and a reply left with none of the recipients it named is
+/// [`WholeState::Ambiguous`]. A whole message answered `deferred` or
+/// `rejected`, which only a recipient may be, is retried or failed.
 ///
 /// # Arguments
 ///
@@ -874,17 +1108,7 @@ pub enum SendOutcome {
 #[must_use]
 pub fn classify_send_reply(reply: &Result<NotifySent, PluginError>) -> SendOutcome {
     match reply {
-        Ok(sent) => SendOutcome::Delivered {
-            provider_id: sent
-                .provider_id
-                .as_deref()
-                .filter(|id| {
-                    !id.is_empty()
-                        && id.len() <= cap(MAX_NOTIFICATION_FIELD_BYTES)
-                        && !id.chars().any(|c| c.is_control() || is_layout_char(c))
-                })
-                .map(str::to_string),
-        },
+        Ok(sent) => classify_sent(sent),
         Err(err) => {
             let reason = sanitize_reason(&format!("{}: {}", err.code, err.message));
             match err.code {
@@ -1243,6 +1467,50 @@ pub fn encode_notify_raise_params_bytes(params: &NotifyRaiseParams) -> capnp::Re
     Ok(capnp::serialize::write_message_to_words(&message))
 }
 
+/// Decodes `NotifyReportParams` from an unpacked Cap'n Proto message, the
+/// form a native notifier's delivery reports cross the plugin boundary in.
+///
+/// # Arguments
+///
+/// * `bytes` - The message bytes.
+///
+/// # Returns
+///
+/// The reports.
+///
+/// # Errors
+///
+/// Returns the Cap'n Proto error the reader reports.
+pub fn decode_notify_report_params_bytes(bytes: &[u8]) -> capnp::Result<NotifyReportParams> {
+    let reader = read_message(bytes)?;
+    crate::read_notify_report_params(
+        reader.get_root::<crate::plugin_capnp::notify_report_params::Reader<'_>>()?,
+    )
+}
+
+/// Encodes `NotifyReportParams`, the inverse of
+/// [`decode_notify_report_params_bytes`].
+///
+/// # Arguments
+///
+/// * `params` - The reports to encode.
+///
+/// # Returns
+///
+/// The message bytes.
+///
+/// # Errors
+///
+/// Returns the Cap'n Proto error the builder reports.
+pub fn encode_notify_report_params_bytes(params: &NotifyReportParams) -> capnp::Result<Vec<u8>> {
+    let mut message = capnp::message::Builder::new_default();
+    crate::write_notify_report_params(
+        message.init_root::<crate::plugin_capnp::notify_report_params::Builder<'_>>(),
+        params,
+    )?;
+    Ok(capnp::serialize::write_message_to_words(&message))
+}
+
 #[cfg(test)]
 #[allow(clippy::missing_panics_doc)]
 mod tests {
@@ -1478,6 +1746,7 @@ mod tests {
     #[test]
     fn send_params_match_the_destination_kind() {
         let mut params = NotifySendParams {
+            recipients: Vec::new(),
             message: message(),
             destination: NotifyDestination {
                 kind: NotifyDestinationKind::Channel,
@@ -1501,21 +1770,175 @@ mod tests {
     }
 
     #[test]
+    fn recipients_are_bounded_and_cleaned() {
+        let recipient = |key: &str, code: Option<&str>| NotifyRecipientResult {
+            recipient: key.into(),
+            label: "a***@\nexample.com".into(),
+            state: NotifySendState::Rejected,
+            code: code.map(str::to_owned),
+        };
+        let outcome = classify_send_reply(&Ok(NotifySent {
+            // Ignored: the recipients say how far it got.
+            state: NotifySendState::Delivered,
+            recipients: vec![
+                recipient("k1", Some("550 5.1.1")),
+                recipient("k1", None),
+                recipient("bad key", None),
+                recipient("k2", Some("ada@example.com")),
+            ],
+            ..NotifySent::default()
+        }));
+        let SendOutcome::Sent(SentMessage {
+            result: SentResult::Recipients(kept),
+            ..
+        }) = outcome
+        else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].code.as_deref(), Some("550 5.1.1"));
+        assert_eq!(kept[0].label, "a***@ example.com");
+        assert_eq!(kept[1].code, None);
+        assert!(matches!(
+            classify_send_reply(&Ok(NotifySent {
+                recipients: vec![recipient("", None)],
+                ..NotifySent::default()
+            })),
+            SendOutcome::Sent(SentMessage {
+                result: SentResult::Whole(WholeState::Ambiguous),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn send_params_take_distinct_recipient_keys() {
+        let mut params = NotifySendParams {
+            message: message(),
+            destination: NotifyDestination {
+                destination_id: "d1".into(),
+                kind: NotifyDestinationKind::Channel,
+                ..NotifyDestination::default()
+            },
+            recipients: vec!["k1".into(), "k2".into()],
+        };
+        assert_eq!(check_send_params(&params), Ok(()));
+        params.recipients = vec!["k1".into(), "k1".into()];
+        assert_eq!(
+            check_send_params(&params),
+            Err(NotificationError::BadRecipients)
+        );
+        params.recipients = vec!["k 1".into()];
+        assert_eq!(
+            check_send_params(&params),
+            Err(NotificationError::BadId("recipients"))
+        );
+        params.recipients = (0..=MAX_NOTIFY_RECIPIENTS).map(|n| n.to_string()).collect();
+        assert_eq!(
+            check_send_params(&params),
+            Err(NotificationError::BadRecipients)
+        );
+    }
+
+    #[test]
+    fn reports_are_checked() {
+        use crate::{NotifyDeliveryReport, NotifyReportKind};
+        let good = NotifyDeliveryReport {
+            event_id: "evt_1".into(),
+            kind: NotifyReportKind::Bounced,
+            message: "<n1@example.com>".into(),
+            recipient: Some("k1".into()),
+            code: Some("5.1.1".into()),
+            occurred_at_ms: 1,
+        };
+        let check = |report: NotifyDeliveryReport| {
+            check_report_params(&NotifyReportParams {
+                reports: vec![report],
+            })
+        };
+        assert_eq!(check(good.clone()), Ok(()));
+        assert_eq!(
+            check(NotifyDeliveryReport {
+                event_id: String::new(),
+                ..good.clone()
+            }),
+            Err(NotificationError::BadId("eventId"))
+        );
+        assert_eq!(
+            check(NotifyDeliveryReport {
+                message: "a\nb".into(),
+                ..good.clone()
+            }),
+            Err(NotificationError::BadId("message"))
+        );
+        assert_eq!(
+            check(NotifyDeliveryReport {
+                recipient: Some("a b".into()),
+                ..good.clone()
+            }),
+            Err(NotificationError::BadId("recipient"))
+        );
+        assert_eq!(
+            check(NotifyDeliveryReport {
+                code: Some("no such user ada@example.com".into()),
+                ..good.clone()
+            }),
+            Err(NotificationError::BadText("code"))
+        );
+        for reports in [
+            Vec::new(),
+            vec![good; usize::try_from(MAX_NOTIFY_REPORTS).expect("fits") + 1],
+        ] {
+            assert_eq!(
+                check_report_params(&NotifyReportParams { reports }),
+                Err(NotificationError::BadReportCount)
+            );
+        }
+    }
+
+    #[test]
     fn replies_classify_into_outcomes() {
+        let sent = |provider_id: Option<&str>, result| {
+            SendOutcome::Sent(SentMessage {
+                provider_id: provider_id.map(str::to_owned),
+                message_id: None,
+                result,
+            })
+        };
+        for (state, whole) in [
+            (NotifySendState::Accepted, WholeState::Accepted),
+            (NotifySendState::Delivered, WholeState::Delivered),
+            (NotifySendState::Ambiguous, WholeState::Ambiguous),
+        ] {
+            assert_eq!(
+                classify_send_reply(&Ok(NotifySent {
+                    provider_id: Some("abc".into()),
+                    state,
+                    ..NotifySent::default()
+                })),
+                sent(Some("abc"), SentResult::Whole(whole))
+            );
+        }
         assert_eq!(
             classify_send_reply(&Ok(NotifySent {
-                provider_id: Some("abc".into())
+                provider_id: Some("a\nb".into()),
+                ..NotifySent::default()
             })),
-            SendOutcome::Delivered {
-                provider_id: Some("abc".into())
-            }
+            sent(None, SentResult::Whole(WholeState::Accepted))
         );
-        assert_eq!(
-            classify_send_reply(&Ok(NotifySent {
-                provider_id: Some("a\nb".into())
-            })),
-            SendOutcome::Delivered { provider_id: None }
-        );
+        // Only a recipient may be deferred or rejected; a whole message
+        // answered so is treated as the error it should have been.
+        for (state, retried) in [
+            (NotifySendState::Deferred, true),
+            (NotifySendState::Rejected, false),
+        ] {
+            let outcome = classify_send_reply(&Ok(NotifySent {
+                state,
+                ..NotifySent::default()
+            }));
+            assert_eq!(matches!(outcome, SendOutcome::Retry { .. }), retried);
+            assert_eq!(matches!(outcome, SendOutcome::Failed { .. }), !retried);
+        }
         let limited = PluginError::rate_limited("slow down", Some(Duration::from_secs(7200)));
         assert!(matches!(
             classify_send_reply(&Err(limited)),

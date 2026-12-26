@@ -188,6 +188,21 @@ export const MAX_NOTIFICATION_FIELD_BYTES = 1024 as const;
 /** Longest destination address document (`addressJson`), in UTF-8 bytes. */
 export const MAX_NOTIFIER_ADDRESS_BYTES = 4096 as const;
 
+/**
+ * Most `NotifyRecipientResult`s one `Notifier.send` answers, and most
+ * recipient keys `NotifySendParams.recipients` names.
+ */
+export const MAX_NOTIFY_RECIPIENTS = 50 as const;
+
+/** Longest recipient key, in bytes. */
+export const MAX_NOTIFY_RECIPIENT_KEY_BYTES = 64 as const;
+
+/** Longest diagnostic code (`550 5.1.1`), in bytes. */
+export const MAX_NOTIFY_CODE_BYTES = 32 as const;
+
+/** Most `NotifyDeliveryReport`s one `NotificationRaiser.report` takes. */
+export const MAX_NOTIFY_REPORTS = 100 as const;
+
 /** Most `NotifyDeliverabilityCheck`s one deliverability report lists. */
 export const MAX_DELIVERABILITY_CHECKS = 8 as const;
 
@@ -1166,6 +1181,26 @@ export const NOTIFY_DESTINATION_KINDS = ["channel", "personal"] as const;
 
 /** Union of `NOTIFY_DESTINATION_KINDS` wire names. */
 export type NotifyDestinationKind = (typeof NOTIFY_DESTINATION_KINDS)[number];
+
+/**
+ * How far a message, or one recipient's copy, got when `send` returned.
+ *
+ * Ordinal-ordered `NotifySendState` wire names (index = Cap'n Proto ordinal).
+ */
+export const NOTIFY_SEND_STATES = ["accepted", "delivered", "ambiguous", "deferred", "rejected"] as const;
+
+/** Union of `NOTIFY_SEND_STATES` wire names. */
+export type NotifySendState = (typeof NOTIFY_SEND_STATES)[number];
+
+/**
+ * What a service reported about a message after it was accepted.
+ *
+ * Ordinal-ordered `NotifyReportKind` wire names (index = Cap'n Proto ordinal).
+ */
+export const NOTIFY_REPORT_KINDS = ["delivered", "delayed", "bounced", "complaint"] as const;
+
+/** Union of `NOTIFY_REPORT_KINDS` wire names. */
+export type NotifyReportKind = (typeof NOTIFY_REPORT_KINDS)[number];
 
 /**
  * How one deliverability check or piece of advice came out.

@@ -1,0 +1,614 @@
+//! What a send came to recipient by recipient, and what a service reports
+//! about a message later, under every database profile.
+
+use bookclerk_plugin_abi::notifications::{SentMessage, SentResult, WholeState};
+use bookclerk_plugin_abi::{
+    NotificationAlertAction, NotificationAudience, NotificationSeverity, NotifyDeliveryReport,
+    NotifyRecipientResult, NotifyReportKind, NotifySendState,
+};
+use chrono::{DateTime, Duration, Utc};
+
+use super::notifications::{NotifyCursor, NotifyQueueLimits};
+use super::LibraryStore;
+use crate::models::UserRole;
+use crate::notifications::{
+    AccountMailKind, DeliveryRecord, DeliveryState, DestinationKind, FailureEffect, NewDestination,
+    NewNotification, PatronOffer, ReportEffect, Route, SentEffect,
+};
+use crate::test_support::{sqlite::memory, Profile};
+
+/// Room for every job these tests enqueue.
+const LIMITS: NotifyQueueLimits = NotifyQueueLimits {
+    max_pending: 1_000,
+    max_attempts: 3,
+};
+
+/// Instance every message here is sent through.
+const INSTANCE: &str = "mailer-1";
+
+/// A store with one destination and the notifications routed to it.
+struct Fixture {
+    /// The store under test.
+    store: LibraryStore,
+    /// Destination every delivery goes to.
+    destination: String,
+    /// Patron behind it, for a personal one.
+    patron: Option<i64>,
+}
+
+impl Fixture {
+    /// A library channel that takes `scan_failed`.
+    async fn channel(profile: Profile) -> Self {
+        let store = memory(profile).await.into_store();
+        let destination = destination(&store, DestinationKind::Channel, None).await;
+        store
+            .set_notify_routes(
+                "scan_failed",
+                &[Route {
+                    destination_id: destination.clone(),
+                    min_severity: NotificationSeverity::Info,
+                }],
+            )
+            .await
+            .unwrap();
+        Self {
+            store,
+            destination,
+            patron: None,
+        }
+    }
+
+    /// A patron's own address, offered `new_book`.
+    async fn personal(profile: Profile) -> Self {
+        let store = memory(profile).await.into_store();
+        let patron = store
+            .create_user(UserRole::Member, Some("Ada"), None)
+            .await
+            .unwrap()
+            .id;
+        let destination = destination(&store, DestinationKind::Personal, Some(patron)).await;
+        store
+            .set_patron_offers(
+                "new_book",
+                &[PatronOffer {
+                    plugin_instance_id: INSTANCE.into(),
+                    default_on: true,
+                }],
+            )
+            .await
+            .unwrap();
+        Self {
+            store,
+            destination,
+            patron: Some(patron),
+        }
+    }
+
+    /// Raises a notification; answers its delivery to the destination.
+    async fn deliver(&self) -> String {
+        let note = NewNotification {
+            notification_type: if self.patron.is_some() {
+                "new_book"
+            } else {
+                "scan_failed"
+            }
+            .into(),
+            audience: if self.patron.is_some() {
+                NotificationAudience::Patron
+            } else {
+                NotificationAudience::Operational
+            },
+            severity: NotificationSeverity::Warning,
+            title: "Title".into(),
+            text: "Text".into(),
+            link_path: None,
+            fields: Vec::new(),
+            group_key: None,
+            alert_action: NotificationAlertAction::None,
+            alert_key: None,
+            source: "host".into(),
+            patron: self.patron,
+        };
+        let routed = self.store.route_notification(&note, LIMITS).await.unwrap();
+        for delivery in routed.deliveries {
+            let work = self
+                .store
+                .notify_send_work(&delivery.id)
+                .await
+                .unwrap()
+                .unwrap();
+            if work.destination.is_some_and(|d| d.id == self.destination) {
+                return delivery.id;
+            }
+        }
+        panic!("the destination was not routed to");
+    }
+
+    /// The delivery-log row of `delivery`.
+    async fn record(&self, delivery: &str) -> DeliveryRecord {
+        self.store
+            .notify_deliveries(Some(&self.destination), None, 50)
+            .await
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|row| row.id == delivery)
+            .unwrap()
+    }
+
+    /// Records `sent` for `delivery`.
+    async fn sent(&self, delivery: &str, sent: &SentMessage) -> Option<SentEffect> {
+        self.store
+            .record_notify_sent(delivery, sent, None)
+            .await
+            .unwrap()
+    }
+
+    /// Applies `report` as `instance`, now.
+    async fn report(&self, instance: &str, report: &NotifyDeliveryReport) -> ReportEffect {
+        self.store
+            .record_notify_report(instance, report, Utc::now())
+            .await
+            .unwrap()
+    }
+
+    /// Whether the destination is paused.
+    async fn paused(&self) -> bool {
+        self.store
+            .notify_destination(&self.destination)
+            .await
+            .unwrap()
+            .unwrap()
+            .paused_at
+            .is_some()
+    }
+}
+
+/// A destination on [`INSTANCE`].
+async fn destination(store: &LibraryStore, kind: DestinationKind, user: Option<i64>) -> String {
+    store
+        .create_notify_destination(&NewDestination {
+            plugin_instance_id: INSTANCE.into(),
+            kind,
+            user_id: user,
+            label: "Mail".into(),
+            address_json: if user.is_some() {
+                r#"{"address":"a@example.com"}"#.into()
+            } else {
+                String::new()
+            },
+        })
+        .await
+        .unwrap()
+        .id
+}
+
+/// A whole-message answer carrying the message's ids.
+fn whole(state: WholeState, provider: &str) -> SentMessage {
+    SentMessage {
+        provider_id: Some(provider.into()),
+        message_id: Some(format!("<{provider}@example.com>")),
+        ..SentMessage::whole(state)
+    }
+}
+
+/// A per-recipient answer, one `(key, state)` each.
+fn split(results: &[(&str, NotifySendState)]) -> SentMessage {
+    SentMessage {
+        provider_id: Some("split-1".into()),
+        message_id: None,
+        result: SentResult::Recipients(
+            results
+                .iter()
+                .map(|(key, state)| NotifyRecipientResult {
+                    recipient: (*key).into(),
+                    label: format!("{key}***@example.com"),
+                    state: *state,
+                    code: (*state == NotifySendState::Rejected).then(|| "550 5.1.1".into()),
+                })
+                .collect(),
+        ),
+    }
+}
+
+/// A report `event` that `kind` befell `message`.
+fn report(event: &str, message: &str, kind: NotifyReportKind) -> NotifyDeliveryReport {
+    NotifyDeliveryReport {
+        event_id: event.into(),
+        message: message.into(),
+        kind,
+        ..NotifyDeliveryReport::default()
+    }
+}
+
+/// The report the log keeps for `row`.
+fn said(row: &DeliveryRecord) -> Option<NotifyReportKind> {
+    row.report.as_ref().map(|report| report.kind)
+}
+
+#[tokio::test]
+async fn only_the_recipients_put_off_are_tried_again_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let fx = Fixture::channel(profile).await;
+        let id = fx.deliver().await;
+        assert_eq!(
+            fx.sent(
+                &id,
+                &split(&[
+                    ("a", NotifySendState::Accepted),
+                    ("b", NotifySendState::Rejected),
+                    ("c", NotifySendState::Deferred),
+                ])
+            )
+            .await,
+            Some(SentEffect::Retry { attempts: 1 }),
+            "{name}"
+        );
+        let work = fx.store.notify_send_work(&id).await.unwrap().unwrap();
+        assert_eq!(work.recipients, vec!["c".to_string()], "{name}");
+        assert_eq!(
+            fx.sent(&id, &split(&[("c", NotifySendState::Accepted)]))
+                .await,
+            Some(SentEffect::Ended(DeliveryState::Accepted)),
+            "{name}"
+        );
+        let row = fx.record(&id).await;
+        let states: Vec<_> = row
+            .recipients
+            .iter()
+            .map(|r| (r.recipient.as_str(), r.state))
+            .collect();
+        assert_eq!(
+            states,
+            vec![
+                ("a", NotifySendState::Accepted),
+                ("b", NotifySendState::Rejected),
+                ("c", NotifySendState::Accepted),
+            ],
+            "{name}"
+        );
+        assert_eq!(
+            row.reason.as_deref(),
+            Some("1 of 3 recipients refused the message (550 5.1.1)"),
+            "{name}"
+        );
+
+        // Everyone refusing is the failure of the destination.
+        let refused = fx.deliver().await;
+        assert_eq!(
+            fx.sent(&refused, &split(&[("a", NotifySendState::Rejected)]))
+                .await,
+            Some(SentEffect::Failed(FailureEffect::Counted)),
+            "{name}"
+        );
+        assert_eq!(
+            fx.record(&refused).await.state,
+            DeliveryState::Failed,
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_send_with_no_answer_goes_out_once_more_to_a_channel_only_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let channel = Fixture::channel(profile).await;
+        let id = channel.deliver().await;
+        let lost = whole(WholeState::Ambiguous, "m-1");
+        assert_eq!(
+            channel.sent(&id, &lost).await,
+            Some(SentEffect::Retry { attempts: 1 }),
+            "{name}"
+        );
+        assert_eq!(
+            channel.sent(&id, &lost).await,
+            Some(SentEffect::Ended(DeliveryState::Ambiguous)),
+            "{name}"
+        );
+
+        // A patron never gets the same message twice.
+        let personal = Fixture::personal(profile).await;
+        let id = personal.deliver().await;
+        assert_eq!(
+            personal.sent(&id, &lost).await,
+            Some(SentEffect::Ended(DeliveryState::Ambiguous)),
+            "{name}"
+        );
+        // The service saying it bounced later settles that it was taken.
+        assert_eq!(
+            personal
+                .report(INSTANCE, &report("e-1", "m-1", NotifyReportKind::Delayed))
+                .await,
+            ReportEffect::Recorded,
+            "{name}"
+        );
+        let row = personal.record(&id).await;
+        assert_eq!(row.state, DeliveryState::Accepted, "{name}");
+        assert_eq!(said(&row), Some(NotifyReportKind::Delayed), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn reports_apply_once_in_any_order_to_their_own_instance_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let fx = Fixture::personal(profile).await;
+        let id = fx.deliver().await;
+        fx.sent(&id, &whole(WholeState::Accepted, "m-1")).await;
+
+        // Nothing says delivered before a report does.
+        let row = fx.record(&id).await;
+        assert_eq!(row.state, DeliveryState::Accepted, "{name}");
+        assert_eq!(said(&row), None, "{name}");
+
+        let bounced = report("e-1", "m-1", NotifyReportKind::Bounced);
+        assert_eq!(
+            fx.report("mailer-2", &bounced).await,
+            ReportEffect::Unmatched,
+            "{name}"
+        );
+        assert_eq!(
+            fx.report(INSTANCE, &report("e-0", "m-9", NotifyReportKind::Bounced))
+                .await,
+            ReportEffect::Unmatched,
+            "{name}"
+        );
+        assert!(!fx.paused().await, "{name}");
+
+        let delivered = report("e-2", "m-1", NotifyReportKind::Delivered);
+        assert_eq!(
+            fx.report(INSTANCE, &delivered).await,
+            ReportEffect::Recorded,
+            "{name}"
+        );
+        assert_eq!(
+            fx.report(INSTANCE, &delivered).await,
+            ReportEffect::Ignored,
+            "{name}"
+        );
+        // A delay told late changes nothing.
+        assert_eq!(
+            fx.report(INSTANCE, &report("e-3", "m-1", NotifyReportKind::Delayed))
+                .await,
+            ReportEffect::Ignored,
+            "{name}"
+        );
+        assert_eq!(
+            said(&fx.record(&id).await),
+            Some(NotifyReportKind::Delivered),
+            "{name}"
+        );
+        // Found by the notifier's own id too, and it pauses the address.
+        let by_message = report("e-1", "<m-1@example.com>", NotifyReportKind::Bounced);
+        assert_eq!(
+            fx.report(INSTANCE, &by_message).await,
+            ReportEffect::Recorded,
+            "{name}"
+        );
+        assert_eq!(
+            fx.report(INSTANCE, &report("e-4", "m-1", NotifyReportKind::Delivered))
+                .await,
+            ReportEffect::Ignored,
+            "{name}"
+        );
+        assert_eq!(
+            said(&fx.record(&id).await),
+            Some(NotifyReportKind::Bounced),
+            "{name}"
+        );
+        assert!(fx.paused().await, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn an_address_resumed_after_the_message_stays_on_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let fx = Fixture::personal(profile).await;
+        let id = fx.deliver().await;
+        fx.sent(&id, &whole(WholeState::Accepted, "m-1")).await;
+        fx.report(INSTANCE, &report("e-1", "m-1", NotifyReportKind::Bounced))
+            .await;
+        assert!(fx.paused().await, "{name}");
+        fx.store
+            .resume_notify_destination(&fx.destination)
+            .await
+            .unwrap();
+        // The complaint is about mail from before the patron turned it on.
+        assert_eq!(
+            fx.report(INSTANCE, &report("e-2", "m-1", NotifyReportKind::Complaint))
+                .await,
+            ReportEffect::Recorded,
+            "{name}"
+        );
+        assert!(!fx.paused().await, "{name}");
+        let next = fx.deliver().await;
+        fx.sent(&next, &whole(WholeState::Accepted, "m-2")).await;
+        fx.report(INSTANCE, &report("e-3", "m-2", NotifyReportKind::Complaint))
+            .await;
+        assert!(fx.paused().await, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_report_about_one_recipient_leaves_the_channel_on_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let fx = Fixture::channel(profile).await;
+        let id = fx.deliver().await;
+        fx.sent(
+            &id,
+            &split(&[
+                ("a", NotifySendState::Accepted),
+                ("b", NotifySendState::Accepted),
+            ]),
+        )
+        .await;
+        let bounce = NotifyDeliveryReport {
+            recipient: Some("b".into()),
+            code: Some("5.1.1".into()),
+            ..report("e-1", "split-1", NotifyReportKind::Bounced)
+        };
+        assert_eq!(
+            fx.report(INSTANCE, &bounce).await,
+            ReportEffect::Recorded,
+            "{name}"
+        );
+        let stranger = NotifyDeliveryReport {
+            recipient: Some("z".into()),
+            event_id: "e-2".into(),
+            ..bounce
+        };
+        assert_eq!(
+            fx.report(INSTANCE, &stranger).await,
+            ReportEffect::Unmatched,
+            "{name}"
+        );
+        let row = fx.record(&id).await;
+        assert_eq!(said(&row), None, "{name}");
+        assert_eq!(row.recipients[0].report, None, "{name}");
+        let told = row.recipients[1].report.as_ref().unwrap();
+        assert_eq!(told.kind, NotifyReportKind::Bounced, "{name}");
+        assert_eq!(told.code.as_deref(), Some("5.1.1"), "{name}");
+        assert!(!fx.paused().await, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_report_time_is_kept_unless_it_is_missing_or_ahead_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let fx = Fixture::channel(profile).await;
+        let now = Utc::now();
+        let earlier = now - Duration::hours(1);
+        let ahead = now + Duration::days(400);
+        for (event, occurred, kept) in [
+            ("m-1", earlier.timestamp_millis(), earlier),
+            ("m-2", ahead.timestamp_millis(), now),
+            ("m-3", 0, now),
+        ] {
+            let id = fx.deliver().await;
+            fx.sent(&id, &whole(WholeState::Accepted, event)).await;
+            let told = NotifyDeliveryReport {
+                occurred_at_ms: u64::try_from(occurred).unwrap(),
+                ..report(event, event, NotifyReportKind::Delivered)
+            };
+            fx.store
+                .record_notify_report(INSTANCE, &told, now)
+                .await
+                .unwrap();
+            let at = fx.record(&id).await.report.unwrap().at;
+            assert_eq!(
+                DateTime::parse_from_rfc3339(&at)
+                    .unwrap()
+                    .timestamp_millis(),
+                kept.timestamp_millis(),
+                "{name} {event}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_account_mail_bounce_shows_on_the_address_until_mail_arrives_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let fx = Fixture::channel(profile).await;
+        let user = fx
+            .store
+            .create_user_with_profile(
+                UserRole::Member,
+                Some("Kim"),
+                None,
+                Some("kim@example.com"),
+                None,
+            )
+            .await
+            .unwrap()
+            .id;
+        let queue = || async {
+            fx.store
+                .queue_account_mail(
+                    AccountMailKind::Test,
+                    user,
+                    "kim@example.com",
+                    INSTANCE,
+                    LIMITS,
+                )
+                .await
+                .unwrap()
+        };
+        let problem = || async {
+            fx.store
+                .account_address_problem(user, "kim@example.com")
+                .await
+                .unwrap()
+                .map(|report| report.kind)
+        };
+        let first = queue().await;
+        fx.store
+            .record_account_mail_sent(&first, &whole(WholeState::Accepted, "a-1"), None)
+            .await
+            .unwrap();
+        assert_eq!(problem().await, None, "{name}");
+        assert_eq!(
+            fx.report(INSTANCE, &report("e-1", "a-1", NotifyReportKind::Bounced))
+                .await,
+            ReportEffect::Recorded,
+            "{name}"
+        );
+        assert_eq!(problem().await, Some(NotifyReportKind::Bounced), "{name}");
+        assert_eq!(
+            fx.store
+                .account_address_problem(user, "new@example.com")
+                .await
+                .unwrap(),
+            None,
+            "{name}"
+        );
+
+        let users = fx.store.list_users().await.unwrap();
+        let problems = fx.store.account_address_problems(&users).await.unwrap();
+        assert_eq!(problems.keys().collect::<Vec<_>>(), vec![&user], "{name}");
+
+        // The next mail is still sent, and one that arrives clears it.
+        let next = queue().await;
+        assert_eq!(
+            fx.store
+                .record_account_mail_sent(&next, &whole(WholeState::Accepted, "a-2"), None)
+                .await
+                .unwrap(),
+            Some(SentEffect::Ended(DeliveryState::Accepted)),
+            "{name}"
+        );
+        assert_eq!(problem().await, None, "{name}");
+        assert!(
+            fx.store
+                .account_address_problems(&users)
+                .await
+                .unwrap()
+                .is_empty(),
+            "{name}"
+        );
+
+        // The log pages newest first and names who each message is for.
+        let page = fx.store.account_mail_log(None, 1).await.unwrap();
+        assert!(page.more, "{name}");
+        assert_eq!(page.items[0].mail.id, next, "{name}");
+        assert_eq!(page.items[0].user_name.as_deref(), Some("Kim"), "{name}");
+        let cursor = NotifyCursor {
+            created_at: page.items[0].mail.created_at.clone(),
+            id: next,
+        };
+        let rest = fx.store.account_mail_log(Some(&cursor), 1).await.unwrap();
+        assert!(!rest.more, "{name}");
+        assert_eq!(rest.items[0].mail.id, first, "{name}");
+        assert_eq!(
+            rest.items[0].mail.report.as_ref().map(|report| report.kind),
+            Some(NotifyReportKind::Bounced),
+            "{name}"
+        );
+    }
+}

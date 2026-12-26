@@ -223,14 +223,18 @@ export function envPropertiesFor(m: Manifest): EnvProperty[] {
         .join(", ")}).`,
     });
   }
-  if ((m.notifications?.types?.length ?? 0) > 0) {
-    props.push({
-      name: "NOTIFY",
-      type: "NotifyBinding",
-      doc: `\`[[notifications.types]]\` raiser (${(m.notifications!.types ?? [])
-        .map((t) => t.id)
-        .join(", ")}); the host routes each raise.`,
-    });
+  const raised = m.notifications?.types ?? [];
+  const reports = m.notifier?.delivery_reports ?? [];
+  if (raised.length > 0 || reports.length > 0) {
+    const uses: string[] = [];
+    if (raised.length > 0) {
+      const ids = raised.map((t) => t.id).join(", ");
+      uses.push(`\`[[notifications.types]]\` raiser (${ids}); the host routes each raise.`);
+    }
+    if (reports.length > 0) {
+      uses.push(`\`[notifier].delivery_reports\` reporter (${reports.join(", ")}).`);
+    }
+    props.push({ name: "NOTIFY", type: "NotifyBinding", doc: uses.join(" ") });
   }
   if ((m.ai?.calls?.length ?? 0) > 0) {
     props.push({

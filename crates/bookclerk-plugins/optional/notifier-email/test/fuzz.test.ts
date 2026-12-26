@@ -302,10 +302,13 @@ function checkSession(data: Uint8Array): void {
     from: "from@example.com",
     recipients: ["a@example.com", "b@example.com"],
     message: MESSAGE,
+    ...((mode & 0x40) === 0 ? {} : { noticesFor: "n+1.d=2@example.com" }),
   });
   let buf = data.subarray(1);
   let startedTls = 0;
   const sent: string[] = [];
+  /** What the oracle says each recipient came to, from the reply codes alone. */
+  const expected: string[] = [];
   for (;;) {
     const ours = ourReply(buf);
     const theirs = oracleReply(buf);
@@ -317,8 +320,13 @@ function checkSession(data: Uint8Array): void {
       step = session.onReply({ code: ours.code, lines: ours.lines });
     } catch (err) {
       assert.ok(err instanceof SmtpFailure, String(err));
+      // Only an answer that is neither yes nor no leaves the message unknown.
+      const unknown = sent.at(-1) === "payload" && ours.code < 400;
+      assert.equal(session.unanswered(), unknown, `unanswered after ${ours.code}`);
       return;
     }
+    if (sent.at(-1)?.startsWith("RCPT"))
+      expected.push(ours.code < 300 ? "accepted" : ours.code < 500 ? "deferred" : "rejected");
     if (step.kind === "starttls") {
       startedTls += 1;
       assert.equal(startedTls, 1, "TLS started twice");
@@ -356,13 +364,22 @@ function checkSession(data: Uint8Array): void {
         );
       }
       if (verb === "RCPT" && sent.at(-1)?.startsWith("RCPT"))
-        assert.equal(line, "RCPT TO:<b@example.com>");
+        assert.equal(line.split(" NOTIFY=")[0], "RCPT TO:<b@example.com>");
       sent.push(line.startsWith("AUTH") || line.startsWith("EHLO") ? verb : line);
     }
     if (step.kind === "done") {
       assert.equal(out, "QUIT\r\n");
       assert.ok(session.finished());
-      assert.ok(sent.includes("payload"), "done before the message");
+      assert.deepEqual(
+        session.results().map((r) => r.state),
+        expected,
+        "recipient states",
+      );
+      for (const { state, code } of session.results()) {
+        assert.equal(code === undefined, state === "accepted");
+        assert.ok(code === undefined || /^[45]\d\d( [45]\.\d{1,3}\.\d{1,3})?$/.test(code), code);
+      }
+      assert.equal(sent.includes("payload"), expected.includes("accepted"), "who got the message");
       assert.throws(() => session.onReply({ code: 250, lines: [""] }), SmtpFailure);
       return;
     }

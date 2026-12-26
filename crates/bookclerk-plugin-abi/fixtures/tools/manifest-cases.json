@@ -903,6 +903,24 @@
       "error": "plugin.toml: `[notifier].formats` names a format twice"
     },
     {
+      "name": "notifier with delivery reports",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"notifier\"]\n",
+      "tables": "[notifier]\ndestinations = [\"channel\"]\ndelivery_reports = [\"delivered\", \"delayed\", \"bounced\", \"complaint\"]\n",
+      "error": null
+    },
+    {
+      "name": "notifier delivery reports take the NOTIFY binding",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"notifier\"]\n",
+      "tables": "[notifier]\ndestinations = [\"channel\"]\ndelivery_reports = [\"bounced\"]\n\n[[queues.producers]]\nbinding = \"NOTIFY\"\nqueue = \"jobs\"\n",
+      "error": "plugin.toml: [queues.producers][0] binding collides with another binding"
+    },
+    {
+      "name": "notifier delivery report twice",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"notifier\"]\n",
+      "tables": "[notifier]\ndestinations = [\"channel\"]\ndelivery_reports = [\"bounced\", \"bounced\"]\n",
+      "error": "plugin.toml: `[notifier].delivery_reports` names a kind twice"
+    },
+    {
       "name": "notifier personal without address fields",
       "top": "runtime = \"workerd\"\nentrypoints = [\"notifier\"]\n",
       "tables": "[notifier]\ndestinations = [\"personal\"]\n",

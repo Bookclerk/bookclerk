@@ -5,9 +5,13 @@
 //! Byte 0 modulo 3 picks what the rest is:
 //!
 //! - **0**: an unpacked `NotifySendReply` message, a notifier's answer to
-//!   `Notifier.send`. [`classify_send_reply`] must deliver exactly the `ok`
-//!   arm, keep a provider id exactly when it is a non-empty line within the
-//!   field cap, retry exactly `rate_limited`, `unavailable`, `deadline_exceeded` and `cancelled` (waiting only
+//!   `Notifier.send`. [`classify_send_reply`] must count as sent exactly the
+//!   `ok` arm (bar a whole message answered `deferred`, retried, or
+//!   `rejected`, failed), keep a provider or message id exactly when it is a
+//!   non-empty line within the field cap, keep of the first 50 recipients
+//!   those whose key is well formed and new, with a code only when it is a
+//!   short machine code, call a message none of whose named recipients
+//!   survive ambiguous, retry exactly `rate_limited`, `unavailable`, `deadline_exceeded` and `cancelled` (waiting only
 //!   on `rate_limited`, never past an hour), and cut every reason to one line
 //!   of at most 512 bytes that is a prefix of the full text with control
 //!   characters blanked. The reply round-trips through the codec.
@@ -33,9 +37,9 @@ use bookclerk_plugin_abi::notifications::{
     check_address_against_fields, check_deliverability_report, classify_send_reply,
     decode_notify_deliverability_reply_bytes, decode_notify_send_reply_bytes,
     encode_notify_deliverability_reply_bytes, encode_notify_send_reply_bytes,
-    parse_address_document, AddressFieldRule, SendOutcome,
+    parse_address_document, AddressFieldRule, SendOutcome, SentResult, WholeState,
 };
-use bookclerk_plugin_abi::{NotifyCheckOutcome, PluginErrorCode};
+use bookclerk_plugin_abi::{NotifyCheckOutcome, NotifySendState, NotifySent, PluginErrorCode};
 
 /// Largest input worth decoding; the RPC caps a reply far below this.
 pub const MAX_INPUT_BYTES: usize = 128 * 1024;
@@ -52,6 +56,8 @@ const ADVICE: usize = 32;
 const ADDRESS: usize = 4_096;
 /// Delivery-log reason cap in bytes.
 const REASON: usize = 512;
+/// Most recipients one reply may name (`maxNotifyRecipients`).
+const RECIPIENTS: usize = 50;
 /// Longest wait the host honours.
 const HOUR: Duration = Duration::from_secs(3_600);
 
@@ -93,13 +99,26 @@ fn check_send_reply(bytes: &[u8]) {
     };
     let outcome = classify_send_reply(&reply);
     match (&reply, &outcome) {
-        (Ok(sent), SendOutcome::Delivered { provider_id }) => {
-            let usable = sent.provider_id.as_deref().filter(|id| {
-                !id.is_empty()
-                    && id.len() <= FIELD
-                    && id.chars().all(|c| !c.is_control() && !layout(c))
-            });
-            assert_eq!(provider_id.as_deref(), usable, "provider id kept wrongly");
+        (Ok(sent), SendOutcome::Sent(message)) => {
+            assert_eq!(
+                message.provider_id.as_deref(),
+                usable_id(sent.provider_id.as_deref()),
+                "provider id kept wrongly"
+            );
+            assert_eq!(
+                message.message_id.as_deref(),
+                usable_id(sent.message_id.as_deref()),
+                "message id kept wrongly"
+            );
+            check_result(sent, &message.result);
+        }
+        (Ok(sent), SendOutcome::Retry { after, .. }) => {
+            assert!(sent.recipients.is_empty() && after.is_none());
+            assert_eq!(sent.state, NotifySendState::Deferred, "retried a sent one");
+        }
+        (Ok(sent), SendOutcome::Failed { .. }) => {
+            assert!(sent.recipients.is_empty());
+            assert_eq!(sent.state, NotifySendState::Rejected, "failed a sent one");
         }
         (Err(err), SendOutcome::Retry { after, reason }) => {
             assert!(
@@ -139,14 +158,74 @@ fn check_send_reply(bytes: &[u8]) {
             );
             check_reason(reason, &format!("{}: {}", err.code, err.message));
         }
-        (Ok(_), _) => panic!("an ok reply was not delivered"),
-        (Err(_), SendOutcome::Delivered { .. }) => panic!("an error was delivered"),
+        (Err(_), SendOutcome::Sent(_)) => panic!("an error was sent"),
     }
     let encoded = encode_notify_send_reply_bytes(&reply)
         .unwrap_or_else(|err| panic!("re-encode a decoded reply: {err}"));
     let again = decode_notify_send_reply_bytes(&encoded)
         .unwrap_or_else(|err| panic!("decode a re-encoded reply: {err}"));
     assert_eq!(again, reply, "send reply does not round-trip");
+}
+
+/// The id when it is a non-empty line within the field cap.
+fn usable_id(id: Option<&str>) -> Option<&str> {
+    id.filter(|id| {
+        !id.is_empty() && id.len() <= FIELD && id.chars().all(|c| !c.is_control() && !layout(c))
+    })
+}
+
+/// A code restated byte by byte: at most 32 of the alphabet, no separator
+/// at either end.
+fn code_ok(code: &str) -> bool {
+    const SEPARATORS: &str = " ._-";
+    !code.is_empty()
+        && code.len() <= 32
+        && !code.starts_with(|c| SEPARATORS.contains(c))
+        && !code.ends_with(|c| SEPARATORS.contains(c))
+        && code
+            .chars()
+            .all(|c| matches!(c, 'a'..='z' | 'A'..='Z' | '0'..='9') || SEPARATORS.contains(c))
+}
+
+/// How far a message got, against the reply that said so.
+fn check_result(sent: &NotifySent, result: &SentResult) {
+    let mut expected: Vec<(String, String, NotifySendState, Option<String>)> = Vec::new();
+    for r in sent.recipients.iter().take(RECIPIENTS) {
+        let key_ok = !r.recipient.is_empty()
+            && r.recipient.len() <= 64
+            && r.recipient.bytes().all(|b| (0x21..=0x7e).contains(&b));
+        if !key_ok || expected.iter().any(|(key, ..)| *key == r.recipient) {
+            continue;
+        }
+        let code = r.code.clone().filter(|code| code_ok(code));
+        expected.push((r.recipient.clone(), cut(&r.label, TITLE), r.state, code));
+    }
+    match result {
+        SentResult::Recipients(kept) => {
+            let kept: Vec<_> = kept
+                .iter()
+                .map(|r| {
+                    let label = r.label.clone();
+                    (r.recipient.clone(), label, r.state, r.code.clone())
+                })
+                .collect();
+            assert!(!kept.is_empty(), "an empty recipient list");
+            assert_eq!(kept, expected, "recipients");
+        }
+        SentResult::Whole(state) => {
+            assert!(expected.is_empty(), "recipients lost");
+            let whole = match sent.state {
+                _ if !sent.recipients.is_empty() => WholeState::Ambiguous,
+                NotifySendState::Accepted => WholeState::Accepted,
+                NotifySendState::Delivered => WholeState::Delivered,
+                NotifySendState::Ambiguous => WholeState::Ambiguous,
+                NotifySendState::Deferred | NotifySendState::Rejected => {
+                    panic!("a whole message counted as sent")
+                }
+            };
+            assert_eq!(*state, whole, "whole state");
+        }
+    }
 }
 
 /// A reason is the full text with control characters blanked, cut to at

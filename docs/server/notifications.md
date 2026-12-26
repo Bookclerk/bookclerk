@@ -27,8 +27,10 @@ The design is in the [notifications ADR](../adr/notifications.md).
    Owner's and Administrator's inbox.
 3. Each destination gets a row in the delivery log and one `notify_send`
    job, which calls the notifier instance's `send`.
-4. The notifier answers delivered, retry, or failed, and the log records
-   it.
+4. The notifier answers accepted, delivered, retry, or failed, and the log
+   records it. A notifier whose service reports later what became of a
+   message adds that to the log too (see
+   [What the log can tell you](#what-the-log-can-tell-you)).
 
 Every notification has a type, a severity (`info`, `warning` or
 `critical`) and an audience:
@@ -344,15 +346,52 @@ it. Only administrators can run it.
 
 What the server answers decides what happens next:
 
-- Accepted: delivered.
-- A `4xx` reply, a timeout after 30 seconds, or no connection: retried
-  on the job's backoff.
+- Accepted: the message is **accepted**. The mail server has it; SMTP
+  never says whether it reaches the recipient, so neither does Bookclerk.
+- A `4xx` reply, a timeout after 30 seconds before the message was handed
+  over, or no connection: retried on the job's backoff.
+- No answer after the whole message was handed over (the connection dropped
+  or timed out there): **ambiguous**. The server may have taken it. See
+  [Retries](#retries-pausing-and-the-delivery-log) for what happens next.
 - A refused recipient (`550`, `551` or `553`): that address does not
-  exist; the message fails for this destination.
+  exist. A message to one address fails.
+- A channel with several addresses is answered one by one: the log shows
+  each address, masked, with its own result. The message goes to the ones
+  the server takes, only the ones put off (`4xx`) are tried again, and the
+  refused ones are not.
 - A refused sign-in: the message fails; check `username` and `password`.
 - The network grant for `server` not approved yet: the message fails
   until an administrator approves it.
 - Any other `5xx`: the message fails.
+
+The log keeps the server's status codes (`550 5.1.1`), never its text,
+which can hold addresses.
+
+### Asking the mail server for failure notices
+
+Some mail servers can mail a notice when a message they accepted cannot be
+delivered (delivery status notifications, RFC 3461). Bookclerk can ask for
+them:
+
+1. Turn on `delivery_notices`.
+2. Optionally set `bounce_address`, the address your mail provider lets you
+   use as the envelope sender. Notices go there. Left empty, they go to
+   `from_address`.
+
+The request is sent only when the server offers `DSN`. It asks for
+failures and long delays and for the headers alone, so a notice does not
+repeat the message. It is never made for account mail that carries a link,
+such as an invite or a password reset, in case a server returns more than
+it was asked for.
+
+> [!IMPORTANT]
+> A notice is a separate email to that mailbox. Bookclerk does not receive
+> or read it, so the log still says "accepted" after one arrives. Read the
+> mailbox yourself, or use a notifier whose service reports results by
+> webhook.
+
+`bounce_address` works on its own too: servers that send classic bounce
+mail return it there. Leave both settings out for ordinary sending.
 
 ## Account mail
 
@@ -375,7 +414,10 @@ To turn it on:
    request happened to use.
 3. Open **Settings → Signing in → Mail to patrons**, pick the instance
    and select **Send a test** to mail your own address. The page says
-   whether account mail is ready and when a test last arrived.
+   whether account mail is ready and when your mail service last took a
+   test. Look in your inbox to see that it arrived.
+4. Open **Sent mail** there to see each message of the last 30 days and
+   what became of it.
 
 Once it is ready:
 
@@ -407,6 +449,15 @@ message, the token is registered with log redaction, and the message is
 marked sensitive so notifiers never log it.
 A send that is retried makes a new link and voids the last.
 
+Account mail is never held back because an earlier message bounced or was
+marked as spam: it is how a person gets back into their account. Instead,
+when the newest mail to a patron's address was returned, the patron sees it
+under **Email** on their account page and administrators see it on the
+patron's page, where the address can be corrected. The notice goes away
+once the address changes or a later message to it is not returned. A person who
+cannot get mail at all still has the other ways in: a passkey, a recovery
+code, or an invite link or reset from an administrator.
+
 Account mail retries like any other send (see below). A message whose
 user was deleted or disabled, whose address changed before it went out
 (checked again in the same write that makes its link), whose notifier no
@@ -418,7 +469,10 @@ The web API:
 
 - `GET` and `PUT /api/notifications/account-mail` read and choose the
   instance (`{"plugin_instance_id": "…"}`, or `null` to turn account mail
-  off), with whether it is ready, why not, and when a test last arrived.
+  off), with whether it is ready, why not, and when a test was last taken.
+- `GET /api/notifications/account-mail/messages` pages the messages of the
+  last 30 days, newest first, with who each was for and what became of it.
+  It never holds the link.
 - `POST /api/notifications/account-mail/test` mails the caller's own
   address.
 - `POST /api/users/{id}/invite-email` sends a user a new invite.
@@ -536,7 +590,11 @@ The web API (no sign-in needed; the link is the proof):
   counts nothing.
 - A notifier that does not answer within 30 seconds is retried like one
   that asked to.
-
+- A send whose last answer was lost after the message was handed over is
+  **ambiguous**. A channel's message and account mail go out once more,
+  since a missed alert or sign-in link is worse than a second copy; after
+  two lost answers the delivery ends as ambiguous. A message to a patron's
+  own address is not sent again.
 - A notifier that asks to retry is tried again after the wait it gave,
   or after a backoff that starts at 30 seconds and doubles up to an hour.
   A delivery makes at most 10 attempts.
@@ -546,7 +604,13 @@ The web API (no sign-in needed; the link is the proof):
   to it until it is resumed: a channel by an administrator
   (`POST /api/notifications/channels/{id}/resume`), a patron's address by
   that patron (`POST /api/me/notifications/destinations/{id}/resume`). A
-  delivery clears the count.
+  message the service takes clears the count.
+- A patron's own address is also paused as soon as its service reports
+  that a message **bounced** for good or was marked as **spam**, so nothing
+  more is sent there until the patron resumes it. A report about a message
+  sent before they resumed does not pause it again. Library channels stay
+  on: one bad address in a list is not the channel, and the log shows which
+  address it was. Temporary delays never pause anything.
 - A delivery whose destination is paused or removed, or whose notifier
   instance is gone, is **dropped**, not sent. So is one whose send job was
   cancelled, and one the host itself cannot render into a sendable
@@ -561,7 +625,50 @@ The web API (no sign-in needed; the link is the proof):
   entry or the other deliveries.
 
 `GET /api/notifications/deliveries` pages the delivery log, newest first,
-optionally for one destination.
+optionally for one destination (`destination_id`) or one notifier instance
+(`plugin_instance_id`). A notifier's page in **Settings → Plugins** shows
+the same list under **Messages**.
+
+### What the log can tell you
+
+Each delivery has a state, which says what sending it came to:
+
+| State | On the page | Meaning |
+| --- | --- | --- |
+| `pending` | Waiting to be sent, or Trying again | Not sent yet |
+| `accepted` | Handed over | The service took the message; it is not proof that it arrived |
+| `delivered` | Delivered | The recipient's own service has it |
+| `ambiguous` | Not certain | The answer was lost, so it may or may not have been sent |
+| `failed` | Not sent | Refused for good, or out of attempts |
+| `dropped` | Not sent | Its destination or notifier went away or was paused |
+
+A notifier whose service calls back can add a `report` afterwards:
+`delivered`, `delayed`, `bounced` or `complaint` (marked as spam). Reports
+may arrive twice or out of order: each counts once, and an older or milder
+one never replaces a worse one. A report about a message whose answer was
+lost shows that it was sent after all, so the message becomes `accepted`.
+
+The catalog (`GET /api/notifications/catalog`) lists what each notifier can
+report in `delivery_reports`. The email and webhook notifiers report
+nothing later: email over SMTP ends at `accepted`, and a webhook's `2xx` is
+`delivered` at once, because the receiver itself answered.
+
+### Setting up a service that reports results
+
+A notifier for an email API can say what became of each message when the
+API calls Bookclerk back. None ships with Bookclerk yet. For a plugin that
+declares `delivery_reports`:
+
+1. Set the library's public address (`integrations.public_origin`) to an
+   `https` address the internet can reach, and leave `plugins.webhooks` on
+   `auto`. Without it messages still go out, and end at `accepted`.
+2. Approve the plugin's webhook when it asks.
+3. In the service's dashboard, add the webhook URL that the plugin shows,
+   choose its delivery, bounce and complaint events, and copy the signing
+   key into the plugin's settings.
+
+Requests with a missing, wrong or stale signature never reach the plugin,
+and a plugin can only report on messages its own instance sent.
 
 ## Limits and retention
 
@@ -576,5 +683,7 @@ optionally for one destination.
   stored, so the inbox and the delivery log always read back.
 - Notifications, their delivery log and inbox rows are deleted after 30
   days by the record retention pass (see
-  [Jobs and scheduling](../internals/jobs.md)). So are records of sent
+  [Jobs and scheduling](../internals/jobs.md)), with what was reported
+  about them. A delivery to several addresses keeps only their masked
+  names. So are records of sent
   account mail, and expired verification and password-reset links.

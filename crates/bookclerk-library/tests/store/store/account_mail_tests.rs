@@ -1,6 +1,7 @@
 //! Account mail's settings, outbox, invite tickets and verification links,
 //! under every database profile.
 
+use bookclerk_plugin_abi::notifications::{SentMessage, WholeState};
 use chrono::{Duration, Utc};
 
 use super::notifications::NotifyQueueLimits;
@@ -12,7 +13,7 @@ use crate::hash_token;
 use crate::models::UserRole;
 use crate::notifications::{
     parse_account_mail_settings, parse_verify_email_request, AccountMailKind, AccountMailRequest,
-    DeliveryState, FailedAttempt, PasswordResetFactor, RedeemedReset,
+    DeliveryState, FailedAttempt, PasswordResetFactor, RedeemedReset, SentEffect,
 };
 use crate::test_support::{sqlite::memory, Profile};
 
@@ -61,22 +62,25 @@ async fn choosing_another_notifier_clears_the_last_test_under_every_profile() {
             )
             .await
             .unwrap();
-        assert!(
+        let accepted = SentMessage::whole(WholeState::Accepted);
+        assert_eq!(
             store
-                .record_account_mail_delivered(&id, None)
+                .record_account_mail_sent(&id, &accepted, None)
                 .await
                 .unwrap(),
+            Some(SentEffect::Ended(DeliveryState::Accepted)),
             "{name}"
         );
         let settings = store.account_mail_settings().await.unwrap().unwrap();
         assert_eq!(settings.plugin_instance_id, "email-1", "{name}");
         assert!(settings.tested_at.is_some(), "{name}");
         // A second answer for the same mail changes nothing.
-        assert!(
-            !store
-                .record_account_mail_delivered(&id, None)
+        assert_eq!(
+            store
+                .record_account_mail_sent(&id, &accepted, None)
                 .await
                 .unwrap(),
+            None,
             "{name}"
         );
 

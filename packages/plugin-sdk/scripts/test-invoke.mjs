@@ -964,6 +964,27 @@ class Notifier extends NotifierEntrypoint {
         (err) => err.code,
       );
     }
+    if (message.title === "report") {
+      calls.reported = await this.env.NOTIFY.report([
+        { eventId: "ev-1", kind: "bounced", message: "m-1", code: "5.1.1" },
+        { eventId: "ev-2", kind: "delivered", message: "m-2", occurredAtMs: 7 },
+      ]);
+      calls.reportRefused = await this.env.NOTIFY.report([
+        { eventId: "ev-3", kind: "complaint", message: "m-1" },
+      ]).catch((err) => err.code);
+      calls.reportEmpty = await this.env.NOTIFY.report([]).catch((err) => err.code);
+    }
+    if (message.title === "split") {
+      return {
+        messageId: "<m-1@example.com>",
+        state: "accepted",
+        recipients: [
+          { recipient: "k1", label: "a***@example.com", state: "accepted" },
+          { recipient: "k2", label: "b***@example.com", state: "rejected", code: "550" },
+        ],
+      };
+    }
+    if (message.title === "lost") return { state: "ambiguous" };
     if (message.title === "silent") return undefined;
     return { providerId: `${destination.kind}:${destination.destinationId}:${message.text}` };
   }
@@ -1239,6 +1260,17 @@ const granted = {
         );
       }
       return Response.json({ notificationId: "ntf-1" });
+    }
+    if (u.pathname === "/notify/report") {
+      const body = JSON.parse(init.body);
+      (this.reports ??= []).push({ auth: init.headers?.Authorization, body });
+      if (body.reports[0].kind === "complaint") {
+        return Response.json(
+          { error: { code: "forbidden", message: "kind not declared" } },
+          { status: 403 },
+        );
+      }
+      return Response.json({ recorded: 1, ignored: 0, unmatched: ["ev-2"] });
     }
     if (u.pathname === "/put") {
       const bytes = new Uint8Array(await new Response(init.body).arrayBuffer());
@@ -3725,7 +3757,10 @@ const jobParams = (commandType) => ({
       W.NotifierSendResultsCodec,
     );
   const sent = await send("hello");
-  assert.deepEqual(sent, { kind: "ok", value: { providerId: "channel:dst-1:body" } });
+  assert.deepEqual(sent, {
+    kind: "ok",
+    value: { providerId: "channel:dst-1:body", state: "accepted", recipients: [] },
+  });
   const silent = await send("silent");
   assert.equal(silent.kind, "ok", "no provider id is still delivered");
   assert.equal(silent.value.providerId ?? "", "");
@@ -3757,6 +3792,33 @@ const jobParams = (commandType) => ({
     linkPath: "/books/42",
     alertAction: "none",
   });
+
+  // A notifier's later reports go through the same grant.
+  const told = await send("report", notifyCtx);
+  assert.equal(told.kind, "ok");
+  assert.deepEqual(calls.reported, { recorded: 1, ignored: 0, unmatched: ["ev-2"] });
+  assert.equal(calls.reportRefused, "forbidden");
+  assert.equal(calls.reportEmpty, "invalid_params", "an empty report never leaves");
+  assert.equal(granted.reports.length, 2);
+  assert.equal(granted.reports[0].auth, "Bearer ntok");
+  assert.deepEqual(granted.reports[0].body, {
+    reports: [
+      { eventId: "ev-1", kind: "bounced", message: "m-1", code: "5.1.1", occurredAtMs: 0 },
+      { eventId: "ev-2", kind: "delivered", message: "m-2", occurredAtMs: 7 },
+    ],
+  });
+
+  // Each recipient's own result, and an answer that never came, reach the host.
+  const split = await send("split");
+  assert.equal(split.value.messageId, "<m-1@example.com>");
+  assert.deepEqual(
+    split.value.recipients.map((r) => [r.recipient, r.state, r.code ?? ""]),
+    [
+      ["k1", "accepted", ""],
+      ["k2", "rejected", "550"],
+    ],
+  );
+  assert.equal((await send("lost")).value.state, "ambiguous");
 
   const validate = async (addressJson) =>
     decodeReply(

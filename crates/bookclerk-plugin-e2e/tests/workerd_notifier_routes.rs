@@ -222,6 +222,7 @@ async fn a_stalled_notifier_is_cut_off_and_its_send_retried() {
     let reply = tokio::time::timeout(
         SEND_LIMIT + SLACK,
         notifier.notify_send(NotifySendParams {
+            recipients: Vec::new(),
             message: NotificationMessage {
                 notification_id: "n-1".into(),
                 notification_type: "test".into(),

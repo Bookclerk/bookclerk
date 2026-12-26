@@ -27,6 +27,9 @@ pub struct Model {
     pub paused_at: Option<String>,
     /// Why it was paused (the last failure reason).
     pub paused_reason: Option<String>,
+    /// RFC 3339 time it was last resumed: a report about an older message
+    /// does not pause it again.
+    pub resumed_at: Option<String>,
     /// RFC 3339 creation time.
     pub created_at: String,
     /// RFC 3339 time of the last write.

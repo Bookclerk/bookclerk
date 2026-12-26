@@ -5,7 +5,11 @@
 //! Each job sends one notification to one destination through its
 //! notifier instance and records the outcome on the delivery:
 //!
-//! - delivered: the destination's failure count resets;
+//! - accepted or delivered, for anyone: the destination's failure count
+//!   resets, and recipients the service put off are tried again alone;
+//! - no answer after the message was handed over: an operational message is
+//!   sent once more, a patron's is not (their inbox has it), and one still
+//!   without an answer ends as ambiguous;
 //! - `rate_limited` or `unavailable` (or a notifier that could not be
 //!   reached): the job is parked until the service's `Retry-After`, or an
 //!   exponential backoff, without spending a claim; after
@@ -22,7 +26,7 @@ use std::time::Duration;
 use tracing::Instrument as _;
 
 use bookclerk_library::notifications::{
-    link_for, DeliveryState, FailedAttempt, FailureEffect, SendWork, StallOutcome,
+    link_for, DeliveryState, FailedAttempt, FailureEffect, SendWork, SentEffect, StallOutcome,
     MAX_SEND_ATTEMPTS,
 };
 use bookclerk_library::JobPayload;
@@ -207,11 +211,24 @@ pub async fn run_notify_send(
     // delivery log, the job's progress or its failure.
     let outcome = redact_outcome(outcome);
     match outcome {
-        SendOutcome::Delivered { provider_id } => {
-            library
-                .record_notify_delivered(delivery_id, provider_id.as_deref(), fence)
-                .await?;
-            Ok(format!("delivered to {}", destination.label))
+        SendOutcome::Sent(sent) => {
+            match library
+                .record_notify_sent(delivery_id, &sent, fence)
+                .await?
+            {
+                None => Ok(format!("delivery {delivery_id} finished elsewhere")),
+                Some(SentEffect::Ended(state)) => {
+                    Ok(format!("{} by {}", sent_summary(state), destination.label))
+                }
+                Some(SentEffect::Failed(effect)) => {
+                    let reason = format!("{} refused the message", destination.label);
+                    ended(&work, effect, &reason)
+                }
+                Some(SentEffect::Retry { attempts }) => {
+                    let reason = "some of it has to be sent again";
+                    retry(state, &work, attempts, None, reason, ctx).await
+                }
+            }
         }
         SendOutcome::Failed { reason } => {
             fail(state, &work, &reason, FailedAttempt::New, fence).await
@@ -223,29 +240,86 @@ pub async fn run_notify_send(
             else {
                 return Ok(format!("delivery {delivery_id} finished elsewhere"));
             };
-            if attempts >= MAX_SEND_ATTEMPTS {
-                return fail(
-                    state,
-                    &work,
-                    &format!("gave up after {attempts} attempts: {reason}"),
-                    FailedAttempt::AlreadyCounted,
-                    fence,
-                )
-                .await;
-            }
-            let wait = after.unwrap_or_else(|| retry_backoff(attempts));
-            let Some(ctx) = ctx else {
-                anyhow::bail!("{reason}");
-            };
-            let until = chrono::Utc::now()
-                + chrono::Duration::from_std(wait).unwrap_or(chrono::Duration::hours(1));
-            let progress = format!("attempt {attempts} of {MAX_SEND_ATTEMPTS}: {reason}");
-            if !library.defer_job(&ctx.fence, until, &progress).await? {
-                anyhow::bail!("could not park the send (lease fence lost)");
-            }
-            Ok(format!("{JOB_SUSPENDED_DETAIL_PREFIX}{until} ({progress})"))
+            retry(state, &work, attempts, after, &reason, ctx).await
         }
     }
+}
+
+/// How a job says a send ended as `state`.
+pub(crate) fn sent_summary(state: DeliveryState) -> &'static str {
+    match state {
+        DeliveryState::Accepted => "accepted",
+        DeliveryState::Delivered => "delivered",
+        DeliveryState::Ambiguous => "handed over, but not confirmed,",
+        DeliveryState::Pending => "still being sent",
+        DeliveryState::Failed => "refused",
+        DeliveryState::Dropped => "dropped",
+    }
+}
+
+/// Parks the job until the delivery's next attempt, or ends the delivery
+/// when it has made its last.
+///
+/// # Arguments
+///
+/// * `attempts` - Attempts made, already recorded.
+/// * `after` - How long the service asked for; `None` uses the backoff.
+/// * `reason` - Why it is tried again.
+async fn retry(
+    state: &AppState,
+    work: &SendWork,
+    attempts: i64,
+    after: Option<Duration>,
+    reason: &str,
+    ctx: Option<&JobExecCtx>,
+) -> anyhow::Result<String> {
+    if attempts >= MAX_SEND_ATTEMPTS {
+        return fail(
+            state,
+            work,
+            &format!("gave up after {attempts} attempts: {reason}"),
+            FailedAttempt::AlreadyCounted,
+            ctx.map(|ctx| &ctx.fence),
+        )
+        .await;
+    }
+    let library = state.library.read().await.clone();
+    park(&library, attempts, after, reason, ctx).await
+}
+
+/// Parks a send job until its next attempt.
+///
+/// # Arguments
+///
+/// * `attempts` - Attempts made.
+/// * `after` - How long the service asked for; `None` uses the backoff.
+/// * `reason` - Why it is tried again.
+///
+/// # Returns
+///
+/// The suspended marker for the job row.
+///
+/// # Errors
+///
+/// An error outside a job, or when the job's lease was lost.
+pub(crate) async fn park(
+    library: &bookclerk_library::LibraryStore,
+    attempts: i64,
+    after: Option<Duration>,
+    reason: &str,
+    ctx: Option<&JobExecCtx>,
+) -> anyhow::Result<String> {
+    let wait = after.unwrap_or_else(|| retry_backoff(attempts));
+    let Some(ctx) = ctx else {
+        anyhow::bail!("{reason}");
+    };
+    let until =
+        chrono::Utc::now() + chrono::Duration::from_std(wait).unwrap_or(chrono::Duration::hours(1));
+    let progress = format!("attempt {attempts} of {MAX_SEND_ATTEMPTS}: {reason}");
+    if !library.defer_job(&ctx.fence, until, &progress).await? {
+        anyhow::bail!("could not park the send (lease fence lost)");
+    }
+    Ok(format!("{JOB_SUSPENDED_DETAIL_PREFIX}{until} ({progress})"))
 }
 
 /// Records a failed delivery and ends the job for good.
@@ -263,16 +337,35 @@ async fn fail(
     fence: Option<&bookclerk_library::JobFence>,
 ) -> anyhow::Result<String> {
     let library = state.library.read().await.clone();
-    if library
+    match library
         .record_notify_failed(&work.delivery_id, reason, attempt, fence)
         .await?
-        == Some(FailureEffect::Paused)
     {
-        warn!(
+        Some(effect) => ended(work, effect, reason),
+        None => Err(JobFailedForGood(reason.to_string()).into()),
+    }
+}
+
+/// Ends the job of a delivery whose failure was recorded: the job fails too,
+/// unless an earlier attempt had reached somebody, which the summary says.
+///
+/// # Errors
+///
+/// [`JobFailedForGood`] when the delivery failed.
+fn ended(work: &SendWork, effect: FailureEffect, reason: &str) -> anyhow::Result<String> {
+    match effect {
+        FailureEffect::Kept(state) => {
+            return Ok(format!(
+                "{} by some of the recipients: {reason}",
+                sent_summary(state)
+            ));
+        }
+        FailureEffect::Paused => warn!(
             destination = work.destination.as_ref().map_or("", |d| d.id.as_str()),
             notifier = %work.plugin_instance_id,
             "notification destination paused after repeated failures"
-        );
+        ),
+        FailureEffect::Counted => {}
     }
     Err(JobFailedForGood(reason.to_string()).into())
 }
@@ -312,6 +405,7 @@ async fn send_params(state: &AppState, work: &SendWork) -> NotifySendParams {
     NotifySendParams {
         message,
         destination,
+        recipients: work.recipients.clone(),
     }
 }
 
@@ -459,7 +553,7 @@ async fn fail_stalled_sends(
                     job = %stalled.job_id,
                     "notification destination paused after repeated failures"
                 ),
-                Ok(StallOutcome::Failed(FailureEffect::Counted))
+                Ok(StallOutcome::Failed(FailureEffect::Counted | FailureEffect::Kept(_)))
                 | Ok(StallOutcome::Dropped)
                 | Ok(StallOutcome::Cancelled)
                 | Ok(StallOutcome::NotStalled) => {}
@@ -479,7 +573,7 @@ async fn fail_stalled_sends(
 /// as a quoted `/unsubscribe/{token}`) scrubbed from its reason.
 fn redact_outcome(outcome: SendOutcome) -> SendOutcome {
     match outcome {
-        SendOutcome::Delivered { provider_id } => SendOutcome::Delivered { provider_id },
+        SendOutcome::Sent(sent) => SendOutcome::Sent(sent),
         SendOutcome::Failed { reason } => SendOutcome::Failed {
             reason: bookclerk_config::redact_str(&reason),
         },
@@ -493,6 +587,7 @@ fn redact_outcome(outcome: SendOutcome) -> SendOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bookclerk_plugin_abi::notifications::{SentMessage, WholeState};
     use std::sync::Mutex;
 
     use async_trait::async_trait;
@@ -655,7 +750,7 @@ mod tests {
                 let err = PluginError { message, ..reply };
                 let reason = match redact_outcome(classify_send_reply(&Err(err))) {
                     SendOutcome::Failed { reason } | SendOutcome::Retry { reason, .. } => reason,
-                    SendOutcome::Delivered { .. } => panic!("an error reply was delivered"),
+                    SendOutcome::Sent(_) => panic!("an error reply was sent"),
                 };
                 // The whole `/unsubscribe/<prefix>` is replaced, however
                 // few token characters survived the cut.
@@ -674,7 +769,7 @@ mod tests {
             "https://library.example/unsubscribe/AQAAAABnAAAAAAAAAAAAAAcS3jVVVVVVVVVVVVVVVVVVVV";
         let scrubbed = |outcome| match redact_outcome(outcome) {
             SendOutcome::Failed { reason } | SendOutcome::Retry { reason, .. } => reason,
-            SendOutcome::Delivered { .. } => String::new(),
+            SendOutcome::Sent(_) => String::new(),
         };
         let failed = scrubbed(SendOutcome::Failed {
             reason: format!("rejected {link}"),
@@ -686,16 +781,18 @@ mod tests {
             reason: format!("busy: {link}"),
         });
         assert!(!retry.contains("AQAAAABn"), "{retry}");
-        assert!(matches!(
-            redact_outcome(SendOutcome::Delivered { provider_id: Some("m1".into()) }),
-            SendOutcome::Delivered { provider_id: Some(id) } if id == "m1"
-        ));
+        let sent = SentMessage::whole(WholeState::Accepted);
+        assert_eq!(
+            redact_outcome(SendOutcome::Sent(sent.clone())),
+            SendOutcome::Sent(sent)
+        );
     }
 
     #[tokio::test]
     async fn a_delivered_send_is_recorded_with_its_link() {
         let (state, fake, _) = daemon(vec![Ok(NotifySent {
             provider_id: Some("msg-1".into()),
+            ..NotifySent::default()
         })])
         .await;
         state.config.write().await.integrations.public_origin =
@@ -705,7 +802,7 @@ mod tests {
         let id = payload.notify_delivery.clone().unwrap();
         run_notify_send(&state, &payload, None).await.expect("sent");
         let work = library.notify_send_work(&id).await.unwrap().unwrap();
-        assert_eq!(work.state, DeliveryState::Delivered);
+        assert_eq!(work.state, DeliveryState::Accepted);
         let link = fake.sent.lock().unwrap()[0].message.link.clone();
         assert_eq!(link.as_deref(), Some("https://library.example/jobs"));
         // A second run of the same job sends nothing more.
@@ -1093,8 +1190,7 @@ mod tests {
     #[tokio::test]
     async fn an_invite_names_the_administrator_who_asked_for_it() {
         use bookclerk_library::notifications::AccountMailKind;
-        let (state, fake, instance, _files) =
-            mail_daemon(vec![Ok(NotifySent { provider_id: None })]).await;
+        let (state, fake, instance, _files) = mail_daemon(vec![Ok(NotifySent::default())]).await;
         state.config.write().await.integrations.public_origin =
             Some("https://library.example".into());
         let library = state.library_snapshot().await;
@@ -1158,7 +1254,7 @@ mod tests {
         use bookclerk_library::notifications::AccountMailKind;
         let (state, fake, instance, _files) = mail_daemon(vec![
             Err(PluginError::rate_limited("slow down", None)),
-            Ok(NotifySent { provider_id: None }),
+            Ok(NotifySent::default()),
         ])
         .await;
         state.config.write().await.integrations.public_origin =
@@ -1177,7 +1273,7 @@ mod tests {
         assert!(run_notify_send(&state, &payload, None).await.is_err());
         run_notify_send(&state, &payload, None).await.expect("sent");
         let mail = library.account_mail(&id).await.unwrap().unwrap();
-        assert_eq!(mail.state, DeliveryState::Delivered);
+        assert_eq!(mail.state, DeliveryState::Accepted);
         assert_eq!(mail.attempts, 2);
         let sent = fake.sent.lock().unwrap().clone();
         assert_eq!(sent.len(), 2);
@@ -1243,11 +1339,8 @@ mod tests {
     #[tokio::test]
     async fn a_reset_link_is_minted_at_send_only_for_a_verified_address() {
         use bookclerk_library::notifications::{parse_password_reset_link, AccountMailKind};
-        let (state, fake, instance, _files) = mail_daemon(vec![
-            Ok(NotifySent { provider_id: None }),
-            Ok(NotifySent { provider_id: None }),
-        ])
-        .await;
+        let (state, fake, instance, _files) =
+            mail_daemon(vec![Ok(NotifySent::default()), Ok(NotifySent::default())]).await;
         state.config.write().await.integrations.public_origin =
             Some("https://library.example".into());
         let library = state.library_snapshot().await;
@@ -1331,9 +1424,9 @@ mod tests {
             parse_password_reset_link, parse_recovery_cancel, AccountMailKind,
         };
         let (state, fake, instance, _files) = mail_daemon(vec![
-            Ok(NotifySent { provider_id: None }),
-            Ok(NotifySent { provider_id: None }),
-            Ok(NotifySent { provider_id: None }),
+            Ok(NotifySent::default()),
+            Ok(NotifySent::default()),
+            Ok(NotifySent::default()),
         ])
         .await;
         state.config.write().await.integrations.public_origin =
@@ -1444,11 +1537,8 @@ mod tests {
     #[tokio::test]
     async fn a_verification_link_works_once_for_the_address_it_was_sent_to() {
         use bookclerk_library::notifications::{parse_verify_email_request, AccountMailKind};
-        let (state, fake, instance, _files) = mail_daemon(vec![
-            Ok(NotifySent { provider_id: None }),
-            Ok(NotifySent { provider_id: None }),
-        ])
-        .await;
+        let (state, fake, instance, _files) =
+            mail_daemon(vec![Ok(NotifySent::default()), Ok(NotifySent::default())]).await;
         state.config.write().await.integrations.public_origin =
             Some("https://library.example/".into());
         let library = state.library_snapshot().await;
@@ -1525,7 +1615,7 @@ mod tests {
     async fn mail_through_a_notifier_that_no_longer_opts_in_is_dropped() {
         use bookclerk_library::notifications::AccountMailKind;
         // `fake-1` runs, but no installed package opts it into account mail.
-        let (state, fake, _) = daemon(vec![Ok(NotifySent { provider_id: None })]).await;
+        let (state, fake, _) = daemon(vec![Ok(NotifySent::default())]).await;
         state.config.write().await.integrations.public_origin =
             Some("https://library.example".into());
         let library = state.library_snapshot().await;
@@ -1546,8 +1636,7 @@ mod tests {
     #[tokio::test]
     async fn a_test_needs_no_public_origin_but_an_invite_does() {
         use bookclerk_library::notifications::AccountMailKind;
-        let (state, fake, instance, _files) =
-            mail_daemon(vec![Ok(NotifySent { provider_id: None })]).await;
+        let (state, fake, instance, _files) = mail_daemon(vec![Ok(NotifySent::default())]).await;
         let library = state.library_snapshot().await;
         library
             .set_account_mail_instance(Some(&instance))

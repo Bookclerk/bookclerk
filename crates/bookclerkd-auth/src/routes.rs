@@ -160,6 +160,7 @@ fn user_scoped_routes() -> OpenApiRouter<Arc<AppState>> {
             crate::account_mail::get_account_mail,
             crate::account_mail::put_account_mail
         ))
+        .routes(routes!(crate::account_mail::list_account_mail))
         .routes(routes!(crate::account_mail::post_account_mail_test))
         .routes(routes!(crate::account_mail::post_my_email_verification))
         // A user's own notification settings and inbox.

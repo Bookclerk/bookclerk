@@ -1135,13 +1135,14 @@ impl PluginSession {
         );
         // `NOTIFY` needs the library and a `[[notifications.types]]` row
         // with its `notify:<type>` grant token (the host decides who
-        // receives them).
+        // receives them), or a notifier that declares delivery reports.
         let notify = services.event_outbox.clone().and_then(|store| {
             NotifyOutbox::new(
                 store,
                 &id,
                 &manifest,
                 &grant,
+                services.webhooks.clone(),
                 bookclerk_library::NotifyQueueLimits {
                     max_pending: i64::from(config.jobs.max_pending),
                     max_attempts: i64::from(config.jobs.max_attempts),

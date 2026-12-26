@@ -420,6 +420,31 @@ def test_notifier_deliverability_check_is_a_boolean_formatted_only_when_true():
     assert "deliverability_check" not in format_manifest(base)
 
 
+def test_notifier_delivery_reports_name_known_kinds_and_are_formatted():
+    from bookclerk_plugin_sdk.tools import validate_manifest
+
+    def manifest(reports):
+        return {
+            "api_version": 3,
+            "id": "mailer",
+            "runtime": "native",
+            "command": "./mailer",
+            "entrypoints": ["notifier"],
+            "capabilities": {"network": {"mode": "deny"}},
+            "notifier": {"destinations": ["channel"], "delivery_reports": reports},
+        }
+
+    validate_manifest(manifest(["delivered", "bounced"]))
+    with pytest.raises(ValueError, match="unknown kind `opened`"):
+        validate_manifest(manifest(["opened"]))
+    with pytest.raises(ValueError, match="names a kind twice"):
+        validate_manifest(manifest(["bounced", "bounced"]))
+    assert 'delivery_reports = ["delivered", "bounced"]' in format_manifest(
+        manifest(["delivered", "bounced"])
+    )
+    assert "delivery_reports" not in format_manifest(manifest([]))
+
+
 def test_validate_metadata_files_rejects_unknown_keys_and_non_bool_writes():
     from bookclerk_plugin_sdk.tools import validate_manifest
 

@@ -218,3 +218,46 @@ test("a refusal after the message is the server's answer", async () => {
   const err = await failure(() => converse(connect, SERVER, "none", session("none"), 1000));
   assert.equal(err.code, "invalid_params");
 });
+
+test("a lost answer to the whole message leaves its copies unknown", async () => {
+  const s = seen();
+  const connect = createTestConnect({ serve: (conn) => accepting(conn, { accept: null }, s) });
+  const sent = session("none");
+  await converse(connect, SERVER, "none", sent, 1000);
+  assert.ok(sent.finished());
+  assert.deepEqual(sent.results(), [
+    { email: "to@example.com", state: "ambiguous", code: undefined },
+  ]);
+  assert.equal(s.data.at(-1), ".\r\n");
+});
+
+test("a server silent after the message, or answering nonsense, is unknown too", async () => {
+  for (const reply of ["", "hello\r\n", "354 more?\r\n"]) {
+    const connect = createTestConnect({
+      serve: async (conn) => {
+        await conn.write("220 mx\r\n");
+        for (let line = await conn.readLine(); line !== null; line = await conn.readLine()) {
+          if (line === ".\r\n") {
+            await conn.write(reply);
+            await conn.readLine();
+            return;
+          }
+          if (/^(EHLO|MAIL|RCPT)/.test(line)) await conn.write("250 ok\r\n");
+          if (line === "DATA\r\n") await conn.write("354 go\r\n");
+        }
+      },
+    });
+    const sent = session("none");
+    await converse(connect, SERVER, "none", sent, 50);
+    assert.equal(sent.results()[0]?.state, "ambiguous", JSON.stringify(reply));
+  }
+});
+
+test("a message the server puts off is a failure to retry, not an unknown one", async () => {
+  const s = seen();
+  const connect = createTestConnect({
+    serve: (conn) => accepting(conn, { accept: "421 going down" }, s),
+  });
+  const err = await failure(() => converse(connect, SERVER, "none", session("none"), 1000));
+  assert.equal(err.code, "unavailable");
+});
