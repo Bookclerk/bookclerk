@@ -110,15 +110,15 @@ function olidNumber(olid: string): number {
 
 /** Open Library authors of each LibriVox person, by `role:number`, oldest id first. */
 const people = new Map<string, string[]>();
-/** Open Library ids of Wikidata's works, by qid. */
-const linkedWorks = new Map<string, string[]>();
+/** Open Library ids and titles of Wikidata's works, by qid. */
+const linkedWorks = new Map<string, { olids: string[]; title: string }>();
 for await (const entity of entities("linked.jsonl")) {
   const olids = entity.identifiers
     .filter((id) => id.scheme === "olid")
     .map((id) => id.value)
     .sort((a, b) => olidNumber(a) - olidNumber(b));
   const works = olids.filter((id) => id.endsWith("W"));
-  if (works.length > 0) linkedWorks.set(entity.qid, works);
+  if (works.length > 0) linkedWorks.set(entity.qid, { olids: works, title: entity.label ?? "" });
   const authors = olids.filter((id) => id.endsWith("A"));
   if (authors.length === 0) continue;
   for (const [scheme, id] of entity.external ?? []) {
@@ -170,9 +170,14 @@ for await (const entity of entities("books.jsonl"))
         addEvidence(id, (await openLibraryWorkId(olid)).bytes, entity.label ?? "");
       else if (olid.endsWith("M")) addEdition(id, (await openLibraryEditionId(olid)).bytes);
     }
-    // The number is this item's, so its own title is the one to agree with.
-    for (const olid of linkedWorks.get(entity.editionOf ?? "") ?? [])
-      addEvidence(id, (await openLibraryWorkId(olid)).bytes, entity.label ?? "");
+    // Either title may agree: a translation has one of its own, while many
+    // editions are labelled like "Anne of Green Gables (1908)".
+    const parent = linkedWorks.get(entity.editionOf ?? "");
+    for (const olid of parent?.olids ?? []) {
+      const { bytes } = await openLibraryWorkId(olid);
+      addEvidence(id, bytes, entity.label ?? "");
+      addEvidence(id, bytes, parent?.title ?? "");
+    }
   }
 
 /** Every catalog id of an author, by the one their recordings name. */

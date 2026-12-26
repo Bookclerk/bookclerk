@@ -927,7 +927,8 @@ identifier decides, never a title alone.
    its text's Gutenberg number, and the Wikidata items with that
    Gutenberg number, lead to works.
 2. Only those whose title agrees with the recording's (as the name index
-   spells it, without a subtitle) count. A Gutenberg number often names a
+   spells it, without a subtitle) count; for a Wikidata item that is an
+   edition of a work, either's title may agree. A Gutenberg number often names a
    collection the recording took one piece from, and spam editions in
    Open Library copy other books' numbers.
 3. When exactly one work is left, the recording's `work` is that work and

@@ -65,7 +65,7 @@ export type LibrivoxRole = "author" | "reader";
 export interface WorkEvidence {
   /** The work's id bytes. */
   readonly work: Uint8Array;
-  /** The title the edition or item with that identifier carries. */
+  /** A title of the edition or item with that identifier, or of the work it is an edition of. */
   readonly title: string;
 }
 
