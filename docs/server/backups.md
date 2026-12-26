@@ -185,7 +185,8 @@ Optional export flags add more: `--include-plugin-manifests`,
 - A cache or log file whose name another system couldn't store is left out,
   with a warning.
 - `--path /dev/stdout` writes the archive to the command's output, for a pipe
-  or a redirect. The summary then goes to stderr.
+  or a redirect. The summary then goes to stderr. A file it is redirected to
+  is made readable by you alone, and the export fails if that can't be done.
 
 > [!WARNING]
 > The archive holds `config.toml` with any password in it. Only you can read

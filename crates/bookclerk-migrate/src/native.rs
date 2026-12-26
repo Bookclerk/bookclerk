@@ -192,7 +192,8 @@ pub fn export_native(opts: NativeExportOptions) -> Result<NativeExportSummary> {
 ///
 /// `/dev/stdout` names a plain file when the output is redirected to one.
 /// The archive then has to go into that file: its name is not known here, and
-/// replacing the `/dev/stdout` link would leave it empty.
+/// replacing the `/dev/stdout` link would leave it empty. It is made private
+/// before it is emptied, since a shell creates it for everyone to read.
 ///
 /// `dest` is opened by the name it was given and with `O_CREAT`, never by a
 /// path resolved first: only then does the kernel refuse a pipe or a link
@@ -201,7 +202,8 @@ pub fn export_native(opts: NativeExportOptions) -> Result<NativeExportSummary> {
 ///
 /// # Errors
 ///
-/// Returns an error when it is a folder or can't be opened.
+/// Returns an error when it is a folder or can't be opened, and when it is a
+/// redirected file that can't be made private. That file is then unchanged.
 fn open_special_file(dest: &Path) -> Result<Option<File>> {
     let is_special = |found: &std::fs::Metadata| !found.is_file();
     let is_descriptor = names_open_file(dest);
@@ -212,11 +214,47 @@ fn open_special_file(dest: &Path) -> Result<Option<File>> {
     let file = File::options()
         .write(true)
         .create(true)
-        .truncate(is_descriptor)
+        .truncate(false)
         .open(dest)
         .map_err(fail)?;
-    let special = is_descriptor || is_special(&file.metadata().map_err(fail)?);
-    Ok(special.then_some(file))
+    let found = file.metadata().map_err(fail)?;
+    if is_special(&found) {
+        return Ok(Some(file));
+    }
+    if !is_descriptor {
+        return Ok(None);
+    }
+    make_private(&file, &found).map_err(|source| {
+        err(format!(
+            "the file {} goes to can't be made private to its owner: {source}",
+            dest.display()
+        ))
+    })?;
+    file.set_len(0).map_err(fail)?;
+    Ok(Some(file))
+}
+
+/// Takes away what other users may do with an open file. `found` is its
+/// metadata.
+///
+/// # Errors
+///
+/// Returns an error when the file belongs to another user.
+#[cfg(unix)]
+fn make_private(file: &File, found: &std::fs::Metadata) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = found.permissions().mode();
+    if mode & 0o077 == 0 {
+        return Ok(());
+    }
+    file.set_permissions(std::fs::Permissions::from_mode(mode & 0o700))
+}
+
+/// Does nothing: a file has the access rules of its folder here.
+#[cfg(not(unix))]
+fn make_private(_file: &File, _found: &std::fs::Metadata) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// Whether `path` is, or links to, a name for a file some process has open:
@@ -923,6 +961,7 @@ mod tests {
     #[test]
     fn an_export_to_a_redirected_stdout_writes_into_that_file() {
         use std::os::fd::AsRawFd as _;
+        use std::os::unix::fs::PermissionsExt as _;
         let tmp = tempfile::tempdir().unwrap();
         let files = tmp.path().join("files");
         put(files.join("config.toml"), "x = 1\n");
@@ -934,7 +973,12 @@ mod tests {
         std::os::unix::fs::symlink(&descriptor, &name).unwrap();
         for dest in [Path::new(&descriptor), &name] {
             open.set_len(0).unwrap();
+            // As a shell with the usual umask creates it.
+            open.set_permissions(std::fs::Permissions::from_mode(0o644))
+                .unwrap();
             export_native(everything(&files, dest)).unwrap();
+            let mode = open.metadata().unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
             let written = std::fs::read(&redirected).unwrap();
             assert_eq!(written.get(..2), Some(&[0x1f, 0x8b][..]));
         }
