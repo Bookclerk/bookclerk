@@ -2595,12 +2595,13 @@ async fn read_feed_hits(
     // Position of the next entry in the feed's answer, over every page.
     let mut position = 0u32;
     let mut cursor = String::new();
-    // A catalog-only storefront sells nothing, so none of its entries is an
+    // A storefront that sells nothing (no sign-in, no open titles) only
+    // publishes lists, so none of its entries is an
     // audiobook a patron can buy there: its audio entries are work
     // recommendations too, and the edition lookups find the audiobooks
     // other stores sell (an audiobook chart from a store Bookclerk cannot
     // buy from).
-    let sells = source.portal_auth_mode().connects_accounts();
+    let sells = source.sells_titles();
     for page in 0..max_pages.min(FEED_MAX_PAGES) {
         if page > 0 {
             if let Some(allowance) = allowance {

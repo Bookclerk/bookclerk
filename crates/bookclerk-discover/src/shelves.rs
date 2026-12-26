@@ -1613,6 +1613,7 @@ fn store_display_name(source: &str) -> String {
         "libro" => String::from("Libro.fm"),
         "chirp" => String::from("Chirp"),
         "graphicaudio" => String::from("GraphicAudio"),
+        "librivox" => String::from("LibriVox"),
         other => {
             let mut chars = other.chars();
             match chars.next() {

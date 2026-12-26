@@ -349,7 +349,8 @@ first appear after the nightly run or a manual run (see
 ## Model packs
 
 [`.github/workflows/model-packs.yml`](../../.github/workflows/model-packs.yml)
-builds the embedding models the `embedder` plugin serves and publishes
+builds the embedding models the `embedder` plugin serves and the speech
+models the optional `transcriber` plugin serves, and publishes
 each as an OCI artifact, `ghcr.io/bookclerk/models/<model id>`. A model
 pack is not part of a release package. Publishing only makes the packs
 available: a node does not download them yet, and the plugin lists no

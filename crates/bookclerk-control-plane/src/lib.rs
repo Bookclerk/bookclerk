@@ -62,6 +62,7 @@ mod destination_filters;
 mod download_requests;
 mod library_links;
 mod observability;
+mod open_titles;
 use bookclerk_library::config_documents::documents;
 mod enrollment;
 mod identity;
@@ -337,6 +338,7 @@ pub use node_status::{
 pub use observability::{
     load_observability_settings, replace_observability_settings, ObservabilityReplace,
 };
+pub use open_titles::{open_store_account, parse_take_title, TakeTitleAsk, TakeTitleBody};
 pub use output::{
     import_output_if_absent, is_output_setting_key, load_output, overlay_output,
     portable_output_seed, replace_output, OutputReplace, OutputSettingsV1,
