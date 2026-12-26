@@ -69,6 +69,14 @@ read and write apart, that a person can turn down one by one.
 10. **Answering a webhook is approved by name.** A webhook with
     `respond = true` speaks for the library to an outside service, so it has
     its own binding token, `webhook_respond:<name>`.
+11. **So is everything a manifest lists by name** (2026-12-25). One
+    `webhooks` or `plugin_kv` token covered every row, so a new version
+    could open another public address or namespace under an old approval,
+    and notification types asked for nothing. Each row now has its own
+    token: `webhook:<name>`, `kv:<BINDING>` and `notify:<type>`. `sockets`
+    and `secrets` stay single tokens: a socket connects only where the
+    network grant allows, and a secret has no value until an operator
+    enters it.
 
 ## Alternatives
 

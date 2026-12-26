@@ -15,6 +15,7 @@ publish = false
 test-support = []
 
 [dependencies]
+bookclerk-archive.workspace = true
 bookclerk-model-pack.workspace = true
 bookclerk-plugin-manifest.workspace = true
 bookclerk-plugin-sdk.workspace = true
@@ -26,14 +27,12 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tar.workspace = true
-tempfile.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 tracing.workspace = true
 bookclerk-tls.workspace = true
 url = { version = "2", features = ["serde"] }
 walkdir.workspace = true
-zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [
@@ -42,9 +41,11 @@ windows-sys = { version = "0.101", features = [
 ] }
 
 [dev-dependencies]
+bookclerk-archive = { workspace = true, features = ["fixtures"] }
 tempfile.workspace = true
 flate2.workspace = true
 tar.workspace = true
+zip.workspace = true
 
 [lints]
 workspace = true

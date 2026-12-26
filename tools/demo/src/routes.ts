@@ -313,6 +313,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/api/jobs/{id}/cancel", "allow"],
   ["POST", "/api/library/acquire", "deny"],
   ["POST", "/api/library/convert", "deny"],
+  ["POST", "/api/library/fill", "deny"],
   ["GET", "/api/library/works", "allow"],
   ["GET", "/api/library/series", "allow"],
   ["GET", "/api/library/authors", "allow"],

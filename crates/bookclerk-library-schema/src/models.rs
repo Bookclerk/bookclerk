@@ -2108,6 +2108,11 @@ impl JobKind {
                 if let Some(copy) = payload.convert.as_ref() {
                     key.push_str(&format!(":convert={copy}"));
                 }
+                // A fill copies stored books and downloads nothing, so it
+                // must not stand in for a download, nor a download for it.
+                if payload.copies_only {
+                    key.push_str(":copies=1");
+                }
                 // A pinned acquire runs only that instance's plugin, so it
                 // must not stand in for an unpinned one or another pin.
                 if let Some(instance) = payload
@@ -2527,6 +2532,15 @@ pub struct JobPayload {
     /// made from the edition's recorded files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub convert: Option<bookclerk_config::OutputCopy>,
+    /// For [`JobKind::Acquire`]: only give each destination the stored books
+    /// it lacks, from a copy another destination holds (an administrator's
+    /// fill). No store is asked, so the job is never paced, and a title
+    /// with nothing stored is not visited.
+    ///
+    /// Run only by nodes that hold the library database, since the copies
+    /// are made from the edition's recorded files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub copies_only: bool,
     /// For a pinned Discover fetch, the parent job that apportioned the calls
     /// and this instance's share. Old pins without an allowance spend zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2655,6 +2669,7 @@ impl Default for JobPayload {
             branch_request: None,
             ingest_batch: None,
             convert: None,
+            copies_only: false,
             storefront_allowance: None,
             notify_delivery: None,
             account_mail: None,
