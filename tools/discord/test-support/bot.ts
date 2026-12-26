@@ -378,8 +378,8 @@ export async function pair(
   library: string,
   channel: string,
 ): Promise<boolean> {
-  await routing.requestPair(guild, library);
-  return routing.pair(guild, library, channel);
+  const request = await routing.requestPair(guild, library, channel);
+  return (await routing.pair(guild, library, request)) === "paired";
 }
 
 /**

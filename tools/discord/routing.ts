@@ -58,6 +58,15 @@ export interface Pairing {
   readonly blockedUntil: number;
 }
 
+/** What became of a request to pair once its library agreed. */
+export type PairOutcome =
+  /** The server is paired. */
+  | "paired"
+  /** A newer request for the same library took its place. */
+  | "replaced"
+  /** It was ended while the library decided, or another library has the server. */
+  | "ended";
+
 /** Reads and writes routing rows. */
 export class Routing {
   /** The database. */
@@ -375,14 +384,19 @@ export class Routing {
    *
    * @param guild - Server id.
    * @param library - Library id.
+   * @param channel - Channel id posts will go to.
+   * @returns The request's id.
    */
-  async requestPair(guild: string, library: string): Promise<void> {
+  async requestPair(guild: string, library: string, channel: string): Promise<string> {
+    const id = crypto.randomUUID();
     await this.#db
       .prepare(
-        "INSERT OR REPLACE INTO pair_requests SELECT ?1, id, ?3 FROM libraries WHERE id = ?2",
+        `INSERT OR REPLACE INTO pair_requests (guild_id, library_id, id, channel_id, waits_until)
+         SELECT ?1, id, ?3, ?4, ?5 FROM libraries WHERE id = ?2`,
       )
-      .bind(guild, library, this.#now() + RESERVE_MS)
+      .bind(guild, library, id, channel, this.#now() + RESERVE_MS)
       .run();
+    return id;
   }
 
   /**
@@ -405,26 +419,34 @@ export class Routing {
    *
    * @param guild - Server id.
    * @param library - Library id.
-   * @param channel - Channel id.
-   * @returns False when the request was ended or replaced while the library
-   *   decided, or the server is paired with another library.
+   * @param request - The request's id.
+   * @returns What became of it.
    */
-  async pair(guild: string, library: string, channel: string): Promise<boolean> {
-    const [paired] = await this.#db.batch([
+  async pair(guild: string, library: string, request: string): Promise<PairOutcome> {
+    const [paired, , newer] = await this.#db.batch([
       this.#db
         .prepare(
           `INSERT INTO pairings (guild_id, library_id, channel_id)
-           SELECT guild_id, library_id, ?3 FROM pair_requests
-           WHERE guild_id = ?1 AND library_id = ?2
-           ON CONFLICT (guild_id) DO UPDATE SET channel_id = ?3, blocked_until = 0
+           SELECT guild_id, library_id, channel_id FROM pair_requests
+           WHERE guild_id = ?1 AND library_id = ?2 AND id = ?3
+           ON CONFLICT (guild_id) DO UPDATE SET channel_id = excluded.channel_id, blocked_until = 0
            WHERE library_id = ?2`,
         )
-        .bind(guild, library, channel),
+        .bind(guild, library, request),
       this.#db
-        .prepare("DELETE FROM pair_requests WHERE guild_id = ? AND library_id = ?")
+        .prepare("DELETE FROM pair_requests WHERE guild_id = ? AND id = ?")
+        .bind(guild, request),
+      // The same library holds the server through a newer request, one that
+      // still waits or one that was settled first.
+      this.#db
+        .prepare(
+          `SELECT 1 FROM pair_requests WHERE guild_id = ?1 AND library_id = ?2
+           UNION ALL SELECT 1 FROM pairings WHERE guild_id = ?1 AND library_id = ?2`,
+        )
         .bind(guild, library),
     ]);
-    return paired?.meta.changes === 1;
+    if (paired?.meta.changes === 1) return "paired";
+    return newer !== undefined && newer.results.length > 0 ? "replaced" : "ended";
   }
 
   /**

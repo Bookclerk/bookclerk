@@ -147,16 +147,26 @@ describe("Routing", () => {
   });
 
   it("pairs only while the request waits", async () => {
-    await routing.requestPair(ID.guild, "a");
+    const ended = await routing.requestPair(ID.guild, "a", "c1");
     assert.equal(await routing.endPairRequest(ID.guild), true);
     assert.equal(await routing.endPairRequest(ID.guild), false);
-    assert.equal(await routing.pair(ID.guild, "a", "c1"), false);
-    await routing.requestPair(ID.guild, "a");
-    await routing.requestPair(ID.guild, "b");
-    assert.equal(await routing.pair(ID.guild, "a", "c1"), false);
+    assert.equal(await routing.pair(ID.guild, "a", ended), "ended");
+    const older = await routing.requestPair(ID.guild, "a", "c1");
+    const newer = await routing.requestPair(ID.guild, "b", "c1");
+    assert.equal(await routing.pair(ID.guild, "a", older), "ended");
     now += RESERVE_MS;
     await routing.purge();
-    assert.equal(await routing.pair(ID.guild, "b", "c1"), false);
+    assert.equal(await routing.pair(ID.guild, "b", newer), "ended");
+  });
+
+  it("pairs the channel of the newest request, whichever answer comes first", async () => {
+    const older = await routing.requestPair(ID.guild, "a", "c1");
+    const newer = await routing.requestPair(ID.guild, "a", "c2");
+    assert.equal(await routing.pair(ID.guild, "a", older), "replaced");
+    assert.equal(await routing.pairing(ID.guild), undefined);
+    assert.equal(await routing.pair(ID.guild, "a", newer), "paired");
+    assert.equal(await routing.pair(ID.guild, "a", older), "replaced");
+    assert.equal((await routing.pairing(ID.guild))?.channel, "c2");
   });
 
   it("finds libraries that stayed away", async () => {

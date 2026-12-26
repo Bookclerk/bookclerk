@@ -545,9 +545,10 @@ describe("a paired server", () => {
     assert.equal(await agree(first), TEXT.cancelled);
     assert.deepEqual(await library.next(), unpaired);
     assert.equal(await routing.pairing(ID.guild), undefined);
-    // Two answers for the same library pair it once.
+    // Of two requests for the same library, the newer one counts, and the
+    // library is not told that the older one ended.
     const [one, two] = [await press(), await press()];
-    assert.match(await agree(one), /is paired with/);
+    assert.equal(await agree(one), TEXT.replaced);
     assert.match(await agree(two), /is paired with/);
   });
 

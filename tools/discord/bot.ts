@@ -87,20 +87,22 @@ function objectOf(env: Env, id: string): DurableObjectStub<LibrarySocket> {
  * @param origin - Who asked.
  * @param library - Library id.
  * @param question - The question.
+ * @param request - For a pairing, the id of the waiting request.
  */
 async function ask(
   context: Context,
   origin: Origin,
   library: string,
   question: Question,
+  request?: string,
 ): Promise<void> {
-  const { application, token, user, server } = origin;
+  const { application, token, user } = origin;
   const result = await objectOf(context.env, library).ask({
     application,
     token,
     user: user.id,
     question,
-    ...(server === undefined ? {} : { channel: server.channel }),
+    ...(request === undefined ? {} : { request }),
   });
   if (result === "sent") return;
   await editAnswer(application, token, message(result === "busy" ? TEXT.busy : TEXT.offline));
@@ -216,8 +218,11 @@ async function confirm(
     return replace(TEXT.tooManyLibraries);
   const library = await routing.takeCode(codeHash, kind);
   if (library === undefined) return replace(TEXT.badCode);
-  if (question.kind === "pair") await routing.requestPair(question.guild, library);
-  context.later(ask(context, origin, library, question));
+  const request =
+    origin.server !== undefined && question.kind === "pair"
+      ? await routing.requestPair(question.guild, library, origin.server.channel)
+      : undefined;
+  context.later(ask(context, origin, library, question, request));
   return { type: RESPONSE.deferredUpdate };
 }
 

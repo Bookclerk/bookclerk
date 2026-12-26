@@ -57,6 +57,11 @@ CREATE TABLE pair_requests (
   -- Discord server id. A newer request replaces the one before.
   guild_id TEXT PRIMARY KEY,
   library_id TEXT NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
+  -- Random id, which tells the answer to this request from the answer to one
+  -- before.
+  id TEXT NOT NULL,
+  -- Discord channel id posts will go to.
+  channel_id TEXT NOT NULL,
   -- When it is given up, Unix ms.
   waits_until INTEGER NOT NULL
 ) STRICT;

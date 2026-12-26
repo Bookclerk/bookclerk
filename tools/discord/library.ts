@@ -64,8 +64,8 @@ export interface Asked {
   readonly user: string;
   /** The question. */
   readonly question: Question;
-  /** For a pairing, the channel posts will go to. */
-  readonly channel?: string;
+  /** For a pairing, the id of the waiting request it settles. */
+  readonly request?: string;
 }
 
 /**
@@ -341,16 +341,16 @@ export class LibrarySocket extends DurableObject<Env> {
         await this.tell(id, { type: "unlinked", user });
         return message(TEXT.cancelled);
       case "pair": {
-        if (answer.kind !== "done" || waiting.channel === undefined)
+        if (answer.kind !== "done" || waiting.request === undefined)
           return refusedMessage("failed");
-        if (await routing.pair(question.guild, id, waiting.channel))
-          return linkedMessage("server", name);
-        const current = (await routing.pairing(question.guild))?.library;
-        // A newer request for the same library was settled already.
-        if (current === id) return linkedMessage("server", name);
+        const { guild } = question;
+        const outcome = await routing.pair(guild, id, waiting.request);
+        if (outcome === "paired") return linkedMessage("server", name);
+        if (outcome === "replaced") return message(TEXT.replaced);
+        const current = (await routing.pairing(guild))?.library;
         // Another library got there first, or the server was unpaired while
         // this one decided: it must not think it won.
-        await this.tell(id, { type: "unpaired", guild: question.guild });
+        await this.tell(id, { type: "unpaired", guild });
         return message(current === undefined ? TEXT.cancelled : TEXT.alreadyPaired);
       }
     }
