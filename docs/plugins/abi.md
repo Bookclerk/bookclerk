@@ -2880,6 +2880,14 @@ the instance's settings, and `addressJson` is empty) or `personal` (its
 `addressJson` is a JSON object of the declared address fields, which may
 hold secrets and is never logged).
 
+`theme`, beside `message` and `destination`, says how the library wants its
+messages to look: colors, font stacks, a corner radius and an optional PNG
+logo, all checked by the host. `checkDeliverability` gets it too. Use it when
+you lay messages out yourself, as inline styles, and send the logo inside the
+message. It is the same for every recipient. A `theme` with an empty
+`revision` means the host has none for you; use your own look. A notifier
+that sends plain text ignores it. See [Themes](themes.md).
+
 How `send` fails decides what happens next:
 
 - `rate_limited` is retried, after `details.retryAfterMs` when the

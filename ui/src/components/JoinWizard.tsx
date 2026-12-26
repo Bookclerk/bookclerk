@@ -157,7 +157,7 @@ export function JoinWizard({ defaultBranchName, onJoined, onCancel }: JoinWizard
             role="tab"
             aria-selected={tab === id}
             className={cn(
-              "flex-1 rounded px-3 py-1.5 text-sm font-medium transition-colors",
+              "flex-1 rounded-sm px-3 py-1.5 text-sm font-medium transition-colors",
               tab === id ? "bg-ink text-paper shadow-sm" : "text-ink/70 hover:text-ink",
             )}
             onClick={() => {
@@ -215,7 +215,7 @@ export function JoinWizard({ defaultBranchName, onJoined, onCancel }: JoinWizard
                     This library uses its own certificate. Check that this fingerprint matches the
                     one on the library's <strong>Settings → Branches</strong> page:
                   </p>
-                  <p className="break-all rounded bg-card px-3 py-2 font-mono text-xs text-ink">
+                  <p className="break-all rounded-sm bg-card px-3 py-2 font-mono text-xs text-ink">
                     {fingerprintGroups(library.fingerprint).join(" ")}
                   </p>
                   <label className="flex items-center gap-2 text-sm text-ink">
@@ -266,7 +266,7 @@ export function JoinWizard({ defaultBranchName, onJoined, onCancel }: JoinWizard
                   </label>
                   {asSharedBranch ? (
                     <label
-                      className="flex items-start gap-2 rounded border border-brick/30 bg-brick/5 p-3 text-sm text-ink"
+                      className="flex items-start gap-2 rounded-sm border border-brick/30 bg-brick/5 p-3 text-sm text-ink"
                       role="alert"
                     >
                       <input

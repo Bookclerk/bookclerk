@@ -108,6 +108,7 @@ impl InstallReceipt {
             "source" => PluginKind::Source,
             "integration" => PluginKind::Integration,
             "output" => PluginKind::Output,
+            "theme" => PluginKind::Theme,
             _ => PluginKind::Database,
         };
         Self {

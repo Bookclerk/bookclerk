@@ -81,7 +81,8 @@ pub use owner_fetch::{check_owner_artifact_url, fetch_owner_artifact};
 pub use payload::{manifest_sha256, payload_root_sha256, PAYLOAD_SKIP_NAMES};
 pub use receipt::{InstallReceipt, RECEIPT_FILE};
 pub use target::{
-    host_bookclerk_target, normalize_target, rust_triple, select_target, ArchiveFormat, TARGETS,
+    host_bookclerk_target, normalize_target, rust_triple, select_target, ArchiveFormat, ANY_TARGET,
+    TARGETS,
 };
 pub use trust::TrustPolicy;
 pub use version::{max_version, newest_newer_than, Version};

@@ -6284,6 +6284,7 @@ impl Notifier for NotifierClient {
         params: crate::NotifyDeliverabilityParams,
     ) -> Result<crate::NotifyDeliverabilityReport> {
         crate::notifications::check_message(&params.message)?;
+        crate::notifications::check_message_theme(&params.theme)?;
         let mut req = self.client.check_deliverability_request();
         crate::generated::write_notify_deliverability_params(req.get().init_params(), &params)
             .map_err(from_capnp)?;
@@ -11756,6 +11757,7 @@ mod tests {
                 destination_id: destination_id.into(),
                 address_json: String::new(),
             },
+            theme: crate::MessageTheme::default(),
         }
     }
 

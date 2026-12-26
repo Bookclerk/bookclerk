@@ -103,6 +103,7 @@ mod socket_broker;
 mod spawn_plan;
 mod spawn_stdio;
 mod storage_intent;
+mod themes;
 mod user_poll;
 mod vat_admission;
 mod vat_stop;
@@ -177,12 +178,12 @@ pub use deployment::{
 };
 pub use destinations::{build_acquire_destinations, build_storage_backend};
 pub use discover::{
-    discover_plugins, first_party_database_kind, identity_matches_occupancy,
+    discover_plugins, discover_themes, first_party_database_kind, identity_matches_occupancy,
     installed_plugin_names, is_first_party_local_output, is_first_party_local_output_key,
     occupancy_matches_alias, occupancy_names_alias, occupancy_spec, plugin_matches_occupancy,
     plugin_search_dirs, resolve_plugin_ref, resolve_plugin_slot, settings_table,
     settings_table_for, stamp_occupancy_plugin_key, upgrade_unique_alias_occupancy,
-    DiscoveredPlugin, LinkStateDir, PluginNaming, StateScope,
+    DiscoveredPlugin, DiscoveredTheme, LinkStateDir, PluginNaming, StateScope,
 };
 pub use enrollment::{
     enroll_local_plugins, enroll_one, has_covering_grant, is_bootstrap_only, EnrolledPlugin,
@@ -215,10 +216,10 @@ pub use ingress::{
 pub use install::{
     add_package_version, approve_version_request, earlier_version_grant, enroll_version,
     grant_covers_version, host_artifact, install_plugin_key, install_version, is_sha256_hex,
-    materialize_owner_version, materialize_version, open_installed_plugin, sweep_version_cache,
-    version_cache_path, version_cache_root, version_consent_request, version_grant, Activate,
-    AddedVersion, InstallRequest, InstalledVersion, VersionRequest, VERSION_CACHE_DIR,
-    VERSION_CACHE_GRACE,
+    materialize_owner_version, materialize_version, open_installed_plugin, packaged_theme,
+    sweep_version_cache, version_cache_path, version_cache_root, version_consent_request,
+    version_grant, version_is_approved, version_runs_guest, Activate, AddedVersion, InstallRequest,
+    InstalledVersion, VersionRequest, VERSION_CACHE_DIR, VERSION_CACHE_GRACE,
 };
 pub use install_preflight::{
     configured_alias_occupants, install_from_manifest_with_configured_aliases,
@@ -283,6 +284,7 @@ pub use spawn_stdio::{
     retry_abandoned_acl_journals, revoke_plugin_state_before_purge, TEST_CHANNEL_IDENT_ENV,
     TEST_CHANNEL_TAG_FILE, TEST_INJECT_EXTRA_ENDPOINT_ENV, TEST_OBSERVE_EXTRA_ENDPOINT_ENV,
 };
+pub use themes::{available_themes, use_theme, AvailableTheme};
 pub use user_poll::{ON_DEMAND_USER_POLL_INTERVAL, RESIDENT_USER_POLL_INTERVAL};
 pub use vat_stop::stop_all_vats;
 pub use webhook_binding::{

@@ -4,7 +4,7 @@
  * here, with HTML and MIME snapshots.
  *
  * `UPDATE_SNAPSHOTS=1` rewrites `fixtures/branded.html` and
- * `fixtures/message.eml` after a deliberate change to the layout.
+ * `fixtures/message.eml`, and `fixtures/themed.html`, after a deliberate change to the layout.
  */
 
 import assert from "node:assert/strict";
@@ -18,6 +18,7 @@ import type { BrandedMessageProps } from "@bookclerk/email/components";
 import { MARK_IMAGE, markPng } from "@bookclerk/email/mark";
 import { BUNDLE_OPTIONS } from "../scripts/bundle-options.ts";
 import type { BrandedRenderer, Envelope } from "../src/compose.ts";
+import { CLASSIC, READING_ROOM } from "./themes.ts";
 
 /** The bundled modules under test. */
 interface Bundle {
@@ -172,6 +173,66 @@ test("a whole message nests its parts as the native guest did", async () => {
   assert.ok(mail.split("\r\n").every((line) => line.length <= 998));
   assert.ok(!/[^\r]\n/.test(mail), "bare LF");
   snapshot("message.eml", mail);
+});
+
+test("the classic theme is the look mail has without one", async () => {
+  const envelope: Envelope = {
+    from: "clerk@example.com",
+    fromName: "Riverside Library",
+    to: ["pat@example.org"],
+    destinationId: "p1",
+    date: "Mon, 23 Nov 2026 05:00:00 +0000",
+    boundary: "=_b",
+  };
+  assert.equal(
+    await compose(MESSAGE, { ...envelope, theme: CLASSIC }, renderBranded),
+    await compose(MESSAGE, envelope, renderBranded),
+  );
+});
+
+test("a theme restyles every part with inline values only", async () => {
+  const mail: string[] = [];
+  const envelope: Envelope = {
+    from: "clerk@example.com",
+    fromName: "Riverside Library",
+    to: ["pat@example.org"],
+    destinationId: "p1",
+    date: "Mon, 23 Nov 2026 05:00:00 +0000",
+    boundary: "=_b",
+    theme: READING_ROOM,
+  };
+  const invite: NotificationMessage = { ...MESSAGE, notificationType: "account_invite" };
+  let html = "";
+  mail.push(
+    await compose(invite, envelope, async (props) => {
+      html = await renderBranded(props);
+      return html;
+    }),
+  );
+  for (const value of [
+    READING_ROOM.page,
+    READING_ROOM.card,
+    READING_ROOM.panel,
+    READING_ROOM.text,
+    READING_ROOM.mutedText,
+    READING_ROOM.accent,
+    READING_ROOM.line,
+    READING_ROOM.buttonBackground,
+    READING_ROOM.buttonText,
+    "Palatino",
+    "Verdana",
+  ])
+    assert.ok(html.includes(value), value);
+  for (const [name, value] of Object.entries(CLASSIC))
+    if (typeof value === "string" && value.startsWith("#"))
+      assert.ok(!html.includes(value), `${name} is still classic`);
+  assert.ok(!html.includes("var(--"), "mail clients drop CSS variables");
+  assert.match(html, /<img[^>]+alt="Elm Street"[^>]+src="cid:mark@bookclerk"/);
+  assert.match(html, /width="120"/);
+  assert.ok(!mail[0]!.includes("bookclerk.png"));
+  assert.ok(mail[0]!.includes('filename="logo.png"'));
+  assert.ok(mail[0]!.includes("iVBORw=="), "the logo's own bytes travel with it");
+  snapshot("themed.html", html);
 });
 
 test("the mark matches the PNG it was made from", () => {

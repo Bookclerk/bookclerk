@@ -265,7 +265,7 @@ export function TasteChart({ taste, chart, onChart, busy = false }: TasteChartPr
                 if (chart !== option) onChart(option);
               }}
               className={cn(
-                "rounded px-3 py-1 text-sm transition-colors",
+                "rounded-sm px-3 py-1 text-sm transition-colors",
                 chart === option
                   ? "bg-card font-semibold text-ink shadow-sm"
                   : "text-ink/70 hover:text-ink",

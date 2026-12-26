@@ -49,6 +49,7 @@ bookclerk-resolve = { path = "../crates/bookclerk-resolve" }
 bookclerk-node-proto = { path = "../crates/bookclerk-node-proto" }
 bookclerk-cover = { path = "../crates/bookclerk-cover" }
 bookclerk-fingerprint = { path = "../crates/bookclerk-fingerprint" }
+bookclerk-theme = { path = "../crates/bookclerk-theme" }
 bookclerk-tags = { path = "../crates/bookclerk-tags" }
 bookclerk-genres = { path = "../crates/bookclerk-genres" }
 bookclerk-model-pack = { path = "../crates/bookclerk-model-pack" }
@@ -87,6 +88,8 @@ capnp = "0.28"
 # Independent re-signing oracle for cover_token.
 base64 = "0.23"
 hmac = "0.13"
+# The theme_package oracle reads a revision and a colour with it.
+hex = "0.4"
 sha2 = "0.11"
 # Independent Ed25519 verifier for webhook_request.
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
@@ -1315,6 +1318,13 @@ bench = false
 [[bin]]
 name = "fingerprint_segment"
 path = "fuzz_targets/fingerprint_segment.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "theme_package"
+path = "fuzz_targets/theme_package.rs"
 test = false
 doc = false
 bench = false

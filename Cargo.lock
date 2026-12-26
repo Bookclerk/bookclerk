@@ -1605,6 +1605,7 @@ dependencies = [
  "bookclerk-sandbox",
  "bookclerk-storefront",
  "bookclerk-tags",
+ "bookclerk-theme",
  "chrono",
  "hex",
  "log",
@@ -1779,6 +1780,7 @@ dependencies = [
  "bookclerk-plugin-catalog",
  "bookclerk-plugin-manifest",
  "bookclerk-sandbox",
+ "bookclerk-theme",
  "bookclerk-workerd",
  "clap",
  "flate2",
@@ -2455,6 +2457,7 @@ dependencies = [
  "bookclerk-sandbox",
  "bookclerk-source",
  "bookclerk-storage",
+ "bookclerk-theme",
  "bookclerk-tls",
  "bookclerk-workerd",
  "bytes",
@@ -2598,6 +2601,7 @@ version = "0.1.0"
 dependencies = [
  "bookclerk-plugin-manifest",
  "bookclerk-plugin-sdk",
+ "bookclerk-theme",
  "bookclerk-tls",
  "bookclerk-workerd",
  "chrono",
@@ -2775,6 +2779,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bookclerk-theme"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "hex",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "bookclerk-tls"
 version = "0.1.0"
 dependencies = [
@@ -2889,6 +2905,7 @@ dependencies = [
  "bookclerk-source",
  "bookclerk-storage",
  "bookclerk-tags",
+ "bookclerk-theme",
  "bookclerk-tls",
  "bookclerk-tray",
  "bookclerk-window-policy",

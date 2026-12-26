@@ -11963,13 +11963,87 @@ export const NotifyDestinationCodec: StructCodec<T.NotifyDestination> = {
 };
 
 /**
- * Wire codec for `NotifySendParams` (0 data words, 2 pointers).
+ * Wire codec for `MessageThemeLogo` (1 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const MessageThemeLogoCodec: StructCodec<T.MessageThemeLogo> = {
+  dataWords: 1,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setData(0, v.png ?? EMPTY_BYTES);
+    s.setUint16(0, v.width ?? 0);
+    s.setUint16(1, v.height ?? 0);
+    s.setText(1, v.alt ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      png: s.getData(0),
+      width: s.getUint16(0),
+      height: s.getUint16(1),
+      alt: s.getText(1),
+    };
+  },
+};
+
+/**
+ * Wire codec for `MessageTheme` (1 data words, 14 pointers).
+ *
+ * @internal
+ */
+export const MessageThemeCodec: StructCodec<T.MessageTheme> = {
+  dataWords: 1,
+  pointerCount: 14,
+  write(s, v, caps) {
+    s.setText(0, v.revision ?? "");
+    s.setText(1, v.name ?? "");
+    s.setText(2, v.page ?? "");
+    s.setText(3, v.card ?? "");
+    s.setText(4, v.panel ?? "");
+    s.setText(5, v.text ?? "");
+    s.setText(6, v.mutedText ?? "");
+    s.setText(7, v.accent ?? "");
+    s.setText(8, v.line ?? "");
+    s.setText(9, v.buttonBackground ?? "");
+    s.setText(10, v.buttonText ?? "");
+    s.setText(11, v.headingFont ?? "");
+    s.setText(12, v.bodyFont ?? "");
+    s.setUint16(0, v.cornerRadiusPx ?? 0);
+    if (v.logo != null) {
+      MessageThemeLogoCodec.write(s.initStruct(13, 1, 2), v.logo, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      revision: s.getText(0),
+      name: s.getText(1),
+      page: s.getText(2),
+      card: s.getText(3),
+      panel: s.getText(4),
+      text: s.getText(5),
+      mutedText: s.getText(6),
+      accent: s.getText(7),
+      line: s.getText(8),
+      buttonBackground: s.getText(9),
+      buttonText: s.getText(10),
+      headingFont: s.getText(11),
+      bodyFont: s.getText(12),
+      cornerRadiusPx: s.getUint16(0),
+      logo: MessageThemeLogoCodec.read(s.getStruct(13, 1, 2), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for `NotifySendParams` (0 data words, 3 pointers).
  *
  * @internal
  */
 export const NotifySendParamsCodec: StructCodec<T.NotifySendParams> = {
   dataWords: 0,
-  pointerCount: 2,
+  pointerCount: 3,
   write(s, v, caps) {
     if (v.message != null) {
       NotificationMessageCodec.write(s.initStruct(0, 1, 12), v.message, caps);
@@ -11977,11 +12051,15 @@ export const NotifySendParamsCodec: StructCodec<T.NotifySendParams> = {
     if (v.destination != null) {
       NotifyDestinationCodec.write(s.initStruct(1, 1, 2), v.destination, caps);
     }
+    if (v.theme != null) {
+      MessageThemeCodec.write(s.initStruct(2, 1, 14), v.theme, caps);
+    }
   },
   read(s, caps) {
     return {
       message: NotificationMessageCodec.read(s.getStruct(0, 1, 12), caps),
       destination: NotifyDestinationCodec.read(s.getStruct(1, 1, 2), caps),
+      theme: MessageThemeCodec.read(s.getStruct(2, 1, 14), caps),
     };
   },
 };
@@ -12139,21 +12217,25 @@ export const NotifyValidateReplyCodec: StructCodec<T.NotifyValidateReply> = {
 };
 
 /**
- * Wire codec for `NotifyDeliverabilityParams` (0 data words, 1 pointers).
+ * Wire codec for `NotifyDeliverabilityParams` (0 data words, 2 pointers).
  *
  * @internal
  */
 export const NotifyDeliverabilityParamsCodec: StructCodec<T.NotifyDeliverabilityParams> = {
   dataWords: 0,
-  pointerCount: 1,
+  pointerCount: 2,
   write(s, v, caps) {
     if (v.message != null) {
       NotificationMessageCodec.write(s.initStruct(0, 1, 12), v.message, caps);
+    }
+    if (v.theme != null) {
+      MessageThemeCodec.write(s.initStruct(1, 1, 14), v.theme, caps);
     }
   },
   read(s, caps) {
     return {
       message: NotificationMessageCodec.read(s.getStruct(0, 1, 12), caps),
+      theme: MessageThemeCodec.read(s.getStruct(1, 1, 14), caps),
     };
   },
 };
@@ -24460,12 +24542,12 @@ export const NotifierSendParamsCodec: StructCodec<NotifierSendParams> = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      NotifySendParamsCodec.write(s.initStruct(0, 0, 2), v.params, caps);
+      NotifySendParamsCodec.write(s.initStruct(0, 0, 3), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: NotifySendParamsCodec.read(s.getStruct(0, 0, 2), caps),
+      params: NotifySendParamsCodec.read(s.getStruct(0, 0, 3), caps),
     };
   },
 };
@@ -24540,12 +24622,12 @@ export const NotifierCheckDeliverabilityParamsCodec: StructCodec<NotifierCheckDe
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      NotifyDeliverabilityParamsCodec.write(s.initStruct(0, 0, 1), v.params, caps);
+      NotifyDeliverabilityParamsCodec.write(s.initStruct(0, 0, 2), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: NotifyDeliverabilityParamsCodec.read(s.getStruct(0, 0, 1), caps),
+      params: NotifyDeliverabilityParamsCodec.read(s.getStruct(0, 0, 2), caps),
     };
   },
 };

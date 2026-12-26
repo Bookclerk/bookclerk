@@ -34,6 +34,7 @@ from ._abi import (
 )
 from ._binding_scan import binding_warnings
 from ._manifest_format import format_manifest
+from ._theme import packaged_theme
 from ._toml_exact import read_manifest_text
 from .path_guard import (
     cli_user_path,
@@ -1520,6 +1521,85 @@ def _validate_ingress(m: dict[str, Any]) -> None:
         raise ValueError('plugin.toml: `[ingress].kind` must be "relay" or "direct"')
 
 
+_DATA_KEYS = frozenset(
+    (
+        "api_version",
+        "id",
+        "name",
+        "description",
+        "version",
+        "logo",
+        "runtime",
+        "theme",
+        "capabilities",
+    )
+)
+"""Top-level keys a ``runtime = "data"`` manifest may have."""
+
+_PACKAGE_PATH_PART_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
+"""One segment of a path :func:`is_package_file` accepts."""
+
+
+def is_package_file(path: str, extension: str) -> bool:
+    """Say whether a path stays inside the package.
+
+    Args:
+        path: A path as the author wrote it.
+        extension: What it must end with, with the dot.
+
+    Returns:
+        True for at most 200 characters of segments of letters, digits, ``.``,
+        ``_`` and ``-`` joined with ``/``, none starting with a dot.
+    """
+    return (
+        len(path) <= 200
+        and path.endswith(extension)
+        and all(_PACKAGE_PATH_PART_RE.fullmatch(part) for part in path.split("/"))
+    )
+
+
+def _validate_theme(m: dict[str, Any]) -> None:
+    """Check ``[theme]`` against ``runtime`` with the host's rules and messages.
+
+    A package without a guest may declare nothing only a guest could use.
+
+    Args:
+        m: Manifest dictionary.
+
+    Raises:
+        ValueError: If ``[theme]`` and ``runtime = "data"`` do not come
+            together, the file path could leave the package, or another key or
+            capability is declared.
+    """
+    theme = m.get("theme")
+    if m.get("runtime") != "data":
+        if theme is not None:
+            raise ValueError('plugin.toml: `[theme]` needs runtime = "data"')
+        return
+    if theme is None:
+        raise ValueError('plugin.toml: `[theme]` is required when runtime = "data"')
+    for key in theme:
+        if key != "file":
+            raise ValueError(f"plugin.toml: `[theme]` has unknown key `{key}`")
+    file = theme.get("file")
+    if not isinstance(file, str) or not is_package_file(file, ".json"):
+        raise ValueError(
+            "plugin.toml: `[theme].file` must be the relative path of a .json file in the package"
+        )
+    other = next((key for key in sorted(m) if key not in _DATA_KEYS), None)
+    if other is not None:
+        raise ValueError(
+            f'plugin.toml: `{other}` is not allowed when runtime = "data" '
+            "(a theme has no code, settings or bindings)"
+        )
+    capabilities = m.get("capabilities") or {}
+    network = capabilities.get("network") or {}
+    if set(capabilities) - {"network"} or set(network) - {"mode"} or network.get("mode") != "deny":
+        raise ValueError(
+            'plugin.toml: `[capabilities]` may only say network.mode = "deny" when runtime = "data"'
+        )
+
+
 _PROVIDER_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}\Z")
 """``[provisioning].provider`` grammar, mirroring Rust ``validate_provisioning``."""
 
@@ -2182,6 +2262,10 @@ def validate_manifest(m: dict[str, Any]) -> None:
     _validate_provisioning(m)
     _validate_observability(m)
     _validate_ai(m)
+    _validate_theme(m)
+    if m.get("runtime") == "data":
+        # `_validate_theme` allowed nothing the rules below are about.
+        return
     if m.get("credentials") is not None and "storefront" not in entrypoints:
         raise ValueError(
             "plugin.toml: `credentials` needs the `storefront` entrypoint "
@@ -4006,6 +4090,8 @@ def check_plugin(plugin_dir: Path) -> str:
         resolved = cli_user_path(cmd) if cmd.is_absolute() else resolve_under(root, cmd)
         if not resolved.exists() and resolve_under(root, ".require-binary").exists():
             raise FileNotFoundError(f"native command not found: {resolved}")
+    elif runtime == "data":
+        packaged_theme(root, m)
     entrypoints = ",".join(str(e) for e in (m.get("entrypoints") or []))
     return f"ok id={m['id']} entrypoints={entrypoints} runtime={runtime}"
 
@@ -4212,6 +4298,14 @@ def package_plugin(plugin_dir: Path, out_dir: Path) -> Path:
         shutil.copy2(src, dest, follow_symlinks=False)
         os.chmod(dest, 0o755)
         stem = f"bookclerk-plugin-{plugin_id}-{version}-{_host_target()}"
+    elif runtime == "data":
+        shutil.copy2(toml_path, resolve_under(staging, "plugin.toml"))
+        for file in packaged_theme(root, m):
+            dest = resolve_under(staging, file)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(resolve_under(root, file), dest, follow_symlinks=False)
+        # Nothing in it depends on the computer it runs on.
+        stem = f"bookclerk-plugin-{plugin_id}-{version}-any"
     else:
         modules_dir = m["workerd"].get("modules_dir") or "modules"
         src_modules = resolve_under(root, modules_dir)

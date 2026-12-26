@@ -14115,6 +14115,198 @@
         }
       ]
     },
+    "MessageTheme": {
+      "name": "MessageTheme",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 14,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "revision",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "name",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "page",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "card",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 3
+        },
+        {
+          "name": "panel",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 4
+        },
+        {
+          "name": "text",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 5
+        },
+        {
+          "name": "mutedText",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 6
+        },
+        {
+          "name": "accent",
+          "codeOrder": 7,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 7
+        },
+        {
+          "name": "line",
+          "codeOrder": 8,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 8
+        },
+        {
+          "name": "buttonBackground",
+          "codeOrder": 9,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 9
+        },
+        {
+          "name": "buttonText",
+          "codeOrder": 10,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 10
+        },
+        {
+          "name": "headingFont",
+          "codeOrder": 11,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 11
+        },
+        {
+          "name": "bodyFont",
+          "codeOrder": 12,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 12
+        },
+        {
+          "name": "cornerRadiusPx",
+          "codeOrder": 13,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint16"
+          },
+          "offset": 0
+        },
+        {
+          "name": "logo",
+          "codeOrder": 14,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "MessageThemeLogo"
+          },
+          "offset": 13
+        }
+      ]
+    },
+    "MessageThemeLogo": {
+      "name": "MessageThemeLogo",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "png",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "data"
+          },
+          "offset": 0
+        },
+        {
+          "name": "width",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint16"
+          },
+          "offset": 0
+        },
+        {
+          "name": "height",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint16"
+          },
+          "offset": 1
+        },
+        {
+          "name": "alt",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        }
+      ]
+    },
     "MetadataAudioFile": {
       "name": "MetadataAudioFile",
       "file": "plugin.capnp",
@@ -17054,7 +17246,7 @@
       "name": "NotifyDeliverabilityParams",
       "file": "plugin.capnp",
       "dataWords": 0,
-      "pointerCount": 1,
+      "pointerCount": 2,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -17067,6 +17259,16 @@
             "name": "NotificationMessage"
           },
           "offset": 0
+        },
+        {
+          "name": "theme",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "MessageTheme"
+          },
+          "offset": 1
         }
       ]
     },
@@ -17305,7 +17507,7 @@
       "name": "NotifySendParams",
       "file": "plugin.capnp",
       "dataWords": 0,
-      "pointerCount": 2,
+      "pointerCount": 3,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -17328,6 +17530,16 @@
             "name": "NotifyDestination"
           },
           "offset": 1
+        },
+        {
+          "name": "theme",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "MessageTheme"
+          },
+          "offset": 2
         }
       ]
     },
@@ -30026,6 +30238,11 @@
       "name": "maxListPage",
       "file": "plugin.capnp",
       "value": 256
+    },
+    "maxMessageThemeLogoBytes": {
+      "name": "maxMessageThemeLogoBytes",
+      "file": "plugin.capnp",
+      "value": 32768
     },
     "maxMetadataAudioFiles": {
       "name": "maxMetadataAudioFiles",

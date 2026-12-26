@@ -9,6 +9,7 @@
  */
 
 import { statsAnswers } from "./stats.ts";
+import { chosenThemeAnswers, plainThemeAnswers, themeListAnswers } from "./themes.ts";
 
 /** The fixed "now" every page is rendered at, ISO 8601 UTC. */
 export const NOW = "2026-01-15T12:00:00Z";
@@ -38,8 +39,8 @@ export type Answer = {
   status?: number;
   /** JSON body, checked against the OpenAPI document. */
   json?: unknown;
-  /** A non-JSON body (an image), with its content type. */
-  body?: { contentType: string; text: string };
+  /** A non-JSON body (an image or a style sheet), with its content type. */
+  body?: { contentType: string; text: string | Buffer };
 };
 
 /** One book in the sample library. */
@@ -2700,6 +2701,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       json: { cards: [], default_clerk_name: "Living room server" },
     }),
     "GET /api/config/library-consents": () => ({ json: { libraries: [], consents: [] } }),
+    ...themeListAnswers(null),
     "GET /api/config/branches": () => ({
       json: {
         library_name: "Robin's library",
@@ -3522,6 +3524,9 @@ export function answer(
   const variation: Routes | undefined = scenario ? SCENARIOS[scenario] : undefined;
   const special = variation?.[`${method} ${pathname}`];
   if (special) return special(body);
+  // Every page asks for the library's look, signed in or not.
+  const look = plainThemeAnswers[`${method} ${pathname}`];
+  if (look) return look();
   if (method === "GET") {
     for (const [pattern, make] of IMAGES) {
       const m = pattern.exec(pathname);
@@ -3607,6 +3612,10 @@ export function answer(
  * answers some requests differently and leaves the rest to the defaults.
  */
 export const SCENARIOS = {
+  /** The library uses the Reading Room theme. */
+  "theme-reading-room": chosenThemeAnswers("readingRoom"),
+  /** The library uses the Harbor theme. */
+  "theme-harbor": chosenThemeAnswers("harbor"),
   /** The signed-in patron keeps their listening to themselves. */
   "stats-hidden": {
     "GET /api/stats/patrons": () => ({

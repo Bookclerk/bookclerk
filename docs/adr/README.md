@@ -177,6 +177,8 @@ a later change supersedes one, its **Status** says so.
 - [Sign-in relay](sign-in-relay.md): one registered OAuth redirect at
   `link.<DOMAIN>` relays a provider's callback to the library that started
   the sign-in, by redirect or sealed for an unreachable library to fetch.
+- [Global themes](global-themes.md): a library's look is data without
+  code, checked by the host, and frozen in the database when it is chosen.
 - [What the Linux jail needs from the kernel](linux-jail-kernels.md): an
   allow-list of socket families, the minimum kernel, and why there is no
   network namespace.

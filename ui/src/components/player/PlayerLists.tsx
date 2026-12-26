@@ -91,7 +91,7 @@ export function PlayerLists({
       <div
         role="tablist"
         aria-label="Player lists"
-        className="sticky top-0 z-10 mb-3 flex shrink-0 gap-0.5 overflow-x-auto rounded-xl bg-[#2a3542] p-1 [scrollbar-width:none]"
+        className="sticky top-0 z-10 mb-3 flex shrink-0 gap-0.5 overflow-x-auto rounded-xl bg-player-text/6 p-1 [scrollbar-width:none]"
         onKeyDown={(event) => {
           const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
           if (step === 0) return;
@@ -158,7 +158,7 @@ function Chapters({ player, state }: PlayerListsProps) {
               className={cn(
                 wideRow,
                 "rounded-lg",
-                heard && "text-[#b5b3ab]",
+                heard && "text-player-dim/80",
                 playing &&
                   "bg-player-text/15 font-bold shadow-[inset_4px_0_0_var(--color-player-accent)]",
               )}
@@ -549,7 +549,7 @@ function NoteField({
         placeholder="Add a note"
         maxLength={200}
         className={cn(
-          "peer h-8 min-w-0 flex-1 rounded bg-transparent text-[1.0625rem] text-ellipsis text-player-text placeholder:text-player-dim",
+          "peer h-8 min-w-0 flex-1 rounded-sm bg-transparent text-[1.0625rem] text-ellipsis text-player-text placeholder:text-player-dim",
           playerFocus,
         )}
         onChange={(event) => setText(event.target.value)}

@@ -188,6 +188,9 @@ export const MAX_NOTIFICATION_FIELD_BYTES = 1024 as const;
 /** Longest destination address document (`addressJson`), in UTF-8 bytes. */
 export const MAX_NOTIFIER_ADDRESS_BYTES = 4096 as const;
 
+/** Largest `MessageThemeLogo.png`, in bytes. */
+export const MAX_MESSAGE_THEME_LOGO_BYTES = 32768 as const;
+
 /** Most `NotifyDeliverabilityCheck`s one deliverability report lists. */
 export const MAX_DELIVERABILITY_CHECKS = 8 as const;
 

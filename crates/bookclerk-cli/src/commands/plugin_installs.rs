@@ -24,8 +24,8 @@ use bookclerk_plugin_catalog::{
 };
 use bookclerk_plugin_host::{
     add_package_version, approve_version_request, consent_summary, earlier_version_grant,
-    grant_covers_version, host_artifact, install_version, Activate, InstallRequest,
-    InstalledVersion, VersionRequest,
+    grant_covers_version, host_artifact, install_version, version_is_approved, version_runs_guest,
+    Activate, InstallRequest, InstalledVersion, VersionRequest,
 };
 use serde_json::json;
 
@@ -157,7 +157,7 @@ pub async fn run_install(
         active,
         instance,
     } = installed;
-    let approved = !version.grant_json.is_empty();
+    let approved = version_is_approved(&version);
     let payload = json!({
         "plugin_key": version.plugin_key,
         "id": version.manifest_id,
@@ -165,7 +165,7 @@ pub async fn run_install(
         "created": created,
         "active": active,
         "approved": approved,
-        "plugin_instance_id": instance.id.to_string(),
+        "plugin_instance_id": instance.as_ref().map(|instance| instance.id.to_string()),
         "artifacts": version.artifacts.iter().map(|a| json!({
             "target": a.target,
             "url": a.url,
@@ -192,10 +192,14 @@ pub async fn run_install(
                 version.manifest_id
             );
         }
-        println!(
-            "deploy it with `bookclerk plugins deploy {}`; nodes materialize it by digest",
-            version.manifest_id
-        );
+        if instance.is_some() {
+            println!(
+                "deploy it with `bookclerk plugins deploy {}`; nodes materialize it by digest",
+                version.manifest_id
+            );
+        } else {
+            println!("use it with `bookclerk theme use {}`", version.manifest_id);
+        }
     })
 }
 
@@ -301,7 +305,7 @@ pub async fn run_update(
             .filter(|grant| grant_covers_version(grant, &version));
         let grant = match carried {
             Some(grant) => Some(grant),
-            None if approve_capabilities => {
+            None if approve_capabilities && version_runs_guest(&version)? => {
                 let earlier = earlier_version_grant(store, &version).await?;
                 Some(approve_version_request(
                     &version,
@@ -325,7 +329,7 @@ pub async fn run_update(
             "id": version.manifest_id,
             "from": current.version,
             "to": version.version,
-            "approved": !version.grant_json.is_empty(),
+            "approved": version_is_approved(&version),
         }));
     }
     emit(format, &results, || {
@@ -543,7 +547,7 @@ pub async fn run_list(
                 "id": r.manifest_id,
                 "version": r.version,
                 "active": active,
-                "approved": !r.grant_json.is_empty(),
+                "approved": version_is_approved(r),
                 "publisher_verified": r.publisher_verified,
                 "installed_at": r.installed_at,
                 "installed_by": r.installed_by,

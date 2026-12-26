@@ -24,6 +24,10 @@ crates/bookclerkd/openapi-3.0.json
 crates/bookclerk-library-schema/fixtures/guest_receipt/
 crates/bookclerk-plugin-abi/schema/
 crates/bookclerk-plugin-manifest/schema/
+crates/bookclerk-theme/schema/
+ui/src/theme.generated.css
+ui/visual/app/themes.generated.json
+packages/plugin-sdk/src/tools/theme-classic.ts
 packages/plugin-sdk/scripts/egress_bridge_vectors.json
 examples/plugins-echo-workerd-rust/modules/pkg/
 examples/plugins-echo-workerd-ts/modules/

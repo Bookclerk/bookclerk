@@ -44,7 +44,8 @@ export type LiveTopic =
   | "discover"
   | "playback"
   | "notifications"
-  | "accounts";
+  | "accounts"
+  | "theme";
 
 /** Connection state of a {@link LiveClient}. */
 export type LiveState = "idle" | "connecting" | "open" | "closed";

@@ -1586,6 +1586,8 @@ fn operator_or_admin_routes() -> OpenApiRouter<Arc<AppState>> {
         ))
         .routes(routes!(crate::observability_query::get_observability_trace))
         .routes(routes!(crate::plugin_names_api::get_plugin_names))
+        .routes(routes!(crate::theme_api::get_themes))
+        .routes(routes!(crate::theme_api::put_theme))
 }
 
 /// Routes for the operator alone (configuration, plugins, settings, diagnostics, database migration).
@@ -1753,7 +1755,12 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
 /// The group's routes, without auth layers (see [`route_groups`]).
 #[inline(never)]
 fn public_routes() -> OpenApiRouter<Arc<AppState>> {
-    OpenApiRouter::new().routes(routes!(health))
+    OpenApiRouter::new()
+        .routes(routes!(health))
+        // The sign-in page wears the library's look too.
+        .routes(routes!(crate::theme_api::get_theme))
+        .routes(routes!(crate::theme_api::get_theme_css))
+        .routes(routes!(crate::theme_api::get_theme_logo))
 }
 
 /// Wraps a route group in the auth middleware its access names.
@@ -4611,6 +4618,7 @@ pub async fn get_plugin_consent(
     let runtime = match plugin.manifest.runtime {
         PluginRuntimeKind::Native => "native",
         PluginRuntimeKind::Workerd => "workerd",
+        PluginRuntimeKind::Data => "data",
     }
     .to_string();
     Ok(Json(PluginConsentResponse {
@@ -5102,6 +5110,7 @@ pub async fn post_plugin_consent(
     let runtime = match plugin.manifest.runtime {
         PluginRuntimeKind::Native => "native",
         PluginRuntimeKind::Workerd => "workerd",
+        PluginRuntimeKind::Data => "data",
     }
     .to_string();
     // An approval can leave a structural capability unticked; it stays

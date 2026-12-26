@@ -29,13 +29,13 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::{
-    NotificationAlertAction, NotificationField, NotificationMessage, NotificationSeverity,
-    NotifyCheckOutcome, NotifyDeliverabilityAdvice, NotifyDeliverabilityCheck,
-    NotifyDeliverabilityReport, NotifyDestinationKind, NotifyRaiseParams, NotifySendParams,
-    NotifySent, NotifyValidated, PluginError, PluginErrorCode, MAX_DELIVERABILITY_ADVICE,
-    MAX_DELIVERABILITY_CHECKS, MAX_NOTIFICATION_FIELDS, MAX_NOTIFICATION_FIELD_BYTES,
-    MAX_NOTIFICATION_HTML_BYTES, MAX_NOTIFICATION_TEXT_BYTES, MAX_NOTIFICATION_TITLE_BYTES,
-    MAX_NOTIFIER_ADDRESS_BYTES,
+    MessageTheme, NotificationAlertAction, NotificationField, NotificationMessage,
+    NotificationSeverity, NotifyCheckOutcome, NotifyDeliverabilityAdvice,
+    NotifyDeliverabilityCheck, NotifyDeliverabilityReport, NotifyDestinationKind,
+    NotifyRaiseParams, NotifySendParams, NotifySent, NotifyValidated, PluginError, PluginErrorCode,
+    MAX_DELIVERABILITY_ADVICE, MAX_DELIVERABILITY_CHECKS, MAX_MESSAGE_THEME_LOGO_BYTES,
+    MAX_NOTIFICATION_FIELDS, MAX_NOTIFICATION_FIELD_BYTES, MAX_NOTIFICATION_HTML_BYTES,
+    MAX_NOTIFICATION_TEXT_BYTES, MAX_NOTIFICATION_TITLE_BYTES, MAX_NOTIFIER_ADDRESS_BYTES,
 };
 
 /// The `address` object of a patron's
@@ -133,6 +133,8 @@ pub enum NotificationError {
     /// [`MAX_DELIVERABILITY_CHECKS`] checks or
     /// [`MAX_DELIVERABILITY_ADVICE`] pieces of advice.
     TooManyDeliverabilityEntries,
+    /// A theme value is not one the theme format allows; names the value.
+    BadTheme(&'static str),
 }
 
 impl std::fmt::Display for NotificationError {
@@ -165,6 +167,7 @@ impl std::fmt::Display for NotificationError {
                 "deliverability report lists more than {MAX_DELIVERABILITY_CHECKS} checks or \
                  {MAX_DELIVERABILITY_ADVICE} pieces of advice"
             ),
+            Self::BadTheme(what) => write!(f, "theme `{what}` is malformed"),
         }
     }
 }
@@ -708,6 +711,107 @@ pub fn check_address_against_fields(
     Ok(())
 }
 
+/// Largest width and height of a [`MessageThemeLogo`](crate::MessageThemeLogo)
+/// in pixels.
+pub const MAX_MESSAGE_THEME_LOGO_PIXELS: u16 = 1024;
+
+/// Smallest height of a [`MessageThemeLogo`](crate::MessageThemeLogo) in
+/// pixels: messages draw it that high.
+pub const MIN_MESSAGE_THEME_LOGO_PIXELS: u16 = 30;
+
+/// Largest corner radius of a [`MessageTheme`] in pixels.
+pub const MAX_MESSAGE_THEME_CORNER_PX: u16 = 32;
+
+/// Checks the look a request carries, so no notifier ever puts something
+/// other than a colour, a font list or a still PNG into a message's style.
+///
+/// # Arguments
+///
+/// * `theme` - The look; a value without a revision must be all unset.
+///
+/// # Errors
+///
+/// [`NotificationError::BadTheme`] naming the value.
+pub fn check_message_theme(theme: &MessageTheme) -> Result<(), NotificationError> {
+    if theme.revision.is_empty() {
+        return if *theme == MessageTheme::default() {
+            Ok(())
+        } else {
+            Err(NotificationError::BadTheme("revision"))
+        };
+    }
+    let lower_hex = |text: &str| {
+        text.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    let require = |ok: bool, what| ok.then_some(()).ok_or(NotificationError::BadTheme(what));
+    require(
+        theme.revision.len() == 64 && lower_hex(&theme.revision),
+        "revision",
+    )?;
+    let line = |value: &str, what| {
+        check_text(value, cap(MAX_NOTIFICATION_TITLE_BYTES), false, true, what)
+            .map_err(|_| NotificationError::BadTheme(what))
+    };
+    line(&theme.name, "name")?;
+    for (color, what) in [
+        (&theme.page, "page"),
+        (&theme.card, "card"),
+        (&theme.panel, "panel"),
+        (&theme.text, "text"),
+        (&theme.muted_text, "mutedText"),
+        (&theme.accent, "accent"),
+        (&theme.line, "line"),
+        (&theme.button_background, "buttonBackground"),
+        (&theme.button_text, "buttonText"),
+    ] {
+        let hex = color.strip_prefix('#');
+        require(
+            hex.is_some_and(|hex| hex.len() == 6 && lower_hex(hex)),
+            what,
+        )?;
+    }
+    for (stack, what) in [
+        (&theme.heading_font, "headingFont"),
+        (&theme.body_font, "bodyFont"),
+    ] {
+        require(
+            stack.len() <= cap(MAX_NOTIFICATION_FIELD_BYTES)
+                && stack
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b" ,'-_".contains(&b))
+                && ["serif", "sans-serif", "monospace"]
+                    .contains(&stack.rsplit(',').next().unwrap_or_default().trim()),
+            what,
+        )?;
+    }
+    require(
+        theme.corner_radius_px <= MAX_MESSAGE_THEME_CORNER_PX,
+        "cornerRadiusPx",
+    )?;
+    let logo = &theme.logo;
+    if logo.png.is_empty() {
+        return require(*logo == crate::MessageThemeLogo::default(), "logo");
+    }
+    line(&logo.alt, "logo.alt")?;
+    let size = u32::from(logo.width)
+        .to_be_bytes()
+        .into_iter()
+        .chain(u32::from(logo.height).to_be_bytes());
+    require(
+        logo.png.len() <= cap(MAX_MESSAGE_THEME_LOGO_BYTES)
+            && (1..=MAX_MESSAGE_THEME_LOGO_PIXELS).contains(&logo.width)
+            && (MIN_MESSAGE_THEME_LOGO_PIXELS..=MAX_MESSAGE_THEME_LOGO_PIXELS)
+                .contains(&logo.height)
+            && logo.png.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+            && logo
+                .png
+                .get(16..24)
+                .is_some_and(|found| found.iter().copied().eq(size)),
+        "logo.png",
+    )
+}
+
 /// Checks a `Notifier.send` request before it leaves the host.
 ///
 /// # Arguments
@@ -716,10 +820,12 @@ pub fn check_address_against_fields(
 ///
 /// # Errors
 ///
-/// The message's [`check_message`] error, a bad destination id, or an
-/// address that does not fit the destination kind.
+/// The message's [`check_message`] error, the theme's
+/// [`check_message_theme`] error, a bad destination id, or an address that
+/// does not fit the destination kind.
 pub fn check_send_params(params: &NotifySendParams) -> Result<(), NotificationError> {
     check_message(&params.message)?;
+    check_message_theme(&params.theme)?;
     let destination = &params.destination;
     if !is_notify_id(&destination.destination_id) {
         return Err(NotificationError::BadId("destinationId"));
@@ -1484,6 +1590,7 @@ mod tests {
                 destination_id: "d_1".into(),
                 address_json: String::new(),
             },
+            theme: MessageTheme::default(),
         };
         check_send_params(&params).expect("channel");
         params.destination.address_json = r#"{"email":"a@b"}"#.into();
@@ -1498,6 +1605,65 @@ mod tests {
             check_send_params(&params),
             Err(NotificationError::AddressKindMismatch)
         );
+    }
+
+    #[test]
+    fn a_theme_holds_only_colours_fonts_and_a_png() {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend([0, 0, 0, 120, 0, 0, 0, 40]);
+        let color = |hex: &str| format!("#{hex}");
+        let good = MessageTheme {
+            revision: "0a".repeat(32),
+            name: "Night reading".into(),
+            page: color("fbf7ee"),
+            card: color("fffdf7"),
+            panel: color("f3e5c6"),
+            text: color("0b3553"),
+            muted_text: color("4a5d6b"),
+            accent: color("c84a34"),
+            line: color("e7d3ac"),
+            button_background: color("0b3553"),
+            button_text: color("fbf7ee"),
+            heading_font: "Georgia, 'Times New Roman', serif".into(),
+            body_font: "sans-serif".into(),
+            corner_radius_px: 6,
+            logo: crate::MessageThemeLogo {
+                png,
+                width: 120,
+                height: 40,
+                alt: "Night".into(),
+            },
+        };
+        check_message_theme(&MessageTheme::default()).expect("no theme");
+        check_message_theme(&good).expect("a full theme");
+        type Break = fn(&mut MessageTheme);
+        let broken: [(&str, Break); 13] = [
+            ("revision", |t| t.revision = "0A".repeat(32)),
+            ("revision", |t| t.revision.clear()),
+            ("name", |t| t.name = "two\nlines".into()),
+            ("page", |t| t.page = "red".into()),
+            ("card", |t| t.card = "#fff".into()),
+            ("buttonText", |t| t.button_text = "#fffff;".into()),
+            ("headingFont", |t| {
+                t.heading_font = "x;}body{color:red}, serif".into();
+            }),
+            ("bodyFont", |t| t.body_font = "Georgia".into()),
+            ("cornerRadiusPx", |t| t.corner_radius_px = 33),
+            ("logo", |t| t.logo.png.clear()),
+            ("logo.alt", |t| t.logo.alt = " ".into()),
+            ("logo.png", |t| t.logo.width = 121),
+            ("logo.png", |t| {
+                t.logo.png.resize(cap(MAX_MESSAGE_THEME_LOGO_BYTES) + 1, 0);
+            }),
+        ];
+        for (what, change) in broken {
+            let mut theme = good.clone();
+            change(&mut theme);
+            assert_eq!(
+                check_message_theme(&theme),
+                Err(NotificationError::BadTheme(what))
+            );
+        }
     }
 
     #[test]

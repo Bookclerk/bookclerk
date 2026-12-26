@@ -279,7 +279,8 @@ async fn a_member_hears_only_their_topics_until_signed_out() {
             "discover".to_string(),
             "playback".to_string(),
             "notifications".to_string(),
-            "accounts".to_string()
+            "accounts".to_string(),
+            "theme".to_string()
         ]
     );
 

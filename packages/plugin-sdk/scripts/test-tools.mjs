@@ -197,6 +197,28 @@ run(["fmt", "--check", path.join(fixtures, "fmt-full/plugin.toml")], false);
   console.log(`ok ${cases.length} shared manifest cases`);
 }
 
+// The theme check gives the host's message for every shared case.
+{
+  const { checkTheme } = await import("../dist/tools/theme.js");
+  const doc = JSON.parse(fs.readFileSync(path.join(fixtures, "theme-cases.json"), "utf8"));
+  for (const c of doc.cases) {
+    let got = null;
+    try {
+      checkTheme(new TextEncoder().encode(c.document), c.plugin_name ?? "Test", (file) => {
+        const logo = c.files?.[file];
+        return logo === undefined ? undefined : Buffer.from(logo, "base64");
+      });
+    } catch (err) {
+      got = err.message;
+    }
+    if (got !== c.error) {
+      console.error(`FAIL theme case ${JSON.stringify(c.name)}: got ${JSON.stringify(got)}`);
+      process.exit(1);
+    }
+  }
+  console.log(`ok ${doc.cases.length} shared theme cases`);
+}
+
 // `check` warns when an Administrator could not turn anything down.
 {
   const { requiresEveryScope } = await import("../dist/tools/validate.js");

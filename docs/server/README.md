@@ -28,6 +28,8 @@ Bookclerk on your own computer first, see
   plugins; isolation modes.
 - [Libraries and branches](branches.md): join a library, branches on
   its database and consent.
+- [The library's look](look.md): choose a theme for the web app and
+  email.
 - [Notifications](notifications.md): channels, routes, patron choices,
   the inbox and the delivery log.
 - [Public address](ingress.md): reach the library from the internet

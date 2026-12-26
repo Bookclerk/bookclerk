@@ -1324,6 +1324,7 @@ pub async fn run_account_mail_send(
             destination_id: format!("account:{}", user.id),
             address_json: serde_json::json!({ "email": mail.address }).to_string(),
         },
+        theme: bookclerk_control_plane::current_message_theme(&library).await,
     };
     if let Err(err) = check_send_params(&params) {
         let reason = format!("the account mail is not sendable: {err}");

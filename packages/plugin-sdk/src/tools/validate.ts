@@ -127,6 +127,14 @@ export type Manifest = {
     kind?: string;
   };
   /**
+   * `[theme]` — where a theme package keeps its theme. Required with
+   * `runtime = "data"`, forbidden otherwise.
+   */
+  theme?: {
+    /** The theme document, a relative `.json` path in the package. */
+    file?: string;
+  };
+  /**
    * `[provisioning]` — the guided setup a `provisioning` plugin offers.
    * Required for that entrypoint, forbidden for others.
    */
@@ -2180,6 +2188,9 @@ export function validateManifest(m: Manifest): void {
   validateProvisioning(m);
   validateObservability(m);
   validateAi(m);
+  validateTheme(m);
+  // `validateTheme` allowed nothing the rules below are about.
+  if (m.runtime === "data") return;
   const entrypoints = (m.entrypoints ?? []) as readonly string[];
   if (m.credentials != null && !entrypoints.includes("storefront")) {
     throw new Error(
@@ -2252,6 +2263,84 @@ export function validateManifest(m: Manifest): void {
   validateBindingRows(m);
   validateQueues(m);
   validateKvNamespaces(m);
+}
+
+/** Top-level keys a `runtime = "data"` manifest may have. */
+const DATA_KEYS: ReadonlySet<string> = new Set([
+  "api_version",
+  "id",
+  "name",
+  "description",
+  "version",
+  "logo",
+  "runtime",
+  "theme",
+  "capabilities",
+]);
+
+/**
+ * Whether a path stays inside the package: at most 200 characters, segments
+ * of letters, digits, `.`, `_` and `-` joined with `/`, none starting with a
+ * dot.
+ *
+ * @param path - A path as the author wrote it.
+ * @param extension - What it must end with, with the dot.
+ * @returns True for a path the host accepts.
+ */
+export function isPackageFile(path: string, extension: string): boolean {
+  return (
+    path.length <= 200 &&
+    path.endsWith(extension) &&
+    path.split("/").every((part) => /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(part))
+  );
+}
+
+/**
+ * Checks `[theme]` against `runtime`, and that a package without a guest
+ * declares nothing only a guest could use, with the host's rules and
+ * messages (`manifest-cases.json`).
+ *
+ * @param m - Manifest under validation.
+ * @throws {Error} When `[theme]` and `runtime = "data"` do not come together,
+ *   the file path could leave the package, or another key or capability is
+ *   declared.
+ */
+function validateTheme(m: Manifest): void {
+  const theme = m.theme;
+  if (m.runtime !== "data") {
+    if (theme != null) throw new Error('plugin.toml: `[theme]` needs runtime = "data"');
+    return;
+  }
+  if (theme == null) {
+    throw new Error('plugin.toml: `[theme]` is required when runtime = "data"');
+  }
+  for (const key of Object.keys(theme)) {
+    if (key !== "file") throw new Error(`plugin.toml: \`[theme]\` has unknown key \`${key}\``);
+  }
+  if (typeof theme.file !== "string" || !isPackageFile(theme.file, ".json")) {
+    throw new Error(
+      "plugin.toml: `[theme].file` must be the relative path of a .json file in the package",
+    );
+  }
+  const other = Object.keys(m)
+    .sort()
+    .find((key) => !DATA_KEYS.has(key));
+  if (other !== undefined) {
+    throw new Error(
+      `plugin.toml: \`${other}\` is not allowed when runtime = "data" (a theme has no code, settings or bindings)`,
+    );
+  }
+  const capabilities = (m.capabilities ?? {}) as Record<string, unknown>;
+  const network = (capabilities.network ?? {}) as Record<string, unknown>;
+  if (
+    Object.keys(capabilities).some((key) => key !== "network") ||
+    Object.keys(network).some((key) => key !== "mode") ||
+    network.mode !== "deny"
+  ) {
+    throw new Error(
+      'plugin.toml: `[capabilities]` may only say network.mode = "deny" when runtime = "data"',
+    );
+  }
 }
 
 /** Work kinds a `[media].works` entry may name. */

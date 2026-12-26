@@ -225,6 +225,7 @@ impl ConfigActor {
                     && (key.namespace == super::PATRON_SCOPE_NAMESPACE
                         || key.namespace == super::MEMBER_CONTROLS_NAMESPACE
                         || key.namespace == LISTENING_GOAL_NAMESPACE
+                        || key.namespace == THEME_NAMESPACE
                         || key.namespace == super::PATRON_SHARING_NAMESPACE
                         || key.namespace == super::COLLECTIONS_NAMESPACE)
             }
@@ -1055,6 +1056,18 @@ pub async fn replace_document(
         .flatten()
         .collect();
     statements.extend(drop_unnamed_parts(key, &stale));
+    if key.namespace == THEME_NAMESPACE {
+        // Everyone's page shows the library's look, not only the pages that
+        // hear about configuration.
+        statements.push(super::bump_if_any(
+            super::LiveTopic::Theme,
+            query(
+                "SELECT 1 FROM bookclerk_receipts WHERE operation_id = ? AND status = 'ok'",
+                vec![text(operation_id)],
+                1,
+            ),
+        ));
+    }
     let reply = match batch::execute_host_batch(store, request(operation_id, statements)).await {
         Ok(reply) => reply,
         Err(err) => {
@@ -1399,6 +1412,9 @@ pub const MEMBER_CONTROLS_NAMESPACE: &str = "core.member_controls";
 /// Namespace of the library document that holds what the patrons aim to
 /// listen to together in a year.
 pub const LISTENING_GOAL_NAMESPACE: &str = "core.listening_goal";
+
+/// Namespace of the library document that names the theme the library uses.
+pub const THEME_NAMESPACE: &str = "core.theme";
 
 /// Namespace of the library document that says what patrons may see of each
 /// other.

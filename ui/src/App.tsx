@@ -31,6 +31,7 @@ import { bookFromPath, pathForBook, type BookRoute, type BookSeed } from "@/lib/
 import { BookNavContext } from "@/lib/bookNav";
 import { discoverSearchFromMeta } from "@/lib/catalogTitle";
 import { writeLibraryAddress } from "@/lib/libraryAddress";
+import { useLiveLibraryTheme } from "@/lib/libraryTheme";
 import { metaSearchQuery } from "@/lib/libraryWorks";
 import {
   bookHomeView,
@@ -238,6 +239,7 @@ function formatAuthRole(role?: AuthRole | string): string {
 export default function App() {
   const [auth, setAuth] = useState<AuthState>("loading");
   const [session, setSession] = useState<AuthSession | null>(null);
+  useLiveLibraryTheme(session !== null);
   const { setPreference: setThemePreference } = useTheme();
   // Store links the app builds itself follow the patron's member controls.
   useEffect(() => {

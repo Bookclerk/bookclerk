@@ -195,7 +195,8 @@ pub fn clerk_topic(topic: LiveTopic) -> Option<ClerkTopic> {
         | LiveTopic::Users
         | LiveTopic::Playback
         | LiveTopic::Notifications
-        | LiveTopic::Accounts => None,
+        | LiveTopic::Accounts
+        | LiveTopic::Theme => None,
     }
 }
 

@@ -93,6 +93,13 @@ enum Commands {
         /// Nested `plugins` verb, including dynamically discovered plugin ids.
         command: commands::plugins::PluginsCommand,
     },
+    /// The look of the web app and email: list the installed themes, use one,
+    /// or go back to the classic look.
+    Theme {
+        #[command(subcommand)]
+        /// Nested `theme` verb (list, use, reset).
+        command: commands::theme::ThemeCommand,
+    },
     /// Read or write configuration values.
     Config {
         #[command(subcommand)]
@@ -449,6 +456,7 @@ async fn run(cli: Cli, config: Config) -> anyhow::Result<()> {
         Commands::Discover { command } => commands::discover::run(&config, format, command).await,
         Commands::Integrations { command } => commands::integrations::run(command, &config).await,
         Commands::Plugins { command } => commands::plugins::run(command, &config, format).await,
+        Commands::Theme { command } => commands::theme::run(command, &config, format).await,
         Commands::Config { command } => commands::config_cmd::run(command, &config, format).await,
         Commands::Export { command } => commands::export_cmd::run(command, &config, format).await,
         Commands::Import { command } => commands::import_cmd::run(command, &config, format).await,

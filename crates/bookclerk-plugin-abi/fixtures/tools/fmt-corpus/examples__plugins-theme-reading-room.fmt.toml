@@ -1,0 +1,12 @@
+api_version = 3
+id = "theme_reading_room"
+name = "Reading Room"
+description = "Green baize, oak and brass, with a logo and square corners."
+version = "1.0.0"
+runtime = "data"
+
+[theme]
+file = "theme.json"
+
+[capabilities.network]
+mode = "deny"

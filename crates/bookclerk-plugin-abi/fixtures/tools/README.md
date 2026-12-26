@@ -42,6 +42,7 @@ implementations. Each SDK must accept the `valid-*` trees and reject
 | `logo-cases.json` | `logo` values with the classification (`remote` / `embedded` and the normalized value) or the exact error every SDK's checker must give |
 | `compat-date-cases.json` | `workerd.compatibility_date` values every SDK must accept (`valid`) or refuse (`invalid`) |
 | `manifest-cases.json` | Manifest validation cases, most breaking one rule and the `two rules:` cases breaking two, so the checkers must also run the rules in the host's order: `prelude` + (`top` or the case's own) + (`base_tables` or the case's own) + the case's `tables` is the manifest, and `error` is the exact message every SDK's checker gives (`null` when it is accepted) |
+| `theme-cases.json` | Theme documents (`theme.json` text, with the package's logo `files` in base64 and its `plugin_name` when a case needs them) with the exact error every SDK's theme check gives (`null` when accepted) |
 | `main-module-cases.json` | workerd main-module sources (`language` `js` or `python`, the manifest's `entrypoints`) with the exact error every SDK's author-model check gives (`null` when accepted); the module is named `index.js` or `main.py` in the message |
 
 Language-specific helpers (`sync-embed`, Python workerd flags) are covered in

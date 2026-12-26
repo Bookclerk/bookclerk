@@ -164,7 +164,7 @@ export function PlayerTimeline({
             key={mark.id}
             type="button"
             className={cn(
-              "absolute -ml-3 flex h-6 w-6 items-center justify-center rounded text-player-mark drop-shadow",
+              "absolute -ml-3 flex h-6 w-6 items-center justify-center rounded-sm text-player-mark drop-shadow",
               playerFocus,
               edge ? "-top-3.5" : "-top-0.5",
             )}

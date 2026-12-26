@@ -119,7 +119,7 @@ pub struct AddedVersion {
 }
 
 /// Maps a library error onto the host error type.
-fn lib(err: bookclerk_library::LibraryError) -> PluginError {
+pub(crate) fn lib(err: bookclerk_library::LibraryError) -> PluginError {
     use bookclerk_library::LibraryError;
     match err {
         LibraryError::Conflict(message) => PluginError::Conflict(message),
@@ -182,12 +182,22 @@ fn inspect_archive(
             .map_err(|err| PluginError::message(format!("archive has no plugin.toml: {err}")))?;
         let manifest = bookclerk_plugin_manifest::parse(&manifest_toml)
             .map_err(|err| PluginError::message(format!("plugin.toml: {err}")))?;
-        let executable = safe_join(&root, Path::new(&artifact.executable)).map_err(cat)?;
-        if !executable.is_file() {
-            return Err(PluginError::message(format!(
-                "archive is missing the executable `{}`",
-                artifact.executable
-            )));
+        if manifest.runs_guest() {
+            let executable = safe_join(&root, Path::new(&artifact.executable)).map_err(cat)?;
+            if artifact.executable.is_empty() || !executable.is_file() {
+                return Err(PluginError::message(format!(
+                    "archive is missing the executable `{}`",
+                    artifact.executable
+                )));
+            }
+        } else {
+            if !artifact.executable.is_empty() {
+                return Err(PluginError::message(format!(
+                    "the package names the executable `{}`, but a theme has nothing to run",
+                    artifact.executable
+                )));
+            }
+            packaged_theme(&root, &manifest)?;
         }
         let payload_root_sha256 = payload_root_sha256(&root).map_err(cat)?;
         Ok(Inspected {
@@ -645,7 +655,7 @@ fn materialize_blocking(
             )));
         }
         #[cfg(unix)]
-        {
+        if !artifact.executable.is_empty() {
             use std::os::unix::fs::PermissionsExt;
             let exe = safe_join(&root, Path::new(&artifact.executable)).map_err(cat)?;
             if exe.is_file() {
@@ -694,6 +704,49 @@ pub fn open_installed_plugin(root: &Path, version: &PluginVersion) -> Result<Dis
         &artifact.archive_sha256,
         grant,
     )
+}
+
+/// Whether `version` has a guest to run, and so capabilities to approve and
+/// an instance to configure. A theme has none.
+///
+/// # Errors
+///
+/// Returns an error when the recorded manifest does not parse.
+pub fn version_runs_guest(version: &PluginVersion) -> Result<bool> {
+    Ok(bookclerk_plugin_manifest::parse(&version.manifest_toml)?.runs_guest())
+}
+
+/// Whether an operator has nothing left to approve on `version`: its consent
+/// is recorded, or it is a theme and asks for none.
+///
+/// A manifest that does not parse counts as not approved.
+#[must_use]
+pub fn version_is_approved(version: &PluginVersion) -> bool {
+    !version.grant_json.trim().is_empty() || version_runs_guest(version).is_ok_and(|runs| !runs)
+}
+
+/// Reads and checks the theme of an unpacked theme package.
+///
+/// # Arguments
+///
+/// * `root` - The package's folder.
+/// * `manifest` - Its parsed `plugin.toml`.
+///
+/// # Errors
+///
+/// Returns an error when the package is not a theme, or its theme breaks a
+/// rule of the format.
+pub fn packaged_theme(root: &Path, manifest: &PluginManifest) -> Result<bookclerk_theme::Theme> {
+    let refuse =
+        |detail: String| PluginError::message(format!("theme `{}`: {detail}", manifest.id));
+    let theme = manifest
+        .theme
+        .as_ref()
+        .ok_or_else(|| refuse("the package has no [theme]".into()))?;
+    let name = manifest.name.as_deref().unwrap_or(&manifest.id);
+    bookclerk_theme::PackagedTheme::read(root, &theme.file, name)
+        .map(|packaged| packaged.theme)
+        .map_err(|err| refuse(err.to_string()))
 }
 
 /// The consent grant recorded on `version`.
@@ -905,8 +958,9 @@ pub struct InstalledVersion {
     pub created: bool,
     /// True when the version is the plugin's active version afterwards.
     pub active: bool,
-    /// The plugin's default instance.
-    pub instance: PluginInstance,
+    /// The plugin's default instance; `None` for a theme, which has nothing
+    /// to configure or run.
+    pub instance: Option<PluginInstance>,
 }
 
 /// The plugin key an install installs under.
@@ -1015,7 +1069,8 @@ pub async fn install_version(
     )
     .await?;
     let mut version = installed.version;
-    if version.grant_json.is_empty() {
+    let runs_guest = version_runs_guest(&version)?;
+    if runs_guest && version.grant_json.is_empty() {
         let carried = previous
             .as_ref()
             .filter(|p| !p.grant_json.is_empty())
@@ -1047,7 +1102,11 @@ pub async fn install_version(
             .map_err(lib)?;
         }
     }
-    let instance = enroll_version(store, actor, &version).await?;
+    let instance = if runs_guest {
+        Some(enroll_version(store, actor, &version).await?)
+    } else {
+        None
+    };
     let active = load_active_version(store, &key)
         .await
         .map_err(lib)?

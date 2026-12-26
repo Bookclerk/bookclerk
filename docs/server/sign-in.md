@@ -909,7 +909,9 @@ unlinked identity, or `operator`).
 ## Appearance
 
 The web app is designed in light; dark is an adaptation of the same ink,
-teal, brick and parchment palette.
+teal, brick and parchment palette. An administrator can give the whole
+library [another look](look.md); each patron's choice between light and dark
+below stays their own.
 
 - The theme is `system` (the default), `light` or `dark`.
 - **System** follows `prefers-color-scheme`. It uses light unless the OS
@@ -1194,7 +1196,7 @@ See [Libraries and branches](branches.md).
 The web app keeps one WebSocket open: `GET /api/live`, subprotocol
 `bookclerk-live.v1`. It names topics whose data changed: `library`,
 `jobs`, `deliveries`, `nodes`, `config`, `consents`, `libraries`,
-`users`, `discover`, `playback`, `notifications` and `accounts`. Status,
+`users`, `discover`, `playback`, `notifications`, `accounts` and `theme`. Status,
 Library, Discover, Accounts, the patron and branch pages in Settings and the
 notification bell re-read their data when told.
 

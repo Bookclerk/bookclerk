@@ -211,7 +211,7 @@ Settings is a list of pages in four groups. You see the ones you can use:
 | --- | --- | --- |
 | You | **Your account**, **Devices and apps**, **Other libraries** | Everyone |
 | Patrons | **All patrons**, **What patrons can do**, **Signing in** | Administrators, Owners and the operator |
-| Library | **Getting books**, **Files and names**, **Branches** | The operator; **Branches** also for Owners and people who own a branch |
+| Library | **Getting books**, **Files and names**, **Look**, **Branches** | The operator; **Look** also for Administrators and Owners; **Branches** also for Owners and people who own a branch |
 | Server | **Plugins**, **Address and safety**, **Problem reports** | The operator |
 
 - Not sure where something is? Type it in **Find a setting** at the top of

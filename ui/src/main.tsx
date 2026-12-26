@@ -3,7 +3,10 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import { ThemeProvider } from "@/components/ThemeProvider";
+import { refreshLibraryTheme } from "@/lib/libraryTheme";
 import "./index.css";
+
+void refreshLibraryTheme();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

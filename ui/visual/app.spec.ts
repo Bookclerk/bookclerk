@@ -318,6 +318,28 @@ const PAGES: AppPage[] = [
     },
   },
   { name: "settings-patron", viewer: "owner", path: "/settings/patrons/3" },
+  { name: "settings-look", viewer: "owner", path: "/settings/look" },
+  // The example themes: what a chosen look does to pages of each kind.
+  {
+    name: "settings-look-reading-room",
+    viewer: "owner",
+    path: "/settings/look",
+    scenario: "theme-reading-room",
+  },
+  {
+    name: "library-reading-room",
+    viewer: "owner",
+    path: "/library",
+    scenario: "theme-reading-room",
+  },
+  { name: "library-harbor", viewer: "owner", path: "/library", scenario: "theme-harbor" },
+  {
+    name: "sign-in-reading-room",
+    viewer: "signed-out",
+    path: "/",
+    scenario: "theme-reading-room",
+  },
+  { name: "sign-in-harbor", viewer: "signed-out", path: "/", scenario: "theme-harbor" },
   { name: "settings-rules", viewer: "owner", path: "/settings/rules" },
   { name: "settings-sign-in", viewer: "owner", path: "/settings/signin" },
   {

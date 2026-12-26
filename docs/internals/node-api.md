@@ -121,13 +121,13 @@ topic names only (`library`, `jobs`, `deliveries`, `nodes`, `config`,
   page cannot open it.
 - **Session.** The operator, or a signed-in user. The operator hears every
   topic; an Owner or Administrator hears `library`, `jobs`, `deliveries`,
-  `nodes`, `users`, `discover`, `playback`, `notifications` and
-  `accounts`; anyone else hears `library`, `nodes`, `discover`,
-  `playback`, `notifications` and `accounts`. `discover` says only that someone's stored shelves
+  `nodes`, `users`, `discover`, `playback`, `notifications`,
+  `accounts` and `theme`; anyone else hears `library`, `nodes`, `discover`,
+  `playback`, `notifications`, `accounts` and `theme`. `discover` says only that someone's stored shelves
   changed, `playback` only that someone's progress or bookmarks did, and
   `notifications` only that someone's inbox did, `accounts` only that a
   store account was linked or revoked or a store sign-in ended; each page
-  re-reads its own. The
+  re-reads its own. `theme` says the library's look changed. The
   session is re-checked every 30 s, and a signed-out user's socket closes
   with 4401.
 - Changes are found by reading revisions from the shared database every

@@ -1,0 +1,282 @@
+{
+  "classic": {
+    "css": "/* The classic look. */\n",
+    "document": {
+      "corners": "rounded",
+      "dark": {
+        "accent": "#5aa8a2",
+        "accentText": "#7cc4be",
+        "attention": "#e06a52",
+        "attentionOnText": "#a33b28",
+        "attentionText": "#ec8a75",
+        "bar": "#182430",
+        "card": "#1f2d3a",
+        "cardInset": "#283746",
+        "control": "#2b3a49",
+        "page": "#121c26",
+        "panel": "#1a2834",
+        "panelStrong": "#243240",
+        "scrim": "#000000",
+        "scrimOpacity": 72,
+        "text": "#f3e5c6",
+        "textSoft": "#d4c4a0"
+      },
+      "email": {
+        "accent": "#c84a34",
+        "body": [
+          "Source Sans 3",
+          "-apple-system",
+          "BlinkMacSystemFont",
+          "Segoe UI",
+          "Roboto",
+          "Helvetica",
+          "Arial",
+          "sans-serif"
+        ],
+        "buttonBackground": "#0b3553",
+        "buttonText": "#fbf7ee",
+        "card": "#fffdf7",
+        "heading": [
+          "Literata",
+          "Georgia",
+          "Times New Roman",
+          "serif"
+        ],
+        "line": "#e7d3ac",
+        "mutedText": "#4a5d6b",
+        "page": "#fbf7ee",
+        "panel": "#f3e5c6",
+        "text": "#0b3553"
+      },
+      "light": {
+        "accent": "#3d7f7a",
+        "accentText": "#2a635e",
+        "attention": "#c84a34",
+        "attentionOnText": "#ec8a6f",
+        "attentionText": "#a33b28",
+        "bar": "#fffefa",
+        "card": "#fffefa",
+        "cardInset": "#f6f1e4",
+        "control": "#fffefa",
+        "page": "#fbf7ee",
+        "panel": "#f3e5c6",
+        "panelStrong": "#e7d3ac",
+        "scrim": "#0b3553",
+        "scrimOpacity": 40,
+        "text": "#0b3553",
+        "textSoft": "#1a4a6b"
+      },
+      "name": "Bookclerk classic",
+      "player": {
+        "accent": "#ec8a6f",
+        "bar": "#17222d",
+        "mark": "#f4c95d",
+        "page": "#0d1620",
+        "panel": "#1d2a37",
+        "text": "#fbf7ee",
+        "textSoft": "#d9d3c4"
+      },
+      "schemaVersion": 1,
+      "spacing": "comfortable",
+      "typography": {
+        "body": [
+          "Source Sans 3",
+          "Segoe UI",
+          "Candara",
+          "sans-serif"
+        ],
+        "heading": [
+          "Literata",
+          "Iowan Old Style",
+          "Palatino Linotype",
+          "Palatino",
+          "serif"
+        ]
+      }
+    },
+    "revision": "f39389e4a21f67a1648d3c58b2ed123e2e504dbc2f4eacdeff0236af4f464f28"
+  },
+  "harbor": {
+    "css": ":root:root {\n  --color-paper: #f2f6fa;\n  --color-bar: #ffffff;\n  --color-card: #ffffff;\n  --color-card-mid: #eaf1f7;\n  --color-card-strong: #ffffff;\n  --color-parchment: #dbe7f1;\n  --color-fold: #bfd3e4;\n  --color-ink: #14283c;\n  --color-ink-soft: #2b445c;\n  --color-teal: #1f6fae;\n  --color-teal-text: #175585;\n  --color-brick: #c2413b;\n  --color-brick-text: #9e2f2a;\n  --color-brick-on-ink: #f2938c;\n  --color-scrim: color-mix(in srgb, #0d1b2a 40%, transparent);\n  --color-player: #0a1119;\n  --color-player-bar: #121d29;\n  --color-player-panel: #192737;\n  --color-player-text: #f2f6fa;\n  --color-player-dim: #c9d5e0;\n  --color-player-accent: #86c1ee;\n  --color-player-mark: #ffd166;\n  --font-display: 'Source Sans 3', 'Source Sans 3 Fallback', 'Segoe UI', sans-serif;\n  --font-sans: 'Source Sans 3', 'Source Sans 3 Fallback', 'Segoe UI', sans-serif;\n  --radius-xs: 0.187rem;\n  --radius-sm: 0.375rem;\n  --radius-md: 0.562rem;\n  --radius-lg: 0.75rem;\n  --radius-xl: 1.125rem;\n  --radius-2xl: 1.5rem;\n  --radius-3xl: 2.25rem;\n  --spacing: 0.265rem;\n}\n:root:root.dark {\n  --color-paper: #0f1822;\n  --color-bar: #15212e;\n  --color-card: #1a2938;\n  --color-card-mid: #223446;\n  --color-card-strong: #263a4e;\n  --color-parchment: #172533;\n  --color-fold: #22364a;\n  --color-ink: #e6eef6;\n  --color-ink-soft: #b9cadb;\n  --color-teal: #5aa6de;\n  --color-teal-text: #86c1ee;\n  --color-brick: #e8756d;\n  --color-brick-text: #f59a92;\n  --color-brick-on-ink: #a83a33;\n  --color-scrim: color-mix(in srgb, #000000 72%, transparent);\n}\n",
+    "document": {
+      "corners": "round",
+      "dark": {
+        "accent": "#5aa6de",
+        "accentText": "#86c1ee",
+        "attention": "#e8756d",
+        "attentionOnText": "#a83a33",
+        "attentionText": "#f59a92",
+        "bar": "#15212e",
+        "card": "#1a2938",
+        "cardInset": "#223446",
+        "control": "#263a4e",
+        "page": "#0f1822",
+        "panel": "#172533",
+        "panelStrong": "#22364a",
+        "scrim": "#000000",
+        "scrimOpacity": 72,
+        "text": "#e6eef6",
+        "textSoft": "#b9cadb"
+      },
+      "email": {
+        "accent": "#175585",
+        "body": [
+          "Helvetica",
+          "Arial",
+          "sans-serif"
+        ],
+        "buttonBackground": "#175585",
+        "buttonText": "#ffffff",
+        "card": "#ffffff",
+        "heading": [
+          "Helvetica",
+          "Arial",
+          "sans-serif"
+        ],
+        "line": "#bfd3e4",
+        "mutedText": "#4b6075",
+        "page": "#f2f6fa",
+        "panel": "#dbe7f1",
+        "text": "#14283c"
+      },
+      "light": {
+        "accent": "#1f6fae",
+        "accentText": "#175585",
+        "attention": "#c2413b",
+        "attentionOnText": "#f2938c",
+        "attentionText": "#9e2f2a",
+        "bar": "#ffffff",
+        "card": "#ffffff",
+        "cardInset": "#eaf1f7",
+        "control": "#ffffff",
+        "page": "#f2f6fa",
+        "panel": "#dbe7f1",
+        "panelStrong": "#bfd3e4",
+        "scrim": "#0d1b2a",
+        "scrimOpacity": 40,
+        "text": "#14283c",
+        "textSoft": "#2b445c"
+      },
+      "name": "Harbor",
+      "player": {
+        "accent": "#86c1ee",
+        "bar": "#121d29",
+        "mark": "#ffd166",
+        "page": "#0a1119",
+        "panel": "#192737",
+        "text": "#f2f6fa",
+        "textSoft": "#c9d5e0"
+      },
+      "schemaVersion": 1,
+      "spacing": "roomy",
+      "typography": {
+        "body": [
+          "Source Sans 3",
+          "Segoe UI",
+          "sans-serif"
+        ],
+        "heading": [
+          "Source Sans 3",
+          "Segoe UI",
+          "sans-serif"
+        ]
+      }
+    },
+    "revision": "930e8887623805ff952e8bd996308765ebd7d2f6c9d4be41f09b214d30e5f8c3"
+  },
+  "readingRoom": {
+    "css": ":root:root {\n  --color-paper: #f4f1e6;\n  --color-bar: #fbf9f1;\n  --color-card: #fdfcf6;\n  --color-card-mid: #efeadb;\n  --color-card-strong: #fdfcf6;\n  --color-parchment: #e3e6d3;\n  --color-fold: #cdd4ba;\n  --color-ink: #1d3329;\n  --color-ink-soft: #31493d;\n  --color-teal: #7a5c1e;\n  --color-teal-text: #634a16;\n  --color-brick: #a8402c;\n  --color-brick-text: #8c3221;\n  --color-brick-on-ink: #e8a36c;\n  --color-scrim: color-mix(in srgb, #14241d 40%, transparent);\n  --color-player: #0d1813;\n  --color-player-bar: #16261e;\n  --color-player-panel: #1c3027;\n  --color-player-text: #f4f1e6;\n  --color-player-dim: #d3cdb6;\n  --color-player-accent: #dbb469;\n  --color-player-mark: #f0967b;\n  --font-display: Literata, 'Literata Fallback', 'Iowan Old Style', Palatino, serif;\n  --font-sans: Literata, 'Literata Fallback', 'Iowan Old Style', Palatino, serif;\n  --radius-xs: 0;\n  --radius-sm: 0;\n  --radius-md: 0;\n  --radius-lg: 0;\n  --radius-xl: 0;\n  --radius-2xl: 0;\n  --radius-3xl: 0;\n  --spacing: 0.25rem;\n}\n:root:root.dark {\n  --color-paper: #12201a;\n  --color-bar: #182a22;\n  --color-card: #1d3229;\n  --color-card-mid: #253d32;\n  --color-card-strong: #294437;\n  --color-parchment: #1a2e25;\n  --color-fold: #264034;\n  --color-ink: #efe8d2;\n  --color-ink-soft: #cfc6a8;\n  --color-teal: #c79a45;\n  --color-teal-text: #dbb469;\n  --color-brick: #e07a5c;\n  --color-brick-text: #f0967b;\n  --color-brick-on-ink: #9c3a26;\n  --color-scrim: color-mix(in srgb, #000000 72%, transparent);\n}\n",
+    "document": {
+      "corners": "square",
+      "dark": {
+        "accent": "#c79a45",
+        "accentText": "#dbb469",
+        "attention": "#e07a5c",
+        "attentionOnText": "#9c3a26",
+        "attentionText": "#f0967b",
+        "bar": "#182a22",
+        "card": "#1d3229",
+        "cardInset": "#253d32",
+        "control": "#294437",
+        "page": "#12201a",
+        "panel": "#1a2e25",
+        "panelStrong": "#264034",
+        "scrim": "#000000",
+        "scrimOpacity": 72,
+        "text": "#efe8d2",
+        "textSoft": "#cfc6a8"
+      },
+      "email": {
+        "accent": "#8c3221",
+        "body": [
+          "Georgia",
+          "Times New Roman",
+          "serif"
+        ],
+        "buttonBackground": "#1d3329",
+        "buttonText": "#f4f1e6",
+        "card": "#fdfcf6",
+        "heading": [
+          "Georgia",
+          "Times New Roman",
+          "serif"
+        ],
+        "line": "#cdd4ba",
+        "mutedText": "#4c6156",
+        "page": "#f4f1e6",
+        "panel": "#e3e6d3",
+        "text": "#1d3329"
+      },
+      "light": {
+        "accent": "#7a5c1e",
+        "accentText": "#634a16",
+        "attention": "#a8402c",
+        "attentionOnText": "#e8a36c",
+        "attentionText": "#8c3221",
+        "bar": "#fbf9f1",
+        "card": "#fdfcf6",
+        "cardInset": "#efeadb",
+        "control": "#fdfcf6",
+        "page": "#f4f1e6",
+        "panel": "#e3e6d3",
+        "panelStrong": "#cdd4ba",
+        "scrim": "#14241d",
+        "scrimOpacity": 40,
+        "text": "#1d3329",
+        "textSoft": "#31493d"
+      },
+      "logos": {
+        "alt": "Reading Room",
+        "dark": "d4b3395afa9b1663cbf5ed8f52693232d3d291917c34e8664db99bf00c69e1b0",
+        "light": "217a77b690da9ed377fbaa4a737d35395735092ab6e76cb51f3880a830cbfca5"
+      },
+      "name": "Reading Room",
+      "player": {
+        "accent": "#dbb469",
+        "bar": "#16261e",
+        "mark": "#f0967b",
+        "page": "#0d1813",
+        "panel": "#1c3027",
+        "text": "#f4f1e6",
+        "textSoft": "#d3cdb6"
+      },
+      "schemaVersion": 1,
+      "spacing": "comfortable",
+      "typography": {
+        "body": [
+          "Literata",
+          "Iowan Old Style",
+          "Palatino",
+          "serif"
+        ],
+        "heading": [
+          "Literata",
+          "Iowan Old Style",
+          "Palatino",
+          "serif"
+        ]
+      }
+    },
+    "revision": "8c4aa1976631f446400ab048f563bfbc09b7af6415a81da7e81c1aaa400773a9"
+  }
+}

@@ -36,7 +36,7 @@ function Readers({ patrons }: { patrons: PatronReviews }) {
         <button
           type="button"
           disabled={saving}
-          className="-mx-1 min-h-10 rounded px-1 font-semibold text-teal-text underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-teal disabled:opacity-50"
+          className="-mx-1 min-h-10 rounded-sm px-1 font-semibold text-teal-text underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-teal disabled:opacity-50"
           onClick={() => {
             setSaving(true);
             setFailed(false);

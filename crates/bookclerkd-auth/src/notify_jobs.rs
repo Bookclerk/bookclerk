@@ -312,6 +312,8 @@ async fn send_params(state: &AppState, work: &SendWork) -> NotifySendParams {
     NotifySendParams {
         message,
         destination,
+        theme: bookclerk_control_plane::current_message_theme(&state.library_snapshot().await)
+            .await,
     }
 }
 

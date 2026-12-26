@@ -2149,6 +2149,129 @@
       "top": "runtime = \"workerd\"\nentrypoints = [\"metadata\"]\n",
       "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\n[source_ids]\neditions = [\"l0\", \"l1\", \"l2\", \"l3\", \"l4\", \"l5\", \"l6\", \"l7\", \"l8\", \"l9\", \"l10\", \"l11\", \"l12\", \"l13\", \"l14\", \"l15\", \"l16\", \"l17\", \"l18\", \"l19\", \"l20\", \"l21\", \"l22\", \"l23\", \"l24\", \"l25\", \"l26\", \"l27\", \"l28\", \"l29\", \"l30\", \"l31\", \"l32\"]\n",
       "error": "plugin.toml: `[source_ids].editions` lists 33 labels; max is 32"
+    },
+    {
+      "name": "theme package",
+      "top": "runtime = \"data\"\n",
+      "base_tables": "[capabilities.network]\nmode = \"deny\"\n",
+      "tables": "[theme]\nfile = \"theme.json\"\n",
+      "error": null
+    },
+    {
+      "name": "theme in a folder",
+      "top": "runtime = \"data\"\n",
+      "base_tables": "[capabilities.network]\nmode = \"deny\"\n",
+      "tables": "[theme]\nfile = \"art/night-1.json\"\n",
+      "error": null
+    },
+    {
+      "name": "theme on a plugin with a guest",
+      "tables": "[theme]\nfile = \"theme.json\"\n",
+      "error": "plugin.toml: `[theme]` needs runtime = \"data\""
+    },
+    {
+      "name": "data runtime without a theme",
+      "top": "runtime = \"data\"\n",
+      "base_tables": "[capabilities.network]\nmode = \"deny\"\n",
+      "error": "plugin.toml: `[theme]` is required when runtime = \"data\""
+    },
+    {
+      "name": "theme file ../theme.json",
+      "top": "runtime = \"data\"\n",
+      "base_tables": "[capabilities.network]\nmode = \"deny\"\n",
+      "tables": "[theme]\nfile = \"../theme.json\"\n",
+      "error": "plugin.toml: `[theme].file` must be the relative path of a .json file in the package"
+    },
+    {
+      "name": "theme file /theme.json",
+      "top": "runtime = \"data\"\n",
+      "base_tables": "[capabilities.network]\nmode = \"deny\"\n",
+      "tables": "[theme]\nfile = \"/theme.json\"\n",
+      "error": "plugin.toml: `[theme].file` must be the relative path of a .json file in the package"
+    },
+    {
+      "name": "theme file a//b.json",
+      "top": "runtime = \"data\"\n",
+      "base_tables": "[capabilities.network]\nmode = \"deny\"\n",
+      "tables": "[theme]\nfile = \"a//b.json\"\n",
+      "error": "plugin.toml: `[theme].file` must be the relative path of a .json file in the package"
+    },
+    {
+      "name": "theme file .hidden.json",
+      "top": "runtime = \"data\"\n",
+      "base_tables": "[capabilities.network]\nmode = \"deny\"\n",
+      "tables": "[theme]\nfile = \".hidden.json\"\n",
+      "error": "plugin.toml: `[theme].file` must be the relative path of a .json file in the package"
+    },
+    {
+      "name": "theme file theme.toml",
+      "top": "runtime = \"data\"\n",
+      "base_tables": "[capabilities.network]\nmode = \"deny\"\n",
+      "tables": "[theme]\nfile = \"theme.toml\"\n",
+      "error": "plugin.toml: `[theme].file` must be the relative path of a .json file in the package"
+    },
+    {
+      "name": "theme file with a backslash",
+      "top": "runtime = \"data\"\n",
+      "base_tables": "[capabilities.network]\nmode = \"deny\"\n",
+      "tables": "[theme]\nfile = \"a\\\\b.json\"\n",
+      "error": "plugin.toml: `[theme].file` must be the relative path of a .json file in the package"
+    },
+    {
+      "name": "theme file theme.json/",
+      "top": "runtime = \"data\"\n",
+      "base_tables": "[capabilities.network]\nmode = \"deny\"\n",
+      "tables": "[theme]\nfile = \"theme.json/\"\n",
+      "error": "plugin.toml: `[theme].file` must be the relative path of a .json file in the package"
+    },
+    {
+      "name": "theme file a/../b.json",
+      "top": "runtime = \"data\"\n",
+      "base_tables": "[capabilities.network]\nmode = \"deny\"\n",
+      "tables": "[theme]\nfile = \"a/../b.json\"\n",
+      "error": "plugin.toml: `[theme].file` must be the relative path of a .json file in the package"
+    },
+    {
+      "name": "theme with a command",
+      "top": "runtime = \"data\"\ncommand = \"./x\"\n",
+      "base_tables": "[capabilities.network]\nmode = \"deny\"\n",
+      "tables": "[theme]\nfile = \"theme.json\"\n",
+      "error": "plugin.toml: `command` is not allowed when runtime = \"data\" (a theme has no code, settings or bindings)"
+    },
+    {
+      "name": "theme with an entrypoint",
+      "top": "runtime = \"data\"\nentrypoints = [\"cli\"]\n",
+      "base_tables": "[capabilities.network]\nmode = \"deny\"\n",
+      "tables": "[theme]\nfile = \"theme.json\"\n",
+      "error": "plugin.toml: `entrypoints` is not allowed when runtime = \"data\" (a theme has no code, settings or bindings)"
+    },
+    {
+      "name": "theme with settings",
+      "top": "runtime = \"data\"\n",
+      "base_tables": "[capabilities.network]\nmode = \"deny\"\n",
+      "tables": "[theme]\nfile = \"theme.json\"\n[vars]\n[[settings]]\nkey = \"k\"\ntype = \"string\"\n",
+      "error": "plugin.toml: `settings` is not allowed when runtime = \"data\" (a theme has no code, settings or bindings)"
+    },
+    {
+      "name": "theme with a workerd table",
+      "top": "runtime = \"data\"\n",
+      "base_tables": "[capabilities.network]\nmode = \"deny\"\n",
+      "tables": "[theme]\nfile = \"theme.json\"\n[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n",
+      "error": "plugin.toml: `workerd` is not allowed when runtime = \"data\" (a theme has no code, settings or bindings)"
+    },
+    {
+      "name": "theme with network access",
+      "top": "runtime = \"data\"\n",
+      "base_tables": "[capabilities.network]\nmode = \"outbound\"\n",
+      "tables": "[theme]\nfile = \"theme.json\"\n",
+      "error": "plugin.toml: `[capabilities]` may only say network.mode = \"deny\" when runtime = \"data\""
+    },
+    {
+      "name": "theme with host files",
+      "top": "runtime = \"data\"\n",
+      "base_tables": "[capabilities.network]\nmode = \"deny\"\n",
+      "tables": "[theme]\nfile = \"theme.json\"\n[capabilities.host_files]\npaths = [\"~/.x\"]\nreason = \"r\"\n",
+      "error": "plugin.toml: `[capabilities]` may only say network.mode = \"deny\" when runtime = \"data\""
     }
   ]
 }

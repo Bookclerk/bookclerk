@@ -1,0 +1,54 @@
+/* Generated from crates/bookclerk-theme/src/classic.json. Do not edit;
+   run `UPDATE_THEME=1 cargo test -p bookclerk-theme`. */
+@theme {
+  --color-paper: #fbf7ee;
+  --color-bar: #fffefa;
+  --color-card: #fffefa;
+  --color-card-mid: #f6f1e4;
+  --color-card-strong: #fffefa;
+  --color-parchment: #f3e5c6;
+  --color-fold: #e7d3ac;
+  --color-ink: #0b3553;
+  --color-ink-soft: #1a4a6b;
+  --color-teal: #3d7f7a;
+  --color-teal-text: #2a635e;
+  --color-brick: #c84a34;
+  --color-brick-text: #a33b28;
+  --color-brick-on-ink: #ec8a6f;
+  --color-scrim: color-mix(in srgb, #0b3553 40%, transparent);
+  --color-player: #0d1620;
+  --color-player-bar: #17222d;
+  --color-player-panel: #1d2a37;
+  --color-player-text: #fbf7ee;
+  --color-player-dim: #d9d3c4;
+  --color-player-accent: #ec8a6f;
+  --color-player-mark: #f4c95d;
+  --font-display: Literata, 'Literata Fallback', 'Iowan Old Style', 'Palatino Linotype', Palatino, serif;
+  --font-sans: 'Source Sans 3', 'Source Sans 3 Fallback', 'Segoe UI', Candara, sans-serif;
+  --radius-xs: 0.125rem;
+  --radius-sm: 0.25rem;
+  --radius-md: 0.375rem;
+  --radius-lg: 0.5rem;
+  --radius-xl: 0.75rem;
+  --radius-2xl: 1rem;
+  --radius-3xl: 1.5rem;
+  --spacing: 0.25rem;
+}
+
+html.dark {
+  --color-paper: #121c26;
+  --color-bar: #182430;
+  --color-card: #1f2d3a;
+  --color-card-mid: #283746;
+  --color-card-strong: #2b3a49;
+  --color-parchment: #1a2834;
+  --color-fold: #243240;
+  --color-ink: #f3e5c6;
+  --color-ink-soft: #d4c4a0;
+  --color-teal: #5aa8a2;
+  --color-teal-text: #7cc4be;
+  --color-brick: #e06a52;
+  --color-brick-text: #ec8a75;
+  --color-brick-on-ink: #a33b28;
+  --color-scrim: color-mix(in srgb, #000000 72%, transparent);
+}

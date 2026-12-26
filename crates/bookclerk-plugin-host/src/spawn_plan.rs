@@ -86,10 +86,14 @@ impl GuestRuntimeKind {
     }
 
     /// Runtime kind a manifest resolves to under `transport`.
+    ///
+    /// A data package never gets here with anything to run
+    /// ([`SpawnPlan::resolve_with`] refuses it); it counts as an isolate, the
+    /// stricter answer to both questions asked of a kind.
     #[must_use]
     pub fn for_manifest(runtime: PluginRuntimeKind, transport: SpawnTransport) -> Self {
         match (runtime, transport) {
-            (PluginRuntimeKind::Workerd, _) => Self::Workerd,
+            (PluginRuntimeKind::Workerd | PluginRuntimeKind::Data, _) => Self::Workerd,
             (PluginRuntimeKind::Native, SpawnTransport::WorkerdFrontDoor) => {
                 Self::NativeBehindWorkerd
             }
@@ -203,6 +207,11 @@ impl SpawnPlan {
         locate: impl FnOnce() -> Result<WorkerdFrontDoor>,
     ) -> Result<Self> {
         let id = &plugin.manifest.id;
+        if !plugin.manifest.runs_guest() {
+            return Err(PluginError::message(format!(
+                "plugin `{id}` is a theme: it has nothing to run"
+            )));
+        }
         let runtime = GuestRuntimeKind::for_manifest(plugin.manifest.runtime, transport);
         match runtime {
             GuestRuntimeKind::NativeDirect => Ok(Self {

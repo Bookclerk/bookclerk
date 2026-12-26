@@ -352,6 +352,8 @@ export type {
   NotifyDestinationKind,
   NotifyRaiseParams,
   NotifyRaised,
+  MessageTheme,
+  MessageThemeLogo,
   NotifySendParams,
   NotifySent,
   NotifyValidateParams,

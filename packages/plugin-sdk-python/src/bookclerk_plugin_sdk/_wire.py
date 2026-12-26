@@ -6348,22 +6348,88 @@ _notify_destination_codec = _Codec(1, 2, _write_notify_destination, _read_notify
 """Wire codec for ``NotifyDestination`` (1 data words, 2 pointers)."""
 
 
+def _write_message_theme_logo(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_data(0, v["png"])
+    s.set_u16(0, v["width"])
+    s.set_u16(1, v["height"])
+    s.set_text(1, v["alt"])
+
+
+def _read_message_theme_logo(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "png": s.get_data(0),
+        "width": s.get_u16(0),
+        "height": s.get_u16(1),
+        "alt": s.get_text(1),
+    }
+
+
+_message_theme_logo_codec = _Codec(1, 2, _write_message_theme_logo, _read_message_theme_logo)
+"""Wire codec for ``MessageThemeLogo`` (1 data words, 2 pointers)."""
+
+
+def _write_message_theme(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["revision"])
+    s.set_text(1, v["name"])
+    s.set_text(2, v["page"])
+    s.set_text(3, v["card"])
+    s.set_text(4, v["panel"])
+    s.set_text(5, v["text"])
+    s.set_text(6, v["mutedText"])
+    s.set_text(7, v["accent"])
+    s.set_text(8, v["line"])
+    s.set_text(9, v["buttonBackground"])
+    s.set_text(10, v["buttonText"])
+    s.set_text(11, v["headingFont"])
+    s.set_text(12, v["bodyFont"])
+    s.set_u16(0, v["cornerRadiusPx"])
+    if v.get("logo") is not None:
+        _message_theme_logo_codec.write(s.init_struct(13, 1, 2), v["logo"], caps)
+
+
+def _read_message_theme(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "revision": s.get_text(0),
+        "name": s.get_text(1),
+        "page": s.get_text(2),
+        "card": s.get_text(3),
+        "panel": s.get_text(4),
+        "text": s.get_text(5),
+        "mutedText": s.get_text(6),
+        "accent": s.get_text(7),
+        "line": s.get_text(8),
+        "buttonBackground": s.get_text(9),
+        "buttonText": s.get_text(10),
+        "headingFont": s.get_text(11),
+        "bodyFont": s.get_text(12),
+        "cornerRadiusPx": s.get_u16(0),
+        "logo": _message_theme_logo_codec.read(s.get_struct(13, 1, 2), caps),
+    }
+
+
+_message_theme_codec = _Codec(1, 14, _write_message_theme, _read_message_theme)
+"""Wire codec for ``MessageTheme`` (1 data words, 14 pointers)."""
+
+
 def _write_notify_send_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("message") is not None:
         _notification_message_codec.write(s.init_struct(0, 1, 12), v["message"], caps)
     if v.get("destination") is not None:
         _notify_destination_codec.write(s.init_struct(1, 1, 2), v["destination"], caps)
+    if v.get("theme") is not None:
+        _message_theme_codec.write(s.init_struct(2, 1, 14), v["theme"], caps)
 
 
 def _read_notify_send_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "message": _notification_message_codec.read(s.get_struct(0, 1, 12), caps),
         "destination": _notify_destination_codec.read(s.get_struct(1, 1, 2), caps),
+        "theme": _message_theme_codec.read(s.get_struct(2, 1, 14), caps),
     }
 
 
-_notify_send_params_codec = _Codec(0, 2, _write_notify_send_params, _read_notify_send_params)
-"""Wire codec for ``NotifySendParams`` (0 data words, 2 pointers)."""
+_notify_send_params_codec = _Codec(0, 3, _write_notify_send_params, _read_notify_send_params)
+"""Wire codec for ``NotifySendParams`` (0 data words, 3 pointers)."""
 
 
 def _write_notify_sent(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -6471,16 +6537,19 @@ _notify_validate_reply_codec = _Codec(1, 1, _write_notify_validate_reply, _read_
 def _write_notify_deliverability_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("message") is not None:
         _notification_message_codec.write(s.init_struct(0, 1, 12), v["message"], caps)
+    if v.get("theme") is not None:
+        _message_theme_codec.write(s.init_struct(1, 1, 14), v["theme"], caps)
 
 
 def _read_notify_deliverability_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "message": _notification_message_codec.read(s.get_struct(0, 1, 12), caps),
+        "theme": _message_theme_codec.read(s.get_struct(1, 1, 14), caps),
     }
 
 
-_notify_deliverability_params_codec = _Codec(0, 1, _write_notify_deliverability_params, _read_notify_deliverability_params)
-"""Wire codec for ``NotifyDeliverabilityParams`` (0 data words, 1 pointers)."""
+_notify_deliverability_params_codec = _Codec(0, 2, _write_notify_deliverability_params, _read_notify_deliverability_params)
+"""Wire codec for ``NotifyDeliverabilityParams`` (0 data words, 2 pointers)."""
 
 
 def _write_notify_deliverability_check(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -15254,12 +15323,12 @@ _notifier_health_results_codec = _Codec(0, 1, _write_notifier_health_results, _r
 
 def _write_notifier_send_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("params") is not None:
-        _notify_send_params_codec.write(s.init_struct(0, 0, 2), v["params"], caps)
+        _notify_send_params_codec.write(s.init_struct(0, 0, 3), v["params"], caps)
 
 
 def _read_notifier_send_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "params": _notify_send_params_codec.read(s.get_struct(0, 0, 2), caps),
+        "params": _notify_send_params_codec.read(s.get_struct(0, 0, 3), caps),
     }
 
 
@@ -15314,12 +15383,12 @@ _notifier_validate_destination_results_codec = _Codec(0, 1, _write_notifier_vali
 
 def _write_notifier_check_deliverability_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("params") is not None:
-        _notify_deliverability_params_codec.write(s.init_struct(0, 0, 1), v["params"], caps)
+        _notify_deliverability_params_codec.write(s.init_struct(0, 0, 2), v["params"], caps)
 
 
 def _read_notifier_check_deliverability_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "params": _notify_deliverability_params_codec.read(s.get_struct(0, 0, 1), caps),
+        "params": _notify_deliverability_params_codec.read(s.get_struct(0, 0, 2), caps),
     }
 
 

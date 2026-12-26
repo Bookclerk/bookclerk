@@ -7,11 +7,11 @@ export type ResolvedTheme = "light" | "dark";
 /** `localStorage` key for the anonymous / last-applied theme preference. */
 export const THEME_STORAGE_KEY = "bookclerk-theme";
 
-/** Browser chrome color while the SPA is in the designed light theme. */
-export const THEME_COLOR_LIGHT = "#0B3553";
-
-/** Browser chrome color while the SPA is in the adapted dark theme. */
-export const THEME_COLOR_DARK = "#121c26";
+/** The style variable the browser's own bars take their colour from. */
+const CHROME_COLOR: Record<ResolvedTheme, string> = {
+  light: "--color-ink",
+  dark: "--color-paper",
+};
 
 /**
  * Maps an unknown value onto a stored theme preference.
@@ -96,8 +96,17 @@ export function applyResolvedTheme(resolved: ResolvedTheme): void {
   const root = document.documentElement;
   root.classList.toggle("dark", resolved === "dark");
   root.style.colorScheme = resolved;
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) {
-    meta.setAttribute("content", resolved === "dark" ? THEME_COLOR_DARK : THEME_COLOR_LIGHT);
-  }
+  colorBrowserChrome();
+}
+
+/**
+ * Gives the browser's own bars (the `theme-color` meta tag) the colour of the
+ * library's look in the appearance on show. Call it again once the look's
+ * style sheet has changed.
+ */
+export function colorBrowserChrome(): void {
+  const root = document.documentElement;
+  const resolved = root.classList.contains("dark") ? "dark" : "light";
+  const color = getComputedStyle(root).getPropertyValue(CHROME_COLOR[resolved]).trim();
+  if (color) document.querySelector('meta[name="theme-color"]')?.setAttribute("content", color);
 }

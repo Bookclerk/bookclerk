@@ -66,7 +66,8 @@ pub struct PublisherIdentity {
 /// One precompiled artifact for a Bookclerk target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtifactTarget {
-    /// Bookclerk target (`linux-x64-gnu`, …) or legacy rustc triple.
+    /// Bookclerk target (`linux-x64-gnu`, …; [`ANY_TARGET`](crate::target::ANY_TARGET)
+    /// for a package without platform files) or legacy rustc triple.
     pub target: String,
     /// HTTPS download URL (or `file:` for fixtures).
     pub url: String,
@@ -75,7 +76,9 @@ pub struct ArtifactTarget {
     /// Path inside the archive to the plugin root (default `.`).
     #[serde(default = "default_root")]
     pub archive_root: String,
-    /// Relative path to the executable inside the archive root.
+    /// Relative path to the executable inside the archive root. Required for
+    /// every kind but [`PluginKind::Theme`], which has none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub executable: String,
     /// Optional SHA-256 of the extracted executable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -199,7 +202,11 @@ impl BookclerkPackageManifest {
                 return Err(CatalogError::message("artifact url is required"));
             }
             validate_sha256_hex_field("archive_sha256", &art.archive_sha256)?;
-            if art.executable.trim().is_empty() {
+            if self.kind == PluginKind::Theme {
+                if !art.executable.is_empty() || art.executable_sha256.is_some() {
+                    return Err(CatalogError::message("a theme package has no executable"));
+                }
+            } else if art.executable.trim().is_empty() {
                 return Err(CatalogError::message("artifact executable is required"));
             }
             if let Some(exe) = &art.executable_sha256 {

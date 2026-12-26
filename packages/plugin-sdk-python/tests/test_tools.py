@@ -1579,6 +1579,24 @@ def test_binding_warnings_match_shared_cases(case: dict[str, Any]) -> None:
     assert formatted.get("bindings") == manifest.get("bindings")
 
 
+THEME_CASES = json.loads((FIXTURES / "theme-cases.json").read_text(encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize("case", THEME_CASES, ids=lambda c: c["name"])
+def test_check_theme_matches_shared_cases(case: dict[str, Any]) -> None:
+    import base64
+
+    from bookclerk_plugin_sdk._theme import check_theme
+
+    files = {name: base64.b64decode(text) for name, text in case.get("files", {}).items()}
+    got = None
+    try:
+        check_theme(case["document"].encode(), case.get("plugin_name", "Test"), files.get)
+    except ValueError as exc:
+        got = str(exc)
+    assert got == case["error"]
+
+
 MANIFEST_CASES = json.loads((FIXTURES / "manifest-cases.json").read_text(encoding="utf-8"))
 
 

@@ -50,11 +50,14 @@ pub enum LiveTopic {
     /// again, or disconnected. Deleting a user takes their connections
     /// along without moving it, since nobody is left to show them to.
     Accounts,
+    /// The library's look (the `core.theme` document): an administrator
+    /// chose another theme, or went back to the classic one.
+    Theme,
 }
 
 impl LiveTopic {
     /// Every topic.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Library,
         Self::Jobs,
         Self::Deliveries,
@@ -67,6 +70,7 @@ impl LiveTopic {
         Self::Playback,
         Self::Notifications,
         Self::Accounts,
+        Self::Theme,
     ];
 
     /// The topic's wire name, also its key in `live_topic_revisions`.
@@ -85,6 +89,7 @@ impl LiveTopic {
             Self::Playback => "playback",
             Self::Notifications => "notifications",
             Self::Accounts => "accounts",
+            Self::Theme => "theme",
         }
     }
 
@@ -102,8 +107,9 @@ impl LiveTopic {
     /// `configuration_changes`, an append-only log whose stamp is not
     /// indexed, for `playback`, which has two tables and moves only on
     /// some of their writes, for `notifications`, whose inbox rows carry no
-    /// change stamp, and for `accounts`, whose links are deleted and carry
-    /// none; their writes bump on a probe or outright instead.
+    /// change stamp, for `accounts`, whose links are deleted and carry
+    /// none, and for `theme`, which is one configuration document; their
+    /// writes bump on a probe or outright instead.
     #[must_use]
     pub fn stamp_column(self) -> Option<(&'static str, &'static str)> {
         match self {
@@ -119,6 +125,7 @@ impl LiveTopic {
             Self::Playback => None,
             Self::Notifications => None,
             Self::Accounts => None,
+            Self::Theme => None,
         }
     }
 }

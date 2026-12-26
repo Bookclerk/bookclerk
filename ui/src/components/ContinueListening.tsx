@@ -80,7 +80,7 @@ export function ContinueListening() {
                     aria-label={`${percent}% listened`}
                   >
                     <span
-                      className="block h-full rounded-full bg-[#ec8a6f]"
+                      className="block h-full rounded-full bg-player-accent"
                       style={{ width: `${percent}%` }}
                     />
                   </span>

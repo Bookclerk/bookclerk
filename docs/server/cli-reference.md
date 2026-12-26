@@ -30,6 +30,7 @@ These options work with every command. Some commands have their own option of th
 - [`bookclerk discover`](#bookclerk-discover): Recommendations, embeddings, listening sync, and title requests
 - [`bookclerk integrations`](#bookclerk-integrations): Outbound integrations (Audiobookshelf) and claim tickets
 - [`bookclerk plugins`](#bookclerk-plugins): Dynamically discovered third-party plugins
+- [`bookclerk theme`](#bookclerk-theme): The look of the web app and email: list the installed themes, use one, or go back to the classic look
 - [`bookclerk config`](#bookclerk-config): Read or write configuration values
 - [`bookclerk export`](#bookclerk-export): Export library data, backups, or Libation-compatible files
 - [`bookclerk import`](#bookclerk-import): Import native backups or classic Libation Files
@@ -1239,6 +1240,48 @@ Arguments:
 Options:
 
 - `-y, --yes`: Drop without interactive confirmation
+
+## `bookclerk theme`
+
+The look of the web app and email: list the installed themes, use one, or go back to the classic look
+
+```text
+bookclerk theme [OPTIONS] <COMMAND>
+```
+
+Commands:
+
+- [`bookclerk theme list`](#bookclerk-theme-list): The installed themes, and which one the library uses
+- [`bookclerk theme use`](#bookclerk-theme-use): Use an installed theme for the web app and email. Run it again after updating the package to apply its new version
+- [`bookclerk theme reset`](#bookclerk-theme-reset): Go back to the classic look
+
+### `bookclerk theme list`
+
+The installed themes, and which one the library uses
+
+```text
+bookclerk theme list [OPTIONS]
+```
+
+### `bookclerk theme use`
+
+Use an installed theme for the web app and email. Run it again after updating the package to apply its new version
+
+```text
+bookclerk theme use [OPTIONS] <THEME>
+```
+
+Arguments:
+
+- `<THEME>`: The theme's id, as `theme list` shows it, or its plugin key
+
+### `bookclerk theme reset`
+
+Go back to the classic look
+
+```text
+bookclerk theme reset [OPTIONS]
+```
 
 ## `bookclerk config`
 

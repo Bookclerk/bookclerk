@@ -1820,7 +1820,7 @@ async fn installed_upgrade_registers_new_events_before_replacing_the_guest() {
         .unwrap()
         .node_id;
     let old = install_echo_consumer(files.path(), &store, &node, "0.1.0", "echo_old").await;
-    let instance = &old.instance.id;
+    let instance = &old.instance.as_ref().unwrap().id;
     let actor = ConfigActor::Operator { id: "test".into() };
     let deployment =
         ensure_plugin_deployment(&store, &actor, instance, &node, DesiredState::Present)
@@ -1878,7 +1878,7 @@ async fn installed_upgrade_registers_new_events_before_replacing_the_guest() {
     let old_guest = registered_guest().await;
 
     let new = install_echo_consumer(files.path(), &store, &node, "0.2.0", "echo_new").await;
-    assert_eq!(new.instance.id, *instance);
+    assert_eq!(new.instance.unwrap().id, *instance);
     assert!(new.active);
     let config = state.config.read().await.clone();
     assert!(

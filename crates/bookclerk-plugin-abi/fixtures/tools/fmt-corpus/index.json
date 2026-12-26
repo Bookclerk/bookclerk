@@ -40,5 +40,7 @@
   "examples__plugins-echo-workerd-fetch.fmt.toml": "examples/plugins-echo-workerd-fetch/plugin.toml",
   "examples__plugins-echo-workerd-python.fmt.toml": "examples/plugins-echo-workerd-python/plugin.toml",
   "examples__plugins-echo-workerd-rust.fmt.toml": "examples/plugins-echo-workerd-rust/plugin.toml",
-  "examples__plugins-echo-workerd-ts.fmt.toml": "examples/plugins-echo-workerd-ts/plugin.toml"
+  "examples__plugins-echo-workerd-ts.fmt.toml": "examples/plugins-echo-workerd-ts/plugin.toml",
+  "examples__plugins-theme-harbor.fmt.toml": "examples/plugins-theme-harbor/plugin.toml",
+  "examples__plugins-theme-reading-room.fmt.toml": "examples/plugins-theme-reading-room/plugin.toml"
 }

@@ -15,6 +15,8 @@ pub enum PluginKind {
     Output,
     /// Library database backend guest (`sqlite`, `postgres`).
     Database,
+    /// Look of the web app and email: data only, nothing to run.
+    Theme,
 }
 
 impl PluginKind {
@@ -26,6 +28,7 @@ impl PluginKind {
             Self::Integration => "integration",
             Self::Output => "output",
             Self::Database => "database",
+            Self::Theme => "theme",
         }
     }
 
@@ -36,6 +39,7 @@ impl PluginKind {
             "integration" => Some(Self::Integration),
             "output" => Some(Self::Output),
             "database" => Some(Self::Database),
+            "theme" => Some(Self::Theme),
             _ => None,
         }
     }

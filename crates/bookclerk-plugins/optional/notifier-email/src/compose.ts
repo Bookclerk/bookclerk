@@ -5,14 +5,16 @@
  * fields and a link built from the library's public origin). This module
  * lays those out as a plain-text body and a branded HTML body, rendered
  * with React Email from `@bookclerk/email`'s layout so it renders alike in
- * Outlook, Gmail and Apple Mail, with the logo sent inside the message
+ * Outlook, Gmail and Apple Mail, in the look the host sends with the
+ * message, with the logo inside the message
  * rather than fetched; then hands them to `buildMessage`.
  *
  * @module
  */
 
-import type { NotificationMessage } from "@bookclerk/plugin-sdk/workerd";
+import type { MessageTheme, NotificationMessage } from "@bookclerk/plugin-sdk/workerd";
 import type { BrandedMessageProps, LinkSpec } from "@bookclerk/email/components";
+import { MARK_CONTENT_ID } from "@bookclerk/email/ids";
 import { MARK_IMAGE, markPng } from "@bookclerk/email/mark";
 import {
   buildMessage,
@@ -22,7 +24,7 @@ import {
   trimWhiteSpace,
   type InlineImage,
 } from "@bookclerk/email/mime";
-import { BOOKCLERK_SITE } from "@bookclerk/email/theme";
+import { BOOKCLERK_SITE, type EmailTheme, logoSize } from "@bookclerk/email/theme";
 
 /** Renders the branded layout to HTML; `@bookclerk/email/render` in the guest. */
 export type BrandedRenderer = (props: BrandedMessageProps) => Promise<string>;
@@ -41,6 +43,39 @@ export interface Envelope {
   readonly date: string;
   /** MIME boundary. */
   readonly boundary: string;
+  /** The library's look, checked by the host; the classic one when unset. */
+  readonly theme?: MessageTheme | undefined;
+}
+
+/** A message's look and the image its header shows. */
+interface Look {
+  /** Colours, fonts and logo size; `undefined` for the classic look. */
+  readonly theme: EmailTheme | undefined;
+  /** The logo, or the Bookclerk mark. */
+  readonly image: InlineImage;
+}
+
+/**
+ * The look to lay a message out in. The host leaves `revision` empty when it
+ * gives none, and sends the logo's bytes only when the theme has one.
+ *
+ * @param theme - The look the host sent.
+ * @returns The layout's look and the image to send with it.
+ */
+function lookOf(theme: MessageTheme | undefined): Look {
+  const mark: InlineImage = { ...MARK_IMAGE, bytes: markPng() };
+  if (theme === undefined || theme.revision === "") return { theme: undefined, image: mark };
+  const { revision: _revision, name: _name, logo, ...values } = theme;
+  if (logo.png.byteLength === 0) return { theme: values, image: mark };
+  return {
+    theme: { ...values, logo: { ...logoSize(logo.width, logo.height), alt: logo.alt } },
+    image: {
+      contentId: MARK_CONTENT_ID,
+      contentType: "image/png",
+      filename: "logo.png",
+      bytes: logo.png,
+    },
+  };
 }
 
 /** The notification type the host gives invite mail: its recipient may not know Bookclerk yet, so it carries the introduction. */
@@ -288,9 +323,14 @@ export function preview(text: string): string {
  *
  * @param message - The rendered (worded) message.
  * @param sender - The From name, shown at the top of the card.
+ * @param theme - The library's look; the classic one when unset.
  * @returns The layout's props.
  */
-export function brandedProps(message: NotificationMessage, sender: string): BrandedMessageProps {
+export function brandedProps(
+  message: NotificationMessage,
+  sender: string,
+  theme?: EmailTheme,
+): BrandedMessageProps {
   const body =
     message.html !== undefined
       ? message.html
@@ -316,6 +356,7 @@ export function brandedProps(message: NotificationMessage, sender: string): Bran
         }
       : undefined,
     footer: footerParts(message),
+    theme,
   };
 }
 
@@ -359,15 +400,17 @@ export function simpleHtml(message: NotificationMessage, sender: string): string
  * @param message - The rendered message.
  * @param sender - The From name.
  * @param render - The branded renderer.
+ * @param theme - The library's look; the classic one when unset.
  * @returns The HTML and whether it is branded.
  */
 export async function htmlBody(
   message: NotificationMessage,
   sender: string,
   render: BrandedRenderer,
+  theme?: EmailTheme,
 ): Promise<{ html: string; branded: boolean }> {
   try {
-    return { html: await render(brandedProps(message, sender)), branded: true };
+    return { html: await render(brandedProps(message, sender, theme)), branded: true };
   } catch {
     return { html: simpleHtml(message, sender), branded: false };
   }
@@ -388,8 +431,8 @@ export async function compose(
 ): Promise<string> {
   const worded = wordedFor(message, envelope.fromName);
   const text = plainBody(worded, envelope.fromName);
-  const { html, branded } = await htmlBody(worded, envelope.fromName, render);
-  const logo: InlineImage = { ...MARK_IMAGE, bytes: markPng() };
+  const look = lookOf(envelope.theme);
+  const { html, branded } = await htmlBody(worded, envelope.fromName, render, look.theme);
   return buildMessage({
     from: envelope.from,
     fromName: envelope.fromName,
@@ -397,7 +440,7 @@ export async function compose(
     subject: worded.title,
     text,
     html,
-    images: branded ? [logo] : [],
+    images: branded ? [look.image] : [],
     messageId: messageId(worded.notificationId, envelope.destinationId, envelope.from),
     date: envelope.date,
     boundary: envelope.boundary,

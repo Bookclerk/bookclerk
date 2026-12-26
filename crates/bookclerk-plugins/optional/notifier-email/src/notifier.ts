@@ -10,6 +10,7 @@
 
 import type {
   HealthOk,
+  MessageTheme,
   NetworkGrant,
   NotificationMessage,
   NotifyDeliverabilityAdvice,
@@ -253,6 +254,7 @@ export class EmailNotifier {
    * @param message - The rendered message.
    * @param recipients - Checked addresses.
    * @param destinationId - Host id of the destination.
+   * @param theme - The library's look.
    * @returns The message.
    */
   #compose(
@@ -260,6 +262,7 @@ export class EmailNotifier {
     message: NotificationMessage,
     recipients: readonly string[],
     destinationId: string,
+    theme: MessageTheme | undefined,
   ): Promise<string> {
     return compose(
       message,
@@ -270,6 +273,7 @@ export class EmailNotifier {
         destinationId,
         date: rfc5322Date(this.#outside.now()),
         boundary: this.#outside.boundary(),
+        theme,
       },
       this.#outside.render,
     );
@@ -282,6 +286,7 @@ export class EmailNotifier {
    * @param message - The rendered message.
    * @param recipients - Checked addresses.
    * @param destinationId - Host id of the destination, for the `Message-ID`.
+   * @param theme - The library's look.
    * @throws {SmtpFailure} What the session or the connection reported.
    */
   async #submit(
@@ -289,8 +294,9 @@ export class EmailNotifier {
     message: NotificationMessage,
     recipients: string[],
     destinationId: string,
+    theme: MessageTheme | undefined,
   ): Promise<void> {
-    const composed = await this.#compose(settings, message, recipients, destinationId);
+    const composed = await this.#compose(settings, message, recipients, destinationId, theme);
     const at = settings.from.lastIndexOf("@");
     const session = new Session({
       security: settings.security,
@@ -338,7 +344,13 @@ export class EmailNotifier {
       params.destination.kind === "personal"
         ? [parseAddress(params.destination.addressJson).email]
         : parseRecipients(settings.to);
-    await this.#submit(settings, params.message, recipients, params.destination.destinationId);
+    await this.#submit(
+      settings,
+      params.message,
+      recipients,
+      params.destination.destinationId,
+      params.theme,
+    );
     return {};
   }
 
@@ -358,6 +370,7 @@ export class EmailNotifier {
    *
    * @param settings - The checked settings.
    * @param message - The host's sample.
+   * @param theme - The library's look.
    * @param account - The operator's mail-tester account.
    * @param deadline - When the whole check must be done (clock milliseconds).
    * @returns The result page and the last answer, or why it could not run. A
@@ -367,6 +380,7 @@ export class EmailNotifier {
   async #mailTesterRun(
     settings: Settings,
     message: NotificationMessage,
+    theme: MessageTheme | undefined,
     account: string,
     deadline: number,
   ): Promise<[string, Answer<MailTesterAnswer | undefined>]> {
@@ -380,7 +394,7 @@ export class EmailNotifier {
       return [report, fail("the account name makes no valid address")];
     }
     try {
-      await this.#submit(settings, message, [address], "deliverability");
+      await this.#submit(settings, message, [address], "deliverability", theme);
     } catch (err) {
       if (!(err instanceof SmtpFailure)) throw err;
       return [report, fail(`${MAIL_SERVER_REFUSED} (${err.message})`)];
@@ -423,7 +437,13 @@ export class EmailNotifier {
     const checks: NotifyDeliverabilityCheck[] = [];
     const advice: NotifyDeliverabilityAdvice[] = [];
 
-    const sample = await this.#compose(settings, params.message, [settings.from], "deliverability");
+    const sample = await this.#compose(
+      settings,
+      params.message,
+      [settings.from],
+      "deliverability",
+      params.theme,
+    );
     const spam = await answer(checkers.spamcheck(sample), parseSpamcheck);
     const [postmark, postmarkAdvice] = postmarkFindings(spam);
     checks.push(postmark);
@@ -448,6 +468,7 @@ export class EmailNotifier {
       [report, tester] = await this.#mailTesterRun(
         settings,
         params.message,
+        params.theme,
         account.value,
         deadline,
       );

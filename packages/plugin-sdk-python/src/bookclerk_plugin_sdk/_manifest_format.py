@@ -1000,6 +1000,12 @@ def canonical_manifest(m: Table) -> Table:
                     )
                 ),
             ),
+            (
+                "theme",
+                _SKIP
+                if _table_at(m, "theme") is None
+                else {"file": _str(_table_at(m, "theme") or {}, "file")},
+            ),
             ("capabilities", _capabilities(m)),
             ("cli", _cli(_table_at(m, "cli"))),
             ("oidc", _oidc(_table_at(m, "oidc") or {})),

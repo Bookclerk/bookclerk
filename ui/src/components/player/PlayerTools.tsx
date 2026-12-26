@@ -317,7 +317,7 @@ export function BookmarkTool({
           disabled={busy}
           placeholder="What do you want to remember here?"
           className={cn(
-            "w-full resize-none rounded-lg border border-player-text/45 bg-[#040a10]/30 px-3 py-2.5 text-[1.0625rem] font-normal text-player-text placeholder:text-player-dim",
+            "w-full resize-none rounded-lg border border-player-text/45 bg-player/60 px-3 py-2.5 text-[1.0625rem] font-normal text-player-text placeholder:text-player-dim",
             playerFocus,
             short ? "h-16" : "h-23",
           )}

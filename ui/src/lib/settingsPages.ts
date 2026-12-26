@@ -9,6 +9,7 @@ export type SettingsPageId =
   | "linked"
   | "patrons"
   | "rules"
+  | "look"
   | "signin"
   | "getting"
   | "files"
@@ -68,6 +69,7 @@ export const SETTINGS_GROUPS: readonly SettingsPageGroup[] = [
     pages: [
       { id: "getting", label: "Getting books", summary: "Acquiring and better files" },
       { id: "files", label: "Files and names", summary: "Format, folders, covers" },
+      { id: "look", label: "Look", summary: "Colors, fonts and logo, for pages and email" },
       { id: "branches", label: "Branches", summary: "The places this library runs" },
     ],
   },
@@ -196,6 +198,7 @@ export function canSeeSettingsPage(page: SettingsPageId, access: SettingsAccess)
       return access.ownAccount || access.sharesBranch;
     case "patrons":
     case "rules":
+    case "look":
     // An Administrator reaches Signing in for the mail to patrons alone.
     case "signin":
       return access.managesPatrons;
@@ -387,6 +390,11 @@ export const FINDABLE_SETTINGS: readonly FindableSetting[] = [
   },
   { label: "Saved with each book", page: "files", words: "cover pdf cue chapters json metadata" },
   { label: "Audio quality", page: "files", words: "widevine xhe aac opus flac codec" },
+  {
+    label: "The library's look",
+    page: "look",
+    words: "theme appearance colours colors fonts logo brand email",
+  },
   {
     label: "Joined libraries",
     page: "branches",

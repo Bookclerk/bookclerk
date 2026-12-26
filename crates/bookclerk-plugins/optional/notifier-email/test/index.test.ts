@@ -11,6 +11,7 @@ import { mock, test } from "node:test";
 import { createTestConnect } from "@bookclerk/plugin-sdk/testkit";
 import type { NotificationMessage } from "@bookclerk/plugin-sdk/workerd";
 import { accepting, seen } from "./server.ts";
+import { NO_THEME } from "./themes.ts";
 
 /** Stand-in for the SDK's `PluginError`. */
 class PluginError extends Error {
@@ -109,6 +110,7 @@ test("a send goes through the SDK's connect", async () => {
     await notifier(OPEN).send({
       message: MESSAGE,
       destination: { kind: "channel", destinationId: "c1", addressJson: "" },
+      theme: NO_THEME,
     }),
     {},
   );
@@ -135,11 +137,12 @@ test("health, validation and settings failures come back as plugin errors", asyn
     pending.send({
       message: MESSAGE,
       destination: { kind: "channel", destinationId: "c1", addressJson: "" },
+      theme: NO_THEME,
     }),
     (err: unknown) => err instanceof PluginError && err.code === "network_not_granted",
   );
   await assert.rejects(
-    pending.checkDeliverability({ message: MESSAGE }),
+    pending.checkDeliverability({ message: MESSAGE, theme: NO_THEME }),
     (err: unknown) => err instanceof PluginError && err.code === "network_not_granted",
   );
 });

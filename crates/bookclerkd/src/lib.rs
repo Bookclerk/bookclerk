@@ -87,6 +87,7 @@ mod serve;
 mod startup_tests;
 #[cfg(test)]
 mod test_support;
+mod theme_api;
 mod tray_companion;
 mod webhooks;
 

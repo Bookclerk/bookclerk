@@ -991,6 +991,7 @@ pub async fn post_notifier_deliverability(
     );
     // Only a host-chosen category is logged: a notifier's own message may
     // repeat its settings.
+    let theme = bookclerk_control_plane::current_message_theme(&library).await;
     let unreachable = |category: &str| {
         tracing::warn!(notifier = %id, category, "checkDeliverability failed");
         (
@@ -1000,7 +1001,7 @@ pub async fn post_notifier_deliverability(
     };
     let answer = tokio::time::timeout(
         DELIVERABILITY_DEADLINE,
-        notifier.notify_check_deliverability(NotifyDeliverabilityParams { message }),
+        notifier.notify_check_deliverability(NotifyDeliverabilityParams { message, theme }),
     )
     .await
     .unwrap_or_else(|_| {

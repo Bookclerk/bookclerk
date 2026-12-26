@@ -315,6 +315,8 @@ tokio::task_local! {
 /// # Errors
 ///
 /// Returns [`PluginError`] on duplicate keys, duplicate aliases, missing binaries, or I/O failures.
+///
+/// Packages with nothing to run are not among them; see [`discover_themes`].
 pub fn discover_plugins(config: &Config) -> Result<Vec<DiscoveredPlugin>> {
     #[cfg(test)]
     {
@@ -326,12 +328,15 @@ pub fn discover_plugins(config: &Config) -> Result<Vec<DiscoveredPlugin>> {
         if !dir.is_dir() {
             continue;
         }
-        discover_in_dir(
-            &dir,
-            config.paths().files_dir.as_path(),
-            &mut out,
-            &mut seen,
-        )?;
+        for root in plugin_roots(&dir) {
+            push_manifest(
+                &root.join("plugin.toml"),
+                &root,
+                config.paths().files_dir.as_path(),
+                &mut out,
+                &mut seen,
+            )?;
+        }
     }
     assert_unique_aliases(&out)?;
     out.sort_by(|a, b| {
@@ -341,6 +346,72 @@ pub fn discover_plugins(config: &Config) -> Result<Vec<DiscoveredPlugin>> {
             .then_with(|| a.plugin_key().canonical().cmp(b.plugin_key().canonical()))
     });
     Ok(out)
+}
+
+/// A theme package in one of this host's plugin folders.
+///
+/// It is not a [`DiscoveredPlugin`]: nothing in it runs, so it has no
+/// command, grant or instance.
+#[derive(Debug, Clone)]
+pub struct DiscoveredTheme {
+    /// Its parsed `plugin.toml`.
+    pub manifest: PluginManifest,
+    /// Folder that holds the package.
+    pub root: PathBuf,
+    /// Where it came from, checked against its files.
+    pub identity: PluginInstallIdentity,
+}
+
+/// Finds the theme packages under the configured search directories.
+///
+/// A package that can't be read, or whose identity can't be checked, is
+/// logged and left out: a broken theme never stops the host.
+///
+/// # Arguments
+///
+/// * `config` - Names the plugin folders.
+///
+/// # Returns
+///
+/// The themes sorted by plugin key, each key once (the first folder wins).
+#[must_use]
+pub fn discover_themes(config: &Config) -> Vec<DiscoveredTheme> {
+    let files_dir = config.paths().files_dir.as_path();
+    let mut out: std::collections::BTreeMap<String, DiscoveredTheme> =
+        std::collections::BTreeMap::new();
+    for root in plugin_search_dirs(config)
+        .iter()
+        .filter(|dir| dir.is_dir())
+        .flat_map(|dir| plugin_roots(dir))
+    {
+        match read_theme_package(&root, files_dir) {
+            Ok(Some(theme)) => {
+                let key = theme.identity.plugin_key.canonical().to_string();
+                out.entry(key).or_insert(theme);
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::warn!(path = %root.display(), %err, "cannot read a theme package");
+            }
+        }
+    }
+    out.into_values().collect()
+}
+
+/// Reads the package at `root` when it is a theme this host understands.
+fn read_theme_package(root: &Path, files_dir: &Path) -> Result<Option<DiscoveredTheme>> {
+    let text = std::fs::read_to_string(root.join("plugin.toml"))?;
+    let manifest = PluginManifest::parse(&text)?;
+    if manifest.runs_guest() || manifest.api_version > PRODUCT_API_VERSION {
+        return Ok(None);
+    }
+    let identity = evaluate_install_in(root, &manifest, Some(files_dir))
+        .map_err(|err| PluginError::message(err.to_string()))?;
+    Ok(Some(DiscoveredTheme {
+        manifest,
+        root: root.to_path_buf(),
+        identity,
+    }))
 }
 
 /// Occupancy identities (alias + PluginKey) **without** payload hashing.
@@ -362,7 +433,9 @@ pub(crate) fn discover_occupancy_plugins(config: &Config) -> Result<Vec<Discover
         if !dir.is_dir() {
             continue;
         }
-        occupancy_in_dir(&dir, &mut out, &mut seen)?;
+        for root in plugin_roots(&dir) {
+            push_occupancy_manifest(&root.join("plugin.toml"), &root, &mut out, &mut seen)?;
+        }
     }
     assert_unique_aliases(&out)?;
     Ok(out)
@@ -710,35 +783,24 @@ fn upgrade_occupancy_field(field: &mut String, discovered: &[DiscoveredPlugin]) 
     }
 }
 
-/// Occupancy walk of `$dir/plugin.toml` or `$dir/<name>/plugin.toml` (no payload hash).
-fn occupancy_in_dir(
-    dir: &Path,
-    out: &mut Vec<DiscoveredPlugin>,
-    seen: &mut std::collections::HashMap<String, PathBuf>,
-) -> Result<()> {
-    let root_manifest = dir.join("plugin.toml");
-    if root_manifest.is_file() {
-        push_occupancy_manifest(&root_manifest, dir, out, seen)?;
-        return Ok(());
+/// The plugin roots in `dir`: `dir` itself when it holds a `plugin.toml`,
+/// otherwise every subfolder that does. An unreadable folder is logged and
+/// has none.
+fn plugin_roots(dir: &Path) -> Vec<PathBuf> {
+    if dir.join("plugin.toml").is_file() {
+        return vec![dir.to_path_buf()];
     }
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
+    match std::fs::read_dir(dir) {
+        Ok(entries) => entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir() && path.join("plugin.toml").is_file())
+            .collect(),
         Err(err) => {
             tracing::warn!(path = %dir.display(), %err, "cannot read plugin directory");
-            return Ok(());
-        }
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let manifest_path = path.join("plugin.toml");
-        if manifest_path.is_file() {
-            push_occupancy_manifest(&manifest_path, &path, out, seen)?;
+            Vec::new()
         }
     }
-    Ok(())
 }
 
 /// Parses a manifest for occupancy (PluginKey + alias) without hashing the tree.
@@ -753,7 +815,7 @@ fn push_occupancy_manifest(
     if manifest.id == BOOKCLERK_SCHEMA_NAMESPACE {
         return Ok(());
     }
-    if manifest.api_version > PRODUCT_API_VERSION {
+    if manifest.api_version > PRODUCT_API_VERSION || !manifest.runs_guest() {
         return Ok(());
     }
     let command = match resolve_spawn_command(root, &manifest) {
@@ -775,38 +837,6 @@ fn push_occupancy_manifest(
     }
     seen.insert(key, manifest_path.to_path_buf());
     out.push(plugin);
-    Ok(())
-}
-
-/// Discovers `$dir/plugin.toml` or each `$dir/<name>/plugin.toml`; skips unreadable directories.
-fn discover_in_dir(
-    dir: &Path,
-    files_dir: &Path,
-    out: &mut Vec<DiscoveredPlugin>,
-    seen: &mut std::collections::HashMap<String, PathBuf>,
-) -> Result<()> {
-    let root_manifest = dir.join("plugin.toml");
-    if root_manifest.is_file() {
-        push_manifest(&root_manifest, dir, files_dir, out, seen)?;
-        return Ok(());
-    }
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(err) => {
-            tracing::warn!(path = %dir.display(), %err, "cannot read plugin directory");
-            return Ok(());
-        }
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let manifest_path = path.join("plugin.toml");
-        if manifest_path.is_file() {
-            push_manifest(&manifest_path, &path, files_dir, out, seen)?;
-        }
-    }
     Ok(())
 }
 
@@ -833,6 +863,9 @@ fn push_manifest(
             host_api = PRODUCT_API_VERSION,
             "plugin api_version newer than host; skipping"
         );
+        return Ok(());
+    }
+    if !manifest.runs_guest() {
         return Ok(());
     }
     let command = resolve_spawn_command(root, &manifest)?;
@@ -890,8 +923,8 @@ fn assert_unique_aliases(plugins: &[DiscoveredPlugin]) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Returns an error when a native manifest has no `command`, or when a
-/// workerd plugin's launcher cannot be found beside the host.
+/// Returns an error when a native manifest has no `command`, when the
+/// package holds only data, or when a workerd plugin's launcher cannot be found beside the host.
 pub(crate) fn resolve_spawn_command(root: &Path, manifest: &PluginManifest) -> Result<PathBuf> {
     use crate::manifest::PluginRuntimeKind;
     match manifest.runtime {
@@ -907,6 +940,10 @@ pub(crate) fn resolve_spawn_command(root: &Path, manifest: &PluginManifest) -> R
         // Discovery only records where the launcher is; the pinned `workerd`
         // beside it is checked when the spawn plan resolves.
         PluginRuntimeKind::Workerd => crate::spawn_plan::locate_launcher(),
+        PluginRuntimeKind::Data => Err(PluginError::message(format!(
+            "plugin `{}` is a theme: it has nothing to run",
+            manifest.id
+        ))),
     }
 }
 
@@ -943,7 +980,8 @@ pub fn settings_table_for(
         crate::PluginFamily::Source
         | crate::PluginFamily::Integration
         | crate::PluginFamily::Output
-        | crate::PluginFamily::Ingress => toml::Table::new(),
+        | crate::PluginFamily::Ingress
+        | crate::PluginFamily::Theme => toml::Table::new(),
     }
 }
 

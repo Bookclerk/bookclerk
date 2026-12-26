@@ -74,7 +74,8 @@ pub fn entrypoint_family(entrypoint: Entrypoint) -> PluginFamily {
 ///
 /// Derived from the exported [`Entrypoint`]s and declared triggers (see
 /// [`PluginManifest::families`]); never written to `plugin.toml`. Wire values
-/// are lowercase (`source`, `integration`, `output`, `database`, `ingress`).
+/// are lowercase (`source`, `integration`, `output`, `database`, `ingress`,
+/// `theme`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PluginFamily {
@@ -91,24 +92,28 @@ pub enum PluginFamily {
     /// Public address provider (`Ingress` entrypoint): a relay or a
     /// dynamic DNS name for the library.
     Ingress,
+    /// A look for the web app and email (`[theme]`, `runtime = "data"`):
+    /// files the host reads, with no guest to run.
+    Theme,
 }
 
 impl PluginFamily {
     /// Every family in settings-prefix priority order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Database,
         Self::Source,
         Self::Output,
         Self::Ingress,
         Self::Integration,
+        Self::Theme,
     ];
 
     /// Returns the lowercase wire name used in API paths and config prefixes.
     ///
     /// # Returns
     ///
-    /// One of `"source"`, `"integration"`, `"output"`, `"database"`, or
-    /// `"ingress"`.
+    /// One of `"source"`, `"integration"`, `"output"`, `"database"`,
+    /// `"ingress"`, or `"theme"`.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -117,6 +122,7 @@ impl PluginFamily {
             Self::Output => "output",
             Self::Database => "database",
             Self::Ingress => "ingress",
+            Self::Theme => "theme",
         }
     }
 
@@ -151,6 +157,11 @@ pub enum PluginRuntimeKind {
     /// Requires a `[workerd]` table. Outbound mode requires non-empty
     /// `capabilities.network.domains`.
     Workerd,
+    /// Files only: the host reads them and never starts anything.
+    ///
+    /// Requires a `[theme]` table and allows nothing else that a guest
+    /// would need (see [`PluginManifest::runs_guest`]).
+    Data,
 }
 
 /// How a storefront's store credentials may be used from several
@@ -2510,6 +2521,10 @@ pub struct PluginManifest {
     /// [`AiManifest`].
     #[serde(default, skip_serializing_if = "AiManifest::is_default")]
     pub ai: AiManifest,
+    /// The theme the package holds (`[theme]`): required when
+    /// `runtime = "data"` and forbidden otherwise; see [`ThemeManifest`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<ThemeManifest>,
     /// Declared network capability (consent has no Wrangler analogue).
     pub capabilities: CapabilitiesManifest,
     /// Optional CLI schema advertised to `bookclerk plugins <id>` (from
@@ -2522,6 +2537,49 @@ pub struct PluginManifest {
 }
 
 impl Eq for PluginManifest {}
+
+/// `[theme]`: where a theme package keeps its theme.
+///
+/// The document's own rules are in the `bookclerk-theme` crate; this table
+/// only says which file it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThemeManifest {
+    /// The theme document: a relative path of plain segments ending in
+    /// `.json`.
+    pub file: String,
+}
+
+/// Longest `[theme].file`, in bytes.
+const MAX_THEME_FILE_BYTES: usize = 200;
+
+/// Top-level keys a `runtime = "data"` manifest may have.
+const DATA_KEYS: [&str; 9] = [
+    "api_version",
+    "id",
+    "name",
+    "description",
+    "version",
+    "logo",
+    "runtime",
+    "theme",
+    "capabilities",
+];
+
+/// Whether a `[theme].file` stays inside the package: segments of letters,
+/// digits, `.`, `_` and `-` joined with `/`, none starting with a dot,
+/// ending in `.json`.
+fn is_theme_file(path: &str) -> bool {
+    path.len() <= MAX_THEME_FILE_BYTES
+        && path.ends_with(".json")
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
+}
 
 /// `[[oidc.clients]]` install-time OIDC AS templates.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -2902,6 +2960,7 @@ impl PluginManifest {
                 PluginFamily::Output => self.has_entrypoint(Entrypoint::Storage),
                 PluginFamily::Database => self.has_entrypoint(Entrypoint::DatabaseAdapter),
                 PluginFamily::Ingress => self.has_entrypoint(Entrypoint::Ingress),
+                PluginFamily::Theme => self.theme.is_some(),
                 PluginFamily::Integration => {
                     self.consumes_events()
                         || self.consumes_queues()
@@ -3143,6 +3202,72 @@ impl PluginManifest {
         )
         .map(|version| version.to_string())
         .map_err(|detail| Error::message(format!("plugin.toml: {detail}")))
+    }
+
+    /// Whether the package has code the host starts. A theme has none: it is
+    /// never spawned, enrolled, deployed or asked for consent.
+    #[must_use]
+    pub fn runs_guest(&self) -> bool {
+        match self.runtime {
+            PluginRuntimeKind::Native | PluginRuntimeKind::Workerd => true,
+            PluginRuntimeKind::Data => false,
+        }
+    }
+
+    /// Checks `[theme]` against `runtime`, and that a package without a
+    /// guest declares nothing only a guest could use.
+    ///
+    /// The same rules, with the same messages, run in the TypeScript and
+    /// Python author tools (`manifest-cases.json`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Message`] when `[theme]` and `runtime = "data"` do
+    /// not come together, the file path could leave the package, or another
+    /// key or capability is declared.
+    fn validate_theme(&self) -> Result<()> {
+        let theme = match (&self.theme, self.runs_guest()) {
+            (None, true) => return Ok(()),
+            (Some(_), true) => {
+                return Err(Error::message(
+                    "plugin.toml: `[theme]` needs runtime = \"data\"",
+                ))
+            }
+            (None, false) => {
+                return Err(Error::message(
+                    "plugin.toml: `[theme]` is required when runtime = \"data\"",
+                ))
+            }
+            (Some(theme), false) => theme,
+        };
+        if !is_theme_file(&theme.file) {
+            return Err(Error::message(
+                "plugin.toml: `[theme].file` must be the relative path of a .json file in the package",
+            ));
+        }
+        let declared = toml::Table::try_from(self)
+            .map_err(|err| Error::message(format!("plugin.toml: {err}")))?;
+        let mut others: Vec<&str> = declared
+            .keys()
+            .map(String::as_str)
+            .filter(|key| !DATA_KEYS.contains(key))
+            .collect();
+        others.sort_unstable();
+        if let Some(key) = others.first() {
+            return Err(Error::message(format!(
+                "plugin.toml: `{key}` is not allowed when runtime = \"data\" (a theme has no code, settings or bindings)"
+            )));
+        }
+        let network = &self.capabilities.network;
+        if *network != NetworkCapabilities::default()
+            || self.capabilities.host_env.is_some()
+            || self.capabilities.host_files.is_some()
+        {
+            return Err(Error::message(
+                "plugin.toml: `[capabilities]` may only say network.mode = \"deny\" when runtime = \"data\"",
+            ));
+        }
+        Ok(())
     }
 
     /// Checks the `[metadata]` table against the plugin's entrypoints and
@@ -4134,6 +4259,11 @@ impl PluginManifest {
         self.validate_provisioning()?;
         self.validate_observability()?;
         self.validate_ai()?;
+        self.validate_theme()?;
+        if !self.runs_guest() {
+            // `validate_theme` allowed nothing the rules below are about.
+            return Ok(());
+        }
         if self.credentials.is_some() && !self.has_entrypoint(Entrypoint::Storefront) {
             return Err(Error::message(
                 "plugin.toml: `credentials` needs the `storefront` entrypoint (only storefronts connect store accounts)",
@@ -4168,6 +4298,7 @@ impl PluginManifest {
                     ));
                 }
             }
+            PluginRuntimeKind::Data => {}
             PluginRuntimeKind::Workerd => {
                 let Some(w) = self.workerd.as_ref() else {
                     return Err(Error::message(
@@ -4559,12 +4690,14 @@ impl PluginManifest {
     /// # Returns
     ///
     /// `Some(command)` for native guests; `None` for workerd (the host
-    /// resolves the `bookclerk-workerd` helper beside itself).
+    /// resolves the `bookclerk-workerd` helper beside itself) and for
+    /// packages with no guest.
     #[must_use]
     pub fn spawn_command(&self) -> Option<&PathBuf> {
         match self.runtime {
             PluginRuntimeKind::Native => self.command.as_ref(),
             PluginRuntimeKind::Workerd => None, // host resolves bookclerk-workerd
+            PluginRuntimeKind::Data => None,
         }
     }
 
@@ -4584,7 +4717,7 @@ impl PluginManifest {
     /// The jail network need the host should apply when spawning the guest.
     #[must_use]
     pub fn jail_network_need(&self) -> JailNetworkNeed {
-        if self.runtime == PluginRuntimeKind::Workerd {
+        if self.runtime != PluginRuntimeKind::Native {
             return JailNetworkNeed::None;
         }
         match self.capabilities.network.mode {

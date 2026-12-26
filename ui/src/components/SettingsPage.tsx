@@ -23,6 +23,7 @@ import { PatronsPage } from "@/components/settings/PatronsPage";
 import { PluginPage } from "@/components/settings/PluginPage";
 import { PluginsPage } from "@/components/settings/PluginsPage";
 import { ReportsPage } from "@/components/settings/ReportsPage";
+import { LookPage } from "@/components/settings/LookPage";
 import { RulesPage } from "@/components/settings/RulesPage";
 import { ServerPage } from "@/components/settings/ServerPage";
 import { SettingsIndex, SettingsNav } from "@/components/settings/SettingsNav";
@@ -319,6 +320,8 @@ export function SettingsPage({
         );
       case "rules":
         return <RulesPage access={access} />;
+      case "look":
+        return <LookPage />;
       case "signin":
         return <SignInPage access={access} />;
       case "files":

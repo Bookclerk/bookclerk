@@ -234,6 +234,7 @@ async fn a_stalled_notifier_is_cut_off_and_its_send_retried() {
                 destination_id: "c1".into(),
                 address_json: String::new(),
             },
+            theme: Default::default(),
         }),
     )
     .await

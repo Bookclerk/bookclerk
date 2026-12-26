@@ -529,6 +529,7 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
   const notificationTypes = listAt(notifications, "types").filter(isTable);
   const ingress = tableAt(m, "ingress");
   const provisioning = tableAt(m, "provisioning");
+  const theme = tableAt(m, "theme");
   const observability = tableAt(m, "observability");
   const ai = tableAt(m, "ai") ?? {};
   const aiTable = table([
@@ -783,6 +784,7 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
         : undefined,
     ],
     ["ai", nonEmpty(aiTable)],
+    ["theme", theme ? table([["file", str(theme, "file")]]) : undefined],
     [
       "capabilities",
       table([

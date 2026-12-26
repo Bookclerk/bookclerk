@@ -59,6 +59,7 @@ bookclerk-intake.workspace = true
 bookclerk-integrations.workspace = true
 bookclerk-discover.workspace = true
 bookclerk-plugin-host.workspace = true
+bookclerk-theme.workspace = true
 bookclerk-plugin-abi.workspace = true
 bookclerk-genres.workspace = true
 bookclerk-plugin-manifest.workspace = true

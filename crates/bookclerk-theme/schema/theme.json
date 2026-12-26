@@ -1,0 +1,213 @@
+{
+  "$defs": {
+    "color": {
+      "pattern": "^#[0-9a-fA-F]{6}$",
+      "type": "string"
+    },
+    "fonts": {
+      "items": {
+        "maxLength": 48,
+        "type": "string"
+      },
+      "maxItems": 8,
+      "minItems": 1,
+      "type": "array"
+    },
+    "mode": {
+      "additionalProperties": false,
+      "properties": {
+        "accent": {
+          "$ref": "#/$defs/color"
+        },
+        "accentText": {
+          "$ref": "#/$defs/color"
+        },
+        "attention": {
+          "$ref": "#/$defs/color"
+        },
+        "attentionOnText": {
+          "$ref": "#/$defs/color"
+        },
+        "attentionText": {
+          "$ref": "#/$defs/color"
+        },
+        "bar": {
+          "$ref": "#/$defs/color"
+        },
+        "card": {
+          "$ref": "#/$defs/color"
+        },
+        "cardInset": {
+          "$ref": "#/$defs/color"
+        },
+        "control": {
+          "$ref": "#/$defs/color"
+        },
+        "page": {
+          "$ref": "#/$defs/color"
+        },
+        "panel": {
+          "$ref": "#/$defs/color"
+        },
+        "panelStrong": {
+          "$ref": "#/$defs/color"
+        },
+        "scrim": {
+          "$ref": "#/$defs/color"
+        },
+        "scrimOpacity": {
+          "maximum": 85,
+          "minimum": 30,
+          "type": "integer"
+        },
+        "text": {
+          "$ref": "#/$defs/color"
+        },
+        "textSoft": {
+          "$ref": "#/$defs/color"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "theme.json of a Bookclerk theme plugin. Values left out come from the classic theme.",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "corners": {
+      "enum": [
+        "square",
+        "subtle",
+        "rounded",
+        "round"
+      ]
+    },
+    "dark": {
+      "$ref": "#/$defs/mode"
+    },
+    "email": {
+      "additionalProperties": false,
+      "properties": {
+        "accent": {
+          "$ref": "#/$defs/color"
+        },
+        "body": {
+          "$ref": "#/$defs/fonts"
+        },
+        "buttonBackground": {
+          "$ref": "#/$defs/color"
+        },
+        "buttonText": {
+          "$ref": "#/$defs/color"
+        },
+        "card": {
+          "$ref": "#/$defs/color"
+        },
+        "heading": {
+          "$ref": "#/$defs/fonts"
+        },
+        "line": {
+          "$ref": "#/$defs/color"
+        },
+        "mutedText": {
+          "$ref": "#/$defs/color"
+        },
+        "page": {
+          "$ref": "#/$defs/color"
+        },
+        "panel": {
+          "$ref": "#/$defs/color"
+        },
+        "text": {
+          "$ref": "#/$defs/color"
+        }
+      },
+      "type": "object"
+    },
+    "light": {
+      "$ref": "#/$defs/mode"
+    },
+    "logos": {
+      "additionalProperties": false,
+      "properties": {
+        "alt": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "dark": {
+          "maxLength": 200,
+          "pattern": "\\.png$",
+          "type": "string"
+        },
+        "light": {
+          "maxLength": 200,
+          "pattern": "\\.png$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "light",
+        "alt"
+      ],
+      "type": "object"
+    },
+    "player": {
+      "additionalProperties": false,
+      "properties": {
+        "accent": {
+          "$ref": "#/$defs/color"
+        },
+        "bar": {
+          "$ref": "#/$defs/color"
+        },
+        "mark": {
+          "$ref": "#/$defs/color"
+        },
+        "page": {
+          "$ref": "#/$defs/color"
+        },
+        "panel": {
+          "$ref": "#/$defs/color"
+        },
+        "text": {
+          "$ref": "#/$defs/color"
+        },
+        "textSoft": {
+          "$ref": "#/$defs/color"
+        }
+      },
+      "type": "object"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "spacing": {
+      "enum": [
+        "compact",
+        "comfortable",
+        "roomy"
+      ]
+    },
+    "typography": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/fonts"
+        },
+        "heading": {
+          "$ref": "#/$defs/fonts"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "schemaVersion"
+  ],
+  "title": "Bookclerk theme",
+  "type": "object"
+}

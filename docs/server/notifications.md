@@ -253,7 +253,9 @@ the same in mail clients that strip styles from the document head. It shows the 
 with the From name, the title, the body and the link as a button labelled
 "Open" followed by the From name ("Open your library" when the From name
 is `Bookclerk`). The mark travels inside the message as an inline image,
-so nothing is fetched when the mail is opened. The footer links your
+so nothing is fetched when the mail is opened. The colors, fonts, corners
+and logo come from [the library's look](look.md); a theme's logo takes the
+place of the mark and name. The footer links your
 library's home page (from its public origin) and bookclerk.app. Invites
 also carry a short introduction to Bookclerk, for recipients who have not
 heard of it. When the From name is set and isn't just `Bookclerk`, an

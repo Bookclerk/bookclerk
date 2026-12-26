@@ -1263,3 +1263,10 @@ boundary = "One stored segment of an audio fingerprint, as the database plugin h
 input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
+
+[targets.theme_package]
+crate = "bookclerk-theme"
+boundary = "A theme plugin's theme.json and PNG logos, and the frozen theme the library stores and reads back"
+input_from = "plugin package"
+side = "host"
+artifacts = ["bookclerk"]

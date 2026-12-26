@@ -14,6 +14,9 @@ pub const TARGETS: &[&str] = &[
     "windows-arm64",
 ];
 
+/// Target of a package without platform files, which every host accepts.
+pub const ANY_TARGET: &str = "any";
+
 /// Map a rustc triple (or Bookclerk target) to a Bookclerk target name.
 pub fn normalize_target(triple_or_target: &str) -> Option<&'static str> {
     match triple_or_target {
@@ -123,7 +126,8 @@ impl ArchiveFormat {
     }
 }
 
-/// Select an artifact entry matching the host (or override) target.
+/// Select an artifact entry matching the host (or override) target, or the
+/// [`ANY_TARGET`] one when no entry names it.
 ///
 /// # Errors
 ///
@@ -143,6 +147,7 @@ pub fn select_target<'a, T>(
     artifacts
         .iter()
         .find(|a| normalize_target(target_of(a)).unwrap_or_else(|| target_of(a)) == want_norm)
+        .or_else(|| artifacts.iter().find(|a| target_of(a) == ANY_TARGET))
         .ok_or_else(|| {
             let available: Vec<&str> = artifacts.iter().map(target_of).collect();
             CatalogError::message(format!(

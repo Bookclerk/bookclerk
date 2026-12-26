@@ -33,6 +33,11 @@ paths = [
 # not the whole installation.
 e2e = "workerd-runtime"
 
+# The mark an email carries when the theme has no logo of its own.
+[[embed]]
+package = "bookclerk-control-plane"
+paths = ["packages/email/assets/mark-64.png"]
+
 [[embed]]
 package = "bookclerkd-core"
 paths = ["assets/brand/svg/bookclerk-logo.svg"]
@@ -84,6 +89,11 @@ paths = [
 [[test_input]]
 package = "bookclerkd"
 paths = ["examples/plugins-echo-native-rust/plugin.toml"]
+
+# The theme routes' tests install both example themes.
+[[test_input]]
+package = "bookclerkd"
+paths = ["examples/plugins-theme-*/**"]
 
 # The bucket binding's tests hold the host's bucket and the Rust SDK
 # testkit's to the cases the TypeScript and Python testkits check too.
@@ -596,6 +606,28 @@ paths = [
     "fuzz/corpus/genre_labels/**",
     "fuzz/oracles/genre_labels.rs",
 ]
+
+[[test_input]]
+package = "bookclerk-theme"
+# The oracle is shared with the replay test through `#[path]`; the example
+# themes are its seeds. The generated files are compared with classic.json,
+# and the shared cases are the ones the TypeScript and Python checks run.
+paths = [
+    "fuzz/corpus/theme_package/**",
+    "fuzz/oracles/theme_package.rs",
+    "examples/plugins-theme-*/**",
+    "ui/src/theme.generated.css",
+    "ui/visual/app/themes.generated.json",
+    "packages/email/src/classic.generated.ts",
+    "packages/plugin-sdk/src/tools/theme-classic.ts",
+    "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/_theme_classic.py",
+    "crates/bookclerk-plugin-abi/fixtures/tools/theme-cases.json",
+]
+
+[[test_input]]
+package = "bookclerk-dev"
+# Staging a theme copies its document and logos.
+paths = ["examples/plugins-theme-*/**"]
 
 [[test_input]]
 package = "bookclerk-tags"

@@ -191,6 +191,8 @@ pub mod store_wanted_titles;
 pub mod taste_row_marks;
 pub mod taste_work_row_parts;
 pub mod taste_work_rows;
+pub mod theme_logos;
+pub mod theme_revisions;
 pub mod title_request_sources;
 pub mod title_requests;
 pub mod user_invites;

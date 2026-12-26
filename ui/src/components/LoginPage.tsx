@@ -20,6 +20,7 @@ import {
 import { KeyRound } from "lucide-react";
 import { SsoSignInButton } from "@/components/SsoProviderMark";
 import { ThemePreferenceControl } from "@/components/ThemeProvider";
+import { LibraryMark } from "@/components/LibraryLogo";
 import { useTheme } from "@/components/useTheme";
 import { dropTicketUnlessInvitePath, invitationAddress, isInvitePath } from "@/lib/routes";
 import { announceOnReturn } from "@/lib/sessionSync";
@@ -301,8 +302,7 @@ export function LoginPage({
   return (
     <div className="grid min-h-full place-content-center justify-items-center gap-6 px-4 py-8 grid-cols-[minmax(0,28rem)] short:grid-cols-[14rem_minmax(0,28rem)] short:grid-rows-[auto_1fr] short:gap-x-10 short:py-5">
       <header className="max-w-sm text-center short:pt-4">
-        <img src="/bookclerk-mark.svg" alt="" className="mx-auto h-20 w-20 short:h-14 short:w-14" />
-        <p className="mt-2 font-display text-lg font-semibold text-ink/70">Bookclerk</p>
+        <LibraryMark />
         <h1 className="mt-1 font-display text-3xl font-bold tracking-tight text-ink short:text-2xl">
           {claimMode ? "Accept your invitation" : "Welcome to the library"}
         </h1>

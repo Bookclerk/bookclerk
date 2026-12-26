@@ -193,6 +193,10 @@ The daemon offers the same operations to an operator session:
 | `PUT` | `/api/config/plugins/{key}/active` | `{version}`: update or roll back |
 | `POST` | `/api/config/plugins/{key}/versions/{version}/approve` | Record the requested consent. An optional body `{refuse_scopes?, reset?}` refuses [scopes](../plugins/capabilities.md#scopes-what-a-plugin-learns-and-sends) or forgets earlier refusals |
 
+A [theme](look.md) is installed, updated and uninstalled the same way. It runs
+nothing, so it needs no approval and has no deployments; the Look page or
+`bookclerk theme` puts it to use.
+
 `{key}` is the percent-encoded PluginKey. A conflict with an installed
 version or alias is `409`, and an unknown plugin or version is `404`.
 

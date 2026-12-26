@@ -6,6 +6,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { packagedTheme } from "./theme.js";
 import { readManifestText } from "./toml-exact.js";
 import { validateLogo, validateManifest } from "./validate.js";
 import { assertPathInside, refuseSymlinkPath, writeFileUnder } from "../sparse-workerd/ensure.js";
@@ -89,7 +90,8 @@ export function licenseFiles(pluginDir: string): string[] {
  *
  * Native archives include the command binary and are tagged with the host
  * target triple. Workerd archives include the modules tree (the SDK is injected
- * by `bookclerk-workerd` at serve time). Both include the plugin's own
+ * by `bookclerk-workerd` at serve time). A theme's archive holds its document
+ * and logos and is the same for every computer. All include the plugin's own
  * {@link licenseFiles}. Updates `SHA256SUMS` beside the archive.
  *
  * Absolute native `command` paths are treated as operator-selected build
@@ -176,6 +178,13 @@ export function packagePlugin(pluginDir: string, outDir: string): string {
       /* windows */
     }
     archiveStem = `bookclerk-plugin-${id}-${version}-${hostTarget()}`;
+  } else if (runtime === "data") {
+    for (const file of packagedTheme(root, m)) {
+      const dest = assertPathInside(staging, file);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(assertPathInside(root, file), dest);
+    }
+    archiveStem = `bookclerk-plugin-${id}-${version}-any`;
   } else {
     const modulesDir = m.workerd?.modules_dir ?? "modules";
     const srcModules = assertPathInside(root, modulesDir);

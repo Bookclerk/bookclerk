@@ -56,10 +56,10 @@ use crate::entities::{
     recovery_policy, remote_plugin_consents, removed_reviews, resolution_conflicts,
     resolution_overrides, saved_filters, security_audit_events, series, series_entries,
     series_identifiers, store_listings, store_personal_baseline, store_personal_sync,
-    store_wanted_titles, title_request_sources, title_requests, user_invites, user_preferences,
-    user_reviews, user_title_state, user_work_tags, users, webauthn_challenges,
-    webauthn_credentials, window_book_parts, window_books, work_identifiers, work_tags,
-    work_text_parts, works,
+    store_wanted_titles, theme_logos, theme_revisions, title_request_sources, title_requests,
+    user_invites, user_preferences, user_reviews, user_title_state, user_work_tags, users,
+    webauthn_challenges, webauthn_credentials, window_book_parts, window_books, work_identifiers,
+    work_tags, work_text_parts, works,
 };
 use crate::error::{LibraryError, Result};
 use crate::store::LibraryStore;
@@ -401,6 +401,9 @@ macro_rules! copied_entities {
         $each!(notify_routes);
         $each!(notify_inbox_routes);
         $each!(notify_route_revisions);
+        // The look before its logos.
+        $each!(theme_revisions);
+        $each!(theme_logos);
         $each!(notify_patron_offers);
         $each!(notify_patron_prefs);
         $each!(notify_patron_targets);

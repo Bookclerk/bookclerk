@@ -393,6 +393,7 @@ pub use store::{
         LocalStamps, PersonalSyncRun, PersonalSyncStatus, PersonalSyncTarget, PersonalTitle,
         PulledFields, UserReview, MAX_USER_REVIEW_BYTES, MAX_USER_REVIEW_TITLE_BYTES,
     },
+    themes::{StoredTheme, THEME_RETENTION_DAYS},
     usage::{next_usage_day, usage_day},
     user_title_state::{FieldEdit, UserStateEdit},
     wanted_titles::{LinkedWish, WantedLink, WantedTitleOutcome, WishToList},

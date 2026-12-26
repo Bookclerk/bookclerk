@@ -30,7 +30,7 @@
     },
     "runtime": {
       "type": "string",
-      "enum": ["native", "workerd"],
+      "enum": ["native", "workerd", "data"],
       "default": "native"
     },
     "command": { "type": "string", "minLength": 1 },
@@ -165,6 +165,20 @@
         }
       }
     },
+    "theme": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file"],
+      "description": "Where a theme package keeps its theme. Required with runtime = \"data\"; forbidden otherwise.",
+      "properties": {
+        "file": {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\\.json$",
+          "description": "Relative path of the theme document inside the package."
+        }
+      }
+    },
     "provisioning": {
       "type": "object",
       "additionalProperties": false,
@@ -284,6 +298,14 @@
         "required": ["runtime"]
       },
       "then": { "required": ["workerd"] }
+    },
+    {
+      "if": {
+        "properties": { "runtime": { "const": "data" } },
+        "required": ["runtime"]
+      },
+      "then": { "required": ["theme"] },
+      "else": { "not": { "required": ["theme"] } }
     },
     {
       "if": {

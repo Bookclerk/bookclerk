@@ -121,6 +121,12 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
 
   // Libraries, branches, shared branches and nodes: read-only views, no links.
   ["GET", "/api/library-status", "allow"],
+  // The library's look: a visitor may see the choice, not change it.
+  ["GET", "/api/theme", "allow"],
+  ["GET", "/api/theme.css", "allow"],
+  ["GET", "/api/theme/logos/{revision}/{slot}", "allow"],
+  ["GET", "/api/config/themes", "allow"],
+  ["PUT", "/api/config/themes", "deny"],
   ["GET", "/api/config/branches", "allow"],
   ["PUT", "/api/config/branches", "deny"],
   ["POST", "/api/config/branches/titles/remove", "deny"],

@@ -32,6 +32,161 @@
         "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
       }
     },
+    "/api/theme": {
+      "get": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Describes the look the library uses now: its name, its logo and every\ncolor, font and measure. A theme that can't be read is answered with the\nclassic look.",
+        "operationId": "get_theme",
+        "responses": {
+          "200": {
+            "description": "The library's look.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThemeJson"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [],
+        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      }
+    },
+    "/api/theme.css": {
+      "get": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Serves the library's look as a style sheet: the web app's theme variables\nfor the light and the dark mode. It is empty but for a comment while the\nlibrary uses the classic look, which is built into the web app.",
+        "operationId": "get_theme_css",
+        "responses": {
+          "200": {
+            "description": "The style sheet.",
+            "content": {
+              "text/css; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": ":root:root {\n  --color-paper: #fbf7ee;\n}\n"
+              }
+            }
+          },
+          "304": {
+            "description": "The caller's copy is current (`If-None-Match`)."
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [],
+        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      }
+    },
+    "/api/theme/logos/{revision}/{slot}": {
+      "get": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Serves one logo of a theme the library uses or used lately. The address\ncarries the theme's digest, so a browser may keep the image for good.",
+        "operationId": "get_theme_logo",
+        "parameters": [
+          {
+            "name": "revision",
+            "in": "path",
+            "description": "The theme's `revision`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "slot",
+            "in": "path",
+            "description": "Which logo.",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/LogoSlotName"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The logo.",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The caller's copy is current (`If-None-Match`)."
+          },
+          "400": {
+            "description": "The slot is neither `light` nor `dark`.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Invalid URL: unknown variant `wide`, expected `light` or `dark`"
+              }
+            }
+          },
+          "404": {
+            "description": "No stored theme with a logo has this revision.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "not_found",
+                  "message": "That page or resource was not found.",
+                  "status": 404
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [],
+        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      }
+    },
     "/api/live": {
       "get": {
         "tags": [
@@ -8916,6 +9071,357 @@
                       "status": 403
                     }
                   }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or a signed-in Administrator, Owner or user allowed to acquire."
+      }
+    },
+    "/api/config/themes": {
+      "get": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Lists the installed themes, each with every value for a preview, and says\nwhich one the library uses.",
+        "operationId": "get_themes",
+        "responses": {
+          "200": {
+            "description": "The themes and the choice.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThemesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the credential is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller's role does not allow this route. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The installed plugins could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the themes could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or a signed-in Administrator, Owner or user allowed to acquire."
+      },
+      "put": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Chooses the library's look for every patron's web app and for the email\nBookclerk sends, or goes back to the classic one. The theme is copied into\nthe library, so changing or updating its package changes nothing until it\nis chosen again.",
+        "operationId": "put_theme",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChooseThemeBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The themes and the choice after the change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThemesResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The theme breaks a rule of the format and can't be used. As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "theme `reading-room`: light.text on light.page: contrast 2.1, needs 4.5"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the credential is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is no longer an active Owner or Administrator. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "only an Owner or an Administrator can choose the look"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such theme is installed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "that theme is not installed"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The package has another version by now, or the choice kept changing; read the list again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "that theme is at version 1.2.0 now; look at it again"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `theme` at line 1 column 2"
+              }
+            }
+          },
+          "500": {
+            "description": "The choice could not be saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the look could not be saved"
                 }
               }
             }
@@ -75070,6 +75576,61 @@
           }
         }
       },
+      "AvailableThemeJson": {
+        "type": "object",
+        "description": "One theme the library can choose.",
+        "required": [
+          "key",
+          "name",
+          "version",
+          "in_use"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Key to choose it by.",
+            "example": "cargo:https://crates.io#bookclerk-theme-reading-room"
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name.",
+            "example": "Reading room"
+          },
+          "description": {
+            "type": "string",
+            "description": "What the package says about itself.",
+            "example": "Oak and green baize, after a library reading room.",
+            "nullable": true
+          },
+          "version": {
+            "type": "string",
+            "description": "Version of the package.",
+            "example": "1.1.0"
+          },
+          "in_use": {
+            "type": "boolean",
+            "description": "True when the library uses exactly this theme. False for the chosen\ntheme's package once it has another version to apply.",
+            "example": true
+          },
+          "problem": {
+            "type": "string",
+            "description": "Why it can't be used; `null` when it can.",
+            "example": null,
+            "nullable": true
+          },
+          "document": {
+            "type": "object",
+            "description": "Every value of it, for a preview, in the shape of\n[`ThemeJson::document`]; `null` when it can't be used.",
+            "nullable": true
+          },
+          "logo": {
+            "type": "string",
+            "description": "Its logo for light surfaces as a `data:` address; `null` without one.",
+            "example": "data:image/png;base64,iVBORw0KGgo=",
+            "nullable": true
+          }
+        }
+      },
       "AvatarChanged": {
         "type": "object",
         "description": "JSON body after the caller's avatar was stored or removed.",
@@ -77210,6 +77771,35 @@
               "8a7b6c5d-4e3f-4a2b-9c1d-0e9f8a7b6c5d"
             ],
             "maxItems": 32
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChooseThemeBody": {
+        "type": "object",
+        "description": "`PUT /api/config/themes` body.",
+        "properties": {
+          "theme": {
+            "description": "The theme to use; `null` for the classic look.",
+            "type": "object",
+            "required": [
+              "key",
+              "version"
+            ],
+            "properties": {
+              "key": {
+                "type": "string",
+                "description": "Its `key`.",
+                "example": "cargo:https://crates.io#bookclerk-theme-reading-room"
+              },
+              "version": {
+                "type": "string",
+                "description": "Its `version`, so what is applied is what was looked at.",
+                "example": "1.1.0"
+              }
+            },
+            "additionalProperties": false,
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -93691,7 +94281,7 @@
         "properties": {
           "target": {
             "type": "string",
-            "description": "Bookclerk target (`linux-x64-gnu`, …; `any` for workerd packages).",
+            "description": "Bookclerk target (`linux-x64-gnu`, …; `any` for packages without platform files).",
             "example": "linux-x64-gnu"
           },
           "url": {
@@ -95323,7 +95913,6 @@
         "description": "`POST /api/config/plugins` body: what the install did.",
         "required": [
           "created",
-          "plugin_instance_id",
           "version"
         ],
         "properties": {
@@ -95334,8 +95923,9 @@
           },
           "plugin_instance_id": {
             "type": "string",
-            "description": "Id of the plugin's default instance.",
-            "example": "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b"
+            "description": "Id of the plugin's default instance; `null` for a theme, which has\nnone.",
+            "example": "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b",
+            "nullable": true
           },
           "version": {
             "allOf": [
@@ -96742,7 +97332,7 @@
           },
           "approved": {
             "type": "boolean",
-            "description": "True once an operator approved the version's consent request.",
+            "description": "True once an operator approved the version's consent request; always\ntrue for a theme, which asks for nothing.",
             "example": true
           },
           "publisher_verified": {
@@ -100590,6 +101180,38 @@
           }
         }
       },
+      "SelectedThemeJson": {
+        "type": "object",
+        "description": "The theme an administrator chose.",
+        "required": [
+          "key",
+          "name",
+          "version",
+          "unavailable"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Key of its package.",
+            "example": "cargo:https://crates.io#bookclerk-theme-reading-room"
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name.",
+            "example": "Reading room"
+          },
+          "version": {
+            "type": "string",
+            "description": "Version it was chosen at.",
+            "example": "1.0.0"
+          },
+          "unavailable": {
+            "type": "boolean",
+            "description": "True when the stored copy can't be read and the classic look shows in\nits place.",
+            "example": false
+          }
+        }
+      },
       "Series": {
         "type": "object",
         "description": "A series.",
@@ -104075,6 +104697,207 @@
             "type": "string",
             "description": "Its delivery; follow it in the delivery log.",
             "example": "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b"
+          }
+        }
+      },
+      "ThemeChoice": {
+        "type": "object",
+        "description": "A theme from the list, as it was shown.",
+        "required": [
+          "key",
+          "version"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Its `key`.",
+            "example": "cargo:https://crates.io#bookclerk-theme-reading-room"
+          },
+          "version": {
+            "type": "string",
+            "description": "Its `version`, so what is applied is what was looked at.",
+            "example": "1.1.0"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ThemeJson": {
+        "type": "object",
+        "description": "What a page needs to wear the library's look.",
+        "required": [
+          "name",
+          "revision",
+          "classic",
+          "document"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The theme's name.",
+            "example": "Reading room"
+          },
+          "revision": {
+            "type": "string",
+            "description": "Digest of the frozen theme; another value means another look.",
+            "example": "4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091"
+          },
+          "classic": {
+            "type": "boolean",
+            "description": "True for the look built into Bookclerk.",
+            "example": false
+          },
+          "logos": {
+            "description": "The library's logo; `null` to show Bookclerk's own.",
+            "type": "object",
+            "required": [
+              "alt",
+              "light",
+              "dark"
+            ],
+            "properties": {
+              "alt": {
+                "type": "string",
+                "description": "Text to show or read out in its place.",
+                "example": "Reading room"
+              },
+              "light": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/ThemeLogoJson"
+                  }
+                ],
+                "description": "The logo for light surfaces."
+              },
+              "dark": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/ThemeLogoJson"
+                  }
+                ],
+                "description": "The logo for dark surfaces."
+              }
+            },
+            "nullable": true
+          },
+          "document": {
+            "type": "object",
+            "description": "Every value of the theme, in the shape of a package's `theme.json`\nwith nothing left out and each logo as its SHA-256."
+          }
+        }
+      },
+      "ThemeLogoJson": {
+        "type": "object",
+        "description": "One logo image.",
+        "required": [
+          "url",
+          "width",
+          "height"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Path of the PNG on this server.",
+            "example": "/api/theme/logos/4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091/light"
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Width in pixels.",
+            "example": 240,
+            "minimum": 0
+          },
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Height in pixels.",
+            "example": 60,
+            "minimum": 0
+          }
+        }
+      },
+      "ThemeLogosJson": {
+        "type": "object",
+        "description": "A theme's logo, for light and dark surfaces.",
+        "required": [
+          "alt",
+          "light",
+          "dark"
+        ],
+        "properties": {
+          "alt": {
+            "type": "string",
+            "description": "Text to show or read out in its place.",
+            "example": "Reading room"
+          },
+          "light": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ThemeLogoJson"
+              }
+            ],
+            "description": "The logo for light surfaces."
+          },
+          "dark": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ThemeLogoJson"
+              }
+            ],
+            "description": "The logo for dark surfaces."
+          }
+        }
+      },
+      "ThemesResponse": {
+        "type": "object",
+        "description": "The themes the library can choose from, and its choice.",
+        "required": [
+          "classic",
+          "themes"
+        ],
+        "properties": {
+          "selected": {
+            "description": "The theme in use; `null` for the classic look.",
+            "type": "object",
+            "required": [
+              "key",
+              "name",
+              "version",
+              "unavailable"
+            ],
+            "properties": {
+              "key": {
+                "type": "string",
+                "description": "Key of its package.",
+                "example": "cargo:https://crates.io#bookclerk-theme-reading-room"
+              },
+              "name": {
+                "type": "string",
+                "description": "Its name.",
+                "example": "Reading room"
+              },
+              "version": {
+                "type": "string",
+                "description": "Version it was chosen at.",
+                "example": "1.0.0"
+              },
+              "unavailable": {
+                "type": "boolean",
+                "description": "True when the stored copy can't be read and the classic look shows in\nits place.",
+                "example": false
+              }
+            },
+            "nullable": true
+          },
+          "classic": {
+            "type": "object",
+            "description": "Every value of the classic look, for a preview, in the shape of\n[`ThemeJson::document`]."
+          },
+          "themes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AvailableThemeJson"
+            },
+            "description": "Every installed theme, by name."
           }
         }
       },

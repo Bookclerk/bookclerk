@@ -31,7 +31,8 @@ pub use bookclerk_library::store_support::artifacts::ARTIFACT_BLOB_SCHEME;
 /// One downloadable artifact of a version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginArtifact {
-    /// Bookclerk target (`linux-x64-gnu`, …; `any` for workerd packages).
+    /// Bookclerk target (`linux-x64-gnu`, …; `any` for packages without
+    /// platform files).
     pub target: String,
     /// Where nodes fetch the archive: `https:`, `file:`, or
     /// `blob:sha256:<hex>`.
@@ -45,7 +46,8 @@ pub struct PluginArtifact {
     /// Payload-root digest of the extracted plugin tree; the cache directory
     /// is named after it.
     pub payload_root_sha256: String,
-    /// Relative path of the executable inside the plugin root.
+    /// Relative path of the executable inside the plugin root; empty for a
+    /// theme, which has none.
     pub executable: String,
 }
 
@@ -161,8 +163,8 @@ fn validate(version: &PluginVersion) -> Result<()> {
                 return Err(invalid(format!("{field} must be lowercase hex sha256")));
             }
         }
-        if artifact.url.trim().is_empty() || artifact.executable.trim().is_empty() {
-            return Err(invalid("artifact url and executable are required".into()));
+        if artifact.url.trim().is_empty() {
+            return Err(invalid("artifact url is required".into()));
         }
     }
     Ok(())
@@ -491,7 +493,8 @@ pub async fn activate_version(
     Ok((pointer, pinned))
 }
 
-/// Clears the active pointer (`plugins uninstall`). Version rows stay so the
+/// Clears the active pointer (`plugins uninstall`), and goes back to the
+/// classic look when the library uses the plugin's theme. Version rows stay so the
 /// plugin can be re-activated; nodes retire guests whose plugin has no
 /// active version and sweep the cache.
 ///
@@ -508,6 +511,7 @@ pub async fn clear_install(
         .exec(store.db())
         .await
         .map_err(LibraryError::Orm)?;
+    crate::theme::reset_theme_of(store, actor, plugin_key).await?;
     if result.rows_affected > 0 {
         notify_all_nodes(
             store,
