@@ -200,6 +200,22 @@ stateDiagram-v2
   an acquire, makes the copy there through the copy pipeline and removes
   the directory when it ends. Older versions converted in
   `{cache}/convert`, which the startup sweep still cleans.
+- A fill job is an `acquire` job whose payload has `copies_only`
+  (`run_fill`; dedup key suffix `:copies=1`, so no download stands in for
+  it). It pages the holdings of accounts and branches in id order, visits
+  the acquired titles a deployed destination lacks, and makes each copy
+  through the acquire with every store call refused. It holds the node's
+  work lock for one title at a time and saves the last holding dealt with
+  as its checkpoint. After 32 titles it reads the deployed destinations
+  again and, when another job is active, suspends itself for 2 s. The
+  checkpoint keeps a place for each set of destinations, so a destination
+  deployed meanwhile gets the titles already passed, and nodes with
+  different destinations that take turns at the job each go on from their
+  own place. While it fills a title
+  (`AcquireRequest::filling`) the title stays acquired, and a copy it cannot
+  make is recorded nowhere: a failed title and a pending copy are both taken
+  up by an ordinary acquire, which may download. It runs only on nodes that hold the
+  library database.
 - Reclaim also requires `lease_expires_at` to still be null or `<= now`, so a
   heartbeat that extends the same generation cannot be stolen.
 - `POST /api/jobs/{id}/cancel` cancels `pending` immediately and flags

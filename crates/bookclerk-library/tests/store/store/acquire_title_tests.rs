@@ -338,5 +338,52 @@ async fn a_walk_of_pages_reads_every_held_title_under_every_profile() {
         let shared: Vec<_> = all.iter().filter(|t| t.product_id == "B0PAGE002").collect();
         assert_eq!(shared[0].edition_id, shared[1].edition_id, "{name}");
         assert_ne!(shared[0].holding_id, shared[1].holding_id, "{name}");
+
+        // A branch's holding is in the walk of what a stored copy may be
+        // spread for, but never in the accounts' own or a named account's.
+        for sql in [
+            "INSERT INTO nodes (node_id, library_id, created_at, incarnation, \
+               heartbeat_at, software_version, schema_state, compatible) VALUES \
+               ('branch-1', 'c1', '2026-01-01T00:00:00Z', 'i', \
+                '2026-01-01T00:00:00Z', 'v', 's', 1)"
+                .to_string(),
+            format!(
+                "UPDATE holdings SET holder = 'node:branch-1', holder_kind = 'node', \
+                   plugin_key = NULL, account_id = NULL, node_id = 'branch-1', \
+                   share_ref = 'audible:B0PAGE002' WHERE id = '{}'",
+                other[0].holding_id
+            ),
+        ] {
+            sea_orm::ConnectionTrait::execute_unprepared(store.db(), &sql)
+                .await
+                .unwrap();
+        }
+        assert_eq!(walk(None).await.0.len(), 3, "{name}");
+        let mut spread = Vec::new();
+        let mut after = None;
+        loop {
+            let page = store
+                .stored_titles_page(None, after.as_deref(), 2)
+                .await
+                .unwrap();
+            spread.extend(page.titles);
+            match page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+        assert_eq!(spread.len(), 4, "{name}");
+        let branch: Vec<_> = spread.iter().filter(|t| t.held_by_branch()).collect();
+        assert_eq!(branch.len(), 1, "{name}");
+        assert_eq!(branch[0].holding_id, other[0].holding_id, "{name}");
+        let named = store
+            .stored_titles_page(Some("acct"), None, 64)
+            .await
+            .unwrap();
+        assert_eq!(named.titles.len(), 3, "{name}");
+        assert!(
+            named.titles.iter().all(|t| t.account_id == "acct"),
+            "{name}"
+        );
     }
 }

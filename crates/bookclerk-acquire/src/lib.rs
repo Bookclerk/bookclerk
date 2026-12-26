@@ -54,7 +54,7 @@ pub use pipeline::{
     clear_acquire_scratch, convert_copy, is_resume_dir, planned_storage_key,
     planned_storage_key_for, planned_storage_key_with_rules, planned_title_folders,
     share_acquired_sibling, AcquireMetadata, AcquireRequest, AcquireResult, CopyOutcome,
-    CopyResult, CoverImages,
+    CopyResult, CoverImages, Filling,
 };
 pub use realign::{realign_copy, CopyAudio, PreparedAlignment, RealignOutcome, RealignTarget};
 pub use reconcile::{
