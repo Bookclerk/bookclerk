@@ -4,6 +4,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use bookclerk_config::Config;
 use bookclerk_migrate::{
@@ -92,6 +93,12 @@ pub enum ExportCommand {
     },
 }
 
+/// How long a stopped export to a pipe or a device gets to end by itself.
+const PIPE_STOP_WAIT: Duration = Duration::from_secs(2);
+
+/// The exit code of a command that Ctrl-C ended, as shells report it.
+const INTERRUPTED: i32 = 130;
+
 /// Runs `work` until it is done or Ctrl-C is pressed. Dropping it then, rather
 /// than dying, removes the copies of the library it made.
 ///
@@ -131,6 +138,7 @@ pub async fn run(
                 (None, true) => NativeLibrary::Empty,
                 (None, false) => NativeLibrary::Elsewhere,
             };
+            let to_pipe = std::fs::metadata(&path).is_ok_and(|found| !found.is_file());
             let stop = Arc::new(AtomicBool::new(false));
             let options = NativeExportOptions {
                 files_dir,
@@ -144,13 +152,26 @@ pub async fn run(
                 stop: Arc::clone(&stop),
             };
             let mut export = bookclerk_config::task::spawn_blocking(move || export_native(options));
-            let finished = or_interrupted(&mut export).await;
-            if finished.is_err() {
-                // Wait for it to stop, so it removes what it wrote.
+            let summary = if let Ok(finished) = or_interrupted(&mut export).await {
+                finished??
+            } else {
                 stop.store(true, Ordering::Relaxed);
-                let _ = export.await;
-            }
-            let summary = finished???;
+                if to_pipe {
+                    // Opening or writing a pipe nobody reads never returns,
+                    // and holds nothing this has to remove.
+                    if let Ok(finished) = tokio::time::timeout(PIPE_STOP_WAIT, &mut export).await {
+                        finished??
+                    } else {
+                        drop(snapshot);
+                        err_line("error: the export was stopped");
+                        std::process::exit(INTERRUPTED);
+                    }
+                } else {
+                    // Wait for it to stop, so it removes what it wrote. It
+                    // may have been done already, which is no failure.
+                    export.await??
+                }
+            };
             emit(format, &summary, || {
                 println!("exported {} file(s) → {}", summary.files, summary.archive);
                 for item in &summary.included {

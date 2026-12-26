@@ -428,9 +428,9 @@ Reports are redacted before they leave the machine:
 - Secrets are redacted by exact value, and an upload is aborted if a
   registered secret remains. The Worker applies its own heuristics too.
   Bookclerk knows the secrets in its configuration and environment, each
-  sealed secret it stores or opens, codes and links it hands out (for a
-  week) and what people type to sign in (while the attempt runs, and a
-  minute after).
+  sealed secret it stores or opens, codes, links and tokens it hands out
+  (for a week, and a token for a week after each use) and what people type
+  to sign in (while the attempt runs, and a minute after).
 - A secret is also found percent-encoded, escaped as in JSON, in
   hexadecimal and in base64 (alone or inside a longer value), and a PEM key
   also line by line. Secrets shorter than 6 characters are not

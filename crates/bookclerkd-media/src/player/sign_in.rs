@@ -475,6 +475,9 @@ pub(crate) async fn post_refresh(
         .map_err(|err| PlayerError::failed(ROUTE, &err))?
         .ok_or_else(PlayerError::unauthorized)?;
     tokens.register();
+    // It may be older than its claim, and an app that missed the answer
+    // sends it again.
+    bookclerk_config::register_temporary_secret(presented);
     let user_id = card
         .identity
         .user_id

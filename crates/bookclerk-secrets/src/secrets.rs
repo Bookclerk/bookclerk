@@ -251,25 +251,40 @@ pub fn forget_deleted_key(key: &SecretCacheKey) {
     bookclerk_config::retire_sealed_secrets(|registered| registered == row);
 }
 
-/// Drops every cached plaintext belonging to an integration account id whose
-/// rows were deleted, and lets log redaction forget them.
+/// Drops every cached plaintext belonging to an account id. Log redaction
+/// keeps them: the caller may not know whether the rows are gone.
 #[doc(hidden)]
 pub fn cache_invalidate_account(account_id: &str) {
     if let Ok(mut guard) = plaintext_cache().lock() {
         guard.retain(|k, _| k.account_id != account_id);
     }
+}
+
+/// Drops the cached plaintexts of a provider's account whose rows were
+/// deleted, and lets log redaction forget them.
+///
+/// # Arguments
+///
+/// * `provider` - The rows' provider.
+/// * `account_type` - Their ownership namespace, from [`secret_account_type`].
+/// * `account_id` - The account.
+#[doc(hidden)]
+pub fn forget_deleted_account(provider: &str, account_type: &str, account_id: &str) {
+    cache_invalidate_account(account_id);
     bookclerk_config::retire_sealed_secrets(|registered| {
-        registered.split(ROW_SEPARATOR).nth(ROW_ACCOUNT_ID) == Some(account_id)
+        registered
+            .split(ROW_SEPARATOR)
+            .skip(1)
+            .take(3)
+            .eq([provider, account_type, account_id])
     });
 }
 
 /// Separates the identity columns in a [`redaction_row`].
 const ROW_SEPARATOR: char = '\u{1f}';
 
-/// Position of the account id in a [`redaction_row`].
-const ROW_ACCOUNT_ID: usize = 3;
-
-/// Names one row to the redaction registry.
+/// Names one row to the redaction registry: its kind, provider, account
+/// type, account id and name.
 fn redaction_row(key: &SecretCacheKey) -> String {
     [
         key.kind.as_str(),
@@ -737,7 +752,14 @@ mod tests {
         }
 
         seal("account-token-9b1e", "s3-registry");
+        // Rows that may still be there, and another provider's, stay known.
         cache_invalidate_account("s3-registry");
+        forget_deleted_account("audible", secret_account_type::INTEGRATION, "s3-registry");
+        bookclerk_config::unregister_secret("account-token-9b1e");
+        assert!(bookclerk_config::contains_registered_secret(
+            "account-token-9b1e"
+        ));
+        forget_deleted_account("libro", secret_account_type::INTEGRATION, "s3-registry");
         bookclerk_config::unregister_secret("account-token-9b1e");
         assert!(!bookclerk_config::contains_registered_secret(
             "account-token-9b1e"

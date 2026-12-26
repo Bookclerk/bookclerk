@@ -117,6 +117,13 @@ fn an_unescaped_password_in_a_url_is_registered() {
         ("postgres://u:@h/db", vec![]),
         ("postgres://u@h:5432/db?application_name=a@b", vec![]),
         ("https://h:8080/a?mail=x@example.com", vec![]),
+        ("https://[::1]:8080/a?mail=x@example.com", vec![]),
+        ("https://[::1]/a?mail=x@example.com", vec![]),
+        (
+            "https://u:pw@[::1]:8080/a?mail=x@example.com",
+            vec!["pw", "pw@[::1]:8080/a?mail=x"],
+        ),
+        ("https://[:pw@h/", vec!["pw"]),
         ("no url", vec![]),
     ] {
         assert_eq!(url_passwords(url), passwords, "{url}");
@@ -350,4 +357,24 @@ fn other_plaintexts_are_one_secret() {
         ["+//+AQ", "-__-AQ", "FBFFFE01", "fbfffe01"]
     );
     assert!(of_credential(b"").is_empty());
+}
+
+#[test]
+fn registering_a_token_again_renews_its_week() {
+    alone(|| {
+        let token = "renewed-token-4f1b";
+        let end = || with_registry(|registry| registry.claims(token).until);
+        register_temporary_secret(token);
+        let first = end();
+        // Just registered: nothing to renew.
+        register_temporary_secret(token);
+        assert_eq!(end(), first);
+        // Two hours of the week are gone.
+        with_registry(|registry| {
+            let claims = registry.claims(token);
+            claims.until = claims.until.map(|until| until - 2 * TEMPORARY_SLACK);
+        });
+        register_temporary_secret(token);
+        assert!(end() >= first);
+    });
 }

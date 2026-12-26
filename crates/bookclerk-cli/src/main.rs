@@ -347,14 +347,14 @@ async fn cli_main() -> ExitCode {
         match outcome {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                tracing::error!("{err:#}");
                 eprintln!("error: {err:#}");
-                // A report about a report that wasn't taken wouldn't be either.
-                let upload_failed = err.is::<bookclerk_config::UploadError>();
-                if let Some(diag) =
-                    bookclerk_config::diagnostics_global().filter(|_| !upload_failed)
-                {
-                    diag.upload_blocking("cli_error");
+                // A report about a report that wasn't taken wouldn't be
+                // either, and a logged error can start one too.
+                if !err.is::<bookclerk_config::UploadError>() {
+                    tracing::error!("{err:#}");
+                    if let Some(diag) = bookclerk_config::diagnostics_global() {
+                        diag.upload_blocking("cli_error");
+                    }
                 }
                 ExitCode::FAILURE
             }

@@ -74,8 +74,9 @@ fn corpus_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/libation_db")
 }
 
-#[test]
-fn generated_seeds_are_there() {
+/// Checks that each generated seed is there, and writes it first with
+/// `UPDATE_FUZZ_SEEDS`.
+fn check_seeds() {
     for (name, sql) in SEEDS {
         let path = corpus_dir().join(name);
         if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
@@ -95,6 +96,9 @@ fn generated_seeds_are_there() {
 
 #[test]
 fn fuzz_corpus_libation_db_holds_invariants() {
+    // Here rather than in a test of its own, which could rewrite a file while
+    // this one reads it.
+    check_seeds();
     let mut files: Vec<PathBuf> = std::fs::read_dir(corpus_dir())
         .expect("fuzz corpus")
         .map(|entry| entry.expect("entry").path())

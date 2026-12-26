@@ -226,6 +226,14 @@ fn open_to_others(paths: &crate::Paths) -> Vec<OpenPath<'_>> {
     let folder_lets_in = paths
         .config_file
         .parent()
+        .map(|folder| {
+            // The parent of a bare file name: the working directory.
+            if folder.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                folder
+            }
+        })
         .is_some_and(|folder| mode(folder) & 0o011 != 0);
     if config_mode & 0o044 != 0 && folder_lets_in {
         found.push(OpenPath {
@@ -330,6 +338,21 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(found(&paths), [dir.path().to_path_buf(), config.clone()]);
+        // A bare file name is in the working directory: this crate's folder.
+        let bare = crate::Paths {
+            config_file: "Cargo.toml".into(),
+            ..paths.clone()
+        };
+        if std::fs::metadata("Cargo.toml")
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o044
+            != 0
+            && std::fs::metadata(".").unwrap().permissions().mode() & 0o011 != 0
+        {
+            assert!(found(&bare).contains(&"Cargo.toml".into()));
+        }
         warn_if_open_to_others(&paths);
         // A closed folder covers the file in it.
         set_mode(dir.path(), 0o700);

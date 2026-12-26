@@ -88,3 +88,44 @@ fn an_export_holds_writes_still_in_the_write_ahead_log() {
     run(&restored, &["plugins", "approve", "sqlite", "--yes"]);
     assert_eq!(retention(&restored), first);
 }
+
+/// Ctrl-C ends an export to a pipe nobody reads, which opening it would
+/// otherwise wait on for good.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_ends_an_export_to_a_pipe_without_a_reader() {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let files = dir.path().join("files");
+    fs::create_dir(&files).unwrap();
+    write_config(&files);
+    let pipe = dir.path().join("pipe");
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    let mut export = common::bookclerk_command(&files)
+        .args(["export", "native", "--path", pipe.to_str().unwrap()])
+        .spawn()
+        .unwrap();
+    // Long enough to be waiting for a reader by then.
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(export.try_wait().unwrap().is_none(), "it did not wait");
+    let interrupted = Command::new("kill")
+        .args(["-INT", &export.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(interrupted.success());
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = export.try_wait().unwrap() {
+            break status;
+        }
+        if started.elapsed() > Duration::from_secs(30) {
+            export.kill().unwrap();
+            panic!("Ctrl-C did not end the export");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(!status.success());
+}

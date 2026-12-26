@@ -35,6 +35,10 @@ pub(crate) const MIN_SECRET_LEN: usize = 6;
 /// lived link or code a person is sent.
 const TEMPORARY_LIFE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
+/// How much of [`TEMPORARY_LIFE`] may be gone before registering a value
+/// again renews its claim.
+const TEMPORARY_SLACK: Duration = Duration::from_secs(60 * 60);
+
 /// How long a typed value stays registered after its [`SecretHold`] ends,
 /// for lines a plugin wrote during the attempt that arrive late.
 const HOLD_LINGER: Duration = Duration::from_secs(60);
@@ -268,6 +272,14 @@ impl Registry {
         }
     }
 
+    /// Whether `value` has a temporary claim until `end` or later.
+    fn has_claim_until(&self, value: &str, end: Instant) -> bool {
+        self.values
+            .get(value)
+            .and_then(|claims| claims.until)
+            .is_some_and(|until| until >= end)
+    }
+
     /// Gives `value` a temporary claim until `end` at least, then keeps the
     /// temporary values within their budget.
     fn claim_until(&mut self, value: &str, end: Instant) {
@@ -487,9 +499,17 @@ where
 ///
 /// Temporary values share a fixed budget. Past it the one closest to its
 /// end is let go, so requests can't grow the registry without bound.
+///
+/// A token that lives longer is registered again each time it is accepted:
+/// the week then runs from its last use, and a restart doesn't lose it. That
+/// is cheap, since a claim with most of its week left is only looked up.
 pub fn register_temporary_secret(value: impl AsRef<str>) {
-    if let Some(value) = registrable(value.as_ref()) {
-        with_registry(|registry| registry.claim_until(value, Instant::now() + TEMPORARY_LIFE));
+    let Some(value) = registrable(value.as_ref()) else {
+        return;
+    };
+    let end = Instant::now() + TEMPORARY_LIFE;
+    if !reading(|registry| registry.has_claim_until(value, end - TEMPORARY_SLACK)) {
+        with_registry(|registry| registry.claim_until(value, end));
     }
 }
 
@@ -577,9 +597,18 @@ pub fn url_passwords(url: &str) -> Vec<&str> {
 }
 
 /// The password in `userinfo`, the text between `://` and an `@` that may
-/// come after the host already. `host:8080/path` holds a port, not a password.
+/// come after the host already. `host:8080/path` holds a port, not a password,
+/// and the colons in `[::1]/path` belong to an address.
 pub(crate) fn userinfo_password(userinfo: &str) -> Option<&str> {
-    let (user, password) = userinfo.split_once(':')?;
+    let address = userinfo
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+        .filter(|(host, _)| host.parse::<std::net::Ipv6Addr>().is_ok());
+    let (user, password) = match address {
+        Some((_, after)) if after.starts_with(['/', '?', '#']) => return None,
+        Some((host, after)) => (host, after.strip_prefix(':')?),
+        None => userinfo.split_once(':')?,
+    };
     if user.contains(['/', '?', '#']) {
         return None;
     }

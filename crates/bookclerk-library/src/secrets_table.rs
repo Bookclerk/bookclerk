@@ -277,7 +277,7 @@ pub async fn delete_secrets_for_account(
         .exec(db)
         .await
         .map_err(LibraryError::Orm)?;
-    cache_invalidate_account(account_id);
+    forget_deleted_account(provider, secret_account_type::INTEGRATION, account_id);
     Ok(())
 }
 

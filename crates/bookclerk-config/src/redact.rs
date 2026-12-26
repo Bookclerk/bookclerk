@@ -173,7 +173,7 @@ pub fn redact_str(input: &str) -> String {
 
 /// Replaces the credential after `Basic`, when it looks like base64 rather
 /// than a word: it holds a digit, an uppercase letter or padding. `Basic
-/// settings` stays readable.
+/// settings` stays readable, except in an `Authorization` header.
 ///
 /// # Panics
 ///
@@ -181,12 +181,12 @@ pub fn redact_str(input: &str) -> String {
 fn redact_basic_credentials(input: &str) -> String {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
-        Regex::new(r"(?i)\b(Basic(?:\s|%20|\+)+)([A-Za-z0-9+/_\-]{4,}(?:=|%3D){0,2})")
+        Regex::new(r#"(?i)\b((Authorization["']?\s*[:=]\s*["']?)?Basic(?:\s|%20|\+)+)([A-Za-z0-9+/_\-]{4,}(?:=|%3D){0,2})"#)
             .expect("basic credential regex")
     });
     re.replace_all(input, |caps: &regex::Captures| {
-        let encoded =
-            caps[2].contains(|c: char| c.is_ascii_digit() || c.is_ascii_uppercase() || c == '=');
+        let encoded = caps.get(2).is_some()
+            || caps[3].contains(|c: char| c.is_ascii_digit() || c.is_ascii_uppercase() || c == '=');
         if encoded {
             format!("{}{REDACTED}", &caps[1])
         } else {
@@ -721,6 +721,11 @@ mod tests {
     fn redacts_basic_credentials_but_not_the_word() {
         let out = redact_str("Authorization: Basic dXNlcjpodW50ZXIy next=1");
         assert_eq!(out, "Authorization: Basic [REDACTED] next=1");
+        // `j:j`, which encodes to nothing but lowercase letters.
+        assert_eq!(
+            redact_str(r#""proxy-authorization": "Basic ajpq""#),
+            r#""proxy-authorization": "Basic [REDACTED]""#
+        );
         assert_eq!(redact_str("Basic settings saved"), "Basic settings saved");
     }
 
@@ -745,8 +750,12 @@ mod tests {
             );
         }
         // An address in the path or the query is not a credential.
-        let plain = "GET https://host:8080/a?mail=x@example.com";
-        assert_eq!(redact_str(plain), plain);
+        for plain in [
+            "GET https://host:8080/a?mail=x@example.com",
+            "GET https://[::1]:8080/a?mail=x@example.com",
+        ] {
+            assert_eq!(redact_str(plain), plain);
+        }
     }
 
     #[test]

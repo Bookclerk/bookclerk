@@ -1508,12 +1508,17 @@ async fn clerk_identity_from_token(
     library: &bookclerk_library::LibraryStore,
     token: &str,
 ) -> bookclerk_integrations::Result<Option<PortalIdentity>> {
-    Ok(library
+    let identity = library
         .get_clerk_session_identity(
             &hash_token(token),
             ChronoDuration::days(bookclerk_node_proto::CLERK_IDLE_DAYS),
         )
-        .await?)
+        .await?;
+    if identity.is_some() {
+        // The session outlives one claim, so each use renews it.
+        bookclerk_config::register_temporary_secret(token);
+    }
+    Ok(identity)
 }
 
 /// What a library card turned out to mean on a route that takes nothing
@@ -1637,6 +1642,7 @@ async fn patron_link_identity(
             return PortalLookup::Unavailable;
         }
     };
+    bookclerk_config::register_temporary_secret(token);
     if let Some(user_id) = identity.user_id {
         match timeout(AUTH_DB_TIMEOUT, library.get_user(user_id)).await {
             Ok(Ok(Some(user))) if matches!(user.status, UserStatus::Disabled) => {

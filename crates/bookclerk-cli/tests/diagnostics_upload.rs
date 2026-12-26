@@ -16,7 +16,7 @@ fn upload(status: &str, body: &str) -> (Output, usize) {
         "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    // Ends with the test process; it hands out each request it answered.
+    // Ends with the test process; it counts each request it read.
     let (seen, requests) = std::sync::mpsc::channel();
     let _collector = bookclerk_config::task::thread(move || {
         for stream in listener.incoming() {
@@ -30,10 +30,11 @@ fn upload(status: &str, body: &str) -> (Output, usize) {
                     break;
                 }
             }
-            stream.write_all(answer.as_bytes()).unwrap();
+            // Counted before the answer lets the command end.
             if seen.send(()).is_err() {
                 break;
             }
+            stream.write_all(answer.as_bytes()).unwrap();
         }
     });
 
@@ -41,7 +42,10 @@ fn upload(status: &str, body: &str) -> (Output, usize) {
     let config = dir.path().join("config.toml");
     std::fs::write(
         &config,
-        format!("[diagnostics]\nshare_reports = true\ncollector_url = \"{url}\"\n"),
+        format!(
+            "[diagnostics]\nshare_reports = true\ncollector_url = \"{url}\"\n\
+             upload_on_error_burst = true\nerror_burst_threshold = 1\n"
+        ),
     )
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_bookclerk"))

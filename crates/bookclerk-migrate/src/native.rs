@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{MigrateError, Result};
 
+/// Why an export its caller gave up on failed.
+const STOPPED: &str = "the export was stopped";
+
 /// Wraps an operator-facing message as [`MigrateError::Source`].
 fn err(msg: impl Into<String>) -> MigrateError {
     MigrateError::Source(msg.into())
@@ -172,6 +175,10 @@ pub fn export_native(opts: NativeExportOptions) -> Result<NativeExportSummary> {
         .map_err(|source| err(format!("create a file in {}: {source}", folder.display())))?;
     write_archive(staged.as_file(), &opts, &files_root, entries, &mut summary)?;
     let staged = staged.into_temp_path();
+    // The last look: from here on the export is done, whatever `stop` says.
+    if opts.stop.load(Ordering::Relaxed) {
+        return Err(err(STOPPED));
+    }
     bookclerk_config::replace_file(&staged, &dest)
         .map_err(|source| err(format!("write {}: {source}", dest.display())))?;
     // Renamed: nothing is left at the staging path to remove.
@@ -391,7 +398,7 @@ impl<R: std::io::Read> std::io::Read for Counted<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if self.stop.load(Ordering::Relaxed) {
             // Not `Interrupted`, which a copy answers by reading again.
-            return Err(std::io::Error::other("the export was stopped"));
+            return Err(std::io::Error::other(STOPPED));
         }
         let n = self.data.read(buf)?;
         self.read = self.read.saturating_add(u64::try_from(n).unwrap_or(0));

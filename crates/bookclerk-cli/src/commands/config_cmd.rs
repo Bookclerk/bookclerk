@@ -1107,6 +1107,11 @@ fn refuse_secret_argument(dotted: &str, value: &str) -> anyhow::Result<()> {
 fn url_carries_password(url: &str) -> bool {
     !bookclerk_config::url_passwords(url).is_empty()
         || url.to_ascii_lowercase().contains("password=")
+        // The driver decodes parameter names, so `%70assword` is one too.
+        || url.split_once('?').is_some_and(|(_, query)| {
+            url::form_urlencoded::parse(query.as_bytes())
+                .any(|(name, _)| name.to_ascii_lowercase().ends_with("password"))
+        })
 }
 
 /// Loads `core.events` without importing a missing document.
@@ -1470,6 +1475,8 @@ mod tests {
             "postgres://book:wh?t@db/library",
             "postgres://book:wh/t@db/library",
             "postgres://book@db/library?sslkey=k&sslpassword=x",
+            "postgres://db/library?sslmode=require&%70assword=x",
+            "postgres://db/library?password%3d=x&passwor%64=x",
         ] {
             refuse_secret_argument("database.postgres.url", url).expect_err("a password in it");
         }
