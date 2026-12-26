@@ -870,8 +870,9 @@ one Open Library work and the named work is another, the pack
   make the work a second copy of the original or a mix of both.
 
 An original is never itself a translation: a translation made from a
-translation is linked to the first text, and claims that run in a circle
-make no link. So a reader joins works in one step, in any order.
+translation is linked to the first text. Claims that run in a circle make
+no link, and neither do claims that lead to a work which may be a
+translation but gets no link itself. So a reader joins works in one step, in any order.
 
 A title never makes a link, and Open Library's `translation_of` field,
 which is title text, is not read. An edition's `translatedFrom` is a fact

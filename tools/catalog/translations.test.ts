@@ -214,4 +214,26 @@ describe("translation links", () => {
     ]);
     assert.deepEqual(circle, []);
   });
+
+  it("takes no work as an original that may be a translation itself", async () => {
+    const circle = [
+      [1, 2, 10],
+      [2, 1, 11],
+    ] as const;
+    // Each way the second work's own claim can fail.
+    assert.deepEqual(await settle(circle, { 2: [] }), []);
+    assert.deepEqual(await settle(circle, { 2: ["fre"] }), []);
+    const torn = await settle([
+      [3, 2, 10],
+      [2, 1, 11],
+      [2, 4, 12],
+    ]);
+    assert.deepEqual(torn, []);
+    // Claims about an original's own editions leave it an original.
+    const held = await settle([
+      [2, 1, 10],
+      [1, 1, 11],
+    ]);
+    assert.deepEqual(held, [{ work: await work(2), original: await work(1), item: "Q10" }]);
+  });
 });

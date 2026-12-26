@@ -170,8 +170,9 @@ export class Translations {
    * whose original the catalog has no record of.
    *
    * An original is never a translation itself: a translation made from a
-   * translation is linked to the first text, and works whose claims run in
-   * a circle get no link.
+   * translation is linked to the first text. Works whose claims run in a
+   * circle get no link, nor do those that lead to a work some claim calls
+   * a translation but that gets no link itself.
    *
    * @param languages - Codes of a work's editions' languages, by record key;
    *   undefined when some edition's is unknown.
@@ -183,12 +184,23 @@ export class Translations {
     has: (work: string) => boolean,
   ): Promise<TranslationLink[]> {
     const steps = new Map<string, TranslationLink & { readonly from: ReadonlySet<string> }>();
+    // Works some claim calls a translation, but not surely enough to link:
+    // none may stand as an original either.
+    const doubtful = new Set<string>();
     for (const [key, { work, claims }] of this.claims) {
-      const [first] = claims;
-      if (first === undefined || claims.some((c) => c.original !== first.original)) continue;
+      const originals = new Map<string, Uint8Array>();
+      for (const claim of claims) {
+        const { bytes } = await openLibraryWorkId(claim.original);
+        originals.set(recordKey(bytes), bytes);
+      }
+      const [[at, original] = [key, work]] = originals;
+      // Claims only about its own editions: the work is an original.
+      if (originals.size === 1 && at === key) continue;
       const from = new Set(claims.flatMap((c) => c.originalLanguages));
-      if (!foreign(languages(key), from)) continue;
-      const original = (await openLibraryWorkId(first.original)).bytes;
+      if (originals.size > 1 || !foreign(languages(key), from)) {
+        doubtful.add(key);
+        continue;
+      }
       const item = claims
         .map((c) => c.item)
         .reduce((a, b) => (Number(b.slice(1)) < Number(a.slice(1)) ? b : a));
@@ -200,7 +212,7 @@ export class Translations {
       let last = step;
       for (;;) {
         const at = recordKey(last.original);
-        if (seen.has(at)) break;
+        if (seen.has(at) || doubtful.has(at)) break;
         seen.add(at);
         const next = steps.get(at);
         if (next !== undefined) {
