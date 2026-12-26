@@ -440,7 +440,9 @@ const encoder = new TextEncoder();
 /**
  * A record as JSON of at most RECORD_BYTES UTF-8 bytes: when the capped
  * fields still encode longer (escaped control characters, or text that
- * takes three bytes a character), every list is halved until it fits.
+ * takes three bytes a character), every list is halved until it fits, a
+ * recording's narrators included. `readFrom` is a pair, not a list, and is
+ * kept whole.
  *
  * @param data - The record.
  * @returns Its JSON, or undefined when it does not fit even with every
@@ -454,8 +456,13 @@ export function recordJson(data: EditionData | WorkData | PersonData): string | 
     let shortened = false;
     const next: Record<string, unknown> = {};
     for (const [field, value] of Object.entries(current)) {
-      if (Array.isArray(value) && value.length > 0) {
+      const recording = field === "recording" ? (value as RecordingData) : undefined;
+      if (Array.isArray(value) && value.length > 0 && field !== "readFrom") {
         next[field] = value.slice(0, value.length >> 1);
+        shortened = true;
+      } else if (recording !== undefined && recording.narrators.length > 0) {
+        const { narrators } = recording;
+        next[field] = { ...recording, narrators: narrators.slice(0, narrators.length >> 1) };
         shortened = true;
       } else next[field] = value;
     }

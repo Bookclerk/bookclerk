@@ -127,6 +127,9 @@ describe("LibriVox feed", () => {
       "http://gutenberg.org/ebooks/1184/",
       "https://www.gutenberg.org/ebooks/1184.html.images",
       "https://www.gutenberg.org/files/1184/1184-h/1184-h.htm",
+      "https://www.gutenberg.org/ebook/1184",
+      "https://www.gutenberg.org/cache/epub/1184/pg1184-images.html",
+      "https://www.gutenberg.org/cache/epub/1184/pg1184.txt ",
     ])
       assert.equal(gutenbergNumber(url), "1184", url);
     for (const url of [
@@ -134,6 +137,8 @@ describe("LibriVox feed", () => {
       "https://gutenberg.net.au/ebooks/1184",
       "https://example.org/gutenberg.org/etext/1184",
       "https://www.gutenberg.org/ebooks/1184x",
+      "https://www.gutenberg.org/cache/1184/pg1184.txt",
+      "https://example.org/cache/epub/1184/pg1184.txt",
     ])
       assert.equal(gutenbergNumber(url), undefined, url);
   });

@@ -50,7 +50,7 @@ import { editionSummaries, idsByIdentifier, Packing, workEditions } from "./pack
 /** Entities sorted together before a run is spilled to disk. */
 const RUN_ENTITIES = 200_000;
 
-/** Most catalog editions one ISBN is joined to. */
+/** Most catalog editions one ISBN's facts are filed under. */
 const MAX_ISBN_EDITIONS = 8;
 
 const [books, linkedPath, outFolder, generation, plotsPath, catalog, catalogGeneration, biosPath] =
@@ -117,9 +117,14 @@ const bios = await factsOf(biosPath, parseBioFact);
  *
  * @param folder - A folder laid out like the bucket.
  * @param of - The catalog generation.
- * @returns The lookups recordEntries takes.
+ * @returns The lookups recordEntries takes, whose ISBNs lead to at most
+ *   MAX_ISBN_EDITIONS editions each, and the same with every edition: what
+ *   items say of translations must reach each work it is about.
  */
-async function catalogJoins(folder: string, of: string): Promise<CatalogJoins> {
+async function catalogJoins(
+  folder: string,
+  of: string,
+): Promise<{ joins: CatalogJoins; complete: CatalogJoins }> {
   const isbns: Identifier[] = [];
   const reach = new Set<string>();
   for await (const book of entities(books as string))
@@ -128,23 +133,25 @@ async function catalogJoins(folder: string, of: string): Promise<CatalogJoins> {
       else if (id.scheme === "olid" && id.value.endsWith("M"))
         reach.add(recordKey((await openLibraryEditionId(id.value)).bytes));
     }
-  const editions = await idsByIdentifier(folder, of, isbns, MAX_ISBN_EDITIONS);
+  const editions = await idsByIdentifier(folder, of, isbns, Infinity);
   for (const list of editions.values()) for (const cid of list) reach.add(recordKey(cid));
   const found = await editionSummaries(folder, of, reach);
   console.log(
     `${isbns.length} ISBNs, ${editions.size} in the catalog, ${reach.size} editions, ${found.size} read`,
   );
+  const editionsOf = (isbn: string): readonly Uint8Array[] => editions.get(`isbn:${isbn}`) ?? [];
+  const workOf = (key: string): Uint8Array | undefined => found.get(key)?.work;
   return {
-    editionsOf: (isbn) => editions.get(`isbn:${isbn}`) ?? [],
-    workOf: (key) => found.get(key)?.work,
+    joins: { editionsOf: (isbn) => editionsOf(isbn).slice(0, MAX_ISBN_EDITIONS), workOf },
+    complete: { editionsOf, workOf },
   };
 }
 
 if (catalog !== undefined && catalogGeneration === undefined)
   throw new Error("a catalog folder needs its generation");
-const joins =
+const { joins, complete } =
   catalog === undefined || catalogGeneration === undefined
-    ? {}
+    ? { joins: {}, complete: {} }
     : await catalogJoins(catalog, catalogGeneration);
 
 const runFolder = join(outFolder, "runs");
@@ -179,8 +186,8 @@ for await (const book of entities(books)) {
   const claim = translationClaim(book, linked);
   const doubt = claim === undefined ? translationDoubt(book, linked) : undefined;
   if (claim === undefined && doubt === undefined) continue;
-  const { works, editions } = await catalogIdsOf(book, joins);
-  const reached = [...editions.keys()].flatMap((key) => joins.workOf?.(key) ?? []);
+  const { works, editions } = await catalogIdsOf(book, complete);
+  const reached = [...editions.keys()].flatMap((key) => complete.workOf?.(key) ?? []);
   const about = [...works.values(), ...reached];
   if (claim !== undefined) translations.add(claim, about, editions.keys());
   if (doubt !== undefined) translations.doubt(doubt, about);

@@ -67,26 +67,27 @@ async function work(n: number): Promise<Uint8Array> {
 }
 
 /**
- * Settles claims given as [translated work, original work, item number].
+ * Settles claims given as [translated work, original work, item number,
+ * the original's language].
  *
- * @param claims - The claims; originals are French.
+ * @param claims - The claims; originals are French by default.
  * @param languages - Codes of each work's editions' languages, English by default.
  * @param missing - A work the catalog has no record of.
  * @returns The links.
  */
 async function settle(
-  claims: readonly (readonly [number, number, number])[],
+  claims: readonly (readonly [number, number, number, string?])[],
   languages: Readonly<Record<number, readonly string[]>> = {},
   missing?: number,
 ): Promise<TranslationLink[]> {
   const all = new Translations();
   const spoken = new Map<string, Set<string>>();
-  for (const [translated, from, item] of claims) {
+  for (const [translated, from, item, language] of claims) {
     const claim: TranslationClaim = {
       item: `Q${item}`,
       parent: `Q${from}000`,
       original: `OL${from}W`,
-      originalLanguages: ["fre"],
+      originalLanguages: [language ?? "fre"],
       languages: ["eng"],
     };
     const id = await work(translated);
@@ -146,8 +147,13 @@ describe("translation claims", () => {
   it("takes an edition's stated language only when its record names none", () => {
     const stated = new Set(["ger"]);
     assert.deepEqual(editionLanguages(["eng", "cmn"], stated), new Set(["eng", "chi"]));
-    for (const recorded of [[], ["und"], ["eng", "mul"]]) {
-      assert.deepEqual(editionLanguages(recorded, stated), stated);
+    // A code that names a language stays beside the stated ones.
+    for (const [recorded, known] of [
+      [[], []],
+      [["und"], []],
+      [["eng", "mul"], ["eng"]],
+    ] as const) {
+      assert.deepEqual(editionLanguages(recorded, stated), new Set([...known, "ger"]));
       assert.equal(editionLanguages(recorded), undefined);
     }
     const all = new Translations();
@@ -278,6 +284,16 @@ describe("translation links", () => {
       [2, 4, 12],
     ]);
     assert.deepEqual(torn, []);
+    // A work refused only for the far end of its chain leads nowhere either.
+    const far = await settle(
+      [
+        [1, 2, 10, "eng"],
+        [2, 3, 11, "fre"],
+        [3, 4, 12, "eng"],
+      ],
+      { 1: ["ger"], 2: ["eng"], 3: ["fre"] },
+    );
+    assert.deepEqual(far, [{ work: await work(3), original: await work(4), item: "Q12" }]);
     // Claims about an original's own editions leave it an original.
     const held = await settle([
       [2, 1, 10],

@@ -353,6 +353,20 @@ describe("records", () => {
     const kept = JSON.parse(json) as { title: string; publishers: string[] };
     assert.equal(kept.title, wide, "only lists shrink");
     assert.ok(kept.publishers.length < 16);
+    // A recording keeps its length and the text it was read from, with fewer narrators.
+    const recorded = recordJson({
+      ...data,
+      readFrom: ["gutenberg", "1184"],
+      recording: {
+        seconds: 60,
+        narrators: Array.from({ length: 64 }, () => ({ id: "P", name: "n".repeat(500) })),
+      },
+    });
+    assert.ok(recorded !== undefined && new TextEncoder().encode(recorded).length <= RECORD_BYTES);
+    const read = JSON.parse(recorded) as Required<EditionData>;
+    assert.deepEqual(read.readFrom, ["gutenberg", "1184"]);
+    assert.equal(read.recording.seconds, 60);
+    assert.ok(read.recording.narrators.length > 0 && read.recording.narrators.length < 64);
     // A record that fits passes unchanged.
     const small = personData({
       type: "author",

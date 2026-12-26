@@ -11,7 +11,13 @@
 // itself, so the Worker sees it; it is used for the one request and never
 // logged or stored.
 
-import { isSharedScheme, LABEL_PATTERN, normalize, type Identifier } from "./identifiers.ts";
+import {
+  isSharedScheme,
+  LABEL_PATTERN,
+  MAX_RAW_SOURCE_ID,
+  normalize,
+  type Identifier,
+} from "./identifiers.ts";
 import { parseId, type CatalogId } from "./ids.ts";
 import { MAX_NAME_RESULTS, MAX_PREFIX, parseNameRequest } from "./name-request.ts";
 import type { NameRequest } from "./name-request.ts";
@@ -19,7 +25,7 @@ import type { NameRequest } from "./name-request.ts";
 /** Most ids one get_records call takes. */
 export const MAX_RECORD_IDS = 20;
 
-/** Longest identifier value accepted. */
+/** Longest value of a shared scheme accepted; a source's own ids may take MAX_RAW_SOURCE_ID. */
 export const MAX_IDENTIFIER = 64;
 
 /** A tool as tools/list describes it. */
@@ -50,7 +56,7 @@ export const TOOLS: readonly ToolSpec[] = [
       type: "object",
       properties: {
         scheme: { type: "string", pattern: LABEL_PATTERN.source },
-        value: { type: "string", maxLength: MAX_IDENTIFIER },
+        value: { type: "string", maxLength: MAX_RAW_SOURCE_ID },
         level: { type: "string", enum: ["edition", "work"] },
       },
       required: ["scheme", "value"],
@@ -129,8 +135,9 @@ export function checkToolCall(
         return { error: "level must be edition or work." };
       if (level !== undefined && isSharedScheme(scheme))
         return { error: `level is only for a source's own ids, not ${scheme}.` };
-      if (typeof value !== "string" || value.length > MAX_IDENTIFIER)
-        return { error: `value must be a string of at most ${MAX_IDENTIFIER} characters.` };
+      const longest = isSharedScheme(scheme) ? MAX_IDENTIFIER : MAX_RAW_SOURCE_ID;
+      if (typeof value !== "string" || value.length > longest)
+        return { error: `value must be a string of at most ${longest} characters.` };
       const identifier = normalize(scheme, value);
       if (identifier === undefined) return { error: `That is not a valid ${scheme}.` };
       return {

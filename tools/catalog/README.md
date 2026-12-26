@@ -122,7 +122,10 @@ node scripts/pack-librivox.ts <pages folder> <out folder> librivox-2026-12-25 <c
 
 Upload `librivox/<generation>/`, then `librivox/manifest.json` last. Pack
 again whenever the catalog generation or the Wikidata filter output
-changes, since either can tie more recordings to their works.
+changes, since either can tie more recordings to their works. Give every
+pack a generation name never used before: the Worker caches files by
+their path for a year, so a changed file under an old name would not be
+read. The script refuses a generation its output folder already holds.
 
 To measure a dump sample, download an editions dump (or its first tens of
 megabytes) from Open Library and run:

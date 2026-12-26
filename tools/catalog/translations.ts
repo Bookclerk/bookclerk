@@ -147,20 +147,24 @@ export function translationDoubt(
  *
  * @param recorded - The codes its record holds.
  * @param stated - Codes another source states of it.
- * @returns The record's codes when each names a language, else those
- *   stated, else undefined: its language is unknown.
+ * @returns The record's codes that name a language, with those stated when
+ *   some code names none or there is none; undefined when that takes stated
+ *   codes and none are, since a language of it is then unknown.
  */
 export function editionLanguages(
   recorded: readonly string[],
   stated?: ReadonlySet<string>,
 ): ReadonlySet<string> | undefined {
-  const known = new Set<string>();
-  for (const code of recorded) {
-    const compared = comparedLanguage(code);
-    if (compared === undefined) return stated;
-    known.add(compared);
-  }
-  return known.size === 0 ? stated : known;
+  const compared = recorded.map(comparedLanguage);
+  const known = new Set(compared.filter((code) => code !== undefined));
+  if (known.size > 0 && !compared.includes(undefined)) return known;
+  return stated === undefined ? undefined : new Set([...known, ...stated]);
+}
+
+/** A work's claimed original, before chains are followed. */
+interface Step extends TranslationLink {
+  /** Codes of the original's languages. */
+  readonly from: ReadonlySet<string>;
 }
 
 /** Collects claims, then settles which works they link. */
@@ -250,7 +254,7 @@ export class Translations {
    * An original is never a translation itself: a translation made from a
    * translation is linked to the first text. Works whose claims run in a
    * circle get no link, nor do those that lead to a work some claim calls
-   * a translation but that gets no link itself.
+   * a translation but that gets no link itself, for any of these reasons.
    *
    * @param languages - Codes of a work's editions' languages, by record key;
    *   undefined when some edition's is unknown.
@@ -261,7 +265,7 @@ export class Translations {
     languages: (work: string) => ReadonlySet<string> | undefined,
     has: (work: string) => boolean,
   ): Promise<TranslationLink[]> {
-    const steps = new Map<string, TranslationLink & { readonly from: ReadonlySet<string> }>();
+    const steps = new Map<string, Step>();
     // Works some item calls a translation, but not surely enough to link:
     // none may stand as an original either.
     const doubtful = await this.doubted();
@@ -285,23 +289,26 @@ export class Translations {
         .reduce((a, b) => (Number(b.slice(1)) < Number(a.slice(1)) ? b : a));
       steps.set(key, { work, original, item, from });
     }
+    // The first text of each work and its languages; undefined for a work
+    // that gets no link, which then leads nowhere for the works behind it.
+    const ends = new Map<string, Pick<Step, "original" | "from"> | undefined>();
+    const endOf = (key: string, step: Step): Pick<Step, "original" | "from"> | undefined => {
+      if (ends.has(key)) return ends.get(key);
+      // Holds while the works ahead are settled, so a circle ends here.
+      ends.set(key, undefined);
+      const at = recordKey(step.original);
+      if (doubtful.has(at)) return undefined;
+      const next = steps.get(at);
+      const end = next === undefined ? step : endOf(at, next);
+      if (end === undefined || !has(recordKey(end.original)) || !foreign(languages(key), end.from))
+        return undefined;
+      ends.set(key, end);
+      return end;
+    };
     const out: TranslationLink[] = [];
     for (const [key, step] of [...steps].sort(([a], [b]) => (a < b ? -1 : 1))) {
-      const seen = new Set([key]);
-      let last = step;
-      for (;;) {
-        const at = recordKey(last.original);
-        if (seen.has(at) || doubtful.has(at)) break;
-        seen.add(at);
-        const next = steps.get(at);
-        if (next !== undefined) {
-          last = next;
-          continue;
-        }
-        if (has(at) && foreign(languages(key), last.from))
-          out.push({ work: step.work, original: last.original, item: step.item });
-        break;
-      }
+      const end = endOf(key, step);
+      if (end !== undefined) out.push({ work: step.work, original: end.original, item: step.item });
     }
     return out;
   }

@@ -226,7 +226,7 @@ function seconds(value: unknown): number {
  */
 export function gutenbergNumber(url: string): string | undefined {
   const m =
-    /^\s*https?:\/\/(?:www\.)?gutenberg\.org\/(?:etext|ebooks|files)\/0*(\d{1,9})(?:[/#?.]|\s*$)/i.exec(
+    /^\s*https?:\/\/(?:www\.)?gutenberg\.org\/(?:etext|ebooks?|files|cache\/epub)\/0*(\d{1,9})(?:[/#?.]|\s*$)/i.exec(
       url,
     );
   return m === null ? undefined : normalizeNumber(m[1] ?? "");

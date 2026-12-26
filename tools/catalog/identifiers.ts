@@ -228,6 +228,9 @@ export function normalizeNumber(raw: string): string | undefined {
   return /^[1-9]\d{0,11}$/.test(s) ? s : undefined;
 }
 
+/** Longest text read as a source's id, in UTF-16 units: more than any valid one takes. */
+export const MAX_RAW_SOURCE_ID = 4 * MAX_SOURCE_ID;
+
 /**
  * Normalizes an id of a source not in KNOWN_LABELS: trimmed, in Unicode's
  * composed form (NFC), and otherwise kept as it is.
@@ -239,7 +242,7 @@ export function normalizeNumber(raw: string): string | undefined {
  */
 function normalizeSourceId(raw: string): string | undefined {
   // No text this long fits, so none is worth composing.
-  if (raw.length > 4 * MAX_SOURCE_ID) return undefined;
+  if (raw.length > MAX_RAW_SOURCE_ID) return undefined;
   const s = raw.trim().normalize("NFC");
   if (s === "" || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(s)) return undefined;
   return new TextEncoder().encode(s).length > MAX_SOURCE_ID ? undefined : s;

@@ -118,7 +118,8 @@ function oracle(name: string, args: Record<string, unknown>): Expected {
       (SHARED.includes(scheme) || !["work", "edition"].includes(level as string))
     )
       return { kind: "error" };
-    if (typeof value !== "string" || value.length > 64) return { kind: "error" };
+    if (typeof value !== "string" || value.length > (SHARED.includes(scheme) ? 64 : 512))
+      return { kind: "error" };
     const plain = normalize(scheme, value);
     if (plain === undefined) return { kind: "error" };
     const identifier = level === undefined ? plain : { ...plain, level };

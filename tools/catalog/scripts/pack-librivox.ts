@@ -59,6 +59,11 @@ if (pagesFolder === undefined || outFolder === undefined || generation === undef
   );
 if (!FACTS_GENERATION_PATTERN.test(generation))
   throw new Error("generation must be 1 to 40 lowercase letters, digits and dashes");
+// The Worker caches files by path for a year, so a changed pack needs new paths.
+if (existsSync(join(outFolder, dirname(librivoxFilePath(generation, 0)))))
+  throw new Error(
+    "the output folder already holds this generation; use a new one, or delete it if it was never uploaded",
+  );
 if (!existsSync(join(pagesFolder, COMPLETE_FILE)))
   throw new Error(
     "the pages folder does not hold a whole catalog; run fetch-librivox.ts to its end",
@@ -105,15 +110,15 @@ function olidNumber(olid: string): number {
 
 /** Open Library authors of each LibriVox person, by `role:number`, oldest id first. */
 const people = new Map<string, string[]>();
-/** Open Library ids and titles of Wikidata's works, by qid. */
-const linkedWorks = new Map<string, { olids: string[]; title: string }>();
+/** Open Library ids of Wikidata's works, by qid. */
+const linkedWorks = new Map<string, string[]>();
 for await (const entity of entities("linked.jsonl")) {
   const olids = entity.identifiers
     .filter((id) => id.scheme === "olid")
     .map((id) => id.value)
     .sort((a, b) => olidNumber(a) - olidNumber(b));
   const works = olids.filter((id) => id.endsWith("W"));
-  if (works.length > 0) linkedWorks.set(entity.qid, { olids: works, title: entity.label ?? "" });
+  if (works.length > 0) linkedWorks.set(entity.qid, works);
   const authors = olids.filter((id) => id.endsWith("A"));
   if (authors.length === 0) continue;
   for (const [scheme, id] of entity.external ?? []) {
@@ -165,9 +170,9 @@ for await (const entity of entities("books.jsonl"))
         addEvidence(id, (await openLibraryWorkId(olid)).bytes, entity.label ?? "");
       else if (olid.endsWith("M")) addEdition(id, (await openLibraryEditionId(olid)).bytes);
     }
-    const parent = linkedWorks.get(entity.editionOf ?? "");
-    for (const olid of parent?.olids ?? [])
-      addEvidence(id, (await openLibraryWorkId(olid)).bytes, parent?.title ?? "");
+    // The number is this item's, so its own title is the one to agree with.
+    for (const olid of linkedWorks.get(entity.editionOf ?? "") ?? [])
+      addEvidence(id, (await openLibraryWorkId(olid)).bytes, entity.label ?? "");
   }
 
 /** Every catalog id of an author, by the one their recordings name. */

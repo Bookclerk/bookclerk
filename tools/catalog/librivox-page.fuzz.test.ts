@@ -40,6 +40,7 @@ const FRAGMENTS = [
   '"sections": 4',
   '"authors": [null, {}]',
   "https://www.gutenberg.org/ebooks/0",
+  "https://www.gutenberg.org/cache/epub/1184/pg1184.txt",
   "c. 9 BCE",
   "\\ud800",
   "x".repeat(2100),

@@ -234,7 +234,7 @@ value (`librivox:47`), so a plugin for a store the catalog has never seen
 can use its ids without a change here:
 
 - A label is 1 to 64 lowercase letters, digits, dashes and underscores,
-  so it never holds the colon. The shared schemes' names, `openlibrary`
+  the first a letter or digit, so it never holds the colon. The shared schemes' names, `openlibrary`
   and `catalog` are reserved.
 - LibriVox, Project Gutenberg, Goodreads, LibraryThing and Hardcover ids
   are numbers of at most 12 digits. Any other source's id is trimmed, printable,
