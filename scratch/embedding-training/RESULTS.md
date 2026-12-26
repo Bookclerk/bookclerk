@@ -381,6 +381,27 @@ No genre gain is measurable at this library's size; the series gain is small
 but clear of zero. The Gutenberg books showed +1.3 for genre (0.8 to 1.8) with
 four times as many books, an effect this library may be too small to show.
 
+## 1,000,000 books
+
+The chosen settings, both teachers, 10 passes, 2 hours 29 minutes on the RTX
+5070 (`final-q4h06-best-1m`), next to the same on 300,000 books:
+
+| Measure | 300,000 | 1,000,000 |
+| --- | --- | --- |
+| dev genre | 63.6 | 63.9 |
+| test, five-book | 56.6 | 57.5 |
+| test, one book | 42.6 | 42.8 |
+| titles en→de, es, fr | 77.6, 84.0, 79.0 | 76.4, 84.0, 77.6 |
+| same work en→es | 97.6 | 97.9 |
+| Wikipedia genre en, es, fr, de | 52.5, 44.2, 41.1, 34.0 | 52.9, 45.1, 43.0, 34.5 |
+| series, Wikidata | 74.5 | 75.4 |
+| library genre | 37.4 (34.8 to 40.0) | 37.4 (34.8 to 40.0) |
+| library series | 93.6 (91.0 to 95.9) | 93.6 (91.3 to 95.9) |
+| own book | 39.1 (35.0 to 43.3) | 37.8 (33.9 to 42.0) |
+
+No difference is larger than the spread between seeds. More books, with more
+steps, no longer improve this student; what it is taught does.
+
 ## A description finds its own book's text
 
 A further goal on 100,000 books, with the chosen settings: a book's description
@@ -403,7 +424,9 @@ points to stock, and it costs about 2 points of genre. More weight fits the old
 books more closely and transfers less. The second run at weight 1 and the one with passages were meant
 to use the books LibriVox has a summary of as well (`fetch_lv.py`,
 `fetch_own.py`), but the file they read was empty; `own4.sh` runs that again
-with 7,100 books at weights 0.3 and 0.1.
+with 7,100 books at weights 0.3 and 0.1. At 0.3: own book 45.3 (41.1 to 49.2),
+library genre 34.5, library series 93.1, five-book 53.0, Wikipedia genre en
+46.0, same work en→es 94.4. More books help the goal more and cost more genre.
 
 ## Second descriptions
 
