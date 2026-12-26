@@ -1172,6 +1172,11 @@ paths = [
 checks = ["license_notices"]
 
 [[check_input]]
+# The Discord plugin's tests read what it sends with the hosted bot's parsers.
+paths = ["tools/discord/frames.ts", "tools/discord/library-key.ts"]
+checks = ["workerd_guests"]
+
+[[check_input]]
 # `bookclerk-plugin test` runs each database example's suite per profile.
 paths = ["crates/bookclerk-plugin-tools/**"]
 checks = ["plugin_examples"]

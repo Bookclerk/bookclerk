@@ -4593,6 +4593,24 @@ replays the corpus and runs seeded mutation fuzzing on its text in
   cursor it writes reads back, and it either moves on one page or ends
   the pass with a floor no lower than before.
 
+### Discord guest
+
+The Discord plugin reads what the hosted bot sends inside the jailed isolate.
+`test/fuzz.test.ts` replays the corpora and runs seeded mutation fuzzing (on
+the parsed JSON tree and on the text) in `npm test` (the `workerd_guests`
+check). `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run. The other
+direction, what the plugin sends, goes through the bot's own parsers in
+`test/guest.test.ts`.
+
+- **Bot message** (`parseFrame` in
+  `crates/bookclerk-plugins/optional/integration-discord/src/frames.ts`).
+  Corpus `fuzz/frame/`. Oracle: a table with one regular expression per
+  field of each message. The result matches it exactly, so nothing the
+  protocol doesn't name is kept.
+- **Registration reply** (`parseRegistered` in `src/connection.ts`). Corpus
+  `fuzz/registered/`. Oracle: an independent reading of the JSON. An id is
+  taken exactly when it is 22 base64url characters.
+
 ### Bestseller lists guest
 
 The `bestsellers` storefront reads upstream lists inside the jailed

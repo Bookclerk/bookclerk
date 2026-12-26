@@ -1,6 +1,6 @@
 # Integrations
 
-This page connects Bookclerk to other apps, such as Audiobookshelf. It
+This page connects Bookclerk to other apps, such as Audiobookshelf and Discord. It
 also covers Bookclerk acting as the sign-in provider for those apps, and
 signing in to Bookclerk with another provider.
 
@@ -235,6 +235,78 @@ this; a plugin that keeps no sessions is not asked again.
 
 API coverage notes:
 [`crates/bookclerk-plugins/optional/integration-audiobookshelf/openapi/PIN.md`](../../crates/bookclerk-plugins/optional/integration-audiobookshelf/openapi/PIN.md).
+
+## Discord
+
+The Discord plugin connects your library to the Bookclerk bot. Patrons can
+search the library and see their recommendations in Discord, and a server can
+hear of new books. It is a TypeScript plugin that runs in `workerd`, in
+`crates/bookclerk-plugins/optional/integration-discord/`.
+
+> [!NOTE]
+> The bot is not running yet. Until it is, the plugin reports "not
+> connected to the bot".
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| `library_name` | `Bookclerk library` | What people on Discord see your library called, at most 80 characters |
+| `post_new_books` | `false` | Post books added to the library in every connected server |
+
+### Turn it on
+
+1. Approve the plugin in **Settings → Plugins**. It reaches only
+   `discord.bookclerk.app`, and your library needs no public address: the
+   plugin connects out.
+2. Give your library a name people will recognize:
+
+   ```sh
+   bookclerk plugins config set discord library_name "Maple Street"
+   ```
+
+3. Deploy it:
+
+   ```sh
+   bookclerk plugins deploy discord
+   ```
+
+### Link a patron
+
+Each patron links their own Discord account:
+
+1. In Bookclerk, open **Settings → Devices and apps → Connected services**
+   and choose **Get a code** beside Discord.
+2. In Discord, type `/link` and the code to the bot, in a server or in a
+   direct message.
+3. Check that the bot names the right library, and confirm.
+
+`/search` then finds books and `/recommend` shows recommendations, both as
+that patron would see them in Bookclerk. The answers are shown to them only.
+Someone who uses two libraries links both and picks a default. To end a link, choose
+**Remove** in Bookclerk or type `/unlink` in Discord.
+
+### Connect a server
+
+1. Open the plugin's page under **Settings → Plugins** and choose **Get a
+   code** under **Connect to this library**.
+2. In the server's channel for new books, type `/pair` and the code. This
+   takes Discord's **Manage Server** permission.
+3. To have new books posted there, turn on `post_new_books`:
+
+   ```sh
+   bookclerk plugins config set discord post_new_books true
+   ```
+
+New books are posted together every 15 minutes, up to 10 with their cover,
+author, narrator and length, and the rest as a number. Everyone in the
+channel sees them, also the books you hide from some patrons, so think about
+who is in it. A post names no patron.
+
+### What the bot sees
+
+Searches, answers and posts pass through the bot, which the Bookclerk project
+runs. It keeps which Discord accounts and servers belong to which library,
+and the library's name. It does not keep or log what is searched, answered or
+posted. The [Discord bot ADR](../adr/discord-bot.md) has the details.
 
 ## Open Library, Audnexus and Hardcover
 

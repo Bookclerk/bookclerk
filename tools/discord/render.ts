@@ -25,6 +25,18 @@ interface ButtonComponent {
   readonly custom_id: string;
 }
 
+/** One book of a post, as a card beside the text. */
+export interface Embed {
+  /** Its title, in Discord's Markdown. */
+  readonly title: string;
+  /** Who wrote and reads it, its series and length. */
+  readonly description?: string;
+  /** Colour of the card's edge. */
+  readonly color: number;
+  /** Its cover. */
+  readonly thumbnail?: { /** Address of the picture. */ readonly url: string };
+}
+
 /** A message in Discord's shape. */
 export interface Message {
   /** The text, in Discord's Markdown. */
@@ -33,6 +45,8 @@ export interface Message {
   readonly flags: number;
   /** Nobody is ever mentioned. */
   readonly allowed_mentions: { /** Kinds of mention that notify. */ readonly parse: readonly [] };
+  /** Cards under the text. */
+  readonly embeds?: readonly Embed[];
   /** Buttons, in rows. Empty removes the buttons of an edited message. */
   readonly components: readonly {
     /** Component type: a row. */
@@ -140,15 +154,69 @@ export function booksMessage(
   );
 }
 
+/** Colour of the bot's cards. */
+const COLOR = 0xb4_53_09;
+
 /**
- * The post about recently added books.
+ * A running time in words.
+ *
+ * @param minutes - Whole minutes, at least one.
+ * @returns Such as `11 h 22 min`.
+ */
+function duration(minutes: number): string {
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return [hours > 0 ? `${String(hours)} h` : "", rest > 0 ? `${String(rest)} min` : ""]
+    .filter((part) => part !== "")
+    .join(" ");
+}
+
+/**
+ * One book as a card. Its texts are bounded so that ten cards always fit in
+ * the 6,000 characters Discord allows all cards of a message together, even
+ * when every character had to be escaped.
+ *
+ * @param book - The book.
+ * @returns The card.
+ */
+function bookCard(book: Book): Embed {
+  const people = [
+    book.authors.length === 0 ? "" : `by ${plain(book.authors.join(", "), 60)}`,
+    book.narrators === undefined ? "" : `read by ${plain(book.narrators.join(", "), 60)}`,
+  ];
+  const facts = [
+    book.series === undefined ? "" : plain(book.series, 50),
+    book.minutes === undefined ? "" : duration(book.minutes),
+  ];
+  const description = [people, facts]
+    .map((parts) => parts.filter((part) => part !== "").join(" · "))
+    .filter((line) => line !== "")
+    .join("\n");
+  return {
+    title: plain(book.title, 90),
+    ...(description === "" ? {} : { description }),
+    color: COLOR,
+    ...(book.cover === undefined ? {} : { thumbnail: { url: book.cover } }),
+  };
+}
+
+/**
+ * The post about recently added books: a card for each.
  *
  * @param library - The library's name.
  * @param list - The books, at least one.
  * @returns The message.
  */
 export function addedMessage(library: string, list: BookList): Message {
-  return message(bookText(`New in **${plain(library, 80)}**`, list));
+  const heading = `New in **${plain(library, 80)}**`;
+  const more = list.more === 0 ? "" : `, and ${String(list.more)} more`;
+  return {
+    ...message(heading + more),
+    // Hiding link previews would hide the cards too, and the text holds no
+    // link that could have one.
+    flags: 0,
+    embeds: list.books.map(bookCard),
+  };
 }
 
 /**

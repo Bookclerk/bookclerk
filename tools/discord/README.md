@@ -6,9 +6,10 @@ WebSocket open to it, so a library needs no public address. The design is in
 the [Discord bot ADR](../../docs/adr/discord-bot.md).
 
 > [!NOTE]
-> Nothing here is deployed yet, no Discord application is registered, and
-> there is no plugin to connect to it. A deploy workflow is added once the
-> application exists and the deployment is approved.
+> Nothing here is deployed yet and no Discord application is registered, so
+> the [plugin](../../crates/bookclerk-plugins/optional/integration-discord/README.md)
+> has nothing to connect to. A deploy workflow is added once the application
+> exists and the deployment is approved.
 
 ## What is here
 
@@ -59,8 +60,10 @@ Messages are JSON text of at most 16 KiB. A library's heartbeat is exactly
 | `unlinked`, `unpaired` | Someone ended it in Discord. Kept for a library that is offline |
 | `unreadable` | A message was not understood |
 
-An `added` message can be sent again with the same `id`: Discord posts it
-once within a few minutes.
+An `added` message can be sent again with the same `id`, also hours later: it
+is posted once. Each book has a `title` and `authors`, and may have
+`narrators`, a `series`, its `minutes` and the address of its `cover`. A cover
+is shown only from the image servers in `COVER_HOSTS`.
 
 ## Develop
 
@@ -83,7 +86,9 @@ real WebSocket. They reach no other host.
    `DISCORD_BOT_TOKEN` secret.
 2. Create the D1 database, put its id in `wrangler.toml` and apply
    `migrations/`.
-3. Register `COMMANDS` (`commands.ts`) with Discord's bulk overwrite call.
+3. Turn on both ways to install the application, to a server and to a
+   person's own account, and register `COMMANDS` (`commands.ts`) with
+   Discord's bulk overwrite call.
 4. Deploy, then set the interactions endpoint in Discord's developer portal
    to `/v1/interactions`. Discord checks it with good and bad signatures.
 5. Publish a privacy text and terms, which Discord asks for when a bot is

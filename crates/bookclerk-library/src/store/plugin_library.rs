@@ -133,6 +133,18 @@ fn plain_text(blurb: &str) -> String {
     text.trim().to_owned()
 }
 
+/// Longest cover address a plugin is given, in bytes.
+const MAX_COVER_URL_BYTES: usize = 2048;
+
+/// A stored cover address a plugin may pass on: `https`, without sign-in
+/// data in it, and of a sensible length.
+fn public_cover(url: String) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let fits = url.len() <= MAX_COVER_URL_BYTES;
+    (fits && !host.is_empty() && !host.contains('@')).then_some(url)
+}
+
 /// An edition as plugins see it.
 fn library_edition(edition: EditionDetail) -> LibraryEdition {
     let identifier = |scheme| {
@@ -151,6 +163,7 @@ fn library_edition(edition: EditionDetail) -> LibraryEdition {
         language: edition.language,
         duration_minutes: edition.duration_minutes.and_then(count),
         published_at: edition.published_at,
+        cover_url: edition.cover_url.and_then(public_cover),
     }
 }
 
@@ -769,6 +782,23 @@ mod tests {
             ("<p> </p>", ""),
         ] {
             assert_eq!(plain_text(blurb), text, "{blurb}");
+        }
+    }
+
+    #[test]
+    fn only_a_plain_https_cover_is_passed_on() {
+        let long = format!("https://covers.example/{}", "a".repeat(MAX_COVER_URL_BYTES));
+        for (url, passed) in [
+            ("https://covers.example/1.jpg?size=500", true),
+            ("https://covers.example/@home/1.jpg", true),
+            ("http://covers.example/1.jpg", false),
+            ("https://ann:secret@covers.example/1.jpg", false),
+            ("https:///1.jpg", false),
+            ("https://", false),
+            ("data:image/png;base64,AAAA", false),
+            (long.as_str(), false),
+        ] {
+            assert_eq!(public_cover(url.to_owned()).is_some(), passed, "{url}");
         }
     }
 

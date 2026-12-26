@@ -151,6 +151,13 @@ describe("interactions", () => {
       assert.equal(parsed?.kind, "command", command.name);
     }
     assert.equal(new Set(COMMANDS.map((c) => c.name)).size, COMMANDS.length);
+    // Pairing needs the bot in the server. The rest also works for someone
+    // who added the bot to their own account, in any conversation.
+    for (const { name, contexts, integration_types: installs } of COMMANDS) {
+      const pairing = name === "pair" || name === "unpair";
+      assert.deepEqual(contexts, pairing ? [0] : [0, 1, 2], name);
+      assert.deepEqual(installs, pairing ? [0] : [0, 1], name);
+    }
   });
 });
 
@@ -518,8 +525,16 @@ describe("a paired server", () => {
     type: "added",
     id: "p1",
     guild: ID.guild,
-    books: [{ title: "Dune", authors: [] }],
-    more: 0,
+    books: [
+      {
+        title: "Dune",
+        authors: ["Frank Herbert"],
+        narrators: ["Scott Brick"],
+        minutes: 1262,
+        cover: "https://m.media-amazon.com/images/I/dune.jpg",
+      },
+    ],
+    more: 2,
   };
 
   it("is paired by someone who manages it", async () => {
@@ -601,7 +616,15 @@ describe("a paired server", () => {
     const post = await sent();
     assert.equal(post.line, `POST /channels/${ID.channel}/messages`);
     assert.equal(post.authorization, "Bot test-bot-token");
-    assert.equal(post.body.content, "New in **Maple Street**\n- **Dune**");
+    assert.equal(post.body.content, "New in **Maple Street**, and 2 more");
+    assert.deepEqual(post.body["embeds"], [
+      {
+        title: "Dune",
+        description: "by Frank Herbert · read by Scott Brick\n21 h 2 min",
+        color: 0xb4_53_09,
+        thumbnail: { url: "https://m.media-amazon.com/images/I/dune.jpg" },
+      },
+    ]);
     assert.equal(post.body["enforce_nonce"], true);
     assert.equal(String(post.body["nonce"]).length, 25);
     const other = await (await FakeLibrary.register("Other")).connect();
@@ -626,8 +649,19 @@ describe("a paired server", () => {
     await pair(routing, ID.guild, library.id, ID.channel);
     const ends = new Set<unknown>();
     // More than 10 in one clock minute, also when a new minute starts meanwhile.
-    for (let i = 0; i < 22; i++) ends.add((await library.request(ADDED))["reason"]);
+    for (let i = 0; i < 22; i++)
+      ends.add((await library.request({ ...ADDED, id: `n${String(i)}` }))["reason"]);
     assert.deepEqual(ends, new Set([undefined, "later"]));
+  });
+
+  it("posts once, however often and however late the library sends it", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    await pair(routing, ID.guild, library.id, ID.channel);
+    for (let i = 0; i < 15; i++)
+      assert.deepEqual(await library.request(ADDED), { type: "done", id: "p1" });
+    assert.equal(discord.length, 1);
+    await library.request({ ...ADDED, id: "p2" });
+    assert.equal(discord.length, 2);
   });
 
   it("stops trying a channel that refuses it, and unpairs one that is gone", async () => {

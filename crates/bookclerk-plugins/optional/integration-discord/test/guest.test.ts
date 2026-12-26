@@ -1,0 +1,476 @@
+/**
+ * The plugin's triggers, against a fake bot that reads every message with
+ * the hosted bot's own parser, and the database test kit in every profile.
+ */
+
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { TEST_DATABASE_PROFILES } from "@bookclerk/plugin-sdk/testkit";
+import type { HostWebSocket } from "@bookclerk/plugin-sdk/workerd";
+import { BOT_HOST, sha256 } from "../src/connection.ts";
+import { MAX_BOOKS, PING, PONG, write } from "../src/frames.ts";
+import * as guest from "../src/guest.ts";
+import { GIVE_UP_MS, MAX_LOOKUPS } from "../src/posts.ts";
+import {
+  book,
+  BOT,
+  HASH,
+  HostError,
+  ID,
+  NOW,
+  world,
+  type FakeSocket,
+  type World,
+} from "./support.ts";
+
+/**
+ * Runs a test in a fresh world under every database profile.
+ *
+ * @param name - Test name.
+ * @param run - The test.
+ */
+function each(name: string, run: (w: World, t: TestContext) => Promise<void>): void {
+  for (const profile of TEST_DATABASE_PROFILES) {
+    test(`${name} (${profile})`, async (t) => {
+      t.mock.method(console, "warn", () => undefined);
+      const w = await world(profile);
+      try {
+        await run(w, t);
+      } finally {
+        await w.close();
+      }
+    });
+  }
+}
+
+/**
+ * The newest socket.
+ *
+ * @param w - The world.
+ * @returns The socket.
+ */
+function socketOf(w: World): FakeSocket {
+  const socket = w.sockets.at(-1);
+  assert.ok(socket);
+  return socket;
+}
+
+/**
+ * Lets the bot send a message.
+ *
+ * @param w - The world.
+ * @param frame - The message.
+ * @returns The last thing the plugin sent.
+ */
+async function bot(w: World, frame: object): Promise<unknown> {
+  const socket = socketOf(w);
+  await guest.onMessage(w.ctx, socket as unknown as HostWebSocket, JSON.stringify(frame));
+  return socket.sent.at(-1);
+}
+
+/**
+ * Asks a question and returns the answer.
+ *
+ * @param w - The world.
+ * @param question - The question.
+ * @param nonce - Its nonce.
+ * @returns The `answer` of the reply.
+ */
+async function ask(w: World, question: object, nonce = "q1"): Promise<unknown> {
+  const reply = await bot(w, { type: "ask", nonce, user: ID.user, question });
+  assert.ok(typeof reply === "object" && reply !== null && "answer" in reply);
+  assert.equal((reply as { nonce?: unknown }).nonce, nonce);
+  return reply.answer;
+}
+
+each("registers once, connects, and keeps its secret to itself", async (w) => {
+  assert.equal((await guest.health(w.ctx)).ok, false);
+  await Promise.all([guest.start(w.state, w.ctx), guest.onSchedule(w.state, w.ctx)]);
+  assert.equal(w.opened.length, 1);
+  assert.equal((await guest.health(w.ctx)).ok, true);
+  const signIn = await w.store.signIn();
+  assert.ok(signIn);
+  const hash = await sha256(signIn.secret);
+  assert.deepEqual(w.registrations, [{ name: "Maple Street", secretHash: hash }]);
+  assert.ok(BOT.parseRegistration(JSON.stringify(w.registrations[0])).ok);
+  const [{ url, options } = { url: "", options: undefined }] = w.opened;
+  assert.equal(url, `wss://${BOT_HOST}/v1/connect`);
+  assert.deepEqual(options, {
+    protocols: ["bookclerk-discord.v1"],
+    headers: { Authorization: `Bearer ${signIn.library}.${signIn.secret}` },
+  });
+  const presented = new Headers(options?.headers).get("Authorization");
+  // The ids here are stand-ins that only look like one of the bot's.
+  const credential = BOT.parseCredential(
+    presented?.replace(signIn.library, "A".repeat(22)) ?? null,
+  );
+  assert.equal(credential?.secret, signIn.secret);
+  const socket = socketOf(w);
+  assert.deepEqual(socket.heartbeat, { intervalMs: 300_000, message: PING, acks: [PONG] });
+  assert.deepEqual(socket.sent[0], { type: "hello", name: "Maple Street" });
+
+  // After a restart of the bot it signs in again as the same library.
+  w.sockets.length = 0;
+  await guest.onClose(w.state, w.ctx);
+  assert.equal(w.registrations.length, 1);
+  assert.equal(w.opened.length, 2);
+});
+
+each("tries again later when the bot cannot be reached", async (w, t) => {
+  const warn = t.mock.method(console, "warn", () => undefined);
+  w.refusals.push(new HostError("unavailable", "the server refused the socket with HTTP 503"));
+  await guest.start(w.state, w.ctx);
+  assert.equal(w.sockets.length, 0);
+  assert.equal(warn.mock.callCount(), 1);
+  const signIn = await w.store.signIn();
+  assert.ok(signIn && !String(warn.mock.calls[0]?.arguments[0]).includes(signIn.secret));
+  const down = w.with({ fetch: () => Promise.reject(new Error("no")) });
+  await guest.onSchedule(w.state, down);
+  assert.equal(w.sockets.length, 1);
+  assert.equal(w.registrations.length, 1);
+});
+
+each("keeps nothing of a registration that failed", async (w) => {
+  for (const [status, body] of [
+    [503, "{}"],
+    [201, "<html>"],
+    [201, "null"],
+    [201, '{"id":"short"}'],
+    [201, " ".repeat(2000)],
+  ] as const) {
+    const ctx = w.with({ fetch: () => Promise.resolve(new Response(body, { status })) });
+    await guest.start(w.state, ctx);
+    assert.equal(await w.store.signIn(), undefined);
+  }
+  assert.equal(w.opened.length, 0);
+});
+
+each("registers again when the bot has forgotten the library", async (w) => {
+  await guest.start(w.state, w.ctx);
+  const before = await w.store.signIn();
+  await w.store.addServer(ID.guild);
+  w.sockets.length = 0;
+  w.refusals.push(new HostError("unavailable", "the server refused the socket with HTTP 401"));
+  await guest.onClose(w.state, w.ctx);
+  const after = await w.store.signIn();
+  assert.notEqual(after?.library, before?.library);
+  assert.notEqual(after?.secret, before?.secret);
+  assert.deepEqual(await w.store.servers(), []);
+  assert.equal(w.sockets.length, 1);
+});
+
+each("signs in as one library from two computers", async (w) => {
+  const mine = await w.store.keepSignIn({ library: "A", secret: "a" });
+  assert.deepEqual(await w.store.keepSignIn({ library: "B", secret: "b" }), mine);
+  await w.store.dropSignIn("B");
+  assert.deepEqual(await w.store.signIn(), mine);
+});
+
+each("tells the bot the hash of a code, and only while it works", async (w) => {
+  const made = { kind: "patron", codeHash: HASH, expiresAtUnixMs: NOW + 1 };
+  await guest.onCode(w.state, w.ctx, made);
+  const code = { type: "code", id: `c${HASH.slice(0, 31)}`, kind: "patron", hash: HASH };
+  assert.deepEqual(socketOf(w).sent.at(-1), code);
+  await guest.onCode(w.state, w.ctx, { ...made, kind: "library" });
+  assert.deepEqual(socketOf(w).sent.at(-1), { ...code, kind: "server" });
+  const count = socketOf(w).raw.length;
+  for (const bad of [
+    null,
+    {},
+    { ...made, kind: "other" },
+    { ...made, codeHash: "x" },
+    { ...made, expiresAtUnixMs: NOW },
+    { ...made, expiresAtUnixMs: "soon" },
+  ])
+    await guest.onCode(w.state, w.ctx, bad);
+  assert.equal(socketOf(w).raw.length, count);
+  w.sockets.length = 0;
+  w.refusals.push(new Error("down"));
+  await assert.rejects(guest.onCode(w.state, w.ctx, made), /down/);
+});
+
+each("links a person by the code they confirmed", async (w) => {
+  await guest.start(w.state, w.ctx);
+  const link = { kind: "link", code: HASH, name: "  Robin \u202e\n🎧 " };
+  assert.deepEqual(await ask(w, { kind: "search", query: "x" }), {
+    kind: "refused",
+    reason: "not_linked",
+  });
+  assert.deepEqual(await ask(w, link), { kind: "done" });
+  const redeemed = { kind: "patron", codeHash: HASH, externalId: ID.user, label: "Robin 🎧" };
+  assert.deepEqual(w.calls.at(-1), ["redeemCode", redeemed]);
+  await ask(w, { ...link, name: "🎧".repeat(80) }, "q2");
+  assert.equal((w.calls.at(-1)?.[1] as { label: string }).label, "🎧".repeat(32));
+  await ask(w, { ...link, name: "\u200b" }, "q3");
+  assert.equal((w.calls.at(-1)?.[1] as { label: string }).label, "Discord");
+
+  // Too late: the bot did not link them, so the library must not either.
+  assert.ok(w.links.has(ID.user));
+  await bot(w, { type: "late", nonce: "q3" });
+  assert.ok(!w.links.has(ID.user));
+  await bot(w, { type: "late", nonce: "q3" });
+  assert.equal(w.calls.filter(([name]) => name === "unlink").length, 1);
+
+  await ask(w, link, "q4");
+  await bot(w, { type: "unlinked", user: ID.user });
+  assert.ok(!w.links.has(ID.user));
+});
+
+each("says why a code did not link", async (w) => {
+  await guest.start(w.state, w.ctx);
+  const failing = (error: Error): Partial<guest.Context> => ({
+    patrons: {
+      ...w.ctx.patrons,
+      redeemCode: () => Promise.reject(error),
+    } as unknown as NonNullable<guest.Context["patrons"]>,
+  });
+  const frame = JSON.stringify({
+    type: "ask",
+    nonce: "q",
+    user: ID.user,
+    question: { kind: "pair", code: HASH, guild: ID.guild },
+  });
+  for (const [error, reason] of [
+    [new HostError("not_found"), "expired"],
+    [new HostError("rate_limited"), "failed"],
+    [new Error("?"), "failed"],
+  ] as const) {
+    const socket = socketOf(w);
+    await guest.onMessage(w.with(failing(error)), socket as unknown as HostWebSocket, frame);
+    assert.deepEqual(socket.sent.at(-1), {
+      type: "answer",
+      nonce: "q",
+      answer: { kind: "refused", reason },
+    });
+  }
+  assert.deepEqual(await w.store.servers(), []);
+});
+
+each("connects and disconnects a server", async (w) => {
+  await guest.start(w.state, w.ctx);
+  const pair = { kind: "pair", code: HASH, guild: ID.guild };
+  assert.deepEqual(await ask(w, pair), { kind: "done" });
+  assert.deepEqual(w.calls.at(-1), ["redeemCode", { kind: "library", codeHash: HASH }]);
+  assert.deepEqual(await w.store.servers(), [ID.guild]);
+  await bot(w, { type: "late", nonce: "q1" });
+  assert.deepEqual(await w.store.servers(), []);
+  await ask(w, pair, "q2");
+  await bot(w, { type: "unpaired", guild: ID.guild });
+  assert.deepEqual(await w.store.servers(), []);
+});
+
+each("searches as the patron, and shows the first matches", async (w) => {
+  await guest.start(w.state, w.ctx);
+  w.links.set(ID.user, "7");
+  for (let n = 0; n < 13; n++)
+    w.books.set(`e${String(n)}`, book(n, { title: ` T\n${"x".repeat(n * 40)}` }));
+  const found = (await ask(w, { kind: "search", query: " dune\n" })) as {
+    books: { title: string; authors: string[] }[];
+    more: number;
+  };
+  assert.deepEqual(w.calls.at(-1), ["search", { query: "dune", forPatron: "7", limit: 50 }]);
+  assert.equal(found.books.length, 10);
+  assert.equal(found.more, 3);
+  assert.deepEqual(found.books[0], { title: "T", authors: ["A, B"] });
+  assert.ok(found.books.every((one) => one.title.length <= 200));
+  const count = w.calls.length;
+  assert.deepEqual(await ask(w, { kind: "search", query: "\u200b" }), {
+    kind: "books",
+    books: [],
+    more: 0,
+  });
+  assert.equal(w.calls.length, count);
+});
+
+each("recommends each book once, from the first shelves that hold any", async (w) => {
+  await guest.start(w.state, w.ctx);
+  w.links.set(ID.user, "7");
+  const { books } = (await ask(w, { kind: "recommend" })) as { books: { title: string }[] };
+  assert.deepEqual(
+    w.calls.filter(([name]) => name === "shelf").map(([, id]) => id),
+    ["s1", "s2"],
+  );
+  const titles = books.map((one) => one.title);
+  assert.equal(titles.length, 10);
+  assert.deepEqual(titles.slice(0, 4), ["Everywhere", "s1 1", "s2 1", "s2 2"]);
+  assert.equal(new Set(titles).size, 10);
+});
+
+each("refuses what an administrator or the host does not allow", async (w) => {
+  await guest.start(w.state, w.ctx);
+  w.links.set(ID.user, "7");
+  const socket = socketOf(w);
+  const asked = async (kind: string, change: Partial<guest.Context>): Promise<unknown> => {
+    const question = { kind, query: "dune" };
+    const text = JSON.stringify({ type: "ask", nonce: "q", user: ID.user, question });
+    await guest.onMessage(w.with(change), socket as unknown as HostWebSocket, text);
+    return (socket.sent.at(-1) as unknown as { answer: { reason: string } }).answer.reason;
+  };
+  const search = (error: Error): Partial<guest.Context> => ({
+    library: { books: { search: () => Promise.reject(error) } } as unknown as NonNullable<
+      guest.Context["library"]
+    >,
+  });
+  assert.equal(await asked("recommend", { discover: undefined }), "not_allowed");
+  assert.equal(await asked("search", { library: undefined }), "failed");
+  assert.equal(await asked("search", { patrons: undefined }), "not_linked");
+  assert.equal(await asked("search", search(new HostError("forbidden"))), "not_allowed");
+  assert.equal(await asked("search", search(new HostError("unavailable", "dune"))), "failed");
+});
+
+each("posts what is new once, together, with what is known of each book", async (w) => {
+  await guest.start(w.state, w.ctx);
+  await w.store.addServer(ID.guild);
+  await w.store.addServer("300000000000000002");
+  const [edition] = book(1).editions;
+  assert.ok(edition);
+  w.books.set(
+    "e1",
+    book(1, {
+      seriesPosition: "2",
+      names: [
+        { kind: "author", id: "a", name: "Ann Author" },
+        { kind: "narrator", id: "n", name: "Nat Narrator" },
+        { kind: "series", id: "s", name: "Tides" },
+      ],
+      editions: [
+        { ...edition, editionId: "other", durationMinutes: 1 },
+        {
+          ...edition,
+          durationMinutes: 682,
+          coverUrl: "https://m.media-amazon.com/images/I/a.jpg",
+        },
+      ],
+    }),
+  );
+  // Another edition of the same work, and one that is gone again.
+  w.books.set("e1b", book(1));
+  for (const editionId of ["e1", "e1", "e1b", "gone"]) await guest.onAcquired(w.ctx, { editionId });
+  await guest.onAcquired(w.ctx, null);
+  await guest.onSchedule(w.state, w.ctx);
+  const posts = socketOf(w).sent.slice(2) as unknown as { id: string; guild: string }[];
+  assert.equal(posts.length, 2);
+  assert.deepEqual(new Set(posts.map((post) => post.guild)).size, 2);
+  assert.deepEqual(posts[0], {
+    type: "added",
+    id: posts[0]?.id,
+    guild: posts[0]?.guild,
+    books: [
+      {
+        title: "Book 1",
+        authors: ["Ann Author"],
+        narrators: ["Nat Narrator"],
+        series: "Tides 2",
+        minutes: 682,
+        cover: "https://m.media-amazon.com/images/I/a.jpg",
+      },
+    ],
+    more: 0,
+  });
+  await bot(w, { type: "done", id: posts[0]?.id });
+  await bot(w, { type: "refused", id: posts[1]?.id, reason: "later" });
+
+  // Only what is not confirmed goes out again, under its old id.
+  await guest.onSchedule(w.state, w.ctx);
+  assert.deepEqual(socketOf(w).sent.slice(4), [posts[1]]);
+  await bot(w, { type: "refused", id: posts[1]?.id, reason: "not_paired" });
+  assert.equal((await w.store.servers()).length, 1);
+
+  // Downloaded once more later: nothing new to say.
+  await guest.onAcquired(w.ctx, { editionId: "e1" });
+  await guest.onSchedule(w.state, w.ctx);
+  assert.equal(socketOf(w).sent.length, 5);
+});
+
+each("counts what does not fit in the post of a big import", async (w) => {
+  await guest.start(w.state, w.ctx);
+  await w.store.addServer(ID.guild);
+  const total = MAX_LOOKUPS + 25;
+  const long = "\u00e9".repeat(900);
+  for (let n = 0; n < total; n++) {
+    const id = String(n).padStart(3, "0");
+    const names = Array.from({ length: 12 }, (_, at) => ({
+      kind: at % 2 === 0 ? ("author" as const) : ("narrator" as const),
+      id: String(at),
+      name: long,
+    }));
+    w.books.set(`e${id}`, book(n, { title: long, names }));
+    await guest.onAcquired(w.ctx, { editionId: `e${id}` });
+  }
+  await guest.onSchedule(w.state, w.ctx);
+  const post = socketOf(w).sent.at(-1) as unknown as {
+    type: string;
+    books: unknown[];
+    more: number;
+  };
+  assert.equal(post.type, "added");
+  // Not even ten of these fit in one message.
+  assert.ok(post.books.length > 1 && post.books.length < MAX_BOOKS);
+  assert.equal(post.books.length + post.more, total);
+  assert.equal(w.calls.filter(([name]) => name === "get").length, MAX_LOOKUPS);
+  assert.deepEqual(await w.store.fresh(), []);
+});
+
+test("an answer names as many books as fit", () => {
+  const title = '"'.repeat(200);
+  const authors = Array.from({ length: 5 }, () => title);
+  const books = Array.from({ length: MAX_BOOKS }, () => ({ title, authors }));
+  const text = write({ type: "answer", nonce: "n1", answer: { kind: "books", books, more: 3 } });
+  const read = BOT.parseFrame(text) as unknown as { answer: { books: unknown[]; more: number } };
+  assert.ok(read.answer.books.length > 1 && read.answer.books.length < MAX_BOOKS);
+  assert.equal(read.answer.books.length + read.answer.more, MAX_BOOKS + 3);
+});
+
+each("posts nothing unless asked to, and nothing old when that changes", async (w) => {
+  const off = w.with({ settings: { libraryName: "L", postNewBooks: false } });
+  await guest.start(w.state, off);
+  await w.store.addServer(ID.guild);
+  w.books.set("e1", book(1));
+  await guest.onAcquired(off, { editionId: "e1" });
+  assert.deepEqual(await w.store.fresh(), []);
+  await guest.onAcquired(w.ctx, { editionId: "e1" });
+  await guest.onSchedule(w.state, off);
+  await guest.onSchedule(w.state, w.ctx);
+  assert.ok(socketOf(w).sent.every((frame) => frame?.type === "hello"));
+
+  // No server yet: what came before it was connected is not posted later.
+  await w.store.dropServer(ID.guild);
+  await guest.onAcquired(w.ctx, { editionId: "e1" });
+  await guest.onSchedule(w.state, w.ctx);
+  assert.deepEqual(await w.store.fresh(), []);
+});
+
+each("keeps new books while the library cannot say what they are", async (w) => {
+  await guest.start(w.state, w.ctx);
+  await w.store.addServer(ID.guild);
+  w.books.set("e1", new HostError("unavailable"));
+  await guest.onAcquired(w.ctx, { editionId: "e1" });
+  await assert.rejects(guest.onSchedule(w.state, w.ctx), { code: "unavailable" });
+  assert.deepEqual(await w.store.fresh(), ["e1"]);
+});
+
+each("gives a post up after a day", async (w) => {
+  await guest.start(w.state, w.ctx);
+  await w.store.addServer(ID.guild);
+  w.books.set("e1", book(1));
+  await guest.onAcquired(w.ctx, { editionId: "e1" });
+  await guest.onSchedule(w.state, w.ctx);
+  const [post] = await w.store.posts(1);
+  await bot(w, { type: "refused", id: post?.id, reason: "forbidden" });
+  await bot(w, { type: "refused", id: post?.id, reason: "code" });
+  await bot(w, { type: "refused", id: "unknown", reason: "not_paired" });
+  assert.equal((await w.store.posts(9)).length, 1);
+  await guest.onSchedule(w.state, w.with({ now: () => NOW + GIVE_UP_MS + 1 }));
+  assert.deepEqual(await w.store.posts(9), []);
+});
+
+each("ignores what it cannot read", async (w, t) => {
+  const warn = t.mock.method(console, "warn", () => undefined);
+  await guest.start(w.state, w.ctx);
+  const socket = socketOf(w) as unknown as HostWebSocket;
+  await guest.onMessage(w.ctx, socket, "{");
+  await guest.onMessage(w.ctx, socket, new ArrayBuffer(2));
+  await bot(w, { type: "unreadable" });
+  assert.equal(warn.mock.callCount(), 1);
+  assert.equal(socketOf(w).raw.length, 2);
+});

@@ -1,0 +1,165 @@
+/**
+ * The protocol with the hosted bot: JSON text messages over the WebSocket
+ * this plugin opened. This is the library's side of `tools/discord/frames.ts`;
+ * a test sends everything written here through the bot's own parser.
+ *
+ * The parser is sans-IO, so the fuzz test drives the code the plugin runs.
+ */
+/** The WebSocket subprotocol, with the protocol's version. */
+export const PROTOCOL = "bookclerk-discord.v1";
+/** The heartbeat, which the host sends while the plugin sleeps. */
+export const PING = '{"type":"ping"}';
+/** What the bot answers {@link PING} with. */
+export const PONG = '{"type":"pong"}';
+/** Largest message either side reads, in UTF-16 code units. */
+export const MAX_FRAME = 16 * 1024;
+/** Most books in one answer or post. */
+export const MAX_BOOKS = 10;
+/** Every {@link RequestRefusal}. */
+const REFUSALS = [
+    "code",
+    "not_paired",
+    "forbidden",
+    "later",
+];
+/**
+ * Whether a value names a request or a question.
+ *
+ * @param value - Candidate.
+ * @returns True for 1 to 32 base64url characters.
+ */
+function isId(value) {
+    return typeof value === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(value);
+}
+/**
+ * Whether a value is a Discord id.
+ *
+ * @param value - Candidate.
+ * @returns True for a decimal number of 1 to 20 digits.
+ */
+function isSnowflake(value) {
+    return typeof value === "string" && /^[0-9]{1,20}$/.test(value);
+}
+/**
+ * Whether a value is the SHA-256 of a code.
+ *
+ * @param value - Candidate.
+ * @returns True for 43 base64url characters; the host checks the rest.
+ */
+export function isCodeHash(value) {
+    return typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
+}
+/**
+ * Whether a value is a JSON object.
+ *
+ * @param value - Parsed JSON.
+ * @returns True for an object that is no array.
+ */
+function isObject(value) {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+/**
+ * Reads a question.
+ *
+ * @param value - The `question` object.
+ * @returns The question, or `undefined`.
+ */
+function parseQuestion(value) {
+    if (!isObject(value))
+        return undefined;
+    const { kind, query, code, name, guild } = value;
+    switch (kind) {
+        case "search":
+            return typeof query === "string" ? { kind, query } : undefined;
+        case "recommend":
+            return { kind };
+        case "link":
+            return isCodeHash(code) && typeof name === "string" ? { kind, code, name } : undefined;
+        case "pair":
+            return isCodeHash(code) && isSnowflake(guild) ? { kind, code, guild } : undefined;
+        default:
+            return undefined;
+    }
+}
+/**
+ * Reads one message from the bot.
+ *
+ * @param text - The message.
+ * @returns The message, or `undefined` for one that is malformed or unknown,
+ *   such as one a newer bot sends.
+ */
+export function parseFrame(text) {
+    if (text.length > MAX_FRAME)
+        return undefined;
+    let json;
+    try {
+        json = JSON.parse(text);
+    }
+    catch {
+        return undefined;
+    }
+    if (!isObject(json))
+        return undefined;
+    const { type, nonce, user, guild, id, reason } = json;
+    switch (type) {
+        case "ask": {
+            const question = parseQuestion(json["question"]);
+            return question !== undefined && isId(nonce) && isSnowflake(user)
+                ? { type, nonce, user, question }
+                : undefined;
+        }
+        case "unlinked":
+            return isSnowflake(user) ? { type, user } : undefined;
+        case "unpaired":
+            return isSnowflake(guild) ? { type, guild } : undefined;
+        case "done":
+            return isId(id) ? { type, id } : undefined;
+        case "refused":
+            return isId(id) && typeof reason === "string" && REFUSALS.includes(reason)
+                ? { type, id, reason: reason }
+                : undefined;
+        case "late":
+            return isId(nonce) ? { type, nonce } : undefined;
+        case "unreadable":
+            return { type };
+        default:
+            return undefined;
+    }
+}
+/**
+ * Counts books instead of naming them until the message fits. Books with
+ * many long names can be too much for one message together, never alone.
+ *
+ * @param frame - The message.
+ * @param list - Its books.
+ * @param rebuild - Makes the message with fewer books.
+ * @returns The message's text.
+ */
+function fitting(frame, list, rebuild) {
+    let text = JSON.stringify(frame);
+    for (let kept = list.books.length - 1; text.length > MAX_FRAME && kept > 0; kept--) {
+        const more = list.more + list.books.length - kept;
+        text = JSON.stringify(rebuild({ books: list.books.slice(0, kept), more }));
+    }
+    return text;
+}
+/**
+ * Writes a message to the bot.
+ *
+ * @param frame - The message.
+ * @returns Its text, at most {@link MAX_FRAME} long; books that do not fit
+ *   are only counted.
+ */
+export function write(frame) {
+    if (frame.type === "added")
+        return fitting(frame, frame, (list) => ({ ...frame, ...list }));
+    if (frame.type === "answer" && frame.answer.kind === "books") {
+        const { nonce, answer } = frame;
+        return fitting(frame, answer, (list) => ({
+            type: "answer",
+            nonce,
+            answer: { kind: "books", ...list },
+        }));
+    }
+    return JSON.stringify(frame);
+}

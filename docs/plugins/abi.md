@@ -3300,7 +3300,8 @@ row of the same area approves its lookups too.
 one with its description as plain text, its editions, its series and people,
 and whether the library has it (`held`): it also knows books it does not
 have, such as one a patron wishes for. An episode answers its podcast.
-`books.names` lists the `series`, `author` or `narrator` names of the
+An edition has a `coverUrl` when its store gave a public `https` address for
+its cover; the image itself stays with the store. `books.names` lists the `series`, `author` or `narrator` names of the
 library's books, whose `id` a [follow](#what-patrons-do-envactivity) takes.
 Two people or two series can share a name.
 

@@ -363,7 +363,7 @@ Audible, Libro.fm, Chirp, GraphicAudio and Audiobookshelf ship as
   display alias from a different PluginKey on the same host is invalid
   (fail closed).
 
-The Audiobookshelf integration, the Open Library, Audnexus, Wikipedia, Hardcover
+The Audiobookshelf and Discord integrations, the Open Library, Audnexus, Wikipedia, Hardcover
 and Bookclerk catalog metadata providers, the `metadata_files` reader, the
 `cloudflare_relay`, `ngrok`, `cloudflare_tunnel` and `cloudflare_dns`
 ingresses, the `b2` and `r2` destinations, the
@@ -373,6 +373,7 @@ destinations, the `chirp`, `libro`, `graphicaudio` and `librivox`
 storefronts and the `bestsellers` list storefront are
 first-party **workerd TypeScript** guests in the same tree
 (`crates/bookclerk-plugins/optional/integration-audiobookshelf`,
+`integration-discord`,
 `metadata-openlibrary`, `metadata-audnexus`, `metadata-wikipedia`, `metadata-hardcover`,
 `metadata-catalog`,
 `ingress-cloudflare`, `ingress-ngrok`, `ingress-cloudflare-tunnel`,
@@ -412,6 +413,7 @@ The workerd guests have no Cargo package:
   guest runs. The entrypoint module is tested with the SDK's isolate module
   replaced, because the real one only loads inside `workerd`.
 - A guest with a plugin database (Audiobookshelf's `LISTENING_STATE`,
+  Discord's `DISCORD_STATE`,
   the `SCAN_STATE` of Chirp, Libro.fm and GraphicAudio)
   tests it under every `bookclerk-db-testkit` profile through the SDK's
   `createTestDatabase`, so its tests need `BOOKCLERK_DB_TESTKIT` set to

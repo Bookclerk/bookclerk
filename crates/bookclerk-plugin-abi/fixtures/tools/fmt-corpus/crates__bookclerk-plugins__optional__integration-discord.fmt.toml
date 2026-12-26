@@ -1,0 +1,127 @@
+api_version = 3
+id = "discord"
+name = "Discord"
+description = "Connects the Bookclerk bot on Discord: patrons search the library and get recommendations there, and a server hears of new books."
+version = "0.1.0"
+logo = "https://www.google.com/s2/favicons?domain=discord.com&sz=128"
+runtime = "workerd"
+entrypoints = ["remoteLibrary"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 10000
+subrequests = 10
+
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+[[modules]]
+name = "answers.js"
+path = "answers.js"
+type = "js"
+
+[[modules]]
+name = "connection.js"
+path = "connection.js"
+type = "js"
+
+[[modules]]
+name = "frames.js"
+path = "frames.js"
+type = "js"
+
+[[modules]]
+name = "guest.js"
+path = "guest.js"
+type = "js"
+
+[[modules]]
+name = "posts.js"
+path = "posts.js"
+type = "js"
+
+[[modules]]
+name = "settings.js"
+path = "settings.js"
+type = "js"
+
+[[modules]]
+name = "store.js"
+path = "store.js"
+type = "js"
+
+[triggers]
+crons = ["*/15 * * * *"]
+
+[[events.consumers]]
+type = "book_acquired"
+schema_versions = [1]
+supports_suspend = false
+resource_class = "network"
+reason = "Posts new books in the Discord servers you connect."
+
+[bindings.library.books]
+access = ["read"]
+required = true
+reason = "Answers searches on Discord and describes new books."
+
+[bindings.discover.shelves]
+access = ["read"]
+reason = "Shows patrons on Discord what is recommended to them."
+
+[bindings.patrons]
+access = ["write"]
+required = true
+reason = "Links Discord accounts to the patrons who type a code."
+
+[[databases]]
+binding = "DISCORD_STATE"
+
+[vars]
+
+[[settings]]
+key = "library_name"
+label = "Library name"
+type = "string"
+default = "Bookclerk library"
+description = "What people on Discord see your library called, at most 80 characters."
+
+[[settings]]
+key = "post_new_books"
+label = "Post new books"
+type = "bool"
+default = false
+description = "Post books added to the library in every server connected to it."
+
+[secrets]
+
+[[queues.consumers]]
+queue = "link-codes"
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 3
+retry_delay = 0
+
+[link_codes]
+queue = "link-codes"
+
+[link_codes.patron]
+name = "Discord"
+hint = "In Discord, type /link and the code to the Bookclerk bot."
+
+[link_codes.library]
+name = "a Discord server"
+hint = "In the server channel for new books, type /pair and the code."
+
+[sockets]
+
+[capabilities.network]
+mode = "outbound"
+domains = ["discord.bookclerk.app"]

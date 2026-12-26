@@ -10014,6 +10014,8 @@ def _write_library_edition(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
         s.set_text(4, v["asin"])
     if v.get("isbn") is not None:
         s.set_text(5, v["isbn"])
+    if v.get("coverUrl") is not None:
+        s.set_text(6, v["coverUrl"])
 
 
 def _read_library_edition(s: _StructReader, caps: _CapTable) -> Any:
@@ -10037,11 +10039,14 @@ def _read_library_edition(s: _StructReader, caps: _CapTable) -> Any:
     isbn = s.get_text(5)
     if not (isbn == ""):
         out["isbn"] = isbn
+    cover_url = s.get_text(6)
+    if not (cover_url == ""):
+        out["coverUrl"] = cover_url
     return out
 
 
-_library_edition_codec = _Codec(2, 6, _write_library_edition, _read_library_edition)
-"""Wire codec for ``LibraryEdition`` (2 data words, 6 pointers)."""
+_library_edition_codec = _Codec(2, 7, _write_library_edition, _read_library_edition)
+"""Wire codec for ``LibraryEdition`` (2 data words, 7 pointers)."""
 
 
 def _write_library_name(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -10074,7 +10079,7 @@ def _write_library_book(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     items = s.init_struct_list(5, len(v["names"]), 1, 2)
     for item, elem in zip(items, v["names"], strict=True):
         _library_name_codec.write(item, elem, caps)
-    items = s.init_struct_list(6, len(v["editions"]), 2, 6)
+    items = s.init_struct_list(6, len(v["editions"]), 2, 7)
     for item, elem in zip(items, v["editions"], strict=True):
         _library_edition_codec.write(item, elem, caps)
     s.set_bool(16, v["held"])
@@ -10087,7 +10092,7 @@ def _read_library_book(s: _StructReader, caps: _CapTable) -> Any:
         "title": s.get_text(1),
         "genres": s.get_text_list(4),
         "names": [_library_name_codec.read(item, caps) for item in s.get_struct_list(5, 1, 2)],
-        "editions": [_library_edition_codec.read(item, caps) for item in s.get_struct_list(6, 2, 6)],
+        "editions": [_library_edition_codec.read(item, caps) for item in s.get_struct_list(6, 2, 7)],
         "held": s.get_bool(16),
     }
     description = s.get_text(2)

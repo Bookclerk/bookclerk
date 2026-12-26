@@ -1,0 +1,131 @@
+api_version = 3
+id = "discord"
+name = "Discord"
+description = "Connects the Bookclerk bot on Discord: patrons search the library and get recommendations there, and a server hears of new books."
+version = "0.1.0"
+logo = "https://www.google.com/s2/favicons?domain=discord.com&sz=128"
+runtime = "workerd"
+entrypoints = ["remoteLibrary"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+compatibility_flags = []
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 10000
+subrequests = 10
+
+# Emitted from `src/` by `npm run build`; CI fails when they drift.
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+[[modules]]
+name = "answers.js"
+path = "answers.js"
+type = "js"
+
+[[modules]]
+name = "connection.js"
+path = "connection.js"
+type = "js"
+
+[[modules]]
+name = "frames.js"
+path = "frames.js"
+type = "js"
+
+[[modules]]
+name = "guest.js"
+path = "guest.js"
+type = "js"
+
+[[modules]]
+name = "posts.js"
+path = "posts.js"
+type = "js"
+
+[[modules]]
+name = "settings.js"
+path = "settings.js"
+type = "js"
+
+[[modules]]
+name = "store.js"
+path = "store.js"
+type = "js"
+
+# The hosted bot (`tools/discord`). The plugin never talks to Discord itself.
+[capabilities.network]
+mode = "outbound"
+domains = ["discord.bookclerk.app"]
+
+# The library dials out and the host holds the socket while the plugin
+# sleeps, so the library needs no public address.
+[sockets]
+
+[triggers]
+# Posts the books added since the last fire together, and connects again if
+# the connection was lost and could not be restored at once.
+crons = ["*/15 * * * *"]
+
+[vars]
+
+[[settings]]
+key = "library_name"
+label = "Library name"
+type = "string"
+default = "Bookclerk library"
+description = "What people on Discord see your library called, at most 80 characters."
+
+[[settings]]
+key = "post_new_books"
+label = "Post new books"
+type = "bool"
+default = false
+description = "Post books added to the library in every server connected to it."
+
+[secrets]
+
+# This library's sign-in to the bot, the connected servers, and the posts
+# waiting to be sent (see `src/store.ts`).
+[[databases]]
+binding = "DISCORD_STATE"
+
+[[events.consumers]]
+type = "book_acquired"
+reason = "Posts new books in the Discord servers you connect."
+schema_versions = [1]
+supports_suspend = false
+
+[[queues.consumers]]
+queue = "link-codes"
+
+[link_codes]
+queue = "link-codes"
+
+[link_codes.patron]
+name = "Discord"
+hint = "In Discord, type /link and the code to the Bookclerk bot."
+
+[link_codes.library]
+name = "a Discord server"
+hint = "In the server channel for new books, type /pair and the code."
+
+[bindings.patrons]
+access = ["write"]
+required = true
+reason = "Links Discord accounts to the patrons who type a code."
+
+[bindings.library.books]
+access = ["read"]
+required = true
+reason = "Answers searches on Discord and describes new books."
+
+[bindings.discover.shelves]
+access = ["read"]
+reason = "Shows patrons on Discord what is recommended to them."
