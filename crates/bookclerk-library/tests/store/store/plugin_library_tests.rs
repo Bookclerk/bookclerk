@@ -77,6 +77,16 @@ impl Shelf {
             book.narrators = Some("Ned Narrator".into());
             book.series = Some("The Expanse".into());
             let record = store.upsert_book(&book).await.unwrap();
+            store
+                .mark_holdings_seen(
+                    "audible",
+                    "acct",
+                    "scan",
+                    &[asin.to_owned()],
+                    crate::ScanReporter::Library,
+                )
+                .await
+                .unwrap();
             works.push(
                 store
                     .work_of_holding(&record.holding_id)

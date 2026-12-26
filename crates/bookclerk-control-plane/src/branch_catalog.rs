@@ -55,6 +55,7 @@ use super::batch::{self, exec, request, text};
 use super::enrollment::load_node_credential;
 use super::trust::accounts_owned_by;
 use super::uploads::{open_offer, OfferToOpen, UploadGrant, UploadSession};
+use crate::config_documents::patron_is_limited;
 use crate::entities::{
     accounts, edition_files, editions, holdings, node_upload_sessions, nodes, plugin_versions,
     store_listings, users,
@@ -67,6 +68,10 @@ use crate::store::{LibraryStore, NewBook, NodeHoldingSelection};
 
 /// Removal reason: the branch turned "Share this branch's books" off.
 pub const DETACHED_STOPPED_SHARING: &str = "stopped_sharing";
+
+/// Why a catalog session or answer is refused while the branch's owner has a
+/// reading limit: what they share could describe a hidden book as their own.
+pub const READING_LIMIT: &str = "reading_limit";
 
 /// Removal reason: the branch left the library (or was revoked).
 pub const DETACHED_LEFT: &str = "left";
@@ -186,7 +191,8 @@ pub struct CatalogSessionOpened {
 pub enum CatalogBegin {
     /// The session is open under a new fence.
     Opened(CatalogSessionOpened),
-    /// The node is not a branch this library trusts.
+    /// The node is not a branch this library trusts, or its owner has a
+    /// reading limit (`reading_limit`).
     Refused(&'static str),
 }
 
@@ -197,7 +203,8 @@ pub enum CatalogBegin {
 /// so titles the new setting excludes are withdrawn when the pass ends; so
 /// does a session [`FULL_CATALOG_PASS_EVERY`] after the last full pass.
 /// With sharing off, every title the branch shared is removed
-/// (`stopped_sharing`).
+/// (`stopped_sharing`). The same happens, and the session is refused, while
+/// the branch's owner has a reading limit ([`patron_is_limited`]).
 ///
 /// # Errors
 ///
@@ -209,9 +216,14 @@ pub async fn begin_catalog(
     include_branches: bool,
 ) -> Result<CatalogBegin> {
     for _ in 0..8 {
-        let Some((row, _owner)) = branch_owner(store, node_id).await? else {
+        let Some((row, owner)) = branch_owner(store, node_id).await? else {
             return Ok(CatalogBegin::Refused("not_a_branch"));
         };
+        // A patron with a reading limit shares nothing: the session is
+        // recorded as one that turned sharing off, which removes the titles
+        // shared before the limit, and then refused.
+        let limited = patron_is_limited(store, owner).await?;
+        let share_books = share_books && !limited;
         let changed = row.share_books != Some(i64::from(share_books))
             || row.include_branches != Some(i64::from(include_branches));
         let cursor = if changed || !share_books || full_pass_due(&row) {
@@ -276,8 +288,12 @@ pub async fn begin_catalog(
             share_books,
             include_branches,
             resume = !cursor.is_empty(),
+            limited,
             "opened a branch's catalog sync"
         );
+        if limited {
+            return Ok(CatalogBegin::Refused(READING_LIMIT));
+        }
         return Ok(CatalogBegin::Opened(CatalogSessionOpened {
             fence,
             cursor,
@@ -291,15 +307,24 @@ pub async fn begin_catalog(
 }
 
 /// The node row and owner when `fence` is `node_id`'s live catalog fence,
-/// the node is still a trusted branch, and it still shares.
+/// the node is still a trusted branch, it still shares, and its owner has no
+/// reading limit.
 async fn live_catalog(
     store: &LibraryStore,
     node_id: &str,
     fence: i64,
 ) -> Result<Option<(nodes::Model, i64)>> {
-    Ok(branch_owner(store, node_id)
+    let Some((row, owner)) = branch_owner(store, node_id)
         .await?
-        .filter(|(row, _)| row.catalog_fence == fence && fence > 0 && row.share_books == Some(1)))
+        .filter(|(row, _)| row.catalog_fence == fence && fence > 0 && row.share_books == Some(1))
+    else {
+        return Ok(None);
+    };
+    // A limit set while the session was open ends it.
+    if patron_is_limited(store, owner).await? {
+        return Ok(None);
+    }
+    Ok(Some((row, owner)))
 }
 
 /// True while `fence` is `node_id`'s live catalog fence and it may share.

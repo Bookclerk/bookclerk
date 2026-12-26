@@ -2624,6 +2624,11 @@ pub struct NodeView {
     /// `null` for a shared node.
     #[schema(example = false)]
     include_branches: Option<bool>,
+    /// True for a branch that joined before its owner became an Owner or
+    /// Administrator and was not confirmed since
+    /// (`POST /api/config/branches/confirm`): it runs only its owner's work.
+    #[schema(example = false)]
+    needs_confirmation: bool,
     /// The owner, when the node has one and the user still exists.
     owner: Option<NodeOwnerSummary>,
 }
@@ -2692,6 +2697,11 @@ async fn node_view(
         // A branch's two sharing settings, as it last reported them.
         share_books: node.share_books,
         include_branches: node.include_branches,
+        needs_confirmation: node.kind == bookclerk_control_plane::NodeKind::Branch
+            && !node.owner_confirmed
+            && owner
+                .as_ref()
+                .is_some_and(|owner| owner.role.is_privileged()),
         owner,
     })
 }

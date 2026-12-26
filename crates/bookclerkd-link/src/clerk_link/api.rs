@@ -314,7 +314,7 @@ pub struct ClerkStarted {
         (status = 401, description = "The caller is not signed in."),
         (status = 403, description = "The user is not an active Owner, the session has no user account, or a sign-in `from_branch` is not the operator's.", body = crate::http_error::ErrorAnswer, example = json!({"error": "forbidden"})),
         (status = 404, description = "With `from_branch`: this install is not an active branch of that library (`not_found`).", body = crate::http_error::ErrorDetail, example = json!({"error": "not_found", "detail": "this install is not a branch of that library"})),
-        (status = 409, description = "The library's fingerprint is not confirmed, or changed since the branch joined (`fingerprint_unconfirmed`), this install already joined that library as a branch (`already_joined`), or the library's address is not the one given or no longer the library the branch joined (`origin_mismatch`).", body = crate::library_link::join::JoinConflict, examples(
+        (status = 409, description = "The library's fingerprint is not confirmed, or changed since the branch joined (`fingerprint_unconfirmed`), this install already joined that library as a branch (`already_joined`), or the library's address is not the one given or no longer the library the branch joined (`origin_mismatch`, or `library_key_changed` when it answers with another key).", body = crate::library_link::join::JoinConflict, examples(
             ("fingerprint_unconfirmed" = (summary = "A self-signed library's fingerprint was not confirmed.", value = json!({"error": "fingerprint_unconfirmed", "detail": "confirm the library's fingerprint first; it must match the one on its Settings → Branches page"}))),
             ("already_joined" = (summary = "This install is already a branch of that library.", value = json!({"error": "already_joined", "detail": "this install already joined that library; its books are read through that link"}))),
         )),
@@ -352,6 +352,7 @@ pub async fn post_clerk_start(
             &library,
             &link.parent_library_id,
             link.spki_pin.as_deref(),
+            link.library_key.as_ref(),
             Replacing::Branch,
         ),
         None => refuse_start(&state, &library, body.fingerprint.as_deref()).await,

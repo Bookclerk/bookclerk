@@ -177,8 +177,12 @@ a later change supersedes one, its **Status** says so.
   their account is linked to as versioned records; events stay in their
   library.
 - [Sign-in relay](sign-in-relay.md): one registered OAuth redirect at
-  `link.<DOMAIN>` relays a provider's callback to the library that started
-  the sign-in, by redirect or sealed for an unreachable library to fetch.
+  `link.<DOMAIN>` relays a provider's callback, sealed, to the library that
+  started the sign-in.
+- [Sign-ins finish where they started](sign-ins-finish-where-they-started.md):
+  a finish code typed into the person's own library ends every relay
+  sign-in, and a store's sign-in pages open only for the person who started
+  them.
 - [What the Linux jail needs from the kernel](linux-jail-kernels.md): an
   allow-list of socket families, the minimum kernel, and why there is no
   network namespace.

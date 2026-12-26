@@ -238,8 +238,9 @@ pub use schema_walk::{plan_schema_walk, plan_schema_walk_from_state, SchemaWalk}
 pub use scope::{RefreshKeeping, SourceScope};
 pub use secrets::{
     b64_string_to_bytes, build_sealed_record, bytes_to_b64_string, delete_secret,
-    delete_secrets_for_account, get_secret, list_secrets, secret_account_type, secret_kind,
-    unseal_secret, upsert_secret, EncryptedSecretRecord, SecretStore, FORMAT_SEALED_V2,
+    delete_secrets_for_account, get_secret, insert_secret_if_absent, list_secrets,
+    secret_account_type, secret_kind, unseal_secret, upsert_secret, EncryptedSecretRecord,
+    SecretStore, FORMAT_SEALED_V2,
 };
 pub use session_client::{classify_session_client, SessionClientInfo};
 pub use sql_plan::{
@@ -411,11 +412,11 @@ pub use store::{
     LibraryStore, LinkedStreams, LostCopies, NewBook, NewListeningProgress, NewTitleRequest,
     NewTitleRequestSource, NodeHoldingSelection, PersonLink, PersonOutboxPage, PersonReceipt,
     PlacedFeedWork, ProbedAudioFile, QueueRank, RecordedFile, RecordingKind, RecordingTrack,
-    SavedFilterRecord, ScannedTitle, SeedScope, SeenObject, StoreCallHit, StoreCallKind, StoreFeed,
-    StoredCandidate, StoredDiscoverTaste, StoredFeed, StoredQueueRank, StreamCursor, TasteBase,
-    TasteGeneration, TasteInputDigest, TasteInputFence, TastePublication, TastePublished,
-    TasteRevision, TitleHolding, TrackGroup, TrackWork, UnlabelledAudio, UnprobedFile,
-    UserBookFields, WishWork, WorkRecording, ACQUIRED_KEYS_MAX_PAGE, ACQUIRE_WRITER,
+    SavedFilterRecord, ScanReporter, ScannedTitle, SeedScope, SeenObject, StoreCallHit,
+    StoreCallKind, StoreFeed, StoredCandidate, StoredDiscoverTaste, StoredFeed, StoredQueueRank,
+    StreamCursor, TasteBase, TasteGeneration, TasteInputDigest, TasteInputFence, TastePublication,
+    TastePublished, TasteRevision, TitleHolding, TrackGroup, TrackWork, UnlabelledAudio,
+    UnprobedFile, UserBookFields, WishWork, WorkRecording, ACQUIRED_KEYS_MAX_PAGE, ACQUIRE_WRITER,
     COPY_RETRY_BASE_DELAY, COPY_RETRY_MAX_DELAY, EDITION_LOOKUP_REFRESH, MAX_COPY_ATTEMPTS,
     MAX_FOLLOWS, MAX_LOOKUP_AUDIO_ISBNS, MAX_QUEUE_REASONS, OBJECT_TOMBSTONE_DAYS,
 };

@@ -16,6 +16,9 @@ pub struct Model {
     pub remote_node_id: String,
     /// SPKI pin from the enrollment link, when it carried one.
     pub spki_pin: Option<String>,
+    /// The library's Ed25519 identity key as pinned at the join (base64url
+    /// without padding).
+    pub library_key: String,
     /// `active`, `revoked`, or `left`.
     pub state: String,
     /// RFC 3339 enrollment time.

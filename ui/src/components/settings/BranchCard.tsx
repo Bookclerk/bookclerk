@@ -1,4 +1,5 @@
-import { useId, type FormEvent } from "react";
+import { useCallback, useId, useState, type FormEvent } from "react";
+import { BranchConfirmButtons, BranchConfirmFields } from "@/components/BranchConfirm";
 import { BranchDetails, BranchMeters, KindTag, LiveState } from "@/components/BranchHealth";
 import {
   Actions,
@@ -27,14 +28,19 @@ import {
   budgetSummary,
   type Branch,
 } from "@/lib/branches";
-import { useStoredDraft } from "@/lib/hooks";
+import { useLoad, useStoredDraft } from "@/lib/hooks";
 import {
   branchSharingSummary,
   branchTitlesNote,
+  confirmBranch,
+  joinErrorMessage,
+  listBranchInvites,
+  proveBranchStepUp,
   putBranchMembersBooks,
   removeBranchTitles,
   removeSharedBranch,
   type BranchRowView,
+  type StepUpMethod,
 } from "@/lib/join";
 import { ownerName } from "@/lib/nodeFormat";
 import { parseConstraints } from "@/lib/placement";
@@ -86,6 +92,77 @@ function BooksRow({ row, busy, run }: { row: BranchRowView } & Pick<Branches, "b
           </Actions>
         </>
       ) : null}
+    </Row>
+  );
+}
+
+/**
+ * Lets a branch that joined before its owner became an Owner or Administrator
+ * run every patron's work, once they confirm it with a second factor.
+ *
+ * @param props - `operator` is a session that needs no confirmation.
+ */
+function ConfirmRow({
+  node,
+  operator,
+  busy,
+  run,
+}: { node: ConfigNodeView; operator: boolean } & Pick<Branches, "busy" | "run">) {
+  // `undefined` until it is known how this patron confirms.
+  const [confirmBy, setConfirmBy] = useState<StepUpMethod[] | null | undefined>(
+    operator ? null : undefined,
+  );
+  const [code, setCode] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    if (operator) return;
+    try {
+      setConfirmBy((await listBranchInvites(true)).step_up);
+    } catch (err) {
+      setProblem(joinErrorMessage(err, "Could not read how you can confirm it."));
+    }
+  }, [operator]);
+  useLoad(load);
+  function onConfirm(method?: StepUpMethod) {
+    void run(async () => {
+      const proof = method ? await proveBranchStepUp(method, code) : undefined;
+      setCode("");
+      await confirmBranch(node.node_id, proof);
+    });
+  }
+  return (
+    <Row
+      label="Confirm this branch"
+      sub={
+        operator
+          ? "It joined before its owner could manage the library, so it runs only their own work."
+          : "It joined before you could manage the library, so it runs only your own work."
+      }
+      defaultOpen
+    >
+      <p className="max-w-[70ch] text-ink/70">
+        Confirmed, it may also scan and download for every patron, and receives their store sign-ins
+        to do so. Remove it instead if you don&apos;t know it.
+      </p>
+      {confirmBy ? (
+        <BranchConfirmFields confirmBy={confirmBy} code={code} onCode={setCode} busy={busy} />
+      ) : null}
+      {problem ? (
+        <p className="font-semibold text-brick-text" role="alert">
+          {problem}
+        </p>
+      ) : null}
+      {confirmBy === undefined ? null : (
+        <Actions>
+          <BranchConfirmButtons
+            confirmBy={confirmBy}
+            code={code}
+            disabled={busy}
+            label="Confirm branch"
+            onConfirm={onConfirm}
+          />
+        </Actions>
+      )}
     </Row>
   );
 }
@@ -331,6 +408,9 @@ export function BranchCard({
           <p className="text-ink/70">It has not reported how it does yet.</p>
         ) : null}
       </div>
+      {node?.needs_confirmation && books?.joined !== false ? (
+        <ConfirmRow node={node} operator={capabilities?.scope === "all"} busy={busy} run={run} />
+      ) : null}
       {books ? <BooksRow row={books} busy={busy} run={run} /> : null}
       {node && branch.editable && capabilities?.can_edit_runtime ? (
         <>

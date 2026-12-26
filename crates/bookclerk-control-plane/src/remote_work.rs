@@ -1128,7 +1128,8 @@ async fn store_guarded_write_back(
                                        SELECT 1 FROM users
                                         WHERE users.id = nodes.owner_user_id
                                           AND users.status = ?
-                                          AND (users.role = ? OR users.role = ?
+                                          AND ((nodes.owner_confirmed = 1
+                                                AND (users.role = ? OR users.role = ?))
                                                OR EXISTS (
                                                    SELECT 1 FROM account_links
                                                     WHERE account_links.plugin_key = ?

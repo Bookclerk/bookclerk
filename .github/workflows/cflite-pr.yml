@@ -35,6 +35,7 @@ on:
       - "crates/bookclerk-codecs/**"
       - "crates/bookclerk-config/**"
       - "crates/bookclerk-intake/**"
+      - "crates/bookclerk-integrations/**"
       - "crates/bookclerk-storefront/**"
       - "crates/bookclerk-audible-catalog/**"
       - "crates/bookclerk-library/**"

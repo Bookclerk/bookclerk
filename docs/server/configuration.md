@@ -317,11 +317,13 @@ host. Any signed-in user can also revoke a host they own with
 Owner can revoke any host.
 
 **What the link looks like:**
-`<public_origin>/enroll#bcn1.<link_id>.<secret>[.<spki_pin>]`. The pin is
-there only in `self_signed` mode.
+`<public_origin>/enroll#bcn1.<link_id>.<secret>.<library_key>[.<spki_pin>]`.
+The pin is there only in `self_signed` mode;
+[the library key](branches.md#the-library-key) always is.
 
 - The secret is in the URL fragment, so proxies and access logs never see
-  it. The database keeps only its hash.
+  it, and the host never sends it. The database keeps only a public key
+  made from it.
 - Set `integrations.public_origin` so the link points somewhere a host
   can reach.
 - A link lasts 24 hours by default (5 minutes to 7 days) and works once.
@@ -363,6 +365,9 @@ Notes on each mode:
 - **Loopback** is allowed in every mode, even on a wildcard
   `daemon.listen` (`0.0.0.0` or `[::]`). The check reads each
   connection's own local address, not the bind address.
+  A forwarder on the same host that adds no forwarding header, such as
+  `ssh -R` or `socat`, makes remote traffic look like loopback, so don't
+  put one in front of Bookclerk; use a proxy with `proxy` mode.
 - **`proxy`** checks every connection from a trusted proxy this way,
   even one with no forwarding headers. So with a proxy on the same host
   (`127.0.0.1` trusted), loopback enrollment goes through the proxy too.

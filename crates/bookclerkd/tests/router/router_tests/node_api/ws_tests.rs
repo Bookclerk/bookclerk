@@ -10,7 +10,7 @@ use base64::Engine as _;
 use bookclerk_control_plane::{
     load_node_credential, load_node_status, mint_enrollment_link, node_queue_name,
     publish_node_message, redeem_enrollment_link, revoke_node_credential, EnrollmentActor,
-    NodeMessage, RedeemRequest,
+    NodeMessage, RedeemProof, RedeemRequest,
 };
 use bookclerk_library::secrets::{
     build_sealed_record, get_secret, secret_account_type, secret_kind, unseal_secret, upsert_secret,
@@ -19,9 +19,10 @@ use bookclerk_library::{
     EnqueueJobSpec, EnqueueOutcome, JobKind, JobPayload, LibraryStore, UserRole,
 };
 use bookclerk_node_proto::{
-    box_public_key, canonical_origin, decode_nonce, open_secrets, seal_secret_update, sign_auth,
-    sign_public_key, AuthContext, Body, Frame, HeldFence, SecretRef, SigningKey, CLOSE_AUTH_FAILED,
-    CLOSE_PROTOCOL, CLOSE_REVOKED, CLOSE_SUPERSEDED, ITEM_JOB, SUBPROTOCOL,
+    box_public_key, canonical_origin, decode_nonce, encode_nonce, open_secrets, seal_secret_update,
+    sign_auth, sign_invite, sign_public_key, AuthContext, Body, Frame, HeldFence, InviteContext,
+    SecretRef, SigningKey, CLOSE_AUTH_FAILED, CLOSE_PROTOCOL, CLOSE_REVOKED, CLOSE_SUPERSEDED,
+    ITEM_JOB, SUBPROTOCOL,
 };
 use futures::{SinkExt as _, StreamExt as _};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
@@ -78,7 +79,18 @@ async fn enroll_member(store: &LibraryStore) -> (String, i64) {
         store,
         &RedeemRequest {
             link_id: minted.link.link_id.clone(),
-            secret: minted.secret.clone(),
+            proof: RedeemProof::Invite {
+                sig: sign_invite(
+                    minted.secret.expose(),
+                    &InviteContext {
+                        library_key: &minted.library_key,
+                        link_id: &minted.link.link_id,
+                        sign_public_key: &sign_public_key(&SEED),
+                        box_public_key: &box_public_key(&BOX_SECRET),
+                        software_version: "1.0.0",
+                    },
+                ),
+            },
             sign_public_key: sign_public_key(&SEED).to_vec(),
             box_public_key: box_public_key(&BOX_SECRET).to_vec(),
             software_version: "1.0.0".into(),
@@ -179,6 +191,7 @@ async fn handshake_exchange(
         Body::Hello {
             node_id: node_id.into(),
             incarnation: "inc-1".into(),
+            nonce: encode_nonce(&rand::random()),
             software_version: "1.0.0".into(),
             resume,
         },

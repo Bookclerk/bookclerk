@@ -85,6 +85,10 @@ pub mod secret_kind {
     /// the pending join's state hash). Deleted when the join completes or
     /// expires.
     pub const LIBRARY_JOIN: &str = "library_join";
+    /// The library's own Ed25519 identity seed, which signs what it answers
+    /// its branches (`provider` and `account_id` = the library's id). Made
+    /// once; branches pin its public half, so it is never replaced.
+    pub const LIBRARY_KEY: &str = "library_key";
     /// On a clerk: the library card of one library (`provider` = the
     /// library's id, `account_id` = the same). Deleted when the card
     /// is signed out.

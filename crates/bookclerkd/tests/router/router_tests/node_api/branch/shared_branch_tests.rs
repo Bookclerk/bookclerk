@@ -10,7 +10,7 @@ use axum::routing::{get, post};
 use base64::Engine as _;
 use bookclerk_control_plane::{
     authorized_enrollment_link, load_node, load_node_credential, record_authorized_enrollment_link,
-    NodeKind,
+    redeem_enrollment_link_as, NodeKind, RedeemProof, RedeemRequest,
 };
 use bookclerk_library::{LibraryStore, UserRole};
 use bookclerk_node_proto::{
@@ -434,9 +434,17 @@ async fn a_spent_branch_code_never_redeems_as_a_shared_branch() {
     // As if a first branch redeem failed after the owner recorded its link
     // and spent the code.
     let (link_id, link_secret) = authorized_enrollment_link(&code, &v, NodeKind::Branch);
-    record_authorized_enrollment_link(&store, &link_id, &link_secret, owner, "Spare NAS", false)
-        .await
-        .unwrap();
+    record_authorized_enrollment_link(
+        &store,
+        &link_id,
+        &link_secret,
+        owner,
+        "Spare NAS",
+        false,
+        true,
+    )
+    .await
+    .unwrap();
     store
         .consume_oidc_auth_code(&bookclerk_library::hash_token(&code))
         .await
@@ -812,4 +820,94 @@ async fn a_privileged_invite_needs_a_fresh_confirmation() {
         assert_eq!(refused, status, "{answer}");
         assert_eq!(answer["error"], error);
     }
+}
+
+/// A branch that joined while its owner was a Member is confirmed by that
+/// owner with a second factor once promoted, or by the operator; nobody else
+/// learns of it.
+#[tokio::test]
+async fn a_promoted_patrons_branch_needs_a_fresh_confirmation() {
+    use sea_orm::ConnectionTrait as _;
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let (state, store) = super::super::tests::test_state(&files).await;
+    let (owner, secret) = owner_with_totp(&store).await;
+    let other = store
+        .create_user(UserRole::Administrator, Some("Riley"), None)
+        .await
+        .unwrap();
+    // As the sign-in of someone who was a Member records it.
+    let enroll = |tag: u8| {
+        let store = store.clone();
+        async move {
+            let (link_id, link_secret) = authorized_enrollment_link(
+                &format!("code-{tag}"),
+                &verifier('v'),
+                NodeKind::Branch,
+            );
+            record_authorized_enrollment_link(
+                &store,
+                &link_id,
+                &link_secret,
+                owner,
+                "Den PC",
+                false,
+                false,
+            )
+            .await
+            .unwrap();
+            let keys = bookclerk_control_plane::LibraryLinkKeys::generate();
+            let request = RedeemRequest {
+                link_id,
+                proof: RedeemProof::SignIn {
+                    secret: link_secret,
+                },
+                sign_public_key: keys.sign_public_key().to_vec(),
+                box_public_key: keys.box_public_key().to_vec(),
+                software_version: "1.0.0".into(),
+            };
+            redeem_enrollment_link_as(&store, &request, NodeKind::Branch)
+                .await
+                .unwrap()
+                .node_id
+        }
+    };
+    let (first, second) = (enroll(1).await, enroll(2).await);
+    let confirm = |caller: UserCaller, body: Value| {
+        let app = super::super::tests::invite_routes(&state, caller);
+        async move {
+            super::super::tests::send(&app, "POST", "/api/config/branches/confirm", body).await
+        }
+    };
+    let as_owner = UserCaller::User { user_id: owner };
+    let as_other = UserCaller::User { user_id: other.id };
+
+    let (status, refused) = confirm(as_owner, json!({ "node_id": first })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(refused["error"], "step_up_required");
+    let (status, theirs) = confirm(as_other, json!({ "node_id": first })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{theirs}");
+    assert_eq!(
+        theirs["error"],
+        format!("node {first} is not owned by this user")
+    );
+    assert!(!load_node(&store, &first).await.unwrap().owner_confirmed);
+
+    // A confirmation that did not happen leaves its code usable.
+    let body = json!({ "node_id": first, "step_up": totp(&secret) });
+    let set_kind =
+        |kind: &str| format!("UPDATE nodes SET kind = '{kind}' WHERE node_id = '{first}'");
+    let db = store.db();
+    db.execute_unprepared(&set_kind("shared")).await.unwrap();
+    let (status, refused) = confirm(as_owner, body.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    db.execute_unprepared(&set_kind("branch")).await.unwrap();
+    let (status, done) = confirm(as_owner, body).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert!(load_node(&store, &first).await.unwrap().owner_confirmed);
+    assert!(!load_node(&store, &second).await.unwrap().owner_confirmed);
+
+    let (status, done) = confirm(UserCaller::Operator, json!({ "node_id": second })).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert!(load_node(&store, &second).await.unwrap().owner_confirmed);
 }

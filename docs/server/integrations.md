@@ -306,11 +306,13 @@ To turn one on:
    account. Hardcover's API answers only signed-in requests, and each one
    runs as a Hardcover account:
    1. Deploy the plugin (step 4), then open **Accounts** and connect
-      **Hardcover**. You sign in at hardcover.app through Bookclerk's
-      sign-in relay, `link.bookclerk.app`, which passes only the sign-in
-      code back to your library (see the
-      [sign-in relay ADR](../adr/sign-in-relay.md)). This works for a
-      branch that is not reachable from the internet too.
+      **Hardcover**. The page that opens leads to hardcover.app through
+      Bookclerk's sign-in relay, `link.bookclerk.app`. When you have
+      approved, the relay shows a short code: go back to your library's
+      page and type it there. Give the code to nobody, since whoever has it
+      could link your Hardcover account to their own library (see the
+      [ADR](../adr/sign-ins-finish-where-they-started.md)). This works for
+      a branch that is not reachable from the internet too.
    2. In the plugin's settings, set **Lookup account** to that account
       (only accounts an administrator connected are offered; members'
       own Hardcover accounts stay theirs), or

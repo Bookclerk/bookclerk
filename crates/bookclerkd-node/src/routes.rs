@@ -87,6 +87,9 @@ fn user_scoped_routes() -> OpenApiRouter<Arc<AppState>> {
         ))
         .routes(routes!(crate::node_api::branch::post_remove_branch_titles))
         .routes(routes!(crate::node_api::branch::put_branch_members_books))
+        // A promoted patron's own branch (or, for the operator, any); the
+        // handler checks and asks for a second factor.
+        .routes(routes!(crate::node_api::post_branch_confirm))
         // The library lets the operator or an Owner revoke any host and
         // anyone else only the hosts they own.
         .routes(routes!(crate::node_api::delete_node_credential))

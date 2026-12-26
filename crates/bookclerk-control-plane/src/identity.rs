@@ -110,6 +110,9 @@ pub struct NodeRecord {
     /// For a branch: this library's "Acquire all of this branch's members'
     /// books" ([`super::set_branch_members_books`]).
     pub acquire_members_books: bool,
+    /// For a branch: letting it in was confirmed for an owner who is an
+    /// Owner or Administrator ([`super::confirm_branch`]).
+    pub owner_confirmed: bool,
 }
 
 /// How a node joined the library.
@@ -651,6 +654,7 @@ fn record_from_model(row: nodes::Model) -> NodeRecord {
         share_books: row.share_books.map(|on| on != 0),
         include_branches: row.include_branches.map(|on| on != 0),
         acquire_members_books: row.acquire_members_books != 0,
+        owner_confirmed: row.owner_confirmed == 1,
     }
 }
 

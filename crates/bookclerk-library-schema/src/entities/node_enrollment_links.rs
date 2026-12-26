@@ -1,5 +1,5 @@
 //! SeaORM entity for `node_enrollment_links`: single-use links that enroll a
-//! branch node into this library. Only the hash of each link's secret is stored.
+//! branch node into this library. Only the public key each link's secret derives is stored.
 
 use sea_orm::entity::prelude::*;
 
@@ -7,11 +7,13 @@ use sea_orm::entity::prelude::*;
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "node_enrollment_links")]
 pub struct Model {
-    /// Public link id (the second field of `bcn1.<link_id>.<secret>`).
+    /// Public link id (the second field of `bcn1.<link_id>.<secret>.<library_key>`).
     #[sea_orm(primary_key, auto_increment = false)]
     pub link_id: String,
-    /// `hash_token(secret)`. The secret itself is never stored.
-    pub token_hash: String,
+    /// The Ed25519 public key the link's secret derives (base64url without
+    /// padding). The secret itself is never stored, and an invite's never
+    /// sent.
+    pub invite_key: String,
     /// User who will own the enrolled node.
     pub for_user_id: i64,
     /// Free-form label shown in listings.
@@ -32,6 +34,10 @@ pub struct Model {
     /// store connections to this branch": the redeem answer then carries
     /// the user's own shareable store accounts, sealed to the node.
     pub bring_accounts: i64,
+    /// `1` when making the link was confirmed with a second factor or done
+    /// by the operator; the node it enrolls keeps it
+    /// (`nodes.owner_confirmed`).
+    pub owner_confirmed: i64,
 }
 
 /// Declared SeaORM relations (none).

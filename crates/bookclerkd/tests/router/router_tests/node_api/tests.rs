@@ -38,6 +38,26 @@ fn box_key(byte: u8) -> String {
         .encode(bookclerk_node_proto::box_public_key(&[byte; 32]))
 }
 
+/// The signature of `minted`'s secret over the keys of [`key`] and
+/// [`box_key`] for `sign` and `boxed`.
+fn invite_sig(
+    minted: &bookclerk_control_plane::MintedLink,
+    sign: u8,
+    boxed: u8,
+    software_version: &str,
+) -> String {
+    bookclerk_node_proto::sign_invite(
+        minted.secret.expose(),
+        &bookclerk_node_proto::InviteContext {
+            library_key: &minted.library_key,
+            link_id: &minted.link.link_id,
+            sign_public_key: &super::decode_key(&key(sign)).unwrap(),
+            box_public_key: &super::decode_key(&box_key(boxed)).unwrap(),
+            software_version,
+        },
+    )
+}
+
 #[tokio::test]
 async fn enroll_redeems_over_loopback_and_refuses_plain_lan() {
     let _dek = crate::auth::tests::process_dek_lock().await;
@@ -58,7 +78,7 @@ async fn enroll_redeems_over_loopback_and_refuses_plain_lan() {
     .unwrap();
     let body = json!({
         "link_id": minted.link.link_id,
-        "secret": minted.secret.expose(),
+        "sig": invite_sig(&minted, 4, 5, "1.0.0"),
         "sign_pk": key(4),
         "box_pk": box_key(5),
         "software_version": "1.0.0",
@@ -95,6 +115,7 @@ async fn enroll_redeems_over_loopback_and_refuses_plain_lan() {
     // Single use: different keys are refused with one generic answer.
     let mut reuse = body.clone();
     reuse["sign_pk"] = json!(key(9));
+    reuse["sig"] = json!(invite_sig(&minted, 9, 5, "1.0.0"));
     let (status, again) = send(&local, "POST", "/api/node/v1/enroll", reuse).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{again}");
     assert_eq!(again["error"], "enrollment_refused");
@@ -102,7 +123,7 @@ async fn enroll_redeems_over_loopback_and_refuses_plain_lan() {
         &local,
         "POST",
         "/api/node/v1/enroll",
-        json!({ "link_id": "x", "secret": "y", "sign_pk": "z", "box_pk": "w", "extra": 1 }),
+        json!({ "link_id": "x", "sig": "y", "sign_pk": "z", "box_pk": "w", "extra": 1 }),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -143,6 +164,10 @@ pub(super) fn invite_routes(state: &Arc<crate::api::AppState>, caller: UserCalle
         .route(
             "/api/config/node-credentials/{node_id}",
             delete(super::delete_node_credential),
+        )
+        .route(
+            "/api/config/branches/confirm",
+            axum::routing::post(super::post_branch_confirm),
         )
         .layer(axum::Extension(caller))
         .with_state(Arc::clone(state))
@@ -344,7 +369,7 @@ async fn a_user_revokes_only_the_hosts_they_own() {
         "/api/node/v1/enroll",
         json!({
             "link_id": minted.link.link_id,
-            "secret": minted.secret.expose(),
+            "sig": invite_sig(&minted, 4, 5, ""),
             "sign_pk": key(4),
             "box_pk": box_key(5),
         }),

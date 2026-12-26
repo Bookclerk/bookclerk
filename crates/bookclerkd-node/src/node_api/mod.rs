@@ -71,13 +71,17 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use bookclerk_control_plane::{
-    list_enrollment_links, load_branch_enrollment, mint_enrollment_link, redeem_enrollment_link,
-    revoke_enrollment_link, revoke_node_credential, set_branch_enrollment_enabled,
-    verify_library_owner, ConfigActor, EnrollmentActor, EnrollmentLink, EnrollmentSecret,
-    NodeCredential, RedeemRequest,
+    confirm_branch, library_identity, list_enrollment_links, load_branch_enrollment,
+    mint_enrollment_link_after, redeem_enrollment_link, revoke_enrollment_link,
+    revoke_node_credential, set_branch_enrollment_enabled, verify_library_owner, verify_node_owner,
+    ConfigActor, EnrollmentActor, EnrollmentLink, MintCheck, NodeCredential, RedeemProof,
+    RedeemRequest,
 };
 use bookclerk_library::LibraryError;
-use bookclerk_node_proto::PostNodeInvite;
+use bookclerk_node_proto::{
+    parse_invite_enroll, ConnectionType, EnrollAnswerContext, InviteEnrollAnswer,
+    PostBranchConfirm, PostNodeInvite,
+};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use bookclerkd_core::node_gate::check_transport;
@@ -154,7 +158,7 @@ pub struct NodeInviteCreated {
     pub link: EnrollmentLinkView,
     /// The full enrollment URL with the secret, shown once.
     #[schema(
-        example = "https://books.example.com/enroll#bcn1.9f2c7b1e4a8d3c6f0b5e2a7d4c1f8e3b.kQ3nUj9Z2vY4xW8pT6rS1aB5cD7eF0gH2iJ4kL6mN8o"
+        example = "https://books.example.com/enroll#bcn1.9f2c7b1e4a8d3c6f0b5e2a7d4c1f8e3b.kQ3nUj9Z2vY4xW8pT6rS1aB5cD7eF0gH2iJ4kL6mN8o.Nflg3bNZ7h6Q7aePwVccVzry1BxzaqtguKtJlkfPE0M"
     )]
     pub url: String,
 }
@@ -214,17 +218,6 @@ pub struct BranchEnrollment {
     /// Stored revision; `null` while the default (enabled) applies.
     #[schema(example = 3)]
     pub revision: Option<i64>,
-}
-
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-/// JSON body after an enrollment link or branch sign-in was redeemed.
-pub struct EnrolledNodeView {
-    /// The library the node joined.
-    #[schema(example = "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f")]
-    pub library_id: String,
-    /// The node id minted for it.
-    #[schema(example = "7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c")]
-    pub node_id: String,
 }
 
 /// `POST /api/config/node-invites`: mint an enrollment link. Any user may
@@ -317,35 +310,29 @@ pub async fn post_node_invite(
     let library = state.library_snapshot().await;
     // Whose authenticator code this used up, and its time step.
     let mut used_code = None;
-    // An Owner can turn off inviting branches for one Administrator; their
-    // nodes keep running. The switch is read for the caller, who mints.
-    if let UserCaller::User { user_id } = caller {
-        match bookclerk_control_plane::administrator_switch_allows(
-            &library,
-            user_id,
-            bookclerk_control_plane::AdminControl::InviteBranches,
-        )
-        .await
-        {
-            Ok(true) => {}
-            Ok(false) => {
-                return Err(events_error(bookclerk_library::LibraryError::Forbidden(
-                    "an Owner has turned off inviting branches for you".into(),
-                )))
+    // The switch is read for the caller, who mints.
+    let check = match caller {
+        UserCaller::User { user_id } => {
+            may_invite_branches(&library, user_id).await?;
+            let user = branch::consenting_user(&state, caller).await?;
+            used_code = branch::confirm_trusted_branch(&state, &headers, &user, body.step_up)
+                .await?
+                .map(|time_step| (user.id, time_step));
+            if user.role.is_privileged() {
+                MintCheck::Confirmed
+            } else {
+                MintCheck::NotAsked
             }
-            Err(err) => return Err(events_error(err)),
         }
-        let user = branch::consenting_user(&state, caller).await?;
-        used_code = branch::confirm_trusted_branch(&state, &headers, &user, body.step_up)
-            .await?
-            .map(|time_step| (user.id, time_step));
-    }
-    let minted = match mint_enrollment_link(
+        UserCaller::Operator => MintCheck::Confirmed,
+    };
+    let minted = match mint_enrollment_link_after(
         &library,
         &actor(caller),
         for_user_id,
         &body.label,
         body.ttl_secs.map(std::time::Duration::from_secs),
+        check,
     )
     .await
     {
@@ -580,6 +567,122 @@ pub async fn delete_node_credential(
     }))
 }
 
+/// JSON body after a branch was confirmed.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct BranchConfirmed {
+    /// The branch, which may now run every patron's work.
+    #[schema(example = "7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c")]
+    pub node_id: String,
+}
+
+/// `POST /api/config/branches/confirm`: trust a branch with every patron's
+/// work, as its owner's role allows. A branch that joined while its owner
+/// was a Member runs only that owner's work, even after they become an
+/// Owner or Administrator, until it is confirmed here: by its owner with a
+/// fresh second factor (`step_up`), or by the operator.
+#[utoipa::path(
+    post,
+    path = "/api/config/branches/confirm",
+    request_body = PostBranchConfirm,
+    responses(
+        (status = 200, description = "The branch is confirmed.", body = BranchConfirmed),
+        (status = 400, description = "The node is not a branch of an active Owner or Administrator.", body = crate::http_error::ErrorMessage, example = json!({"error": "node 7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c is not a branch of an active Owner or Administrator"})),
+        (status = 401, description = "The caller is not signed in."),
+        (status = 403, description = "The branch is not the caller's, an Owner turned off inviting branches for this Administrator, the caller did not confirm (`step_up_required`, `step_up_failed`, or `step_up_unavailable` with no second factor set up), the session has no user account (the standard error body), or the user must enroll a second factor first (`mfa_enrollment_required`).", body = crate::http_error::ErrorAnswer, examples(
+            ("not_owned" = (summary = "Another patron's branch, or an unknown one.", value = json!({"error": "node 7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c is not owned by this user"}))),
+            ("step_up_required" = (summary = "The caller sent no second factor.", value = json!({"error": "step_up_required", "detail": "confirm with your authenticator app or a passkey to let this branch join"}))),
+            ("no_user" = (summary = "The session has no user account.", value = json!({"error": "forbidden", "message": "You do not have access to this resource.", "status": 403}))),
+            ("mfa_enrollment_required" = (summary = "The user must enroll a second factor first.", value = json!({"error": "mfa_enrollment_required", "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.", "status": 403}))),
+        )),
+        (status = 404, description = "The operator named an unknown node.", body = crate::http_error::ErrorMessage, example = json!({"error": "node 7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c not found"})),
+        (status = 429, description = "Too many wrong second factors; wait a few minutes.", body = crate::http_error::ErrorDetail, example = json!({"error": "step_up_locked", "detail": "too many wrong tries; wait a few minutes"})),
+        (status = 500, description = "The library database could not be read or written.", body = crate::http_error::ErrorMessage, example = json!({"error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"})),
+    ),
+)]
+// A handler: its doc comment is the OpenAPI description, so the error
+// answers are documented in `responses` rather than an `# Errors` section.
+#[allow(clippy::missing_errors_doc)]
+pub async fn post_branch_confirm(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<UserCaller>,
+    headers: HeaderMap,
+    Json(body): Json<PostBranchConfirm>,
+) -> Result<Json<BranchConfirmed>, Response> {
+    let library = state.library_snapshot().await;
+    let node_id = body.node_id.trim();
+    // The time step of the authenticator code this used up.
+    let mut used_code = None;
+    let by = match caller {
+        UserCaller::Operator => None,
+        UserCaller::User { user_id } => {
+            // Whose branch it is comes first, so a wrong id spends no code.
+            verify_node_owner(&library, user_id, node_id)
+                .await
+                .map_err(events_error)?;
+            may_invite_branches(&library, user_id).await?;
+            let user = branch::consenting_user(&state, caller).await?;
+            // A Member is asked for no second factor, so one promoted
+            // between here and the write must not pass without it.
+            if !user.role.is_privileged() {
+                return Err(events_error(LibraryError::Invalid(format!(
+                    "node {node_id} is not a branch of an active Owner or Administrator"
+                ))));
+            }
+            used_code =
+                branch::confirm_trusted_branch(&state, &headers, &user, body.step_up).await?;
+            Some(user_id)
+        }
+    };
+    let node = match confirm_branch(&library, node_id, by).await {
+        Ok(node) => node,
+        Err(err) => {
+            // Confirming twice changes nothing: the same code may try again.
+            if let Some((user_id, time_step)) = by.zip(used_code) {
+                let auth = state.auth_snapshot().await;
+                auth.release_code_step(user_id, time_step).await;
+            }
+            return Err(events_error(err));
+        }
+    };
+    let _ = library
+        .insert_security_audit_event(
+            &by.map_or_else(|| "operator".to_string(), |id| format!("user:{id}")),
+            "branch_confirmed",
+            Some(&serde_json::json!({ "node_id": node.node_id }).to_string()),
+        )
+        .await;
+    tracing::info!(node_id = %node.node_id, "a branch was confirmed for its owner's role");
+    Ok(Json(BranchConfirmed {
+        node_id: node.node_id,
+    }))
+}
+
+/// Checks that an Owner has not turned off inviting branches for
+/// `user_id`, an Administrator; their nodes keep running.
+///
+/// # Errors
+///
+/// Returns 403 when they have, and an error response when the switch cannot
+/// be read.
+async fn may_invite_branches(
+    library: &bookclerk_library::LibraryStore,
+    user_id: i64,
+) -> Result<(), Response> {
+    match bookclerk_control_plane::administrator_switch_allows(
+        library,
+        user_id,
+        bookclerk_control_plane::AdminControl::InviteBranches,
+    )
+    .await
+    {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(events_error(bookclerk_library::LibraryError::Forbidden(
+            "an Owner has turned off inviting branches for you".into(),
+        ))),
+        Err(err) => Err(events_error(err)),
+    }
+}
+
 /// `PUT /api/config/branch-enrollment` body.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -685,28 +788,6 @@ pub async fn put_branch_enrollment(
 /// Largest enroll request body.
 const MAX_ENROLL_BODY_BYTES: usize = 16 * 1024;
 
-/// `POST /api/node/v1/enroll` body. Keys are base64url without padding.
-#[derive(Deserialize, utoipa::ToSchema)]
-#[serde(deny_unknown_fields)]
-struct EnrollBody {
-    /// Link id from the token.
-    #[schema(example = "9f2c7b1e4a8d3c6f0b5e2a7d4c1f8e3b")]
-    link_id: String,
-    /// Link secret from the token.
-    #[schema(example = "kQ3nUj9Z2vY4xW8pT6rS1aB5cD7eF0gH2iJ4kL6mN8o")]
-    secret: String,
-    /// Ed25519 public signing key.
-    #[schema(example = "Nflg3bNZ7h6Q7aePwVccVzry1BxzaqtguKtJlkfPE0M")]
-    sign_pk: String,
-    /// X25519 public box key.
-    #[schema(example = "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo")]
-    box_pk: String,
-    /// Host's Bookclerk version.
-    #[serde(default)]
-    #[schema(example = "0.4.0")]
-    software_version: String,
-}
-
 /// JSON error answer for the enroll endpoint.
 #[doc(hidden)]
 pub fn enroll_error(status: StatusCode, error: &str) -> Response {
@@ -723,15 +804,15 @@ pub fn decode_key(raw: &str) -> Option<Vec<u8>> {
 }
 
 /// `POST /api/node/v1/enroll`: redeem an enrollment link. Answers
-/// `{library_id, node_id}`; 403 `transport_insecure` when the connection
+/// `{library_id, node_id, sig}`; 403 `transport_insecure` when the connection
 /// fails the transport policy, 403 `enrollment_refused` for any link that
 /// does not redeem.
 #[utoipa::path(
     post,
     path = "/api/node/v1/enroll",
-    request_body = EnrollBody,
+    request_body = bookclerk_node_proto::InviteEnrollRequest,
     responses(
-        (status = 200, description = "The host is enrolled; its node credential.", body = EnrolledNodeView),
+        (status = 200, description = "The host is enrolled; its node credential.", body = bookclerk_node_proto::InviteEnrollAnswer),
         (status = 400, description = "The body is not an enroll request, or its keys are not base64url.", body = crate::http_error::ErrorMessage, examples(
             ("malformed" = (summary = "The body does not parse as an enroll request.", value = json!({"error": "invalid enroll request"}))),
             ("bad_keys" = (summary = "A public key is not base64url.", value = json!({"error": "sign_pk and box_pk must be base64url"}))),
@@ -755,7 +836,7 @@ pub async fn post_enroll(State(state): State<Arc<AppState>>, request: Request) -
         Ok(body) => body,
         Err(refused) => return refused,
     };
-    let Ok(body) = serde_json::from_slice::<EnrollBody>(&body) else {
+    let Ok(body) = parse_invite_enroll(&body) else {
         return enroll_error(StatusCode::BAD_REQUEST, "invalid enroll request");
     };
     let (Some(sign_public_key), Some(box_public_key)) =
@@ -768,33 +849,49 @@ pub async fn post_enroll(State(state): State<Arc<AppState>>, request: Request) -
     };
     let request = RedeemRequest {
         link_id: body.link_id.trim().to_string(),
-        secret: EnrollmentSecret::from_text(body.secret.trim().to_string()),
+        proof: RedeemProof::Invite { sig: body.sig },
         sign_public_key,
         box_public_key,
         software_version: body.software_version,
     };
     let library = state.library_snapshot().await;
-    redeem_answer(redeem_enrollment_link(&library, &request).await)
+    // Read first: without its key the library could not sign the answer to
+    // a link it had already spent.
+    let identity = match library_identity(&library).await {
+        Ok(identity) => identity,
+        Err(err) => return redeem_refusal(err),
+    };
+    match redeem_enrollment_link(&library, &request).await {
+        Ok(enrolled) => {
+            let sig = identity.sign_enroll_answer(&EnrollAnswerContext {
+                library_id: &enrolled.library_id,
+                node_id: &enrolled.node_id,
+                sign_public_key: &request.sign_public_key,
+                box_public_key: &request.box_public_key,
+                connection: ConnectionType::Branch,
+                bootstrap: None,
+                accounts: None,
+            });
+            Json(InviteEnrollAnswer {
+                library_id: enrolled.library_id,
+                node_id: enrolled.node_id,
+                sig,
+            })
+            .into_response()
+        }
+        Err(err) => redeem_refusal(err),
+    }
 }
 
-/// The answer to a redeem, for links and branch sign-ins alike: `{library_id,
-/// node_id}`, one generic 403 `enrollment_refused` for anything that does
+/// The answer to a redeem that failed, for links and branch sign-ins alike:
+/// one generic 403 `enrollment_refused` for anything that does
 /// not redeem, 400 for malformed keys.
 #[doc(hidden)]
-pub fn redeem_answer(
-    result: bookclerk_library::Result<bookclerk_control_plane::EnrolledNode>,
-) -> Response {
-    match result {
-        Ok(enrolled) => Json(EnrolledNodeView {
-            library_id: enrolled.library_id,
-            node_id: enrolled.node_id,
-        })
-        .into_response(),
-        Err(LibraryError::Forbidden(_)) => {
-            enroll_error(StatusCode::FORBIDDEN, "enrollment_refused")
-        }
-        Err(LibraryError::Invalid(detail)) => enroll_error(StatusCode::BAD_REQUEST, &detail),
-        Err(err) => {
+pub fn redeem_refusal(err: LibraryError) -> Response {
+    match err {
+        LibraryError::Forbidden(_) => enroll_error(StatusCode::FORBIDDEN, "enrollment_refused"),
+        LibraryError::Invalid(detail) => enroll_error(StatusCode::BAD_REQUEST, &detail),
+        err => {
             tracing::warn!(error = %err, "node enroll failed");
             enroll_error(StatusCode::SERVICE_UNAVAILABLE, "enrollment_unavailable")
         }

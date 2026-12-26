@@ -143,8 +143,10 @@ of this record; it is evaluated separately.
 - Relays cap request bodies (100 MB on Cloudflare's Free plan), so branch
   uploads are sent in parts below that size.
 - A relay provider can read the HTTP traffic it carries: sign-ins,
-  cookies and audio. Secrets that branches receive stay sealed to their
-  own keys. The setup screen says this, and points to dynamic DNS for
+  cookies and audio. Secrets that branches receive and send stay sealed to
+  keys the relay can't swap unnoticed, because the library signs its
+  handshake with
+  [its identity key](control-plane.md#library-identity-key). The setup screen says this, and points to dynamic DNS for
   TLS that ends at home.
 - Providers' plans, limits and terms change, so each plugin's README
   records the limits it was tested against and the date.

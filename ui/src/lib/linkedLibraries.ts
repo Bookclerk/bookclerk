@@ -158,6 +158,7 @@ export function linkErrorMessage(error: unknown, fallback: string): string {
         return error.message || "That library can't be linked from here now.";
       case "origin_mismatch":
       case "fingerprint_unconfirmed":
+      case "library_key_changed":
         return "The library's address now answers as another server. Ask whoever runs this branch to check it.";
       case "already_linked":
         return "Your account is already linked to that library. Unlink it first.";

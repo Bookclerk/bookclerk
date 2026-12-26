@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { StepUpMethod } from "@/lib/join";
@@ -19,6 +20,7 @@ export interface BranchConfirmFieldsProps {
  * what to do, and the authenticator code when they have one.
  */
 export function BranchConfirmFields({ confirmBy, code, onCode, busy }: BranchConfirmFieldsProps) {
+  const codeId = useId();
   const canTotp = confirmBy.includes("totp");
   const canPasskey = confirmBy.includes("passkey") && passkeysSupported();
   return (
@@ -32,11 +34,11 @@ export function BranchConfirmFields({ confirmBy, code, onCode, busy }: BranchCon
       </p>
       {canTotp ? (
         <div className="space-y-1">
-          <label className="block text-sm font-medium text-ink" htmlFor="branch-totp">
+          <label className="block text-sm font-medium text-ink" htmlFor={codeId}>
             Authenticator code
           </label>
           <Input
-            id="branch-totp"
+            id={codeId}
             inputMode="numeric"
             autoComplete="one-time-code"
             maxLength={8}

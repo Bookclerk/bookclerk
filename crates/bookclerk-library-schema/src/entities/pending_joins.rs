@@ -16,6 +16,9 @@ pub struct Model {
     pub owner_origin: String,
     /// SPKI pin the operator confirmed (self-signed owners).
     pub spki_pin: Option<String>,
+    /// The library's Ed25519 identity key `info` reported (base64url
+    /// without padding).
+    pub library_key: String,
     /// Library id `GET /api/node/v1/info` reported.
     pub parent_library_id: String,
     /// Library name the owner reported.

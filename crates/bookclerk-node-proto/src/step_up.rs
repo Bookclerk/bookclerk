@@ -1,12 +1,13 @@
 //! What a signed-in caller sends to let a branch in: the second factor that
-//! confirms it ([`StepUp`]) and the body that mints an invite
-//! ([`PostNodeInvite`]).
+//! confirms it ([`StepUp`]), the body that mints an invite
+//! ([`PostNodeInvite`]) and the one that confirms a branch that already
+//! joined ([`PostBranchConfirm`]).
 //!
-//! Both read one JSON object with no unknown key and no key written twice
+//! Each reads one JSON object with no unknown key and no key written twice
 //! at any depth, so what one reader of a request sees is what every other
 //! reader sees. The routes' JSON extractor and [`parse_node_invite`] /
-//! [`parse_step_up`], which the `branch_confirm_request` fuzz target and its
-//! replay test drive, read the same types.
+//! [`parse_branch_confirm`] / [`parse_step_up`], which the
+//! `branch_confirm_request` fuzz target and its replay test drive, read the same types.
 
 use std::fmt;
 
@@ -89,6 +90,26 @@ impl<'de> Deserialize<'de> for PostNodeInvite {
     }
 }
 
+/// `POST /api/config/branches/confirm` body.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, utoipa::ToSchema)]
+#[serde(remote = "Self", deny_unknown_fields)]
+#[doc(hidden)]
+pub struct PostBranchConfirm {
+    /// The branch to confirm.
+    #[schema(example = "7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c")]
+    pub node_id: String,
+    /// The fresh second factor its owner confirms with; not needed by the
+    /// operator.
+    #[serde(default)]
+    pub step_up: Option<StepUp>,
+}
+
+impl<'de> Deserialize<'de> for PostBranchConfirm {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::deserialize(strict_object(deserializer)?).map_err(D::Error::custom)
+    }
+}
+
 /// Reads the body of `POST /api/config/node-invites` as the route does.
 ///
 /// # Arguments
@@ -101,6 +122,21 @@ impl<'de> Deserialize<'de> for PostNodeInvite {
 /// fields, each written once and of its own type.
 #[doc(hidden)]
 pub fn parse_node_invite(body: &[u8]) -> serde_json::Result<PostNodeInvite> {
+    serde_json::from_slice(body)
+}
+
+/// Reads the body of `POST /api/config/branches/confirm` as the route does.
+///
+/// # Arguments
+///
+/// * `body` - The request body.
+///
+/// # Errors
+///
+/// Returns the reason when `body` is not one JSON object naming a branch,
+/// with only the known fields, each written once and of its own type.
+#[doc(hidden)]
+pub fn parse_branch_confirm(body: &[u8]) -> serde_json::Result<PostBranchConfirm> {
     serde_json::from_slice(body)
 }
 
@@ -123,7 +159,7 @@ pub fn parse_step_up(body: &[u8]) -> serde_json::Result<StepUp> {
 /// # Errors
 ///
 /// Returns the deserializer's error for another shape or a repeated key.
-fn strict_object<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Value, D::Error> {
+pub(crate) fn strict_object<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Value, D::Error> {
     match Strict::deserialize(deserializer)?.0 {
         object @ Value::Object(_) => Ok(object),
         _ => Err(D::Error::custom("expected an object")),
@@ -283,6 +319,25 @@ mod tests {
             r#"{"user_id":7} {}"#,
         ] {
             assert!(parse_node_invite(refused.as_bytes()).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_confirmation_names_one_branch() {
+        let body = br#"{"node_id":"n1","step_up":{"method":"totp","code":"1"}}"#;
+        let confirm = parse_branch_confirm(body).unwrap();
+        assert_eq!(confirm.node_id, "n1");
+        assert!(matches!(confirm.step_up, Some(StepUp::Totp { .. })));
+        for refused in [
+            "{}",
+            r#"{"node_id":"n1","node_id":"n2"}"#,
+            r#"{"node_id":"n1","trusted":true}"#,
+            r#"["n1",null]"#,
+        ] {
+            assert!(
+                parse_branch_confirm(refused.as_bytes()).is_err(),
+                "{refused}"
+            );
         }
     }
 }

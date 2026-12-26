@@ -2967,6 +2967,15 @@ mod results_and_uploads {
             .set_user_role(riley, UserRole::Administrator)
             .await
             .unwrap();
+        // Riley joined it as a patron, so it stays limited to their own work
+        // until they confirm it.
+        bookclerk_control_plane::confirm_branch(
+            &world.owner,
+            &world.link.remote_node_id,
+            Some(riley),
+        )
+        .await
+        .unwrap();
         let sam = world
             .owner
             .create_user(UserRole::Member, Some("Sam"), None)
@@ -5920,6 +5929,7 @@ async fn leaving_stops_the_running_client() {
             owner_origin: "https://owner.example".into(),
             remote_node_id: "node-leave".into(),
             spki_pin: None,
+            library_key: bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]),
         },
         &bookclerk_control_plane::LibraryLinkKeys::generate(),
     )
@@ -5990,6 +6000,7 @@ async fn a_rejoin_as_another_node_stops_the_previous_client() {
         owner_origin: "https://owner.example".into(),
         remote_node_id: node.into(),
         spki_pin: None,
+        library_key: bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]),
     };
     let keys = bookclerk_control_plane::LibraryLinkKeys::generate;
     bookclerk_control_plane::record_library_link(&host, &enroll("node-old"), &keys())
@@ -6040,6 +6051,7 @@ async fn a_lost_dial_lease_stops_the_client() {
             owner_origin: "https://owner.example".into(),
             remote_node_id: "node-lease".into(),
             spki_pin: None,
+            library_key: bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]),
         },
         &bookclerk_control_plane::LibraryLinkKeys::generate(),
     )
@@ -6252,6 +6264,7 @@ async fn departed_libraries_lose_their_plugin_state() {
                 owner_origin: "https://owner.example".into(),
                 remote_node_id: node.into(),
                 spki_pin: None,
+                library_key: bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]),
             },
             &LibraryLinkKeys::generate(),
         )
@@ -6511,4 +6524,150 @@ fn the_host_writes_a_title_only_to_its_target_set() {
     );
     assert!(target_set(&target(Some(vec!["s3"])), &planned, &parsed).is_err());
     assert!(target_set(&target(Some(vec!["nas", "local"])), &planned, &parsed).is_err());
+}
+
+/// What the proxy in front of the library rewrites.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tamper {
+    /// Nothing.
+    Off,
+    /// The library key in `info`.
+    InfoKey,
+    /// The branch's box key in the enroll request.
+    RequestKey,
+    /// The library's signature on the enroll answer.
+    AnswerSignature,
+}
+
+/// `app` behind a proxy that ends its TLS and rewrites what `tamper` says,
+/// noting whether an invite's secret ever passed through it.
+fn behind_proxy(
+    app: axum::Router,
+    tamper: Arc<Mutex<Tamper>>,
+    seen: Arc<Mutex<Vec<u8>>>,
+) -> axum::Router {
+    app.layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let (tamper, seen) = (*tamper.lock().unwrap(), Arc::clone(&seen));
+            async move {
+                let enroll = request.uri().path() == "/api/node/v1/enroll";
+                let info = request.uri().path() == bookclerk_node_proto::INFO_PATH;
+                let own_key = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .encode(bookclerk_node_proto::box_public_key(&[9; 32]));
+                let (mut parts, body) = request.into_parts();
+                let mut body = axum::body::to_bytes(body, 1 << 20).await.unwrap().to_vec();
+                seen.lock().unwrap().extend_from_slice(&body);
+                if enroll && tamper == Tamper::RequestKey {
+                    body = with_field(&body, "box_pk", &own_key);
+                    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+                }
+                let answer = next
+                    .run(axum::extract::Request::from_parts(parts, body.into()))
+                    .await;
+                let (mut parts, body) = answer.into_parts();
+                let mut body = axum::body::to_bytes(body, 1 << 20).await.unwrap().to_vec();
+                let proxy_key = bookclerk_node_proto::LibraryKey::of_seed(&[9; 32]);
+                if info && tamper == Tamper::InfoKey {
+                    body = with_field(&body, "library_key", &proxy_key.to_string());
+                }
+                if enroll && tamper == Tamper::AnswerSignature {
+                    let sig = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([1u8; 64]);
+                    body = with_field(&body, "sig", &sig);
+                }
+                parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+                axum::response::Response::from_parts(parts, axum::body::Body::from(body))
+            }
+        },
+    ))
+}
+
+/// The JSON object `body` with `key` set to `value`.
+fn with_field(body: &[u8], key: &str, value: &str) -> Vec<u8> {
+    let mut json: serde_json::Value = serde_json::from_slice(body).unwrap();
+    json[key] = value.into();
+    serde_json::to_vec(&json).unwrap()
+}
+
+/// A proxy that ends the library's TLS can neither pose as the library nor
+/// enroll a key of its own, and never sees an invite's secret.
+#[tokio::test]
+async fn a_proxy_that_swaps_keys_is_noticed() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let owner_files = tempfile::tempdir().unwrap();
+    let host_files = tempfile::tempdir().unwrap();
+    let (state, owner) = crate::node_api::tests::test_state(&owner_files).await;
+    let tamper = Arc::new(Mutex::new(Tamper::InfoKey));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let app = crate::api::router(Arc::clone(&state), None);
+    let addr = serve(behind_proxy(app, Arc::clone(&tamper), Arc::clone(&seen))).await;
+    let origin = public_origin(&state, &format!("http://{addr}")).await;
+    let member = owner
+        .create_user(UserRole::Member, Some("Riley"), None)
+        .await
+        .unwrap()
+        .id;
+    let host = host_store(host_files.path()).await;
+    let minted = mint_enrollment_link(
+        &owner,
+        &EnrollmentActor::Operator { id: "test".into() },
+        member,
+        "",
+        None,
+    )
+    .await
+    .unwrap();
+    let url = minted.url(&origin, None);
+
+    // The invite names the library's key, so another one in `info` stops
+    // the join before anything is sent.
+    let refused = join_library(&host, &url, "1.0.0").await;
+    assert!(
+        matches!(refused, Err(JoinError::LibraryKeyChanged { .. })),
+        "{refused:?}"
+    );
+
+    // The library refuses keys the invite's holder did not sign, and the
+    // invite stays good.
+    *tamper.lock().unwrap() = Tamper::RequestKey;
+    let refused = join_library(&host, &url, "1.0.0").await;
+    assert!(matches!(refused, Err(JoinError::Refused)), "{refused:?}");
+
+    *tamper.lock().unwrap() = Tamper::Off;
+    let link = join_library(&host, &url, "1.0.0").await.unwrap();
+    let key = bookclerk_control_plane::library_identity(&owner)
+        .await
+        .unwrap()
+        .key();
+    assert_eq!(link.library_key, Some(key));
+    // A later sign-in join of the library must find the same key.
+    bookclerk_node_client::refuse_changed_library_key(&host, &link.parent_library_id, &key)
+        .await
+        .unwrap();
+    let other = bookclerk_node_proto::LibraryKey::of_seed(&[9; 32]);
+    let changed =
+        bookclerk_node_client::refuse_changed_library_key(&host, &link.parent_library_id, &other)
+            .await;
+    assert!(
+        matches!(changed, Err(JoinError::LibraryKeyChanged { .. })),
+        "{changed:?}"
+    );
+
+    // An answer the library did not sign is not recorded.
+    *tamper.lock().unwrap() = Tamper::AnswerSignature;
+    let second_files = tempfile::tempdir().unwrap();
+    let second = host_store(second_files.path()).await;
+    let unsigned = join(&owner, &second, member, &origin, None).await;
+    assert!(
+        matches!(unsigned, Err(JoinError::Unsaved { .. })),
+        "{unsigned:?}"
+    );
+    assert!(load_library_link(&second, &link.parent_library_id)
+        .await
+        .unwrap()
+        .is_none());
+
+    let secret = url.rsplit('.').nth(1).unwrap().as_bytes();
+    let seen = seen.lock().unwrap();
+    assert!(!seen.is_empty());
+    assert!(!seen.windows(secret.len()).any(|part| part == secret));
 }

@@ -5,7 +5,8 @@
  *
  * Each seed in `fuzz/lookup_response/`, `fuzz/search_response/` and
  * `fuzz/placement_response/`, and in the sign-in corpora
- * (`fuzz/relay_session/`, `fuzz/callback_target/`, `fuzz/pickup_message/`,
+ * (`fuzz/relay_session/`, `fuzz/finish_form/`, `fuzz/pickup_reply/`,
+ * `fuzz/pickup_message/`,
  * `fuzz/token_reply/`, `fuzz/credentials/` and `fuzz/me_response/`), and in
  * the personal-state corpora (`fuzz/match_response/`,
  * `fuzz/shelf_response/`, `fuzz/wanted_rows/`, `fuzz/wanted_books/` and
@@ -65,9 +66,10 @@ import {
   RELAY_ORIGIN,
   decodeCredentials,
   encodeCredentials,
-  parseCallbackTarget,
+  parseFinishForm,
   parseMe,
   parsePickupMessage,
+  parsePickupReply,
   parseRelaySession,
   parseTokenReply,
 } from "../src/signin.ts";
@@ -206,6 +208,10 @@ const KEYS: readonly string[] = [
   "r1",
   "r2",
   "error",
+  "form",
+  "status",
+  "sealed",
+  "left",
 ];
 
 /** Fragments a text mutation splices into the JSON. */
@@ -221,6 +227,8 @@ const FRAGMENTS: readonly string[] = [
   "0",
   "-",
   "\\u0000",
+  "code=",
+  "&",
 ];
 
 /**
@@ -716,50 +724,77 @@ function originOf(text: unknown): string | undefined {
  * @param body - Parsed body.
  */
 function checkRelaySession(body: unknown): void {
-  for (const pickup of [false, true]) {
-    const session = parseRelaySession(body, pickup);
-    if (session === undefined) continue;
-    const raw = body as Record<string, unknown>;
-    assert.equal(session.session, raw["session"]);
-    assert.equal(raw["state"], session.session, "state is not the session id");
-    assert.equal(raw["issuer"], ISSUER);
-    assert.equal(session.redirectUri, `${RELAY_ORIGIN}/v1/hardcover`);
-    assert.equal(session.startUrl, raw["startUrl"]);
-    assert.equal(originOf(session.startUrl), RELAY_ORIGIN, "start URL off the relay");
-    assert.match(session.clientId, TOKEN);
-    assert.equal(session.pickup !== undefined, pickup);
-    if (session.pickup !== undefined) {
-      assert.equal(session.pickup.url, raw["pickupUrl"]);
-      assert.equal(originOf(session.pickup.url), RELAY_ORIGIN, "pickup URL off the relay");
-      assert.match(session.pickup.secret, TOKEN);
-    }
-  }
+  const session = parseRelaySession(body);
+  if (session === undefined) return;
+  const raw = body as Record<string, unknown>;
+  assert.equal(session.session, raw["session"]);
+  assert.equal(raw["state"], session.session, "state is not the session id");
+  assert.equal(raw["issuer"], ISSUER);
+  assert.equal(session.redirectUri, `${RELAY_ORIGIN}/v1/hardcover`);
+  assert.equal(session.startUrl, raw["startUrl"]);
+  assert.equal(originOf(session.startUrl), RELAY_ORIGIN, "start URL off the relay");
+  assert.match(session.clientId, TOKEN);
+  assert.equal(session.pickup.url, raw["pickupUrl"]);
+  assert.equal(originOf(session.pickup.url), RELAY_ORIGIN, "pickup URL off the relay");
+  assert.match(session.pickup.secret, TOKEN);
 }
 
 /**
- * Checks a redirect-mode callback: an accepted one is this session's
- * callback path, carries its state, and a code names Hardcover as issuer.
+ * Checks the finish-code form: a code comes from exactly one `code` field
+ * and has its letters in order, with only spaces and hyphens between them.
  *
- * @param body - Parsed `{target, path, state}`.
+ * @param body - Parsed `{form}`.
  */
-function checkCallbackTarget(body: unknown): void {
+function checkFinishForm(body: unknown): void {
   if (typeof body !== "object" || body === null) return;
-  const { target, path, state } = body as Record<string, unknown>;
-  if (typeof target !== "string" || typeof path !== "string" || typeof state !== "string") return;
-  const callback = parseCallbackTarget(target, path, state);
-  if (callback === undefined) return;
-  assert.ok(target.startsWith(`${path}/callback?`), "callback for another path");
-  const query = new URLSearchParams(target.slice(target.indexOf("?") + 1));
-  assert.equal(query.get("state"), state, "callback for another state");
-  if (callback.kind === "error") {
-    assert.equal(callback.error, query.get("error"));
-  } else {
-    assert.equal(query.get("error"), null);
-    assert.equal(query.get("iss"), ISSUER, "code from another issuer");
-    assert.equal(callback.code, query.get("code"));
+  const { form } = body as Record<string, unknown>;
+  if (typeof form !== "string") return;
+  const code = parseFinishForm(new TextEncoder().encode(form));
+  const fields = [...new URLSearchParams(form)].filter(([name]) => name === "code");
+  const typed = fields.length === 1 ? (fields[0]?.[1] ?? "") : "";
+  let letters = "";
+  for (const ch of typed) if (ch !== "-" && ch.trim() !== "") letters += ch.toUpperCase();
+  const valid =
+    letters.length === 8 &&
+    [...letters].every((ch) => ch >= "A" && ch <= "Z" && !"AEIOUY".includes(ch));
+  if (new TextEncoder().encode(form).length <= 1024 && wellFormed(form))
+    assert.equal(code, valid ? letters : undefined);
+  else if (code !== undefined) assert.match(code, /^[A-Z]{8}$/);
+}
+
+/**
+ * Checks the relay's answer to a finish code: a sealed message only from a
+ * 200 that has one, and a count of tries only from a 422 with a small one.
+ *
+ * @param body - Parsed `{status, body}`.
+ */
+function checkPickupReply(body: unknown): void {
+  if (typeof body !== "object" || body === null) return;
+  const { status, body: value } = body as Record<string, unknown>;
+  if (typeof status !== "number") return;
+  const reply = parsePickupReply(status, value);
+  const raw = isObject(value) ? value : {};
+  switch (reply.kind) {
+    case "sealed":
+      assert.equal(status, 200);
+      assert.equal(reply.sealed, raw["sealed"]);
+      assert.match(reply.sealed, TOKEN);
+      break;
+    case "wrong":
+      assert.equal(status, 422);
+      assert.equal(reply.left, raw["left"]);
+      assert.ok([0, 1, 2, 3, 4].includes(reply.left));
+      break;
+    case "pending":
+      assert.equal(status, 409);
+      break;
+    case "gone":
+      assert.ok(status === 403 || status === 404);
+      break;
+    case "busy":
+      assert.ok(![403, 404, 409].includes(status));
+      break;
   }
-  const tokenLike = callback.kind === "error" ? callback.error : callback.code;
-  assert.match(tokenLike, TOKEN);
 }
 
 /**
@@ -768,16 +803,12 @@ function checkCallbackTarget(body: unknown): void {
  * @param body - Parsed body.
  */
 function checkPickupMessage(body: unknown): void {
-  const callback = parsePickupMessage(body);
-  if (callback === undefined) return;
+  const code = parsePickupMessage(body);
+  if (code === undefined) return;
   const raw = body as Record<string, unknown>;
-  if (callback.kind === "error") {
-    assert.equal(callback.error, raw["error"]);
-  } else {
-    assert.ok(!("error" in raw));
-    assert.equal(raw["iss"], ISSUER, "code from another issuer");
-    assert.equal(callback.code, raw["code"]);
-  }
+  assert.equal(raw["iss"], ISSUER, "code from another issuer");
+  assert.equal(code, raw["code"]);
+  assert.match(code, TOKEN);
 }
 
 /** The clock the token oracle reads. */
@@ -1013,7 +1044,8 @@ fuzz("lookup_response", checkLookup, 0x11);
 fuzz("search_response", checkSearch, 0x22);
 fuzz("placement_response", checkPlacement, 0x33);
 fuzz("relay_session", checkRelaySession, 0x44);
-fuzz("callback_target", checkCallbackTarget, 0x55);
+fuzz("finish_form", checkFinishForm, 0x55);
+fuzz("pickup_reply", checkPickupReply, 0x5a);
 fuzz("pickup_message", checkPickupMessage, 0x66);
 fuzz("token_reply", checkTokenReply, 0x77);
 fuzz("credentials", checkCredentials, 0x88);

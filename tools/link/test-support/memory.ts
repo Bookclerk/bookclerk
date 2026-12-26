@@ -72,8 +72,9 @@ export class MemoryNamespace implements SessionNamespace {
       peek: () => book.peek(),
       start: (hash) => book.start(hash),
       claim: (hash) => book.claim(hash),
-      deliver: (sealed) => book.deliver(sealed),
-      poll: (hash) => book.poll(hash),
+      deliver: (sealed, hash) => book.deliver(sealed, hash),
+      redeem: (secret, hash) => book.redeem(secret, hash),
+      expire: () => book.expire(),
     } as SessionStub;
   }
 }

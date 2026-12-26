@@ -68,6 +68,14 @@ paths = ["crates/bookclerk-integrations/src/portal/**"]
 
 # The store's tests run the web app's built-in observability dashboards.
 [[test_input]]
+package = "bookclerk-integrations"
+# The oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/sign_in_visit/**",
+    "fuzz/oracles/sign_in_visit.rs",
+]
+
+[[test_input]]
 package = "bookclerk-plugin-observability-store"
 paths = ["ui/src/lib/observability-dashboards.json"]
 
@@ -777,10 +785,20 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-node-proto"
+# The join oracle is shared with the replay test through `#[path]`.
+paths = [
+  "fuzz/corpus/node_enroll/**",
+  "fuzz/oracles/node_enroll.rs",
+  "fuzz/oracles/plain_object.rs",
+]
+
+[[test_input]]
+package = "bookclerk-node-proto"
 # The branch confirmation oracle is shared with the replay test through `#[path]`.
 paths = [
   "fuzz/corpus/branch_confirm_request/**",
   "fuzz/oracles/branch_confirm_request.rs",
+  "fuzz/oracles/plain_object.rs",
 ]
 
 [[test_input]]

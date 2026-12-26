@@ -470,6 +470,13 @@ input_from = "guest; anyone who can reach the library (requests)"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.sign_in_visit]
+crate = "bookclerk-integrations"
+boundary = "Who may open a page of a store sign-in the host serves: a browser request's method, target, cookies and the header fields that tell a page from its parts"
+input_from = "anyone who can reach the library (requests)"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.socket_broker]
 crate = "bookclerk-workerd"
 boundary = "What the socket broker does with a remote WebSocket server's frames and closes and a guest's socket requests: heartbeat answers, deliveries, attachments, the per-instance limit and close reporting"
@@ -736,9 +743,16 @@ input_from = "peer"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.node_enroll]
+crate = "bookclerk-node-proto"
+boundary = "What a library and a joining install send each other before either knows the other: the invite token, the bodies of POST /api/node/v1/enroll and /enroll/oauth, the library's info and its signed enroll answer"
+input_from = "anyone who can reach the library (requests); peer (token, info, answers)"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.branch_confirm_request]
 crate = "bookclerk-node-proto"
-boundary = "What a signed-in caller sends to let a branch in: the body of POST /api/config/node-invites, and the second factor that body and the one of POST /api/auth/branch-consent carry"
+boundary = "What a signed-in caller sends to let a branch in: the bodies of POST /api/config/node-invites and POST /api/config/branches/confirm, and the second factor those and the one of POST /api/auth/branch-consent carry"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]

@@ -50,6 +50,7 @@ pub(crate) async fn add_branch(store: &LibraryStore, node_id: &str, owner: i64) 
         labels_json: Set("[]".into()),
         kind: Set("branch".into()),
         owner_user_id: Set(Some(owner)),
+        owner_confirmed: Set(1),
         ..Default::default()
     }
     .insert(store.db())
@@ -126,6 +127,11 @@ pub(crate) async fn hold(
                 .unwrap(),
         );
     }
+    // As this library's own scan of the account does.
+    store
+        .mark_holdings_seen(PLUGIN, account, "scan", asins, crate::ScanReporter::Library)
+        .await
+        .unwrap();
     works
 }
 
@@ -418,6 +424,7 @@ async fn many_books_page_out_within_every_profiles_limits() {
             owner_origin: Set("https://lib.example".into()),
             remote_node_id: Set("node-lib".into()),
             spki_pin: Set(None),
+            library_key: Set(bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]).to_string()),
             state: Set("active".into()),
             enrolled_at: Set(Utc::now().to_rfc3339()),
             share_books: Set(1),
@@ -439,6 +446,7 @@ async fn many_books_page_out_within_every_profiles_limits() {
             owner_origin: Set("https://other.example".into()),
             remote_node_id: Set("node-other".into()),
             spki_pin: Set(None),
+            library_key: Set(bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]).to_string()),
             state: Set("active".into()),
             enrolled_at: Set(Utc::now().to_rfc3339()),
             share_books: Set(1),
@@ -693,6 +701,7 @@ async fn link(store: &LibraryStore, library: &str) {
             owner_origin: format!("https://{library}.example"),
             remote_node_id: format!("node-{library}"),
             spki_pin: None,
+            library_key: bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]),
         },
         &LibraryLinkKeys::generate(),
     )
@@ -998,8 +1007,8 @@ async fn a_snapshot_retries_real_publications_and_bounds_rebuilds_under_continuo
             .await
             .into_store();
         writer.db().execute_unprepared(
-            "INSERT INTO library_links (parent_library_id, owner_origin, remote_node_id, state, enrolled_at) \
-             VALUES ('lib', 'https://lib.example', 'node-lib', 'active', '2026-01-01')"
+            "INSERT INTO library_links (parent_library_id, owner_origin, remote_node_id, library_key, state, enrolled_at) \
+             VALUES ('lib', 'https://lib.example', 'node-lib', '6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw', 'active', '2026-01-01')"
         ).await.unwrap();
         let reader = |publish_samples| {
             let probe = Arc::new(PublishDuringSnapshot {
@@ -1070,8 +1079,8 @@ async fn snapshots_keep_published_editions_during_an_interleaved_orphan_sweep() 
     crate::apply_host_schema(&db).await.unwrap();
     let writer = LibraryStore::from_connection(db);
     writer.db().execute_unprepared(
-        "INSERT INTO library_links (parent_library_id, owner_origin, remote_node_id, state, enrolled_at) \
-         VALUES ('lib', 'https://lib.example', 'node-lib', 'active', '2026-01-01')"
+        "INSERT INTO library_links (parent_library_id, owner_origin, remote_node_id, library_key, state, enrolled_at) \
+         VALUES ('lib', 'https://lib.example', 'node-lib', '6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw', 'active', '2026-01-01')"
     ).await.unwrap();
     let mut second = cleanup_work();
     second.work = "Second work".into();
@@ -1176,8 +1185,8 @@ async fn window_publication_bumps_only_after_changed_visible_data_on_every_profi
             .await
             .into_store();
         store.db().execute_unprepared(
-            "INSERT INTO library_links (parent_library_id, owner_origin, remote_node_id, state, enrolled_at) \
-             VALUES ('lib', 'https://lib.example', 'node-lib', 'active', '2026-01-01')",
+            "INSERT INTO library_links (parent_library_id, owner_origin, remote_node_id, library_key, state, enrolled_at) \
+             VALUES ('lib', 'https://lib.example', 'node-lib', '6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw', 'active', '2026-01-01')",
         ).await.unwrap();
         let page = [cleanup_work()];
         let before = window_snapshot(&store).await.unwrap();
@@ -2055,6 +2064,7 @@ async fn an_edition_wider_than_a_cell_is_kept_whole_under_every_profile() {
             owner_origin: Set("https://lib.example".into()),
             remote_node_id: Set("node-lib".into()),
             spki_pin: Set(None),
+            library_key: Set(bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]).to_string()),
             state: Set("active".into()),
             enrolled_at: Set(Utc::now().to_rfc3339()),
             share_books: Set(1),

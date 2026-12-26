@@ -16,7 +16,6 @@ use crate::error::LibraryError;
 use crate::master_key::master_key_test_lock_async;
 use crate::models::{UserRole, UserStatus};
 use crate::store::LibraryStore;
-use crate::token_hash::hash_token;
 
 async fn file_store(path: &std::path::Path) -> LibraryStore {
     let db = bookclerk_plugin_database_sqlite::open(path)
@@ -60,15 +59,29 @@ async fn user(store: &LibraryStore, role: UserRole, name: &str) -> i64 {
 
 /// A redeem of `minted` with keys derived from `seed`.
 fn redeem_request(minted: &MintedLink, seed: u8) -> RedeemRequest {
+    signed_redeem(minted, minted.secret.expose(), seed)
+}
+
+/// [`redeem_request`], signed with the key of `secret`.
+fn signed_redeem(minted: &MintedLink, secret: &str, seed: u8) -> RedeemRequest {
+    let sign_public_key = bookclerk_node_proto::sign_public_key(&[seed; NODE_PUBLIC_KEY_LEN]);
+    let box_public_key =
+        bookclerk_node_proto::box_public_key(&[seed.wrapping_add(1); NODE_PUBLIC_KEY_LEN]);
+    let sig = bookclerk_node_proto::sign_invite(
+        secret,
+        &bookclerk_node_proto::InviteContext {
+            library_key: &minted.library_key,
+            link_id: &minted.link.link_id,
+            sign_public_key: &sign_public_key,
+            box_public_key: &box_public_key,
+            software_version: "1.2.3",
+        },
+    );
     RedeemRequest {
         link_id: minted.link.link_id.clone(),
-        secret: minted.secret.clone(),
-        sign_public_key: bookclerk_node_proto::sign_public_key(&[seed; NODE_PUBLIC_KEY_LEN])
-            .to_vec(),
-        box_public_key: bookclerk_node_proto::box_public_key(
-            &[seed.wrapping_add(1); NODE_PUBLIC_KEY_LEN],
-        )
-        .to_vec(),
+        proof: RedeemProof::Invite { sig },
+        sign_public_key: sign_public_key.to_vec(),
+        box_public_key: box_public_key.to_vec(),
         software_version: "1.2.3".into(),
     }
 }
@@ -126,9 +139,12 @@ async fn a_link_redeems_once_into_a_branch_node_owned_by_its_user() {
         .unwrap_err();
     assert_forbidden(&other);
     // Neither can a wrong secret.
-    let mut wrong = redeem_request(&minted, 7);
-    wrong.secret = EnrollmentSecret::from_text("not-the-secret".into());
+    let wrong = signed_redeem(&minted, "not-the-secret", 7);
     assert_forbidden(&redeem_enrollment_link(&store, &wrong).await.unwrap_err());
+    // Nor can someone who saw the redeem on its way put in their own keys.
+    let mut swapped = redeem_request(&minted, 9);
+    swapped.proof = redeem_request(&minted, 7).proof;
+    assert_forbidden(&redeem_enrollment_link(&store, &swapped).await.unwrap_err());
     let hosts: Vec<_> = list_nodes(&store)
         .await
         .unwrap()
@@ -147,7 +163,7 @@ async fn a_link_redeems_once_into_a_branch_node_owned_by_its_user() {
 }
 
 #[tokio::test]
-async fn the_database_holds_only_the_secret_hash() {
+async fn the_database_holds_only_the_key_the_secret_derives() {
     let _guard = master_key_test_lock_async().await;
     let (store, _dir) = library().await;
     let riley = user(&store, UserRole::Member, "Riley").await;
@@ -161,17 +177,20 @@ async fn the_database_holds_only_the_secret_hash() {
     assert_eq!(
         url.as_str(),
         format!(
-            "https://owner.example/enroll#bcn1.{}.{secret}",
-            minted.link.link_id
+            "https://owner.example/enroll#bcn1.{}.{secret}.{}",
+            minted.link.link_id, minted.library_key
         )
     );
     let parsed = parse_enrollment_token(&url).unwrap();
     assert_eq!(parsed.link_id, minted.link.link_id);
     assert_eq!(parsed.secret.expose(), secret);
+    assert_eq!(parsed.library_key, minted.library_key);
     assert_eq!(parsed.spki_pin, None);
     let pinned = parse_enrollment_token(&minted.token(Some("abc_-1"))).unwrap();
     assert_eq!(pinned.spki_pin.as_deref(), Some("abc_-1"));
     assert!(parse_enrollment_token("bcn2.x.y").is_err());
+    let keyless = format!("bcn1.{}.{secret}", minted.link.link_id);
+    assert!(parse_enrollment_token(&keyless).is_err());
 
     redeem_enrollment_link(&store, &redeem_request(&minted, 3))
         .await
@@ -181,7 +200,12 @@ async fn the_database_holds_only_the_secret_hash() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(row.token_hash, hash_token(&secret));
+    use base64::Engine as _;
+    assert_eq!(
+        row.invite_key,
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(bookclerk_node_proto::invite_public_key(&secret))
+    );
     // No stored text anywhere in the rows this flow wrote carries the secret.
     let mut stored = format!("{row:?}");
     for receipt in bookclerk_receipts::Entity::find()
@@ -285,12 +309,13 @@ async fn a_disable_after_the_switch_read_mints_nothing() {
         .unwrap();
     let row = super::enrollment::NewLink {
         link_id: "stale-switch",
-        token_hash: "00",
+        invite_key: "00",
         for_user_id: riley,
         label: "",
         created_by: "operator:cli",
         created_at: "2026-01-01T00:00:00Z",
         expires_at: "2099-01-01T00:00:00Z",
+        owner_confirmed: false,
     };
     let inserted = super::enrollment::insert_link_while_switch_holds(&store, &seen, &row)
         .await
@@ -1180,6 +1205,31 @@ async fn a_shared_branch_redeem_records_a_shared_node_with_no_socket_credential(
     ));
 }
 
+/// A link counts as confirmed only when its maker was asked for a second
+/// factor: a Member promoted between that check and the insert still gets a
+/// branch that waits for its confirmation.
+#[tokio::test]
+async fn a_link_made_without_a_second_factor_is_never_confirmed() {
+    let _guard = master_key_test_lock_async().await;
+    let (store, _dir) = library().await;
+    let admin = user(&store, UserRole::Administrator, "Sam").await;
+    let as_admin = EnrollmentActor::User { user_id: admin };
+    for (check, confirmed, device) in [(MintCheck::NotAsked, 0, 3), (MintCheck::Confirmed, 1, 4)] {
+        let minted = mint_enrollment_link_after(&store, &as_admin, admin, "", None, check)
+            .await
+            .unwrap();
+        let branch = redeem_enrollment_link(&store, &redeem_request(&minted, device))
+            .await
+            .unwrap();
+        let node = crate::entities::nodes::Entity::find_by_id(branch.node_id)
+            .one(store.db())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(node.owner_confirmed, confirmed, "{check:?}");
+    }
+}
+
 #[tokio::test]
 async fn library_contents_counts_what_an_install_holds() {
     let _guard = master_key_test_lock_async().await;
@@ -1218,8 +1268,9 @@ fn parsing_a_link_registers_its_secret_for_redaction() {
     let _registry = bookclerk_config::secrets_registry_test_lock();
     let secret = "parsed-only-enrollment-secret_0123456789abcdefABCDEF";
     let link = format!(
-        "https://owner.example/enroll#bcn1.{}.{secret}",
-        "a".repeat(32)
+        "https://owner.example/enroll#bcn1.{}.{secret}.{}",
+        "a".repeat(32),
+        bookclerk_node_proto::LibraryKey::of_seed(&[7; 32])
     );
     assert!(!bookclerk_config::contains_registered_secret(&link));
     parse_enrollment_token(&link).unwrap();
@@ -1235,4 +1286,62 @@ async fn a_link_for_a_missing_user_names_the_user() {
         .await
         .expect_err("no such user");
     assert_eq!(err.to_string(), "user 9999 not found");
+}
+
+/// What a branch may run follows what was confirmed when its link was made:
+/// a link for a Member stays a Member's through a later promotion, and the
+/// operator assigning a branch confirms it for a privileged owner only.
+#[tokio::test]
+async fn a_link_made_for_a_member_confirms_nothing_for_later() {
+    let _guard = master_key_test_lock_async().await;
+    let (store, _dir) = library().await;
+    let riley = user(&store, UserRole::Member, "Riley").await;
+    let owner = user(&store, UserRole::Owner, "Olive").await;
+    let as_owner = EnrollmentActor::User { user_id: owner };
+    let mut enrolled = Vec::new();
+    for (tag, for_user) in [(1, riley), (2, owner)] {
+        let minted = mint_enrollment_link(&store, &as_owner, for_user, "", None)
+            .await
+            .unwrap();
+        // Promoted between the invite and the join.
+        store
+            .set_user_role(riley, UserRole::Administrator)
+            .await
+            .unwrap();
+        let node = redeem_enrollment_link(&store, &redeem_request(&minted, tag))
+            .await
+            .unwrap();
+        enrolled.push(load_node(&store, &node.node_id).await.unwrap());
+    }
+    assert!(!enrolled[0].owner_confirmed);
+    assert!(enrolled[1].owner_confirmed);
+
+    let node = &enrolled[1].node_id;
+    let sam = user(&store, UserRole::Member, "Sam").await;
+    for (to, confirmed) in [(Some(sam), false), (Some(riley), true), (None, false)] {
+        let moved = set_node_owner(&store, &config_operator(), node, to)
+            .await
+            .unwrap();
+        assert_eq!(moved.owner_confirmed, confirmed, "{to:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_library_keeps_one_identity_key() {
+    let _guard = master_key_test_lock_async().await;
+    let (store, dir) = library().await;
+    let (first, second) = tokio::join!(library_identity(&store), library_identity(&store));
+    let (first, second) = (first.unwrap(), second.unwrap());
+    assert_eq!(first.key(), second.key(), "two servers at once agree");
+    let other = file_store(&dir.path().join("library.db")).await;
+    let again = library_identity(&other).await.unwrap();
+    assert_eq!(again.key(), first.key(), "a restart keeps it");
+    assert_eq!(
+        format!("{again:?}"),
+        format!(
+            "LibraryIdentity {{ library_id: {:?}, key: LibraryKey({}), .. }}",
+            first.library_id(),
+            first.key()
+        )
+    );
 }

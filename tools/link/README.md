@@ -2,24 +2,26 @@
 
 The `bookclerk-link` Worker is the one OAuth redirect URI Bookclerk
 registers with providers such as Hardcover. It relays a provider's
-callback to the self-hosted library that started the sign-in, either by
-redirecting the browser there or by sealing the code for a library no
-browser can reach. It holds no client secret, never sees a PKCE verifier
-and never calls the provider. The design is in the
-[sign-in relay ADR](../../docs/adr/sign-in-relay.md).
+callback to the self-hosted library that started the sign-in: it seals the
+code to that library's key and shows the browser a short finish code, which
+the person types into their own library to let it fetch the sealed code. It
+holds no client secret, never sees a PKCE verifier and never calls the
+provider. The design is in the
+[sign-in relay ADR](../../docs/adr/sign-in-relay.md) and
+[Sign-ins finish where they started](../../docs/adr/sign-ins-finish-where-they-started.md).
 
 ## What is here
 
 | File                    | What it does                                                                     |
 | ----------------------- | -------------------------------------------------------------------------------- |
 | `worker.ts`             | The routes, security headers, rate limits and browser cookie                      |
-| `requests.ts`           | Sans-IO parsers for registrations, return URLs, callbacks and pickup secrets     |
-| `session.ts`            | The `LinkSession` Durable Object: one sign-in, deleted after ten minutes         |
+| `requests.ts`           | Sans-IO parsers for registrations, callbacks, finish codes and pickup secrets    |
+| `session.ts`            | The `LinkSession` Durable Object: one sign-in, ended by its finish code, five wrong ones or ten minutes |
 | `seal.ts`               | ECDH P-384, HKDF-SHA256 and AES-256-GCM sealing of a callback for pickup         |
-| `pages.ts`              | The confirm, linked and error pages: branded, no scripts, one hashed style sheet |
+| `pages.ts`              | The confirm, finish code and error pages: branded, no scripts, one hashed style sheet |
 | `brands.ts`             | The Bookclerk mark and each target's logo, as data URLs                          |
 | `requests.fuzz.test.ts` | Seed replay and seeded mutation fuzzing against independent oracles              |
-| `corpus/`               | Seed corpora for registrations, return URLs and callbacks                        |
+| `corpus/`               | Seed corpora for registrations, callbacks and finish codes                       |
 
 ## Routes
 
@@ -28,8 +30,8 @@ and never calls the provider. The design is in the
 | `POST /v1/sessions`                  | A library    | Registers a sign-in and returns its start URL and the client id     |
 | `GET /v1/start/<id>`                 | A browser    | The confirm screen                                                  |
 | `POST /v1/start/<id>`                | A browser    | Binds the browser with a cookie and redirects to the provider       |
-| `GET /v1/hardcover`                  | A browser    | Hardcover's callback: redirect to the library, or seal for pickup   |
-| `GET /v1/sessions/<id>/pickup`       | A library    | Fetches a sealed callback (`200`), or says to wait (`202`)          |
+| `GET /v1/hardcover`                  | A browser    | Hardcover's callback: seals the code and shows the finish code |
+| `POST /v1/sessions/<id>/pickup`      | A library    | Trades the finish code for the sealed callback (`200`); `409` before there is one, `422` for a wrong code |
 | `GET /robots.txt`                    | Crawlers     | Disallows everything                                                |
 
 ## Pages

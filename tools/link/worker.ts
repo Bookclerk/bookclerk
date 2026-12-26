@@ -13,17 +13,22 @@
 // - POST /v1/sessions: a library registers a sign-in (requests.ts).
 // - GET /v1/start/<id>: the confirm screen; POST binds the browser with a
 //   cookie and redirects to the provider's authorize page.
-// - GET /v1/hardcover: Hardcover's callback, relayed to the library by
-//   redirect, or sealed (seal.ts) for the library to fetch.
-// - GET /v1/sessions/<id>/pickup: a library fetches a sealed code.
+// - GET /v1/hardcover: Hardcover's callback. The code is sealed (seal.ts)
+//   to the library's key and kept; the browser gets a finish code.
+// - POST /v1/sessions/<id>/pickup: a library presents the finish code its
+//   person typed in, and gets the sealed code for it.
 
-import { STYLE_HASH, confirmPage, errorPage, linkedPage } from "./pages.ts";
+import { STYLE_HASH, confirmPage, errorPage, finishPage, groupFinishCode } from "./pages.ts";
 import {
   encodeBase64Url,
+  FINISH_CODE_ALPHABET,
+  FINISH_CODE_LENGTH,
   isSessionId,
+  MAX_PICKUP_REQUEST,
   MAX_REGISTRATION,
   parseCallback,
   parsePickupAuthorization,
+  parsePickupRequest,
   parseRegistration,
 } from "./requests.ts";
 import { seal } from "./seal.ts";
@@ -49,9 +54,6 @@ export const HARDCOVER_CALLBACK_PATH = "/v1/hardcover";
 /** A pickup path: `/v1/sessions/<id>/pickup`. */
 const PICKUP_PATH = /^\/v1\/sessions\/([A-Za-z0-9_-]{22})\/pickup$/;
 
-/** Seconds a library waits between pickup polls. */
-const RETRY_AFTER = "2";
-
 /** A rate-limiting binding. */
 export interface RateLimiter {
   /** Counts one request against a key; success is false once over the limit. */
@@ -61,7 +63,7 @@ export interface RateLimiter {
 /** The session object's methods the Worker calls. */
 export type SessionStub = Pick<
   LinkSession,
-  "create" | "peek" | "start" | "claim" | "deliver" | "poll"
+  "create" | "peek" | "start" | "claim" | "deliver" | "redeem" | "expire"
 >;
 
 /** The part of a Durable Object namespace the Worker uses. */
@@ -82,25 +84,22 @@ export interface Env {
   readonly LIMIT_REGISTER: RateLimiter;
   /** Browser requests (confirm, callback) per client IP. */
   readonly LIMIT_BROWSER: RateLimiter;
-  /** Pickup polls per client IP. */
+  /** Finish codes presented per client IP. */
   readonly LIMIT_PICKUP: RateLimiter;
   /** All registrations together. */
   readonly LIMIT_TOTAL: RateLimiter;
 }
 
 /**
- * The content security policy, with the form targets a page may post to.
- *
- * @param formAction - Sources for `form-action`.
- * @returns The policy.
+ * The content security policy. Browsers check `form-action` against every
+ * redirect the Continue form follows: to Hardcover, and straight back here
+ * when Hardcover answers at once.
  */
-function policy(formAction: string): string {
-  return `default-src 'none'; style-src ${STYLE_HASH}; img-src data:; form-action ${formAction}; frame-ancestors 'none'; base-uri 'none'`;
-}
+const POLICY = `default-src 'none'; style-src ${STYLE_HASH}; img-src data:; form-action 'self' https://hardcover.app; frame-ancestors 'none'; base-uri 'none'`;
 
 /** Headers on every answer. */
 const SECURITY_HEADERS: Readonly<Record<string, string>> = {
-  "Content-Security-Policy": policy("'self' https://hardcover.app"),
+  "Content-Security-Policy": POLICY,
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
   "Cache-Control": "no-store",
@@ -170,6 +169,37 @@ export async function sha256(text: string): Promise<string> {
  */
 function randomText(bytes: number): string {
   return encodeBase64Url(crypto.getRandomValues(new Uint8Array(bytes)));
+}
+
+/**
+ * A fresh finish code: {@link FINISH_CODE_LENGTH} letters, each equally
+ * likely.
+ *
+ * @returns The letters.
+ */
+export function finishCode(): string {
+  // Bytes past the largest multiple of the alphabet's size would make its
+  // first letters likelier, so they are drawn again.
+  const limit = 256 - (256 % FINISH_CODE_ALPHABET.length);
+  let code = "";
+  while (code.length < FINISH_CODE_LENGTH) {
+    for (const byte of crypto.getRandomValues(new Uint8Array(FINISH_CODE_LENGTH))) {
+      if (byte < limit && code.length < FINISH_CODE_LENGTH)
+        code += FINISH_CODE_ALPHABET.charAt(byte % FINISH_CODE_ALPHABET.length);
+    }
+  }
+  return code;
+}
+
+/**
+ * What a session keeps of its finish code.
+ *
+ * @param id - Session id.
+ * @param code - The letters.
+ * @returns SHA-256 over both, base64url.
+ */
+function finishHash(id: string, code: string): Promise<string> {
+  return sha256(`${id}:${code}`);
 }
 
 /**
@@ -269,6 +299,22 @@ async function readCapped(request: Request, cap: number): Promise<string | undef
 }
 
 /**
+ * Reads the body of a JSON request.
+ *
+ * @param request - The request.
+ * @param cap - Most bytes read.
+ * @returns The body text, or the refusal: 415 for another content type,
+ *   413 for a longer body.
+ */
+async function readJson(request: Request, cap: number): Promise<string | Response> {
+  if ((request.headers.get("Content-Type") ?? "").split(";")[0]?.trim() !== "application/json")
+    return json({ error: "content_type" }, 415);
+  const length = Number(request.headers.get("Content-Length") ?? "0");
+  const body = length > cap ? undefined : await readCapped(request, cap);
+  return body ?? json({ error: "too_long" }, 413);
+}
+
+/**
  * POST /v1/sessions: registers a sign-in.
  *
  * @param request - The request.
@@ -281,20 +327,16 @@ async function register(request: Request, env: Env, ip: string): Promise<Respons
     return tooMany();
   const clientId = env.HARDCOVER_CLIENT_ID;
   if (clientId === undefined || clientId === "") return json({ error: "not_configured" }, 503);
-  if ((request.headers.get("Content-Type") ?? "").split(";")[0]?.trim() !== "application/json")
-    return json({ error: "content_type" }, 415);
-  const length = Number(request.headers.get("Content-Length") ?? "0");
-  if (length > MAX_REGISTRATION * 4) return json({ error: "too_long" }, 413);
-  const body = await readCapped(request, MAX_REGISTRATION * 4);
-  if (body === undefined) return json({ error: "too_long" }, 413);
+  const body = await readJson(request, MAX_REGISTRATION * 4);
+  if (body instanceof Response) return body;
   const parsed = parseRegistration(body);
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
   const id = randomText(16);
-  const pickupSecret = parsed.value.mode.kind === "pickup" ? randomText(32) : undefined;
+  const pickupSecret = randomText(32);
   const record = await env.SESSIONS.getByName(id).create(
     id,
     parsed.value,
-    pickupSecret === undefined ? "" : await sha256(pickupSecret),
+    await sha256(pickupSecret),
   );
   return json(
     {
@@ -305,34 +347,11 @@ async function register(request: Request, env: Env, ip: string): Promise<Respons
       redirectUri: env.PUBLIC_ORIGIN + HARDCOVER_CALLBACK_PATH,
       issuer: HARDCOVER_ISSUER,
       expiresAt: record.expiresAt,
-      ...(pickupSecret === undefined
-        ? {}
-        : {
-            pickupUrl: `${env.PUBLIC_ORIGIN}${SESSIONS_PATH}/${id}/pickup`,
-            pickupSecret,
-          }),
+      pickupUrl: `${env.PUBLIC_ORIGIN}${SESSIONS_PATH}/${id}/pickup`,
+      pickupSecret,
     },
     201,
   );
-}
-
-/**
- * The `form-action` sources of a redirect-mode confirm page.
- *
- * Browsers check `form-action` against every redirect the Continue
- * navigation follows, and when Hardcover answers at once the chain ends at
- * the library, so its origin must be listed too. The return URL was
- * validated at registration (`parseReturnUrl`): its host is lowercase
- * letters, digits, dots and hyphens, or a bracketed IPv6 address. CSP has
- * no syntax for an IPv6 host, so that case lists the scheme instead.
- *
- * @param returnUrl - The library's validated return URL.
- * @returns The sources, space-separated.
- */
-function confirmFormAction(returnUrl: string): string {
-  const url = new URL(returnUrl);
-  const library = url.hostname.startsWith("[") ? url.protocol : url.origin;
-  return `'self' https://hardcover.app ${library}`;
 }
 
 /**
@@ -364,13 +383,7 @@ async function start(request: Request, env: Env, id: string): Promise<Response> 
     const session = await stub.peek();
     if (session === undefined || session.phase !== "registered")
       return html(errorPage("This sign-in link has expired or was already used."), 404);
-    const mode = session.registration.mode;
-    const target = mode.kind === "redirect" ? new URL(mode.returnUrl).host : undefined;
-    const sources =
-      mode.kind === "redirect" ? confirmFormAction(mode.returnUrl) : "'self' https://hardcover.app";
-    return html(confirmPage(target, START_PREFIX + id), 200, {
-      "Content-Security-Policy": policy(sources),
-    });
+    return html(confirmPage(START_PREFIX + id));
   }
   if (!fromOwnPage(request, env))
     return html(errorPage("Press Continue on the sign-in page to go on."), 403);
@@ -391,7 +404,7 @@ async function start(request: Request, env: Env, id: string): Promise<Response> 
  *
  * @param request - The request.
  * @param env - Bindings.
- * @returns A redirect to the library, the "linked" page, or an error page.
+ * @returns The page with the finish code, or an error page.
  */
 async function callback(request: Request, env: Env): Promise<Response> {
   const parsed = parseCallback(new URL(request.url).search);
@@ -414,47 +427,47 @@ async function callback(request: Request, env: Env): Promise<Response> {
       claimed.reason === "gone" ? 404 : 403,
     );
   const clear = `${cookieName(answer.state)}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`;
-  const mode = claimed.session.registration.mode;
-  if (mode.kind === "redirect") {
-    const query =
-      answer.kind === "code"
-        ? new URLSearchParams({ code: answer.code, state: answer.state, iss: answer.iss })
-        : new URLSearchParams({ error: answer.error, state: answer.state });
-    return respond(null, 303, {
-      Location: `${mode.returnUrl}?${query.toString()}`,
-      "Set-Cookie": clear,
-    });
-  }
-  const sealed = await seal(
-    Uint8Array.from(mode.pickupKey),
-    answer.kind === "code" ? { code: answer.code, iss: answer.iss } : { error: answer.error },
-  );
-  if (!(await stub.deliver(sealed)))
-    return html(errorPage("This sign-in has expired."), 404, { "Set-Cookie": clear });
-  if (answer.kind === "error")
+  if (answer.kind === "error") {
+    await stub.expire();
     return html(errorPage("Hardcover did not link the account."), 200, { "Set-Cookie": clear });
-  return html(linkedPage(), 200, { "Set-Cookie": clear });
+  }
+  const sealed = await seal(Uint8Array.from(claimed.session.registration.pickupKey), {
+    code: answer.code,
+    iss: answer.iss,
+  });
+  const code = finishCode();
+  if (!(await stub.deliver(sealed, await finishHash(answer.state, code))))
+    return html(errorPage("This sign-in has expired."), 404, { "Set-Cookie": clear });
+  return html(finishPage(groupFinishCode(code)), 200, { "Set-Cookie": clear });
 }
 
 /**
- * GET /v1/sessions/<id>/pickup: a library fetches its sealed code.
+ * POST /v1/sessions/<id>/pickup: a library presents the finish code and
+ * fetches its sealed authorization code.
  *
  * @param request - The request.
  * @param env - Bindings.
  * @param id - Session id from the path.
- * @returns The sealed message, or the session's state.
+ * @returns The sealed message, or why there is none.
  */
 async function pickup(request: Request, env: Env, id: string): Promise<Response> {
   const secret = parsePickupAuthorization(request.headers.get("Authorization"));
   if (secret === undefined) return json({ error: "unauthorized" }, 401);
-  const result = await env.SESSIONS.getByName(id).poll(await sha256(secret));
+  const body = await readJson(request, MAX_PICKUP_REQUEST * 4);
+  if (body instanceof Response) return body;
+  const parsed = parsePickupRequest(body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const result = await env.SESSIONS.getByName(id).redeem(
+    await sha256(secret),
+    await finishHash(id, parsed.value),
+  );
   switch (result.kind) {
     case "ready":
       return json({ sealed: result.sealed });
     case "pending":
-      return json({ status: "pending" }, 202, { "Retry-After": RETRY_AFTER });
-    case "too_soon":
-      return json({ error: "too_soon" }, 429, { "Retry-After": RETRY_AFTER });
+      return json({ error: "pending" }, 409);
+    case "wrong":
+      return json({ error: "wrong_code", left: result.left }, 422);
     case "forbidden":
       return json({ error: "forbidden" }, 403);
     case "gone":
@@ -496,7 +509,7 @@ export async function handle(request: Request, env: Env): Promise<Response> {
   if (pickupMatch !== null) {
     const id = pickupMatch[1];
     if (id === undefined || !isSessionId(id)) return json({ error: "gone" }, 404);
-    if (request.method !== "GET") return respond(null, 405, { Allow: "GET" });
+    if (request.method !== "POST") return respond(null, 405, { Allow: "POST" });
     if (!(await allowed(env.LIMIT_PICKUP, ip))) return tooMany();
     return pickup(request, env, id);
   }

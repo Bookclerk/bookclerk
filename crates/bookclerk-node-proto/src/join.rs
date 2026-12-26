@@ -19,7 +19,9 @@
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 
+use crate::library_key::LibraryKey;
 use crate::shared_branch::ConnectionType;
+use crate::step_up::strict_object;
 
 /// The built-in public OAuth client a joining branch signs in through. It
 /// is never stored in the owner's clients table.
@@ -77,6 +79,11 @@ pub struct OwnerInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "kQ3nUj9Z2vY4xW8pT6rS1aB5cD7eF0gH2iJ4kL6mN8o")]
     pub spki_fingerprint: Option<String>,
+    /// The library's own Ed25519 identity key. The joining install pins it,
+    /// and shows it so that a person can compare it with the owner's
+    /// Settings → Branches page.
+    #[schema(value_type = String, example = "Nflg3bNZ7h6Q7aePwVccVzry1BxzaqtguKtJlkfPE0M")]
+    pub library_key: LibraryKey,
     /// The library's Bookclerk version.
     #[serde(default)]
     #[schema(example = "0.4.0")]
@@ -93,7 +100,7 @@ pub struct OwnerInfo {
 /// `POST /api/node/v1/enroll/oauth` body. Keys are base64url without
 /// padding.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct OAuthEnrollRequest {
     /// The authorization code from the callback.
     #[schema(example = "BhD5jGe21A8WEIm7SrdBZ-KXhs5B9HkeUSEc58grX94")]
@@ -122,6 +129,28 @@ pub struct OAuthEnrollRequest {
     /// one bound to the code at consent; left out for a branch.
     #[serde(default, skip_serializing_if = "ConnectionType::is_branch")]
     pub connection: ConnectionType,
+}
+
+impl Serialize for OAuthEnrollRequest {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for OAuthEnrollRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::deserialize(strict_object(deserializer)?).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Reads a `POST /api/node/v1/enroll/oauth` body, as the route does.
+///
+/// # Errors
+///
+/// Returns the reader's error for anything but one object with exactly the
+/// fields of [`OAuthEnrollRequest`], each written once.
+pub fn parse_branch_enroll(body: &[u8]) -> serde_json::Result<OAuthEnrollRequest> {
+    serde_json::from_slice(body)
 }
 
 impl std::fmt::Debug for OAuthEnrollRequest {
@@ -164,6 +193,13 @@ pub struct OAuthEnrollAnswer {
         example = "Qm9va2NsZXJrIHNlYWxlZCBhY2NvdW50IGJ1bmRsZTogZXBoZW1lcmFsIGtleSArIGNpcGhlcnRleHQ"
     )]
     pub accounts: Option<String>,
+    /// The library's Ed25519 signature over the
+    /// [`crate::EnrollAnswerContext`]: this answer and the public keys it
+    /// recorded for the install. Base64url without padding.
+    #[schema(
+        example = "5vJ0Yq3cT8mXbN1kLrW6hZ2sPdG9fA4uEoV7iCyQxR0tKjMzB5wHnS8gUaDlFe3pI6OvTqX1mYcZkRbW2sJhNA"
+    )]
+    pub sig: String,
 }
 
 impl std::fmt::Debug for OAuthEnrollAnswer {

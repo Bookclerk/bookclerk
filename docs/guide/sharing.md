@@ -92,7 +92,11 @@ stay visible, since not every store says. Out of the box explicit books
 are shown.
 
 Books a person holds through their own store accounts are always visible
-to them, whatever their scope says.
+to them, whatever their scope says. The library checks that itself: while
+a person has a limit, only books its own scans found in their stores
+count. If they run [a branch](branches.md), it stops scanning for them and
+sharing its books with the library. Right after you set a limit, books
+their branch reported last stay hidden until the library's next scan.
 
 To set scopes:
 

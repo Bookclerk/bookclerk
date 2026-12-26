@@ -749,7 +749,7 @@ describe("a running session", () => {
     assert.match(
       line,
       new RegExp(
-        `^__Secure-demo-sign-in=[0-9a-f]{64}; Path=${page}; Max-Age=360; HttpOnly; Secure; SameSite=None$`,
+        `^__Secure-demo-sign-in=[0-9a-f]{64}; Path=${page}; Max-Age=660; HttpOnly; Secure; SameSite=None$`,
       ),
     );
     const pageCookie = line.slice(0, line.indexOf(";"));
@@ -781,7 +781,7 @@ describe("a running session", () => {
       deps,
     );
     assert.equal(other.status, 401);
-    deps.advance(7 * 60 * 1000);
+    deps.advance(12 * 60 * 1000);
     const late = await handle(
       new Request(`${ORIGIN}${page}`, { headers: { Cookie: pageCookie } }),
       env,

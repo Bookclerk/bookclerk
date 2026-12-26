@@ -1669,7 +1669,9 @@ demo).
 2. The guest answers `{ sessionId, url }`. `url` is a path under `path`
    to serve its own pages there (Audible proxies Amazon's sign-in this
    way), or the provider's own `https://` page when the provider redirects
-   back to `origin` + `path` + something. The host refuses any other URL.
+   back to `origin` + `path` + something. The provider must return with a
+   redirect: the host refuses a form another site posts. The host refuses
+   any other URL.
 3. The host forwards every browser request under `path` to
    `loginRequest({ sessionId, method, target, headers, body })` and serves
    the answer `{ status, headers, body, finished }`, in the manner of a
@@ -1682,7 +1684,10 @@ demo).
    `maxSignInResponseBodyBytes` (8 MiB), and serves it in a sandbox with an
    opaque origin, no referrer, no caching and no
    `Cross-Origin-Embedder-Policy` (so the store's own scripts and images
-   load); it sets no cookies, and logs show the path without its token.
+   load); it passes on no cookies, and logs show the path without its token.
+   Only the person who started the sign-in is shown its pages. A form's
+   answer page may reach the browser through a second request the guest
+   does not see, so each `loginRequest` still arrives once.
 4. The host calls `loginComplete({ sessionId })` at once; the guest
    resolves it when the browser flow has given it what it needs (an
    authorization code, say) and returns the account and credentials to

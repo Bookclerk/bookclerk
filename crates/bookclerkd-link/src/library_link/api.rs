@@ -33,6 +33,7 @@ use bookclerk_control_plane::{
     list_library_links, list_remote_plugin_consents, load_library_link, load_remote_plugin_consent,
     revoke_remote_plugin, LibraryLink, RemoteApprover, RemotePluginConsent,
 };
+use bookclerk_node_proto::LibraryKey;
 use bookclerk_plugin_host::{
     approve_remote_request, remembered_scope_denials, remote_row_changes, remote_row_consent_state,
     PluginGrant, RemoteApprovalError, RemoteNarrowing, Scope,
@@ -91,6 +92,7 @@ pub fn link_json(link: &LibraryLink) -> LibraryLinkView {
         owner_origin: link.owner_origin.clone(),
         node_id: link.remote_node_id.clone(),
         pinned: link.spki_pin.is_some(),
+        library_key: link.library_key,
         state: link.state.clone(),
         enrolled_at: link.enrolled_at.clone(),
         share_books: link.share_books,
@@ -128,6 +130,11 @@ pub struct LibraryLinkView {
     /// Whether the link pins the library's self-signed certificate.
     #[schema(example = false)]
     pub pinned: bool,
+    /// The library's own identity key, pinned when this install joined;
+    /// `null` when the stored one can't be read, and the link then does not
+    /// connect.
+    #[schema(value_type = Option<String>, example = "Nflg3bNZ7h6Q7aePwVccVzry1BxzaqtguKtJlkfPE0M")]
+    pub library_key: Option<LibraryKey>,
     /// `active`, `revoked`, or `left`.
     #[schema(example = "active")]
     pub state: String,

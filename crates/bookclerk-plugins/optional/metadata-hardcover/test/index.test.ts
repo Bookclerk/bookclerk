@@ -441,11 +441,17 @@ test("the storefront scans nothing and refreshes only near expiry", async () => 
     } as never),
     (err: unknown) => err instanceof PluginError && err.code === "unauthorized",
   );
-  const page = await storefront.loginRequest({ sessionId: "unknown", target: "/x" } as never);
+  const page = await storefront.loginRequest({
+    sessionId: "unknown",
+    method: "GET",
+    target: "/x",
+    headers: [],
+    body: new Uint8Array(),
+  });
   assert.equal(page.status, 404);
 });
 
-test("the storefront links an account through the relay", async () => {
+test("the storefront serves its own sign-in page", async () => {
   const storefront = new Storefront({} as never, {
     CONFIG: { lookup_account: undefined },
     SECRETS: {},
@@ -453,33 +459,43 @@ test("the storefront links an account through the relay", async () => {
   });
   const session = "AbCdEfGhIjKlMnOpQrStUv";
   const path = "/api/portal/sign-in/0123456789abcdef0123456789abcdef";
-  const answers = [
-    {
-      session,
-      state: session,
-      startUrl: `https://link.bookclerk.app/v1/start/${session}`,
-      clientId: "client-1",
-      redirectUri: "https://link.bookclerk.app/v1/hardcover",
-      issuer: "https://api.hardcover.app",
-      expiresAt: 0,
-    },
-    { access_token: "a-1", refresh_token: "r-1", token_type: "Bearer", expires_in: 604800 },
-    { data: { me: [{ id: 42, username: "reader" }] } },
-  ];
-  reply = () => new Response(JSON.stringify(answers.shift()), { status: 201 });
+  reply = () =>
+    new Response(
+      JSON.stringify({
+        session,
+        state: session,
+        startUrl: `https://link.bookclerk.app/v1/start/${session}`,
+        clientId: "client-1",
+        redirectUri: "https://link.bookclerk.app/v1/hardcover",
+        issuer: "https://api.hardcover.app",
+        expiresAt: 0,
+        pickupUrl: `https://link.bookclerk.app/v1/sessions/${session}/pickup`,
+        pickupSecret: "s3cret-pickup",
+      }),
+      { status: 201 },
+    );
   const started = await storefront.loginStart({
     signIn: { path, origin: "https://library.example" },
   } as never);
   assert.equal(started.sessionId, session);
-  reply = () => new Response(JSON.stringify(answers.shift()));
-  const target = `${path}/callback?code=c-1&state=${session}&iss=${encodeURIComponent("https://api.hardcover.app")}`;
-  const page = await storefront.loginRequest({ sessionId: session, target } as never);
-  assert.equal(page.status, 200);
-  const linked = await storefront.loginComplete({ sessionId: session } as never);
-  assert.equal(linked.account.accountId, "42");
-  assert.equal(linked.account.label, "reader");
-  assert.equal(linked.account.scanEnabled, true, "the scan is what syncs the shelves");
-  assert.ok((linked.credentials?.length ?? 0) > 0);
+  assert.equal(started.url, path, "the browser starts on the plugin's own page");
+  const visit = (method: string, body: string): ReturnType<typeof storefront.loginRequest> =>
+    storefront.loginRequest({
+      sessionId: session,
+      method,
+      target: path,
+      headers: [],
+      body: new TextEncoder().encode(body),
+    });
+  const steps = await visit("GET", "");
+  assert.equal(steps.status, 200);
+  assert.ok(!steps.finished);
+  // The relay forgot this sign-in, so it fails here; link.test.ts follows a
+  // whole one.
+  const linked = storefront.loginComplete({ sessionId: session } as never);
+  reply = () => new Response("{}", { status: 404 });
+  assert.equal((await visit("POST", "code=BCDF-GHJK")).status, 410);
+  await assert.rejects(linked, /declined, or took too long/);
 });
 
 test("the main module exports only entrypoints and functions", async () => {

@@ -27,6 +27,10 @@ pub enum Body {
         node_id: String,
         /// Host process incarnation (new on each start).
         incarnation: String,
+        /// 32 random bytes, base64url without padding, new on each
+        /// connection. The owner's [`Body::Welcome`] signs it, so an old
+        /// welcome can't be played back.
+        nonce: String,
         /// Host's Bookclerk version.
         #[serde(default)]
         software_version: String,
@@ -57,8 +61,12 @@ pub enum Body {
         /// without padding. The host seals token write-backs to it
         /// (`crate::seal_secret_update`), so no secret travels as frame
         /// text either way.
-        #[serde(default)]
         box_key: String,
+        /// The library's Ed25519 signature over the
+        /// [`crate::WelcomeContext`], base64url without padding. The host
+        /// checks it with the [`crate::LibraryKey`] it pinned when it
+        /// joined, so nothing between the two can put in its own box key.
+        sig: String,
     },
     /// Owner → host, right after [`Body::Welcome`] when the hello listed
     /// fences: which leases the owner renewed, which are lost, and which it
@@ -2080,6 +2088,7 @@ mod tests {
             Body::Hello {
                 node_id: "n".into(),
                 incarnation: "i".into(),
+                nonce: "bm9uY2U".into(),
                 software_version: "1.0.0".into(),
                 resume: vec![HeldFence {
                     kind: "job".into(),

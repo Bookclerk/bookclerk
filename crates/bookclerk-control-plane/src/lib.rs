@@ -60,6 +60,7 @@ mod cron_fires;
 mod deployments;
 mod destination_filters;
 mod download_requests;
+mod library_key;
 mod library_links;
 mod observability;
 mod open_titles;
@@ -217,12 +218,13 @@ pub use download_requests::{
 pub use enrollment::{
     authorized_enrollment_link, check_redeem_request, enrollment_link_brings_accounts,
     format_enrollment_token, list_enrollment_links, load_branch_enrollment, load_node_credential,
-    mint_enrollment_link, parse_enrollment_token, record_authorized_enrollment_link,
-    record_node_connected, record_node_left, redeem_enrollment_link, redeem_enrollment_link_as,
-    revoke_enrollment_link, revoke_node_credential, set_branch_enrollment_enabled,
-    verify_library_owner, BranchEnrollmentSettings, BranchEnrollmentSettingsV1, EnrolledNode,
-    EnrollmentActor, EnrollmentLink, EnrollmentSecret, EnrollmentToken, MintedLink, NodeCredential,
-    RedeemRequest, AUTHORIZED_LINK_CREATED_BY, BRANCH_ENROLLMENT_NAMESPACE,
+    mint_enrollment_link, mint_enrollment_link_after, parse_enrollment_token,
+    record_authorized_enrollment_link, record_node_connected, record_node_left,
+    redeem_enrollment_link, redeem_enrollment_link_as, revoke_enrollment_link,
+    revoke_node_credential, set_branch_enrollment_enabled, verify_library_owner,
+    BranchEnrollmentSettings, BranchEnrollmentSettingsV1, EnrolledNode, EnrollmentActor,
+    EnrollmentLink, EnrollmentSecret, EnrollmentToken, MintCheck, MintedLink, NodeCredential,
+    RedeemProof, RedeemRequest, AUTHORIZED_LINK_CREATED_BY, BRANCH_ENROLLMENT_NAMESPACE,
     BRANCH_ENROLLMENT_SCHEMA_VERSION, DEFAULT_LINK_TTL, ENROLLMENT_TOKEN_PREFIX,
     MAX_LINK_LABEL_BYTES, MAX_LINK_TTL, MIN_LINK_TTL, NODE_PUBLIC_KEY_LEN,
 };
@@ -291,6 +293,7 @@ pub use leases::{
     EVENT_RETENTION_LEASE, JOB_RETENTION_LEASE, KV_EXPIRY_LEASE, MIGRATION_LEASE,
     RECORD_RETENTION_LEASE, SESSION_EXPIRY_LEASE,
 };
+pub use library_key::{library_identity, LibraryIdentity};
 pub use library_links::{
     decode_spki_pin, join_cycle, join_overflows_ancestry, leave_library_link, library_ancestry,
     list_library_links, load_library_link, load_library_link_keys, mark_library_link_revoked,
@@ -345,7 +348,7 @@ pub use output::{
     MAX_OUTPUT_REPLACEMENT_RULES, MAX_OUTPUT_TEMPLATE_BYTES, OUTPUT_NAMESPACE,
     OUTPUT_SCHEMA_VERSION, OUTPUT_SETTING_ALIASES, OUTPUT_SETTING_KEYS,
 };
-pub use ownership::{nodes_owned_by, set_node_owner, verify_node_owner};
+pub use ownership::{confirm_branch, nodes_owned_by, set_node_owner, verify_node_owner};
 pub use patron_links::{
     finish_signed_out_patron_links, forget_patron_link, hold_patron_links, list_patron_links,
     load_patron_card, load_patron_link, patron_link_refusal, patron_links_of, patron_person_link,
@@ -354,12 +357,13 @@ pub use patron_links::{
 };
 pub use patron_scope::{
     assigned_patron_scope, default_patron_scope, default_work_scope, load_default_patron_scope,
-    parse_default_scope_request, parse_user_scope_request, replace_default_patron_scope,
-    replace_patron_scope, role_is_scoped, scope_for_user, set_default_patron_scope,
-    set_patron_scope, verify_patron_administrator, work_scope_for_subject, work_scope_for_user,
-    AssignedScope, ExplicitContent, PatronScope, PutDefaultScope, PutUserScope, RuleEffect,
-    ScopeField, ScopeRule, ScopeVersion, EXPLICIT_FACET_KEY, MAX_SCOPE_JSON_BYTES, MAX_SCOPE_RULES,
-    MAX_SCOPE_VALUE_BYTES, PATRON_SCOPE_NAMESPACE,
+    parse_default_scope_request, parse_user_scope_request, patron_is_limited,
+    replace_default_patron_scope, replace_patron_scope, role_is_scoped, scope_for_user,
+    set_default_patron_scope, set_patron_scope, verify_patron_administrator,
+    work_scope_for_subject, work_scope_for_user, AssignedScope, ExplicitContent, PatronScope,
+    PutDefaultScope, PutUserScope, RuleEffect, ScopeField, ScopeRule, ScopeVersion,
+    EXPLICIT_FACET_KEY, MAX_SCOPE_JSON_BYTES, MAX_SCOPE_RULES, MAX_SCOPE_VALUE_BYTES,
+    PATRON_SCOPE_NAMESPACE,
 };
 pub use patron_sharing::{
     change_patron_sharing, parse_patron_sharing_patch, patron_sharing, PatchPatronSharing,
