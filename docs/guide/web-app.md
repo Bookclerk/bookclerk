@@ -1,8 +1,8 @@
 # The web app
 
 You use Bookclerk in your web browser. On the computer that runs it, open
-<http://localhost:8787>; from other devices, use the address your operator
-gives you.
+[your library](http://localhost:8787) at `http://localhost:8787`; from other
+devices, use the address your operator gives you.
 
 ## Screens
 
