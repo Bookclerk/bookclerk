@@ -70,8 +70,8 @@ Because the second-factor policy and the sign-in providers need elevation,
 an Owner who can't elevate also can't weaken the checks that guard
 elevation.
 
-Wrong elevation passwords count toward the same lockout as other sign-in
-attempts, both for the client address and for the Owner. After too many
+Wrong elevation passwords count toward two lockouts: the client address's,
+shared with its sign-in attempts, and one for the Owner. After too many
 misses, `POST /api/auth/elevate` answers `429` with a `Retry-After` header,
 even from another address, until the lockout ends. A passkey or IdP step-up
 still works meanwhile.
@@ -81,7 +81,8 @@ re-check by a signed-in user shares: elevation, changing your password, and
 the `current_password` that changes to your own sign-in ask for once a
 session is more than fifteen minutes old (authenticator and passkey
 changes). Misses on any of them add up, and while the account
-is locked each answers `429`. A correct password clears the count.
+is locked each answers `429`. A correct password clears the count. It is
+apart from the counts [sign-in itself uses](#too-many-failed-sign-ins).
 
 ## Sign-in methods
 
@@ -102,6 +103,9 @@ is locked each answers `429`. A correct password clears the count.
 - When TOTP is on, a password sign-in returns
   `{ mfa: { method: "totp", challenge_id } }` instead of a session cookie.
 - Passkey sign-in never asks for a TOTP code.
+- Asking for a passkey sign-in answers `401` `passkey_unavailable` for a
+  name nobody has, a disabled account and an account without a passkey
+  alike.
 - Enrolling shows a QR code, a setup key to copy, and an `otpauth://`
   **Open in authenticator app** link.
 
@@ -118,6 +122,62 @@ is locked each answers `429`. A correct password clears the count.
 
 A failed password sign-in returns
 `{ error: "invalid_credentials", message: "Invalid login or password." }`.
+The answer, and the work done before it, are the same for a wrong password,
+a name nobody has and an account without a password, so a guess does not
+show who has an account. A disabled account is told so only after its right
+password.
+
+A code already used to sign in, to reset a password or to approve a shared
+branch is refused; wait for the app to show the next one. Each host
+remembers used codes in memory, so for as long as a code is valid (about a
+minute) another host of the same library, or this one after a restart, still
+takes it.
+
+### Too many failed sign-ins
+
+Failed passwords and authenticator codes are counted twice, for the client
+and for the account, and either count can lock sign-in for a while. Failed
+passkeys, claim tickets, recovery codes and player passwords count for the
+client only. A locked route answers `429` with a `Retry-After` header and
+checks no password or code. When the account is what is locked, the
+authenticator step also ends that sign-in: after the wait, start again with
+the password.
+
+| Count | Covers | Lockout |
+| --- | --- | --- |
+| Per client | Every attempt from one address: passwords, authenticator codes, passkeys, integration sign-ins. Password-reset links, claim tickets and player passwords each have a count of their own. So does asking for a reset link, where every valid request counts | `login_lockout_secs` (60 seconds) after `login_max_failures` (5) misses within `login_lockout_secs` |
+| Per account | Every attempt at one account, from any address, apart for its password by login name, its password by email address, its authenticator code and the authenticator code entered to finish a password reset | The same at first, but the misses can be up to 24 hours apart. It doubles each time another `login_max_failures` misses are reached, up to an hour (or `login_lockout_secs`, if that is longer) |
+
+- **A client** is an IPv4 address, or the `/64` network of an IPv6 address.
+  Behind a proxy, list it in `daemon.trusted_proxies` (see
+  [Security → Network](security.md#network)).
+- **What clears a count.** An account's count clears when that step
+  succeeds, or after 24 hours without a miss once its lockout is over. A
+  password or code that is right on one of your own devices (below) clears
+  that device's count, not the one strangers share. A passkey sign-in clears
+  neither. A client's own sign-in does not clear the misses it made against
+  other accounts; those end with the lockout time. The operator token is the
+  exception: signing in with it, while the library has no active Owner,
+  clears the client's whole count. Setting a new password for the account,
+  by an administrator or from a reset link, also ends its lockouts and
+  forgets the devices below until they next sign in.
+- **Your own devices keep working.** A client that completed a sign-in to
+  the account in the last 30 days has a count of its own, so strangers who
+  guess at your account do not lock you out there. Each account remembers
+  its 32 most recent clients. Someone who shares your address, such as a
+  household behind one router, shares that count.
+- **Other ways in.** Passkeys, single sign-on and a password-reset link
+  still work while an account's password is locked. A passkey is refused
+  from an address that is itself locked, until that lockout ends.
+- **Names nobody has** are counted and locked like real ones, so a lockout
+  does not show who has an account.
+- Each lockout of a library account in the table above is written to the
+  security audit log as `sign_in_locked`, with the account, the step and how
+  long it lasts. Lockouts of names nobody has and of integration accounts
+  are not.
+- Counts are kept in memory by each host. A restart clears them.
+
+Set both numbers in `[daemon.auth]`.
 
 ### Recovery codes
 
@@ -228,8 +288,8 @@ recoveries and set the waits with `bookclerk users recovery` (see the
   list. One that was made before, or on a security key with no room to store
   it, may need the username.
 - A passkey sign-in that fails, at either step, counts toward the client
-  address's sign-in lockout, and both steps answer `429` while it lasts.
-  Only a finished sign-in clears the count.
+  address's [sign-in lockout](#too-many-failed-sign-ins), and both steps
+  answer `429` while it lasts. A finished sign-in does not clear the count.
 - A challenge lasts five minutes and is used once. At most 256 challenges
   for no named account wait at a time. One more drops the oldest, so they
   never keep an account's own challenges out.

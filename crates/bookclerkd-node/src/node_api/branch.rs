@@ -1559,9 +1559,11 @@ pub async fn post_branch_consent(
             confirm_trusted_branch(&state, &parts.headers, &user, body.step_up).await
         }
     };
-    if let Err(refused) = confirmed {
-        return refused;
-    }
+    // The time step of the authenticator code this approval used up.
+    let code_step = match confirmed {
+        Ok(time_step) => time_step,
+        Err(refused) => return refused,
+    };
     let code = {
         use base64::Engine as _;
 
@@ -1596,6 +1598,12 @@ pub async fn post_branch_consent(
         .await
     {
         tracing::warn!(error = %err, "branch consent could not store its code");
+        // Nobody was given the code, so nothing was approved even if the
+        // write went through: the same second factor may try again.
+        if let Some(time_step) = code_step {
+            let auth = state.auth_snapshot().await;
+            auth.release_code_step(user.id, time_step).await;
+        }
         return consent_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "try again");
     }
     let detail = json!({
@@ -1634,13 +1642,18 @@ pub async fn post_branch_consent(
 /// shared, and a fresh second factor verifies now (TOTP, or a passkey
 /// assertion with user verification). An Owner with neither factor is
 /// refused with how to set one up.
+///
+/// # Returns
+///
+/// The time step of the authenticator code it used up, to release if the
+/// approval cannot be completed; `None` for a passkey.
 async fn check_shared_branch_consent(
     state: &Arc<AppState>,
     headers: &HeaderMap,
     user: &bookclerk_library::UserRecord,
     params: &BranchAuthorizeParams,
     step_up: Option<StepUp>,
-) -> Result<(), Response> {
+) -> Result<Option<u64>, Response> {
     let library = state.library_snapshot().await;
     let refuse = |status, error, detail| {
         refuse_consent(
@@ -1689,6 +1702,11 @@ async fn check_shared_branch_consent(
 /// signed in, is then not enough to let a branch in. Any other user's
 /// branch runs only their own work and passes.
 ///
+/// # Returns
+///
+/// The time step of the authenticator code it used up, to release if the
+/// request cannot be completed; `None` for a passkey or no confirmation.
+///
 /// # Errors
 ///
 /// Returns 403 `step_up_unavailable` when the user has no second factor,
@@ -1698,10 +1716,10 @@ pub(super) async fn confirm_trusted_branch(
     headers: &HeaderMap,
     user: &bookclerk_library::UserRecord,
     step_up: Option<StepUp>,
-) -> Result<(), Response> {
+) -> Result<Option<u64>, Response> {
     let library = state.library_snapshot().await;
     let Some(methods) = branch_step_up_methods(&library, user).await? else {
-        return Ok(());
+        return Ok(None);
     };
     if methods.is_empty() {
         return Err(refuse_consent(
@@ -1742,6 +1760,10 @@ async fn refuse_consent(
 /// Verifies the fresh second factor of a consent to `connection`. Wrong
 /// ones count against one bucket per user, shared by both connection types.
 ///
+/// # Returns
+///
+/// The time step of the authenticator code it used up; `None` for a passkey.
+///
 /// # Errors
 ///
 /// Returns 403 `step_up_required` without one, 403 `step_up_failed` for a
@@ -1753,7 +1775,7 @@ async fn verify_step_up(
     user: &bookclerk_library::UserRecord,
     connection: ConnectionType,
     step_up: Option<StepUp>,
-) -> Result<(), Response> {
+) -> Result<Option<u64>, Response> {
     let library = state.library_snapshot().await;
     let throttle_key = format!("branch-step-up:{}", user.id);
     let auth = state.auth_snapshot().await;
@@ -1774,11 +1796,26 @@ async fn verify_step_up(
         }
         Some(StepUp::Totp { code }) => {
             let code = Zeroizing::new(code);
-            crate::totp::verify_user_totp(&library, user, &code)
+            let time_step = crate::totp::verify_user_totp(&library, user, &code)
                 .await
                 .map_err(|_| {
                     consent_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "try again")
-                })?
+                })?;
+            match time_step {
+                // A code someone saw used elsewhere confirms nothing. Nothing
+                // may wait between using it up and the caller's action, or
+                // a dropped request would lose the code.
+                Some(time_step) => {
+                    if auth
+                        .use_confirming_code_step(&throttle_key, user.id, time_step)
+                        .await
+                    {
+                        return Ok(Some(time_step));
+                    }
+                    false
+                }
+                None => false,
+            }
         }
         Some(StepUp::Passkey {
             challenge_id,
@@ -1807,7 +1844,7 @@ async fn verify_step_up(
         .await);
     }
     auth.clear_login_failures(&throttle_key).await;
-    Ok(())
+    Ok(None)
 }
 
 /// `POST /api/auth/branch-consent/step-up`: starts a passkey step-up for a

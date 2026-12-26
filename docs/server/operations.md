@@ -83,6 +83,7 @@ them in.
 | `POST /api/auth/bootstrap` | Operator | Create the first Owner (once) |
 | `POST /api/auth/elevate` | Owner, with password, passkey or OIDC step-up | A short-lived elevated operator session |
 | `GET`/`POST`/`PATCH /api/users…` | Provisioner | List, create and change users; mint new claim tickets |
+| `GET /api/plugins/names` | Operator or Administrator | The installed plugins' names, by plugin key, id and instance id, to show in place of them |
 | `GET`/`POST /api/plugins/{id}/consent` | Operator | A plugin's grant status, or approve it (widen or narrow, within host caps) |
 | `GET`/`PATCH /api/settings` | Operator | Daemon, library, plugin and confinement settings. `events.*` and `output.*` are compare-and-swap against the database (one authority per request) |
 | `GET`/`PUT /api/config/domains/core.events` | Operator | The authoritative `[events]` document and revision |

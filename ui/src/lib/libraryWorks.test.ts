@@ -327,6 +327,24 @@ describe("readFacetValues", () => {
     ]);
   });
 
+  it("shows a store by its id while filtering by its plugin key", async () => {
+    const key = "path:file:///srv/plugins/vendor-copy";
+    const options = await readFacetValues(
+      async () => ({
+        values: [
+          { value: key, store: "graphicaudio", works: 3 },
+          { value: "libro", works: 1 },
+        ],
+        next_cursor: null,
+      }),
+      "source",
+    );
+    expect(options).toEqual([
+      { value: key, label: "graphicaudio", works: 3 },
+      { value: "libro", label: "libro", works: 1 },
+    ]);
+  });
+
   it("offers no series first and fixed progress choices", async () => {
     const empty = async () => ({ values: [], next_cursor: null });
     expect(await readFacetValues(empty, "series")).toEqual([{ value: "", label: "No series" }]);

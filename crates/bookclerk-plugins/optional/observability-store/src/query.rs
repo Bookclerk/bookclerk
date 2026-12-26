@@ -460,6 +460,33 @@ mod tests {
         assert_eq!(checked.rows[0][2], QueryCell::Number(9.into()));
     }
 
+    /// The plugin filter the web app's Query Builder writes
+    /// (`ui/src/lib/observability.ts`): a key is found by how it ends.
+    #[tokio::test]
+    async fn a_plugin_is_found_by_the_name_its_key_ends_in() {
+        for (key, found) in [
+            ("echo", 1),
+            ("path:file:///opt/plugins/Echo", 1),
+            ("npm:https://registry.npmjs.org/#echo", 1),
+            ("npm:https://registry.npmjs.org/#@me/echo", 0),
+            ("path:file:///opt/echo/chirp", 0),
+            ("path:file:///opt/plugins/not-echo", 0),
+        ] {
+            let sql = format!(
+                "WITH named AS (SELECT '{key}' AS plugin FROM logs) \
+                 SELECT count(*) FROM named WHERE (plugin IN ('Echo', 'echo') \
+                 OR ends_with(lower(plugin), '#echo') \
+                 OR (strpos(plugin, '#') = 0 AND (ends_with(lower(plugin), '/echo'))))"
+            );
+            let rows = run(&sql, logs(&[1]), 10).await.expect("run");
+            assert_eq!(
+                String::from_utf8(rows.rows).expect("utf-8"),
+                format!("[[{found}]]"),
+                "{key}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn rows_past_the_limit_are_left_out() {
         let rows = run("SELECT time FROM logs", logs(&[1, 2, 3]), 2)

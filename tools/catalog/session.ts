@@ -29,10 +29,10 @@ export const SESSION_SKEW = 300;
 export const SESSION_WORK_BITS = 18;
 
 /** Bytes of an Ed25519 public key. */
-const PUBLIC_KEY_BYTES = 32;
+export const PUBLIC_KEY_BYTES = 32;
 
 /** Bytes of an Ed25519 signature. */
-const SIGNATURE_BYTES = 64;
+export const SIGNATURE_BYTES = 64;
 
 /** A validated sign-in body. Its proof and signature are not checked yet. */
 export interface SessionRequest {
@@ -67,7 +67,7 @@ export type SessionFailure = "stale" | "work" | "signature";
  * @returns The bytes, or undefined when the value is anything else,
  *   including a spelling whose unused last bits are set.
  */
-function fixedBytes(value: unknown, length: number): Uint8Array<ArrayBuffer> | undefined {
+export function fixedBytes(value: unknown, length: number): Uint8Array<ArrayBuffer> | undefined {
   if (typeof value !== "string" || value.length !== Math.ceil((length * 4) / 3)) return undefined;
   if (!/^[A-Za-z0-9_-]+$/.test(value)) return undefined;
   const bytes = Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/")), (c) =>
@@ -82,7 +82,7 @@ function fixedBytes(value: unknown, length: number): Uint8Array<ArrayBuffer> | u
  * @param bytes - The bytes.
  * @returns The text.
  */
-function base64Url(bytes: Uint8Array): string {
+export function base64Url(bytes: Uint8Array): string {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
@@ -94,7 +94,7 @@ function base64Url(bytes: Uint8Array): string {
  * @param value - Untrusted JSON value.
  * @returns True for such a number; negative zero is not one.
  */
-function isCount(value: unknown): value is number {
+export function isCount(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0 && !Object.is(value, -0);
 }
 
@@ -160,36 +160,67 @@ export function leadingZeroBits(bytes: Uint8Array): number {
 }
 
 /**
- * Checks a request's time, work and signature, cheapest first.
+ * Whether an Ed25519 signature over a text is the key's.
+ *
+ * @param publicKey - The 32 public key bytes.
+ * @param signature - The 64 signature bytes.
+ * @param text - The signed bytes.
+ * @returns True for a valid signature; false also for 32 bytes that are
+ *   not a point on the curve.
+ */
+export async function signedBy(
+  publicKey: Uint8Array<ArrayBuffer>,
+  signature: Uint8Array<ArrayBuffer>,
+  text: Uint8Array<ArrayBuffer>,
+): Promise<boolean> {
+  try {
+    const key = await crypto.subtle.importKey("raw", publicKey, { name: "Ed25519" }, false, [
+      "verify",
+    ]);
+    return await crypto.subtle.verify({ name: "Ed25519" }, key, signature, text);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Checks the time, work and signature of a request whose text is already
+ * built, cheapest first. Sign-in and key registration (contributor.ts)
+ * share it and differ in their text and in how much work they ask.
+ *
+ * @param text - The text the request hashed and signed.
+ * @param request - The parsed request.
+ * @param now - Current time, whole seconds since the Unix epoch.
+ * @param bits - Leading zero bits the text's SHA-256 needs.
+ * @returns Why it is refused, or undefined when it passes.
+ */
+export async function proofFailure(
+  text: string,
+  request: SessionRequest,
+  now: number,
+  bits: number,
+): Promise<SessionFailure | undefined> {
+  if (Math.abs(now - request.at) > SESSION_SKEW) return "stale";
+  const bytes = new TextEncoder().encode(text);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  if (leadingZeroBits(digest) < bits) return "work";
+  return (await signedBy(request.publicKey, request.signature, bytes)) ? undefined : "signature";
+}
+
+/**
+ * Checks a sign-in's time, work and signature, cheapest first.
  *
  * @param url - The address the request was sent to, without query or fragment.
  * @param request - The parsed request.
  * @param now - Current time, whole seconds since the Unix epoch.
  * @returns Why it earns no token, or undefined when it does.
  */
-export async function sessionFailure(
+export function sessionFailure(
   url: string,
   request: SessionRequest,
   now: number,
 ): Promise<SessionFailure | undefined> {
-  if (Math.abs(now - request.at) > SESSION_SKEW) return "stale";
-  const text = new TextEncoder().encode(sessionText(url, request));
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", text));
-  if (leadingZeroBits(digest) < SESSION_WORK_BITS) return "work";
-  try {
-    const key = await crypto.subtle.importKey(
-      "raw",
-      request.publicKey,
-      { name: "Ed25519" },
-      false,
-      ["verify"],
-    );
-    const valid = await crypto.subtle.verify({ name: "Ed25519" }, key, request.signature, text);
-    return valid ? undefined : "signature";
-  } catch {
-    // 32 bytes that are not a point on the curve.
-    return "signature";
-  }
+  return proofFailure(sessionText(url, request), request, now, SESSION_WORK_BITS);
 }
 
 /**

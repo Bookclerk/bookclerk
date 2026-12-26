@@ -161,10 +161,10 @@ pub use plugins::{
     PluginsJailConfig, SessionCgroups, WebhooksExposure,
 };
 pub use redact::{
-    contains_registered_secret, is_sensitive_field, is_upload_identifying_field,
+    contains_registered_secret, hold_secret, is_sensitive_field, is_upload_identifying_field,
     redact_field_value, redact_str, register_secret, register_secret_bytes, register_secrets,
     register_secrets_from_env, sanitize_for_remote_upload, secrets_registry_test_lock,
-    truncate_upload_message, unregister_secret, REDACTED,
+    truncate_upload_message, unregister_secret, HeldSecret, REDACTED,
 };
 pub use relayed_log::{parse_relayed_line, RelayedLevel, RelayedLine};
 pub use report_history::{

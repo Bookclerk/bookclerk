@@ -1251,12 +1251,15 @@ impl LibraryStore {
         let outcome = match self.execute_host_batch(request.clone()).await {
             Ok(reply) => redeemed(&reply),
             Err(LibraryError::Unavailable(_)) => {
-                let reply = self.execute_host_batch(request).await?;
+                // The first try may have gone through, so any failure from
+                // here on leaves that open.
+                let unsure = |err: LibraryError| LibraryError::Unavailable(err.to_string());
+                let reply = self.execute_host_batch(request).await.map_err(unsure)?;
                 match redeemed(&reply) {
                     Some(done) => Some(done),
                     None => {
-                        let applied = self.get_user_password_hash(user_id).await?.as_deref()
-                            == Some(password_hash);
+                        let stored = self.get_user_password_hash(user_id).await;
+                        let applied = stored.map_err(unsure)?.as_deref() == Some(password_hash);
                         applied.then_some(RedeemedReset {
                             revoked_sessions: None,
                         })

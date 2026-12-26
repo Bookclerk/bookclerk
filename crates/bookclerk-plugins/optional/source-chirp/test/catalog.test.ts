@@ -31,6 +31,7 @@ const {
   FEED_PAGE_MAX,
   searchCatalog,
 } = await import("../src/catalog.ts");
+const queries = await import("../src/queries.ts");
 const { ChirpClient, slugCandidates } = await import("../src/client.ts");
 const {
   applyPricing,
@@ -667,6 +668,17 @@ test("a catalog hit maps genres, language, abridgement and sample", () => {
   assert.equal(hit.lengthMinutes, 671n);
   assert.equal(hit.url, "https://www.chirpbooks.com/audiobooks/249058");
   assert.equal(hit.sampleUrl, "https://audio.chirpbooks.com/audio/1/2.m4a?Expires=1&Signature=x");
+});
+
+test("every query that reads a cover asks for the large one", () => {
+  const sizes = Object.entries(queries).flatMap(([name, text]) =>
+    [...text.matchAll(/sizePixels: (\d+)/g)].map((match) => [name, match[1]]),
+  );
+  assert.ok(sizes.length >= 10);
+  assert.deepEqual(
+    sizes.filter(([, size]) => size !== "700"),
+    [],
+  );
 });
 
 test("a cover named after an ISBN gives the hit that ISBN", () => {

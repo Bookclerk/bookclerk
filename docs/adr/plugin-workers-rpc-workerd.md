@@ -15,6 +15,9 @@
   see [Browser sign-in](../internals/guest-jail.md#browser-sign-in-oauth-and-similar))
 - **Updated:** 2026-12-22 (`NetPolicy::OutboundListen`, named in decision 6 as
   the earlier jail, no longer exists; no jail policy grants a guest a listener)
+- **Updated:** 2026-12-25 (Linux seccomp allows named socket families instead
+  of refusing `AF_INET`, `AF_INET6` and `AF_PACKET`; see
+  [`linux-jail-kernels.md`](linux-jail-kernels.md))
 
 ## Context
 

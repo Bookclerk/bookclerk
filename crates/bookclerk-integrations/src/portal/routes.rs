@@ -7,12 +7,13 @@ use std::sync::Arc;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::request::Parts;
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use bookclerk_config::{session_cookie_flags, Config};
 use bookclerk_library::{
-    classify_session_client, hash_password, hash_token, parse_claim_redeem_nonce, LibraryStore,
+    classify_session_client, hash_new_password, hash_token, parse_claim_redeem_nonce, LibraryStore,
 };
 use bookclerk_source::{ContentSource, LoginOptions, PortalAuthMode, SourceRegistry};
 use serde::{Deserialize, Serialize};
@@ -20,10 +21,12 @@ use tokio::sync::RwLock;
 use tracing::{info, warn};
 
 use super::brands::{integration_brand, Brand};
+use super::gate::{AttemptOutcome, PortalAttempt, SignInGate};
 use super::sign_in::{
     document_tail_parameters, HandOffUse, SignInRoutes, StartedFrom, StartedSignIn,
 };
 
+use crate::error::IntegrationError;
 use crate::registry::IntegrationRegistry;
 use crate::tickets::{
     identity_from_session, inspect_claim_ticket, mint_claim_ticket,
@@ -33,6 +36,20 @@ use crate::types::ExternalUser;
 
 /// Cookie name for the portal session token shared by `/api/portal` and the SPA.
 const SESSION_COOKIE: &str = "bookclerk_portal_session";
+
+/// What the library says of a ticket that does not redeem.
+const CLAIM_REFUSED: &str = "claim ticket invalid, expired, or already redeemed";
+
+/// Longest the redeem of a claim ticket may take. It ends before the API's
+/// default deadline would cut it off, so a slow library is answered as a
+/// fault and does not count as a refused ticket.
+pub const CLAIM_REDEEM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(7);
+
+/// Longest the portal waits for an integration to check a username and
+/// password, a cold start of its plugin included. The daemon's API deadline
+/// for the route is longer, so a slow answer is told as an outage and does
+/// not count as a wrong password.
+pub const INTEGRATION_SIGN_IN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Drop the next N successful redeem HTTP responses after the DB commit.
 ///
@@ -67,6 +84,8 @@ pub struct PortalState {
     pub on_sign_in_end: SignInEndHook,
     /// Says where the request being answered can have a sign-in opened.
     pub sign_in_browser: SignInBrowserHook,
+    /// Holds back repeated attempts at the routes that need no session.
+    pub sign_in_gate: Arc<dyn SignInGate>,
 }
 
 /// Where the person who starts a sign-in has a browser that can open it.
@@ -205,16 +224,80 @@ struct RedeemBody {
             ("password_short" = (summary = "The password is shorter than 8 characters.", value = json!({"error": "password must be at least 8 characters"}))),
             ("integration_missing" = (summary = "The ticket's integration is not deployed on this host.", value = json!({"error": "integration `audiobookshelf` is not deployed on this host"}))),
         )),
-        (status = 503, description = "The library's atomic redeem did not answer in time or its reply was lost; redeem again with the same ticket and nonce.", body = PortalErrorBody, example = json!({"error": "deadline_exceeded: host RPC deadline elapsed"})),
+        (status = 429, description = "Too many tickets from this client did not redeem; try again after `Retry-After` seconds.", body = PortalErrorBody, headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), example = json!({"error": "Too many failed sign-in attempts. Try again in 45 seconds."})),
+        (status = 503, description = "The library's atomic redeem did not answer in time or its reply was lost; redeem again with the same ticket and nonce.", body = PortalErrorBody, example = json!({"error": "The library did not answer in time. Try again."})),
     ),
 )]
 async fn redeem(
     State(state): State<PortalState>,
-    headers: HeaderMap,
+    request: Parts,
     Json(body): Json<RedeemBody>,
 ) -> Result<Response, PortalError> {
     let nonce = parse_claim_redeem_nonce(&body.nonce).map_err(PortalError::from)?;
-    let cfg = state.config.read().await;
+    let attempt = state
+        .sign_in_gate
+        .begin(&request, PortalAttempt::Claim)
+        .await
+        .map_err(PortalError::too_many)?;
+    let redeemed = tokio::time::timeout(
+        CLAIM_REDEEM_TIMEOUT,
+        redeem_counted(&state, &request.headers, &body, nonce),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        // Trying again with the same nonce also recovers a redeem that went
+        // through after all.
+        Err(RedeemError::Other(PortalError::unavailable(
+            "The library did not answer in time. Try again.",
+        )))
+    });
+    let (outcome, answer) = match redeemed {
+        Ok(res) => (AttemptOutcome::Succeeded, Ok(res)),
+        Err(RedeemError::Ticket(err)) => (
+            ticket_outcome(&err),
+            Err(PortalError::before_sign_in("claim redeem", err)),
+        ),
+        // The ticket was good; what else was sent, or a fault, stopped it.
+        Err(RedeemError::Other(err)) => (AttemptOutcome::NotChecked, Err(err)),
+    };
+    attempt.settle(outcome).await;
+    answer
+}
+
+/// Why [`redeem_counted`] signed nobody in.
+enum RedeemError {
+    /// Checking or redeeming the ticket failed.
+    Ticket(IntegrationError),
+    /// Something else did, such as a missing first password.
+    Other(PortalError),
+}
+
+impl From<PortalError> for RedeemError {
+    fn from(err: PortalError) -> Self {
+        Self::Other(err)
+    }
+}
+
+/// [`redeem`] once the attempt is counted for the client.
+///
+/// # Arguments
+///
+/// * `state` - Shared portal state.
+/// * `headers` - The request's headers.
+/// * `body` - The ticket and the first password, when there is one.
+/// * `nonce` - The body's nonce, checked for its form.
+///
+/// # Errors
+///
+/// [`RedeemError::Ticket`] when the ticket does not redeem, with this nonce
+/// if it was redeemed before, or the library fails while it is checked;
+/// [`RedeemError::Other`] for the rest.
+async fn redeem_counted(
+    state: &PortalState,
+    headers: &HeaderMap,
+    body: &RedeemBody,
+    nonce: &str,
+) -> Result<Response, RedeemError> {
     let library = state.library_snapshot().await;
     let ua = headers
         .get(header::USER_AGENT)
@@ -224,7 +307,9 @@ async fn redeem(
     // Peek first so a missing/too-short invite password does not burn the ticket.
     // Already-redeemed tickets are allowed through so a lost HTTP reply can
     // recover the committed receipt; unredeemed expired tickets still fail.
-    let inspected = inspect_claim_ticket(&library, raw_ticket).await?;
+    let inspected = inspect_claim_ticket(&library, raw_ticket)
+        .await
+        .map_err(RedeemError::Ticket)?;
     let identity = &inspected.identity;
     if identity.provider != "local"
         && state
@@ -237,7 +322,8 @@ async fn redeem(
         return Err(PortalError::bad(format!(
             "integration `{}` is not deployed on this host",
             identity.provider
-        )));
+        ))
+        .into());
     }
 
     let password_plain = body
@@ -251,26 +337,33 @@ async fn redeem(
             let existing = library
                 .get_user_password_hash(user_id)
                 .await
-                .map_err(|e| PortalError::bad(e.to_string()))?;
+                .map_err(|err| PortalError::before_sign_in("claim redeem", err.into()))?;
             if existing.is_none() && !inspected.redeemed {
                 let password = password_plain.ok_or_else(|| {
                     PortalError::bad("password required — set a password to finish claim login")
                 })?;
                 bookclerk_library::check_new_password(password)
                     .map_err(|problem| PortalError::bad(problem.to_string()))?;
-                password_hash =
-                    Some(hash_password(password).map_err(|e| PortalError::bad(e.to_string()))?);
+                password_hash = Some(
+                    hash_new_password(password)
+                        .await
+                        .map_err(|err| PortalError::before_sign_in("claim redeem", err.into()))?,
+                );
             }
         }
     }
     if let Some(password) = password_plain {
-        let dek = bookclerk_library::require_master_key(None)?;
+        let dek = bookclerk_library::require_master_key(None).map_err(|err| {
+            PortalError::before_sign_in(
+                "claim redeem",
+                bookclerk_library::LibraryError::from(err).into(),
+            )
+        })?;
         password_fingerprint = Some(bookclerk_library::derive_claim_password_fingerprint(
             &dek, nonce, password,
         ));
     }
-    let integrations = cfg.integrations.clone();
-    drop(cfg);
+    let integrations = state.config.read().await.integrations.clone();
 
     let (session, identity) = redeem_ticket_to_session_with_client(
         &library,
@@ -281,7 +374,8 @@ async fn redeem(
         password_hash.as_deref(),
         password_fingerprint.as_deref(),
     )
-    .await?;
+    .await
+    .map_err(RedeemError::Ticket)?;
 
     // `try_update` is 1.95+ and does not compile on the 1.94 MSRV. `fetch_update`
     // is slated for deprecation (1.99); the allow keeps `-D warnings` green once
@@ -295,7 +389,8 @@ async fn redeem(
     if lose_response {
         return Err(PortalError::unavailable(
             "database temporarily unavailable — retry the same redeem",
-        ));
+        )
+        .into());
     }
 
     info!(
@@ -303,7 +398,7 @@ async fn redeem(
         provider = %identity.provider,
         "claim ticket redeemed"
     );
-    Ok(session_response(session, &state).await)
+    Ok(session_response(session, state).await)
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -331,13 +426,16 @@ struct IntegrationLoginBody {
         (status = 400, description = "The integration is not deployed here, does not take a username and password, or refused them, or the library database refused the step.", body = PortalErrorBody, examples(
             ("not_deployed" = (summary = "No such integration on this host.", value = json!({"error": "integration `audiobookshelf` is not deployed on this host"}))),
             ("no_credential_login" = (summary = "The integration signs in another way.", value = json!({"error": "integration `audiobookshelf` does not support credential login"}))),
-            ("refused" = (summary = "The integration rejected the credentials.", value = json!({"error": "internal: integration API error (401): Invalid user or password"}))),
-            ("library_failed" = (summary = "The library database refused the step.", value = json!({"error": "ORM / database plugin error: Execution Error: error returned from database: database is locked"}))),
+            ("refused" = (summary = "The integration rejected the credentials.", value = json!({"error": "The sign-in was refused. Check the username and password, and try again."}))),
+            ("library_failed" = (summary = "The library database refused the step.", value = json!({"error": "The library could not complete the sign-in. Try again."}))),
         )),
+        (status = 429, description = "Too many failed attempts from this client or for this account; try again after `Retry-After` seconds.", body = PortalErrorBody, headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), example = json!({"error": "Too many failed sign-in attempts. Try again in 45 seconds."})),
+        (status = 503, description = "The integration's system did not answer; the attempt does not count.", body = PortalErrorBody, example = json!({"error": "The app this account belongs to did not answer. Try again later."})),
     ),
 )]
 async fn login_integration(
     State(state): State<PortalState>,
+    request: Parts,
     Json(body): Json<IntegrationLoginBody>,
 ) -> Result<Response, PortalError> {
     if state
@@ -364,10 +462,49 @@ async fn login_integration(
             body.provider
         )));
     }
-    let user = integration
-        .authenticate_user(body.username.trim(), &body.password)
+    let username = body.username.trim();
+    let attempt = state
+        .sign_in_gate
+        .begin(
+            &request,
+            PortalAttempt::Integration {
+                // Not as typed: the registry accepts several spellings.
+                provider: integration
+                    .plugin_instance_id()
+                    .unwrap_or_else(|| integration.id()),
+                username,
+            },
+        )
         .await
-        .map_err(|e| PortalError::bad(e.to_string()))?;
+        .map_err(PortalError::too_many)?;
+    // The integration can quote the password in what it logs or answers.
+    let _held = bookclerk_config::hold_secret(&body.password);
+    let user = match authenticate_in_time(integration.as_ref(), username, &body.password).await {
+        Ok(user) => {
+            attempt.settle(AttemptOutcome::Succeeded).await;
+            user
+        }
+        Err(err) => {
+            let outcome = refusal_or_fault(&err);
+            attempt.settle(outcome).await;
+            // What the integration's system answered can name internal hosts
+            // and is for the operator, not for whoever tries to sign in.
+            let mut detail = err.to_string();
+            // `hold_secret` leaves short values alone.
+            if !body.password.is_empty() {
+                detail = detail.replace(&body.password, bookclerk_config::REDACTED);
+            }
+            warn!(provider = %body.provider, error = %detail, "integration sign-in failed");
+            return Err(match outcome {
+                AttemptOutcome::Refused => PortalError::bad(
+                    "The sign-in was refused. Check the username and password, and try again.",
+                ),
+                AttemptOutcome::NotChecked | AttemptOutcome::Succeeded => PortalError::unavailable(
+                    "The app this account belongs to did not answer. Try again later.",
+                ),
+            });
+        }
+    };
     let identity = {
         let library = state.library_snapshot().await;
         library
@@ -376,11 +513,14 @@ async fn login_integration(
                 &user.external_user_id,
                 user.display_name.as_deref(),
             )
-            .await?
+            .await
+            .map_err(|err| PortalError::before_sign_in("integration sign-in", err.into()))?
     };
     let cfg = state.config.read().await;
     let library = state.library_snapshot().await;
-    let session = session_for_identity(&library, &cfg.integrations, &identity).await?;
+    let session = session_for_identity(&library, &cfg.integrations, &identity)
+        .await
+        .map_err(|err| PortalError::before_sign_in("integration sign-in", err))?;
     drop(cfg);
     Ok(session_response(session, &state).await)
 }
@@ -2075,6 +2215,57 @@ pub(super) async fn read_json_body(
         .map_err(|_| PortalError::too_large(max))
 }
 
+/// Has `integration` check a username and password, for at most
+/// [`INTEGRATION_SIGN_IN_TIMEOUT`].
+///
+/// # Errors
+///
+/// The integration's error, or [`IntegrationError::Unavailable`] when it did
+/// not answer in time.
+async fn authenticate_in_time(
+    integration: &dyn crate::Integration,
+    username: &str,
+    password: &str,
+) -> crate::Result<ExternalUser> {
+    let asked = integration.authenticate_user(username, password);
+    tokio::time::timeout(INTEGRATION_SIGN_IN_TIMEOUT, asked)
+        .await
+        .unwrap_or_else(|_| {
+            Err(IntegrationError::Unavailable(format!(
+                "no answer within {} seconds",
+                INTEGRATION_SIGN_IN_TIMEOUT.as_secs()
+            )))
+        })
+}
+
+/// How a claim ticket that did not redeem counts. The library's own refusal,
+/// such as another nonce for a ticket already redeemed, is no fault of it.
+fn ticket_outcome(err: &IntegrationError) -> AttemptOutcome {
+    match err {
+        IntegrationError::Library(bookclerk_library::LibraryError::Other(detail))
+            if detail.to_string() == CLAIM_REFUSED =>
+        {
+            AttemptOutcome::Refused
+        }
+        other => refusal_or_fault(other),
+    }
+}
+
+/// How a failed check counts: a refusal, unless what checks it failed or
+/// did not answer.
+fn refusal_or_fault(err: &IntegrationError) -> AttemptOutcome {
+    match err {
+        IntegrationError::Library(_)
+        | IntegrationError::Config(_)
+        | IntegrationError::RateLimited { .. }
+        | IntegrationError::Unavailable(_) => AttemptOutcome::NotChecked,
+        IntegrationError::Api { status, .. } if *status >= 500 => AttemptOutcome::NotChecked,
+        IntegrationError::Api { .. }
+        | IntegrationError::Other(_)
+        | IntegrationError::Message(_) => AttemptOutcome::Refused,
+    }
+}
+
 #[derive(Debug)]
 /// Handler error mapped to an HTTP status and `{ "error": ... }` JSON body.
 pub(super) struct PortalError {
@@ -2082,14 +2273,80 @@ pub(super) struct PortalError {
     status: StatusCode,
     /// Operator-facing error text (no structured code).
     message: String,
+    /// How long to wait before asking again, sent as `Retry-After`.
+    retry_after: Option<std::time::Duration>,
 }
 
 impl PortalError {
+    /// Builds a 429 for a client or account with too many refused sign-ins.
+    fn too_many(retry_after: std::time::Duration) -> Self {
+        let secs = retry_after.as_secs().max(1);
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            message: format!(
+                "Too many failed sign-in attempts. Try again in {secs} second{}.",
+                if secs == 1 { "" } else { "s" }
+            ),
+            retry_after: Some(retry_after),
+        }
+    }
+
+    /// The answer to a caller who has not signed in: what they can act on
+    /// as it is, and for a fault of the library a general message, with the
+    /// detail in the log.
+    ///
+    /// # Arguments
+    ///
+    /// * `route` - What was being done, for the log line.
+    /// * `err` - The failure.
+    fn before_sign_in(route: &'static str, err: IntegrationError) -> Self {
+        use bookclerk_library::LibraryError as E;
+        let err = match err {
+            IntegrationError::Library(err) => err,
+            other @ (IntegrationError::Message(_) | IntegrationError::RateLimited { .. }) => {
+                return other.into()
+            }
+            other @ (IntegrationError::Api { .. }
+            | IntegrationError::Config(_)
+            | IntegrationError::Unavailable(_)
+            | IntegrationError::Other(_)) => {
+                warn!(route, error = %other, "sign-in could not be completed");
+                return Self::bad("The library could not complete the sign-in. Try again.");
+            }
+        };
+        match err {
+            E::Unavailable(detail) => {
+                warn!(route, error = %detail, "sign-in could not be completed");
+                Self::unavailable("The library did not answer in time. Try again.")
+            }
+            // The ticket was used up between the check and the redeem.
+            E::Other(detail) if detail.to_string() == CLAIM_REFUSED => Self::bad(CLAIM_REFUSED),
+            err @ (E::Schema(_)
+            | E::Orm(_)
+            | E::Config(_)
+            | E::Io(_)
+            | E::OutcomeUnknown { .. }
+            | E::Other(_)) => {
+                warn!(route, error = %err, "sign-in could not be completed");
+                Self::bad("The library could not complete the sign-in. Try again.")
+            }
+            err @ (E::NotFound(_)
+            | E::LastAdministrator
+            | E::LastOwner
+            | E::InvalidEmail
+            | E::Conflict(_)
+            | E::Forbidden(_)
+            | E::Invalid(_)
+            | E::LimitExceeded(_)) => err.into(),
+        }
+    }
+
     /// Builds a 400 response for invalid input or a disabled/unknown source.
     pub(super) fn bad(msg: impl Into<String>) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
             message: msg.into(),
+            retry_after: None,
         }
     }
 
@@ -2098,6 +2355,7 @@ impl PortalError {
         Self {
             status: StatusCode::PAYLOAD_TOO_LARGE,
             message: format!("the body is at most {max} bytes"),
+            retry_after: None,
         }
     }
 
@@ -2106,6 +2364,7 @@ impl PortalError {
         Self {
             status: StatusCode::UNSUPPORTED_MEDIA_TYPE,
             message: "the body must be sent as application/json".into(),
+            retry_after: None,
         }
     }
 
@@ -2115,6 +2374,7 @@ impl PortalError {
         Self {
             status: StatusCode::FORBIDDEN,
             message: msg.into(),
+            retry_after: None,
         }
     }
 
@@ -2123,6 +2383,7 @@ impl PortalError {
         Self {
             status: StatusCode::UNAUTHORIZED,
             message: msg.into(),
+            retry_after: None,
         }
     }
 
@@ -2131,6 +2392,7 @@ impl PortalError {
         Self {
             status: StatusCode::CONFLICT,
             message: msg.into(),
+            retry_after: None,
         }
     }
 
@@ -2139,6 +2401,7 @@ impl PortalError {
         Self {
             status: StatusCode::SERVICE_UNAVAILABLE,
             message: msg.into(),
+            retry_after: None,
         }
     }
 }
@@ -2218,13 +2481,20 @@ pub struct OAuthStartUrl {
 
 impl IntoResponse for PortalError {
     fn into_response(self) -> Response {
-        (
+        let mut res = (
             self.status,
             Json(PortalErrorBody {
                 error: self.message,
             }),
         )
-            .into_response()
+            .into_response();
+        if let Some(retry_after) = self.retry_after {
+            res.headers_mut().insert(
+                header::RETRY_AFTER,
+                HeaderValue::from(retry_after.as_secs().max(1)),
+            );
+        }
+        res
     }
 }
 

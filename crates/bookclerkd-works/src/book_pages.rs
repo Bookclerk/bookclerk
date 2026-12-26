@@ -16,7 +16,7 @@ use bookclerk_library::ListedProduct;
 use serde::Serialize;
 
 use crate::api::AppState;
-use crate::entity_pages::{storefront_ids, work_visible};
+use crate::entity_pages::{caller_languages, storefront_ids, work_visible};
 use crate::http_error::ErrorMessage;
 use crate::library_works::{caller_scope, read_failed, WorksError};
 
@@ -159,17 +159,30 @@ pub(crate) async fn get_work_card(
             return Err(not_found());
         }
     }
+    // As the page that led here showed it: in the caller's language when the
+    // work is sold in one.
+    let languages = caller_languages(&state, &library, &headers, ROUTE).await;
     let card = bookclerk_discover::work_cards(
         &library,
         &one,
         &storefront_ids(&state).await,
         chrono::Utc::now(),
+        Some(&languages),
     )
     .await
     .map_err(|e| cards_failed(ROUTE, &e))?
     .remove(&one[0])
     .ok_or_else(not_found)?;
     let held = is_held(&library, &one[0], ROUTE).await?;
+    // The scope judged the work by all its listings; the card shown may be
+    // of fewer, so it is judged too.
+    if !held
+        && scope
+            .as_ref()
+            .is_some_and(|s| !s.admits_unheld(&card.unheld_item()))
+    {
+        return Err(not_found());
+    }
     Ok(answer(&state, &headers, (held, held), card).await)
 }
 

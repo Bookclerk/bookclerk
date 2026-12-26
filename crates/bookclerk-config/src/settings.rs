@@ -572,11 +572,14 @@ pub struct DaemonAuthConfig {
     pub enabled: bool,
     /// Browser session lifetime in hours after `POST /api/auth/login`.
     pub session_ttl_hours: u64,
-    /// Failed sign-in attempts before a lockout, counted per client IP across
-    /// the sign-in routes, and per account for password re-checks by a
-    /// signed-in user (elevation, password change, `current_password`).
+    /// Failed sign-in attempts before a lockout. Counted per client (an IPv4
+    /// address or an IPv6 `/64`), per account over all clients, and per
+    /// account for password re-checks by a signed-in user (elevation,
+    /// password change, `current_password`).
     pub login_max_failures: u32,
-    /// How long a client stays locked out after exceeding [`Self::login_max_failures`].
+    /// How long a lockout lasts, in seconds, after [`Self::login_max_failures`]
+    /// misses. An account's lockout doubles each time it is reached again,
+    /// up to an hour.
     pub login_lockout_secs: u64,
     /// When true, password login requires TOTP or the user must sign in with a passkey.
     #[serde(default)]

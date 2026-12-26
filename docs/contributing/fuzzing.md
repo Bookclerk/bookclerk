@@ -85,8 +85,8 @@ boundary extends it.
 | `content_coding`             | A compressed answer an origin sends a native plugin over the socket proxy: the `Content-Encoding` and the gzip, zlib or brotli body, decoded chunk by chunk as it streams in                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `bookclerk-plugin-sdk::http::content_coding::Decoder`                                                                                                                                                                                                                                                                                                                                                       |
 | `otlp_response`              | An OTLP/HTTP receiver's answer to an observability destination: the status, `Retry-After`, content type and the export response or error body, read into the outcome the host acts on. The TypeScript and Python SDKs replay the same seeds as shared vectors against their own readers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `bookclerk-plugin-sdk::otlp::otlp_outcome`                                                                                                                                                                                                                                                                                                                                                                  |
 | `notify_raise`               | A plugin's `NOTIFY.raise`: the `/notify/raise` JSON body and the Cap'n Proto raise, their type id, fields, patron id, link path, group key and alert                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `bookclerk-plugin-abi::notifications::check_raise_params`                                                                                                                                                                                                                                                                                                                                                   |
-| `ai_run_reply`               | A model plugin's reply to a run (vector count, length, finite values, revision and fallback indexes, against the run it answers) and its model listing                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `bookclerk-plugin-abi::ai::check_run_output`, `check_models`                                                                                                                                                                                                                                                                                                                                                |
-| `ai_run`                     | A plugin's `AI.run`: the `/ai/run` JSON body and the Cap'n Proto run, their model name and the input for one task                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-plugin-abi::ai::check_binding_run_params`                                                                                                                                                                                                                                                                                                                                                        |
+| `ai_run_reply`               | A model plugin's reply to a run (for text embeddings the vector count, length, finite values, revision and fallback indexes; for speech to text the text, revision, language, confidence and word times; each against the run it answers) and its model listing                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `bookclerk-plugin-abi::ai::check_run_output`, `check_models`                                                                                                                                                                                                                                                                                                                                                |
+| `ai_run`                     | A plugin's `AI.run`: the `/ai/run` JSON body and the Cap'n Proto run, their model name and the input for one task (texts to embed, or audio with its language and hints)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-plugin-abi::ai::check_binding_run_params`                                                                                                                                                                                                                                                                                                                                                        |
 | `bucket_request`             | A plugin's `[[buckets]]` calls: the `/bucket/*` JSON bodies and `get` / `put` queries, their keys and list prefixes, and the operator folder the host joins them to                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `bookclerk-workerd::granted_bucket`, `bookclerk-plugin-abi::bucket`                                                                                                                                                                                                                                                                                                                                         |
 | `metrics_data_point`         | A plugin's `[[metrics.datasets]]` writes: the `/metrics/write` JSON body, its blobs, doubles, index and base64 bytes, and the points a native guest's `writeDataPoints` call carries, against the per-point and per-invocation limits                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `bookclerk-workerd::granted_metrics`, `bookclerk-plugin-abi::metrics_datasets`                                                                                                                                                                                                                                                                                                                              |
 | `exponential_histogram`      | The doubles, blobs and sampling weights of a plugin's data points as the host aggregates them into explicit and exponential histograms: bucket budgets, merges and weighted counts                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `bookclerk-observability::exponential`, `bookclerk-observability::datasets`                                                                                                                                                                                                                                                                                                                                 |
@@ -325,7 +325,8 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   a string setting with `network` carries `default_port`, and a destination
   derived from a network setting's default has a host and a nonzero port.
   Only an observability store takes `data_points`, and a store never takes
-  `tail`. The consent scopes parse back from their names and cover every
+  `tail`, and a `[source_ids]` label is 1 to 64 lower-case letters, digits,
+  `-` or `_` and not reserved. The consent scopes parse back from their names and cover every
   event the manifest subscribes to and sends, once per publisher it names,
   with a reason for each required one. That oracle is
   `fuzz/oracles/plugin_scopes.rs`, replayed from
@@ -737,7 +738,7 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   `MAX_METADATA_GROUP_IDENTIFIERS` work and other identifiers and
   `MAX_METADATA_GROUP_EDITIONS` editions, each edition with a carrier the
   request allows, at least one identifier and no NaN or infinite
-  rating, and every identifier a trimmed value of 1 to 64 bytes with no
+  rating, and every identifier a trimmed value of 1 to 193 bytes with no
   control character. An accepted reply round-trips through the codec and
   is accepted again. The shared oracle is
   `fuzz/oracles/metadata_editions_reply.rs`, replayed from
@@ -1029,24 +1030,38 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   action is not `none`. An accepted raise round-trips through the codec and
   is accepted again. The shared oracle is `fuzz/oracles/notify_raise.rs`,
   replayed from `bookclerk-plugin-abi`.
-- **`ai_run_reply`**: byte 0 modulo 2 picks a reply to a run (0) or a model
-  listing (1). A run case carries the number of texts sent and the vector
+- **`ai_run_reply`**: byte 0 modulo 3 picks a reply to a text-embedding
+  run (0), a model listing (1) or a reply to a speech-to-text run (2). A
+  text-embedding case carries the number of texts sent and the vector
   length the model listed ahead of an `AiRunReply` message. The reply is
   accepted exactly when an independent restatement agrees: it names no
-  model, carries the listed vector length and revision, holds exactly one
-  vector of finite numbers per text, and its fallback indexes ascend
-  strictly inside the input. An accepted reply splits into that many
-  vectors, and packing them gives its bytes back. A listing is accepted
+  model, carries no speech output, carries the listed vector length and
+  revision, holds exactly one vector of finite numbers per text, and its
+  fallback indexes ascend strictly inside the input. An accepted reply
+  splits into that many vectors, and packing them gives its bytes back. A
+  speech-to-text case carries whether the model listed word times and the
+  length of the audio sent. Its reply is accepted exactly when it names no
+  model, carries no vectors, carries the listed revision, one line of text
+  of at most 16 KiB, a well-formed language and a confidence of at most
+  100 if it states them, and at most 1024 words: none unless the model
+  listed word times and the text is not empty, each of 1 to 128 bytes on
+  one line, ending no earlier than it starts and no later than the audio,
+  and starting no earlier than the word before it. A listing is accepted
   exactly when it has at most 64 models, each id once and well formed, with
-  a printable revision, well-formed languages listed once, a vector length
-  from 1 to 4096 and a token limit above zero. Both round-trip through the
+  a printable revision, well-formed languages listed once and, by task, a
+  vector length from 1 to 4096 with a token limit above zero, or an audio
+  limit from 1 to 60,000 milliseconds. All round-trip through the
   codec. The shared oracle is `fuzz/oracles/ai_run_reply.rs`, replayed from
   `bookclerk-plugin-abi`.
 - **`ai_run`**: byte 0 modulo 2 picks the bridge's JSON body (0) or a
   Cap'n Proto `AiRunParams` (1). The run is accepted exactly when an
   independent restatement agrees: a model name of at most 192 bytes that is
-  `@<plugin id>/<model id>` or `@library/text-embeddings`, and 1 to 64
-  texts, none empty and none over 16 KiB. An accepted name prints back as
+  `@<plugin id>/<model id>` or a task alias, and input for exactly one
+  task: 1 to 64 texts, none empty and none over 16 KiB, or 1 to 1,920,000
+  bytes of whole 16-bit samples with a well-formed language, if any, and at
+  most 64 hints of 1 to 128 bytes without control characters. A task alias
+  (`@library/text-embeddings`, `@library/speech-to-text`) must be the alias
+  of the input's task. An accepted name prints back as
   written, the same input under the bare model id passes the check the host
   runs before the model plugin sees it, and the run round-trips through the
   codec. The shared oracle is `fuzz/oracles/ai_run.rs`, replayed from
@@ -2985,6 +3000,39 @@ The tests and corpora live in `tools/catalog/` (see the
     key and a 64-byte signature in canonical base64url and whole numbers;
     it earns a token exactly when its time is within five minutes, its
     text's hash starts with 18 zero bits and its signature verifies.
+- **Key registration and signing headers** (`registrationFailure`,
+  `parseSignedHeaders` and `signedFailure` in `contributor.ts`). They
+  decide which key may contribute and whether a key vouches for a body.
+  - Test and corpus: `contributor.fuzz.test.ts`,
+    `corpus/register_request/`, `corpus/signed_headers/`.
+  - Oracle: `node:crypto` and an independent reading of the headers. A
+    registration passes exactly when its time is within five minutes, its
+    text's hash starts with 24 zero bits and its signature verifies.
+    Headers parse exactly when the key and signature are canonical
+    base64url of 32 and 64 bytes and the time is plain digits up to
+    2^53 - 1; they vouch for a body exactly when the time is within five
+    minutes and the signature over the address, key, time and the body's
+    SHA-256 verifies.
+- **Fingerprint offers** (`parseOfferRequest` in `fingerprint-offer.ts`).
+  It reads what a plugin says it holds, which decides what the catalog asks
+  it to upload and what the print is filed under.
+  - Test and corpus: `fingerprint-offer.fuzz.test.ts`,
+    `corpus/fingerprint_offer/`.
+  - Oracle: an independent reading of every accepted offer. One to eight
+    identifiers, each a fixed point of normalization, sorted and without
+    repeats; a part inside its count; a 32-byte digest in canonical
+    base64url; a hash count within the cap and a duration within ten
+    seconds of what the hashes span; subjects in one spelling. A body
+    yields one entry per offer it lists, a bad offer is refused in its
+    place, and bodies built only from valid values are accepted whole.
+- **Uploaded prints** (`parsePrint` in `prints.ts`). It reads the bytes of
+  a contributed fingerprint.
+  - Test and corpus: `prints.fuzz.test.ts`, `corpus/prints/` (hex).
+  - Oracle: an independent reading accepts exactly the same bodies (the
+    algorithm byte, then one to 3 million whole big-endian hashes) and
+    gives the same hashes, and `printBytes` spells them back to the same
+    bytes. The comparison of two prints matches a bit-by-bit count over
+    the same alignments.
 - **Resumable gzip decoder** (`inflateRange`, `gzipHeader` and
   `checkGzipTrailer` in `inflate.ts`). It decodes the Open Library dumps a
   byte range at a time.
