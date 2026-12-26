@@ -144,6 +144,7 @@ test("describe declares what the store does natively", async () => {
     "storage.copy",
     "storage.translateKeys",
     "storage.conditionalWrite",
+    "storage.deleteIfMatch",
     "storage.changes",
   ]) {
     assert.ok(described.rpcFeatures?.includes(feature), feature);
@@ -258,6 +259,142 @@ test("a probe that cannot write its scratch object fails the write and is asked 
   assert.equal(new TextDecoder().decode(s3.objects.get("library/c")?.data), "one");
 });
 
+/** Requests the fake saw for the delete probe's scratch objects. */
+const deleteProbes = () =>
+  s3.s3Requests().filter((r) => r.url.pathname.includes("/.bookclerk-probe/delete-"));
+
+test("Amazon S3 deletes only the listed version, without a probe", async () => {
+  const dest = destinationFrom(env(), s3.fetch);
+  await dest.put("drop/a.m4b", stream(bytes("one")), {});
+  const listed = (await dest.list({ prefix: "drop/" })).objects[0]?.etag ?? "";
+  // An upload that lands after every check the guest could make, as the
+  // delete reaches the service.
+  s3.beforeDelete = (key) => {
+    s3.beforeDelete = null;
+    s3.store(key, bytes("newer upload"));
+  };
+  await rejectsWith(dest.deleteIfMatch("drop/a.m4b", listed), "conflict", /kept/);
+  assert.equal(
+    new TextDecoder().decode(s3.objects.get("library/drop/a.m4b")?.data),
+    "newer upload",
+  );
+  const sent = s3.s3Requests().find((r) => r.method === "DELETE");
+  assert.equal(sent?.headers["if-match"], listed, "the service decides the condition");
+  const now = s3.objects.get("library/drop/a.m4b")?.etag ?? "";
+  await dest.deleteIfMatch("drop/a.m4b", now);
+  assert.equal(s3.objects.size, 0);
+  await dest.deleteIfMatch("drop/a.m4b", now);
+  assert.equal(deleteProbes().length, 0);
+});
+
+test("a delete whose reply was lost still counts as done", async () => {
+  const dest = destinationFrom(env(), async (input, init) => {
+    const reply = await s3.fetch(input, init);
+    if (init.method === "DELETE" && !lost) {
+      lost = true;
+      return new Response(null, { status: 503 });
+    }
+    return reply;
+  });
+  let lost = false;
+  await dest.put("a", stream(bytes("one")), {});
+  await dest.deleteIfMatch("a", s3.objects.get("library/a")?.etag ?? "");
+  assert.equal(lost, true);
+  assert.equal(s3.objects.has("library/a"), false);
+});
+
+test("only one plain ETag may condition a delete", async () => {
+  const dest = destinationFrom(env(), s3.fetch);
+  const kept = s3.store("library/a", bytes("one"));
+  s3.store("library/b", bytes("two"));
+  for (const etag of ["", 'W/"x"', `"x", ${kept.etag}`, '"a\nb"']) {
+    await rejectsWith(dest.deleteIfMatch("a", etag), "invalid_params");
+  }
+  // A star is sent as the ETag `"*"`, never as "any version".
+  await rejectsWith(dest.deleteIfMatch("a", "*"), "conflict");
+  assert.equal(s3.objects.has("library/a"), true);
+});
+
+test("a refused delete reports why and keeps the object", async () => {
+  const dest = destinationFrom(env(), s3.fetch);
+  const { etag } = s3.store("library/a", bytes("one"));
+  s3.failures.push(403);
+  await rejectsWith(dest.deleteIfMatch("a", etag), "forbidden");
+  assert.equal(s3.objects.has("library/a"), true);
+});
+
+test("a compatible store that enforces delete conditions is trusted after one probe", async () => {
+  const dest = destinationFrom(env({ endpoint: CUSTOM }), s3.fetch);
+  const { etag } = s3.store("library/a", bytes("one"));
+  await rejectsWith(dest.deleteIfMatch("a", '"stale"'), "conflict");
+  assert.ok(deleteProbes().length > 0, "the probe ran");
+  s3.seen.length = 0;
+  await dest.deleteIfMatch("a", etag);
+  assert.equal(deleteProbes().length, 0, "the answer is kept");
+  assert.equal(s3.objects.size, 0, "the probe cleans up");
+});
+
+test("a compatible store that ignores delete conditions never sees the delete", async () => {
+  s3.ignoreDeleteConditions = true;
+  const dest = destinationFrom(env({ endpoint: CUSTOM }), s3.fetch);
+  const { etag } = s3.store("library/a", bytes("one"));
+  await rejectsWith(dest.deleteIfMatch("a", etag), "unsupported", /If-Match/);
+  await rejectsWith(dest.deleteIfMatch("a", etag), "unsupported");
+  assert.deepEqual([...s3.objects.keys()], ["library/a"]);
+});
+
+test("a store that refuses every conditioned delete is not trusted", async () => {
+  // Answers 412 whatever the ETag is, so a matching delete would never work.
+  const dest = destinationFrom(env({ endpoint: CUSTOM }), (input, init) =>
+    init.method === "DELETE" && new Headers(init.headers).has("if-match")
+      ? Promise.resolve(new Response(null, { status: 412 }))
+      : s3.fetch(input, init),
+  );
+  const { etag } = s3.store("library/a", bytes("one"));
+  await rejectsWith(dest.deleteIfMatch("a", etag), "unsupported");
+});
+
+test("a store that answers 412 but deletes anyway is not trusted", async () => {
+  s3.ignoreDeleteConditions = true;
+  const dest = destinationFrom(env({ endpoint: CUSTOM }), async (input, init) => {
+    const reply = await s3.fetch(input, init);
+    return init.method === "DELETE" ? new Response(null, { status: 412 }) : reply;
+  });
+  const { etag } = s3.store("library/a", bytes("one"));
+  await rejectsWith(dest.deleteIfMatch("a", etag), "unsupported");
+  assert.equal(s3.objects.has("library/a"), true);
+});
+
+test("a delete probe that could not finish is asked again", async () => {
+  const dest = destinationFrom(env({ endpoint: CUSTOM }), s3.fetch);
+  const { etag } = s3.store("library/a", bytes("one"));
+  s3.failures.push(403);
+  await rejectsWith(dest.deleteIfMatch("a", etag), "forbidden");
+  let busy = true;
+  const flaky = destinationFrom(env({ endpoint: CUSTOM }), (input, init) => {
+    if (busy && init.method === "DELETE" && new Headers(init.headers).has("if-match")) {
+      busy = false;
+      return Promise.resolve(new Response(null, { status: 503 }));
+    }
+    return s3.fetch(input, init);
+  });
+  await rejectsWith(flaky.deleteIfMatch("a", etag), "unavailable");
+  await flaky.deleteIfMatch("a", etag);
+  await dest.deleteIfMatch("a", etag);
+  assert.equal(s3.objects.size, 0);
+});
+
+test("a version-checked delete drops only that version's digest record", async () => {
+  const dest = destinationFrom(env(), s3.fetch);
+  const { etag } = s3.store("library/a", bytes("one"));
+  const record = (of: string) =>
+    `library/a.bookclerk-integrity/${Buffer.from(of).toString("hex")}.json`;
+  s3.store(record(etag), bytes("{}"));
+  s3.store(record('"other"'), bytes("{}"));
+  await dest.deleteIfMatch("a", etag);
+  assert.deepEqual([...s3.objects.keys()], [record('"other"')]);
+});
+
 test("a staged write commits through the storage entrypoint", async (t) => {
   t.mock.method(globalThis, "fetch", (input: string, init: RequestInit) => s3.fetch(input, init));
   const storage = new Storage({} as never, env() as never);
@@ -279,6 +416,9 @@ test("a staged write commits through the storage entrypoint", async (t) => {
   assert.equal(await new Response((await storage.get("book/a.m4b")).body).text(), "audio");
   assert.equal((await storage.copy("book/a.m4b", "b")).bytesCopied, 5);
   await storage.delete("b");
+  await storage.put("d", stream(bytes("gone")), {});
+  await storage.deleteIfMatch("d", s3.objects.get("library/d")?.etag ?? "");
+  assert.equal(s3.objects.has("library/d"), false);
   await storage.put("s", stream(bytes("x")), { commitToken: "t", stageOnly: true });
   await storage.abortStage("s", "t");
   assert.deepEqual(await storage.translateKeys(["a"]), ["a"]);

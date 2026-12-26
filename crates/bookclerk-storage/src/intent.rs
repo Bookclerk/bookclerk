@@ -38,7 +38,9 @@ pub struct StorageCapabilities {
     /// [`StorageBackend::delete_if_match`].
     #[serde(default)]
     pub conditioned_move: bool,
-    /// A provider-enforced deletion of one listed identity.
+    /// A provider-enforced deletion of one listed identity. A plugin
+    /// declares it for every instance, so one whose service turns out not to
+    /// enforce it answers `Unsupported`; [`enforces_delete_if_match`] asks.
     #[serde(default)]
     pub delete_if_match: bool,
     /// Batch deletes ([`StorageBackend::delete_many`]).
@@ -290,6 +292,45 @@ pub async fn fallback_move<B: StorageBackend + ?Sized>(
         atomic: false,
         already_moved: false,
     })
+}
+
+/// Asks whether `backend` really can delete one listed identity.
+///
+/// The capability is declared per plugin, but whether the service enforces
+/// the condition can depend on the instance (an S3-compatible endpoint may
+/// ignore `If-Match` on a delete). This deletes a random key that never
+/// existed, so nothing is removed whatever the answer; the backend answers
+/// [`StorageError::Unsupported`] when it cannot enforce the identity. Ask
+/// before a copy that only makes sense if the source can then be removed.
+///
+/// # Arguments
+///
+/// * `backend` - The storage to ask.
+/// * `prefix` - The key prefix the caller works under (empty or ending in
+///   `/`); the asked key is in its hidden `.bookclerk-probe/` folder.
+///
+/// # Errors
+///
+/// Returns the backend's error when it could not find out, such as an
+/// outage or a refused credential; ask again later.
+pub async fn enforces_delete_if_match<B: StorageBackend + ?Sized>(
+    backend: &B,
+    prefix: &str,
+) -> Result<bool> {
+    if !backend.capabilities().delete_if_match {
+        return Ok(false);
+    }
+    let key = format!("{prefix}.bookclerk-probe/absent-{}", uuid::Uuid::new_v4());
+    match backend.delete_if_match(&key, "bookclerk-probe").await {
+        // However a backend treats a missing key or a foreign identity, it
+        // got as far as judging them.
+        Ok(())
+        | Err(
+            StorageError::NotFound(_) | StorageError::Conflict(_) | StorageError::InvalidKey(_),
+        ) => Ok(true),
+        Err(StorageError::Unsupported(_)) => Ok(false),
+        Err(err) => Err(err),
+    }
 }
 
 /// True when two probes of one key describe the same stored object as far as
@@ -761,6 +802,98 @@ mod tests {
         assert!(matches!(err, StorageError::Conflict(_)), "{err}");
         assert_eq!(b.get("a").await.unwrap(), Bytes::from_static(b"rewritten"));
         assert_eq!(b.get("b").await.unwrap(), Bytes::from_static(b"1"));
+    }
+
+    /// A backend that answers every version-checked delete the same way.
+    #[derive(Clone)]
+    struct AnswersDeletes(LocalFsBackend, bool, fn() -> Result<()>);
+
+    #[async_trait::async_trait]
+    impl StorageBackend for AnswersDeletes {
+        fn name(&self) -> &'static str {
+            "answers-deletes"
+        }
+        fn capabilities(&self) -> StorageCapabilities {
+            StorageCapabilities {
+                delete_if_match: self.1,
+                ..StorageCapabilities::default()
+            }
+        }
+        fn clone_box(&self) -> Box<dyn StorageBackend> {
+            Box::new(self.clone())
+        }
+        async fn put(&self, key: &str, data: Bytes, meta: crate::ObjectMeta) -> Result<()> {
+            self.0.put(key, data, meta).await
+        }
+        async fn get(&self, key: &str) -> Result<Bytes> {
+            self.0.get(key).await
+        }
+        async fn exists(&self, key: &str) -> Result<bool> {
+            self.0.exists(key).await
+        }
+        async fn probe(&self, key: &str) -> Result<ObjectProbe> {
+            self.0.probe(key).await
+        }
+        async fn copy(&self, from: &str, to: &str) -> Result<()> {
+            self.0.copy(from, to).await
+        }
+        async fn delete(&self, key: &str) -> Result<()> {
+            panic!("asking must not delete {key} by name");
+        }
+        async fn delete_if_match(&self, key: &str, _: &str) -> Result<()> {
+            assert!(key.starts_with("drop/.bookclerk-probe/"), "{key}");
+            (self.2)()
+        }
+        async fn list_page(
+            &self,
+            prefix: &str,
+            cursor: Option<&str>,
+            limit: u32,
+        ) -> Result<ListPage> {
+            self.0.list_page(prefix, cursor, limit).await
+        }
+        async fn get_stream(
+            &self,
+            key: &str,
+            range: Option<crate::ByteRange>,
+        ) -> Result<(
+            ObjectProbe,
+            std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
+        )> {
+            self.0.get_stream(key, range).await
+        }
+        async fn put_stream(
+            &self,
+            key: &str,
+            body: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
+            meta: crate::ObjectMeta,
+        ) -> Result<PutStreamResult> {
+            self.0.put_stream(key, body, meta).await
+        }
+    }
+
+    #[tokio::test]
+    async fn asking_for_a_version_checked_delete_tells_unsupported_from_an_outage() {
+        let (_dir, local) = backend().await;
+        let ask = |declared, answer| {
+            let backend = AnswersDeletes(local.clone(), declared, answer);
+            async move { enforces_delete_if_match(&backend, "drop/").await }
+        };
+        assert!(!ask(false, || Ok(())).await.unwrap(), "not declared");
+        assert!(ask(true, || Ok(())).await.unwrap());
+        assert!(ask(true, || Err(StorageError::NotFound("k".into())))
+            .await
+            .unwrap());
+        assert!(ask(true, || Err(StorageError::Conflict("k".into())))
+            .await
+            .unwrap());
+        assert!(!ask(true, || Err(StorageError::Unsupported("k".into())))
+            .await
+            .unwrap());
+        assert!(ask(true, || Err(StorageError::Remote("down".into())))
+            .await
+            .is_err());
+        assert!(enforces_delete_if_match(&local, "drop/").await.unwrap());
     }
 
     #[tokio::test]

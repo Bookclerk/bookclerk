@@ -6908,6 +6908,9 @@ impl PluginStorage {
             PluginError::Abi { code, message, .. } if code == "conflict" => {
                 StorageError::Conflict(message)
             }
+            PluginError::Abi { code, message, .. } if code == "unsupported" => {
+                StorageError::Unsupported(message)
+            }
             PluginError::Abi { message, .. } if message.starts_with("integrity:") => {
                 StorageError::Integrity(message)
             }

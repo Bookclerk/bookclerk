@@ -122,6 +122,7 @@ pub(crate) fn storage_error_from_abi(err: &bookclerk_plugin_sdk::PluginError) ->
     match err.wire_str() {
         "not_found" => StorageError::NotFound(message),
         "conflict" => StorageError::Conflict(message),
+        "unsupported" => StorageError::Unsupported(message),
         "payload_too_large" => StorageError::PayloadTooLarge(message),
         "invalid_cursor" => StorageError::InvalidCursor(message),
         "invalid_params" => StorageError::InvalidKey(message),
@@ -521,6 +522,7 @@ mod tests {
             (PluginErrorCode::PayloadTooLarge, "payload_too_large"),
             (PluginErrorCode::InvalidCursor, "invalid_cursor"),
             (PluginErrorCode::InvalidParams, "invalid_params"),
+            (PluginErrorCode::Unsupported, "unsupported"),
             (PluginErrorCode::Internal, "internal"),
         ];
         for (code, wire) in cases {
@@ -529,6 +531,7 @@ mod tests {
                 "payload_too_large" => matches!(mapped, StorageError::PayloadTooLarge(_)),
                 "invalid_cursor" => matches!(mapped, StorageError::InvalidCursor(_)),
                 "invalid_params" => matches!(mapped, StorageError::InvalidKey(_)),
+                "unsupported" => matches!(mapped, StorageError::Unsupported(_)),
                 _ => matches!(mapped, StorageError::Other(_)),
             };
             assert!(ok, "{wire}");

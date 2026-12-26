@@ -175,6 +175,13 @@ export class FakeS3 {
   instanceCredentials: Record<string, unknown> = {};
   /** The ECS authorization token required, or `null`. */
   ecsToken: string | null = null;
+  /**
+   * Whether `DELETE` ignores `If-Match`, as many S3-compatible stores do
+   * even when they enforce write conditions.
+   */
+  ignoreDeleteConditions = false;
+  /** Runs as a `DELETE` of a full key arrives, before it is judged. */
+  beforeDelete: ((fullKey: string) => void) | null = null;
   /** Upload ids handed out. */
   #nextUpload = 1;
   /** Clock for modification times. */
@@ -497,6 +504,12 @@ export class FakeS3 {
         return new Response(null, { status: 200, headers: { etag: object.etag } });
       }
       case "DELETE":
+        this.beforeDelete?.(key);
+        if (!this.ignoreDeleteConditions && headers["if-match"] !== undefined) {
+          const now = this.objects.get(key);
+          if (now === undefined) return s3Error(404, "NoSuchKey");
+          if (now.etag !== headers["if-match"]) return s3Error(412, "PreconditionFailed");
+        }
         this.objects.delete(key);
         return new Response(null, { status: 204 });
       default:

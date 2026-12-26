@@ -9,6 +9,7 @@
 
 import {
   FEATURE_SCALAR_LIMITS,
+  FEATURE_STORAGE_DELETE_IF_MATCH,
   FEATURE_STREAMS,
   ObjectStoreDestination,
   PluginError,
@@ -27,9 +28,14 @@ import {
   type Fetcher,
 } from "@bookclerk/bucket-store/store";
 
-/** What every S3 destination does natively, whatever its settings. */
+/**
+ * What every S3 destination does natively, whatever its settings. The
+ * version-checked delete is declared for all of them and answers
+ * `unsupported` on an endpoint found not to enforce it.
+ */
 export const RPC_FEATURES: string[] = [
   FEATURE_SCALAR_LIMITS,
+  FEATURE_STORAGE_DELETE_IF_MATCH,
   FEATURE_STREAMS,
   ...ObjectStoreDestination.features({ conditionalWrites: "atomic" }, { changes: true }),
 ];
@@ -163,6 +169,7 @@ export function destinationFrom(env: Env, fetcher: Fetcher = isolateFetch): Obje
         // Amazon S3 enforces write conditions; a compatible store is
         // checked first, since some accept the headers and ignore them.
         conditions: endpoint.custom ? "probe" : "enforced",
+        deleteConditions: endpoint.custom ? "probe" : "enforced",
         label: "S3",
         allowHttp: endpoint.custom,
       },

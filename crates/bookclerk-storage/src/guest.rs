@@ -40,6 +40,7 @@ pub fn plugin_error(err: StorageError) -> PluginError {
         StorageError::PayloadTooLarge(msg) => PluginError::payload_too_large(msg),
         StorageError::InvalidCursor(msg) => PluginError::invalid_cursor(msg),
         StorageError::Conflict(msg) => PluginError::conflict(msg),
+        StorageError::Unsupported(msg) => PluginError::unsupported(msg),
         StorageError::Integrity(msg) => PluginError::internal(format!("integrity: {msg}")),
         StorageError::Io(err) => PluginError::internal(err.to_string()),
         StorageError::S3(msg) | StorageError::Remote(msg) => PluginError::internal(msg),
