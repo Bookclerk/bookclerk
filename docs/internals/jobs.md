@@ -1209,6 +1209,7 @@ refused before it deletes anything.
 | `maintenance.kv` | Expired plugin KV rows (already read as missing) |
 | `maintenance.sessions` | Expired operator sessions, OIDC RP states, WebAuthn challenges |
 | `maintenance.records` | Expired credentials and spent tokens, finished uploads, abandoned scan inventories, old audit rows (windows below), chapter lists nothing names, then expired replay receipts |
+| `maintenance.entities` | Joins people, series and books held in several rows that turned out to be one ([Series and contributor identity](../adr/entity-identity.md)); a library scan that brought titles runs it too |
 
 The `maintenance.records` windows are fixed in
 `crates/bookclerk-library/src/store/retention.rs`, not configured. Each is longer than

@@ -22,6 +22,7 @@ use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, Quer
 use super::keyset::after_key;
 use super::library_index::held_works_in_scope;
 use super::library_model::find_chunked_paged;
+use super::series_books::{entries_by_work, of_held_recordings};
 use super::store_entities::{StoreEntityKey, StoreEntityKindKey, StoreEntityProfile};
 use super::LibraryStore;
 use crate::entities::{
@@ -105,10 +106,27 @@ pub struct EntityStoreText {
 pub struct SeriesEntryRow {
     /// The entry's work.
     pub work_id: String,
+    /// The languages whose recordings of the work the series lists; an
+    /// empty one stands for every language.
+    pub languages: BTreeSet<String>,
     /// Its position as the stores give it (`1`, `2.5`, `Prequel`).
     pub position: Option<String>,
     /// That position as a number, when it reads as one.
     pub sort_position: Option<f64>,
+}
+
+impl SeriesEntryRow {
+    /// Whether the series lists the recordings of the work in `language`.
+    ///
+    /// # Arguments
+    ///
+    /// * `language` - The recordings' language; `None` when it is unknown,
+    ///   which every series may list.
+    #[must_use]
+    pub fn covers(&self, language: Option<&str>) -> bool {
+        self.languages.contains("")
+            || language.is_none_or(|language| self.languages.contains(language))
+    }
 }
 
 /// What a series page reads.
@@ -322,7 +340,7 @@ const CREDIT_LEVELS: [&str; 3] = ["work", "expression", "edition"];
 
 /// The rows ordered by reading position: numbered ones by number, then
 /// the rest; ties by work id.
-fn reading_order(a: &SeriesEntryRow, b: &SeriesEntryRow) -> std::cmp::Ordering {
+pub(super) fn reading_order(a: &SeriesEntryRow, b: &SeriesEntryRow) -> std::cmp::Ordering {
     match (a.sort_position, b.sort_position) {
         (Some(x), Some(y)) => x.total_cmp(&y),
         (Some(_), None) => std::cmp::Ordering::Less,
@@ -419,20 +437,21 @@ impl LibraryStore {
             return Ok(None);
         };
         let one = [series.id.clone()];
-        let mut entries: Vec<SeriesEntryRow> =
-            find_chunked_paged(self, &one, &[series_entries::Column::WorkId], |chunk| {
-                series_entries::Entity::find()
-                    .filter(series_entries::Column::SeriesId.is_in(chunk.iter().cloned()))
-            })
-            .await?
-            .into_iter()
-            .map(|e| SeriesEntryRow {
-                work_id: e.work_id,
-                position: e.position,
-                sort_position: e.sort_position,
-            })
-            .collect();
-        entries.sort_by(reading_order);
+        let entries = entries_by_work(
+            find_chunked_paged(
+                self,
+                &one,
+                &[
+                    series_entries::Column::WorkId,
+                    series_entries::Column::Language,
+                ],
+                |chunk| {
+                    series_entries::Entity::find()
+                        .filter(series_entries::Column::SeriesId.is_in(chunk.iter().cloned()))
+                },
+            )
+            .await?,
+        );
         let keys: Vec<StoreEntityKey> = find_chunked_paged(
             self,
             &one,
@@ -775,6 +794,15 @@ impl LibraryStore {
 
     /// The series of `work_ids`, each with the works of the list it has.
     ///
+    /// A work shows the series of the recordings the library holds of it.
+    ///
+    /// # Arguments
+    ///
+    /// * `work_ids` - The works.
+    /// * `languages` - The languages the reader wants. Of a work the library
+    ///   does not hold but knows in one of them, only the series of those
+    ///   recordings are given. `None` gives the series of all of them.
+    ///
     /// # Returns
     ///
     /// The series by name, then id.
@@ -782,22 +810,13 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error.
-    pub async fn series_of_works(&self, work_ids: &[String]) -> Result<Vec<EntityWorks>> {
+    pub async fn series_of_works(
+        &self,
+        work_ids: &[String],
+        languages: Option<&BTreeSet<String>>,
+    ) -> Result<Vec<EntityWorks>> {
         let mut works_of: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for entry in find_chunked_paged(
-            self,
-            work_ids,
-            &[
-                series_entries::Column::SeriesId,
-                series_entries::Column::WorkId,
-            ],
-            |chunk| {
-                series_entries::Entity::find()
-                    .filter(series_entries::Column::WorkId.is_in(chunk.iter().cloned()))
-            },
-        )
-        .await?
-        {
+        for entry in self.series_rows_in(work_ids, languages).await? {
             works_of
                 .entry(entry.series_id)
                 .or_default()
@@ -920,13 +939,14 @@ impl LibraryStore {
         &self,
         series_ids: &[String],
     ) -> Result<BTreeMap<String, Vec<String>>> {
-        let mut entries: BTreeMap<String, Vec<SeriesEntryRow>> = BTreeMap::new();
+        let mut entries: BTreeMap<String, Vec<series_entries::Model>> = BTreeMap::new();
         for entry in find_chunked_paged(
             self,
             series_ids,
             &[
                 series_entries::Column::SeriesId,
                 series_entries::Column::WorkId,
+                series_entries::Column::Language,
             ],
             |chunk| {
                 series_entries::Entity::find()
@@ -936,23 +956,16 @@ impl LibraryStore {
         .await?
         {
             entries
-                .entry(entry.series_id)
+                .entry(entry.series_id.clone())
                 .or_default()
-                .push(SeriesEntryRow {
-                    work_id: entry.work_id,
-                    position: entry.position,
-                    sort_position: entry.sort_position,
-                });
+                .push(entry);
         }
         Ok(entries
             .into_iter()
-            .map(|(id, mut entries)| {
-                entries.sort_by(reading_order);
-                let mut seen = BTreeSet::new();
-                let works = entries
+            .map(|(id, rows)| {
+                let works = entries_by_work(rows)
                     .into_iter()
                     .map(|entry| entry.work_id)
-                    .filter(|work| seen.insert(work.clone()))
                     .collect();
                 (id, works)
             })
@@ -1272,6 +1285,7 @@ impl LibraryStore {
                     &[
                         series_entries::Column::SeriesId,
                         series_entries::Column::WorkId,
+                        series_entries::Column::Language,
                     ],
                     |chunk| {
                         series_entries::Entity::find()
@@ -1280,6 +1294,7 @@ impl LibraryStore {
                                 series_entries::Column::WorkId
                                     .in_subquery(held_works_in_scope(scope)),
                             )
+                            .filter(of_held_recordings())
                     },
                 )
                 .await?
@@ -1407,11 +1422,12 @@ fn series_of_held(scope: Option<&WorkScope>) -> SelectStatement {
         .column(series_entries::Column::SeriesId)
         .from(series_entries::Entity)
         .and_where(series_entries::Column::WorkId.in_subquery(held_works_in_scope(scope)))
+        .cond_where(of_held_recordings())
         .to_owned()
 }
 
 /// The recordings with a listing somebody holds, as a subquery.
-fn held_recordings() -> SelectStatement {
+pub(super) fn held_recordings() -> SelectStatement {
     let held_listings = Query::select()
         .column(holdings::Column::ListingId)
         .from(holdings::Entity)

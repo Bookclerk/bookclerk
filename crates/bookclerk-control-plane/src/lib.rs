@@ -287,8 +287,8 @@ pub use keeper::{
 pub use leases::{
     acquire_lease, acquire_lease_on, list_leases, load_lease, load_lease_on, release_lease,
     release_lease_on, renew_lease, renew_lease_on, LeaseFence, LibraryLease, SingletonDuty,
-    EVENT_RETENTION_LEASE, JOB_RETENTION_LEASE, KV_EXPIRY_LEASE, MIGRATION_LEASE,
-    RECORD_RETENTION_LEASE, SESSION_EXPIRY_LEASE,
+    ENTITY_RECONCILE_LEASE, EVENT_RETENTION_LEASE, JOB_RETENTION_LEASE, KV_EXPIRY_LEASE,
+    MIGRATION_LEASE, RECORD_RETENTION_LEASE, SESSION_EXPIRY_LEASE,
 };
 pub use library_links::{
     decode_spki_pin, join_cycle, join_overflows_ancestry, leave_library_link, library_ancestry,

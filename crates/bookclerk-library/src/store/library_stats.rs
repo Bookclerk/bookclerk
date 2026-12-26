@@ -15,11 +15,12 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use super::library_index::{held_works_in_scope, WorkFacet, WorkScope};
 use super::library_model::find_chunked_paged;
 use super::playback::PlaybackMs;
+use super::series_books::of_held_recordings;
 use super::{parse_dt, LibraryStore};
 use crate::entities::{
     editions, expressions, library_work_facets, library_work_rows, playback_furthest,
     edition_progress,
-    playback_sessions, series, series_entries, user_reviews, user_title_state,
+    playback_sessions, series_entries, user_reviews, user_title_state,
 };
 use crate::error::{LibraryError, Result};
 use crate::store_support::paging::{in_chunk, read_shrinking_with_tail, result_page};
@@ -47,21 +48,6 @@ pub struct WorkFacetValue {
     pub key: String,
     /// The value as shown.
     pub value: String,
-}
-
-/// A series the library holds part of.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SeriesShelf {
-    /// The series.
-    pub series_id: String,
-    /// Its name.
-    pub name: String,
-    /// A held work of it.
-    pub work_id: String,
-    /// How many of its works the library holds.
-    pub held: u64,
-    /// How many works it is known to have.
-    pub known: u64,
 }
 
 /// The stars one patron gave one work. They are the patron's own: a reader
@@ -139,19 +125,17 @@ struct PublishedRow {
     published_at: String,
 }
 
-/// How many works of one series a read counted.
+/// How many entries of one series a read counted.
 #[derive(Debug, sea_orm::FromQueryResult)]
-struct SeriesCount {
+struct EntryCount {
     /// The series.
     key: String,
-    /// The first of the counted works, by id.
-    work_id: String,
     /// How many there are.
-    works: i64,
+    entries: i64,
 }
 
 /// A row that is read in the order of one text column.
-trait Keyed: sea_orm::FromQueryResult + Send + Sync {
+pub(super) trait Keyed: sea_orm::FromQueryResult + Send + Sync {
     /// The column's value.
     fn key(&self) -> &str;
 }
@@ -168,7 +152,7 @@ impl Keyed for PublishedRow {
     }
 }
 
-impl Keyed for SeriesCount {
+impl Keyed for EntryCount {
     fn key(&self) -> &str {
         &self.key
     }
@@ -186,7 +170,11 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the read error.
-    async fn read_by_key<E, T>(&self, select: sea_orm::Select<E>, key: E::Column) -> Result<Vec<T>>
+    pub(super) async fn read_by_key<E, T>(
+        &self,
+        select: sea_orm::Select<E>,
+        key: E::Column,
+    ) -> Result<Vec<T>>
     where
         E: EntityTrait,
         T: Keyed,
@@ -307,84 +295,60 @@ impl LibraryStore {
         )
     }
 
-    /// The series the library holds some works of but not all, the most
-    /// nearly complete first.
+    /// The series the library holds some entries of but not all, those
+    /// that lack fewest first.
+    ///
+    /// Entries are not books: two of them can be one book
+    /// ([`super::SeriesBooks::count`]), so a series here may prove complete.
     ///
     /// # Arguments
     ///
     /// * `scope` - What the reader may see; `None` for all of it. Only
     ///   works inside it count as held.
-    /// * `most` - How many to return.
+    ///
+    /// # Returns
+    ///
+    /// The series' ids.
     ///
     /// # Errors
     ///
     /// Returns the read error.
-    pub async fn series_to_finish(
-        &self,
-        scope: Option<&WorkScope>,
-        most: usize,
-    ) -> Result<Vec<SeriesShelf>> {
+    pub async fn series_begun(&self, scope: Option<&WorkScope>) -> Result<Vec<String>> {
         use series_entries::Column as S;
         self.ensure_scope_keys(scope).await?;
         let counted = || {
             series_entries::Entity::find()
                 .select_only()
                 .column_as(S::SeriesId, "key")
-                .column_as(S::WorkId.min(), "work_id")
-                .column_as(S::WorkId.count(), "works")
+                .column_as(S::WorkId.count(), "entries")
                 .group_by(S::SeriesId)
         };
-        let held: Vec<SeriesCount> = self
+        let held: Vec<EntryCount> = self
             .read_by_key(
-                counted().filter(S::WorkId.in_subquery(held_works_in_scope(scope))),
+                counted()
+                    .filter(S::WorkId.in_subquery(held_works_in_scope(scope)))
+                    .filter(of_held_recordings()),
                 S::SeriesId,
             )
             .await?;
         let known: BTreeMap<String, i64> = self
-            .read_by_key::<_, SeriesCount>(
+            .read_by_key::<_, EntryCount>(
                 counted().having(Expr::col(S::WorkId).count().gt(1)),
                 S::SeriesId,
             )
             .await?
             .into_iter()
-            .map(|row| (row.key, row.works))
+            .map(|row| (row.key, row.entries))
             .collect();
-        let count = |works: i64| u64::try_from(works).unwrap_or(0);
-        let mut open: Vec<SeriesShelf> = held
+        let mut begun: Vec<(i64, i64, String)> = held
             .into_iter()
             .filter_map(|row| {
                 let known = *known.get(&row.key)?;
-                (row.works < known).then(|| SeriesShelf {
-                    series_id: row.key,
-                    name: String::new(),
-                    work_id: row.work_id,
-                    held: count(row.works),
-                    known: count(known),
-                })
+                (row.entries < known).then_some((known - row.entries, -row.entries, row.key))
             })
             .collect();
-        open.sort_by(|a, b| {
-            (a.known - a.held, b.held, &a.series_id).cmp(&(b.known - b.held, a.held, &b.series_id))
-        });
-        open.truncate(most);
-        let ids: Vec<String> = open.iter().map(|series| series.series_id.clone()).collect();
-        let names: BTreeMap<String, String> =
-            find_chunked_paged(self, &ids, &[series::Column::Id], |chunk| {
-                series::Entity::find().filter(series::Column::Id.is_in(chunk.iter().cloned()))
-            })
-            .await?
-            .into_iter()
-            .map(|row| (row.id, row.name))
-            .collect();
-        Ok(open
-            .into_iter()
-            .filter_map(|shelf| {
-                Some(SeriesShelf {
-                    name: names.get(&shelf.series_id)?.clone(),
-                    ..shelf
-                })
-            })
-            .collect())
+        begun.sort();
+        Ok(begun.into_iter().map(|(_, _, id)| id).collect())
     }
 
     /// The sessions patrons are listening in now, the latest of each.

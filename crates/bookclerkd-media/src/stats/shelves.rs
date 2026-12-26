@@ -14,6 +14,8 @@ use bookclerkd_core::plugin_names::{store_id_of, store_ids};
 use chrono::{NaiveDate, Utc};
 use serde::Serialize;
 
+use bookclerkd_works::entity_pages::series_to_finish;
+
 use super::everyone::{shown_to, Shown};
 use super::me::months;
 use super::readers::{readers, ReadersJson};
@@ -107,12 +109,13 @@ pub struct OpenSeriesJson {
     /// One of its books the library holds, for its cover.
     #[schema(example = "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b")]
     work_id: String,
-    /// How many of its books the library holds.
+    /// How many of its books the library holds, as the series' page counts
+    /// them.
     #[schema(example = 7)]
-    held: u64,
-    /// How many books it is known to have.
+    held: usize,
+    /// How many books it is known to have, as the series' page counts them.
     #[schema(example = 9)]
-    known: u64,
+    known: usize,
 }
 
 /// Answer of `GET /api/stats/library`.
@@ -352,16 +355,16 @@ pub(crate) async fn library_stats(
         _ => None,
     };
     let zone = ask.zone.or(saved).unwrap_or(StatsZone::UTC);
-    let (works, authors, narrators, series, genres, sources, open_series) = tokio::try_join!(
+    let (works, authors, narrators, series, genres, sources) = tokio::try_join!(
         library.shelf_works(scope),
         held_values(&library, WorkFacet::Author, scope),
         held_values(&library, WorkFacet::Narrator, scope),
         held_values(&library, WorkFacet::Series, scope),
         held_values(&library, WorkFacet::Genre, scope),
         held_values(&library, WorkFacet::Source, scope),
-        library.series_to_finish(scope, OPEN_SERIES),
     )
     .map_err(failed)?;
+    let open_series = series_to_finish(&state, &library, scope, OPEN_SERIES, ROUTE).await?;
     let shelf = Shelf::of(&works, zone, zone.today(Utc::now()));
     let broad: BTreeSet<&str> = broad_genres();
     let genres = genres
@@ -424,11 +427,11 @@ pub(crate) async fn library_stats(
         open_series: open_series
             .into_iter()
             .map(|series| OpenSeriesJson {
-                series_id: series.series_id,
-                name: series.name,
+                series_id: series.series.id,
+                name: series.series.name,
                 work_id: series.work_id,
-                held: series.held,
-                known: series.known,
+                held: series.count.held,
+                known: series.count.books,
             })
             .collect(),
         readers,

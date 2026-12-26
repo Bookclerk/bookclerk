@@ -1,6 +1,8 @@
 # ADR: Series and contributor identity
 
-- **Status:** Accepted
+- **Status:** Accepted. Amended 2026-12-26: rows are also joined after they
+  were stored, by a shared series or co-author (decision 6), and a series
+  entry belongs to a language (decision 7)
 - **Date:** 2026-12-06
 - **Related:** [Library data model](library-data-model.md),
   [Metadata claims and file sync](metadata-claims-and-file-sync.md),
@@ -26,7 +28,8 @@ decided from strong evidence (see the
 
 ### 1. Two records are one entity only through evidence
 
-A series or contributor record joins an existing row in only two ways:
+A series or contributor record joins an existing row in only two ways
+when it is stored (decision 6 adds what is found later):
 
 - **A store id.** The same store, marketplace and id as a row already has.
 - **A shared work.** The row is already credited on the same work (or
@@ -87,11 +90,44 @@ are what a store lists a series or person by (`listSeries`,
 `listContributor`; see
 [Series and people listings](../plugins/abi.md#series-and-people-listings)).
 
+### 6. What later listings show joins rows that were stored apart
+
+A store without person ids credits one author on each book of a series, and
+decision 1 makes a row for each. A pass over the whole library
+(`LibraryStore::reconcile_entities`) joins them, after a scan that brought
+titles and hourly under the `maintenance.entities` lease, so libraries filled
+before a rule existed are put right too.
+
+Two people of one folded name are one when they are credited on one work, when
+one store sells books of one series that credit them, or when an author shares
+a work with both. Two series of one folded name are one when one author wrote
+in both. A shared author is not enough when a store tells the two apart: both
+have ids at one store and marketplace and none in common. `Full Cast` names
+nobody, so its rows are always one.
+
+Then two works are one when they share an author, a series and the place in it,
+and their titles name one book; the
+[library data model](library-data-model.md), decision 4, has the conditions.
+
+Each join is one atomic batch that records the retired id in
+`entity_merges`. A pass first asks only for names and places held more than
+once, so one that finds nothing to join costs a few aggregate reads.
+
+### 7. A series entry belongs to a language
+
+A publisher's series of translations is not the original's. Each
+`series_entries` row names the language of the listings that carry it, as part
+of its key, and is empty when they name none. A work shows the series of the
+recordings the library holds of it, and a series lists only the recordings in
+its entries' languages.
+
 ## Consequences
 
 - People who share a name stay apart, and so do series that share one.
   The cost is a person credited under one name on two unrelated works with
-  no store id: they are two rows until a store id joins them.
+  no store id: they are two rows until something joins them.
+- Two people of one name who wrote with one co-author become one person. Real
+  namesakes do that far more rarely than stores leave out ids.
 - Series and contributor rows are no longer unique on `name_key`; lookups
   by name go through the plain `idx_series_name_key` and
   `idx_contributors_name_key` indexes.

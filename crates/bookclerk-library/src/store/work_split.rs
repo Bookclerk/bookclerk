@@ -422,8 +422,8 @@ pub fn split_statements(p: &SplitWrite<'_>) -> Vec<TypedDbStatement> {
         ),
         copy(
             "INSERT OR IGNORE INTO series_entries \
-             (series_id, work_id, position, sort_position, created_at) \
-             SELECT series_id, ?, position, sort_position, ? FROM series_entries \
+             (series_id, work_id, language, position, sort_position, created_at) \
+             SELECT series_id, ?, language, position, sort_position, ? FROM series_entries \
              WHERE work_id = ?",
         ),
         copy(

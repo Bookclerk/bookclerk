@@ -226,6 +226,7 @@ impl LibraryStore {
             &[
                 series_entries::Column::SeriesId,
                 series_entries::Column::WorkId,
+                series_entries::Column::Language,
             ],
             |chunk| {
                 series_entries::Entity::find()
@@ -1238,6 +1239,7 @@ impl LibraryStore {
                 &[
                     series_entries::Column::SeriesId,
                     series_entries::Column::WorkId,
+                    series_entries::Column::Language,
                 ],
                 |chunk| {
                     series_entries::Entity::find()

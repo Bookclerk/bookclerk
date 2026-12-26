@@ -78,7 +78,9 @@ A day counts once you listened for a minute.
 What the library holds, of the books you may see: how many books and hours,
 what was added each month, genres, when the books came out, how long they
 are, the authors and narrators with the most books, the stores they came
-from, the longest and newest books, and series with books missing.
+from, the longest and newest books, and series with books missing
+([counted](discover.md#series-author-and-narrator-pages) as the series' own
+page counts them).
 
 Unless you are hidden, it also shows how many books somebody has played,
 which are waiting for a first listener, and the best rated.

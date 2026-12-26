@@ -198,7 +198,7 @@ impl Kind {
         works: &[String],
     ) -> Result<Vec<EntityWorks>, LibraryError> {
         match self {
-            Self::Series => library.series_of_works(works).await,
+            Self::Series => library.series_of_works(works, None).await,
             Self::Person(role) => library.people_of_works(works, role).await,
         }
     }
@@ -1043,7 +1043,7 @@ async fn answer(
     };
     let series = asked
         .library
-        .series_of_works(&own_ids)
+        .series_of_works(&own_ids, None)
         .await
         .map_err(|err| asked.failed(&err))?;
     let names: Vec<&str> = std::iter::once(entity.name.as_str())

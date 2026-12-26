@@ -765,8 +765,8 @@ pub(super) fn entity_merge_moves(table: EntityTable, merge_id: &str) -> Vec<SqlS
         ),
         EntityTable::Series => sql(
             "INSERT OR IGNORE INTO series_entries \
-             (series_id, work_id, position, sort_position, created_at) \
-             SELECT m.survivor_id, se.work_id, se.position, se.sort_position, \
+             (series_id, work_id, language, position, sort_position, created_at) \
+             SELECT m.survivor_id, se.work_id, se.language, se.position, se.sort_position, \
                     se.created_at \
              FROM series_entries se JOIN entity_merges m ON m.loser_id = se.series_id \
              WHERE m.id = ?",
@@ -1106,6 +1106,7 @@ pub(super) fn plan_write_credits(p: &CreditBatchParams, now: &str) -> Vec<SqlStm
         let mut binds = chosen_binds.clone();
         binds.extend([
             j_str(&e.work_id),
+            j_str(&e.language),
             j_opt_str(e.position.as_deref()),
             j_opt_f64(e.sort_position),
             j_str(now),
@@ -1115,8 +1116,8 @@ pub(super) fn plan_write_credits(p: &CreditBatchParams, now: &str) -> Vec<SqlStm
         out.push(sql(
             &format!(
                 "INSERT OR IGNORE INTO series_entries \
-                 (series_id, work_id, position, sort_position, created_at) \
-                 SELECT {chosen}, ?, ?, ?, ? \
+                 (series_id, work_id, language, position, sort_position, created_at) \
+                 SELECT {chosen}, ?, ?, ?, ?, ? \
                  WHERE {chosen} IS NOT NULL \
                    AND EXISTS (SELECT 1 FROM works WHERE id = ?)"
             ),

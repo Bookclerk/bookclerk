@@ -1390,9 +1390,8 @@ library holds as works, expressions and editions:
   [Catalog fill](../internals/discovery.md#catalog-fill));
 - `contributors` and `credits`, `series` and `series_entries`, with
   `contributor_identifiers` and `series_identifiers` (the store ids that
-  join records into one person or series) and `entity_merges` (rows a
-  store id merged into another, and works an identifier joined into
-  another: an address that names the retired id opens the survivor). A
+  join records into one person or series) and `entity_merges` (rows merged
+  into another, and works joined into another: an address that names the retired id opens the survivor). A
   name alone never joins two records: see
   [Series and contributor identity](../adr/entity-identity.md), and
   [Library data model](../adr/library-data-model.md) for works;
@@ -1730,7 +1729,11 @@ listings of the same book can find it. The matching key ignores a trailing
 edition marker in the title (`First Family - Abridged` keys as
 `First Family`). A title's series and contributors are the rows its
 store ids name, else the rows of the same name already on its work, else
-new rows; a name alone never reaches another work's row (see
+new rows; a name alone never reaches another work's row. After a scan that
+brought titles, and hourly, the library looks for rows that turned out to be
+one: people of one name in one store's series or with one co-author, series of
+one name by one author, and books two stores title differently at one place in
+a series (see
 [Series and contributor identity](../adr/entity-identity.md)). Series
 names are compared with `&` read as `and` after a trailing edition marker
 and the word "Series" are removed, so on one work `King and Maxwell` and

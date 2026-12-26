@@ -25,8 +25,8 @@ use bookclerk_control_plane::AdminControl;
 use bookclerk_discover::{MissingPrice, Recommendation, ShelfLanguages};
 use bookclerk_library::{
     BiographyBody, BrowseKind, EntityBrowseCursor, EntityRef, EntityStoreText, Follow, FollowKind,
-    LibraryStore, MatchPercent, PersonRole, RecordingTrack, TrackGroup, WorkFacet, WorkRecording,
-    WorkScope,
+    LibraryStore, MatchPercent, PersonRole, RecordingTrack, SeriesBooks, SeriesCount, TrackGroup,
+    WorkFacet, WorkRecording, WorkScope,
 };
 use serde::{Deserialize, Serialize};
 
@@ -208,7 +208,8 @@ pub(crate) struct SeriesTrackJson {
     key: String,
     /// The kind of recording.
     recording: RecordingTrack,
-    /// Entries with a recording of this kind, before the caller's scope.
+    /// How many books the series has in this kind, before the caller's
+    /// scope, counted as the page's `books`.
     #[schema(example = 9)]
     entries: usize,
     /// How many of those the library holds in this kind.
@@ -253,9 +254,15 @@ pub struct SeriesPageJson {
     /// The entries the caller may see in the shown track, in reading order.
     /// An entry with no recording of that kind is left out.
     entries: Vec<SeriesEntryJson>,
-    /// How many of `entries` the library holds (in the shown track).
+    /// How many of `books` the library holds (in the shown track).
     #[schema(example = 4)]
     held: usize,
+    /// How many books the series has in the shown track, of those the
+    /// caller may see. Two entries can be one book, and a box set or a book
+    /// that is not out yet is none, so it can be less than `entries` lists.
+    /// The library's statistics count the same way.
+    #[schema(example = 9)]
+    books: usize,
     /// What the entries the library lacks cost together, from each one's
     /// cheapest store; absent when none has a price, or for a caller who
     /// may not see prices.
@@ -1096,6 +1103,156 @@ async fn people_by_count(
     Ok(people)
 }
 
+/// Today's date, as stored dates start.
+fn today() -> String {
+    chrono::Utc::now().format("%Y-%m-%d").to_string()
+}
+
+/// A series the library holds part of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
+pub struct OpenSeries {
+    /// The series.
+    pub series: EntityRef,
+    /// A held book of it.
+    pub work_id: String,
+    /// How many of its books there are and are held, in the track its page
+    /// opens on.
+    pub count: SeriesCount,
+}
+
+/// How many begun series are counted at a time.
+const COUNTED_SERIES: usize = 40;
+
+/// The series the library holds some books of but not all, those that lack
+/// fewest first, as their pages count them.
+///
+/// Counting reads the books of a series, so they are counted a batch at a
+/// time, those that lack the fewest entries first, until enough are found.
+///
+/// # Arguments
+///
+/// * `scope` - What the reader may see; `None` for all of it.
+/// * `most` - How many to return.
+/// * `route` - The route errors are logged under.
+///
+/// # Errors
+///
+/// A 500 when the library or the store cards cannot be read.
+#[doc(hidden)]
+pub async fn series_to_finish(
+    state: &AppState,
+    library: &LibraryStore,
+    scope: Option<&WorkScope>,
+    most: usize,
+    route: &str,
+) -> Result<Vec<OpenSeries>, WorksError> {
+    let begun = library
+        .series_begun(scope)
+        .await
+        .map_err(|e| read_failed(route, &e))?;
+    let today = today();
+    let mut open: Vec<OpenSeries> = Vec::new();
+    for ids in begun.chunks(COUNTED_SERIES) {
+        let batch = library
+            .series_books(ids)
+            .await
+            .map_err(|e| read_failed(route, &e))?;
+        let seen = match scope {
+            Some(scope) => Some(seen_in_scope(state, library, &batch, scope, route).await?),
+            None => None,
+        };
+        for series in batch {
+            let Some(group) =
+                bookclerk_library::default_track(&series.tracks).and_then(|i| series.tracks.get(i))
+            else {
+                continue;
+            };
+            let count = series.count(group, seen.as_ref(), &today);
+            if count.held == count.books {
+                continue;
+            }
+            let cover = series
+                .entries
+                .iter()
+                .map(|entry| &entry.work_id)
+                .find(|id| {
+                    group.works.get(*id).is_some_and(|work| work.held)
+                        && seen.as_ref().is_none_or(|seen| seen.contains(*id))
+                });
+            if let Some(work_id) = cover.filter(|_| count.held > 0).cloned() {
+                open.push(OpenSeries {
+                    series: series.series,
+                    work_id,
+                    count,
+                });
+            }
+        }
+        if open.len() >= most {
+            break;
+        }
+    }
+    open.sort_by(|a, b| {
+        let lacks = |series: &OpenSeries| series.count.books - series.count.held;
+        lacks(a)
+            .cmp(&lacks(b))
+            .then_with(|| b.count.held.cmp(&a.count.held))
+            .then_with(|| a.series.id.cmp(&b.series.id))
+    });
+    open.truncate(most);
+    Ok(open)
+}
+
+/// The works of `batch` a reader in `scope` is shown on the series' pages,
+/// each series in the track its page opens on.
+async fn seen_in_scope(
+    state: &AppState,
+    library: &LibraryStore,
+    batch: &[SeriesBooks],
+    scope: &WorkScope,
+    route: &str,
+) -> Result<BTreeSet<String>, WorksError> {
+    // One read for the whole batch: a work's group says only whether it is
+    // held and what a card of it lists.
+    let mut shown: Option<TrackGroup> = None;
+    for series in batch {
+        let Some(group) =
+            bookclerk_library::default_track(&series.tracks).and_then(|i| series.tracks.get(i))
+        else {
+            continue;
+        };
+        let Some(shown) = shown.as_mut() else {
+            shown = Some(group.clone());
+            continue;
+        };
+        for (id, work) in &group.works {
+            let known = shown
+                .works
+                .entry(id.clone())
+                .or_insert_with(|| work.clone());
+            known.held |= work.held;
+            known.listing_ids.extend(work.listing_ids.iter().cloned());
+        }
+    }
+    let Some(group) = shown else {
+        return Ok(BTreeSet::new());
+    };
+    let works: Vec<String> = group.works.keys().cloned().collect();
+    let shown = scoped_works(
+        state,
+        library,
+        &works,
+        Some(&group),
+        Some(scope),
+        None,
+        route,
+    )
+    .await?;
+    let mut seen: BTreeSet<String> = shown.held.into_iter().map(|work| work.work_id).collect();
+    seen.extend(shown.cards.into_keys());
+    Ok(seen)
+}
+
 /// Reads a series page: every entry the caller may see in reading order,
 /// held ones from the Library and the rest as store cards, in one kind of
 /// recording at a time.
@@ -1146,17 +1303,21 @@ pub(crate) async fn get_series_page(
     }
     let sees_prices = crate::api::caller_sees_prices(&state, &headers).await;
     let works: Vec<String> = page.entries.iter().map(|e| e.work_id.clone()).collect();
-    let groups = bookclerk_library::group_by_track(
-        &library
-            .work_recordings(&works)
-            .await
-            .map_err(|e| read_failed(ROUTE, &e))?,
-    );
+    let recordings = library
+        .work_recordings(&works)
+        .await
+        .map_err(|e| read_failed(ROUTE, &e))?;
+    let counted = SeriesBooks {
+        series: page.series.clone(),
+        entries: page.entries.clone(),
+        tracks: bookclerk_library::series_tracks(&page.entries, &recordings),
+    };
+    let groups = &counted.tracks;
     let chosen = query
         .track
         .as_deref()
         .and_then(|key| groups.iter().position(|g| g.track.key() == key))
-        .or_else(|| bookclerk_library::default_track(&groups));
+        .or_else(|| bookclerk_library::default_track(groups));
     let mut group = chosen.and_then(|i| groups.get(i));
     let taste = taste_in_scope(&state, &library, &headers, scope.as_ref(), ROUTE).await;
     let viewer = Viewer {
@@ -1236,15 +1397,20 @@ pub(crate) async fn get_series_page(
     } else {
         None
     };
-    let held = visible.held.len();
+    let today = today();
+    let books = match group {
+        Some(group) => {
+            let seen: BTreeSet<String> = shown.iter().cloned().collect();
+            counted.count(group, scope.is_some().then_some(&seen), &today)
+        }
+        None => SeriesCount {
+            held: visible.held.len(),
+            books: shown.len(),
+        },
+    };
     let taste_match = visible.taste_match();
     let mut entries = Vec::with_capacity(shown.len());
-    let mut seen = BTreeSet::new();
     for entry in page.entries {
-        // A work listed twice in one series (two positions) shows once.
-        if !seen.insert(entry.work_id.clone()) {
-            continue;
-        }
         let held = visible.held.remove(&entry.work_id);
         let card = visible.cards.remove(&entry.work_id);
         if held.is_none() && card.is_none() {
@@ -1261,12 +1427,15 @@ pub(crate) async fn get_series_page(
     let store = store_text(&state, &library, page.store, sees_prices).await;
     let track = group.map(|g| g.track.key());
     let tracks = groups
-        .into_iter()
-        .map(|g| SeriesTrackJson {
-            key: g.track.key(),
-            entries: g.works.len(),
-            held: g.held(),
-            recording: g.track,
+        .iter()
+        .map(|g| {
+            let count = counted.count(g, None, &today);
+            SeriesTrackJson {
+                key: g.track.key(),
+                entries: count.books,
+                held: count.held,
+                recording: g.track.clone(),
+            }
         })
         .collect();
     let follow = caller_follow(
@@ -1289,7 +1458,8 @@ pub(crate) async fn get_series_page(
         tracks,
         track,
         entries,
-        held,
+        held: books.held,
+        books: books.books,
         missing,
     }))
 }
@@ -1363,7 +1533,7 @@ pub(crate) async fn get_person_page(
         .cloned()
         .collect();
     let series = library
-        .series_of_works(&shown)
+        .series_of_works(&shown, languages.named())
         .await
         .map_err(|e| read_failed(ROUTE, &e))?
         .into_iter()
@@ -1862,8 +2032,19 @@ pub(crate) async fn get_work_entities(
     let keep = |facet: WorkFacet, e: &EntityRef| {
         scope.as_ref().is_none_or(|s| !s.hides_name(facet, &e.name))
     };
+    // A held work shows the series of the recordings held, whoever asks, so
+    // the caller's languages are only read for another.
+    let held = library
+        .held_works(&one)
+        .await
+        .map_err(|e| read_failed(ROUTE, &e))?;
+    let languages = if held.is_empty() {
+        caller_languages(&state, &library, &headers, ROUTE).await
+    } else {
+        ShelfLanguages::Every
+    };
     let series = library
-        .series_of_works(&one)
+        .series_of_works(&one, languages.named())
         .await
         .map_err(|e| read_failed(ROUTE, &e))?
         .into_iter()

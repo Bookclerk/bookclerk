@@ -899,19 +899,7 @@ impl LibraryStore {
         &self,
         work_ids: &[String],
     ) -> Result<BTreeMap<String, (String, Option<String>)>> {
-        let mut entries = find_chunked_paged(
-            self,
-            work_ids,
-            &[
-                series_entries::Column::SeriesId,
-                series_entries::Column::WorkId,
-            ],
-            |part| {
-                series_entries::Entity::find()
-                    .filter(series_entries::Column::WorkId.is_in(part.iter().cloned()))
-            },
-        )
-        .await?;
+        let mut entries = self.series_entries_of(work_ids).await?;
         entries.sort_by(|a, b| {
             a.work_id
                 .cmp(&b.work_id)
@@ -1620,6 +1608,7 @@ mod tests {
             series_entries::Entity::insert(series_entries::ActiveModel {
                 series_id: Set("0-omnibus".into()),
                 work_id: Set(work.clone()),
+                language: Set(String::new()),
                 position: Set(None),
                 sort_position: Set(None),
                 created_at: Set("2026-01-01T00:00:00Z".into()),

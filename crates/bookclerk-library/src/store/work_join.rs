@@ -1,4 +1,4 @@
-//! Joining two works an identifier says are one
+//! Joining two works that turn out to be one
 //! (`docs/adr/library-data-model.md`, decision 4).
 //!
 //! A new listing joins the work that already holds one of its work
@@ -11,11 +11,13 @@
 //! deletes the emptied work. `entity_merges` keeps the retired id, so an
 //! address handed out before still opens the book.
 //!
-//! An identifier is the only reason to join; a title never is. The works
-//! stay apart when:
+//! Two stores' copies of one book of a series, titled differently, are
+//! found by the maintenance pass (`entity_reconcile.rs`): one author, one
+//! series, one place in it, and titles that name one book. A title alone is
+//! never a reason. The works stay apart when:
 //!
-//! - they have no author in common, so one wrong identifier in a
-//!   provider's data cannot join two books by different people;
+//! - they have no author in common, so one wrong identifier or
+//!   number in a store's data cannot join two books by different people;
 //! - an Administrator split either of them off (an `isolate` override);
 //! - either is a podcast or an episode;
 //! - one person has said something about both (a shelf, a rating, a
@@ -69,7 +71,7 @@ const KEYED_BY_WORK: [(&str, &[&str]); 10] = [
     ("removed_reviews", &["user_id"]),
     ("user_work_tags", &["user_id", "tag_key"]),
     ("work_tags", &["source", "key"]),
-    ("series_entries", &["series_id"]),
+    ("series_entries", &["series_id", "language"]),
     ("playback_queue", &["user_id"]),
     ("discover_taste_exclusions", &["subject_key"]),
     ("person_held_works", &["user_id"]),
@@ -97,17 +99,68 @@ pub struct EntityPair {
     pub survivor_id: String,
 }
 
+/// Why two works are one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinEvidence<'a> {
+    /// Both have this identifier, which the surviving work owns.
+    Identifier(&'a resolve::IdentifierKey),
+    /// Both stand at one place in this series; the caller compared their
+    /// titles ([`resolve::BookTitle::same_book`]).
+    SeriesPlace {
+        /// The series (`series.id`).
+        series_id: &'a str,
+    },
+}
+
+impl<'a> JoinEvidence<'a> {
+    /// What it is, for the log.
+    fn label(self) -> &'a str {
+        match self {
+            Self::Identifier(identifier) => identifier.scheme.as_str(),
+            Self::SeriesPlace { .. } => "series-place",
+        }
+    }
+
+    /// The condition that it still holds. Binds [`Self::binds`].
+    fn condition(self) -> &'static str {
+        match self {
+            Self::Identifier(_) => {
+                "EXISTS (SELECT 1 FROM work_identifiers \
+                 WHERE scheme = ? AND value = ? AND work_id = ?)"
+            }
+            Self::SeriesPlace { .. } => {
+                "EXISTS (SELECT 1 FROM series_entries x \
+                 JOIN series_entries y ON y.series_id = x.series_id \
+                    AND y.sort_position = x.sort_position \
+                 WHERE x.series_id = ? AND x.work_id = ? AND y.work_id = ?)"
+            }
+        }
+    }
+
+    /// The values [`Self::condition`] binds, in order.
+    fn binds(self, survivor: &'a str, loser: &'a str) -> Vec<&'a str> {
+        match self {
+            Self::Identifier(identifier) => vec![
+                identifier.scheme.as_str(),
+                identifier.value.as_str(),
+                survivor,
+            ],
+            Self::SeriesPlace { series_id } => vec![series_id, survivor, loser],
+        }
+    }
+}
+
 /// Everything one join writes.
 pub struct JoinWrite<'a> {
-    /// The work that keeps its id: the identifier's owner.
+    /// The work that keeps its id.
     pub survivor: &'a str,
     /// The work joined into it, deleted at the end.
     pub loser: &'a str,
     /// `works.updated_at` of `loser` when its texts were read. A join over a
     /// row changed since writes nothing, so no newer text is lost with it.
     pub loser_updated_at: &'a str,
-    /// The identifier both works have, which `survivor` must still own.
-    pub identifier: &'a resolve::IdentifierKey,
+    /// What says the two are one, which must still hold.
+    pub evidence: JoinEvidence<'a>,
     /// The join's `entity_merges` id (a fresh UUID), also the revision in
     /// the events' dedup keys.
     pub join_id: &'a str,
@@ -173,8 +226,9 @@ impl LibraryStore {
         )
     }
 
-    /// Joins `loser` into `survivor`, the work that owns `identifier`, when
-    /// nothing keeps them apart (see the module docs), as one atomic batch.
+    /// Joins `loser` into `survivor`, which `evidence` says is the same
+    /// work, when nothing keeps them apart (see the module docs), as one
+    /// atomic batch.
     ///
     /// The batch checks every condition itself, so a change made since this
     /// call read the works writes nothing rather than half a join. The
@@ -193,7 +247,7 @@ impl LibraryStore {
         &self,
         survivor: &str,
         loser: &str,
-        identifier: &resolve::IdentifierKey,
+        evidence: JoinEvidence<'_>,
     ) -> Result<bool> {
         let Some(joined) = works::Entity::find_by_id(loser.to_string())
             .one(&self.db)
@@ -202,12 +256,12 @@ impl LibraryStore {
         else {
             return Ok(false);
         };
-        if !self.may_join(survivor, loser, identifier).await? {
+        if !self.may_join(survivor, loser, evidence).await? {
             tracing::debug!(
                 survivor,
                 loser,
-                scheme = identifier.scheme.as_str(),
-                "two works share an identifier and stay apart"
+                evidence = evidence.label(),
+                "two works look like one and stay apart"
             );
             return Ok(false);
         }
@@ -243,7 +297,7 @@ impl LibraryStore {
             survivor,
             loser,
             loser_updated_at: &joined.updated_at,
-            identifier,
+            evidence,
             join_id: &join_id,
             now: &now_str(),
             pairs: &pairs,
@@ -261,7 +315,7 @@ impl LibraryStore {
             tracing::debug!(
                 survivor,
                 loser,
-                scheme = identifier.scheme.as_str(),
+                evidence = evidence.label(),
                 "two works changed while they were joined and stay apart for now"
             );
             return Ok(false);
@@ -269,8 +323,8 @@ impl LibraryStore {
         tracing::info!(
             survivor,
             loser,
-            scheme = identifier.scheme.as_str(),
-            "joined two works that share an identifier"
+            evidence = evidence.label(),
+            "joined two works that are one"
         );
         Ok(true)
     }
@@ -285,12 +339,15 @@ impl LibraryStore {
         &self,
         survivor: &str,
         loser: &str,
-        identifier: &resolve::IdentifierKey,
+        evidence: JoinEvidence<'_>,
     ) -> Result<bool> {
-        let binds = join_condition_binds(survivor, loser, identifier);
+        let binds = join_condition_binds(survivor, loser, evidence);
         let rows = bookclerk_db_exec::query_canonical(
             &self.db,
-            &format!("SELECT 1 AS allowed WHERE {JOIN_CONDITION}"),
+            &format!(
+                "SELECT 1 AS allowed WHERE {} {JOIN_CONDITION}",
+                evidence.condition()
+            ),
             binds.into_iter().map(sea_orm::Value::from),
         )
         .await
@@ -420,11 +477,10 @@ impl LibraryStore {
     }
 }
 
-/// When two works may be joined (see the module docs). Binds
-/// [`join_condition_binds`].
-const JOIN_CONDITION: &str = "EXISTS (SELECT 1 FROM work_identifiers \
-    WHERE scheme = ? AND value = ? AND work_id = ?) \
- AND (SELECT COUNT(*) FROM works \
+/// What two works that are one must also meet to be joined (see the module
+/// docs), after [`JoinEvidence::condition`]; [`join_condition_binds`] binds
+/// both.
+const JOIN_CONDITION: &str = "AND (SELECT COUNT(*) FROM works \
     WHERE id IN (?, ?) AND kind = 'book' AND parent_work_id IS NULL) = 2 \
  AND NOT EXISTS (SELECT 1 FROM resolution_overrides \
     WHERE subject_kind = 'work' AND action = 'isolate' AND subject_id IN (?, ?)) \
@@ -445,17 +501,14 @@ const JOIN_CONDITION: &str = "EXISTS (SELECT 1 FROM work_identifiers \
     JOIN title_requests b ON COALESCE(b.identity_id, 0) = COALESCE(a.identity_id, 0) \
     WHERE a.status = 'open' AND b.status = 'open' AND a.work_id = ? AND b.work_id = ?)";
 
-/// The values [`JOIN_CONDITION`] binds, in order.
+/// The values the evidence's condition and [`JOIN_CONDITION`] bind, in
+/// order.
 fn join_condition_binds<'a>(
     survivor: &'a str,
     loser: &'a str,
-    identifier: &'a resolve::IdentifierKey,
+    evidence: JoinEvidence<'a>,
 ) -> Vec<&'a str> {
-    let mut binds = vec![
-        identifier.scheme.as_str(),
-        identifier.value.as_str(),
-        survivor,
-    ];
+    let mut binds = evidence.binds(survivor, loser);
     // One pair for each condition that names the two works.
     for _ in 0..6 {
         binds.extend([survivor, loser]);
@@ -467,13 +520,14 @@ fn join_condition_binds<'a>(
 /// holds and the joined work's row is the one whose texts were kept.
 fn join_row(p: &JoinWrite<'_>) -> TypedDbStatement {
     let mut binds = vec![p.join_id, p.loser, p.survivor, p.now];
-    binds.extend(join_condition_binds(p.survivor, p.loser, p.identifier));
+    binds.extend(join_condition_binds(p.survivor, p.loser, p.evidence));
     binds.extend([p.loser, p.loser_updated_at]);
     batch::exec(
         &format!(
             "INSERT INTO entity_merges (id, kind, loser_id, survivor_id, merged_at) \
-             SELECT ?, 'work', ?, ?, ? WHERE {JOIN_CONDITION} \
-             AND EXISTS (SELECT 1 FROM works WHERE id = ? AND updated_at = ?)"
+             SELECT ?, 'work', ?, ?, ? WHERE {} {JOIN_CONDITION} \
+             AND EXISTS (SELECT 1 FROM works WHERE id = ? AND updated_at = ?)",
+            p.evidence.condition()
         ),
         binds.into_iter().map(batch::text).collect(),
     )

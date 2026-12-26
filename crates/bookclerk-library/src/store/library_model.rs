@@ -27,7 +27,7 @@ use crate::atomic_ops::atomic_status;
 use crate::atomic_txn::AtomicTxnBackend as _;
 use crate::entities::{
     contributor_identifiers, contributors, credits, edition_identifiers, editions, expressions,
-    series_entries, store_listings, work_identifiers, works,
+    store_listings, work_identifiers, works,
 };
 use crate::error::{LibraryError, Result};
 use crate::library_link::{
@@ -206,6 +206,74 @@ where
         }
         let (part, tail) = rest.split_at(n);
         out.extend(super::keyset::read_keyset_pages(store, query(part), key, &mut page).await?);
+        rest = tail;
+    }
+    Ok(out)
+}
+
+/// Some columns of the rows `query` selects for `ids`, read as
+/// [`find_chunked_paged`] reads whole ones: for tables whose rows carry long
+/// texts the caller has no use for.
+///
+/// # Arguments
+///
+/// * `store` - The store to read.
+/// * `ids` - The ids the lookup is for.
+/// * `key` - The table's text primary key, which `query` selects; the rows
+///   come back in its order within each chunk of ids.
+/// * `key_of` - That column of a row read.
+/// * `query` - The unordered select of the wanted columns for one chunk.
+///
+/// # Errors
+///
+/// Returns [`LibraryError::Orm`] when a read fails for another reason than a
+/// limit a smaller page keeps, or a single row is over one.
+pub(super) async fn find_chunked_columns<E, T, F>(
+    store: &LibraryStore,
+    ids: &[String],
+    key: E::Column,
+    key_of: fn(&T) -> &str,
+    query: F,
+) -> Result<Vec<T>>
+where
+    E: EntityTrait,
+    T: sea_orm::FromQueryResult + Send + Sync,
+    F: Fn(&[String]) -> sea_orm::Select<E>,
+{
+    use sea_orm::{QueryOrder as _, QuerySelect as _};
+
+    use crate::store_support::paging::{read_shrinking_with_tail, result_page};
+    let fits = |part: &[String]| {
+        crate::store_support::sea_exec(&query(part).filter(key.gt(KEYSET_PROBE_VALUE)))
+            .map(|stmt| store.admits_read(&stmt))
+            .unwrap_or(true)
+    };
+    let page = u64::try_from(result_page(store)).unwrap_or(1);
+    let mut out = Vec::new();
+    let mut rest = ids;
+    while !rest.is_empty() {
+        let mut n = store.wide_lookup_chunk().max(1).min(rest.len());
+        while n > 1 && !fits(&rest[..n]) {
+            n /= 2;
+        }
+        let (part, tail) = rest.split_at(n);
+        let select = query(part).order_by_asc(key);
+        out.extend(
+            read_shrinking_with_tail(page, None, |_, last: Option<&T>, limit| {
+                let mut select = select.clone().limit(limit);
+                if let Some(last) = last {
+                    select = select.filter(key.gt(key_of(last)));
+                }
+                async move {
+                    select
+                        .into_model::<T>()
+                        .all(&store.db)
+                        .await
+                        .map_err(LibraryError::Orm)
+                }
+            })
+            .await?,
+        );
         rest = tail;
     }
     Ok(out)
@@ -1178,6 +1246,7 @@ pub fn credit_batches(
             batch.series_entries.push(SeriesEntryRow {
                 series_id,
                 work_id: write.work_id.clone(),
+                language: write.language.clone(),
                 position: write.entry.position.clone(),
                 sort_position: write.entry.sort_position(),
             });
@@ -2815,8 +2884,8 @@ impl LibraryStore {
                     .map(|id| (level, id)),
             );
         }
-        let works_with_series: Vec<String> = reads
-            .works_with_series(&work_list)
+        let series_languages: Vec<(String, String)> = reads
+            .series_languages(&work_list)
             .await?
             .into_iter()
             .collect::<BTreeSet<_>>()
@@ -2854,7 +2923,7 @@ impl LibraryStore {
             overrides,
             holding,
             credited: credited.into_iter().collect(),
-            works_with_series,
+            series_languages,
             works_with_episodes,
         };
         Ok((snapshot, stored_row))
@@ -2991,23 +3060,12 @@ impl LibraryStore {
             |part| {
                 credits::Entity::find()
                     .filter(credits::Column::TargetKind.eq(resolve::Level::Work.as_str()))
+                    .filter(credits::Column::Role.eq(resolve::CreditRole::Author.as_str()))
                     .filter(credits::Column::TargetId.is_in(part.iter().cloned()))
             },
         )
         .await?;
-        let entries = find_chunked_paged(
-            self,
-            &ids,
-            &[
-                series_entries::Column::WorkId,
-                series_entries::Column::SeriesId,
-            ],
-            |part| {
-                series_entries::Entity::find()
-                    .filter(series_entries::Column::WorkId.is_in(part.iter().cloned()))
-            },
-        )
-        .await?;
+        let entries = self.series_entries_of(&ids).await?;
         // Narrators are credited on expressions, not on the work.
         let expression_work: BTreeMap<String, String> =
             find_chunked_paged(self, &ids, &[expressions::Column::Id], |part| {
@@ -3360,7 +3418,16 @@ impl LibraryStore {
             owner = self.owner_of_work_identifier(&key).await?;
         }
         match owner {
-            Some(owner) if owner != work_id && self.join_works(&owner, &work_id, &key).await? => {
+            Some(owner)
+                if owner != work_id
+                    && self
+                        .join_works(
+                            &owner,
+                            &work_id,
+                            super::work_join::JoinEvidence::Identifier(&key),
+                        )
+                        .await? =>
+            {
                 Ok(owner)
             }
             _ => Ok(work_id),

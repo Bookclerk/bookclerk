@@ -75,6 +75,7 @@ impl LibraryStore {
             &[
                 series_entries::Column::SeriesId,
                 series_entries::Column::WorkId,
+                series_entries::Column::Language,
             ],
             |c| {
                 series_entries::Entity::find()
@@ -94,6 +95,7 @@ impl LibraryStore {
             &[
                 series_entries::Column::SeriesId,
                 series_entries::Column::WorkId,
+                series_entries::Column::Language,
             ],
             |c| {
                 series_entries::Entity::find()
@@ -170,12 +172,12 @@ impl LibraryStore {
         for found in at_store.values_mut() {
             found.sort();
         }
-        let mut series_of_work: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let mut series_of_work: BTreeMap<&str, Vec<&series_entries::Model>> = BTreeMap::new();
         for entry in &seed_entries {
             series_of_work
                 .entry(entry.work_id.as_str())
                 .or_default()
-                .push(entry.series_id.as_str());
+                .push(entry);
         }
         let mut members: BTreeMap<&str, Vec<&series_entries::Model>> = BTreeMap::new();
         for entry in &all_entries {
@@ -203,14 +205,29 @@ impl LibraryStore {
             let track: Track = (expression.kind.clone(), expression.language.clone());
             // Siblings come from the listing's own marketplace only.
             let market = listing.marketplace.to_ascii_lowercase();
+            // A translation's series is not the original's: the listing and
+            // its siblings are in a series only through entries in the
+            // listing's language.
+            let spoken = |entry: &series_entries::Model| {
+                entry.language.is_empty()
+                    || expression
+                        .language
+                        .as_deref()
+                        .is_none_or(|language| language.is_empty() || language == entry.language)
+            };
             let mut seen: BTreeSet<&str> = BTreeSet::new();
             let mut siblings = Vec::new();
             for series in series_of_work
                 .get(expression.work_id.as_str())
                 .into_iter()
                 .flatten()
+                .filter(|entry| spoken(entry))
+                .map(|entry| entry.series_id.as_str())
             {
                 for entry in members.get(series).into_iter().flatten() {
+                    if !spoken(entry) {
+                        continue;
+                    }
                     if entry.work_id == expression.work_id || !seen.insert(&entry.work_id) {
                         continue;
                     }

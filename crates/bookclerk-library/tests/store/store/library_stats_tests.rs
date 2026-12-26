@@ -176,10 +176,10 @@ async fn the_shelf_counts_what_a_reader_may_see_under_every_profile() {
     }
 }
 
-/// A series is open while it has works the reader does not see held, the
+/// A series is begun while it has entries the reader does not see held, the
 /// nearly complete ones first.
 #[tokio::test]
-async fn series_to_finish_come_nearest_to_complete_first_under_every_profile() {
+async fn begun_series_come_nearest_to_complete_first_under_every_profile() {
     for profile in Profile::ALL {
         let name = profile.name();
         let store = memory(profile).await.into_store();
@@ -207,24 +207,20 @@ async fn series_to_finish_come_nearest_to_complete_first_under_every_profile() {
             }
         }
         assert!(
-            store.series_to_finish(None, 5).await.unwrap().is_empty(),
+            store.series_begun(None).await.unwrap().is_empty(),
             "{name}: all of them are held"
         );
         let scope = without(&store, &hidden).await;
-        let open = store.series_to_finish(Some(&scope), 5).await.unwrap();
-        let counts: Vec<(&str, u64, u64)> = open
-            .iter()
-            .map(|series| (series.name.as_str(), series.held, series.known))
-            .collect();
-        assert_eq!(counts, [("Near", 2, 3), ("Far", 1, 3)], "{name}");
-        let seen = store.shelf_works(Some(&scope)).await.unwrap();
-        assert!(
-            open.iter()
-                .all(|series| seen.iter().any(|work| work.work_id == series.work_id)),
-            "{name}: a cover the reader may see"
-        );
-        let first = store.series_to_finish(Some(&scope), 1).await.unwrap();
-        assert_eq!(first, open[..1], "{name}");
+        let begun = store.series_begun(Some(&scope)).await.unwrap();
+        let names: Vec<String> = {
+            let books = store.series_books(&begun).await.unwrap();
+            begun
+                .iter()
+                .filter_map(|id| books.iter().find(|book| book.series.id == *id))
+                .map(|book| book.series.name.clone())
+                .collect()
+        };
+        assert_eq!(names, ["Near", "Far"], "{name}");
     }
 }
 

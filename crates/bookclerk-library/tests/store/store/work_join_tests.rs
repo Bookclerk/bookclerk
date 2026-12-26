@@ -248,7 +248,8 @@ async fn a_translation_joins_its_original_under_every_profile() {
             .all(store.db())
             .await
             .unwrap();
-        assert_eq!(series.len(), 1, "{name}: {series:?}");
+        assert_eq!(series.len(), 2, "{name}: one a language, {series:?}");
+        assert_eq!(series[0].series_id, series[1].series_id, "{name}");
 
         // The survivor's own texts stand; the missing one is filled.
         let detail = store
