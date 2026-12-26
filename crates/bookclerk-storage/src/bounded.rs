@@ -185,6 +185,52 @@ pub async fn read_scalar_body(
     Ok(bytes::Bytes::from(buf))
 }
 
+/// Reads a whole object of at most `limit` bytes through
+/// [`crate::StorageBackend::get_stream`].
+///
+/// For the objects that fit in memory but may be larger than
+/// [`crate::StorageBackend::get`] takes, such as a cover image. The caller
+/// names the limit that fits what it reads.
+///
+/// # Arguments
+///
+/// * `backend` - The storage that holds the object.
+/// * `key` - The object's key.
+/// * `limit` - The most bytes to accept. At most one byte more is read.
+///
+/// # Returns
+///
+/// The object's bytes, as many as the storage says it has.
+///
+/// # Errors
+///
+/// [`StorageError::NotFound`] when there is no such object,
+/// [`StorageError::PayloadTooLarge`] when it is larger than `limit`,
+/// [`StorageError::Integrity`] when the body ends before or after the
+/// size the storage gave, and the backend's own failures otherwise.
+pub async fn read_object(
+    backend: &dyn crate::StorageBackend,
+    key: &str,
+    limit: u64,
+) -> Result<bytes::Bytes> {
+    let (probe, body) = backend.get_stream(key, None).await?;
+    if probe.size > limit {
+        return Err(StorageError::PayloadTooLarge(format!(
+            "object of {} bytes exceeds {limit}",
+            probe.size
+        )));
+    }
+    let bytes = read_scalar_body(body, limit).await?;
+    if bytes.len() as u64 != probe.size {
+        return Err(StorageError::Integrity(format!(
+            "object body of {} bytes, expected {}",
+            bytes.len(),
+            probe.size
+        )));
+    }
+    Ok(bytes)
+}
+
 /// Validates a raw SHA-256 field (ABI `Data`, 32 bytes) into hex.
 ///
 /// Empty means "not provided". Any other length is an integrity error.

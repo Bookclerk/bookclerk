@@ -1807,6 +1807,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_object_over_the_scalar_cap_is_read_whole_under_a_named_limit() {
+        let dir = tempdir().unwrap();
+        let backend = LocalFsBackend::new(dir.path().to_path_buf()).unwrap();
+        let limit = crate::bounded::MAX_SCALAR_OBJECT_BYTES * 2;
+        let cover = vec![7u8; usize::try_from(limit).unwrap()];
+        let file = dir.path().join("cover.tmp");
+        std::fs::write(&file, &cover).unwrap();
+        backend
+            .put_file("book.jpg", &file, ObjectMeta::default())
+            .await
+            .unwrap();
+        let read = crate::read_object(&backend, "book.jpg", limit)
+            .await
+            .unwrap();
+        assert!(read == cover);
+        let err = crate::read_object(&backend, "book.jpg", limit - 1)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StorageError::PayloadTooLarge(_)), "{err:?}");
+        let err = crate::read_object(&backend, "other.jpg", limit)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StorageError::NotFound(_)), "{err:?}");
+    }
+
+    #[tokio::test]
     async fn dropped_put_stream_deletes_the_temp_file() {
         let dir = tempdir().unwrap();
         let backend = LocalFsBackend::new(dir.path().to_path_buf()).unwrap();

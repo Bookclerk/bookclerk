@@ -2727,7 +2727,8 @@ pub enum CoverReadError {
 /// # Errors
 ///
 /// [`CoverReadError`] when the library or a destination holding the cover
-/// cannot be read.
+/// cannot be read, or the cover is larger than
+/// [`bookclerk_plugin_abi::MAX_IMAGE_BYTES`].
 #[doc(hidden)]
 pub async fn edition_cover_bytes(
     state: &AppState,
@@ -2761,9 +2762,13 @@ pub async fn edition_cover_bytes(
             others.push(destination);
         }
     }
+    // Not `get`: the acquire writes covers of any size, and that refuses
+    // one over 256 KiB.
+    let limit = u64::from(bookclerk_plugin_abi::MAX_IMAGE_BYTES);
     let mut found = None;
     for destination in recorded.into_iter().chain(others) {
-        match destination.backend.get(&cover_key).await {
+        let backend = destination.backend.as_ref();
+        match bookclerk_storage::read_object(backend, &cover_key, limit).await {
             Ok(bytes) => {
                 found = Some(bytes);
                 break;

@@ -873,3 +873,132 @@ async fn title_meta_takes_the_stored_cover_and_keeps_a_found_one() {
     );
     assert_eq!(ids.len(), 3);
 }
+
+/// Installs the shipped `local` plugin under `files` as the platform
+/// package it is, or answers false when its guest is not built.
+fn install_local_destination(files: &std::path::Path) -> bool {
+    const CRATE: &str = "bookclerk-plugin-destination-local";
+    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map_or_else(|| workspace.join("target"), std::path::PathBuf::from);
+    let guest = target
+        .join("debug")
+        .join(format!("{CRATE}{}", std::env::consts::EXE_SUFFIX));
+    if !guest.is_file() {
+        return false;
+    }
+    let key = bookclerk_plugin_catalog::PluginKey::platform(CRATE, "local").expect("key");
+    let root = files.join("plugins").join(key.fs_id());
+    std::fs::create_dir_all(&root).expect("install dir");
+    let manifest = workspace.join("crates/bookclerk-plugins/platform/destination-local");
+    let manifest = std::fs::read_to_string(manifest.join("plugin.toml"))
+        .expect("manifest")
+        .replace("logo = \"assets/logo.svg\"\n", "")
+        .replace(&format!("./{CRATE}"), "./guest");
+    std::fs::write(root.join("plugin.toml"), &manifest).expect("manifest copy");
+    std::fs::copy(&guest, root.join("guest")).expect("guest copy");
+    let manifest = bookclerk_plugin_manifest::parse(&manifest).expect("a valid manifest");
+    bookclerk_plugin_catalog::stamp_platform_receipt(&root, files, CRATE, &manifest, "0.1.0")
+        .expect("receipt");
+    true
+}
+
+/// A cover too large for a small-object read (#2190) is served as it was
+/// written, from the destination plugin an acquire writes to. One over the
+/// largest image Bookclerk takes is refused without a partial answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cover_over_the_small_object_limit_is_served_from_a_destination_plugin() {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let (state, app, library) = crate::auth::tests::phase2_harness("op-token-scope").await;
+    let files = tempfile::tempdir().expect("tempdir");
+    if !install_local_destination(files.path()) {
+        assert!(
+            std::env::var_os("BOOKCLERK_REQUIRE_TEST_GUESTS").is_none(),
+            "the local destination plugin is not built"
+        );
+        eprintln!("skipping: the local destination plugin is not built");
+        return;
+    }
+    std::fs::write(files.path().join("config.toml"), "").expect("config.toml");
+    let mut config = bookclerk_config::Config::load(
+        Some(files.path().to_path_buf()),
+        Some(files.path().join("config.toml")),
+    )
+    .expect("config");
+    config.plugins.isolation = bookclerk_config::Isolation::Off;
+    let host = bookclerk_plugin_host::open_host_control_plane_with_store(
+        &config,
+        bookclerk_plugin_host::DatabaseRegistry::default(),
+        library.clone(),
+    )
+    .await
+    .expect("host");
+    let deployed = host.load_destinations().await.expect("destinations");
+    let destination = deployed.destinations().pop().expect("one destination");
+    *state.destinations.write().await = deployed;
+
+    library
+        .upsert_account("audible", "acct", "us", None, true, "audible")
+        .await
+        .expect("account");
+    scan(&library, "B001", "The Hobbit", "J. R. R. Tolkien").await;
+    library
+        .set_acquire_status(
+            "B001",
+            "acct",
+            bookclerk_library::AcquireStatus::Acquired,
+            Some("Tolkien/The Hobbit.m4b"),
+            None,
+        )
+        .await
+        .expect("acquired");
+    let edition = library
+        .held_title("B001", "acct")
+        .await
+        .expect("read")
+        .expect("the scanned title")
+        .edition_id;
+
+    let get = || async {
+        let request = axum::http::Request::builder()
+            .uri(format!("/api/library/editions/{edition}/cover"))
+            .header(header::AUTHORIZATION, "Bearer op-token-scope")
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let response = app.clone().oneshot(request).await.expect("response");
+        let status = response.status();
+        let body = response.into_body().collect().await.expect("body");
+        (status, body.to_bytes())
+    };
+    assert_eq!(get().await.0, StatusCode::NOT_FOUND, "no cover yet");
+
+    let small = usize::try_from(bookclerk_storage::MAX_SCALAR_OBJECT_BYTES).expect("small");
+    let largest = usize::try_from(bookclerk_plugin_abi::MAX_IMAGE_BYTES).expect("largest");
+    for (len, expected) in [
+        (small, StatusCode::OK),
+        (small + 1, StatusCode::OK),
+        (largest, StatusCode::OK),
+        (largest + 1, StatusCode::INTERNAL_SERVER_ERROR),
+    ] {
+        // Written the way the acquire writes one.
+        let cover: Vec<u8> = (0..=250u8).cycle().take(len).collect();
+        let file = files.path().join("cover.jpg");
+        std::fs::write(&file, &cover).expect("cover file");
+        destination
+            .backend
+            .put_file("Tolkien/The Hobbit.jpg", &file, Default::default())
+            .await
+            .expect("cover stored");
+        let (status, body) = get().await;
+        assert_eq!(status, expected, "{len} bytes");
+        if expected == StatusCode::OK {
+            assert!(body == cover, "{len} bytes come back as written");
+        } else {
+            let error: serde_json::Value = serde_json::from_slice(&body).expect("json");
+            assert_eq!(error["error"], "the cover could not be read");
+        }
+    }
+}

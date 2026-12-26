@@ -39,8 +39,9 @@ mod traits;
 mod transfer;
 
 pub use bounded::{
-    ensure_scalar_len, normalize_range, parse_sha256_hex, read_scalar_body, reject_scalar_hint,
-    sha256_field_from_raw, MAX_LIST_PAGE, MAX_SCALAR_OBJECT_BYTES, MAX_SUPPORTED_OBJECT_BYTES,
+    ensure_scalar_len, normalize_range, parse_sha256_hex, read_object, read_scalar_body,
+    reject_scalar_hint, sha256_field_from_raw, MAX_LIST_PAGE, MAX_SCALAR_OBJECT_BYTES,
+    MAX_SUPPORTED_OBJECT_BYTES,
 };
 pub use error::{Result, StorageError};
 pub use fanout::FanoutBackend;
