@@ -234,11 +234,13 @@ export function identifier(
 
 /**
  * An identifier in the form the library compares: ASINs upper-cased, ISBNs
- * without separators and as ISBN-13 when they are a valid ISBN-10.
+ * without separators and as ISBN-13 when they are a valid ISBN-10, catalog
+ * ids upper-cased.
  *
  * @param scheme - The identifier's scheme.
  * @param raw - The value as the store gave it.
- * @returns The normalized value, or `undefined` when blank.
+ * @returns The normalized value, or `undefined` when blank or a catalog id
+ *   that is not in its form.
  */
 export function normalizeIdentifier(scheme: IdentifierScheme, raw: string): string | undefined {
   const value = trim(raw);
@@ -259,6 +261,13 @@ export function normalizeIdentifier(scheme: IdentifierScheme, raw: string): stri
     case "hardcoverEdition":
       out = value;
       break;
+    case "catalogEdition":
+    case "catalogWork": {
+      out = value.replace(/[a-z]/g, (c) => c.toUpperCase());
+      const letter = scheme === "catalogEdition" ? "E" : "W";
+      if (out[0] !== letter || !/^.[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(out)) return undefined;
+      break;
+    }
   }
   return out === "" ? undefined : out;
 }

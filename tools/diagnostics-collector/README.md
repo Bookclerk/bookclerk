@@ -31,7 +31,7 @@ fallback).
 | `POST` | `/admin/*` (including `/admin/close-issue`) | organization owners | session cookie and a same-origin `Origin` |
 | `GET` | `/sealed`, `/sealed/<id>` | repository maintainers (role `admin` or `maintain`, asked of GitHub on every request) | session cookie; each download logged |
 
-The member dashboard is on only when the automation App's secrets are set;
+The member dashboard is on only when the dashboard App's secrets are set;
 see [Member dashboard](../../docs/server/diagnostics.md#member-dashboard). Its code
 is under `dashboard/`, its D1 schema under `migrations/`, and its styles,
 script and fonts under `public/static/`. `visual/serve.ts` renders every page
@@ -41,8 +41,11 @@ sample there and an entry in `visual/pages.ts`, which also lists the building
 blocks (cards, tables, forms) screenshotted on their own.
 
 With D1 enabled, `/submit` returns 201 after queue admission. When its UTC
-quota is full it returns 429. The uploaded B2 object remains eligible for
-the scheduled recovery sweep, which uses its own allowance.
+quota is full it returns 429 and stores nothing. An upload that loses a race
+for the last place also gets 429, and its B2 object remains eligible for
+the scheduled recovery sweep, which uses its own allowance. `/submit` and
+`/checkin` also limit each network's requests a minute
+([Sender limits](../../docs/server/diagnostics.md#sender-limits)).
 
 Each `/submit` is assigned a **`report_id` UUID**; the B2 object is
 `diagnostics/<version>/<report_id>.json`. Triage issues list these IDs
@@ -76,7 +79,7 @@ key within that timestamp) so a truncated batch cannot skip same-ms siblings.
 | `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` | Deploy |
 | `DIAGNOSTICS_REPORT_API_KEY` | Worker `REPORT_API_KEY` + ingest |
 | `DIAGNOSTICS_B2_*` | B2 → Worker secrets |
-| `AUTOMATION_APP_CLIENT_ID` / `AUTOMATION_APP_CLIENT_SECRET` / `AUTOMATION_APP_PRIVATE_KEY` | Optional: member dashboard sign-in and issue sync (Worker `GITHUB_APP_*`) |
+| `DASHBOARD_APP_CLIENT_ID` / `DASHBOARD_APP_CLIENT_SECRET` / `DASHBOARD_APP_PRIVATE_KEY` | Optional: member dashboard sign-in and issue sync (Worker `GITHUB_APP_*`) |
 
 The Worker secret `SEALED_REPORTS_KEY`, which encrypts sealed CI reports,
 has no GitHub secret: the deploy creates it once with `openssl rand` and
@@ -86,7 +89,7 @@ never replaces it ([ADR](../../docs/adr/sealed-ci-reports.md)).
 
 Deploy's `GITHUB_TOKEN` needs only `contents: read`; after `wrangler deploy` it
 checks `/health`. `GITHUB_TOKEN` cannot write repository variables, so in
-workers.dev mode the URL is stored with an automation App token
+workers.dev mode a second job stores the URL with an automation App token
 (`AUTOMATION_APP_CLIENT_ID` / `AUTOMATION_APP_PRIVATE_KEY`, organization
 and/or repository permission "Variables: write"); without those secrets the run prints the
 `gh variable set` command to run by hand. Ingest needs only `contents: read` and `issues: write`.
@@ -106,14 +109,24 @@ IDs it could not link.
 
 ### Member dashboard setup
 
-1. In the automation App's settings: add the callback URL
-   `https://diagnostics.<DOMAIN>/auth/callback` (or the workers.dev URL),
-   generate a client secret, and add the organization permission
-   **Members: read**; accept the new permission on the installation. (The
-   owner's **Update GitHub now** button uses the repository permission
-   **Issues: write** the ingest Action already has.)
-2. Add the client secret as Actions secret `AUTOMATION_APP_CLIENT_SECRET`
-   (the client ID and private key secrets already exist).
+1. Create a GitHub App for the dashboard alone, owned by the organization
+   and installed on this repository only. Don't reuse the
+   [automation App](../../docs/contributing/automation.md#automation-app): its
+   key can push code, and this Worker answers the internet. Give the new App:
+   - the callback URL `https://diagnostics.<DOMAIN>/auth/callback` (or the
+     workers.dev URL), and no webhook;
+   - the repository permissions **Issues: read and write**, **Contents:
+     read**, **Pull requests: read** and **Repository security advisories:
+     read** (**Metadata: read** comes with them);
+   - the organization permission **Members: read**.
+2. Generate a client secret and a private key, and add them with the client
+   ID as the Actions secrets `DASHBOARD_APP_CLIENT_ID`,
+   `DASHBOARD_APP_CLIENT_SECRET` and `DASHBOARD_APP_PRIVATE_KEY`. Until all
+   three are set, a deploy leaves the Worker's current `GITHUB_APP_*`
+   secrets as they are. An installation that ran the dashboard on the
+   automation App's key still has that key in the Worker: once the new
+   secrets are deployed, delete the automation App's old private key and its
+   client secret, and give the workflows a new key.
 3. Give the Cloudflare token **Account → D1 → Edit** and deploy.
 4. Sign in as an organization owner and press **Index older reports** until
    it reports the reindex finished.
