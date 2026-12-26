@@ -1,0 +1,83 @@
+{
+  "generation": "ol-2026-12-01",
+  "records": {
+    "82223": [
+      {
+        "id": "W4248YMH56E3TK7BBM5ZTXG2YCD",
+        "type": "work",
+        "data": {
+          "title": "Neighbour 8",
+          "authors": [
+            "P39QPPEYWJQNYZX8GCYCMJ16X5N"
+          ],
+          "subjects": [
+            "Astronauts"
+          ]
+        },
+        "editions": [
+          "E13BWGYB53NZSCS32T2G3S4TYB8"
+        ],
+        "description": {
+          "text": "Description 8.",
+          "source": "openlibrary"
+        },
+        "wikidata": {
+          "qid": "Q18",
+          "authors": [],
+          "series": [
+            {
+              "qid": "Q9",
+              "label": "Hail Mary",
+              "ordinal": "1"
+            }
+          ],
+          "genres": [
+            {
+              "qid": "Q8",
+              "label": "science fiction"
+            }
+          ],
+          "awards": [],
+          "published": "2021-05-04"
+        },
+        "plot": {
+          "text": "Plot of book 8. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while.",
+          "article": "Article 8",
+          "revision": "1008",
+          "licence": "CC-BY-SA-4.0"
+        },
+        "resolved": {
+          "genres": [
+            {
+              "value": "science fiction",
+              "source": "wikidata"
+            },
+            {
+              "value": "Astronauts",
+              "source": "openlibrary"
+            }
+          ],
+          "series": [
+            {
+              "value": {
+                "name": "Hail Mary",
+                "place": "1"
+              },
+              "source": "wikidata"
+            }
+          ],
+          "published": {
+            "value": "2021-05-04",
+            "source": "wikidata"
+          }
+        },
+        "translationOf": {
+          "id": "W06AFKFDX4VVWS5XJ6GN2T8YHQ3",
+          "item": "Q190192",
+          "property": "P629"
+        }
+      }
+    ]
+  },
+  "truncated": []
+}

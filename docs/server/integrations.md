@@ -352,6 +352,10 @@ of your books names a work your library already has under another title, the
 two become one book: its page lists both recordings, and the address of the
 one that went away opens it.
 
+The global catalog knows which work a translation was made from when
+Wikidata states it. The catalog plugin passes that on, so the two become one
+book here. Only a few translations are linked that way so far.
+
 Only an id decides this, never a title. Two books stay separate when:
 
 - no author is on both;

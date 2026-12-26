@@ -882,7 +882,8 @@ the host keeps the placement it had. A record found by an identifier
 names itself with the `catalogEdition` and `catalogWork` schemes of the
 plugin contract; the host keeps the work's id as a work identifier, so two
 editions the catalog puts under one work join, as they do by an Open
-Library work id. A LibriVox recording in a work's audio editions carries
+Library work id. A translated work's record also names the original's id,
+so the library joins the two works. A LibriVox recording in a work's audio editions carries
 its number as a `sourceEdition` identifier. Vectors taken from the catalog
 come next. `search` answers a title and author through the title's exact key in the
 lookup route, not the names route, which would see the title: the plugin

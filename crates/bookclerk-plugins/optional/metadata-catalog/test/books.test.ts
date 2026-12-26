@@ -83,6 +83,38 @@ test("lookup by ISBN reads the edition, its work and its authors", async () => {
   );
 });
 
+test("a translation names its original's work beside its own", async () => {
+  const original = "W4248YMH56E3TK7BBM5ZTXG2YCD";
+  const works = fixture("works");
+  const own = Object.values(works.records as Record<string, Record<string, unknown>[]>)
+    .flat()
+    .find((r) => r["id"] === WORK_ID);
+  assert.ok(own !== undefined);
+  const lookupWith = async (translationOf: unknown): Promise<string[]> => {
+    const digits = catalogIdHex(WORK_ID, "W")?.slice(0, 5) ?? "";
+    const { client, seen } = service((request) =>
+      request.path === PATHS.records && request.prefixes.includes(digits)
+        ? Response.json({
+            records: { [digits]: [{ ...own, translationOf }] },
+            truncated: [],
+          })
+        : undefined,
+    );
+    const [record] = await lookup(client, lookupParams([{ scheme: "isbn", value: ISBN }]));
+    assert.ok(seen.length <= 5, "the link costs no request");
+    return (record?.identifiers ?? [])
+      .filter((i) => i.scheme === "catalogWork")
+      .map((i) => i.value);
+  };
+  assert.deepEqual(await lookupWith({ id: original, item: "Q1", property: "P629" }), [
+    WORK_ID,
+    original,
+  ]);
+  // A link to itself, to another kind of record or of no form is none.
+  for (const bad of [{ id: WORK_ID }, { id: EDITION_ID }, { id: 7 }, "W", null, undefined])
+    assert.deepEqual(await lookupWith(bad), [WORK_ID]);
+});
+
 test("every book of a run sends the same requests", async () => {
   const prefix = Object.keys(fixture("lookup").rows as object)[0] ?? "";
   const rows = parseRows(fixture("lookup"), prefix);
