@@ -35,9 +35,13 @@
 # Only the push jobs get `packages: write`; only the attest job gets
 # `id-token: write` and `attestations: write`.
 #
-# The desktop app's packages ride along (desktop-packages.yml): built
-# nightly for each missing platform artifact on main, by hand, and for a release, which
-# they are attached to. Only its publish job can write to the release.
+# A release's tags go on only after its files are checked: release-prepare.yml
+# built, tested and attested them for this commit while the release was a
+# draft (docs/contributing/packaging.md#preparing-a-release).
+#
+# The desktop app's packages ride along (desktop-packages.yml): built nightly
+# for each missing platform artifact on main, and by hand. Nothing here writes
+# to a release.
 name: Publish images
 
 on:
@@ -58,6 +62,8 @@ on:
       - "packaging/demo/**"
       - "scripts/image_release_tags.py"
       - "scripts/desktop_packages.py"
+      - "scripts/ci/published-image.sh"
+      - "scripts/ci/verify-release.sh"
   release:
     types: [published]
   schedule:
@@ -138,7 +144,6 @@ jobs:
       build: ${{ steps.plan.outputs.build }}
       retag: ${{ steps.plan.outputs.retag }}
       desktop: ${{ steps.plan.outputs.desktop }}
-      release_tag: ${{ steps.plan.outputs.release_tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -152,6 +157,16 @@ jobs:
           sha: ${{ github.sha }}
           default-branch: ${{ github.event.repository.default_branch }}
           token: ${{ github.token }}
+
+      # A release somebody published without preparing it, or whose files are
+      # not the ones that were tested, gets no image tags either.
+      - name: Check the release's files
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+          SHA: ${{ github.sha }}
+        run: bash scripts/ci/verify-release.sh "$TAG" "$SHA"
 
       - name: Decide images and tags
         id: plan
@@ -191,27 +206,14 @@ jobs:
           fi
           build=()
           retag='{}'
-          # Prints the digest behind the commit's tag when its attestation
-          # says this workflow, in this repository, built it from this commit
-          # on a GitHub-hosted runner. The tag alone proves nothing.
-          published_digest() {
-            local repo="$registry/$1" manifest digest
-            manifest=$(docker buildx imagetools inspect "$repo:$sha_tag" --format '{{json .Manifest}}' 2>/dev/null) || return 1
-            digest=$(python3 scripts/demo_image.py digest <<<"$manifest") || return 1
-            if ! gh attestation verify "oci://$repo@$digest" \
-              --repo "$GITHUB_REPOSITORY" \
-              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/images-publish.yml" \
-              --source-digest "$SHA" --deny-self-hosted-runners >/dev/null; then
-              echo "::warning::$repo:$sha_tag has no provenance from this workflow for $SHA; building it again" >&2
-              return 1
-            fi
-            printf '%s\n' "$digest"
-          }
+          # An image already there counts only with this workflow's own
+          # provenance for this commit.
+          source scripts/ci/published-image.sh
           if [[ "$push" == true ]]; then
             printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin >/dev/null
           fi
           for image in $images; do
-            if [[ "$push" == true ]] && digest=$(published_digest "$image"); then
+            if [[ "$push" == true ]] && digest=$(published_digest "$registry/$image" "$sha_tag" "$SHA"); then
               # Already published from this commit: a release only adds its
               # version tags; anything else has nothing to do.
               if [[ "$EVENT" == release ]]; then
@@ -225,10 +227,8 @@ jobs:
             fi
           done
           desktop='[]'
-          release_tag=""
           all_desktop='["ubuntu-latest","windows-latest","macos-latest"]'
           case "$EVENT" in
-            release) desktop="$all_desktop"; release_tag="$RELEASE_TAG" ;;
             schedule|workflow_dispatch)
               if [[ "$REF" == refs/heads/main ]]; then
                 if ! desktop=$(python3 scripts/desktop_packages.py); then
@@ -242,7 +242,6 @@ jobs:
           esac
           {
             echo "desktop=$desktop"
-            echo "release_tag=$release_tag"
             echo "registry=$registry"
             echo "sha_tag=$sha_tag"
             echo "tags=$tags"
@@ -499,15 +498,10 @@ jobs:
     if: >-
       !cancelled() && needs.plan.result == 'success'
       && needs.plan.outputs.desktop != '[]'
-    # The called workflow narrows these per job: only its publish job, run
-    # for a release, writes to the release or attests.
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: read
     uses: ./.github/workflows/desktop-packages.yml
     with:
-      release-tag: ${{ needs.plan.outputs.release_tag }}
       runners: ${{ needs.plan.outputs.desktop }}
 
   # Keeps the webview's development files cached for CI's `desktop` job when

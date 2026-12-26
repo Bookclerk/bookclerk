@@ -611,8 +611,6 @@ class ImagePublishWorkflowTests(unittest.TestCase):
         """Only push jobs write packages; only the attest job mints OIDC tokens."""
         self.assertEqual(self.workflow["permissions"], {"contents": "read"})
         for name, job in self.jobs.items():
-            if name == "desktop":
-                continue  # A reusable-workflow call; see test_desktop_packages_narrow_the_grant.
             perms = job.get("permissions", {})
             with self.subTest(job=name):
                 self.assertEqual(perms.get("contents"), "read")
@@ -628,31 +626,30 @@ class ImagePublishWorkflowTests(unittest.TestCase):
                     # `plan` verifies the provenance of published images.
                     self.assertEqual(perms.get("attestations"), "read" if name == "plan" else None)
 
-    def test_desktop_packages_narrow_the_grant(self) -> None:
-        """The desktop call grants release rights that only the called publish job uses."""
+    def test_desktop_packages_cannot_write(self) -> None:
+        """Building the installers, nightly or for a release, writes to nothing."""
         import yaml
 
         call = self.jobs["desktop"]
         self.assertEqual(call["uses"], "./.github/workflows/desktop-packages.yml")
         self.assertEqual(call["needs"], "plan")
-        self.assertEqual(call["with"]["release-tag"], "${{ needs.plan.outputs.release_tag }}")
-        self.assertEqual(call["with"]["runners"], "${{ needs.plan.outputs.desktop }}")
+        self.assertEqual(call["with"], {"runners": "${{ needs.plan.outputs.desktop }}"})
         self.assertIn("needs.plan.outputs.desktop != '[]'", call["if"])
-        self.assertNotIn("packages", call["permissions"])
+        self.assertEqual(call["permissions"], {"contents": "read"})
         called = yaml.safe_load((PUBLISH_WORKFLOW.parent / "desktop-packages.yml").read_text(encoding="utf-8"))
         self.assertEqual(called["permissions"], {"contents": "read"})
-        jobs = called["jobs"]
-        self.assertEqual(set(jobs), {"package", "publish"})
-        self.assertEqual(jobs["package"]["permissions"], {"contents": "read"})
-        self.assertEqual(
-            jobs["publish"]["permissions"],
-            {"contents": "write", "id-token": "write", "attestations": "write"},
-        )
-        self.assertEqual(jobs["publish"]["if"], "inputs.release-tag != ''")
-        # The tag reaches the shell only through the environment.
-        upload = next(step for step in jobs["publish"]["steps"] if "gh release upload" in step.get("run", ""))
-        self.assertNotIn("${{", upload["run"])
-        self.assertEqual(upload["env"]["TAG"], "${{ inputs.release-tag }}")
+        self.assertEqual({name: job["permissions"] for name, job in called["jobs"].items()},
+                         {"package": {"contents": "read"}})
+
+    def test_a_release_is_checked_before_it_is_tagged(self) -> None:
+        """The images get a release's tags only after its files were verified."""
+        steps = self.jobs["plan"]["steps"]
+        check = next(i for i, s in enumerate(steps) if "verify-release.sh" in s.get("run", ""))
+        plan = next(i for i, s in enumerate(steps) if s.get("id") == "plan")
+        self.assertLess(check, plan)
+        self.assertEqual(steps[check]["if"], "github.event_name == 'release'")
+        self.assertNotIn("${{", steps[check]["run"])
+        self.assertNotIn("continue-on-error", steps[check])
 
     def test_unavailable_installer_metadata_preserves_the_image_plan(self) -> None:
         """A failed lookup selects every installer and the image build still has outputs."""
@@ -671,7 +668,7 @@ class ImagePublishWorkflowTests(unittest.TestCase):
                 env = dict(os.environ, EVENT="schedule", OWNER="Bookclerk", SHA="a" * 40,
                            REF="refs/heads/main", GH_TOKEN="fixture", ACTOR="fixture",
                            GITHUB_OUTPUT=str(output))
-                result = subprocess.run(["bash", "-c", stub + planner + step["run"]], env=env,
+                result = subprocess.run(["bash", "-c", stub + planner + step["run"]], env=env, cwd=ROOT,
                                         text=True, capture_output=True, check=True)
                 values = dict(line.split("=", 1) for line in output.read_text().splitlines())
                 self.assertEqual(json.loads(values["desktop"]), expected)
@@ -735,7 +732,9 @@ class ImagePublishWorkflowTests(unittest.TestCase):
             'docker() { if [[ "$1" == login ]]; then cat >/dev/null; else '
             f"""echo '{{"digest": "{digest}"}}'; fi; }}\n"""
             'gh() { [[ "$*" == *"--source-digest $SHA"* && "$*" == *images-publish.yml* ]] || return 9; return "$VERIFIED"; }\n'
-            'python3() { if [[ "$1" == */demo_image.py ]]; then command python3 "$@"; else echo "[]"; fi; }\n'
+            'python3() { if [[ "$1" == */demo_image.py ]]; then command python3 "$@"; '
+            # Reads the tag it is piped, or `printf` could die of SIGPIPE.
+            'elif [[ "$1" == */image_release_tags.py ]]; then cat >/dev/null; echo "[]"; else echo "[]"; fi; }\n'
         )
         for verified, event in (("0", "schedule"), ("1", "schedule"), ("0", "release"), ("1", "release")):
             with self.subTest(verified=verified, event=event), tempfile.TemporaryDirectory() as directory:

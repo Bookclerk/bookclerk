@@ -3,6 +3,7 @@
 pub mod notices;
 pub mod package;
 pub mod plugins;
+mod sbom;
 pub mod server_package;
 mod ui;
 

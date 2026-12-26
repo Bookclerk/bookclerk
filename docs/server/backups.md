@@ -144,16 +144,18 @@ the database (cargo reset --yes)`, rather than reshape the library. See
 
 ### Update
 
-1. Update the checkout with `git pull`.
-2. Start Bookclerk again: `cargo dev --optional`, or rebuild the release
-   binaries and restart the service.
+- **An installed package or the Docker image:** follow your system's section of
+  [Install, update and remove](install.md).
+- **A checkout:** update it with `git pull` and start Bookclerk again with
+  `cargo dev --optional`, or rebuild the release binaries and restart the
+  service.
 
 ### If the new build refuses the library
 
 Pick one:
 
-- **Go back** to the previous build. Your recovery point still restores
-  there.
+- **Go back** to the previous build. The library is as it left it, and your
+  recovery point still restores there.
 - **Start fresh.** Run `cargo reset --yes`, then bring the book list back
   with `bookclerk import libation --from ./LibationFilesOut`. Store
   sign-ins are never exported, so connect the stores again afterwards.

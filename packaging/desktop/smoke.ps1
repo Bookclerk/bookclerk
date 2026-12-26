@@ -5,8 +5,8 @@
 #
 # Installing puts the command on the user's PATH without touching the other
 # entries, the command opens a new library through the packaged, jailed
-# database plugin, and uninstalling takes it off the PATH again. The license
-# files are installed too.
+# database plugin, and uninstalling takes it off the PATH again and keeps
+# the library. The license files and the bill of materials are installed too.
 param([Parameter(Mandatory = $true)] [string] $Installer)
 $ErrorActionPreference = 'Stop'
 
@@ -31,7 +31,7 @@ $run = Start-Process -FilePath $Installer -ArgumentList '/S' -Wait -PassThru
 Assert-Equal 'the installer exit code' $run.ExitCode 0
 Assert-Equal 'PATH after installing' (Get-UserPath) "$before;$runtime"
 
-foreach ($file in 'LICENSE', 'TRADEMARK.md', 'THIRD-PARTY-NOTICES.txt') {
+foreach ($file in 'LICENSE', 'TRADEMARK.md', 'THIRD-PARTY-NOTICES.txt', 'SBOM.cdx.json') {
     $item = Get-Item (Join-Path $runtime $file) -ErrorAction SilentlyContinue
     if (-not $item -or $item.Length -eq 0) { throw "the package has no $file in $runtime" }
 }
@@ -51,4 +51,5 @@ if (-not (Test-Path (Join-Path $env:BOOKCLERK_FILES_DIR 'library.db'))) { throw 
 $run = Start-Process -FilePath (Join-Path $install 'uninstall.exe') -ArgumentList '/S', "_?=$install" -Wait -PassThru
 Assert-Equal 'the uninstaller exit code' $run.ExitCode 0
 Assert-Equal 'PATH after uninstalling' (Get-UserPath) $before
+if (-not (Test-Path (Join-Path $env:BOOKCLERK_FILES_DIR 'library.db'))) { throw 'uninstalling removed the library' }
 Write-Output 'the packaged bookclerk command works'

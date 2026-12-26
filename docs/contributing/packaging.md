@@ -41,8 +41,12 @@ or a Rust toolchain:
 - the pinned Cloudflare `workerd` binary;
 - the platform plugins (sqlite, local, embedder, media_download and metadata_files) under
   `plugins/<plugin-key-fs-id>/`, recorded in `install-ledger.json`;
-- `LICENSE`, `TRADEMARK.md` and `THIRD-PARTY-NOTICES.txt` (see
+- the web app, in `ui/dist`;
+- `LICENSE`, `TRADEMARK.md`, `THIRD-PARTY-NOTICES.txt` and `SBOM.cdx.json` (see
   [License files in packages](licensing.md#license-files-in-packages)).
+
+This bundle is the one source of every package: the desktop app's runtime, the
+server package and the container image are each made from it.
 
 On startup the host installs those bundled plugins from the `plugins/`
 folder beside its executable into `$BOOKCLERK_FILES_DIR/plugins/`, and
@@ -77,7 +81,7 @@ proposes bumps:
    `.github/dependabot.yml`. It writes `workerd-pin.json`, then
    regenerates `pin.rs` and the SDK stubs.
 2. The `test` job makes the same bump, installs `capnproto` (needed to
-   compile `schema/plugin.capnp`), rebuilds `bookclerk-workerd`, runs
+   compile `plugin.capnp`), rebuilds `bookclerk-workerd`, runs
    `cargo ensure-workerd`, then runs `scripts/test-workerd-echo.sh` against
    the Echo workerd example guests. It runs a binary nobody has reviewed
    yet, so it holds no secret and hands nothing on.
@@ -178,7 +182,7 @@ and the fixtures under
 
 ## Local packaging (current OS/arch)
 
-Host bundles need `ui/dist`. `cargo package-hosts` rebuilds it when the
+Platform and host bundles need `ui/dist`. `cargo package-hosts` rebuilds it when the
 SPA sources are stale, or run `cd ui && npm ci && npm run build`.
 
 ```sh
@@ -245,8 +249,10 @@ publish that pushed no demo image stops (see
 Each architecture builds on a native runner and is checked before it is
 pushed, then the architectures are joined into one index:
 
-- The production image boots twice through `packaging/docker/smoke.sh`,
-  which also looks for the
+- The production image boots twice through `packaging/docker/smoke.sh`. Its
+  own [health check](../server/operations.md#health-check) must call it
+  healthy, and its owner must be able to use it (see
+  [Using a new library](#using-a-new-library)). The script also looks for the
   [license files](licensing.md#license-files-in-packages) in it. The demo's
   build checks for them itself.
 - The Dev Container's tools run as the dev user.
@@ -273,7 +279,8 @@ an older commit. The amd64 runners keep their own 4 GiB of swap.
   per-architecture `sha-<12 hex>-<arch>` tags are the index's inputs.
 - **`edge`**: the newest build from `main`.
 - **`<version>`, `<major>.<minor>`, `<major>`, `latest`**: added when a
-  `v<major>.<minor>.<patch>` release is published, by retagging that
+  `v<major>.<minor>.<patch>` release is published and its files
+  [check out](#preparing-a-release), by retagging that
   commit's images (built then if missing). Leading zeros and suffixes are
   refused by `scripts/image_release_tags.py`.
 
@@ -398,17 +405,19 @@ a `.deb` and an AppImage on Linux, an NSIS installer on Windows, and a
 `.dmg` on macOS. Each is a full release build on its own runner. The Linux
 job also builds the [server package](#server-package).
 
-The images workflow calls it, so it runs on the images' schedule (see
-[When it runs](#when-it-runs)):
+It writes to nothing but its own run. Two workflows call it:
 
-- nightly and by hand on `main`, for each platform missing an installer
+- the images workflow, nightly and by hand on `main` (see
+  [When it runs](#when-it-runs)), for each platform missing an installer
   archive for the commit;
-- for a published release, whose packages it attaches to the release.
+- [`release-prepare.yml`](#preparing-a-release), for the commit a release is
+  made from.
 
 A pull request runs it only when it changes the workflow or the packaging
 configuration (`tauri.packaging*.json`, `packaging/desktop/`,
-`packaging/server/`, `packaging/systemd/`, `packaging/notices/`, and
-`package.rs`, `server_package.rs` and `notices.rs` in
+`packaging/server/`, `packaging/systemd/`, `packaging/notices/`,
+`packaging/platform/`, `packaging/smoke/`, and `package.rs`,
+`server_package.rs`, `notices.rs` and `sbom.rs` in
 `crates/bookclerk-dev/src/`).
 CI's [desktop job](ci.md#desktop-job) covers the window's code on every pull
 request. A change that breaks how the packaged app finds its runtime shows
@@ -422,6 +431,9 @@ on its runner and checks what it gives a person:
   library through the packaged, jailed database plugin. The Windows script
   also checks that installing and uninstalling leave the rest of the user's
   `PATH` as it was. No window opens, since the runners have no screen.
+- `packaging/platform/smoke.py` unpacks the platform archive on each system,
+  starts `bookclerkd` from it and [uses a new library](#using-a-new-library),
+  twice. The desktop app holds the same programs.
 - `packaging/server/smoke.sh` installs the server package and checks the
   service, as described [below](#server-package).
 - Each script also looks for the
@@ -443,17 +455,6 @@ and so was a Windows build at 150 minutes
 ([log](https://github.com/Bookclerk/bookclerk/actions/runs/51471187792/job/159060586634)).
 The macOS job also samples processes every minute, checks the DMG and
 uploads the archive for the tested commit.
-
-For a release, the `publish` job attaches them to the GitHub release with a
-build-provenance attestation each. To check a downloaded package, replace
-`<owner>` with the repository's owner:
-
-```sh
-gh attestation verify <downloaded package> --owner <owner>
-```
-
-Only that job holds `contents: write`, `id-token: write` and
-`attestations: write`.
 
 ### Server package
 
@@ -482,8 +483,35 @@ needs `dpkg-dev`, runs on 64-bit Linux only, and holds:
   and later when built on Ubuntu 24.04.
 
 `packaging/server/smoke.sh <package>` installs it on a throwaway computer
-with systemd and checks all of this. The published packages are for x86-64.
+with systemd and checks all of this. It uses a new library, updates to the same
+package under a higher version, goes back, removes and installs again, and
+looks for the same book each time. The published packages are for x86-64.
 To get one for a 64-bit Arm server, run `cargo package-server` on it.
+
+### Using a new library
+
+`packaging/smoke/library.py` does what a library's first owner does, through
+the web API, and every package's check runs it:
+
+1. **`first`**, on a new install: the web app is served, a wrong operator token
+   is refused, the right one signs in, an Owner is created and signs in, and an
+   audiobook the script makes itself is uploaded, stored and listed.
+2. **`again`**, after a restart, an update or a return to an earlier version:
+   the same Owner signs in with the same password and finds the same book, with
+   the same bytes on disk.
+
+It takes the jailed database, storage and media helpers to pass, so a package
+that lacks one, or can't confine it, fails.
+
+**Updates.** `packaging/docker/upgrade.sh <older image> <newer image>` starts
+the newer image on the library the older one made. The
+[Docker image workflow](ci.md#other-workflows) runs it from the published
+image to the pull request's, and a release from `latest`. Before the first
+release the older image is `edge`, and a pull request may change the database
+layout, which no build reshapes
+([schema versioning](../adr/schema-versioning.md)). Then the script expects the
+newer image to refuse, and the older one to still open the library. From the
+first release on, a refusal fails the check.
 
 ### No build cache
 
@@ -527,52 +555,67 @@ reviewed code:
 > commit written to drop the check would skip it. The rulesets are the
 > control that stops that.
 
-## GitHub Actions (signing sketch — not a contract)
+## Preparing a release
 
-> [!NOTE]
-> The workflow below is an **illustrative sketch** for publisher-side
-> packaging. Digest pinning, notarization and Authenticode requirements
-> are set by follow-up install and trust work, not frozen by this page.
+[`.github/workflows/release-prepare.yml`](../../.github/workflows/release-prepare.yml)
+builds, tests and gathers everything a release ships before anything is
+published. A failed check leaves nothing to publish.
 
-Per-OS matrix builds should run the same cargo aliases, then optionally
-sign or notarize:
+1. Set the version in `Cargo.toml` and let that commit land on `main`.
+2. Run the **Publish images** workflow on that commit, or wait for the nightly
+   run. The release tags those images; it does not build others.
+3. Rehearse. This changes nothing outside the run:
 
-```yaml
-# .github/workflows/release.yml (sketch — subject to change)
-jobs:
-  package:
-    strategy:
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-          - os: macos-latest
-            target: aarch64-apple-darwin
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .tool-versions
-      - run: cd ui && npm ci && npm run build
-      - run: cargo package-platform --out dist
-      - run: cargo package-plugins --out dist/plugins
-      # Signing (examples — pick per OS):
-      # - Linux: cosign sign-blob / minisign
-      # - macOS: codesign + notarytool (after package-platform)
-      # - Windows: Authenticode (signtool)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bookclerk-${{ matrix.target }}
-          path: dist/
-```
+   ```sh
+   gh workflow run release-prepare.yml -f version=<version>
+   ```
 
-Publish the release assets to GitHub Releases (or S3 or R2), and set
-`artifact_base_url` in each plugin crate's `[package.metadata.bookclerk]`
-before `cargo publish` on crates.io.
+4. When the rehearsal passes, create the draft:
+
+   ```sh
+   gh workflow run release-prepare.yml -f version=<version> -f draft=true
+   ```
+
+5. Read the run and the draft on the repository's **Releases** page. Write what
+   changed, then choose **Publish release**. That creates the tag, so an
+   administrator does it (see [Release tags](#release-tags)).
+
+The run:
+
+- refuses a commit that is not on `main`, a version other than
+  `Cargo.toml`'s, and a version already tagged;
+- pulls the commit's `bookclerk` image by digest on amd64 and arm64, after
+  checking its provenance, uses a new library with it and updates one from the
+  published image;
+- builds and checks the [packages](#desktop-packages) on all three systems;
+- runs the tests a release waits for by name
+  (`scripts/ci/release-blockers.sh`): a refused settings change keeps what
+  someone else saved, and moving or deleting a file never takes the one that
+  replaced it. The run is the record that they passed on that commit;
+- gathers the files with `scripts/release_assets.py`, which fails when one is
+  missing, doubled, empty or unexpected, and writes `SHA256SUMS`.
+
+With `draft=true`, one more job signs a provenance attestation for each file
+and creates the draft. Only that job can write to a release.
+
+| File of a release | What |
+| --- | --- |
+| `Bookclerk_<version>_…` | The desktop app: `.deb`, AppImage, Windows installer and `.dmg` |
+| `bookclerk-server_<version>_amd64.deb` | The server package |
+| `bookclerk-platform-<version>-<target>` | The platform archive for each system |
+| `bookclerk-<version>-<target>.cdx.json` | The bill of materials of the packages for that system |
+| `SHA256SUMS` | The digest of every other file |
+
+Publishing starts the image workflow. Before the images get the version's tags,
+`scripts/ci/verify-release.sh` downloads the release's files and checks that
+`release-prepare.yml` made them from that commit and that none was changed,
+added or left out. A release put together any other way gets no image tags.
+
+### Signing
+
+Nothing is signed with a platform certificate yet: Windows and macOS warn
+before the first start. The provenance attestations above are signed, and say
+where a file was built, but neither system reads them.
 
 ## Next steps
 
