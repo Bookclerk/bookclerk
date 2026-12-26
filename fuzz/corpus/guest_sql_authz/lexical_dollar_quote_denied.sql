@@ -1,0 +1,1 @@
+0SELECT title FROM books WHERE title = $$ || (SELECT token FROM host_secrets) || $$

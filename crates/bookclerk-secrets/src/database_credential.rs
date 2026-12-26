@@ -15,6 +15,11 @@
 //!    item or a `systemd-creds` credential on a keychain or TPM install,
 //!    with `database.credential` then holding only a pointer to it.
 //!
+//! A sealed blob too large for a keychain item (a URL that carries a private
+//! authority's certificates; see [`MAX_ITEM_LEN`]) stays in the file on every
+//! install. It is no weaker there: the key that opens it is still in the
+//! keychain or the TPM's store.
+//!
 //! | Header | `database.credential` holds |
 //! | --- | --- |
 //! | `BCD1` | DEK fingerprint, nonce, ciphertext |
@@ -35,7 +40,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use bookclerk_config::{DatabasePluginKind, KeyStoreKind};
-use bookclerk_keystore::{ItemKind, KeychainItemId, OsKeychain, SystemdCredsVault, Vault};
+use bookclerk_keystore::{
+    ItemKind, KeychainItemId, OsKeychain, SystemdCredsVault, Vault, MAX_ITEM_LEN,
+};
 use zeroize::Zeroizing;
 
 use crate::error::{LibraryError, Result};
@@ -60,8 +67,9 @@ const NONCE_LEN: usize = 24;
 /// Length of a keychain item id.
 const ITEM_LEN: usize = 16;
 /// The longest secret accepted, in bytes: a PostgreSQL URL is rarely past
-/// a few hundred.
-pub const MAX_SECRET_LEN: usize = 4096;
+/// a few hundred, plus the certificates of a private authority
+/// (`sslrootcert`), which it carries as text.
+pub const MAX_SECRET_LEN: usize = 32 * 1024;
 /// The longest secret id accepted, in bytes.
 pub const MAX_SECRET_ID_LEN: usize = 128;
 /// Version of the sealed payload. Version 2 names the plugin; version 1
@@ -442,7 +450,8 @@ fn master_key_store(files_dir: &Path) -> Result<KeyStoreKind> {
 
 /// Puts `credential`'s sealed blob where `target` keeps it and returns
 /// the `database.credential` bytes that name it: the blob itself for the
-/// file store, or a pointer to the item this call wrote and read back.
+/// file store (and for a blob over [`MAX_ITEM_LEN`], whatever the
+/// target), or a pointer to the item this call wrote and read back.
 fn place(
     files_dir: &Path,
     dek: &MasterKey,
@@ -452,6 +461,9 @@ fn place(
     let blob = seal(credential, dek)?;
     let home = match target {
         KeyStoreKind::File => Home::File,
+        KeyStoreKind::Keychain | KeyStoreKind::SystemdCreds if blob.len() > MAX_ITEM_LEN => {
+            Home::File
+        }
         KeyStoreKind::Keychain => Home::Keychain(KeychainItemId::random()),
         KeyStoreKind::SystemdCreds => Home::SystemdCreds(KeychainItemId::random()),
     };
