@@ -12,6 +12,7 @@ import it as ``from bookclerk_plugin_sdk.storefront import ...``.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Iterable
 from html.entities import html5
 from typing import Any, Literal
@@ -290,6 +291,52 @@ def identifier(scheme: str, value: str, marketplace: str | None = None) -> dict[
     return out
 
 
+RESERVED_SOURCE_LABELS: tuple[str, ...] = (
+    "asin",
+    "catalog",
+    "hardcover",
+    "isbn",
+    "lccn",
+    "oclc",
+    "olid",
+    "openlibrary",
+)
+"""Labels no source id may carry: each names a kind of identifier with a scheme of its own."""
+
+_NUMBERED_SOURCE_LABELS: tuple[str, ...] = ("goodreads", "gutenberg", "librarything", "librivox")
+"""Labels whose values are numbers: digits without a leading zero."""
+
+SOURCE_LABEL = re.compile(r"[a-z0-9_-]{1,64}")
+"""The length and characters of a source id's label."""
+
+_MAX_SOURCE_VALUE_BYTES = 128
+"""Longest value of a source id, in UTF-8 bytes."""
+
+
+def _source_id(raw: str) -> str | None:
+    """A source id, ``label:value``, in its one spelling.
+
+    Args:
+        raw: The id, without space around it.
+
+    Returns:
+        The id, or ``None`` when its label is reserved or has another form, or
+        its value is blank, longer than 128 bytes, holds a control character,
+        or is not a number where the label's ids are numbers.
+    """
+    label, colon, rest = raw.partition(":")
+    if not colon or SOURCE_LABEL.fullmatch(label) is None or label in RESERVED_SOURCE_LABELS:
+        return None
+    value = unicodedata.normalize("NFC", _trim(rest))
+    if not value or any(unicodedata.category(c) == "Cc" for c in value):
+        return None
+    if len(value.encode("utf-8", "replace")) > _MAX_SOURCE_VALUE_BYTES:
+        return None
+    if label in _NUMBERED_SOURCE_LABELS and re.fullmatch(r"[1-9][0-9]{0,11}", value) is None:
+        return None
+    return f"{label}:{value}"
+
+
 def _isbn10_to_13(isbn10: str) -> str | None:
     """The ISBN-13 for a valid ISBN-10.
 
@@ -313,15 +360,16 @@ def normalize_identifier(scheme: str, raw: str) -> str | None:
     """An identifier in the form the library compares.
 
     ASINs are upper-cased; ISBNs lose separators and become ISBN-13 when they
-    are a valid ISBN-10; catalog ids are upper-cased.
+    are a valid ISBN-10; catalog ids are upper-cased. A source id is
+    ``label:value``, its value kept but for Unicode composition (NFC).
 
     Args:
         scheme: The identifier's scheme.
         raw: The value as the store gave it.
 
     Returns:
-        The normalized value, or ``None`` when blank or a catalog id that is
-        not in its form.
+        The normalized value, or ``None`` when blank or a catalog or source id
+        that is not in its form.
     """
     value = _trim(raw)
     if not value:
@@ -337,6 +385,8 @@ def normalize_identifier(scheme: str, raw: str) -> str | None:
         letter = "E" if scheme == "catalogEdition" else "W"
         if re.fullmatch(letter + r"[0-7][0-9A-HJKMNP-TV-Z]{25}", out) is None:
             return None
+    elif scheme in ("sourceEdition", "sourceWork"):
+        return _source_id(value)
     else:
         out = value
     return out or None

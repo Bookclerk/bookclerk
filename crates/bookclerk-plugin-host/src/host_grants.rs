@@ -4,7 +4,7 @@
 //!
 //! The host reads them itself, each time it opens the guest's entrypoints:
 //!
-//! - a name `N` comes only from the host variable `BOOKCLERK_PLUGIN_<ID>_N`,
+//! - a name `N` comes only from the host variable `BOOKCLERK_PLUGIN_<ID>__N`,
 //!   never from `N`, so nothing outside the host's own prefix reaches a
 //!   plugin;
 //! - a path is resolved on this host ([`resolve_host_path`]: `~/<p>` under
@@ -15,6 +15,9 @@
 //!   another program's keys or Bookclerk's own state. A folder contributes
 //!   the regular UTF-8 files directly inside it, each checked the same way;
 //!   subfolders, unreadable, non-UTF-8 and oversized files are left out.
+//!   The checked path is then opened one folder at a time without following
+//!   links ([`crate::no_follow`]), so a folder swapped after the check is
+//!   not read.
 //!   Nothing is ever written.
 //! - a path the operator pointed elsewhere on the consent form
 //!   ([`PluginGrant::host_file_targets`]) is read from that target instead,
@@ -27,6 +30,8 @@
 //! (rotated keys) changes the open's values, and the session reopens the
 //! guest with the new ones.
 
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use bookclerk_plugin_abi::{bound_host_env, bound_host_files, HostValues};
@@ -34,6 +39,7 @@ use bookclerk_plugin_manifest::{host_env_variable, HostPath, PluginManifest};
 
 use crate::consent::{granted_host_env, granted_host_files, PluginGrant};
 use crate::host_paths::{resolve_host_path, ProtectedPaths};
+use crate::no_follow::{open_resolved, Opened};
 
 /// Shortest value in a host file (a token, a `key = value` value or a JSON
 /// string) that is registered for log redaction. Shorter values (profile names,
@@ -59,6 +65,9 @@ pub struct HostGrants {
     /// Bookclerk's state files wherever the configuration keeps them (see
     /// [`crate::host_paths::state_files`]), out of reach as well.
     state_files: Vec<PathBuf>,
+    /// Bookclerk's scratch folders (see
+    /// [`crate::host_paths::scratch_folders`]), out of reach as well.
+    scratch: Vec<PathBuf>,
 }
 
 impl HostGrants {
@@ -126,6 +135,7 @@ impl HostGrants {
             home,
             files_dir: files_dir.to_path_buf(),
             state_files: Vec::new(),
+            scratch: Vec::new(),
         })
     }
 
@@ -154,6 +164,18 @@ impl HostGrants {
         self
     }
 
+    /// Also keeps `folders`, Bookclerk's scratch, out of reach (see
+    /// [`crate::host_paths::scratch_folders`]).
+    ///
+    /// # Arguments
+    ///
+    /// * `folders` - The scratch folders.
+    #[must_use]
+    pub fn with_scratch(mut self, folders: Vec<PathBuf>) -> Self {
+        self.scratch = folders;
+        self
+    }
+
     /// As [`Self::read`], looking variables up with `lookup`.
     ///
     /// # Arguments
@@ -175,7 +197,8 @@ impl HostGrants {
             bookclerk_config::register_secret(value);
         }
         let protected = ProtectedPaths::for_host(&self.files_dir, self.home.as_deref())
-            .with_state_files(&self.state_files);
+            .with_state_files(&self.state_files)
+            .with_scratch(&self.scratch);
         let files = bound_host_files(read_host_files(
             &self.file_paths,
             self.home.as_deref(),
@@ -223,37 +246,39 @@ fn read_host_files(
         else {
             continue;
         };
-        let Ok(path) = protected.check_read(&path) else {
+        let Ok(path) = protected.check_host_file(&path) else {
             tracing::warn!(path = %key, "host file path is protected on this host; not read");
             continue;
         };
-        let Ok(meta) = std::fs::metadata(&path) else {
-            continue;
+        // Opened once, following no link: what the check judged is what is
+        // read, even in a folder something else can write.
+        let folder = match open_resolved(&path) {
+            Ok(Opened::File(file)) => {
+                budget.read(key.clone(), file);
+                continue;
+            }
+            Ok(Opened::Folder(folder)) => folder,
+            Err(_) => continue,
         };
-        if meta.is_file() {
-            budget.read(key.clone(), &path, meta.len());
-            continue;
-        }
-        if !meta.is_dir() {
-            continue;
-        }
-        let Some(names) = folder_names(&path) else {
-            tracing::warn!(path = %key, "host folder has too many entries; not read");
-            continue;
+        let names = match folder.names(MAX_HOST_FOLDER_ENTRIES) {
+            Ok(Some(names)) => sorted_utf8(names),
+            Ok(None) => {
+                tracing::warn!(path = %key, "host folder has too many entries; not read");
+                continue;
+            }
+            Err(_) => continue,
         };
         for name in names {
             if budget.full() {
                 break;
             }
             // A link inside an approved folder is judged where it points.
-            let Ok(file) = protected.check_read(&path.join(&name)) else {
+            let Ok(file) = protected.check_host_file(&path.join(&name)) else {
                 continue;
             };
-            let Ok(meta) = std::fs::metadata(&file) else {
-                continue;
-            };
-            if meta.is_file() {
-                budget.read(format!("{key}/{name}"), &file, meta.len());
+            match open_resolved(&file) {
+                Ok(Opened::File(file)) => budget.read(format!("{key}/{name}"), file),
+                Ok(Opened::Folder(_)) | Err(_) => {}
             }
         }
     }
@@ -264,25 +289,15 @@ fn read_host_files(
 /// larger folder is skipped whole rather than read in an arbitrary part.
 const MAX_HOST_FOLDER_ENTRIES: usize = 1024;
 
-/// The UTF-8 names directly inside `folder`, sorted, so the files read
-/// from it are the same on every open.
-///
-/// # Returns
-///
-/// `None` when the folder cannot be listed or holds more than
-/// [`MAX_HOST_FOLDER_ENTRIES`] entries.
-fn folder_names(folder: &Path) -> Option<Vec<String>> {
-    let mut names = Vec::new();
-    for entry in std::fs::read_dir(folder).ok()?.flatten() {
-        if names.len() == MAX_HOST_FOLDER_ENTRIES {
-            return None;
-        }
-        if let Ok(name) = entry.file_name().into_string() {
-            names.push(name);
-        }
-    }
+/// The names that are UTF-8, sorted, so the files read from a folder are the
+/// same on every open.
+fn sorted_utf8(names: Vec<std::ffi::OsString>) -> Vec<String> {
+    let mut names: Vec<String> = names
+        .into_iter()
+        .filter_map(|name| name.into_string().ok())
+        .collect();
     names.sort();
-    Some(names)
+    names
 }
 
 /// The host files read so far, kept within the ABI's limits while they are
@@ -303,41 +318,41 @@ impl FileBudget {
         self.values.len() >= bookclerk_plugin_abi::MAX_HOST_FILE_ENTRIES
     }
 
-    /// Reads `path` under `key` when its `len` fits the per-file cap and
-    /// what is left of the total; a file that does not fit is skipped
-    /// without reading it.
-    fn read(&mut self, key: String, path: &Path, len: u64) {
-        let Ok(total_cap) = u64::try_from(bookclerk_plugin_abi::MAX_HOST_FILES_TOTAL_BYTES) else {
+    /// Reads `file` under `key` when it fits the per-file cap and what is
+    /// left of the total; no more than that is read, whatever size the file
+    /// states.
+    fn read(&mut self, key: String, file: File) {
+        let caps = (
+            u64::try_from(bookclerk_plugin_abi::MAX_HOST_FILES_TOTAL_BYTES),
+            u64::try_from(bookclerk_plugin_abi::MAX_HOST_FILE_BYTES),
+        );
+        let (Ok(total_cap), Ok(file_cap)) = caps else {
             return;
         };
-        if self.full() || self.total.saturating_add(len) > total_cap {
+        if self.full() {
             return;
         }
-        let Some(text) = read_small_text(path, len) else {
+        let room = file_cap.min(total_cap.saturating_sub(self.total));
+        let Some(text) = read_small_text(file, room) else {
             return;
         };
-        let Ok(read) = u64::try_from(text.len()) else {
-            return;
-        };
-        if self.total.saturating_add(read) > total_cap {
-            return;
-        }
-        self.total += read;
+        self.total = self
+            .total
+            .saturating_add(u64::try_from(text.len()).unwrap_or(u64::MAX));
         self.values.insert(key, text);
     }
 }
 
-/// The UTF-8 contents of `path` when its `len` is within the per-file cap.
+/// The UTF-8 contents of `file` when it holds at most `cap` bytes.
 ///
 /// # Returns
 ///
-/// `None` when the file is too large, unreadable or not UTF-8.
-fn read_small_text(path: &Path, len: u64) -> Option<String> {
-    let cap = u64::try_from(bookclerk_plugin_abi::MAX_HOST_FILE_BYTES).ok()?;
-    if len > cap {
-        return None;
-    }
-    let bytes = std::fs::read(path).ok()?;
+/// `None` when the file is larger, unreadable or not UTF-8.
+fn read_small_text(file: impl Read, cap: u64) -> Option<String> {
+    let mut bytes = Vec::new();
+    file.take(cap.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
     if u64::try_from(bytes.len()).ok()? > cap {
         return None;
     }
@@ -413,6 +428,15 @@ mod tests {
     use super::*;
     use crate::consent::consent_request_alias;
 
+    /// A source with no end, as a file that grows while it is read or states
+    /// no size, is read no further than the cap.
+    #[test]
+    fn an_endless_file_is_read_no_further_than_the_cap() {
+        assert_eq!(read_small_text(std::io::repeat(b'a'), 64), None);
+        assert_eq!(read_small_text(&b"abcd"[..], 4).as_deref(), Some("abcd"));
+        assert_eq!(read_small_text(&b"abcde"[..], 4), None);
+    }
+
     /// A manifest that declares `AWS_PROFILE`, `AWS_REGION` and `~/.aws`.
     fn manifest() -> PluginManifest {
         PluginManifest::parse(
@@ -445,8 +469,8 @@ reason = "Shared AWS credentials."
         let grants = HostGrants::granted_with_home(&m, &grant, Path::new("/nonexistent"), None)
             .expect("granted");
         let (env, files) = grants.read_with(|variable| match variable {
-            "BOOKCLERK_PLUGIN_S3_AWS_PROFILE" => Some("prod".into()),
-            "BOOKCLERK_PLUGIN_S3_AWS_REGION" => Some("eu-west-1".into()),
+            "BOOKCLERK_PLUGIN_S3__AWS_PROFILE" => Some("prod".into()),
+            "BOOKCLERK_PLUGIN_S3__AWS_REGION" => Some("eu-west-1".into()),
             "AWS_PROFILE" => Some("unprefixed".into()),
             _ => None,
         });

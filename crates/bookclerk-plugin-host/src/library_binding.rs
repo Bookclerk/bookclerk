@@ -32,7 +32,7 @@ use bookclerk_plugin_abi::{
     DISCOVER_CALLS_PER_MINUTE, LIBRARY_CALLS_PER_MINUTE,
 };
 
-use crate::call_window::CallWindow;
+use crate::call_window::{CallWindow, MeteredBinding};
 
 /// Plugin ABI result (the wire error the guest receives).
 type Result<T> = std::result::Result<T, PluginError>;
@@ -180,9 +180,11 @@ pub(crate) struct HostLibrary {
     /// Reads the running host's services, which may be installed after the
     /// session opened.
     services: fn() -> Option<Arc<dyn LibraryServices>>,
-    /// Budget of `LIBRARY` calls, shared by every open of the session.
+    /// Budget of `LIBRARY` calls, shared by every open of the session (and by
+    /// every session of the plugin, see [`Self::sharing_calls`]).
     library_calls: CallWindow,
-    /// Budget of `DISCOVER` calls, shared by every open of the session.
+    /// Budget of `DISCOVER` calls, shared by every open of the session (and by
+    /// every session of the plugin, see [`Self::sharing_calls`]).
     discover_calls: CallWindow,
 }
 
@@ -204,6 +206,24 @@ impl HostLibrary {
             library_calls: CallWindow::new(per_minute(LIBRARY_CALLS_PER_MINUTE)),
             discover_calls: CallWindow::new(per_minute(DISCOVER_CALLS_PER_MINUTE)),
         }
+    }
+
+    /// Counts the calls with every other session of the plugin on this
+    /// computer, so opening more sessions asks no more.
+    pub(crate) fn sharing_calls(mut self) -> Self {
+        let per_minute = |calls: u32| usize::try_from(calls).unwrap_or(usize::MAX);
+        let key = &self.plugin_key;
+        self.library_calls = CallWindow::of_plugin(
+            key,
+            MeteredBinding::Library,
+            per_minute(LIBRARY_CALLS_PER_MINUTE),
+        );
+        self.discover_calls = CallWindow::of_plugin(
+            key,
+            MeteredBinding::Discover,
+            per_minute(DISCOVER_CALLS_PER_MINUTE),
+        );
+        self
     }
 
     /// Whether a scope of one of `areas` is approved.

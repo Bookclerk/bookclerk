@@ -49,6 +49,7 @@ fn input(texts: &[(&str, AiTextRole)]) -> AiInput {
                 })
                 .collect(),
         },
+        speech_to_text: Default::default(),
     }
 }
 

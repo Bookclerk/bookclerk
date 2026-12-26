@@ -294,7 +294,7 @@ fn a_credential_belongs_to_its_plugin() {
         br#"{"v":1}"#.as_slice(),
         br#"{"v":3,"plugin":"d1","secret":"x"}"#.as_slice(),
     ] {
-        let (ciphertext, nonce) = seal_with_dek(bad, &key).unwrap();
+        let (ciphertext, nonce) = seal_with_dek(bad, &key, &SealedFor::DatabaseCredential).unwrap();
         let mut blob = nonce;
         blob.extend_from_slice(&ciphertext);
         assert!(unseal(&blob, &key, "test").is_err());

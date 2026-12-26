@@ -45,6 +45,7 @@ from .path_guard import (
     resolve_under,
     write_file_under,
 )
+from .storefront import RESERVED_SOURCE_LABELS, SOURCE_LABEL
 
 # Required for local bookclerk-workerd / Pyodide without pywrangler.
 PYTHON_WORKERD_FLAGS = ("python_workers", "disable_python_external_sdk")
@@ -889,9 +890,9 @@ def host_env_variable(plugin_id: str, name: str) -> str:
         name: A ``[capabilities.host_env].names`` entry.
 
     Returns:
-        ``BOOKCLERK_PLUGIN_<ID>_<NAME>`` with the id upper-cased.
+        ``BOOKCLERK_PLUGIN_<ID>__<NAME>`` with the id upper-cased.
     """
-    return f"{HOST_ENV_PLUGIN_PREFIX}{plugin_id.upper()}_{name}"
+    return f"{HOST_ENV_PLUGIN_PREFIX}{plugin_id.upper()}__{name}"
 
 
 def is_valid_host_env_name(name: str) -> bool:
@@ -968,8 +969,36 @@ PROTECTED_HOME_PATHS = (
     ".password-store",
     ".local/share/keyrings",
     "Library/Keychains",
+    ".kube",
+    ".docker/config.json",
+    ".netrc",
+    "_netrc",
+    ".git-credentials",
+    ".config/git/credentials",
+    ".config/gh",
+    ".config/gcloud",
+    "AppData/Roaming/gcloud",
+    ".azure",
+    ".mozilla",
+    ".config/google-chrome",
+    ".config/chromium",
+    ".config/BraveSoftware",
+    ".config/microsoft-edge",
+    "Library/Application Support/Firefox",
+    "Library/Application Support/Google/Chrome",
+    "Library/Application Support/Chromium",
+    "Library/Application Support/BraveSoftware",
+    "Library/Application Support/Microsoft Edge",
+    "Library/Safari",
+    "Library/Cookies",
+    "AppData/Roaming/Mozilla",
+    "AppData/Local/Google/Chrome",
+    "AppData/Local/Chromium",
+    "AppData/Local/BraveSoftware",
+    "AppData/Local/Microsoft/Edge",
 )
-"""Folders under the home folder no plugin may read: other programs' keys."""
+"""Files and folders under the home folder no plugin may read: other programs'
+keys, sign-ins and browser profiles."""
 
 _HOST_FILE_RULE = (
     "`~/<path>`, an `xdg-config`, `xdg-data`, `xdg-cache`, `xdg-documents`, `xdg-download` "
@@ -997,6 +1026,34 @@ def _starts_with_parts(parts: list[str], prefix: str, ignore_case: bool) -> bool
     return all(w == p for w, p in zip(wanted, parts, strict=False))
 
 
+_USER_FOLDERS: dict[str, tuple[str, ...]] = {
+    "xdg-config": (".config", "Library/Application Support", "AppData/Roaming"),
+    "xdg-data": (".local/share", "Library/Application Support", "AppData/Roaming"),
+    "xdg-cache": (".cache", "Library/Caches", "AppData/Local"),
+}
+"""Where the user's folders usually are in the home folder, on every OS."""
+
+
+def _protected_in(root: str) -> tuple[str, ...]:
+    """List the protected home paths a user folder also reaches.
+
+    They stay protected where the user moved the folder (``XDG_CONFIG_HOME``).
+
+    Args:
+        root: One of ``HOST_PATH_ROOTS``, such as ``xdg-config``.
+
+    Returns:
+        The paths relative to ``root``; none for a folder that holds no
+        protected one.
+    """
+    return tuple(
+        path[len(folder) + 1 :]
+        for path in PROTECTED_HOME_PATHS
+        for folder in _USER_FOLDERS.get(root, ())
+        if path.startswith(f"{folder}/")
+    )
+
+
 def is_valid_host_file_path(path: str) -> bool:
     """Return whether ``path`` may be listed in ``[capabilities.host_files]``.
 
@@ -1022,14 +1079,14 @@ def is_valid_host_file_path(path: str) -> bool:
         word, sep, tail = path.partition("/")
         if word not in HOST_PATH_ROOTS:
             return False
-        kind, rest = "named", (tail if sep else None)
+        kind, rest = word, (tail if sep else None)
     parts = [] if rest is None else rest.split("/")
     for part in parts:
         if part in ("", ".", "..") or any(
             c in "\\:" or ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in part
         ):
             return False
-    if kind != "named" and not parts:
+    if kind not in HOST_PATH_ROOTS and not parts:
         return False
 
     def inside(entries: tuple[str, ...], ignore_case: bool = False) -> bool:
@@ -1041,7 +1098,7 @@ def is_valid_host_file_path(path: str) -> bool:
         return not (inside(PROTECTED_UNIX_PATHS) and not inside(UNPROTECTED_UNIX_HOLES))
     if kind == "drive":
         return not inside(PROTECTED_WINDOWS_PATHS, True)
-    return True
+    return not inside(_protected_in(kind))
 
 
 def _validate_consent_reason(field: str, reason: Any) -> None:
@@ -1317,6 +1374,59 @@ def _validate_media(m: dict[str, Any]) -> None:
             raise ValueError(
                 f"plugin.toml: `[media].fetches` names `{kind}`, which `lists` does not"
             )
+
+
+_MAX_SOURCE_ID_LABELS = 32
+"""Most labels each list of ``[source_ids]`` may hold."""
+
+
+def _validate_source_ids(m: dict[str, Any]) -> None:
+    """Check ``[source_ids]`` against the entrypoints, then its labels, with the host's rules and messages.
+
+    Args:
+        m: Manifest dictionary.
+
+    Raises:
+        ValueError: If a plugin that reports no books has the table, both
+            lists are empty, a list is too long or repeats a label, or a label
+            is reserved or has another form.
+    """
+    table = m.get("source_ids")
+    if table is None:
+        return
+    entrypoints = m.get("entrypoints") or []
+    if not any(e in entrypoints for e in ("storefront", "metadata", "metadataFiles")):
+        raise ValueError(
+            "plugin.toml: `[source_ids]` needs the `storefront`, `metadata` or "
+            "`metadataFiles` entrypoint"
+        )
+    for key in table:
+        if key not in ("editions", "works"):
+            raise ValueError(f"plugin.toml: `[source_ids]` has unknown key `{key}`")
+    lists = [(field, list(table.get(field) or [])) for field in ("editions", "works")]
+    if not any(labels for _, labels in lists):
+        raise ValueError("plugin.toml: `[source_ids]` names no label in `editions` or `works`")
+    for field, labels in lists:
+        if len(labels) > _MAX_SOURCE_ID_LABELS:
+            raise ValueError(
+                f"plugin.toml: `[source_ids].{field}` lists {len(labels)} labels; "
+                f"max is {_MAX_SOURCE_ID_LABELS}"
+            )
+        seen: set[str] = set()
+        for label in labels:
+            if SOURCE_LABEL.fullmatch(label) is None:
+                raise ValueError(
+                    f"plugin.toml: `[source_ids].{field}` label `{label}` is not 1 to 64 "
+                    "lower-case letters, digits, `-` or `_`"
+                )
+            if label in RESERVED_SOURCE_LABELS:
+                raise ValueError(
+                    f"plugin.toml: `[source_ids].{field}` label `{label}` is reserved; "
+                    "use its identifier scheme"
+                )
+            if label in seen:
+                raise ValueError(f"plugin.toml: `[source_ids].{field}` lists `{label}` twice")
+            seen.add(label)
 
 
 _METADATA_FIELDS: tuple[str, ...] = (
@@ -1912,7 +2022,7 @@ def _validate_notifier(m: dict[str, Any]) -> None:
         )
 
 
-AI_TASK_NAMES = ("textEmbeddings",)
+AI_TASK_NAMES = ("textEmbeddings", "speechToText")
 """Model tasks ``[ai].serves`` and ``[ai].calls`` may name."""
 
 _AI_ALIAS_NAMESPACE = "library"
@@ -2061,6 +2171,7 @@ def validate_manifest(m: dict[str, Any]) -> None:
     if description is not None:
         validate_description(description)
     _validate_media(m)
+    _validate_source_ids(m)
     _validate_acquire(m)
     _validate_metadata(m)
     _validate_webhooks(m)
@@ -4253,7 +4364,7 @@ def env_properties_for(m: dict[str, Any]) -> list[tuple[str, str, str]]:
                 "HOST_ENV",
                 "dict[str, str] | None",
                 "`[capabilities.host_env]` values the operator set as "
-                "`BOOKCLERK_PLUGIN_<ID>_<NAME>` and approved; unset names are absent, "
+                "`BOOKCLERK_PLUGIN_<ID>__<NAME>` and approved; unset names are absent, "
                 "and the binding is `None` when none is set.",
             )
         )

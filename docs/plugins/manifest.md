@@ -245,6 +245,34 @@ fetches = ["audio"]           # what fetchTitle can deliver
 `describe()` returns the same declaration, and the host refuses records
 outside it. See [Declaring media](abi.md#declaring-media) for the rules.
 
+### `[source_ids]` (a source's own ids)
+
+Books carry ids that only one source gives out, such as a LibriVox
+number. A storefront, metadata provider or `metadataFiles` plugin may
+report them as `sourceEdition` and `sourceWork`
+[identifiers](abi.md#source-ids) once it declares their labels here. The
+table is optional.
+
+```toml
+[source_ids]
+editions = ["librivox"]    # labels whose ids name an edition
+works = ["goodreads"]      # labels whose ids name a work
+```
+
+- A label is 1 to 64 lower-case letters, digits, `-` or `_`, and a list
+  holds at most 32 of them. Use the label other plugins already use for
+  the same source: two plugins that say `librivox:47` name one recording.
+- One label may stand in both lists when the source numbers works and
+  editions apart.
+- `isbn`, `asin`, `oclc`, `lccn`, `olid`, `openlibrary`, `hardcover` and
+  `catalog` are reserved. Those with a scheme of their own go in that
+  scheme.
+- Declare only ids of a public catalogue, the same for everyone. Never
+  declare an order, licence or account id.
+
+The host drops and logs a source id whose label is not declared for its
+level.
+
 ### `[acquire]` (download pace)
 
 A storefront can say how fast Bookclerk should download from one store
@@ -400,8 +428,9 @@ See [Notifiers](abi.md#notifiers) for the methods and limits.
 ### `[[notifications.types]]` (notifications a plugin raises)
 
 Any plugin may declare the notification types it raises through
-`env.NOTIFY`. Declaring one grants the `NOTIFY` binding, so no other
-binding may be named `NOTIFY`.
+`env.NOTIFY`. Each type adds a `notify:<id>` token to the consent request,
+and the plugin may raise only the types approved. No other binding may be
+named `NOTIFY`.
 
 ```toml
 [[notifications.types]]
@@ -568,6 +597,12 @@ serves = ["textEmbeddings"]
 calls = ["textEmbeddings"]
 ```
 
+```toml
+# A plugin that transcribes clips
+[ai]
+calls = ["speechToText"]
+```
+
 - `serves`: the tasks of the models the plugin serves on its
   [`ai` entrypoint](abi.md#model-plugins). Required, and not empty, with
   that entrypoint; every other plugin must leave it out. A model plugin
@@ -577,7 +612,9 @@ calls = ["textEmbeddings"]
   grant `ai:<task>` and gives the plugin the `AI` binding, so no other
   binding may be named `AI`.
 
-The only task is `textEmbeddings`. No task may repeat in a list.
+The tasks are `textEmbeddings` (a vector for each text) and
+`speechToText` (the words said in a stretch of audio). No task may repeat
+in a list.
 
 ### `command` (native)
 
@@ -801,8 +838,8 @@ timestamp_tolerance_secs = 300        # default 300, 1 to 3600
   keeps; `content-type` is always kept. Credential and hop-by-hop headers
   (`authorization`, `cookie`, `host`, `transfer-encoding` and the like)
   can't be kept.
-- Declaring any row adds the `webhooks` binding token to the consent
-  request. A row with `respond = true` also adds `webhook_respond:<name>`.
+- Each row adds a `webhook:<name>` binding token to the consent request. A
+  row with `respond = true` also adds `webhook_respond:<name>`.
 
 ### `[triggers]`
 

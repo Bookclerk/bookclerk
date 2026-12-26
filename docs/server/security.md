@@ -19,6 +19,10 @@ store sign-ins, the operator token and plugin secrets.
   `BOOKCLERK_AUTH_PASSWORD_FILE` so it stays out of the environment; under
   systemd, as a `bookclerk-auth-password` credential (see
   [Docker](operations.md#run-it)).
+- On macOS, always use the file or the keychain rather than the variable: a
+  plugin can read the environment of your other processes there, Bookclerk's
+  included (see [The macOS profile](../internals/guest-jail.md#the-macos-profile)).
+  The same goes for `BOOKCLERK_OPERATOR_TOKEN`, so leave it unset.
 - To wrap a key that already exists, run
   `bookclerk config master-key wrap`.
 - On a machine with an OS keychain, keep the key there instead:
@@ -37,6 +41,12 @@ store sign-ins, the operator token and plugin secrets.
 > for a key in the keychain or sealed with `systemd-creds` a recovery copy from
 > `bookclerk config master-key export` or Settings → Address and safety.
 > Without the key, sealed values cannot be read.
+
+A sealed value opens only in the row it was stored in, so someone who can
+write the database can't have one plugin handed another's secret. They can
+still change settings, or put back an older value of the same row, so keep
+the database's own credentials safe too. On PostgreSQL, give Bookclerk
+[a role of its own](database.md#the-postgresql-role).
 
 Details: [Database](database.md) and
 [Configuration → Bootstrap files](configuration.md#bootstrap-files).
@@ -135,7 +145,9 @@ A store's browser sign-in pages, under `/api/portal/sign-in/`, are the one
 exception to the embedder policy: they load the store's own scripts and
 images, so they go without `Cross-Origin-Embedder-Policy`. They run in a
 sandbox with an opaque origin instead, so they can't reach your library's
-cookies, storage or API. They are never cached, and logs name them as
+cookies, storage or API. The first page of each sign-in is Bookclerk's own:
+it names the plugin that runs the sign-in and leads on to it. Never enter
+your Bookclerk password on the pages after it. They are never cached, and logs name them as
 `/api/portal/sign-in/{token}` without the token.
 
 These headers bind browsers only. The CLI, other hosts of your library and

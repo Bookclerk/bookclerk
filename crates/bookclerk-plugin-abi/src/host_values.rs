@@ -2,7 +2,7 @@
 //! (`Bindings.hostEnv`) and `HOST_FILES` (`Bindings.hostFiles`).
 //!
 //! The host fills both from what the operator approved on the consent form:
-//! variables it reads from its own `BOOKCLERK_PLUGIN_<ID>_<NAME>` prefix and
+//! variables it reads from its own `BOOKCLERK_PLUGIN_<ID>__<NAME>` prefix and
 //! files it reads (never inside a protected folder). The guest never touches the host's
 //! environment or file system; these maps are all it gets. [`bound_host_env`]
 //! and [`bound_host_files`] apply the schema limits, so both ends drop the

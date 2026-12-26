@@ -12,6 +12,7 @@ import {
   MAX_WEBHOOK_RESPONSE_MS,
 } from "../abi.js";
 import { isValidALabel } from "./idna.js";
+import { RESERVED_SOURCE_LABELS, SOURCE_LABEL } from "../storefront.js";
 
 /**
  * Parsed `plugin.toml` shape accepted by the TypeScript author tools.
@@ -56,6 +57,17 @@ export type Manifest = {
     lists?: string[];
     /** Carriers `fetchTitle` can deliver; a subset of `lists`, storefronts only. */
     fetches?: string[];
+  };
+  /**
+   * `[source_ids]` — the sources whose own public ids the plugin reports for
+   * a book, by label. Optional; storefronts, metadata providers and
+   * `metadataFiles` plugins only.
+   */
+  source_ids?: {
+    /** Labels whose ids name an edition (`librivox`). */
+    editions?: string[];
+    /** Labels whose ids name a work. */
+    works?: string[];
   };
   /**
    * `[acquire]` — how fast the host may download from one store account when
@@ -278,7 +290,7 @@ export type Manifest = {
     };
     /**
      * Values the operator sets for this plugin as
-     * `BOOKCLERK_PLUGIN_<ID>_<NAME>`, delivered as `env.HOST_ENV`.
+     * `BOOKCLERK_PLUGIN_<ID>__<NAME>`, delivered as `env.HOST_ENV`.
      */
     host_env?: { names: string[]; reason: string };
     /** Host files or folders (`~/…`, `xdg-config/…` and the other named folders, or absolute), delivered as `env.HOST_FILES`. */
@@ -1852,7 +1864,7 @@ function validateNotificationTypes(m: Manifest): void {
 }
 
 /** Model tasks `[ai].serves` and `[ai].calls` may name. */
-export const AI_TASK_NAMES = ["textEmbeddings"] as const;
+export const AI_TASK_NAMES = ["textEmbeddings", "speechToText"] as const;
 
 /** Plugin id that names task aliases (`@library/text-embeddings`). */
 const AI_ALIAS_NAMESPACE = "library";
@@ -2157,6 +2169,7 @@ export function validateManifest(m: Manifest): void {
     validateDescription(description);
   }
   validateMedia(m);
+  validateSourceIds(m);
   validateAcquire(m);
   validateMetadata(m);
   validateWebhooks(m);
@@ -2310,6 +2323,66 @@ function validateMedia(m: Manifest): void {
     throw new Error(
       `plugin.toml: \`[media].fetches\` names \`${unlisted}\`, which \`lists\` does not`,
     );
+  }
+}
+
+/** Most labels each list of `[source_ids]` may hold. */
+const MAX_SOURCE_ID_LABELS = 32;
+
+/**
+ * Checks `[source_ids]` against the entrypoints, then its labels, with the
+ * host's rules and messages (`manifest-cases.json`).
+ *
+ * @param m - Manifest under validation.
+ * @throws {Error} When a plugin that reports no books has the table, both
+ *   lists are empty, a list is too long or repeats a label, or a label is
+ *   reserved or has another form.
+ */
+function validateSourceIds(m: Manifest): void {
+  const table = m.source_ids;
+  if (table == null) return;
+  const entrypoints = (m.entrypoints ?? []) as readonly string[];
+  if (!["storefront", "metadata", "metadataFiles"].some((e) => entrypoints.includes(e))) {
+    throw new Error(
+      "plugin.toml: `[source_ids]` needs the `storefront`, `metadata` or `metadataFiles` entrypoint",
+    );
+  }
+  for (const key of Object.keys(table)) {
+    if (key !== "editions" && key !== "works") {
+      throw new Error(`plugin.toml: \`[source_ids]\` has unknown key \`${key}\``);
+    }
+  }
+  const editions = table.editions ?? [];
+  const works = table.works ?? [];
+  if (editions.length === 0 && works.length === 0) {
+    throw new Error("plugin.toml: `[source_ids]` names no label in `editions` or `works`");
+  }
+  for (const [field, labels] of [
+    ["editions", editions],
+    ["works", works],
+  ] as const) {
+    if (labels.length > MAX_SOURCE_ID_LABELS) {
+      throw new Error(
+        `plugin.toml: \`[source_ids].${field}\` lists ${labels.length} labels; max is ${MAX_SOURCE_ID_LABELS}`,
+      );
+    }
+    const seen = new Set<string>();
+    for (const label of labels) {
+      if (!SOURCE_LABEL.test(label)) {
+        throw new Error(
+          `plugin.toml: \`[source_ids].${field}\` label \`${label}\` is not 1 to 64 lower-case letters, digits, \`-\` or \`_\``,
+        );
+      }
+      if (RESERVED_SOURCE_LABELS.includes(label)) {
+        throw new Error(
+          `plugin.toml: \`[source_ids].${field}\` label \`${label}\` is reserved; use its identifier scheme`,
+        );
+      }
+      if (seen.has(label)) {
+        throw new Error(`plugin.toml: \`[source_ids].${field}\` lists \`${label}\` twice`);
+      }
+      seen.add(label);
+    }
   }
 }
 
@@ -2586,10 +2659,10 @@ export const HOST_ENV_PLUGIN_PREFIX = "BOOKCLERK_PLUGIN_";
  *
  * @param pluginId - The manifest `id`.
  * @param name - A `[capabilities.host_env].names` entry.
- * @returns `BOOKCLERK_PLUGIN_<ID>_<NAME>` with the id upper-cased.
+ * @returns `BOOKCLERK_PLUGIN_<ID>__<NAME>` with the id upper-cased.
  */
 export function hostEnvVariable(pluginId: string, name: string): string {
-  return `${HOST_ENV_PLUGIN_PREFIX}${pluginId.toUpperCase()}_${name}`;
+  return `${HOST_ENV_PLUGIN_PREFIX}${pluginId.toUpperCase()}__${name}`;
 }
 
 /**
@@ -2661,7 +2734,7 @@ export const PROTECTED_WINDOWS_PATHS = [
   "Recovery",
 ] as const;
 
-/** Folders under the home folder no plugin may read: other programs' keys. */
+/** Files and folders under the home folder no plugin may read: other programs' keys, sign-ins and browser profiles. */
 export const PROTECTED_HOME_PATHS = [
   ".ssh",
   ".gnupg",
@@ -2669,6 +2742,33 @@ export const PROTECTED_HOME_PATHS = [
   ".password-store",
   ".local/share/keyrings",
   "Library/Keychains",
+  ".kube",
+  ".docker/config.json",
+  ".netrc",
+  "_netrc",
+  ".git-credentials",
+  ".config/git/credentials",
+  ".config/gh",
+  ".config/gcloud",
+  "AppData/Roaming/gcloud",
+  ".azure",
+  ".mozilla",
+  ".config/google-chrome",
+  ".config/chromium",
+  ".config/BraveSoftware",
+  ".config/microsoft-edge",
+  "Library/Application Support/Firefox",
+  "Library/Application Support/Google/Chrome",
+  "Library/Application Support/Chromium",
+  "Library/Application Support/BraveSoftware",
+  "Library/Application Support/Microsoft Edge",
+  "Library/Safari",
+  "Library/Cookies",
+  "AppData/Roaming/Mozilla",
+  "AppData/Local/Google/Chrome",
+  "AppData/Local/Chromium",
+  "AppData/Local/BraveSoftware",
+  "AppData/Local/Microsoft/Edge",
 ] as const;
 
 /**
@@ -2689,6 +2789,29 @@ function startsWithParts(parts: string[], prefix: string, ignoreCase: boolean): 
   );
 }
 
+/** Where the user's folders usually are in the home folder, on every operating system. */
+const USER_FOLDERS: Readonly<Record<string, readonly string[]>> = {
+  "xdg-config": [".config", "Library/Application Support", "AppData/Roaming"],
+  "xdg-data": [".local/share", "Library/Application Support", "AppData/Roaming"],
+  "xdg-cache": [".cache", "Library/Caches", "AppData/Local"],
+};
+
+/**
+ * The {@link PROTECTED_HOME_PATHS} that the user folder `root` also reaches, as paths inside it:
+ * they stay protected where the user moved the folder (`XDG_CONFIG_HOME`).
+ *
+ * @param root - One of the host path roots, such as `xdg-config`.
+ * @returns The paths relative to `root`; none for a folder that holds no protected one.
+ */
+function protectedIn(root: string): string[] {
+  const usual = USER_FOLDERS[root] ?? [];
+  return PROTECTED_HOME_PATHS.flatMap((path) =>
+    usual
+      .filter((folder) => path.startsWith(`${folder}/`))
+      .map((folder) => path.slice(folder.length + 1)),
+  );
+}
+
 /**
  * True when `path` may be listed in `[capabilities.host_files]`: `~/<path>`,
  * one of {@link HOST_PATH_ROOTS} optionally followed by `/<path>`, `/<path>` or
@@ -2701,6 +2824,7 @@ function startsWithParts(parts: string[], prefix: string, ignoreCase: boolean): 
 export function isValidHostFilePath(path: string): boolean {
   if (new TextEncoder().encode(path).length > MAX_HOST_FILE_PATH_LEN) return false;
   let kind: "home" | "unix" | "drive" | "named";
+  let root = "";
   let rest: string | undefined;
   if (path.startsWith("~/")) {
     kind = "home";
@@ -2716,6 +2840,7 @@ export function isValidHostFilePath(path: string): boolean {
     const word = slash < 0 ? path : path.slice(0, slash);
     if (!(HOST_PATH_ROOTS as readonly string[]).includes(word)) return false;
     kind = "named";
+    root = word;
     rest = slash < 0 ? undefined : path.slice(slash + 1);
   }
   const parts = rest === undefined ? [] : rest.split("/");
@@ -2734,7 +2859,7 @@ export function isValidHostFilePath(path: string): boolean {
     case "drive":
       return !inside(PROTECTED_WINDOWS_PATHS, true);
     case "named":
-      return true;
+      return !inside(protectedIn(root));
   }
 }
 

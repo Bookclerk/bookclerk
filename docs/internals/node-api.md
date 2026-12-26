@@ -41,6 +41,9 @@ discard the last answer and the close before the host reads them.
 **Frames** are JSON text, `{"v":1, "id", "type", ...}`, at most 1 MiB; a
 request is answered by a frame with the same `id`. Both sides ping every
 20 s and close after 60 s without a frame.
+The owner takes a host's frames no faster than its allowance: 400 at once,
+then 50 a second (100, then 10 a second, on the clerk socket). A host over
+it is slowed down, never refused or closed: its next frame waits unread.
 
 | Host → owner | Owner answers |
 | --- | --- |

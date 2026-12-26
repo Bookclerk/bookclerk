@@ -123,7 +123,7 @@ pub struct OperatorAuthState {
     /// Sign-in throttle buckets: one per resolved client IP, plus per-account
     /// buckets such as `password:<user_id>` (password re-checks by a signed-in
     /// user: elevation, step-up re-auth, password change) and
-    /// `shared-branch-step-up:<user_id>` (shared branch join step-up).
+    /// `branch-step-up:<user_id>` (branch consent step-up).
     login_attempts: Mutex<HashMap<String, LoginThrottleBucket>>,
 }
 

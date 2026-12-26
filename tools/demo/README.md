@@ -100,9 +100,11 @@ container's own `master.key` with the Worker's password. It also copies
 the embedding model into the embedder's data dir, so Discover ranks with
 the model from the first page. Without a
 template, or when the copy fails, it seeds live as before; if that fails
-too, `bookclerkd` starts with an empty library. A `.demo-seeded` marker
-records that the library holds the sample data, so a boot after a failed
-seed tries again.
+too, `bookclerkd` starts with whatever was written. A `.demo-seeded` marker
+records that the library holds the sample data. A seed keeps the storefront
+records it is writing in `.demo-seed-records.json` until it has written
+everything, so the boot after a failed seed finishes it with the same
+records and adds no title twice.
 
 ## How a session works
 
@@ -397,6 +399,15 @@ the Workers runtime through `@cloudflare/vitest-plugin`, on the Worker's
 compatibility date and against real D1 databases with `migrations/`
 applied, and the tests of the page scripts run in Node. `npm run coverage`
 adds a V8 coverage report.
+
+`test/launch-browser.test.ts` opens the launch page in a real Chrome (the
+installed one, or the binary `CHROME_PATH` names) and checks that the
+check widget comes back after its frame is lost or the page returns from
+the background. It answers every request from the repository, with a
+stand-in for the widget's script, so it reaches no other host.
+`DEMO_TEST_TURNSTILE=live npx vitest run --project browser` runs the same
+tests against the real script with Cloudflare's always-passing test key.
+
 `npm run typecheck` checks everything with the Workers and Node types
 (`tsconfig.json`) and the Worker's sources again with the Workers types only
 (`tsconfig.worker.json`). The scripts under `public/_demo/` are browser

@@ -357,7 +357,7 @@ async fn apply_record(
         return Ok(None);
     }
 
-    // The work's Open Library and catalog ids first: the edition is marked
+    // The work's Open Library, catalog and source ids first: the edition is marked
     // last, so a failed write leaves it unmarked and the next run asks again
     // (#640).
     if let Some(work_id) = &book.work_id {
@@ -373,6 +373,18 @@ async fn apply_record(
         ] {
             if let Some(value) = record_identifier(record, scheme) {
                 library.add_work_identifier(work_id, stored, value).await?;
+            }
+        }
+        // Several sources may each name the work.
+        for id in &record.identifiers {
+            if id.scheme == IdentifierScheme::SourceWork {
+                library
+                    .add_work_identifier(
+                        work_id,
+                        bookclerk_resolve::IdentifierScheme::SourceWork,
+                        &id.value,
+                    )
+                    .await?;
             }
         }
     }
@@ -565,6 +577,13 @@ mod tests {
             value: "w06afkfdx4vvws5xj6gn2t8yhq3".into(),
             marketplace: None,
         });
+        for value in ["goodreads:44767458", "shop: Dune"] {
+            record.identifiers.push(Identifier {
+                scheme: IdentifierScheme::SourceWork,
+                value: value.into(),
+                marketplace: None,
+            });
+        }
         record.credits = vec![
             bookclerk_plugin_sdk::Credit {
                 name: "Ann Author".into(),
@@ -607,7 +626,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(ids[0].contributor_id, ann.id);
-        // The work keeps both ids the record names it by.
+        // The work keeps every id the record names it by.
         let mut works: Vec<(String, String)> =
             bookclerk_library::entities::work_identifiers::Entity::find()
                 .all(store.db())
@@ -622,6 +641,8 @@ mod tests {
             [
                 ("catalog_work", "W06AFKFDX4VVWS5XJ6GN2T8YHQ3"),
                 ("openlibrary_work", "OL45883W"),
+                ("source_work", "goodreads:44767458"),
+                ("source_work", "shop:Dune"),
             ]
             .map(|(scheme, value)| (scheme.to_string(), value.to_string()))
         );

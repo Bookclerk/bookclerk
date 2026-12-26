@@ -6330,6 +6330,291 @@
         "x-bookclerk-access": "The operator, or a signed-in Administrator, Owner or user allowed to acquire."
       }
     },
+    "/api/library/fill": {
+      "post": {
+        "tags": [
+          "Library"
+        ],
+        "summary": "Queues a fill: gives each destination the stored books it lacks;\nreturns the accepted job ids.",
+        "description": "For a destination deployed after books were delivered, or whose filter\ntakes them now. Each copy is made from one another destination holds,\nfor the library's own books and the ones a branch shares; nothing stored\nis overwritten and no store is asked, so a book with no copy to make the\nothers from is counted as failed rather than downloaded. The job stops\nand goes on where it was after a restart. Operator, Owners and\nAdministrators only.",
+        "operationId": "trigger_fill",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/FillRequestBody"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The fill jobs were accepted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanPlanResponse"
+                },
+                "example": {
+                  "job_id": "acquire-3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b",
+                  "job_ids": [
+                    "acquire-3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b"
+                  ],
+                  "message": "fill job acquire-3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b accepted",
+                  "ok": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body names no valid title. As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                },
+                "example": {
+                  "error": "invalid",
+                  "job_id": "",
+                  "message": "every title id given is blank",
+                  "ok": false
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the credential is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not fill from these accounts. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ActionResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "forbidden": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "forbidden",
+                      "job_id": "",
+                      "message": "that title is not in a store account linked to this user",
+                      "ok": false
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The same fill is already pending or running, or no node can run it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanConflict"
+                },
+                "example": {
+                  "error": "conflict",
+                  "job_id": "acquire-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f",
+                  "job_ids": [
+                    "acquire-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f"
+                  ],
+                  "message": "fill already pending or running",
+                  "ok": false
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request declared a `Content-Type` other than JSON; one without the header is read as having no body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "No account of the caller's holds books. As `text/plain`, when the JSON does not fit the body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanPlanResponse"
+                },
+                "example": {
+                  "error": "nothing_to_fill",
+                  "job_id": "",
+                  "job_ids": [],
+                  "message": "no store account of yours to acquire from",
+                  "ok": false
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: account: invalid type: integer `1`, expected a string at line 1 column 12"
+              }
+            }
+          },
+          "429": {
+            "description": "The job queue is full.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanPlanResponse"
+                },
+                "example": {
+                  "error": "queue_full",
+                  "job_id": "",
+                  "job_ids": [],
+                  "message": "job queue is full",
+                  "ok": false
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The jobs could not be queued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                },
+                "example": {
+                  "error": "internal_error",
+                  "job_id": "",
+                  "message": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection",
+                  "ok": false
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Job admission is paused. When the sign-in could not be checked because the library did not answer in time, the answer is `session_check_unavailable` instead, with `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again; sent only with `session_check_unavailable`."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ActionResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "admission_paused": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "admission_paused",
+                      "job_id": "",
+                      "message": "job admission paused (database reload in progress)",
+                      "ok": false
+                    }
+                  },
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or a signed-in Administrator, Owner or user allowed to acquire."
+      }
+    },
     "/api/jobs": {
       "get": {
         "tags": [
@@ -32524,8 +32809,8 @@
         "tags": [
           "Library"
         ],
-        "summary": "`POST /api/config/node-invites`: mint an enrollment link. Any user may\nmint one for themselves while branch enrollment is on; the operator or an\nOwner may mint for any active user.",
-        "description": "# Arguments\n\n* `caller` - Who is asking; decides whose links they may mint.\n* `body` - Owner, lifetime, and label of the new link.\n\n# Returns\n\n`{link, url}`; the secret appears once, in `url`.\n\n# Errors\n\nReturns 503 `node_api_pin_unavailable` in `self_signed` mode while the\ncertificate's SPKI pin cannot be read (nothing is minted), and an error\nresponse when the library refuses the mint.",
+        "summary": "`POST /api/config/node-invites`: mint an enrollment link. Any user may\nmint one for themselves while branch enrollment is on; the operator or an\nOwner may mint for any active user. A signed-in Owner or Administrator\nconfirms with a fresh second factor (`step_up`), as approving a branch\ndoes.",
+        "description": "# Arguments\n\n* `caller` - Who is asking; decides whose links they may mint.\n* `headers` - The request's headers, for the passkey check's origin.\n* `body` - Owner, lifetime, and label of the new link, and the\n  confirmation.\n\n# Returns\n\n`{link, url}`; the secret appears once, in `url`.\n\n# Errors\n\nReturns 503 `node_api_pin_unavailable` in `self_signed` mode while the\ncertificate's SPKI pin cannot be read (nothing is minted), 403 or 429\nwhen an Owner or Administrator is not confirmed, and an error response\nwhen the library refuses the mint.",
         "operationId": "post_node_invite",
         "requestBody": {
           "content": {
@@ -32606,7 +32891,7 @@
             }
           },
           "403": {
-            "description": "The user may not mint a link for that user, branch enrollment is off, the session has no user account (the standard error body), or the user must enroll a second factor first (`mfa_enrollment_required`). A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "description": "The user may not mint a link for that user, branch enrollment is off, an Owner or Administrator is not confirmed (`step_up_required`, `step_up_failed`, or `step_up_unavailable` with no second factor set up), the session has no user account (the standard error body), or the user must enroll a second factor first (`mfa_enrollment_required`). A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
             "content": {
               "application/json": {
                 "schema": {
@@ -32639,6 +32924,13 @@
                     "summary": "A member asked for another user's link.",
                     "value": {
                       "error": "only the operator or an Owner may mint an enrollment link for another user"
+                    }
+                  },
+                  "step_up_required": {
+                    "summary": "An Owner or Administrator sent no second factor.",
+                    "value": {
+                      "detail": "confirm with your authenticator app or a passkey to let this branch join",
+                      "error": "step_up_required"
                     }
                   }
                 }
@@ -32688,6 +32980,20 @@
                   "type": "string"
                 },
                 "example": "Failed to deserialize the JSON body into the target type: label: invalid type: integer `1`, expected a string at line 1 column 10"
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong second factors; wait a few minutes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                },
+                "example": {
+                  "detail": "too many wrong tries; wait a few minutes",
+                  "error": "step_up_locked"
+                }
               }
             }
           },
@@ -33214,7 +33520,7 @@
         "tags": [
           "Auth"
         ],
-        "summary": "`POST /api/auth/branch-consent`: approve or deny. Answers `{redirect}`,\nthe URL to send the browser to: the branch's callback with a code (or\n`error=access_denied`). Approving needs an active signed-in user, host\nenrollment on, and a connection the transport policy allows.",
+        "summary": "`POST /api/auth/branch-consent`: approve or deny. Answers `{redirect}`,\nthe URL to send the browser to: the branch's callback with a code (or\n`error=access_denied`). Approving needs an active signed-in user, host\nenrollment on, a connection the transport policy allows, and, for a shared\nbranch or any branch of an Owner or Administrator, a fresh confirmation.",
         "operationId": "post_branch_consent",
         "requestBody": {
           "content": {
@@ -33300,7 +33606,7 @@
             }
           },
           "403": {
-            "description": "The caller is not an active library user (`user_required`, `user_inactive`), this library is not accepting branches (`enrollment_disabled`), a shared branch join needs an Owner (`owner_required`) with a second factor (`step_up_unavailable`) that was confirmed (`step_up_required`) and passed (`step_up_failed`), the connection failed the transport policy (`transport_insecure`), the session has no user account (the standard error body), or the user must enroll a second factor first (`mfa_enrollment_required`). A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "description": "The caller is not an active library user (`user_required`, `user_inactive`), this library is not accepting branches (`enrollment_disabled`), a shared branch join needs an Owner (`owner_required`), and that join or any branch of an Owner or Administrator needs a way to confirm (`step_up_unavailable`) that was sent (`step_up_required`) and passed (`step_up_failed`), the connection failed the transport policy (`transport_insecure`), the session has no user account (the standard error body), or the user must enroll a second factor first (`mfa_enrollment_required`). A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
             "content": {
               "application/json": {
                 "schema": {
@@ -33338,9 +33644,9 @@
                     }
                   },
                   "step_up_required": {
-                    "summary": "The shared branch join was not confirmed with a second factor.",
+                    "summary": "The join was not confirmed.",
                     "value": {
-                      "detail": "confirm with your authenticator app or a passkey to let a shared branch join",
+                      "detail": "confirm with your authenticator app or a passkey to let this branch join",
                       "error": "step_up_required"
                     }
                   },
@@ -33430,14 +33736,14 @@
             }
           },
           "429": {
-            "description": "Too many wrong step-up codes; wait a few minutes (`step_up_locked`).",
+            "description": "Too many wrong step-up tries; wait a few minutes (`step_up_locked`).",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorDetail"
                 },
                 "example": {
-                  "detail": "too many wrong codes; wait a few minutes",
+                  "detail": "too many wrong tries; wait a few minutes",
                   "error": "step_up_locked"
                 }
               }
@@ -33521,7 +33827,7 @@
         "tags": [
           "Auth"
         ],
-        "summary": "`POST /api/auth/branch-consent/step-up`: starts a passkey step-up for a\nshared branch consent (an Owner with a passkey). Answers the WebAuthn request\noptions with a `challenge_id` to send back in the consent's `step_up`.",
+        "summary": "`POST /api/auth/branch-consent/step-up`: starts a passkey step-up for a\nbranch or shared branch consent, or for making a branch invite (an Owner\nor Administrator with a passkey). Answers the WebAuthn request options\nwith a `challenge_id` to send back in the request's `step_up`.",
         "operationId": "post_branch_consent_step_up",
         "responses": {
           "200": {
@@ -33564,7 +33870,7 @@
             }
           },
           "403": {
-            "description": "The caller is not an active library user (`user_required`, `user_inactive`), not an Owner (`owner_required`), the session has no user account (the standard error body), or the user must enroll a second factor first (`mfa_enrollment_required`). A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "description": "The caller is not an active library user (`user_required`, `user_inactive`), neither an Owner nor an Administrator, whose branch needs no confirmation (`step_up_not_needed`), the session has no user account (the standard error body), or the user must enroll a second factor first (`mfa_enrollment_required`). A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
             "content": {
               "application/json": {
                 "schema": {
@@ -33587,11 +33893,11 @@
                       "status": 403
                     }
                   },
-                  "owner_required": {
-                    "summary": "Only an Owner can let a shared branch join.",
+                  "step_up_not_needed": {
+                    "summary": "The user's branch needs no confirmation.",
                     "value": {
-                      "detail": "only an Owner of this library can let a shared branch join",
-                      "error": "owner_required"
+                      "detail": "only an Owner's or Administrator's branch needs this confirmation",
+                      "error": "step_up_not_needed"
                     }
                   },
                   "user_inactive": {
@@ -68815,6 +69121,29 @@
               }
             }
           },
+          "429": {
+            "description": "The card already holds 8 clerk sockets, or its person's cards 32 together (`too_many_clerk_sockets`); retry after `Retry-After` seconds, once one has closed.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "too_many_clerk_sockets"
+                }
+              }
+            }
+          },
           "503": {
             "description": "The card could not be checked yet (`session_check_unavailable`), or too many clerk sockets are open (`clerk_sockets_busy`); retry after `Retry-After` seconds.",
             "headers": {
@@ -70512,7 +70841,7 @@
           "Accounts"
         ],
         "summary": "Starts interactive OAuth for an OAuth storefront and returns the browser login URL.",
-        "description": "Once the person finishes in the browser, the account is linked to them\nand a scan of it is queued. The desktop app's window gets an address on\nthis computer to open in the system browser.",
+        "description": "Once the person finishes in the browser, the account is linked to them\nand a scan of it is queued. The URL opens the library's own page, which\nnames the plugin and leads on to its sign-in. The desktop app's window gets an address on\nthis computer to open in the system browser.",
         "operationId": "portal_source_oauth_start",
         "parameters": [
           {
@@ -71846,7 +72175,7 @@
         "tags": [
           "Accounts"
         ],
-        "summary": "Serves the sign-in page at the token's own path, or, for the one-use\npath a clerk opened, leads the browser to where its sign-in starts.",
+        "summary": "Serves the sign-in page at the token's own path, or, for the path a\nstarted sign-in was handed out under, the library's own page that\nintroduces it.",
         "operationId": "portal_sign_in_page",
         "parameters": [
           {
@@ -71861,7 +72190,7 @@
         ],
         "responses": {
           "200": {
-            "description": "A page of the store's sign-in, in a sandbox with no access to the library.",
+            "description": "The library's own page that names the plugin and leads to its sign-in, for the path a started sign-in was handed out under, or a page of the store's sign-in, in a sandbox with no access to the library.",
             "content": {
               "text/html": {
                 "schema": {
@@ -71875,7 +72204,7 @@
             "description": "A redirect within the sign-in, or to the store's own `https://` page."
           },
           "303": {
-            "description": "The one-use path a clerk was given: the way to where the sign-in starts. A second request for it gets 404."
+            "description": "The path was handed out for one use: the browser is sent on to the library's own page, and a second request gets 404."
           },
           "400": {
             "description": "The address is not part of the sign-in.",
@@ -72441,7 +72770,7 @@
           "Clerk sign-in"
         ],
         "summary": "Starts a browser sign-in to a store for the card's person.",
-        "description": "The answer is a path on this library's origin that works once, within two\nminutes: the clerk opens it in the system browser, and the visit leads on\nto the sign-in. The account is linked, and a scan of it queued, as after\na sign-in started on the library's own Accounts page.",
+        "description": "The answer is a path on this library's origin that works once, within two\nminutes: the clerk opens it in the system browser, and the library's own\npage leads on to the sign-in. The account is linked, and a scan of it queued, as after\na sign-in started on the library's own Accounts page.",
         "operationId": "clerk_store_sign_in",
         "requestBody": {
           "content": {
@@ -74972,7 +75301,7 @@
                 "oneOf": [
                   {
                     "$ref": "#/components/schemas/StepUp",
-                    "description": "The fresh second factor a shared branch needs."
+                    "description": "The fresh confirmation that a shared branch, and any branch of an\nOwner or Administrator, needs."
                   },
                   {
                     "type": "null"
@@ -74996,6 +75325,7 @@
           "library_name",
           "branch_name",
           "redirect_origin",
+          "redirect_loopback",
           "enrollment",
           "user",
           "connection",
@@ -75017,6 +75347,11 @@
             "description": "Origin of the branch's redirect URI, for the page to name.",
             "example": "http://127.0.0.1:8787"
           },
+          "redirect_loopback": {
+            "type": "boolean",
+            "description": "True when that origin is the person's own computer (a loopback\naddress). Any other origin receives the approval over the network,\nso the page asks the person to check it.",
+            "example": true
+          },
           "enrollment": {
             "type": "boolean",
             "description": "Whether this library lets new branches join right now.",
@@ -75025,6 +75360,19 @@
           "user": {
             "$ref": "#/components/schemas/ConsentingUser",
             "description": "The signed-in user the branch would belong to."
+          },
+          "branch_step_up": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/StepUpMethod"
+            },
+            "description": "What approving it as a branch must be confirmed with. `null` when\nthe branch may run only the user's own work, which needs no\nconfirmation. An Owner's or Administrator's branch is trusted with\nevery patron's work, so it lists the second factors the user can\nconfirm with. Empty when they have none and must set one up first.",
+            "example": [
+              "totp"
+            ]
           },
           "connection": {
             "$ref": "#/components/schemas/ConnectionChoice",
@@ -80863,6 +81211,31 @@
         ],
         "example": "now"
       },
+      "FillRequestBody": {
+        "type": "object",
+        "description": "Optional body for `POST /api/library/fill`.",
+        "properties": {
+          "account": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only the books of this store account, which leaves out the ones\nonly a branch shares.",
+            "example": "reader@example.com"
+          },
+          "titles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Title ids (uuid, ASIN, ISBN, product id) of stored books; each\nbecomes its own job. Every stored book when empty.",
+            "example": [
+              "8c1d2e3f-4a5b-4c6d-9e7f-0a1b2c3d4e5f"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "FilterData": {
         "type": "object",
         "description": "The values an app offers as filters.",
@@ -81590,7 +81963,9 @@
           "hardcover_book",
           "hardcover_edition",
           "catalog_edition",
-          "catalog_work"
+          "catalog_work",
+          "source_edition",
+          "source_work"
         ]
       },
       "ImpersonateRequest": {
@@ -82564,6 +82939,11 @@
             "description": "The copy an acquire job makes from the stored book instead of\ndownloading it: a format and a quality.",
             "example": "mp3:128k"
           },
+          "copies_only": {
+            "type": "boolean",
+            "description": "True for an acquire job that downloads nothing and only gives\ndestinations the stored books they lack.",
+            "example": false
+          },
           "pdf_only": {
             "type": "boolean",
             "description": "True for an acquire job that fetches only the companion PDF.",
@@ -82612,6 +82992,7 @@
           "notify_send",
           "chapter_align",
           "file_probe",
+          "file_fingerprint",
           "edition_lookup",
           "passage_lookup",
           "person_lookup",
@@ -86210,6 +86591,20 @@
               "$ref": "#/components/schemas/EnrollmentLinkView"
             },
             "description": "The links the caller may see, newest first."
+          },
+          "step_up": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/StepUpMethod"
+            },
+            "description": "How the caller can confirm making a link: empty for an Owner or\nAdministrator who must set up a second factor first, `null` when\nnothing is asked.",
+            "example": [
+              "totp",
+              "passkey"
+            ]
           }
         }
       },
@@ -86981,8 +87376,8 @@
         "properties": {
           "url": {
             "type": "string",
-            "description": "The store's login page, bound to this sign-in. Started from the\ndesktop app's window, it is an address on this computer for the\nsystem browser that works once, within two minutes.",
-            "example": "https://www.amazon.com/ap/signin?openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0&…"
+            "description": "The page to open: the library's own, which names the plugin that runs\nthe sign-in and leads on to it. A path on the library's origin, bound\nto this sign-in; started from the desktop app's window, an address on\nthis computer for the system browser that works once, within two\nminutes.",
+            "example": "/api/portal/sign-in/0f1e2d3c4b5a69788796a5b4c3d2e1f0"
           }
         }
       },
@@ -88743,7 +89138,7 @@
           "step_up": {
             "type": "array",
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/StepUpMethod"
             },
             "description": "The second factors the Owner can step up with (`totp`, `passkey`).",
             "example": [
@@ -91855,11 +92250,9 @@
             "example": [
               "config",
               "secrets",
-              "plugin_kv",
               "work_fs",
               "oauth",
-              "sockets",
-              "webhooks"
+              "sockets"
             ]
           }
         }
@@ -92239,7 +92632,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Override approved bindings when set.\n\nEntries are host binding names (`config`, `secrets`, `plugin_kv`,\n`work_fs`, `oauth`) and the manifest tokens the consent request lists\n(`database:<NAME>`, `queue:<BINDING>`, `queue_consumer:<queue>`,\n`cron:<schedule>`, `webhook_respond:<name>`). A manifest token must match one in the request\nexactly; leaving one out narrows the grant.",
+            "description": "Override approved bindings when set.\n\nEntries are host binding names (`config`, `secrets`, `work_fs`,\n`oauth`, `sockets`) and the manifest tokens the consent request lists\n(`database:<NAME>`, `kv:<BINDING>`, `queue:<BINDING>`,\n`queue_consumer:<queue>`, `cron:<schedule>`, `webhook:<name>`,\n`webhook_respond:<name>`, `notify:<type>`). A manifest token must\nmatch one in the request exactly; leaving one out narrows the grant.",
             "example": [
               "config",
               "secrets",
@@ -94009,6 +94402,17 @@
             "type": "string",
             "description": "Label shown in listings.",
             "example": "Study Mac mini"
+          },
+          "step_up": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StepUp",
+                "description": "The fresh second factor an Owner or Administrator confirms with."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -99842,7 +100246,15 @@
             }
           }
         ],
-        "description": "A fresh second factor for a shared branch consent. `Debug` prints no code."
+        "description": "The fresh proof that confirms a branch. `Debug` prints no code."
+      },
+      "StepUpMethod": {
+        "type": "string",
+        "description": "A way to confirm a branch consent is really the signed-in user's.",
+        "enum": [
+          "totp",
+          "passkey"
+        ]
       },
       "StorageFeedState": {
         "type": "string",
@@ -104020,7 +104432,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Narrators of the work's editions, by name.",
+            "description": "Narrators of the recordings the library holds, by name.",
             "example": [
               "George Guidall"
             ]
