@@ -84,8 +84,9 @@ on every host; a path for another operating system is not read.
 One protected list applies on every operating system and can't be
 approved past: Flatpak's reserved system folders extended to macOS and
 Windows (with the `/run/media` and `/var/home`-style holes removable
-media and immutable distributions need), other programs' keys in the
-home folder, and Bookclerk's own files-directory state. Manifests naming
+media and immutable distributions need), other programs' keys, sign-ins
+and browser profiles in the home folder, and Bookclerk's own
+files-directory state. Manifests naming
 one are refused, and the host checks the resolved path again with every
 symlink followed on each read, so neither the path nor a link inside an
 approved folder can reach one. Path settings the host hands a plugin,
@@ -99,7 +100,10 @@ target is part of the grant, so changing it changes the grant's revision.
 The plugin still sees the value under the path its manifest wrote and
 never learns the target. The target is checked against the protected
 folders when it is approved and again on every read, the same as any
-path. A library's owner grants its joined branches no targets; each
+path. The host checks the path with every link followed, then opens
+exactly that path and refuses a link anywhere in it, so a path swapped in
+between is not read, and a file in a
+plugin's own scratch folders is never read as a host value. A library's owner grants its joined branches no targets; each
 install points its own.
 
 ### 5. Fresh on every open, redacted in logs

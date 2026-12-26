@@ -42,8 +42,15 @@ version before it keeps running, with what it was approved for.
 1. **Trust.** Installing checks the trust policy.
 2. **Artifacts.** It fetches each artifact and verifies it. A registry
    artifact must match the archive digest its package manifest declares.
-   A local archive's digest is computed from the operator's own file.
-3. **Contents.** The node extracts the archive to scratch, parses
+   A local archive's digest is computed from the operator's own file. Only
+   a package you point at on this computer may name other files on it; one
+   from a registry must give `https` URLs (`http` only for `localhost` or
+   a loopback address).
+3. **Contents.** The node extracts the archive to scratch, at most 50,000
+   entries, 1 GiB in all and 512 MiB in one file. It refuses links, two
+   names that one of the supported systems would give the same file, a
+   folder spelled two ways (`assets` and `ASSETS`), and names Windows can't
+   hold. Then it parses
    `plugin.toml`, checks that the file the package manifest names as
    `executable` is present, and computes the payload-root digest.
 4. **Same plugin on every platform.** Every artifact must carry the same
@@ -124,8 +131,9 @@ When a present deployment needs the active version, the node:
 3. Verifies the payload-root digest against the row.
 4. Renames the tree to `plugins/.versions/<digest>`.
 
-A partial extract never reaches the final path, and a cached digest is
-immutable. Digests no deployment on the node references are swept after
+A partial extract never reaches the final path. A tree that is already
+there is hashed again before a deployment starts from it, and one that
+changed since is replaced from the artifact. Digests no deployment on the node references are swept after
 an hour.
 
 The host recomputes an installed tree's payload-root digest each time it

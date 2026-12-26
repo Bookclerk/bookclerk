@@ -40,6 +40,21 @@ describe("host value grants", () => {
     });
   });
 
+  it("names each webhook, namespace and notification type", () => {
+    expect(bindingLabel("webhook:events", "shop")).toEqual({
+      label: "Receive requests that outside services send to this public address",
+      detail: "events",
+    });
+    expect(bindingLabel("kv:CURSORS", "shop")).toEqual({
+      label: "Keep its own data in the library",
+      detail: "CURSORS",
+    });
+    expect(bindingLabel("notify:expiring", "shop")).toEqual({
+      label: "Send people of the library this type of notification",
+      detail: "expiring",
+    });
+  });
+
   it("lists a reason only for the kinds requested", () => {
     expect(hostValueReasons(["secrets"], "a", "b")).toEqual([]);
     expect(hostValueReasons(["host_env:A", "host_file:~/x"], " AWS chain. ", null)).toEqual([

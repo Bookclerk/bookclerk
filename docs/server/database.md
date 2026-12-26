@@ -154,8 +154,8 @@ defaults to `[database].plugin = "sqlite"` until stamped to a PluginKey.
   is left.
 - The database guest keeps 10 seconds of the daemon's 20-second stop
   allowance, however long the plugins take.
-- Plugin processes on Windows run without the daemon's console, so a Ctrl+C
-  there stops the daemon first, not them.
+- Plugin processes run apart from the daemon's terminal (without its console
+  on Windows), so a Ctrl+C there stops the daemon first, not them.
 - The guest runs with `[sandbox].network = none`.
 
 ### PostgreSQL and other adapters

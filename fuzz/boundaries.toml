@@ -605,7 +605,7 @@ artifacts = ["bookclerk"]
 
 [targets.archive_extract]
 crate = "bookclerk-archive"
-boundary = "Archives people upload (ZIP and tar, plain or gzip): entry names, links, sizes and ratios, expanded in the media worker's extract job"
+boundary = "Archives people upload (ZIP and tar, plain or gzip): entry names, links, sizes and ratios, expanded in the media worker's extract job; and the plugin packages a registry serves, expanded by the installer"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
@@ -1167,7 +1167,7 @@ artifacts = ["bookclerk"]
 
 [targets.plan_authz]
 crate = "bookclerk-control-plane"
-boundary = "Scan and acquire requests a Member sends (over HTTP or through their Host), authorized against the store accounts linked to them"
+boundary = "Scan, acquire and fill requests a Member sends (over HTTP or through their Host), authorized against the store accounts linked to them, and an operator's fill request"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
@@ -1192,6 +1192,13 @@ crate = "bookclerk-sentencepiece"
 boundary = "The embedder plugin's tokenizer: a tokenizer file, and the book descriptions and search queries it is given"
 input_from = "store"
 side = "guest"
+artifacts = ["bookclerk"]
+
+[targets.artifact_url]
+crate = "bookclerk-plugin-catalog"
+boundary = "The address a registry's package manifest names for its archive, and the recorded package coordinate that says whether a file on this host may be named instead"
+input_from = "store"
+side = "host"
 artifacts = ["bookclerk"]
 
 [targets.model_fetch]

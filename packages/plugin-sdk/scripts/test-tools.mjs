@@ -1603,4 +1603,23 @@ console.log("ok materialize rejects disk-only python even with both flags");
   }
   console.log("ok host variables stay apart");
 }
+// Protected names stay protected in user folders that may have moved.
+{
+  const { isValidHostFilePath } = await import("../dist/tools/validate.js");
+  for (const [hostPath, valid] of [
+    ["xdg-config/gh/hosts.yml", false],
+    ["xdg-data/keyrings", false],
+    ["xdg-cache/Google/Chrome/x", false],
+    ["xdg-config", true],
+    ["xdg-config/rclone", true],
+    ["xdg-data/gh", true],
+    ["xdg-documents/gh", true],
+  ]) {
+    if (isValidHostFilePath(hostPath) !== valid) {
+      console.error("FAIL host file path", hostPath, "expected valid:", valid);
+      process.exit(1);
+    }
+  }
+  console.log("ok host file paths in moved user folders");
+}
 console.log("tools conformance passed");

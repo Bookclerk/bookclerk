@@ -1897,6 +1897,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "url",
  "utoipa",
  "utoipa-axum",
  "uuid",
@@ -2276,6 +2277,7 @@ dependencies = [
 name = "bookclerk-plugin-catalog"
 version = "0.1.0"
 dependencies = [
+ "bookclerk-archive",
  "bookclerk-model-pack",
  "bookclerk-plugin-manifest",
  "bookclerk-plugin-sdk",
@@ -2449,6 +2451,7 @@ dependencies = [
  "futures",
  "hex",
  "libc",
+ "rustix 1.1.6",
  "sea-orm",
  "serde",
  "serde_json",
@@ -2605,6 +2608,7 @@ version = "0.1.0"
 dependencies = [
  "landlock",
  "libc",
+ "notify",
  "rand 0.10.5",
  "rappct",
  "seccompiler",

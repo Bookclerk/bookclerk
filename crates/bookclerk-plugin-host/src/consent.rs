@@ -185,15 +185,7 @@ pub fn effective_cpu_cores(value: Option<f64>) -> f64 {
 }
 
 /// Host binding names operators may grant (widen or narrow).
-pub const KNOWN_HOST_BINDINGS: &[&str] = &[
-    "config",
-    "secrets",
-    "plugin_kv",
-    "work_fs",
-    "oauth",
-    "sockets",
-    "webhooks",
-];
+pub const KNOWN_HOST_BINDINGS: &[&str] = &["config", "secrets", "work_fs", "oauth", "sockets"];
 
 /// Grant-entry prefix for named plugin database bindings (`database:<NAME>`).
 pub const DATABASE_BINDING_PREFIX: &str = "database:";
@@ -210,6 +202,19 @@ pub const QUEUE_CONSUMER_BINDING_PREFIX: &str = "queue_consumer:";
 /// (`cron:<normalized cron>`): the host may fire that schedule's
 /// `scheduled(controller)` trigger.
 pub const CRON_BINDING_PREFIX: &str = "cron:";
+
+/// Grant `bindings` entry prefix for one `[[kv_namespaces]]` row
+/// (`kv:<BINDING>`): the plugin may keep keys in that namespace.
+pub const KV_BINDING_PREFIX: &str = "kv:";
+
+/// Grant `bindings` entry prefix for one `[[webhooks]]` row
+/// (`webhook:<name>`): the public route takes requests for that address, and
+/// the plugin may read them.
+pub const WEBHOOK_BINDING_PREFIX: &str = "webhook:";
+
+/// Grant `bindings` entry prefix for one `[[notifications.types]]` row
+/// (`notify:<type>`): the plugin may raise notifications of that type.
+pub const NOTIFY_TYPE_BINDING_PREFIX: &str = "notify:";
 
 /// Grant `bindings` entry prefix for one `[[webhooks]]` row with
 /// `respond = true` (`webhook_respond:<name>`): the plugin may answer the
@@ -482,6 +487,50 @@ pub fn cron_grant(cron: &str) -> String {
     format!("{CRON_BINDING_PREFIX}{cron}")
 }
 
+/// Grant token for the `[[kv_namespaces]]` binding `binding`.
+#[must_use]
+pub fn kv_grant(binding: &str) -> String {
+    format!("{KV_BINDING_PREFIX}{binding}")
+}
+
+/// Grant token for receiving requests to the `[[webhooks]]` row `name`.
+#[must_use]
+pub fn webhook_grant(name: &str) -> String {
+    format!("{WEBHOOK_BINDING_PREFIX}{name}")
+}
+
+/// Grant token for raising notifications of the declared type `id`.
+#[must_use]
+pub fn notify_type_grant(id: &str) -> String {
+    format!("{NOTIFY_TYPE_BINDING_PREFIX}{id}")
+}
+
+/// Names of the `[[webhooks]]` rows `grant` approves.
+pub(crate) fn granted_webhook_names(grant: &PluginGrant) -> BTreeSet<String> {
+    grant
+        .bindings
+        .iter()
+        .filter_map(|binding| binding.strip_prefix(WEBHOOK_BINDING_PREFIX))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The `[[webhooks]]` rows of `manifest` that `grant` approves, in manifest
+/// order. The `WEBHOOKS` binding and the public route serve these and no
+/// others.
+#[must_use]
+pub fn granted_webhooks(
+    manifest: &PluginManifest,
+    grant: &PluginGrant,
+) -> Vec<bookclerk_plugin_manifest::WebhookManifest> {
+    manifest
+        .webhooks
+        .iter()
+        .filter(|row| grant.allows_webhook(&row.name))
+        .cloned()
+        .collect()
+}
+
 /// Grant token for answering requests to the `[[webhooks]]` row `name`.
 #[must_use]
 pub fn webhook_respond_grant(name: &str) -> String {
@@ -531,13 +580,20 @@ pub fn granted_queue_consumers(grant: &PluginGrant) -> Vec<String> {
 ///
 /// # Returns
 ///
-/// A short label for error messages (`cron`, `webhook answer`, `queue producer`,
+/// A short label for error messages (`cron`, `key/value namespace`,
+/// `webhook`, `notification type`, `webhook answer`, `queue producer`,
 /// `queue consumer`, `model task`, `observability signal`, `host variable`,
 /// `host file`, `bucket`, `metrics dataset`), or `None`
 /// for any other entry.
 fn manifest_token_kind(binding: &str) -> Option<&'static str> {
     if binding.starts_with(CRON_BINDING_PREFIX) {
         Some("cron")
+    } else if binding.starts_with(KV_BINDING_PREFIX) {
+        Some("key/value namespace")
+    } else if binding.starts_with(WEBHOOK_BINDING_PREFIX) {
+        Some("webhook")
+    } else if binding.starts_with(NOTIFY_TYPE_BINDING_PREFIX) {
+        Some("notification type")
     } else if binding.starts_with(WEBHOOK_RESPOND_BINDING_PREFIX) {
         Some("webhook answer")
     } else if binding.starts_with(QUEUE_PRODUCER_BINDING_PREFIX) {
@@ -1004,6 +1060,27 @@ impl PluginGrant {
         // Exact match: cron tokens are case-sensitive, unlike host bindings.
         let token = cron_grant(cron);
         self.bindings.iter().any(|binding| *binding == token)
+    }
+
+    /// True when this grant lets the plugin receive requests to the webhook
+    /// `name`.
+    #[must_use]
+    pub fn allows_webhook(&self, name: &str) -> bool {
+        self.bindings.contains(&webhook_grant(name))
+    }
+
+    /// True when this grant lets the plugin use the `[[kv_namespaces]]`
+    /// binding `binding`.
+    #[must_use]
+    pub fn allows_kv(&self, binding: &str) -> bool {
+        self.bindings.contains(&kv_grant(binding))
+    }
+
+    /// True when this grant lets the plugin raise notifications of the
+    /// declared type `id`.
+    #[must_use]
+    pub fn allows_notify_type(&self, id: &str) -> bool {
+        self.bindings.contains(&notify_type_grant(id))
     }
 
     /// True when this grant lets the plugin answer requests to the webhook
@@ -1517,8 +1594,8 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
     if b.secrets {
         bindings.insert("secrets".into());
     }
-    if b.plugin_kv {
-        bindings.insert("plugin_kv".into());
+    for row in &manifest.kv_namespaces {
+        bindings.insert(kv_grant(row.binding_name()));
     }
     if b.work_fs {
         bindings.insert("work_fs".into());
@@ -1529,8 +1606,11 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
     if b.sockets {
         bindings.insert("sockets".into());
     }
-    if b.webhooks {
-        bindings.insert("webhooks".into());
+    for webhook in &manifest.webhooks {
+        bindings.insert(webhook_grant(&webhook.name));
+    }
+    for declared in &manifest.notifications.types {
+        bindings.insert(notify_type_grant(&declared.id));
     }
     for name in &b.databases {
         bindings.insert(format!("{DATABASE_BINDING_PREFIX}{name}"));
@@ -1974,6 +2054,29 @@ pub fn consent_summary(grant: &PluginGrant) -> Vec<String> {
              go to every observability destination that takes metrics, and a local store \
              keeps each point as written, with its index"
         ));
+    }
+    for (prefix, says) in [
+        (
+            KV_BINDING_PREFIX,
+            "Keeps its own keys and values in the library, in the namespaces bound as",
+        ),
+        (
+            WEBHOOK_BINDING_PREFIX,
+            "Receives requests that outside services send to its public webhook addresses",
+        ),
+        (
+            NOTIFY_TYPE_BINDING_PREFIX,
+            "Sends notifications to people of the library, of the types",
+        ),
+    ] {
+        let named: Vec<&str> = grant
+            .bindings
+            .iter()
+            .filter_map(|binding| binding.strip_prefix(prefix))
+            .collect();
+        if !named.is_empty() {
+            lines.push(format!("{says}: {}", named.join(", ")));
+        }
     }
     let responders = granted_webhook_responders(grant);
     if !responders.is_empty() {
@@ -2681,11 +2784,12 @@ fn merge_cidrs(existing: &PluginGrant, requested: &PluginGrant) -> BTreeSet<Stri
 /// approval plus persisted operator additions/denials: the manifest can drop
 /// a destination but never add one the operator did not approve, and
 /// undeclared public redirects follow the manifest only while the stored
-/// grant allows them.
+/// grant allows them. A stored grant that names no network mode denies the
+/// network: what the manifest asks for is never an approval.
 #[must_use]
 pub fn effective_grant(existing: &PluginGrant, requested: &PluginGrant) -> PluginGrant {
     let network_mode = if existing.network_mode.is_empty() {
-        requested.network_mode.clone()
+        "deny".to_string()
     } else {
         existing.network_mode.clone()
     };
@@ -3334,13 +3438,17 @@ pub fn grant_has_binding(grant: &PluginGrant, name: &str) -> bool {
 
 /// Maps a `describe()` env binding name onto the persisted grant token.
 ///
-/// Host bindings (`CONFIG`, `[secrets]`, `[work_fs]`, `[oauth]`, `[sockets]`, KV) are
-/// authorized through [`PluginGrant::bindings`]. Producer `EVENTS` names are
+/// Host bindings (`CONFIG`, `[secrets]`, `[work_fs]`, `[oauth]`, `[sockets]`)
+/// are authorized through [`PluginGrant::bindings`]. A `[[kv_namespaces]]`
+/// binding needs no token to start: one the operator did not approve
+/// ([`PluginGrant::allows_kv`]) is left out of the guest's `env`. `WEBHOOKS` serves every
+/// `[[webhooks]]` row, so it needs one of them approved ([`require_webhooks`])
+/// rather than one token. Producer `EVENTS` names are
 /// authorized through [`PluginGrant::scopes`] instead.
 fn grant_binding_for_described(manifest: &PluginManifest, env_name: &str) -> Option<&'static str> {
     use bookclerk_plugin_manifest::{
-        CONFIG_BINDING, DEFAULT_KV_BINDING, DEFAULT_OAUTH_BINDING, DEFAULT_SECRETS_BINDING,
-        DEFAULT_SOCKETS_BINDING, DEFAULT_WORK_FS_BINDING,
+        CONFIG_BINDING, DEFAULT_OAUTH_BINDING, DEFAULT_SECRETS_BINDING, DEFAULT_SOCKETS_BINDING,
+        DEFAULT_WORK_FS_BINDING,
     };
     // Queue producer bindings are checked by `validate_described_capabilities`
     // through `queue_producers`; the env name itself needs no grant token here.
@@ -3383,17 +3491,25 @@ fn grant_binding_for_described(manifest: &PluginManifest, env_name: &str) -> Opt
     {
         return Some("sockets");
     }
-    if !manifest.webhooks.is_empty() && env_name == bookclerk_plugin_manifest::WEBHOOKS_BINDING {
-        return Some("webhooks");
-    }
-    if manifest
-        .kv_namespaces
-        .iter()
-        .any(|kv| env_name == kv.name_or(DEFAULT_KV_BINDING))
-    {
-        return Some("plugin_kv");
-    }
     None
+}
+
+/// Fails closed when a guest expects `WEBHOOKS` and the grant approves none
+/// of its `[[webhooks]]` rows. With some approved the guest starts, and the
+/// binding and the public route refuse the others by name.
+///
+/// # Errors
+///
+/// Returns an error naming the plugin to approve again.
+fn require_webhooks(manifest: &PluginManifest, grant: &PluginGrant) -> Result<()> {
+    if manifest.webhooks.is_empty() || !granted_webhooks(manifest, grant).is_empty() {
+        return Ok(());
+    }
+    Err(PluginError::message(format!(
+        "plugin `{}` grant approves none of its webhooks; re-approve with \
+         `bookclerk plugins approve {}`",
+        grant.plugin_id, grant.plugin_id
+    )))
 }
 
 /// Fail closed when a delivery site needs a binding the covering grant lacks.
@@ -3962,6 +4078,9 @@ pub fn validate_described_capabilities(
         }
         if let Some(grant_name) = grant_binding_for_described(manifest, binding) {
             require_binding(grant, grant_name)?;
+        }
+        if binding == bookclerk_plugin_manifest::WEBHOOKS_BINDING {
+            require_webhooks(manifest, grant)?;
         }
     }
     if portal_auth_mode == PortalAuthMode::Oauth {
@@ -4640,11 +4759,110 @@ label = "Hook secret"
         assert_eq!(granted_webhook_responders(&grant), ["asked"]);
         assert!(grant.allows_webhook_respond("asked"));
         assert!(!grant.allows_webhook_respond("heard"));
+        assert!(grant.allows_webhook("asked") && grant.allows_webhook("heard"));
         let summary = consent_summary(&grant).join("\n");
         assert!(
             summary.contains("Answers requests that outside services send to its webhooks: asked"),
             "{summary}"
         );
+    }
+
+    /// A row the operator did not approve is out whatever else is approved,
+    /// and a row a later manifest adds stays out until it is.
+    #[test]
+    fn webhooks_kv_and_notifications_are_approved_by_name() {
+        let manifest = PluginManifest::parse(
+            r#"
+api_version = 3
+id = "demo"
+runtime = "native"
+command = "./demo"
+entrypoints = ["cli"]
+
+[capabilities.network]
+mode = "deny"
+
+[[webhooks]]
+name = "heard"
+signature = { scheme = "none" }
+
+[[webhooks]]
+name = "added"
+signature = { scheme = "none" }
+
+[[kv_namespaces]]
+
+[[kv_namespaces]]
+binding = "CURSORS"
+
+[[notifications.types]]
+id = "expiring"
+title = "Your store session is expiring"
+audience = "patron"
+"#,
+        )
+        .expect("manifest");
+        let requested = consent_request_alias(&manifest);
+        for token in [
+            "webhook:heard",
+            "webhook:added",
+            "kv:KV",
+            "kv:CURSORS",
+            "notify:expiring",
+        ] {
+            assert!(requested.bindings.contains(token), "{requested:?}");
+        }
+        let summary = consent_summary(&requested).join("\n");
+        for says in [
+            "public webhook addresses: added, heard",
+            "namespaces bound as: CURSORS, KV",
+            "Sends notifications to people of the library, of the types: expiring",
+        ] {
+            assert!(summary.contains(says), "{summary}");
+        }
+
+        let mut approved = requested.clone();
+        for token in ["webhook:added", "kv:CURSORS", "notify:expiring"] {
+            approved.bindings.remove(token);
+        }
+        let effective = effective_grant(&approved, &requested);
+        assert!(effective.allows_webhook("heard") && !effective.allows_webhook("added"));
+        assert!(effective.allows_kv("KV") && !effective.allows_kv("CURSORS"));
+        assert!(!effective.allows_notify_type("expiring"));
+        let names: Vec<String> = granted_webhooks(&manifest, &effective)
+            .into_iter()
+            .map(|row| row.name)
+            .collect();
+        assert_eq!(names, ["heard"]);
+        require_webhooks(&manifest, &effective).unwrap();
+        // It starts without the namespace and the webhook nobody approved.
+        validate_described_capabilities(
+            &manifest,
+            &effective,
+            &manifest.capabilities(),
+            PortalAuthMode::Unspecified,
+        )
+        .unwrap();
+        approved.bindings.remove("webhook:heard");
+        assert!(require_webhooks(&manifest, &approved).is_err());
+
+        let mut invented = requested.clone();
+        invented.bindings.insert("webhook:other".into());
+        let err = validate_approved_grant(&invented, &requested).unwrap_err();
+        assert!(
+            err.to_string().contains("grant webhook `webhook:other`"),
+            "{err}"
+        );
+    }
+
+    /// A stored grant with no network mode never takes the manifest's.
+    #[test]
+    fn a_stored_grant_without_a_network_mode_denies_the_network() {
+        let requested = sample_grant(&["api.example.com"], &[], &[]);
+        assert_eq!(requested.network_mode, "outbound");
+        let mut stored = requested.clone();
+        stored.network_mode.clear();
+        assert_eq!(effective_grant(&stored, &requested).network_mode, "deny");
     }
 
     #[test]
@@ -6597,11 +6815,11 @@ binding = "KV"
         );
         let effective = require_grant(dir.path(), &widened).unwrap();
         assert!(grant_has_binding(&effective, "config"));
-        assert!(!grant_has_binding(&effective, "plugin_kv"));
+        assert!(!effective.allows_kv("KV"));
         let requested = consent_request(&widened.manifest, widened.plugin_key());
         let pending = pending_structural(&effective, &requested);
         assert!(
-            pending.bindings.contains("plugin_kv"),
+            pending.bindings.contains("kv:KV"),
             "new KV binding must stay pending: {pending:?}"
         );
     }
