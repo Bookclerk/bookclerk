@@ -3,7 +3,8 @@ import { ArrowLeft } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import { BookChapters } from "@/components/BookChapters";
-import { BookFacts, type MetaSearch } from "@/components/BookFacts";
+import { BookFacts } from "@/components/BookFacts";
+import { useNameLinks, type MetaSearch } from "@/components/useNameLinks";
 import { BookHero } from "@/components/BookHero";
 import { BookRatings } from "@/components/BookRatings";
 import { Folded } from "@/components/BookReviewCards";
@@ -146,7 +147,7 @@ function BookBody({
 } & Pick<BookPageProps, "role" | "library" | "onSearch">) {
   const openBook = useOpenBook();
   const { work, names } = data;
-  const link = { names, namesBusy: data.namesBusy, onSearch };
+  const link = useNameLinks(names, data.namesBusy, onSearch);
   const state = useOwnState(work?.id ?? "", work?.state ?? null, data.setOwnState);
   const own = work && detail.can_edit_state ? state : null;
   const manifest = useBookListening(work, library.canListen);
@@ -246,7 +247,7 @@ function BookBody({
               <h2 id="book-details" className="font-display text-2xl font-semibold">
                 Details
               </h2>
-              <BookFacts detail={detail} {...link} />
+              <BookFacts detail={detail} {...link} onSearch={onSearch} />
             </section>
             {keeper && work ? (
               <LibrarianTools work={work} onChanged={() => void data.reload()} />

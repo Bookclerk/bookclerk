@@ -1,77 +1,32 @@
-import { useEffect, useState, type ReactNode } from "react";
-import type { GenreFacet, StoreGenres, WorkEntities, WorkGenre } from "@/lib/api";
+import type { ReactNode } from "react";
+import {
+  entityRouteFor,
+  type MetaSearch,
+  type MetaSearchKind,
+  type NameLinks,
+  type PressedName,
+} from "@/components/useNameLinks";
+import type { GenreFacet, StoreGenres, WorkGenre } from "@/lib/api";
 import { splitGenres, splitMetaList, storeLabel } from "@/lib/catalogTitle";
 import { useOpenEntity } from "@/lib/entityNav";
 import { formatDate, formatDuration } from "@/lib/libraryFilters";
-import { useLatest } from "@/lib/hooks";
 import { inAppClick } from "@/lib/links";
 import { namedEntity } from "@/lib/entityNames";
 import { languageName, writtenLanguage } from "@/lib/recording";
-import { pathForEntity, type EntityRoute } from "@/lib/routes";
+import { pathForEntity } from "@/lib/routes";
 import type { TitleDetail } from "@/lib/titleDetail";
-
-/** What a linked name or genre on a book's page is. */
-export type MetaSearchKind = "authors" | "narrators" | "series" | "genres";
-
-/**
- * Opens a search for one name or genre of a book.
- *
- * @param kind - What the value is.
- * @param value - The value as shown (a genre's name).
- * @param conceptId - For a genre from the vocabulary, its concept id, which
- *   the Library's genre filter takes; stores search by `value` instead.
- */
-export type MetaSearch = (kind: MetaSearchKind, value: string, conceptId?: string) => void;
-
-/** The page a name opens, when the work's names list it. */
-function entityRouteFor(
-  names: WorkEntities | null,
-  kind: MetaSearchKind,
-  value: string,
-): EntityRoute | null {
-  if (!names || kind === "genres") return null;
-  const found = namedEntity(names[kind], value);
-  return found ? { kind, id: found.id } : null;
-}
-
-/** How the names of a book open their pages. */
-export interface NameLinks {
-  /** The names the library has pages for, once read. */
-  names: WorkEntities | null;
-  /** Whether they are still being read. */
-  namesBusy: boolean;
-  /** Opens a search for a name without a page. */
-  onSearch: MetaSearch;
-}
 
 /**
  * One author, narrator or series name: a link to its page when the library
- * has one, else a search for it. Pressed while the names are still being
- * read, it opens whichever it turns out to be.
+ * has one, else a button that opens what {@link useNameLinks} finds.
  *
  * @param props - What the name is, and how names open.
  */
-export function NameLink({
-  kind,
-  value,
-  names,
-  namesBusy,
-  onSearch,
-}: NameLinks & {
-  kind: MetaSearchKind;
-  value: string;
-}) {
+export function NameLink({ kind, value, names, pressed, onPress }: NameLinks & PressedName) {
   const open = useOpenEntity();
   const route = entityRouteFor(names, kind, value);
-  const [pressed, setPressed] = useState(false);
-  const follow = useLatest(() => {
-    setPressed(false);
-    if (route) open(route);
-    else onSearch(kind, value);
-  });
-  useEffect(() => {
-    if (pressed && !namesBusy) follow.current();
-  }, [pressed, namesBusy, follow]);
+  const waits =
+    pressed?.kind === kind && namedEntity([{ id: "", name: pressed.value }], value) !== undefined;
   const look =
     "rounded-sm text-left font-semibold text-teal-text hover:underline focus-visible:outline-2 focus-visible:outline-teal";
   return route ? (
@@ -82,8 +37,8 @@ export function NameLink({
     <button
       type="button"
       className={look}
-      aria-busy={pressed || undefined}
-      onClick={() => setPressed(true)}
+      aria-busy={waits || undefined}
+      onClick={() => onPress({ kind, value })}
     >
       {value}
     </button>
@@ -255,9 +210,11 @@ function GenreTagsRow({
  */
 export function BookFacts({
   detail,
+  onSearch,
   ...link
 }: NameLinks & {
   detail: TitleDetail;
+  onSearch: MetaSearch;
 }) {
   const series = detail.series?.trim();
   const index = detail.series_index?.trim();
@@ -291,7 +248,7 @@ export function BookFacts({
         concepts={detail.genre_concepts}
         stores={detail.store_genres}
         rawSource={detail.source ?? detail.sources?.[0] ?? null}
-        onSearch={link.onSearch}
+        onSearch={onSearch}
       />
       <Fact label={(detail.languages?.length ?? 0) > 1 ? "Languages" : "Language"}>
         {detail.languages?.length

@@ -4162,7 +4162,8 @@ test("a store search's names open their pages once the store's record is read", 
   const asked = new Promise<void>((resolve) => (answerStore = resolve));
   await page.route("**/api/store-books/echo/p-new", async (route) => {
     await asked;
-    const card = { ...sample.card, ...hit, work_id: "w-new" };
+    // The store spells the pressed name its own way.
+    const card = { ...sample.card, ...hit, narrators: "Théo Marsh", work_id: "w-new" };
     await route.fulfill({ json: { held: false, recording_held: false, card } });
   });
   await page.route("**/api/works/w-new/entities", (route) =>
@@ -4217,7 +4218,7 @@ test("a wish on the taste radar shows its cover and opens its page", async ({ pa
   await page.goto(APP_ORIGIN + "/books/w-hound");
   const taste = page.getByRole("region", { name: "How it fits your taste" });
   const book = taste.getByRole("button", { name: "Middlemarch", exact: true });
-  await expect(book.locator("img")).toHaveAttribute("src", new RegExp("^/"));
+  await expect(book.locator("img").last()).toHaveAttribute("src", `${card.card.cover_path}/128`);
   await book.click();
   await expect(page).toHaveURL(/\/books\/w-s0$/);
   await expect(page.getByRole("heading", { name: "Middlemarch", level: 1 })).toBeVisible();

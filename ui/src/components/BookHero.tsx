@@ -1,7 +1,8 @@
 import { useId, useState, type ReactNode } from "react";
 import { Bookmark, Check, Download, Library, Pause, Play } from "lucide-react";
 import { BookCover } from "@/components/BookCover";
-import { NameList, type NameLinks } from "@/components/BookFacts";
+import { NameList } from "@/components/BookFacts";
+import type { NameLinks } from "@/components/useNameLinks";
 import { BookShelfPanel } from "@/components/BookShelfPanel";
 import { BranchRequestButtons } from "@/components/BranchRequestButtons";
 import { CoverBackdrop } from "@/components/CoverBackdrop";
@@ -147,7 +148,7 @@ export function BookHero(props: BookHeroProps) {
   const { detail, work, rating, own, manifest, busy, problem, onProblem } = props;
   const [shelfOpen, setShelfOpen] = useState(false);
   const shelfId = useId();
-  const link = { names: props.names, namesBusy: props.namesBusy, onSearch: props.onSearch };
+  const link = { names: props.names, pressed: props.pressed, onPress: props.onPress };
   const by = splitMetaList(detail.authors).length > 0;
   const read = splitMetaList(detail.narrators).length > 0;
   const status = detail.acquire_status ? STATUS[detail.acquire_status] : null;
