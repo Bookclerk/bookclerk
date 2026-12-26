@@ -267,7 +267,7 @@ pub use store::{
         CatalogListing, CatalogListingRecord, ListedProduct, ListingDetail, ListingOffer,
         OfferAudience, RecordedListings, CATALOG_LISTING_REFRESH,
     },
-    cdm_consent::{CdmAnswer, CdmConsent, CdmService},
+    cdm_consent::{CdmAnswer, CdmConsent, CdmQuestionId, CdmService},
     chapters::{
         copy_source_id, resolve_chapters, Chapter, ChapterCheck, ChapterClaim, ChapterClaimWrite,
         ChapterDigest, ChapterInput, ChapterLanguage, ChapterList, ChapterListPrune, ChapterSource,

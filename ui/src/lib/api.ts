@@ -706,6 +706,8 @@ export interface PortalScan {
 
 /** Whether an outside service may be asked for a Widevine device file with a store account. */
 export interface PortalWidevineDevice {
+  /** Id of this question, sent back with the answer; new when the service changes. */
+  question: string;
   /** `asked` until the account's owner answers; nothing is sent unless `allowed`. */
   answer: "asked" | "allowed" | "refused";
   /** Host of a service the administrator chose; absent for the store plugin's own. */
@@ -4548,19 +4550,18 @@ export async function portalSetConnectionScan(
  *
  * @param source - Source id or PluginKey from {@link portalConnections}.
  * @param accountId - Store account id from {@link portalConnections}.
- * @param serviceHost - The `service_host` the question showed, if any.
+ * @param question - The {@link PortalWidevineDevice.question} the owner saw.
  * @param enabled - Whether the service may be asked.
  * @returns The question as it now stands.
  */
 export async function portalSetWidevineDevice(
   source: string,
   accountId: string,
-  serviceHost: string | undefined,
+  question: string,
   enabled: boolean,
 ): Promise<PortalWidevineDevice> {
-  const shown = serviceHost === undefined ? "" : `?service_host=${encodeURIComponent(serviceHost)}`;
   const res = await fetch(
-    `/api/portal/sources/${encodeURIComponent(source)}/connections/${encodeURIComponent(accountId)}/widevine-device${shown}`,
+    `/api/portal/sources/${encodeURIComponent(source)}/connections/${encodeURIComponent(accountId)}/widevine-device?question=${encodeURIComponent(question)}`,
     {
       method: "POST",
       credentials: "include",

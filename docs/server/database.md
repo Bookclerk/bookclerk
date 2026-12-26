@@ -1558,8 +1558,10 @@ library holds as works, expressions and editions:
 - `account_cdm_consent`: per store account (`plugin_key`, `account_id`),
   the outside service a download needed for a
   [Widevine device file](stores.md#the-widevine-cdm) and the owner's answer
-  (null until they give one). Removed with its account, or when the account
-  is revoked.
+  (null until they give one), with the id of the question, new for each
+  service, and the portal identity that answered. An
+  answer counts only while that identity is linked to the account. Removed
+  with its account, or when the account is revoked.
 - `store_personal_baseline`: per store account and product id, the
   position, finished mark, ratings, review, reading status and dates both
   sides last agreed on, and the store's own reference for a store matched

@@ -71499,10 +71499,10 @@
             }
           },
           {
-            "name": "service_host",
+            "name": "question",
             "in": "query",
-            "description": "The `service_host` the owner was shown, absent when the question had\nnone. The answer is refused when the question is now about another\nservice.",
-            "required": false,
+            "description": "The `question` the owner was shown. The answer is refused when the\naccount is asked another one by now.",
+            "required": true,
             "schema": {
               "type": "string"
             }
@@ -102983,9 +102983,15 @@
         "type": "object",
         "description": "Whether an outside service may be asked for a Widevine device file with\none store account's sign-in\n(`docs/server/stores.md#the-widevine-cdm`).",
         "required": [
+          "question",
           "answer"
         ],
         "properties": {
+          "question": {
+            "type": "string",
+            "description": "Id of this question, to send back with the answer; new whenever the\nservice changes.",
+            "example": "6f1c1f0e-6f0b-4a53-9a51-0c6b7d6f3f0a"
+          },
           "answer": {
             "type": "string",
             "description": "`asked` while the owner has not answered, then `allowed` or\n`refused`. Nothing is sent to the service unless it is `allowed`.",

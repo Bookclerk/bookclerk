@@ -1314,12 +1314,12 @@ async fn a_keeping_branch_pushes_newer_sign_ins_to_the_library() {
     assert!(super::super::work::cdm_services(&store, &state, &handed)
         .await
         .is_empty());
-    let service = bookclerk_library::CdmService::Default;
-    assert!(store
+    let asked = store
         .cdm_consent(&plugin_key, "here@example.com")
         .await
         .unwrap()
-        .is_some_and(|asked| asked.service == service));
+        .expect("asked");
+    assert_eq!(asked.service, bookclerk_library::CdmService::Default);
     let identity = store
         .ensure_local_portal_identity(member, None)
         .await
@@ -1330,7 +1330,7 @@ async fn a_keeping_branch_pushes_newer_sign_ins_to_the_library() {
             identity,
             &plugin_key,
             "here@example.com",
-            &bookclerk_library::CdmService::Default,
+            &asked.question,
             true
         )
         .await

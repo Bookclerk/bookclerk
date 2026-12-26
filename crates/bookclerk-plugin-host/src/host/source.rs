@@ -4049,14 +4049,10 @@ mod tests {
         assert!(asked.is_none());
         ask_cdm_consent("echo", &scope, "a1", None).await;
         assert_eq!(told(None).await, None);
+        let asked = store.cdm_consent(scope.plugin_key(), "a1").await.unwrap();
+        let question = asked.expect("asked").question;
         assert!(store
-            .answer_cdm_consent(
-                owner.id,
-                scope.plugin_key(),
-                "a1",
-                &CdmService::Default,
-                true
-            )
+            .answer_cdm_consent(owner.id, scope.plugin_key(), "a1", &question, true)
             .await
             .unwrap());
         assert_eq!(told(None).await.as_deref(), Some("default"));
@@ -4073,7 +4069,7 @@ mod tests {
             let got = allowed_cdm_service(Some(&handed), &scope, account, setting)
                 .await
                 .unwrap();
-            assert_eq!(got.as_deref(), want, "{account} {setting:?}");
+            assert_eq!(got.as_deref(), want, "setting {setting:?}");
         }
     }
 

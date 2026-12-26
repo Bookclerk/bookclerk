@@ -1058,8 +1058,9 @@ async fn only_the_owner_answers_the_widevine_device_question() {
     const ACCOUNT: &str = "reader@example.com";
     let (app, library, cookie) = harness(stores()).await;
     let route = "/sources/libro/connections/reader@example.com/widevine-device";
+    let unasked = format!("{route}?question=none");
     let allow = || Some(json!({"enabled": true}));
-    let (status, _, body) = call(&app, "POST", route, Some(&cookie), allow()).await;
+    let (status, _, body) = call(&app, "POST", &unasked, Some(&cookie), allow()).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(
         body,
@@ -1068,7 +1069,7 @@ async fn only_the_owner_answers_the_widevine_device_question() {
     let login = "/sources/libro/login";
     let (status, _, body) = call(&app, "POST", login, Some(&cookie), Some(credentials())).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let (status, _, body) = call(&app, "POST", route, Some(&cookie), allow()).await;
+    let (status, _, body) = call(&app, "POST", &unasked, Some(&cookie), allow()).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "nothing was asked: {body}");
 
     let service = bookclerk_library::CdmService::Url("https://u:key@cdm.example/x?k=1".into());
@@ -1077,18 +1078,23 @@ async fn only_the_owner_answers_the_widevine_device_question() {
         .await
         .unwrap();
     let (_, _, body) = call(&app, "GET", "/connections", Some(&cookie), None).await;
+    let question = library
+        .cdm_consent(KEY, ACCOUNT)
+        .await
+        .unwrap()
+        .unwrap()
+        .question
+        .as_str()
+        .to_owned();
     assert_eq!(
         body["connections"][0]["widevine_device"],
-        json!({"answer": "asked", "service_host": "cdm.example"})
+        json!({"question": question, "answer": "asked", "service_host": "cdm.example"})
     );
-    let shown = format!("{route}?service_host=cdm.example");
+    let shown = format!("{route}?question={question}");
     let (status, _, _) = call(&app, "POST", &shown, None, allow()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    // A page that showed another service answers nothing.
-    for stale in [
-        route.to_owned(),
-        format!("{route}?service_host=old.example"),
-    ] {
+    // A page that showed another question answers nothing.
+    for stale in [route.to_owned(), format!("{route}?question=old")] {
         let (status, _, body) = call(&app, "POST", &stale, Some(&cookie), allow()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert!(!library

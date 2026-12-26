@@ -5,14 +5,16 @@
 //! sign-in, so nothing is sent until the account's owner allows it. The
 //! question is asked the first time a download needs the file: the host
 //! records it here, and the owner answers it on the Accounts page. An
-//! answer covers the service it was asked about and no other.
+//! answer covers the service it was asked about and no other, and counts
+//! only while whoever gave it is linked to the account: however the account
+//! changes hands, its next owner is asked again.
 
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use super::{now_str, LibraryStore};
-use crate::entities::account_cdm_consent;
+use crate::entities::{account_cdm_consent, account_links};
 use crate::error::{LibraryError, Result};
-use crate::store_support::batch;
+use crate::store_support::{batch, bump, LiveTopic};
 
 /// Wire spelling of [`CdmService::Default`].
 const DEFAULT_SERVICE: &str = "default";
@@ -85,7 +87,8 @@ impl CdmService {
 /// What an account's owner said about a [`CdmService`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CdmAnswer {
-    /// A download needed the service and the owner has not answered yet.
+    /// A download needed the service and the account's current owner has not
+    /// answered yet.
     Asked,
     /// The owner allows it.
     Allowed,
@@ -105,9 +108,31 @@ impl CdmAnswer {
     }
 }
 
+/// Names one question about one service. An answer carries the id its owner
+/// was shown, so it never covers a service that took its place since.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CdmQuestionId(String);
+
+impl CdmQuestionId {
+    /// The id a client sent back. Any text is accepted: one that names no
+    /// question answers nothing.
+    #[must_use]
+    pub fn from_client(id: String) -> Self {
+        Self(id)
+    }
+
+    /// The id as text, for the web API.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// The question put to one account's owner, and their answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CdmConsent {
+    /// Which question this is.
+    pub question: CdmQuestionId,
     /// The service the owner was asked about.
     pub service: CdmService,
     /// What they answered.
@@ -125,22 +150,35 @@ impl LibraryStore {
         plugin_key: &str,
         account_id: &str,
     ) -> Result<Option<CdmConsent>> {
-        let row = account_cdm_consent::Entity::find()
+        let Some(row) = account_cdm_consent::Entity::find()
             .filter(account_cdm_consent::Column::PluginKey.eq(plugin_key))
             .filter(account_cdm_consent::Column::AccountId.eq(account_id))
             .one(&self.db)
             .await
-            .map_err(LibraryError::Orm)?;
-        Ok(row.and_then(|row| {
-            Some(CdmConsent {
-                service: CdmService::from_setting(Some(&row.service))?,
-                answer: match row.allowed {
-                    None => CdmAnswer::Asked,
-                    Some(1) => CdmAnswer::Allowed,
-                    Some(_) => CdmAnswer::Refused,
-                },
-            })
-        }))
+            .map_err(LibraryError::Orm)?
+        else {
+            return Ok(None);
+        };
+        let Some(service) = CdmService::from_setting(Some(&row.service)) else {
+            return Ok(None);
+        };
+        let owner_answered = match (row.allowed, row.answered_by) {
+            (Some(_), Some(identity_id)) => account_links::Entity::find()
+                .filter(account_links::Column::IdentityId.eq(identity_id))
+                .filter(account_links::Column::PluginKey.eq(plugin_key))
+                .filter(account_links::Column::AccountId.eq(account_id))
+                .one(&self.db)
+                .await
+                .map_err(LibraryError::Orm)?
+                .is_some(),
+            _ => false,
+        };
+        let answer = match row.allowed {
+            Some(1) if owner_answered => CdmAnswer::Allowed,
+            Some(_) if owner_answered => CdmAnswer::Refused,
+            _ => CdmAnswer::Asked,
+        };
+        Ok(Some(CdmConsent { question: CdmQuestionId(row.question), service, answer }))
     }
 
     /// Whether the account's owner allows `service`. An answer about
@@ -176,14 +214,17 @@ impl LibraryStore {
     ) -> Result<()> {
         let now = now_str();
         let service = service.as_wire();
+        let question = uuid::Uuid::new_v4().to_string();
         self.execute_host_batch(batch::request(
             &format!("cdm-consent-ask-{}", uuid::Uuid::new_v4()),
             vec![
                 batch::exec(
-                    "UPDATE account_cdm_consent SET service = ?, allowed = NULL, updated_at = ? \
+                    "UPDATE account_cdm_consent SET service = ?, question = ?, \
+                     allowed = NULL, answered_by = NULL, updated_at = ? \
                      WHERE plugin_key = ? AND account_id = ? AND service <> ?",
                     vec![
                         batch::text(service),
+                        batch::text(&question),
                         batch::text(&now),
                         batch::text(plugin_key),
                         batch::text(account_id),
@@ -192,21 +233,43 @@ impl LibraryStore {
                 ),
                 batch::exec(
                     "INSERT OR IGNORE INTO account_cdm_consent \
-                     (plugin_key, account_id, service, allowed, updated_at) \
-                     SELECT ?, ?, ?, NULL, ? WHERE 1 = 1 AND EXISTS \
+                     (plugin_key, account_id, service, question, allowed, updated_at) \
+                     SELECT ?, ?, ?, ?, NULL, ? WHERE 1 = 1 AND EXISTS \
                      (SELECT 1 FROM accounts WHERE plugin_key = ? AND account_id = ?)",
                     vec![
                         batch::text(plugin_key),
                         batch::text(account_id),
                         batch::text(service),
+                        batch::text(&question),
                         batch::text(&now),
                         batch::text(plugin_key),
                         batch::text(account_id),
                     ],
                 ),
+                // An open Accounts page shows the question at once.
+                bump(LiveTopic::Accounts),
             ],
         ))
         .await?;
+        Ok(())
+    }
+
+    /// Forgets the question and its answer, because the account is revoked.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the write fails.
+    pub(crate) async fn forget_cdm_consent(
+        &self,
+        plugin_key: &str,
+        account_id: &str,
+    ) -> Result<()> {
+        account_cdm_consent::Entity::delete_many()
+            .filter(account_cdm_consent::Column::PluginKey.eq(plugin_key))
+            .filter(account_cdm_consent::Column::AccountId.eq(account_id))
+            .exec(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
         Ok(())
     }
 
@@ -220,13 +283,13 @@ impl LibraryStore {
     /// * `identity_id` - The portal identity that answers.
     /// * `plugin_key` - The account's plugin.
     /// * `account_id` - The account.
-    /// * `service` - The service the owner was shown.
-    /// * `allowed` - Whether it may be asked for a device file.
+    /// * `question` - The question the owner was shown.
+    /// * `allowed` - Whether its service may be asked for a device file.
     ///
     /// # Returns
     ///
-    /// `false` when the account was not asked about `service`, or it is not
-    /// this identity's.
+    /// `false` when `question` is not the account's current one, or the
+    /// account is not this identity's.
     ///
     /// # Errors
     ///
@@ -236,28 +299,33 @@ impl LibraryStore {
         identity_id: i64,
         plugin_key: &str,
         account_id: &str,
-        service: &CdmService,
+        question: &CdmQuestionId,
         allowed: bool,
     ) -> Result<bool> {
         let reply = self
             .execute_host_batch(batch::request(
                 &format!("cdm-consent-answer-{}", uuid::Uuid::new_v4()),
-                vec![batch::exec(
-                    "UPDATE account_cdm_consent SET allowed = ?, updated_at = ? \
-                     WHERE plugin_key = ? AND account_id = ? AND service = ? AND EXISTS \
+                vec![
+                    batch::exec(
+                    "UPDATE account_cdm_consent SET allowed = ?, answered_by = ?, \
+                     updated_at = ? \
+                     WHERE plugin_key = ? AND account_id = ? AND question = ? AND EXISTS \
                      (SELECT 1 FROM account_links WHERE identity_id = ? \
                       AND plugin_key = ? AND account_id = ?)",
                     vec![
                         batch::int(i64::from(allowed)),
+                        batch::int(identity_id),
                         batch::text(&now_str()),
                         batch::text(plugin_key),
                         batch::text(account_id),
-                        batch::text(service.as_wire()),
+                        batch::text(question.as_str()),
                         batch::int(identity_id),
                         batch::text(plugin_key),
                         batch::text(account_id),
                     ],
-                )],
+                ),
+                    bump(LiveTopic::Accounts),
+                ],
             ))
             .await?;
         Ok(batch::rows_affected(&reply, 0) > 0)
@@ -266,10 +334,17 @@ impl LibraryStore {
 
 #[cfg(test)]
 mod tests {
-    use super::{CdmAnswer, CdmService};
+    use super::{account_links, CdmAnswer, CdmQuestionId, CdmService, LibraryStore};
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    use crate::store_support::LiveTopic;
     use crate::test_support::{sqlite, Profile};
 
     const KEY: &str = "plugin:audible";
+
+    /// The id of the question account `a1` is asked now.
+    async fn question(store: &LibraryStore) -> CdmQuestionId {
+        store.cdm_consent(KEY, "a1").await.unwrap().unwrap().question
+    }
 
     #[test]
     fn the_setting_names_a_service_or_turns_it_off() {
@@ -315,14 +390,18 @@ mod tests {
                 }
             };
             assert!(!allowed(CdmService::Default).await);
+            let before = store.topic_counter(LiveTopic::Accounts).await.unwrap();
             store
                 .ask_cdm_consent(KEY, "a1", &CdmService::Default)
                 .await
                 .unwrap();
+            let asked = store.topic_counter(LiveTopic::Accounts).await.unwrap();
+            assert_ne!(before, asked, "an open Accounts page hears of it");
             assert!(!allowed(CdmService::Default).await, "asked is not allowed");
+            let first = question(&store).await;
             // Someone the account is not linked to answers nothing.
             assert!(!store
-                .answer_cdm_consent(owner.id, KEY, "a1", &CdmService::Default, true)
+                .answer_cdm_consent(owner.id, KEY, "a1", &first, true)
                 .await
                 .unwrap());
             store
@@ -330,7 +409,7 @@ mod tests {
                 .await
                 .unwrap();
             assert!(store
-                .answer_cdm_consent(owner.id, KEY, "a1", &CdmService::Default, true)
+                .answer_cdm_consent(owner.id, KEY, "a1", &first, true)
                 .await
                 .unwrap());
             assert!(allowed(CdmService::Default).await);
@@ -342,17 +421,18 @@ mod tests {
                 .await
                 .unwrap();
             assert!(allowed(CdmService::Default).await);
+            assert_eq!(question(&store).await, first);
             store.ask_cdm_consent(KEY, "a1", &own).await.unwrap();
             assert!(!allowed(own.clone()).await);
             assert!(!allowed(CdmService::Default).await);
 
             // An answer about a service that is no longer asked about.
             assert!(!store
-                .answer_cdm_consent(owner.id, KEY, "a1", &CdmService::Default, true)
+                .answer_cdm_consent(owner.id, KEY, "a1", &first, true)
                 .await
                 .unwrap());
             assert!(store
-                .answer_cdm_consent(owner.id, KEY, "a1", &own, false)
+                .answer_cdm_consent(owner.id, KEY, "a1", &question(&store).await, false)
                 .await
                 .unwrap());
             store.ask_cdm_consent(KEY, "a1", &own).await.unwrap();
@@ -360,9 +440,54 @@ mod tests {
             assert_eq!(consent.answer, CdmAnswer::Refused);
             assert_eq!(consent.service, own);
 
+            store.revoke_credentials(KEY, "a1").await.unwrap();
+            assert!(store.cdm_consent(KEY, "a1").await.unwrap().is_none());
+
             // An account the library does not hold is never asked about.
             store.ask_cdm_consent(KEY, "ghost", &own).await.unwrap();
             assert!(store.cdm_consent(KEY, "ghost").await.unwrap().is_none());
+        }
+    }
+
+    /// An answer goes with the person who gave it: whoever holds the account
+    /// next is asked again, however the first link ended.
+    #[tokio::test]
+    async fn an_answer_ends_with_its_owners_link() {
+        for profile in Profile::ALL {
+            let store = sqlite::memory(profile).await.into_store();
+            store
+                .upsert_account(KEY, "a1", "us", None, true, "audible")
+                .await
+                .unwrap();
+            let mut people = Vec::new();
+            for name in ["first", "second"] {
+                let person = store
+                    .upsert_portal_identity("test", name, None)
+                    .await
+                    .unwrap();
+                people.push(person.id);
+            }
+            let service = CdmService::Default;
+            store.ask_cdm_consent(KEY, "a1", &service).await.unwrap();
+            for person in people {
+                store
+                    .link_account(person, KEY, "a1", "audible")
+                    .await
+                    .unwrap();
+                let now = store.cdm_consent(KEY, "a1").await.unwrap().unwrap();
+                assert_eq!(now.answer, CdmAnswer::Asked);
+                assert!(store
+                    .answer_cdm_consent(person, KEY, "a1", &now.question, true)
+                    .await
+                    .unwrap());
+                assert!(store.cdm_service_allowed(KEY, "a1", &service).await.unwrap());
+                account_links::Entity::delete_many()
+                    .filter(account_links::Column::IdentityId.eq(person))
+                    .exec(&store.db)
+                    .await
+                    .unwrap();
+                assert!(!store.cdm_service_allowed(KEY, "a1", &service).await.unwrap());
+            }
         }
     }
 }

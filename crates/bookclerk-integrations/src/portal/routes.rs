@@ -1479,6 +1479,10 @@ async fn set_connection_personal_sync(
 /// (`docs/server/stores.md#the-widevine-cdm`).
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 struct WidevineDeviceView {
+    /// Id of this question, to send back with the answer; new whenever the
+    /// service changes.
+    #[schema(example = "6f1c1f0e-6f0b-4a53-9a51-0c6b7d6f3f0a")]
+    question: String,
     /// `asked` while the owner has not answered, then `allowed` or
     /// `refused`. Nothing is sent to the service unless it is `allowed`.
     #[schema(example = "asked")]
@@ -1503,32 +1507,27 @@ async fn widevine_device_view(
 ) -> Result<Option<WidevineDeviceView>, PortalError> {
     let consent = library.cdm_consent(plugin_key, account_id).await?;
     Ok(consent.map(|consent| WidevineDeviceView {
+        question: consent.question.as_str().to_owned(),
         answer: consent.answer.as_str(),
-        service_host: shown_service_host(&consent.service),
+        service_host: match &consent.service {
+            bookclerk_library::CdmService::Default => None,
+            // Never the URL itself, which may hold a key.
+            service @ bookclerk_library::CdmService::Url(_) => Some(
+                service
+                    .host()
+                    .unwrap_or_else(|| "an unnamed service".into()),
+            ),
+        },
     }))
-}
-
-/// How the owner is shown a service: [`WidevineDeviceView::service_host`].
-fn shown_service_host(service: &bookclerk_library::CdmService) -> Option<String> {
-    match service {
-        bookclerk_library::CdmService::Default => None,
-        // Never the URL itself, which may hold a key.
-        bookclerk_library::CdmService::Url(_) => Some(
-            service
-                .host()
-                .unwrap_or_else(|| "an unnamed service".into()),
-        ),
-    }
 }
 
 /// Query of the Widevine device route.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 struct WidevineDeviceQuery {
-    /// The `service_host` the owner was shown, absent when the question had
-    /// none. The answer is refused when the question is now about another
-    /// service.
-    service_host: Option<String>,
+    /// The `question` the owner was shown. The answer is refused when the
+    /// account is asked another one by now.
+    question: String,
 }
 
 /// Largest body `set_connection_widevine_device` reads, in bytes.
@@ -1598,23 +1597,24 @@ async fn set_connection_widevine_device(
     };
     let not_asked =
         || PortalError::bad("no download from this account has needed a Widevine device file");
-    let service = library
+    if library
         .cdm_consent(&link.plugin_key, &link.account_id)
         .await?
-        .ok_or_else(not_asked)?
-        .service;
+        .is_none()
+    {
+        return Err(not_asked());
+    }
     // The answer is about the service the owner saw, never one that took its
     // place while the page was open.
-    if shown_service_host(&service) != query.service_host
-        || !library
-            .answer_cdm_consent(
-                identity.id,
-                &link.plugin_key,
-                &link.account_id,
-                &service,
-                allowed,
-            )
-            .await?
+    if !library
+        .answer_cdm_consent(
+            identity.id,
+            &link.plugin_key,
+            &link.account_id,
+            &bookclerk_library::CdmQuestionId::from_client(query.question),
+            allowed,
+        )
+        .await?
     {
         return Err(PortalError::bad(
             "the device service changed since the page was loaded; reload it and answer again",
