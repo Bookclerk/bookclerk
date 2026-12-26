@@ -242,6 +242,13 @@ Pairs 1 with anchor 3 is the best setting: on 300,000 books titles are within
 about one point of stock, and matching the introduction of the same work across
 languages is 3.2 points under it, which misses the target of 2.
 
+**More pairs.** Wikidata's 4,580 translation links gave 1,915 new pairs after
+dropping test and dev works and near-identical wording (`pairs_p629.py`). Two
+seeds each on 100,000 books, pairs 1 and anchor 3, without / with them: titles
+en→de 77.6, 78.5 / 78.0, 77.6; en→es 85.0, 84.6 / 84.4, 84.6; en→fr 78.5, 79.2
+/ 79.4, 79.4; same work en→es 93.9, 93.8 / 94.2, 95.0; five-book 56.5, 56.7 /
+57.0, 56.4. No clear difference, so the last runs leave them out.
+
 ## Full text, on Project Gutenberg books
 
 2,084 books with a description, a Gutenberg text and a shelf category. A hit
@@ -337,7 +344,7 @@ series that no run trained on (nearest book of the same series):
 The anchor on the book texts at three weights, with pairs 1 and anchor 3 on
 general text, 100,000 books (`screen3.sh`). The library columns are as above:
 
-| Weight | series | test, five-book | titles en→de, es, fr | same work en→es | Wikipedia en | library genre | library series | own book |
+| Weight | series | test, five-book | titles en→de, es, fr | same work en→es | Wikipedia genre, en | library genre | library series | own book |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | stock Bekko | 79.8 | 43.1 | 77.6, 82.6, 78.5 | 98.4 | 30.2 | 28.4 | 95.4 | 49.2 |
 | 1 | 73.3 | 56.5 | 78.5, 84.9, 79.2 | 97.4 | 51.3 | 35.8 (33.2 to 38.5) | 93.1 (90.5 to 95.6) | 38.2 |
