@@ -7810,9 +7810,14 @@ async fn discover_purchase_hints(
     body.preferred_sources = preferred_sources_for_caller(&state, &headers).await?;
     let library = state.library_snapshot().await;
     let sources = state.sources.read().await;
-    let mut response = bookclerk_discover::resolve_purchase_hints(&sources, Some(&library), &body)
-        .await
-        .map_err(internal_err)?;
+    let mut response = bookclerk_discover::resolve_purchase_hints(
+        &sources,
+        Some(&library),
+        &body,
+        bookclerk_discover::StoreWait::FirstPrices,
+    )
+    .await
+    .map_err(internal_err)?;
     let deadline = tokio::time::Instant::now() + bookclerk_discover::BATCH_DEADLINE;
     check_card_recording(&library, &sources, &body, &mut response, deadline).await;
     if !caller_sees_prices(&state, &headers).await {
@@ -7919,9 +7924,13 @@ async fn discover_purchase_hints_batch(
     }
     let library = state.library_snapshot().await;
     let sources = state.sources.read().await;
-    let resolved =
-        bookclerk_discover::resolve_purchase_hints_batch(&sources, Some(&library), &queries, 4)
-            .await;
+    let resolved = bookclerk_discover::resolve_purchase_hints_batch(
+        &sources,
+        Some(&library),
+        &queries,
+        bookclerk_discover::StoreWait::FirstPrices,
+    )
+    .await;
     let mut results = Vec::with_capacity(resolved.len().min(MAX_PURCHASE_HINT_QUERIES));
     for item in resolved {
         results.push(item.map_err(internal_err)?);
@@ -8245,6 +8254,7 @@ async fn discover_catalog_search(
             next_cursor: None,
             sort: String::from("relevance"),
             sort_dir: String::from("desc"),
+            unanswered: Vec::new(),
         }));
     }
     let started = Instant::now();

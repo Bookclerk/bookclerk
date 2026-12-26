@@ -3563,7 +3563,8 @@ class ContentSource(Protocol):
         """Purchase links / price hints for several titles in one call, so a guest
         whose backend prices many products per request makes one request for a
         page of cards. A guest that cannot batch answers each query as
-        `purchaseHint` would.
+        `purchaseHint` would, and marks the ones it had no time for
+        `incomplete`.
 
         Args:
             params: The titles to price, in order.
@@ -6229,11 +6230,17 @@ class PurchaseHintResult(TypedDict):
             with its full catalog record, so the host can tell recordings apart by
             identifiers, credits and kinds rather than by title. Empty for other lookups
             and for guests that do not return records; `hint` then stays the answer.
+        incomplete: True when the guest did not finish looking this title up: it ran out
+            of time before starting, or the store did not answer. Not the same as `found
+            = false`, which says the store does not sell the title. The host shows what
+            is here and asks again later. A batch answers the titles it did not reach
+            with `incomplete` alone set.
     """
 
     found: bool
     hint: PurchaseHint
     records: list[PricedRecord]
+    incomplete: bool
 
 
 class PricedRecord(TypedDict):

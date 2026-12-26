@@ -740,9 +740,24 @@ pub struct PricedAnswer {
     /// Empty for identifier lookups and for stores that return no records.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub records: Vec<PricedListing>,
+    /// The store did not finish looking this title up (it ran out of time,
+    /// or its backend did not answer), so what is here may not be all it
+    /// has: ask again rather than take the title for one it does not sell.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
 }
 
 impl PricedAnswer {
+    /// The answer for a title the store did not get to, or did not answer
+    /// for: no hint, no records, marked [`incomplete`](Self::incomplete).
+    #[must_use]
+    pub fn untried() -> Self {
+        Self {
+            incomplete: true,
+            ..Self::default()
+        }
+    }
+
     /// Decode HTML entities in every hint and record (no-op when no `&`).
     #[must_use]
     pub fn decode_html_entities(self) -> Self {
@@ -756,6 +771,7 @@ impl PricedAnswer {
                     hint: priced.hint.decode_html_entities(),
                 })
                 .collect(),
+            incomplete: self.incomplete,
         }
     }
 }
@@ -765,6 +781,7 @@ impl From<Option<SourcePurchaseHint>> for PricedAnswer {
         Self {
             hint,
             records: Vec::new(),
+            incomplete: false,
         }
     }
 }

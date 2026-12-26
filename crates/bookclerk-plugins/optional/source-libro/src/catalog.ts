@@ -789,6 +789,9 @@ function hintFromHit(hit: CatalogHit, title: string | undefined, withPrice: bool
 /** An answer that found nothing. */
 const NO_ANSWER: PurchaseHintAnswer = { hint: null, records: [] };
 
+/** The answer when Libro.fm did not answer the search, so the host asks again. */
+const UNANSWERED: PurchaseHintAnswer = { hint: null, records: [], incomplete: true };
+
 /**
  * A Libro.fm product link for a title, with every for-sale listing a title
  * search found.
@@ -806,7 +809,7 @@ const NO_ANSWER: PurchaseHintAnswer = { hint: null, records: [] };
  * @param params - The title and how the host asks.
  * @returns The answer.
  * @throws `rate_limited` when Libro.fm asks to slow down; any other failed
- *   lookup is treated as no match.
+ *   lookup is answered as `incomplete`, so the host asks again.
  */
 export async function purchaseAnswer(
   base: string,
@@ -820,6 +823,7 @@ export async function purchaseAnswer(
     (params.productId === undefined ? undefined : isbnOrSlug(params.productId));
   const isbn = slug === undefined ? undefined : isbnDigits(slug);
   let notForSale: string | undefined;
+  let unanswered = false;
   if (isbn !== undefined) {
     const found = await detailsOrMiss(base, isbn);
     if (found !== undefined) {
@@ -830,11 +834,12 @@ export async function purchaseAnswer(
     } else {
       const hit = await isbnHit(base, isbn).catch((err: unknown) => {
         if (err instanceof PluginError && err.code === "rate_limited") throw err;
+        unanswered = true;
         return undefined;
       });
       if (hit !== undefined) return { hint: hintFromHit(hit, title, false), records: [] };
     }
-    if (params.lookup === "isbn") return NO_ANSWER;
+    if (params.lookup === "isbn") return unanswered ? UNANSWERED : NO_ANSWER;
   }
   if (title === undefined) return NO_ANSWER;
   const query = author === undefined ? title : `${title} ${author}`;
@@ -843,7 +848,7 @@ export async function purchaseAnswer(
     hits = await searchHits(base, query, TITLE_HINT_ROWS, 1);
   } catch (err) {
     if (err instanceof PluginError && err.code === "rate_limited") throw err;
-    return NO_ANSWER;
+    return UNANSWERED;
   }
   const full = await ordered(hits, DETAIL_CONCURRENCY, (hit) => forSaleRow(base, hit, notForSale));
   const records: PricedRecord[] = full.flatMap((record) =>

@@ -7,7 +7,7 @@
 //! ranking stays on Discover shelves.
 
 use bookclerk_config::task::JoinSetExt as _;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -18,7 +18,7 @@ use bookclerk_source::{
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use tokio::task::JoinSet;
-use tokio::time::timeout;
+use tokio::time::{timeout, timeout_at, Instant};
 
 use crate::candidates::{hit_to_candidate, same_recording_key, StorefrontCandidate};
 use crate::error::Result;
@@ -29,6 +29,12 @@ use crate::ttl_cache::TtlCache;
 /// Keep this under the daemon `/api/discover/search` wall clock so parallel
 /// stores finish before the handler times out.
 const PER_SOURCE_SEARCH_TIMEOUT: Duration = Duration::from_millis(7_000);
+
+/// How long one page may spend asking the stores, over every round. A later
+/// round, needed when filters drop most of the first, gets what is left, so
+/// a slow store never costs the answer to the ones that were quick: the
+/// daemon's wall clock leaves room for the enrichment after it.
+const SEARCH_FETCH_BUDGET: Duration = Duration::from_millis(10_000);
 
 /// After rank/truncate, enrich lean ISBN-bearing rows via Libro `catalog_detail`
 /// (genres, narrators, abridged, …) without N+1 inside each store search.
@@ -210,6 +216,13 @@ pub struct CatalogSearchPage {
     #[serde(default)]
     #[schema(example = "desc")]
     pub sort_dir: String,
+    /// The ids of the stores that were asked for this page and did not
+    /// answer (out of time, or failing), so their titles may be missing. The
+    /// pages after it do not ask them again; a new search does. Omitted when
+    /// every store answered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schema(example = json!(["graphicaudio"]))]
+    pub unanswered: Vec<String>,
 }
 
 /// Include / exclude filters applied after identity merge.
@@ -544,6 +557,7 @@ pub async fn catalog_search_page_from(
             next_cursor: None,
             sort: sort_wire,
             sort_dir: sort_dir_wire,
+            unanswered: Vec::new(),
         });
     }
 
@@ -556,7 +570,14 @@ pub async fn catalog_search_page_from(
     let (preferred, filters, _) = search_identity(&opts);
     let CatalogSearchStart(mut cursor) = start;
 
-    let source_ids: Vec<String> = registry.all().iter().map(|s| s.id().to_string()).collect();
+    // A store the filters leave out would only cost the search time: none of
+    // its titles could be shown.
+    let source_ids: Vec<String> = registry
+        .all()
+        .iter()
+        .map(|s| s.id().to_string())
+        .filter(|id| store_passes_filters(id, &filters))
+        .collect();
     for id in &source_ids {
         cursor.pages.entry(id.clone()).or_insert(1);
     }
@@ -569,6 +590,8 @@ pub async fn catalog_search_page_from(
         by_key.insert(row.work_key, row.candidate);
     }
     let mut any_source_has_more = false;
+    let mut unanswered: BTreeSet<String> = BTreeSet::new();
+    let fetch_deadline = Instant::now() + SEARCH_FETCH_BUDGET;
 
     // Drain pending first; only hit storefronts when the buffer cannot fill a page.
     let need_fetch = by_key
@@ -608,11 +631,8 @@ pub async fn catalog_search_page_from(
                 };
                 let id = id.clone();
                 set.spawn_traced(async move {
-                    let outcome = timeout(
-                        PER_SOURCE_SEARCH_TIMEOUT,
-                        source.search_catalog(&search_opts),
-                    )
-                    .await;
+                    let deadline = fetch_deadline.min(Instant::now() + PER_SOURCE_SEARCH_TIMEOUT);
+                    let outcome = timeout_at(deadline, source.search_catalog(&search_opts)).await;
                     (id, outcome)
                 });
             }
@@ -633,7 +653,8 @@ pub async fn catalog_search_page_from(
                     Ok(Ok(hits)) => hits,
                     Ok(Err(err)) => {
                         tracing::debug!(source = %id, error = %err, "catalog search store failed");
-                        cursor.exhausted.insert(id);
+                        cursor.exhausted.insert(id.clone());
+                        unanswered.insert(id);
                         continue;
                     }
                     Err(_) => {
@@ -642,7 +663,8 @@ pub async fn catalog_search_page_from(
                             timeout_ms = PER_SOURCE_SEARCH_TIMEOUT.as_millis(),
                             "catalog search store timed out"
                         );
-                        cursor.exhausted.insert(id);
+                        cursor.exhausted.insert(id.clone());
+                        unanswered.insert(id);
                         continue;
                     }
                 };
@@ -712,7 +734,7 @@ pub async fn catalog_search_page_from(
                 upsert_hit(&mut by_key, hit);
             }
 
-            if !fetched_any {
+            if !fetched_any || Instant::now() >= fetch_deadline {
                 break;
             }
 
@@ -772,6 +794,7 @@ pub async fn catalog_search_page_from(
         next_cursor,
         sort: sort_wire,
         sort_dir: sort_dir_wire,
+        unanswered: unanswered.into_iter().collect(),
     })
 }
 
@@ -1266,6 +1289,19 @@ fn passes_filters(c: &StorefrontCandidate, f: &CatalogSearchFilters) -> bool {
         }
     }
     true
+}
+
+/// Whether a hit only the store `id` sells can pass the store filters, so
+/// the store is worth asking.
+///
+/// # Arguments
+///
+/// * `id` - The store's id.
+/// * `f` - The search's filters.
+fn store_passes_filters(id: &str, f: &CatalogSearchFilters) -> bool {
+    let names = |list: &[String]| list.iter().any(|s| s.trim().eq_ignore_ascii_case(id));
+    (f.sources.iter().all(|s| s.trim().is_empty()) || names(&f.sources))
+        && !names(&f.exclude_sources)
 }
 
 /// Hard language include: known other languages fail; unknown/missing passes
@@ -1853,7 +1889,9 @@ pub(crate) mod tests {
         pub(crate) answer: Option<CatalogHit>,
         /// When true every lookup fails, as a broken store would.
         pub(crate) fails: bool,
-        /// Lookups made, as `isbn:<v>` or `product:<v>`.
+        /// When true a catalog search never answers.
+        pub(crate) hangs: bool,
+        /// Calls made, as `isbn:<v>`, `product:<v>` or `search:<page>`.
         pub(crate) calls: Arc<std::sync::Mutex<Vec<String>>>,
         /// Hits the first page of every catalog search returns.
         pub(crate) listed: Vec<CatalogHit>,
@@ -1936,6 +1974,16 @@ pub(crate) mod tests {
             &self,
             opts: &CatalogSearchOpts,
         ) -> bookclerk_source::Result<Vec<CatalogHit>> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("search:{}", opts.page));
+            if self.hangs {
+                std::future::pending::<()>().await;
+            }
+            if self.fails {
+                return Err(bookclerk_source::SourceError::api("store is down"));
+            }
             Ok(if opts.page <= 1 {
                 self.listed.clone()
             } else {
@@ -1979,6 +2027,7 @@ pub(crate) mod tests {
             by_product_id: true,
             answer,
             fails,
+            hangs: false,
             calls: calls.clone(),
             listed: Vec::new(),
         };
@@ -1994,6 +2043,7 @@ pub(crate) mod tests {
             by_product_id: false,
             answer: None,
             fails: false,
+            hangs: false,
             calls: Arc::default(),
             listed,
         })
@@ -2080,6 +2130,84 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(rest.items.len(), 1);
         assert_ne!(rest.items[0].title, first.items[0].title);
+    }
+
+    /// A search names the stores that did not answer it, whether they failed
+    /// or ran out of time, keeps what the others said, and does not ask a
+    /// store whose titles the filters would drop.
+    #[tokio::test(start_paused = true)]
+    async fn a_search_names_the_stores_that_did_not_answer() {
+        use bookclerk_source::records::ExpressionKind;
+
+        let store = |id, fails, listed| DetailStore {
+            id,
+            by_isbn: false,
+            by_product_id: false,
+            answer: None,
+            fails,
+            hangs: false,
+            calls: Arc::default(),
+            listed,
+        };
+        let one = || vec![sunlit("a", ExpressionKind::Narration, None)];
+        let (down, up) = (store("down", true, Vec::new()), store("up", false, one()));
+        let (down_calls, up_calls) = (down.calls.clone(), up.calls.clone());
+        let mut registry = SourceRegistry::new();
+        registry.register(Arc::new(up));
+        registry.register(Arc::new(down));
+        registry.register(Arc::new(DetailStore {
+            hangs: true,
+            ..store("silent", false, Vec::new())
+        }));
+        let search = |filters: CatalogSearchFilters| CatalogSearchPageOpts {
+            query: "sunlit",
+            region: "us",
+            page_size: 24,
+            cursor: None,
+            sort: CatalogSearchSort::Relevance,
+            sort_dir: CatalogSortDir::Desc,
+            field: None,
+            language: Some("en"),
+            all_languages: false,
+            filters,
+        };
+        let page = catalog_search_page(&registry, None, search(CatalogSearchFilters::default()))
+            .await
+            .unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.unanswered, ["down", "silent"]);
+        assert!(!page.has_more, "a store that failed is not another page");
+
+        let asked = || {
+            (
+                up_calls.lock().unwrap().len(),
+                down_calls.lock().unwrap().len(),
+            )
+        };
+        assert_eq!(asked(), (1, 1));
+        for (filters, now) in [
+            (
+                CatalogSearchFilters {
+                    sources: vec!["Up".into()],
+                    ..CatalogSearchFilters::default()
+                },
+                (2, 1),
+            ),
+            (
+                CatalogSearchFilters {
+                    exclude_sources: vec!["down".into(), "Silent".into()],
+                    ..CatalogSearchFilters::default()
+                },
+                (3, 1),
+            ),
+        ] {
+            let page = catalog_search_page(&registry, None, search(filters))
+                .await
+                .unwrap();
+            assert_eq!(page.items.len(), 1);
+            assert!(page.unanswered.is_empty());
+            assert_eq!(asked(), now);
+        }
     }
 
     /// The rows a search for "sunlit" returns, each as its sorted
@@ -2608,6 +2736,7 @@ pub(crate) mod tests {
                 ..CatalogHit::default()
             }),
             fails: false,
+            hangs: false,
             calls: calls.clone(),
             listed: Vec::new(),
         });

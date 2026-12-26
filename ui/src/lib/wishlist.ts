@@ -12,6 +12,7 @@ import type {
   Wish,
 } from "@/lib/api";
 import { type CatalogTitle, formatShelfBestPrice, storeLabel } from "@/lib/catalogTitle";
+import { PRICE_RETRY_DELAYS_MS } from "@/lib/priceRetries";
 import type { TitleDetail } from "@/lib/titleDetail";
 
 /**
@@ -109,15 +110,9 @@ export async function priceLines(
   return { lines: new Map(lines.flat()), unfinished };
 }
 
-/** Times a page asks again for prices some store had not answered yet. */
-export const PRICE_RETRIES = 2;
-
-/** Wait before asking again for them, in milliseconds. */
-export const PRICE_RETRY_MS = 15_000;
-
 /**
  * Shows what titles cost, asking again for the ones whose stores had not all
- * answered, {@link PRICE_RETRIES} times at most.
+ * answered ({@link PRICE_RETRY_DELAYS_MS}).
  *
  * @param titles - Titles, each with a {@link wishRowKey}.
  * @param ask - Looks one title's offers up.
@@ -136,9 +131,10 @@ export async function followPrices(
     const { lines, unfinished } = await priceLines(asked, ask);
     if (!current()) return;
     show(lines);
-    if (again === PRICE_RETRIES || unfinished.length === 0) return;
+    const wait = PRICE_RETRY_DELAYS_MS[again];
+    if (wait === undefined || unfinished.length === 0) return;
     asked = unfinished;
-    await new Promise((done) => setTimeout(done, PRICE_RETRY_MS));
+    await new Promise((done) => setTimeout(done, wait));
     if (!current()) return;
   }
 }

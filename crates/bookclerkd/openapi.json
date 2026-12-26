@@ -76794,6 +76794,16 @@
             "type": "string",
             "description": "Ascending or descending order for [`Self::sort`].",
             "example": "desc"
+          },
+          "unanswered": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ids of the stores that were asked for this page and did not\nanswer (out of time, or failing), so their titles may be missing. The\npages after it do not ask them again; a new search does. Omitted when\nevery store answered.",
+            "example": [
+              "graphicaudio"
+            ]
           }
         }
       },
@@ -95714,8 +95724,18 @@
           },
           "incomplete": {
             "type": "boolean",
-            "description": "True when the batch deadline cut this lookup short (the hints are the\nquery's trusted seeds alone), or when the hints could not be checked\nagainst the card's recording in time: a client should not keep the\nanswer and asks again later. Omitted (false) for a finished lookup.",
+            "description": "True when a store in `unanswered` has not answered yet, or when the\nhints could not be checked against the card's recording in time: the\nhints here are good to show, but a cheaper one may be missing, so a\nclient asks again shortly, which asks only the stores still missing.\nOmitted (false) for a finished lookup.",
             "example": false
+          },
+          "unanswered": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ids of the stores that have not answered for this title: out of\ntime, failing, or paused after asking to slow down. A store that\nanswered without a hint does not sell the title and is not named.\nOmitted when every store answered.",
+            "example": [
+              "chirp"
+            ]
           }
         }
       },

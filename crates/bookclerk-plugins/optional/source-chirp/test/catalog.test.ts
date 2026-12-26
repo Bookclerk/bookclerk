@@ -149,12 +149,19 @@ test("a 429 reaches the host with its wait", async () => {
 });
 
 test("a 429 on a title lookup stops the batch at once", async () => {
-  fake = installFake(() => json({}, 429, { "retry-after": "20" }));
-  await assert.rejects(purchaseAnswers(client(), [byTitle("First"), byTitle("Second")]), {
+  let asked = 0;
+  fake = installFake(async () => {
+    asked += 1;
+    // The other lookups are still running when the first is refused.
+    if (asked > 1) await new Promise((resolve) => setTimeout(resolve, 5));
+    return json({}, 429, { "retry-after": "20" });
+  });
+  const titles = Array.from({ length: 10 }, (_, i) => byTitle(`Title ${i}`));
+  await assert.rejects(purchaseAnswers(client(), titles), {
     code: "rate_limited",
     details: { retryAfterMs: 20_000 },
   });
-  assert.equal(fake.seen.length, 1);
+  assert.equal(fake.seen.length, 4, "no lookup starts after the refusal");
 });
 
 test("a failed pricing query leaves the titles unpriced", async () => {
@@ -162,6 +169,7 @@ test("a failed pricing query leaves the titles unpriced", async () => {
   const [answer] = await purchaseAnswers(client(), [priced("1")]);
   assert.equal(answer?.hint?.productId, "1");
   assert.equal(answer?.hint?.priceLabel, undefined);
+  assert.equal(answer?.incomplete, true, "the host asks for the price again");
   // Nothing to price asks nothing.
   fake.seen.length = 0;
   const unpriced = { ...priced("1"), withPrice: false };
@@ -178,8 +186,42 @@ test("known products resolve before the lookup budget runs out", async () => {
   );
   assert.equal(answers[0]?.hint, null);
   assert.deepEqual(answers[0]?.records, []);
+  assert.equal(answers[0]?.incomplete, true);
   assert.equal(answers[1]?.hint?.productId, "42");
+  assert.equal(answers[1]?.incomplete, false);
   assert.deepEqual(fake.operations(), []);
+});
+
+test("title lookups run a few at a time and stop when the time is up", async () => {
+  let running = 0;
+  let most = 0;
+  fake = installFake(async () => {
+    running += 1;
+    most = Math.max(most, running);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    running -= 1;
+    return { data: { typeahead: { audiobooks: [], authors: [] } } };
+  });
+  const titles = Array.from({ length: 10 }, (_, i) => byTitle(`Title ${i}`));
+  const answers = await purchaseAnswers(client(), titles);
+  assert.equal(most, 4);
+  assert.ok(answers.every((a) => a.hint === null && a.incomplete === false));
+  fake.restore();
+  fake = installFake(() => new Promise(() => undefined));
+  const slow = await purchaseAnswers(client(), titles, 20);
+  assert.ok(slow.every((a) => a.incomplete === true));
+});
+
+test("a search or lookup Chirp did not answer is not an empty answer", async () => {
+  fake = installFake(() => new Response("oops", { status: 500 }));
+  await assert.rejects(searchCatalog(client(), search({ query: "Dune" })));
+  const [answer] = await purchaseAnswers(client(), [byTitle("Dune")]);
+  assert.deepEqual(answer, { hint: null, records: [], incomplete: true });
+  fake.restore();
+  fake = installFake(() => json({}, 429));
+  await assert.rejects(searchCatalog(client(), search({ query: "Dune" })), {
+    code: "rate_limited",
+  });
 });
 
 test("a title lookup returns priced records for every match", async () => {

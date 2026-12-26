@@ -469,7 +469,8 @@ impl From<abi::PurchaseHint> for SourcePurchaseHint {
 }
 
 impl From<abi::PurchaseHintResult> for PricedAnswer {
-    /// A guest's answer: the hint when `found`, plus its title-search records.
+    /// A guest's answer: the hint when `found`, plus its title-search records
+    /// and whether the lookup was finished.
     fn from(result: abi::PurchaseHintResult) -> Self {
         Self {
             hint: result.found.then(|| SourcePurchaseHint::from(result.hint)),
@@ -481,13 +482,15 @@ impl From<abi::PurchaseHintResult> for PricedAnswer {
                     hint: SourcePurchaseHint::from(priced.hint),
                 })
                 .collect(),
+            incomplete: result.incomplete,
         }
     }
 }
 
 impl From<PricedAnswer> for abi::PurchaseHintResult {
     /// A guest's answer as it goes over the wire: `found` when the store
-    /// picked a hint, plus every priced title-search record.
+    /// picked a hint, plus every priced title-search record and
+    /// whether the lookup was finished.
     fn from(answer: PricedAnswer) -> Self {
         Self {
             found: answer.hint.is_some(),
@@ -500,6 +503,7 @@ impl From<PricedAnswer> for abi::PurchaseHintResult {
                     hint: abi::PurchaseHint::from(priced.hint),
                 })
                 .collect(),
+            incomplete: answer.incomplete,
         }
     }
 }
@@ -873,6 +877,7 @@ mod tests {
                 ..Default::default()
             },
             records: vec![priced("narrated", "&#36;10"), priced("cast", "$20")],
+            incomplete: false,
         })
         .decode_html_entities();
         assert_eq!(
@@ -903,6 +908,12 @@ mod tests {
         let missing = PricedAnswer::from(abi::PurchaseHintResult::default());
         assert!(missing.hint.is_none());
         assert!(missing.records.is_empty());
+        assert!(!missing.incomplete, "not sold, and that is the answer");
+        let untried = PricedAnswer::from(abi::PurchaseHintResult {
+            incomplete: true,
+            ..Default::default()
+        });
+        assert!(untried.decode_html_entities().incomplete);
     }
 
     /// A guest's answer survives the trip to the wire and back: the pick,
@@ -924,11 +935,13 @@ mod tests {
         let answer = PricedAnswer {
             hint: Some(listing("narrated", 1000).hint),
             records: vec![listing("narrated", 1000), listing("cast", 2000)],
+            incomplete: true,
         };
         let wire = abi::PurchaseHintResult::from(answer);
         assert!(wire.found);
         assert_eq!(wire.records.len(), 2);
         let back = PricedAnswer::from(wire);
+        assert!(back.incomplete);
         assert_eq!(
             back.hint.map(|h| (h.product_id, h.price_cents)),
             Some(("narrated".to_string(), Some(1000)))

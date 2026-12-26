@@ -8976,12 +8976,14 @@ export const PurchaseHintResultCodec: StructCodec<T.PurchaseHintResult> = {
         PricedRecordCodec.write(items[i]!, list[i]!, caps);
       }
     }
+    s.setBool(1, v.incomplete ?? false);
   },
   read(s, caps) {
     return {
       found: s.getBool(0),
       hint: PurchaseHintCodec.read(s.getStruct(0, 3, 7), caps),
       records: s.getStructList(1, 0, 2).map((item) => PricedRecordCodec.read(item, caps)),
+      incomplete: s.getBool(1),
     };
   },
 };

@@ -465,10 +465,15 @@ test("purchase hints prefer the ISBN, then fall back to the title", async () => 
   assert.deepEqual(asinOnly.records, []);
 });
 
-test("a failed title search is no match", async () => {
+test("a lookup Libro.fm did not answer is not finished, a miss is", async () => {
   serve({ anySearch: json({}, 500) });
-  const answer = await purchaseAnswer(BASE, hint({ title: "Dune" }));
-  assert.equal(answer.hint, null);
+  const unanswered = { hint: null, records: [], incomplete: true };
+  assert.deepEqual(await purchaseAnswer(BASE, hint({ title: "Dune" })), unanswered);
+  const byIsbn = hint({ isbn: "9781427201447", lookup: "isbn" });
+  assert.deepEqual(await purchaseAnswer(BASE, byIsbn), unanswered);
+  serve({ anySearch: page([]) });
+  const miss = await purchaseAnswer(BASE, byIsbn);
+  assert.deepEqual([miss.hint, miss.incomplete], [null, undefined]);
 });
 
 test("a rate limit during a purchase lookup reaches the host", async () => {

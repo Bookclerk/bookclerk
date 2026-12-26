@@ -660,7 +660,8 @@ pub async fn purchase_hint(
 /// # Errors
 ///
 /// Returns [`SourceError::RateLimited`] when Audible asks to slow down
-/// while pricing; a failed search answers nothing.
+/// while pricing. A failed search answers what else was found, marked
+/// `incomplete` when that is nothing.
 pub async fn purchase_answer(
     opts: &PurchaseHintOpts,
 ) -> bookclerk_storefront::Result<PricedAnswer> {
@@ -684,6 +685,18 @@ struct Found {
     /// Every listing a title search found, best first; empty when the
     /// query named its ASIN.
     records: Vec<CatalogHit>,
+    /// The title was not looked up, or Audible did not answer the search.
+    incomplete: bool,
+}
+
+impl Found {
+    /// A title no search has been finished for yet.
+    fn untried() -> Self {
+        Self {
+            incomplete: true,
+            ..Self::default()
+        }
+    }
 }
 
 /// A hint for `asin`, linking its product page in `region`.
@@ -703,7 +716,8 @@ fn asin_hint(asin: &str, title: Option<&str>, region: &str) -> SourcePurchaseHin
 /// Finds the query's product, unpriced: its known ASIN, else the listings
 /// a title (then ISBN keyword) search returns.
 ///
-/// Searches fail soft: a failed search finds nothing.
+/// Searches fail soft: when nothing was found and a search failed, the
+/// answer is marked incomplete rather than taken for "not sold here".
 async fn find_listings(opts: &PurchaseHintOpts) -> Found {
     let region = normalize_region(&opts.region);
     let title = opts
@@ -715,6 +729,7 @@ async fn find_listings(opts: &PurchaseHintOpts) -> Found {
         return Found {
             hint: Some(asin_hint(&asin, title, &region)),
             records: Vec::new(),
+            incomplete: false,
         };
     }
     let author = opts
@@ -728,20 +743,27 @@ async fn find_listings(opts: &PurchaseHintOpts) -> Found {
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let Ok(http) = public_http_client() else {
-        return Found::default();
+        return Found::untried();
     };
     let mut products = Vec::new();
+    let mut failed = false;
     if let Some(t) = title {
         match search_catalog_products(&http, &region, t, author, None).await {
             Ok(found) => products = found,
-            Err(err) => tracing::debug!(error = %err, "audible catalog title search failed"),
+            Err(err) => {
+                failed = true;
+                tracing::debug!(error = %err, "audible catalog title search failed");
+            }
         }
     }
     if products.is_empty() {
         if let Some(isbn) = isbn {
             match search_catalog_products(&http, &region, "", None, Some(isbn)).await {
                 Ok(found) => products = found,
-                Err(err) => tracing::debug!(error = %err, "audible isbn keyword search failed"),
+                Err(err) => {
+                    failed = true;
+                    tracing::debug!(error = %err, "audible isbn keyword search failed");
+                }
             }
         }
     }
@@ -750,6 +772,7 @@ async fn find_listings(opts: &PurchaseHintOpts) -> Found {
         hint: records
             .first()
             .map(|first| asin_hint(&first.product_id, title, &region)),
+        incomplete: failed && records.is_empty(),
         records,
     }
 }
@@ -783,23 +806,57 @@ async fn price_found(
     opts: &[PurchaseHintOpts],
 ) -> bookclerk_storefront::Result<Vec<PricedAnswer>> {
     let by_region = asins_by_region(&found, opts);
-    let mut prices: std::collections::HashMap<(String, String), DualPriced> =
-        std::collections::HashMap::new();
+    let mut prices = Prices::default();
     for (region, asins) in by_region {
         for chunk in asins.chunks(PRICE_BATCH_ASINS) {
-            for (asin, priced) in fetch_audible_prices(chunk, &region).await? {
-                prices.insert((region.clone(), asin), priced);
+            match fetch_audible_prices(chunk, &region).await? {
+                Some(priced) => {
+                    for (asin, priced) in priced {
+                        prices.known.insert((region.clone(), asin), priced);
+                    }
+                }
+                None => {
+                    let missed = chunk.iter().map(|asin| (region.clone(), asin.clone()));
+                    prices.unanswered.extend(missed);
+                }
             }
         }
     }
-    Ok(found
+    Ok(priced_answers(found, opts, &prices))
+}
+
+/// What Audible said about the prices of a batch's products, each by its
+/// region and ASIN.
+#[derive(Default)]
+struct Prices {
+    /// The prices it gave.
+    known: std::collections::HashMap<(String, String), DualPriced>,
+    /// The products of price requests it did not answer.
+    unanswered: std::collections::HashSet<(String, String)>,
+}
+
+/// Puts the prices on what each query found. A query that asked for a price
+/// Audible did not answer for is marked `incomplete`.
+fn priced_answers(
+    found: Vec<Found>,
+    opts: &[PurchaseHintOpts],
+    prices: &Prices,
+) -> Vec<PricedAnswer> {
+    found
         .into_iter()
         .zip(opts)
         .map(|(found, query)| {
             let region = normalize_region(&query.region);
+            let missed = |id: &String| {
+                query.with_price && prices.unanswered.contains(&(region.clone(), id.clone()))
+            };
+            let incomplete = found.incomplete
+                || found.hint.iter().any(|h| missed(&h.product_id))
+                || found.records.iter().any(|r| missed(&r.product_id));
             let priced = |mut hint: SourcePurchaseHint| {
                 if query.with_price {
-                    if let Some(p) = prices.get(&(region.clone(), hint.product_id.clone())) {
+                    let key = (region.clone(), hint.product_id.clone());
+                    if let Some(p) = prices.known.get(&key) {
                         apply_dual_price(&mut hint, p);
                     }
                 }
@@ -815,18 +872,23 @@ async fn price_found(
                         record,
                     })
                     .collect(),
+                incomplete,
             }
         })
-        .collect())
+        .collect()
 }
 
 /// Most ASINs the public catalog prices in one `products` request.
 pub const PRICE_BATCH_ASINS: usize = 50;
 
-/// How long [`purchase_hints`] keeps starting catalog searches for titles
+/// How long [`purchase_answers`] spends on catalog searches for titles
 /// without an ASIN. Well under the host's 10 s batch deadline, so the price
 /// request for every resolved title still lands in time.
 pub const RESOLVE_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How many title searches a batch keeps in flight at once: a polite
+/// handful, so a page of cards is searched within [`RESOLVE_BUDGET`].
+const SEARCH_CONCURRENCY: usize = 4;
 
 /// The ASIN `opts` already names (its `asin`, else an ASIN-shaped
 /// `product_id`), which needs no catalog search.
@@ -870,30 +932,13 @@ fn asins_by_region(
     by_region
 }
 
-/// Resolves purchase hints for several titles, pricing them together.
-///
-/// The bare-hint form of [`purchase_answers`].
-///
-/// # Errors
-///
-/// As [`purchase_answers`].
-pub async fn purchase_hints(
-    opts: &[PurchaseHintOpts],
-) -> bookclerk_storefront::Result<Vec<Option<SourcePurchaseHint>>> {
-    Ok(purchase_answers(opts)
-        .await?
-        .into_iter()
-        .map(|answer| answer.hint)
-        .collect())
-}
-
 /// Resolves several titles, pricing them together, with each title
 /// search's records.
 ///
-/// Titles whose ASIN is known resolve first, without a search. The rest
-/// are searched one by one (as [`purchase_answer`] does) until
-/// [`RESOLVE_BUDGET`] runs out; a title not searched by then answers
-/// nothing, which the host does not take as an answer. Then every ASIN
+/// Titles whose ASIN is known need no search. The rest are searched (as
+/// [`purchase_answer`] does), four at a time, until
+/// [`RESOLVE_BUDGET`] runs out; a title whose search did not finish by then
+/// is answered as `incomplete`, so the host asks for it again. Then every ASIN
 /// found (picks and records) is priced per marketplace, each query in its
 /// own region, one catalog request per [`PRICE_BATCH_ASINS`], so a page of
 /// cards costs one or two price requests per region instead of one per
@@ -902,7 +947,7 @@ pub async fn purchase_hints(
 /// # Errors
 ///
 /// Returns [`SourceError::RateLimited`] when Audible asks to slow down;
-/// a search that fails otherwise answers nothing for that title.
+/// a search that fails otherwise leaves that title `incomplete`.
 pub async fn purchase_answers(
     opts: &[PurchaseHintOpts],
 ) -> bookclerk_storefront::Result<Vec<PricedAnswer>> {
@@ -918,27 +963,25 @@ async fn purchase_answers_within(
     opts: &[PurchaseHintOpts],
     budget: std::time::Duration,
 ) -> bookclerk_storefront::Result<Vec<PricedAnswer>> {
+    use futures::stream::StreamExt;
+
     let deadline = tokio::time::Instant::now() + budget;
-    let mut found: Vec<Found> = std::iter::repeat_with(Found::default)
-        .take(opts.len())
-        .collect();
-    // Known ASINs first, so a slow search never costs them their price.
-    let mut order: Vec<usize> = (0..opts.len()).collect();
-    order.sort_by_key(|&i| known_asin(&opts[i]).is_none());
-    for i in order {
-        if known_asin(&opts[i]).is_some() {
-            found[i] = find_listings(&opts[i]).await;
-            continue;
-        }
-        if tokio::time::Instant::now() >= deadline {
-            break;
-        }
-        match tokio::time::timeout_at(deadline, find_listings(&opts[i])).await {
-            Ok(listings) => found[i] = listings,
-            // Out of search time: the rest stay untried.
-            Err(_) => break,
-        }
-    }
+    let found: Vec<Found> = futures::stream::iter(opts)
+        .map(|query| async move {
+            // A known ASIN costs no search, so it resolves whatever the time.
+            if known_asin(query).is_some() {
+                return find_listings(query).await;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Found::untried();
+            }
+            tokio::time::timeout_at(deadline, find_listings(query))
+                .await
+                .unwrap_or_else(|_| Found::untried())
+        })
+        .buffered(SEARCH_CONCURRENCY)
+        .collect()
+        .await;
     price_found(found, opts).await
 }
 
@@ -1472,14 +1515,13 @@ fn apply_dual_price(hint: &mut SourcePurchaseHint, priced: &DualPriced) {
     hint.price_label = primary_label;
 }
 
-/// Fetches list/member prices from the public catalog products API; `None` on HTTP or parse failure.
 /// Prices `asins` (at most [`PRICE_BATCH_ASINS`]) in one catalog request.
 ///
 /// # Returns
 ///
 /// The prices Audible reported, by ASIN (upper case); ASINs it did not
-/// return are absent. A failed request that is not a rate limit answers an
-/// empty map, since a missing price is not an error on a card.
+/// return are absent. `None` when the request failed or its reply could not
+/// be read, so the titles count as not answered rather than as unpriced.
 ///
 /// # Errors
 ///
@@ -1488,7 +1530,7 @@ fn apply_dual_price(hint: &mut SourcePurchaseHint, priced: &DualPriced) {
 async fn fetch_audible_prices(
     asins: &[String],
     region: &str,
-) -> bookclerk_storefront::Result<std::collections::HashMap<String, DualPriced>> {
+) -> bookclerk_storefront::Result<Option<std::collections::HashMap<String, DualPriced>>> {
     let region = normalize_region(region);
     let url = format!(
         "https://api.audible{}/1.0/catalog/products",
@@ -1505,10 +1547,9 @@ async fn fetch_audible_prices(
 async fn fetch_audible_prices_from(
     url: &str,
     asins: &[String],
-) -> bookclerk_storefront::Result<std::collections::HashMap<String, DualPriced>> {
-    let mut out = std::collections::HashMap::new();
+) -> bookclerk_storefront::Result<Option<std::collections::HashMap<String, DualPriced>>> {
     let Ok(http) = public_http_client() else {
-        return Ok(out);
+        return Ok(None);
     };
     let Ok(resp) = http
         .get(url)
@@ -1520,7 +1561,7 @@ async fn fetch_audible_prices_from(
         .send()
         .await
     else {
-        return Ok(out);
+        return Ok(None);
     };
     let retry_after = resp
         .headers()
@@ -1533,14 +1574,15 @@ async fn fetch_audible_prices_from(
         return Err(limited);
     }
     if !resp.status().is_success() {
-        return Ok(out);
+        return Ok(None);
     }
     let Ok(body) = resp.json::<Value>().await else {
-        return Ok(out);
+        return Ok(None);
     };
     let Some(products) = body.get("products").and_then(Value::as_array) else {
-        return Ok(out);
+        return Ok(None);
     };
+    let mut out = std::collections::HashMap::new();
     for product in products {
         let Some(asin) = product.get("asin").and_then(Value::as_str) else {
             continue;
@@ -1549,7 +1591,7 @@ async fn fetch_audible_prices_from(
             out.insert(asin.to_ascii_uppercase(), priced);
         }
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// Cents and currency of one Audible price node (`base` and `currency_code`).
@@ -2261,7 +2303,8 @@ mod tests {
             &["B000000001".to_string(), "B000000002".to_string()],
         )
         .await
-        .unwrap();
+        .unwrap()
+        .expect("an answer");
         assert_eq!(prices.len(), 1, "the unpriced ASIN is absent");
         let priced = &prices["B000000001"];
         assert_eq!(priced.list_cents, Some(2000));
@@ -2269,7 +2312,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_429_keeps_its_wait_and_other_failures_are_no_price() {
+    async fn a_429_keeps_its_wait_and_other_failures_are_no_answer() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "45"))
@@ -2285,12 +2328,12 @@ mod tests {
         assert!(
             matches!(limited, Err(SourceError::RateLimited(Some(w))) if w.as_secs() == 45),
             "{:?}",
-            limited.map(|m| m.len())
+            limited.map(|m| m.map(|m| m.len()))
         );
         let failed = fetch_audible_prices_from(&server.uri(), &asins)
             .await
             .unwrap();
-        assert!(failed.is_empty());
+        assert!(failed.is_none());
     }
 
     #[tokio::test]
@@ -2301,12 +2344,13 @@ mod tests {
             with_price: false,
             ..PurchaseHintOpts::default()
         };
-        let hints = purchase_hints(&[opts]).await.unwrap();
-        assert_eq!(hints[0].as_ref().unwrap().product_id, "B000000001");
+        let answers = purchase_answers(&[opts]).await.unwrap();
+        assert_eq!(answers[0].hint.as_ref().unwrap().product_id, "B000000001");
+        assert!(!answers[0].incomplete);
     }
 
-    /// With no search time left, a title without an ASIN is left untried
-    /// while one with a known ASIN still resolves.
+    /// With no search time left, a title without an ASIN is answered as not
+    /// finished while one with a known ASIN still resolves.
     #[tokio::test]
     async fn known_asins_resolve_before_the_search_budget() {
         let searched = PurchaseHintOpts {
@@ -2326,11 +2370,43 @@ mod tests {
             .unwrap();
         assert!(answers[0].hint.is_none());
         assert!(answers[0].records.is_empty());
+        assert!(answers[0].incomplete, "the host asks for it again");
+        assert!(!answers[1].incomplete);
         assert_eq!(answers[1].hint.as_ref().unwrap().product_id, "B000000001");
         assert!(
             answers[1].records.is_empty(),
             "a known ASIN is not searched"
         );
+    }
+
+    /// A title whose price request failed keeps its link and is asked again;
+    /// one that wanted no price, or whose price came, is finished.
+    #[test]
+    fn a_failed_price_request_leaves_its_titles_unfinished() {
+        let found = || Found {
+            hint: Some(SourcePurchaseHint {
+                product_id: "B1".into(),
+                ..SourcePurchaseHint::default()
+            }),
+            ..Found::default()
+        };
+        let query = |region: &str, with_price: bool| PurchaseHintOpts {
+            region: region.into(),
+            with_price,
+            ..PurchaseHintOpts::default()
+        };
+        let mut prices = Prices::default();
+        prices
+            .unanswered
+            .insert((normalize_region("us"), "B1".into()));
+        let answers = priced_answers(
+            vec![found(), found(), found()],
+            &[query("us", true), query("us", false), query("uk", true)],
+            &prices,
+        );
+        let unfinished: Vec<bool> = answers.iter().map(|a| a.incomplete).collect();
+        assert_eq!(unfinished, [true, false, false]);
+        assert!(answers.iter().all(|a| a.hint.is_some()));
     }
 
     /// Each query is priced in its own marketplace; an ASIN two queries in
@@ -2343,7 +2419,7 @@ mod tests {
                 product_id: asin.into(),
                 ..SourcePurchaseHint::default()
             }),
-            records: Vec::new(),
+            ..Found::default()
         };
         let searched = Found {
             hint: Some(SourcePurchaseHint {
@@ -2357,6 +2433,7 @@ mod tests {
                     ..CatalogHit::default()
                 })
                 .collect(),
+            incomplete: false,
         };
         let query = |region: &str, with_price: bool| PurchaseHintOpts {
             region: region.into(),

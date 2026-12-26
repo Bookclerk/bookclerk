@@ -5785,11 +5785,12 @@ export interface PurchaseHintsResponse {
    */
   member_stores?: string[];
   /**
-   * True when the server's batch deadline cut the lookup short: the hints are
-   * links without prices, so the answer is not cached and should be asked
-   * for again later.
+   * True while some store has not answered: the hints are good to show, but
+   * a cheaper one may be missing. Asking again asks only those stores.
    */
   incomplete?: boolean;
+  /** The ids of those stores. Absent when every store answered. */
+  unanswered?: string[];
 }
 
 /**
@@ -6353,6 +6354,11 @@ export interface CatalogSearchPage {
   next_cursor?: string | null;
   sort: string;
   sort_dir?: string;
+  /**
+   * The ids of the stores that did not answer, so the page may lack their
+   * books. Absent when every store did.
+   */
+  unanswered?: string[];
 }
 
 /** Stored state of the caller's Discover shelves (`GET /api/discover/status`). */

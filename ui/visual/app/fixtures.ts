@@ -867,6 +867,10 @@ function hintsFor(title: string) {
     const best = [...priced].sort((x, y) => x.price_cents! - y.price_cents!)[0] ?? hints[0]!;
     return { hints, best, incomplete: false };
   }
+  if (title === SIGN_OF_FOUR.title) {
+    const [best] = SIGN_OF_FOUR.purchase_hints;
+    return { hints: [best], best, incomplete: false };
+  }
   if (!t) return { hints: [], best: null, incomplete: false };
   const hint = {
     source: t.store,

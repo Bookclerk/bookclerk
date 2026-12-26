@@ -18,6 +18,16 @@ export const ID = "graphicaudio";
 export const DEFAULT_SEARCH_LIMIT = 20;
 /** Searches tried for one query, each with one word fewer. */
 const SEARCH_MAX_ATTEMPTS = 3;
+/** Products on one page of the store's grid, when the page does not say. */
+const GRID_PAGE_SIZE = 50;
+/** Most products per grid page a page is believed to have. */
+const MAX_GRID_PAGE_SIZE = 200;
+/** Most store pages one host page is read from. */
+const MAX_PAGES_PER_SEARCH = 4;
+/** How long a search page is kept, in milliseconds. */
+export const SEARCH_CACHE_MS = 5 * 60_000;
+/** Search pages kept at once; the oldest is dropped first. */
+const SEARCH_CACHE_PAGES = 32;
 /** Words too common to tell a real answer from the catalog listing. */
 const COMMON_WORDS = new Set([
     "the",
@@ -240,6 +250,41 @@ function gridProducts(root) {
  */
 export function parseCatalogGrid(html) {
     return gridProducts(parseHtml(html));
+}
+/**
+ * How many products a listing has and how many a page of it holds, as the
+ * first page's toolbar says: "Items 1-50 of 246", or "7 Items" for a listing
+ * on one page.
+ *
+ * @param root - The parsed first page.
+ * @returns The span, or `undefined` when the toolbar says neither.
+ */
+function gridSpan(root) {
+    const toolbar = root.selectFirst(".toolbar-amount");
+    const numbers = (toolbar?.select(".toolbar-number") ?? []).map((node) => {
+        const digits = trim(node.text());
+        return /^[0-9]{1,7}$/.test(digits) ? Number(digits) : NaN;
+    });
+    const [first, last, all] = numbers;
+    if (numbers.length === 1 && first !== undefined && Number.isInteger(first)) {
+        return { size: GRID_PAGE_SIZE, total: first };
+    }
+    if (numbers.length !== 3 || first !== 1 || last === undefined || all === undefined) {
+        return undefined;
+    }
+    // A comparison with NaN is false, so an unreadable number says nothing.
+    return last >= 1 && last <= MAX_GRID_PAGE_SIZE && all >= last
+        ? { size: last, total: all }
+        : undefined;
+}
+/**
+ * {@link gridSpan} of a page as it was sent.
+ *
+ * @param html - The page.
+ * @returns The span, or `undefined`.
+ */
+export function parseGridSpan(html) {
+    return gridSpan(parseHtml(html));
 }
 /**
  * The related titles on a product page: the grids inside its related
@@ -603,35 +648,59 @@ export function parseGaPriceHtml(html) {
     return undefined;
 }
 /**
- * Gives each hit of a relevance search its place in GraphicAudio's own order, so
- * catalog search can put them among the other stores' instead of after
- * them. GraphicAudio has no other order to ask for: for any other sort the hits
- * stay unranked.
- *
- * @param params - The host's search.
- * @param limit - Hits per page.
- * @param hits - The page's hits, in the store's order.
- * @returns The same hits.
+ * Search pages read a moment ago. A later page of a search, and a search
+ * for the same words from a book page, would otherwise read the first page
+ * (and every longer query it was settled from) again.
  */
-function ranked(params, limit, hits) {
-    if (params.sort !== "relevance")
-        return hits;
-    const before = (Math.max(1, params.page) - 1) * limit;
-    for (const [index, hit] of hits.entries())
-        hit.rankHint = before + index + 1;
-    return hits;
+export class SearchCache {
+    /** The pages by request, oldest first, each with when it was read. */
+    #pages = new Map();
+    /**
+     * A page read within {@link SEARCH_CACHE_MS}.
+     *
+     * @param key - The request.
+     * @returns The page, or `undefined`.
+     */
+    get(key) {
+        const kept = this.#pages.get(key);
+        if (kept === undefined)
+            return undefined;
+        if (Date.now() - kept.at < SEARCH_CACHE_MS)
+            return kept.page;
+        this.#pages.delete(key);
+        return undefined;
+    }
+    /**
+     * Keeps a page, dropping the oldest past {@link SEARCH_CACHE_PAGES}.
+     *
+     * @param key - The request.
+     * @param page - The page.
+     */
+    set(key, page) {
+        this.#pages.delete(key);
+        this.#pages.set(key, { at: Date.now(), page });
+        for (const oldest of this.#pages.keys()) {
+            if (this.#pages.size <= SEARCH_CACHE_PAGES)
+                break;
+            this.#pages.delete(oldest);
+        }
+    }
 }
 /** The public catalog of one store origin. */
 export class Catalog {
     /** The store origin, no trailing slash. */
     base;
+    /** Search pages read a moment ago. */
+    #searches;
     /**
      * Makes a catalog client.
      *
      * @param base - The store origin.
+     * @param searches - Where search pages are kept between calls.
      */
-    constructor(base = DEFAULT_STORE_URL) {
+    constructor(base = DEFAULT_STORE_URL, searches = new SearchCache()) {
         this.base = base.replace(/\/+$/, "");
+        this.#searches = searches;
     }
     /**
      * A product page's URL by id.
@@ -708,27 +777,30 @@ export class Catalog {
         }
     }
     /**
-     * One page of the store's search. An empty grid on page 1 is a redirect
-     * to one product's page: that product and its related titles answer.
+     * One page of the store's search, kept for a few minutes. An empty grid
+     * on page 1 is a redirect to one product's page: that product and its
+     * related titles answer.
      *
      * @param query - The query.
      * @param page - Page number, from 1.
-     * @returns The products, or `undefined` when the request failed.
+     * @returns The page, or `undefined` when the request failed.
      * @throws `rate_limited` when the store asks to slow down.
      */
     async searchPage(query, page) {
         const q = trim(query);
         if (q === "")
-            return [];
+            return { products: [] };
         const p = Math.max(1, page);
         const url = `${this.base}/catalogsearch/result/?q=${encodeQuery(q)}${p > 1 ? `&p=${p}` : ""}`;
+        const kept = this.#searches.get(url);
+        if (kept !== undefined)
+            return kept;
         const html = await this.pageOrMiss(url);
         if (html === undefined)
             return undefined;
-        let products = parseCatalogGrid(html);
-        if (products.length === 0) {
-            if (p > 1)
-                return [];
+        const root = parseHtml(html);
+        let products = gridProducts(root);
+        if (products.length === 0 && p === 1) {
             const primary = parsePrimaryProduct(html, url);
             products = [...(primary === undefined ? [] : [primary]), ...parseRelatedProducts(html)];
         }
@@ -736,61 +808,135 @@ export class Catalog {
         if (series !== undefined)
             for (const prod of products)
                 prod.series ??= series;
-        return products;
+        const answer = { products };
+        const span = gridSpan(root);
+        if (span !== undefined)
+            answer.span = span;
+        this.#searches.set(url, answer);
+        return answer;
+    }
+    /**
+     * {@link Catalog.searchPage}, with a failed request as an error: a search
+     * the store did not answer is not a search that found nothing.
+     *
+     * @param query - The query.
+     * @param page - Page number, from 1.
+     * @returns The page.
+     * @throws `rate_limited`; `unavailable` when the store failed.
+     */
+    async #answeredPage(query, page) {
+        const found = await this.searchPage(query, page);
+        if (found === undefined)
+            throw storeError("search failed");
+        return found;
+    }
+    /**
+     * Finds the form of a query the store answers: all its words, else the
+     * longest of the shorter forms whose answer is not the store's listing.
+     *
+     * The listing check needs the first page of answers, since a later page
+     * of a real search may hold none of the query's words either. The shorter
+     * forms are asked together, so a query costs at most two waits.
+     *
+     * @param words - The query's words.
+     * @param judged - Whether an answer that looks like the listing is
+     *   refused.
+     * @returns The words sent and the first page, or `undefined` when every
+     *   form got the listing.
+     * @throws `rate_limited`; `unavailable` when the store failed.
+     */
+    async #settle(words, judged) {
+        const ask = async (sent) => {
+            const first = await this.#answeredPage(sent.join(" "), 1);
+            return judged && looksLikeFallbackListing(first.products, sent) ? undefined : { sent, first };
+        };
+        const whole = await ask([...words]);
+        if (whole !== undefined)
+            return whole;
+        const shorter = [];
+        for (let cut = 1; cut < SEARCH_MAX_ATTEMPTS && cut < words.length; cut++) {
+            const sent = words.slice(0, words.length - cut);
+            // A shortened query left with no telling words cannot be judged.
+            if (tellingWords(sent).length === 0)
+                break;
+            shorter.push(sent);
+        }
+        const answers = await Promise.allSettled(shorter.map(ask));
+        const failures = answers.flatMap((a) => (a.status === "rejected" ? [a.reason] : []));
+        // "Slow down" reaches the host whatever else was found.
+        const limited = failures.find(isRateLimited);
+        if (limited !== undefined)
+            throw limited;
+        for (const answer of answers) {
+            if (answer.status === "rejected")
+                throw answer.reason;
+            if (answer.value !== undefined)
+                return answer.value;
+        }
+        return undefined;
     }
     /**
      * Catalog search, judged against the store's listing fallback (a person
      * search is never judged: names rarely appear in titles).
      *
+     * The store's pages are longer than the host's, so a host page is the
+     * products at its place in the store's whole order, read from the store
+     * pages that hold them. A page past the end asks the store nothing.
+     *
      * @param params - Query, page, limit and field.
      * @returns The hits.
-     * @throws `rate_limited` when the store asks to slow down.
+     * @throws `rate_limited` when the store asks to slow down; `unavailable`
+     *   when it did not answer, so the host can say so.
      */
     async search(params) {
         const words = searchWords(params.query);
         if (words.length === 0)
             return [];
         const limit = params.limit === 0 ? DEFAULT_SEARCH_LIMIT : params.limit;
-        const page = Math.max(1, params.page);
         const namesPerson = params.field === "author" || params.field === "narrator";
-        // Settle the query on page 1: the listing check needs the first page of
-        // answers, since a later page of a real search may hold none of the
-        // query's words either.
-        let settled;
-        for (let attempt = 0; attempt < SEARCH_MAX_ATTEMPTS; attempt++) {
-            const kept = words.length - attempt;
-            if (kept <= 0)
-                break;
-            const sent = words.slice(0, kept);
-            // A shortened query left with no telling words cannot be judged.
-            if (attempt > 0 && tellingWords(sent).length === 0)
-                break;
-            const found = await this.searchPage(sent.join(" "), 1);
-            if (found === undefined)
-                return [];
-            if (namesPerson || !looksLikeFallbackListing(found, sent)) {
-                settled = { sent, found };
-                break;
-            }
-        }
+        const settled = await this.#settle(words, !namesPerson);
         if (settled === undefined)
             return [];
-        let products = settled.found;
-        if (page > 1) {
-            const found = await this.searchPage(settled.sent.join(" "), page);
-            if (found === undefined)
-                return [];
-            if (!namesPerson && looksLikeFallbackListing(found, settled.sent))
-                return [];
-            products = found;
-        }
+        const { sent, first } = settled;
+        // A page that is not full and names no total is the whole answer.
+        const size = first.span?.size ?? GRID_PAGE_SIZE;
+        const total = first.span?.total ??
+            (first.products.length < size ? first.products.length : Number.POSITIVE_INFINITY);
+        const start = (Math.max(1, params.page) - 1) * limit;
+        const end = Math.min(start + limit, total);
+        if (start >= end)
+            return [];
+        const from = Math.floor(start / size) + 1;
+        const to = Math.min(Math.ceil(end / size), from + MAX_PAGES_PER_SEARCH - 1);
+        const pages = await Promise.all(Array.from({ length: to - from + 1 }, (_, i) => from + i).map(async (page) => {
+            if (page === 1)
+                return { page, products: first.products };
+            const { products } = await this.#answeredPage(sent.join(" "), page);
+            const listing = !namesPerson && looksLikeFallbackListing(products, sent);
+            return { page, products: listing ? [] : products };
+        }));
+        // A search the store answers with a series page has no later pages: it
+        // sends the same one again, whose products the first page already gave.
+        const given = new Set(first.products.map((p) => p.productId));
+        const products = pages.flatMap(({ page, products: found }) => {
+            const before = (page - 1) * size;
+            return found
+                .slice(Math.max(0, start - before), Math.max(0, end - before))
+                .filter((p) => page === 1 || !given.has(p.productId));
+        });
         const hits = products
-            .slice(0, limit)
             .filter((p) => trim(p.productId) !== "")
             .map((p) => gaCatalogHit(p, "search"));
-        // A person search is never judged, so its answer may be the listing:
-        // that has no order worth ranking by.
-        return looksLikeFallbackListing(products, settled.sent) ? hits : ranked(params, limit, hits);
+        // Any other order has no place to give, and a person search is never
+        // judged, so its answer may be the listing: that has no order worth
+        // ranking by.
+        if (params.sort !== "relevance" || looksLikeFallbackListing(first.products, sent))
+            return hits;
+        // The place in GraphicAudio's own order lets catalog search put the hits
+        // among the other stores' instead of after them.
+        for (const [index, hit] of hits.entries())
+            hit.rankHint = start + index + 1;
+        return hits;
     }
     /**
      * The full record of one product, from its page.
@@ -932,8 +1078,8 @@ export class Catalog {
         // no search runs without a series or title to search for.
         const query = series !== "" ? series : own ? trim(seed.title) : "";
         if (query !== "" && byId.size < limit) {
-            const found = (await this.searchPage(query, 1)) ?? [];
-            for (const p of found) {
+            const found = await this.searchPage(query, 1);
+            for (const p of found?.products ?? []) {
                 if (!byId.has(p.productId)) {
                     byId.set(p.productId, gaCatalogHit(p, `graphicaudio catalog search (“${query}”)`));
                 }
@@ -958,24 +1104,26 @@ export class Catalog {
      *
      * @param title - The title.
      * @param authors - The authors, if any.
-     * @returns The products, or none when the search failed.
+     * @returns The products, or `undefined` when the search failed.
      * @throws `rate_limited` when the store asks to slow down.
      */
     async #titleSearch(title, authors) {
         const author = authors === undefined ? "" : trim(authors);
-        return (await this.searchPage(author === "" ? title : `${title} ${author}`, 1)) ?? [];
+        return (await this.searchPage(author === "" ? title : `${title} ${author}`, 1))?.products;
     }
     /**
      * A purchase link: the product id asked for, else the best title match.
      * With `withPrice`, the product page's price.
      *
      * @param params - The title.
-     * @returns The hint, or `null`.
+     * @returns The hint, or `null`; `incomplete` when a page the answer needed
+     *   could not be read.
      * @throws `rate_limited` when the store asks to slow down.
      */
-    async hint(params) {
+    async #hint(params) {
         const pid = params.productId === undefined ? "" : trim(params.productId);
         let hint = null;
+        let incomplete = false;
         if (pid !== "") {
             hint = { productId: pid, url: this.productUrl(pid) };
             if (params.title !== undefined)
@@ -984,8 +1132,11 @@ export class Catalog {
         else {
             const title = params.title === undefined ? "" : trim(params.title);
             if (title === "")
-                return null;
-            const best = titleMatches(title, await this.#titleSearch(title, params.authors))[0];
+                return { hint: null, records: [] };
+            const found = await this.#titleSearch(title, params.authors);
+            if (found === undefined)
+                incomplete = true;
+            const best = titleMatches(title, found ?? [])[0];
             if (best !== undefined) {
                 hint = {
                     productId: best.productId,
@@ -996,6 +1147,8 @@ export class Catalog {
         }
         if (hint !== null && params.withPrice) {
             const html = await this.#productPage(hint.url, hint.productId);
+            if (html === undefined)
+                incomplete = true;
             const price = html === undefined ? undefined : parseGaPriceHtml(html);
             if (price !== undefined) {
                 hint.priceCents = BigInt(price.cents);
@@ -1003,14 +1156,15 @@ export class Catalog {
                 hint.priceLabel = price.label;
             }
         }
-        return hint;
+        return { hint, records: [], incomplete };
     }
     /**
-     * One title match read from its product page as a priced record.
+     * One title match read from its product page as a priced record. When the
+     * page cannot be read, the search row and its price stand in.
      *
      * @param p - The search product.
      * @param withPrice - Whether the hint carries the price.
-     * @returns The record and its hint.
+     * @returns The record and its hint, and whether its page was read.
      * @throws `rate_limited` when the store asks to slow down.
      */
     async #priced(p, withPrice) {
@@ -1024,6 +1178,9 @@ export class Catalog {
         else if (detail?.priceCents === undefined && html !== undefined) {
             price = parseGaPriceHtml(html);
         }
+        else if (html === undefined) {
+            price = p.price;
+        }
         const record = detail ?? gaCatalogHit(p, "purchase search");
         const hint = {
             productId: p.productId,
@@ -1036,27 +1193,32 @@ export class Catalog {
             hint.currency = "USD";
             hint.priceLabel = price.label;
         }
-        return { record, hint };
+        return { priced: { record, hint }, read: html !== undefined };
     }
     /**
      * One title's purchase answer. A title lookup searches the title and
-     * author and returns the best matches as priced records; any other
-     * lookup answers with {@link Catalog.hint} alone.
+     * author and returns the best matches as priced records, their pages read
+     * together; any other lookup answers with a hint alone.
      *
      * @param params - The title and how the host asks.
-     * @returns The answer.
+     * @returns The answer, `incomplete` when the store did not answer a
+     *   request it needed.
      * @throws `rate_limited` when the store asks to slow down.
      */
     async purchaseAnswer(params) {
         const known = params.productId !== undefined && trim(params.productId) !== "";
         const title = params.title === undefined ? "" : trim(params.title);
-        if (known || params.lookup !== "title" || title === "") {
-            return { hint: await this.hint(params), records: [] };
-        }
-        const records = [];
-        for (const p of titleMatches(title, await this.#titleSearch(title, params.authors))) {
-            records.push(await this.#priced(p, params.withPrice));
-        }
-        return { hint: records[0]?.hint ?? null, records };
+        if (known || params.lookup !== "title" || title === "")
+            return this.#hint(params);
+        const found = await this.#titleSearch(title, params.authors);
+        if (found === undefined)
+            return { hint: null, records: [], incomplete: true };
+        const read = await Promise.all(titleMatches(title, found).map((p) => this.#priced(p, params.withPrice)));
+        const records = read.map((r) => r.priced);
+        return {
+            hint: records[0]?.hint ?? null,
+            records,
+            incomplete: read.some((r) => !r.read),
+        };
     }
 }
