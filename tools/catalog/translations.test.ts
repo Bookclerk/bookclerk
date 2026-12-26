@@ -209,6 +209,9 @@ describe("translation doubts", () => {
     assert.equal(await linksWith(2, "Q7", ["OL9W"]), 0);
     assert.equal(await linksWith(1, "Q7", []), 0);
     assert.equal(await linksWith(2, undefined, []), 0);
+    // An original with two works, one of them the translation itself.
+    assert.equal(await linksWith(2, "Q7", ["OL2W", "OL3W"]), 0);
+    assert.equal(await linksWith(2, "Q7", ["OL2W"]), 1);
     // An unsure item of the same original, or of the work's own, says nothing new.
     assert.equal(await linksWith(2, "Q191838", ["OL1W"]), 1);
     assert.equal(await linksWith(1, "Q191838", ["OL1W"]), 1);

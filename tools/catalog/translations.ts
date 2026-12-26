@@ -224,7 +224,8 @@ export class Translations {
       for (const { parent, originals } of doubts) {
         if (parent !== undefined && claimed.has(parent)) continue;
         const own = await Promise.all(originals.map((olid) => openLibraryWorkId(olid)));
-        if (!own.some(({ bytes }) => recordKey(bytes) === key)) out.add(key);
+        // Only an item whose original is this work and no other says nothing new.
+        if (own.length === 0 || own.some(({ bytes }) => recordKey(bytes) !== key)) out.add(key);
       }
     }
     return out;
