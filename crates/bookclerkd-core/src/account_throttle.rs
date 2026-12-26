@@ -7,7 +7,7 @@
 //!
 //! An account's lockout doubles each time it is reached again, up to
 //! [`MAX_LOCKOUT`], and the count is kept until a success or
-//! [`QUIET_PERIOD`] without a miss. Six-digit codes need that: at a fixed
+//! [`SIGN_IN_QUIET_PERIOD`] without a miss. Six-digit codes need that: at a fixed
 //! lockout of a minute, someone who knows the password would find a valid
 //! code within weeks.
 //!
@@ -142,20 +142,13 @@ pub(crate) struct Limits {
 }
 
 impl Limits {
-    /// The lockout that starts when the count reaches `failures`, if any:
-    /// one starts at every multiple of the cap, each twice the last.
-    fn lockout_at(self, failures: u32) -> Option<Duration> {
-        let max = self.max_failures.max(1);
-        if failures == 0 || !failures.is_multiple_of(max) {
-            return None;
-        }
-        let doublings = failures / max - 1;
-        let factor = 1_u32.checked_shl(doublings).unwrap_or(u32::MAX);
-        Some(
-            self.first_lockout
-                .saturating_mul(factor)
-                .min(MAX_LOCKOUT.max(self.first_lockout)),
-        )
+    /// How long the lockout is that follows `lockouts` earlier ones: each is
+    /// twice the last.
+    fn lockout_after(self, lockouts: u32) -> Duration {
+        let factor = 1_u32.checked_shl(lockouts).unwrap_or(u32::MAX);
+        self.first_lockout
+            .saturating_mul(factor)
+            .min(MAX_LOCKOUT.max(self.first_lockout))
     }
 }
 
@@ -348,10 +341,15 @@ impl AccountThrottle {
 
 /// What a count becomes when an attempt is added to it at `now`.
 ///
-/// Times come from the clocks of several hosts, so a lockout is measured
-/// from both of its ends: the wait told is never longer than the lockout
-/// was, and a lockout that would start more than its own length from now was
-/// written by a clock that is wrong and is not kept.
+/// The hosts of a library may be configured with different caps, so a
+/// lockout starts once the misses since the last one reach the cap of the
+/// host that counts, not at a multiple of it that another host may skip.
+///
+/// Their clocks may differ too. A lockout that seems to last longer than it
+/// was made for still holds, or asking a host whose clock is behind would
+/// end it. Only one that is off by more than [`SIGN_IN_QUIET_PERIOD`] was
+/// written by a clock that is plainly wrong; the account is not kept locked
+/// until then.
 ///
 /// # Arguments
 ///
@@ -371,23 +369,19 @@ fn count_attempt(
     limits: Limits,
     now: DateTime<Utc>,
 ) -> Result<(SignInCount, Option<Duration>), Duration> {
-    if let Some((count, until)) = count.and_then(|count| Some((count, count.locked_until?))) {
-        let length = until - count.last_attempt;
-        let left = until - now;
-        if left > chrono::Duration::zero() && left <= length * 2 {
-            let left = left.min(length).to_std().unwrap_or_default();
+    let new_run = || uuid::Uuid::new_v4().to_string();
+    let live = count.filter(|count| now - count.last_attempt < SIGN_IN_QUIET_PERIOD);
+    let (run, before, lockouts) = match (live, count.and_then(|count| count.locked_until)) {
+        (_, Some(until)) if until > now && !is_implausible(count, until, now) => {
+            let left = (until - now).to_std().unwrap_or_default();
             return Err(left.max(Duration::from_secs(1)));
         }
-    }
-    // Once its lockout is over, a count is kept until it was quiet for long.
-    let (run, before) = match count {
-        Some(count) if now - count.last_attempt < SIGN_IN_QUIET_PERIOD => {
-            (count.run.clone(), count.failures)
-        }
-        Some(_) | None => (uuid::Uuid::new_v4().to_string(), 0),
+        (Some(count), Some(_)) => (new_run(), 0, count.lockouts.saturating_add(1)),
+        (Some(count), None) => (count.run.clone(), count.failures, count.lockouts),
+        (None, _) => (new_run(), 0, 0),
     };
     let failures = before.saturating_add(1);
-    let lockout = limits.lockout_at(failures);
+    let lockout = (failures >= limits.max_failures.max(1)).then(|| limits.lockout_after(lockouts));
     let locked_until = lockout.map(|lockout| {
         chrono::Duration::from_std(lockout)
             .ok()
@@ -397,10 +391,17 @@ fn count_attempt(
     let next = SignInCount {
         run,
         failures,
+        lockouts,
         last_attempt: now,
         locked_until,
     };
     Ok((next, lockout))
+}
+
+/// Whether the clock that wrote `count`'s lockout was more than
+/// [`SIGN_IN_QUIET_PERIOD`] ahead of `now`.
+fn is_implausible(count: Option<&SignInCount>, until: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    count.is_some_and(|count| until - now > (until - count.last_attempt) + SIGN_IN_QUIET_PERIOD)
 }
 
 /// The account `account` counts for in the database.
@@ -545,13 +546,13 @@ mod tests {
             now += lockout;
         }
         // A huge count neither overflows nor shortens the lockout.
-        assert_eq!(LIMITS.lockout_at(u32::MAX), Some(MAX_LOCKOUT));
+        assert_eq!(LIMITS.lockout_after(u32::MAX), MAX_LOCKOUT);
         // A longer configured lockout is not cut.
         let long = Limits {
             max_failures: 1,
             first_lockout: MAX_LOCKOUT * 2,
         };
-        assert_eq!(long.lockout_at(1), Some(MAX_LOCKOUT * 2));
+        assert_eq!(long.lockout_after(0), MAX_LOCKOUT * 2);
         // Nor does one no clock can reach fail.
         let endless = Limits {
             max_failures: 1,
@@ -573,8 +574,8 @@ mod tests {
         assert_eq!(on.miss(step, "a", 4, quiet).await, None);
     }
 
-    /// Two hosts' clocks differ a little; one that is far off must neither
-    /// lock an account for as long nor end a lockout early.
+    /// Asking a host whose clock is behind must not end a lockout; one
+    /// written by a clock that is days ahead must not last that long.
     #[test]
     fn a_lockout_holds_when_clocks_differ() {
         let one = Limits {
@@ -590,9 +591,38 @@ mod tests {
         assert_eq!(left(0), Some(Duration::from_secs(60)));
         assert_eq!(left(59), Some(Duration::from_secs(1)));
         assert_eq!(left(60), None);
-        assert_eq!(left(-30), Some(Duration::from_secs(60)), "a clock behind");
-        assert_eq!(left(-60), Some(Duration::from_secs(60)));
-        assert_eq!(left(-3600), None, "written by a clock an hour ahead");
+        assert_eq!(left(-90), Some(Duration::from_secs(150)));
+        assert_eq!(left(-14 * 3600), Some(Duration::from_secs(14 * 3600 + 60)));
+        assert_eq!(left(-25 * 3600), None);
+    }
+
+    /// Hosts with different caps lock at the lower one at the latest when it
+    /// is that host's turn, whatever order the guesses take.
+    #[test]
+    fn hosts_with_different_caps_cannot_be_played_off() {
+        let cap = |max_failures| Limits {
+            max_failures,
+            ..LIMITS
+        };
+        let mut count = None;
+        // Multiples of three go to the host with five, and the other way
+        // round.
+        let mut locked_at = None;
+        for guess in 1..=15_u32 {
+            let limits = if guess.is_multiple_of(3) {
+                cap(5)
+            } else {
+                cap(3)
+            };
+            let (next, lockout) =
+                count_attempt(count.as_ref(), limits, start()).expect("not locked yet");
+            if lockout.is_some() {
+                locked_at = Some(guess);
+                break;
+            }
+            count = Some(next);
+        }
+        assert_eq!(locked_at, Some(4));
     }
 
     /// Attempts that begin at once on several hosts are all counted.

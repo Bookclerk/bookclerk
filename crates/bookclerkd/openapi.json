@@ -70646,7 +70646,7 @@
             }
           },
           "503": {
-            "description": "The integration's system, or the library, did not answer; the attempt does not count.",
+            "description": "The integration's system did not answer, which does not count as a failed attempt, or the library did not.",
             "content": {
               "application/json": {
                 "schema": {

@@ -191,11 +191,11 @@ async fn seed(db: &impl ConnectionTrait) {
             ),
             // A quiet sign-in count goes, unless its lockout still runs.
             format!(
-                "INSERT INTO sign_in_counts (account, step, client, run, failures, \
+                "INSERT INTO sign_in_counts (account, step, client, run, failures, lockouts, \
                  last_attempt_ms, locked_until_ms) VALUES \
-                 ('user:1', 'password', '', 'r', 5, {0}, {0}), \
-                 ('user:2', 'password', '', 'r', 5, {0}, {1}), \
-                 ('name:1', 'password', '', 'r', 1, {2}, NULL)",
+                 ('user:1', 'password', '', 'r', 5, 0, {0}, {0}), \
+                 ('user:2', 'password', '', 'r', 5, 0, {0}, {1}), \
+                 ('name:1', 'password', '', 'r', 1, 0, {2}, NULL)",
                 at_ms(-1),
                 at_ms(1),
                 at_ms(0),

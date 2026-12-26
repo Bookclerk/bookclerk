@@ -116,11 +116,13 @@ impl SignInCountKey {
 /// Consecutive misses of one [`SignInCountKey`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignInCount {
-    /// Random id of this run of the count. A count that starts over gets a
+    /// Random id of this run of the count. Failures that start over get a
     /// new one, so an attempt withdrawn late leaves the newer run alone.
     pub run: String,
-    /// Attempts counted in this run (at least 1).
+    /// Attempts counted in this run: since the last lockout ended.
     pub failures: u32,
+    /// Lockouts that ended before this run. The next one is longer for each.
+    pub lockouts: u32,
     /// When the last of them was counted.
     pub last_attempt: DateTime<Utc>,
     /// When the current lockout ends, when there is one.
@@ -187,6 +189,7 @@ impl LibraryStore {
         Ok(row.map(|row| SignInCount {
             run: row.run,
             failures: u32::try_from(row.failures).unwrap_or(u32::MAX),
+            lockouts: u32::try_from(row.lockouts).unwrap_or(u32::MAX),
             last_attempt: at_ms(row.last_attempt_ms),
             locked_until: row.locked_until_ms.map(at_ms),
         }))
@@ -218,13 +221,14 @@ impl LibraryStore {
         let values = [
             batch::text(&next.run),
             batch::int(i64::from(next.failures)),
+            batch::int(i64::from(next.lockouts)),
             batch::int(next.last_attempt.timestamp_millis()),
             batch::int_opt(next.locked_until.map(|until| until.timestamp_millis())),
         ];
         let write = match read {
             Some(read) => batch::exec(
-                "UPDATE sign_in_counts SET run = ?, failures = ?, last_attempt_ms = ?, \
-                 locked_until_ms = ? \
+                "UPDATE sign_in_counts SET run = ?, failures = ?, lockouts = ?, \
+                 last_attempt_ms = ?, locked_until_ms = ? \
                  WHERE account = ? AND step = ? AND client = ? AND run = ? AND failures = ?",
                 values
                     .into_iter()
@@ -237,8 +241,8 @@ impl LibraryStore {
             ),
             None => batch::exec(
                 "INSERT OR IGNORE INTO sign_in_counts \
-                 (account, step, client, run, failures, last_attempt_ms, locked_until_ms) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+                 (account, step, client, run, failures, lockouts, last_attempt_ms, \
+                  locked_until_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 key.binds().into_iter().chain(values).collect(),
             ),
         };
@@ -261,15 +265,16 @@ impl LibraryStore {
                 .collect::<Vec<_>>()
         };
         self.sign_in_batch(vec![
-            // The last attempt first: a stored count is never zero.
+            // Past lockouts stay counted without a failure since.
             batch::exec(
                 "DELETE FROM sign_in_counts \
-                 WHERE account = ? AND step = ? AND client = ? AND run = ? AND failures <= 1",
+                 WHERE account = ? AND step = ? AND client = ? AND run = ? AND failures <= 1 \
+                 AND lockouts = 0",
                 of_run(),
             ),
             batch::exec(
                 "UPDATE sign_in_counts SET failures = failures - 1, locked_until_ms = NULL \
-                 WHERE account = ? AND step = ? AND client = ? AND run = ? AND failures > 1",
+                 WHERE account = ? AND step = ? AND client = ? AND run = ? AND failures > 0",
                 of_run(),
             ),
         ])
@@ -414,6 +419,7 @@ mod tests {
         SignInCount {
             run: run.into(),
             failures,
+            lockouts: 0,
             last_attempt: at(0),
             locked_until: locked.map(at),
         }
@@ -453,6 +459,20 @@ mod tests {
             assert_eq!(left, Some(count("a", 1, None)), "{profile:?}");
             store.withdraw_sign_in_attempt(&key, "a").await.unwrap();
             assert_eq!(store.sign_in_count(&key).await.unwrap(), None);
+            // Lockouts before this run are not forgotten with it.
+            let later = |failures| SignInCount {
+                lockouts: 3,
+                ..count("c", failures, None)
+            };
+            store
+                .store_sign_in_count(&key, None, &later(1))
+                .await
+                .unwrap();
+            for _ in 0..2 {
+                store.withdraw_sign_in_attempt(&key, "c").await.unwrap();
+                let left = store.sign_in_count(&key).await.unwrap();
+                assert_eq!(left, Some(later(0)), "{profile:?}");
+            }
         }
     }
 

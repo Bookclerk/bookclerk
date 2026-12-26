@@ -3929,14 +3929,17 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // host of the library. `account` is `user:<id>`, or a numbered slot for
     // a name nobody has or an integration's account. `client` is empty for
     // the count all unknown clients share, else the keyed hash of a client
-    // the account knows. `run` changes whenever the count starts over.
+    // the account knows. `failures` counts since the last lockout ended and
+    // `lockouts` how many ended before; `run` changes whenever `failures`
+    // starts over.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS sign_in_counts (
         account TEXT NOT NULL,
         step TEXT NOT NULL,
         client TEXT NOT NULL,
         run TEXT NOT NULL,
-        failures INTEGER NOT NULL CHECK (failures > 0),
+        failures INTEGER NOT NULL CHECK (failures >= 0),
+        lockouts INTEGER NOT NULL CHECK (lockouts >= 0),
         last_attempt_ms INTEGER NOT NULL,
         locked_until_ms INTEGER,
         PRIMARY KEY (account, step, client)

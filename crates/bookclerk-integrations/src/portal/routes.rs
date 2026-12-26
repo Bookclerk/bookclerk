@@ -432,7 +432,7 @@ struct IntegrationLoginBody {
             ("library_failed" = (summary = "The library database refused the step.", value = json!({"error": "The library could not complete the sign-in. Try again."}))),
         )),
         (status = 429, description = "Too many failed attempts from this client or for this account; try again after `Retry-After` seconds.", body = PortalErrorBody, headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), example = json!({"error": "Too many failed sign-in attempts. Try again in 45 seconds."})),
-        (status = 503, description = "The integration's system, or the library, did not answer; the attempt does not count.", body = PortalErrorBody, example = json!({"error": "The app this account belongs to did not answer. Try again later."})),
+        (status = 503, description = "The integration's system did not answer, which does not count as a failed attempt, or the library did not.", body = PortalErrorBody, example = json!({"error": "The app this account belongs to did not answer. Try again later."})),
     ),
 )]
 async fn login_integration(

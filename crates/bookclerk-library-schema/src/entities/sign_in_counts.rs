@@ -18,10 +18,13 @@ pub struct Model {
     /// other clients share.
     #[sea_orm(primary_key, auto_increment = false)]
     pub client: String,
-    /// Random id of this run of the count, new whenever it starts over.
+    /// Random id of this run of the count, new whenever `failures` starts
+    /// over.
     pub run: String,
-    /// Attempts counted in this run (at least 1).
+    /// Attempts counted since the last lockout ended.
     pub failures: i64,
+    /// Lockouts that ended since the account's last success.
+    pub lockouts: i64,
     /// Unix milliseconds of the last counted attempt.
     pub last_attempt_ms: i64,
     /// Unix milliseconds at which the lockout ends, when there is one.
