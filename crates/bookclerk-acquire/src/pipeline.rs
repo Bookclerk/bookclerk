@@ -1731,6 +1731,9 @@ pub(crate) fn counted_in_scratch(cache_dir: &Path, work_dir: &Path) -> bool {
 /// Once the fetch is done the folder's reservation becomes its size; it
 /// lasts until the acquire ends.
 ///
+/// A store that sent the audio but refused the companion PDF for asking too
+/// often pauses the account here ([`pause_account`]).
+///
 /// # Errors
 ///
 /// Returns the source's error, or [`AcquireError::Other`] when the scratch
@@ -1836,7 +1839,48 @@ async fn fetch_title_enforcing_quota(
         (None, Ok(_)) => {}
         (None, Err(_)) => cancel.store(true, Ordering::SeqCst),
     }
+    if let Ok(PlainFetch {
+        companion_pdf: Some(FetchedPdf::RateLimited(wait)),
+        ..
+    }) = &fetched
+    {
+        pause_account(library, req, source, *wait).await;
+    }
     fetched
+}
+
+/// Records the store's cool-down for the request's account, when the store
+/// refused only the companion PDF for asking too often.
+///
+/// The audio that came with it is kept, so the acquire goes on and may end
+/// in success: the job then sees no `RateLimited` to act on, and the next
+/// download on the account must still wait. A cool-down that cannot be
+/// written is logged; it never costs the audio.
+async fn pause_account(
+    library: &LibraryStore,
+    req: &AcquireRequest,
+    source: &dyn ContentSource,
+    wait: Option<Duration>,
+) {
+    let until =
+        bookclerk_library::pacing::cooldown_end(&source.acquire_pace(), wait, chrono::Utc::now());
+    match library
+        .extend_account_cooldown(source.plugin_key(), &req.account_id, until)
+        .await
+    {
+        Ok(()) => tracing::warn!(
+            id = %status_key(req),
+            account = %req.account_id,
+            %until,
+            "the store asked to slow down at the companion PDF; downloads on this account pause"
+        ),
+        Err(err) => tracing::warn!(
+            id = %status_key(req),
+            account = %req.account_id,
+            error = %err,
+            "the store's cool-down could not be recorded"
+        ),
+    }
 }
 
 /// Reserves what the work directory holds now, for the step `what`.
@@ -14802,6 +14846,62 @@ pub(crate) mod tests {
         assert_eq!(after.status, AcquireStatus::Acquired);
         assert_eq!(after.pdf_status, AcquireStatus::Error);
         assert_eq!(puts.load(Ordering::SeqCst), 1);
+    }
+
+    /// A store that sends the audio but throttles the companion PDF keeps
+    /// the title acquired and still pauses the account.
+    #[tokio::test]
+    async fn a_throttled_companion_pdf_beside_new_audio_pauses_the_account() {
+        let store = test_store().await;
+        // The book's account, and the same one as the fake store names it.
+        for key in ["audible", "crash-src"] {
+            store
+                .upsert_account(key, "user-1", "us", None, true, key)
+                .await
+                .unwrap();
+        }
+        let book = store
+            .upsert_book(&bookclerk_library::NewBook::minimal(
+                "B00PDFP",
+                "user-1",
+                "us",
+                "Pdf Pause",
+            ))
+            .await
+            .unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let mut req = dummy_req(&cache, None, None);
+        req.asin = "B00PDFP".into();
+        req.holding_id = Some(holding_of(&store, &book.holding_id).await);
+        req.title = "Pdf Pause".into();
+        let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let destinations = counting_destinations_with(&tmp.path().join("dest"), puts, true);
+        let wait = Duration::from_secs(1_800);
+        let source = CountingSource {
+            fetches: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            companion_pdf: Some(StorePdf::Fails(FetchedPdf::RateLimited(Some(wait)))),
+        };
+        let before = chrono::Utc::now();
+        acquire_book(&store, &destinations, req, &source)
+            .await
+            .expect("the audio is kept");
+        let after = store
+            .held_title("B00PDFP", "user-1")
+            .await
+            .unwrap()
+            .expect("the book");
+        assert_eq!(after.status, AcquireStatus::Acquired);
+        assert_eq!(after.pdf_status, AcquireStatus::Error);
+        let until = store
+            .account_pace_state(source.plugin_key(), "user-1", before)
+            .await
+            .unwrap()
+            .cooldown_until
+            .expect("the account pauses");
+        let paused = (until - before).num_seconds();
+        assert!((1_790..=1_900).contains(&paused), "{paused}");
     }
 
     #[tokio::test]

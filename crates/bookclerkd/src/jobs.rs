@@ -1101,6 +1101,7 @@ pub async fn run_acquire(
     // title.
     let mut unrecorded: std::collections::BTreeMap<(String, String), Vec<UnrecordedDownload>> =
         std::collections::BTreeMap::new();
+    let mut cooldowns = SeenCooldowns::default();
     let job_id = ctx.map(|c| c.fence.job_id.clone());
     let mut set_aside = 0u32;
     let starter = if mode.paced {
@@ -1275,6 +1276,18 @@ pub async fn run_acquire(
         loop {
             attempts += 1;
             let started_at = Utc::now();
+            // A title that was kept can still have paused the account: the
+            // store sent its audio and refused its companion PDF. A paced
+            // run waits for that as for any cool-down; this one ends.
+            if !mode.paced && !stored_only {
+                let until = library
+                    .account_pace_state(&book.plugin_key, &book.account_id, started_at)
+                    .await?
+                    .cooldown_until;
+                if let Some(until) = cooldowns.new_since_first_seen(&account_key, until) {
+                    return Err(slowed_down(&book, until, ok, matched, failed).into());
+                }
+            }
             let result = if mode.pdf_only {
                 bookclerk_acquire::acquire_pdf_only(
                     &library,
@@ -1344,12 +1357,7 @@ pub async fn run_acquire(
                     // Final: a retry of this unpaced job would ask the
                     // store again through the cool-down; only a new request
                     // from a person may.
-                    return Err(JobFailedForGood(format!(
-                        "{} asked to slow down downloads on account {} until {until}; \
-                         acquired={ok} matched={matched} failed={failed}",
-                        book.source, book.account_id
-                    ))
-                    .into());
+                    return Err(slowed_down(&book, until, ok, matched, failed).into());
                 }
                 held.insert(
                     account_key.clone(),
@@ -1835,6 +1843,41 @@ async fn wait_for_pace(
                 }
             }
         }
+    }
+}
+
+/// The final failure of an unpaced run whose store asked it to slow down.
+fn slowed_down(
+    book: &AcquireTitle,
+    until: DateTime<Utc>,
+    ok: u32,
+    matched: u32,
+    failed: u32,
+) -> JobFailedForGood {
+    JobFailedForGood(format!(
+        "{} asked to slow down downloads on account {} until {until}; \
+         acquired={ok} matched={matched} failed={failed}",
+        book.source, book.account_id
+    ))
+}
+
+/// The cool-down each account had when an unpaced run first came to it.
+///
+/// Such a run was asked for by a person and downloads through a cool-down
+/// that was already set, but not through one the store set since.
+#[derive(Debug, Default)]
+struct SeenCooldowns(std::collections::BTreeMap<(String, String), Option<DateTime<Utc>>>);
+
+impl SeenCooldowns {
+    /// The end of `account`'s cool-down when it was set or moved later after
+    /// the first call for the account; `None` otherwise.
+    fn new_since_first_seen(
+        &mut self,
+        account: &(String, String),
+        until: Option<DateTime<Utc>>,
+    ) -> Option<DateTime<Utc>> {
+        let first = *self.0.entry(account.clone()).or_insert(until);
+        until.filter(|_| until > first)
     }
 }
 
@@ -2539,6 +2582,27 @@ mod tests {
             .await
             .expect("sooner");
         assert!(sooner <= Utc::now());
+    }
+
+    /// A person's run goes through a cool-down that was there before it, and
+    /// ends at one the store sets while it runs.
+    #[test]
+    fn an_unpaced_run_ends_at_a_cooldown_set_since_it_came_to_the_account() {
+        let account = |id: &str| ("audible".to_string(), id.to_string());
+        let now = Utc::now();
+        let later = now + chrono::Duration::hours(1);
+        let mut seen = SeenCooldowns::default();
+        assert_eq!(seen.new_since_first_seen(&account("a1"), Some(now)), None);
+        assert_eq!(seen.new_since_first_seen(&account("a1"), Some(now)), None);
+        assert_eq!(seen.new_since_first_seen(&account("a2"), None), None);
+        assert_eq!(
+            seen.new_since_first_seen(&account("a1"), Some(later)),
+            Some(later)
+        );
+        assert_eq!(
+            seen.new_since_first_seen(&account("a2"), Some(now)),
+            Some(now)
+        );
     }
 
     #[test]

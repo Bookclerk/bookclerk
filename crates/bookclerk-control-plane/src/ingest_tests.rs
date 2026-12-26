@@ -509,9 +509,6 @@ async fn a_patron_holding_acquires_its_edition() {
     }
 }
 
-/// A manifest's member rows share host batches up to the database's
-/// statement and byte limits: 250 members cost three batches where the
-/// D1-era 32 rows per batch cost eight.
 /// The room for an expansion is read before the archive is walked, so an
 /// upload created in between is found when the entries are recorded.
 #[tokio::test]
@@ -569,9 +566,19 @@ async fn an_expansion_overtaken_by_another_upload_is_refused() {
             );
         }
         assert_eq!(members[2].reason.as_deref(), Some("link"), "{name}");
+        // The dropped files stop counting; the archive itself is staged.
+        assert_eq!((members[0].size, members[1].size), (10, 0), "{name}");
+        assert_eq!(
+            staged_bytes(store, owner.id).await.unwrap(),
+            1_510,
+            "{name}"
+        );
     }
 }
 
+/// A manifest's member rows share host batches up to the database's
+/// statement and byte limits: 250 members cost three batches where the
+/// D1-era 32 rows per batch cost eight.
 #[tokio::test]
 async fn a_large_manifest_writes_its_members_in_few_batches() {
     use sea_orm::PaginatorTrait;

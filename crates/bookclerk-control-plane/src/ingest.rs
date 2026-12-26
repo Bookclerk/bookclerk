@@ -1237,7 +1237,8 @@ pub async fn add_expanded_members(
 /// this counts every batch created before the entries were.
 ///
 /// Past the quota the archive and its pending entries become `failed`, with
-/// `reason`.
+/// `reason`, and the entries' sizes 0: the caller drops the files, so they
+/// stop counting at once and the next archive or upload has the room.
 ///
 /// # Arguments
 ///
@@ -1264,21 +1265,29 @@ pub async fn keep_expansion_within(
     if staged_bytes(store, user_id).await? <= max_staged {
         return Ok(true);
     }
-    let failed: Vec<OutcomeUpdate> = batch_members(store, id)
-        .await?
-        .into_iter()
-        .filter(|member| {
-            member.member_no == parent_no
-                || (member.parent_no == Some(parent_no) && member.outcome == MemberOutcome::Pending)
-        })
-        .map(|member| OutcomeUpdate {
-            member_no: member.member_no,
-            outcome: MemberOutcome::Failed,
-            reason: Some(reason.to_string()),
-            edition_id: None,
-        })
-        .collect();
-    set_member_outcomes(store, id, &failed).await?;
+    let now = stamp(Utc::now());
+    let parent = member_int(parent_no);
+    store
+        .execute_host_batch(batch::request(
+            &format!("ingest-over-quota-{id}-{parent_no}"),
+            vec![batch::exec(
+                "UPDATE ingest_members SET outcome = 'failed', reason = ?, updated_at = ?, \
+                 size = CASE WHEN member_no = ? THEN size ELSE 0 END \
+                 WHERE batch_id = ? \
+                 AND (member_no = ? OR (parent_no = ? AND outcome = 'pending')) \
+                 AND EXISTS (SELECT 1 FROM ingest_batches WHERE id = ? AND state = 'running')",
+                vec![
+                    text(&short_reason(reason)),
+                    text(&now),
+                    parent.clone(),
+                    text(id.as_str()),
+                    parent.clone(),
+                    parent,
+                    text(id.as_str()),
+                ],
+            )],
+        ))
+        .await?;
     Ok(false)
 }
 
