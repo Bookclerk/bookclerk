@@ -5,6 +5,8 @@
 // Test code: a broken invariant panics.
 #![allow(clippy::missing_panics_doc, clippy::expect_used, clippy::unwrap_used)]
 
+use bookclerk_plugin_source_audible::{check_wvd, OwnDevice, OWN_DEVICE_SETTING};
+
 #[path = "../../../../../fuzz/oracles/audible_decrypt.rs"]
 mod oracle;
 
@@ -25,7 +27,10 @@ fn fuzz_corpus_widevine_device_holds_its_invariants() {
             continue;
         }
         widevine_device::check(&bytes);
-        if bookclerk_plugin_source_audible::check_wvd(&bytes).is_ok() {
+        let own = std::str::from_utf8(&bytes).ok().and_then(|text| {
+            OwnDevice::from_secrets(&serde_json::json!({ OWN_DEVICE_SETTING: text }))
+        });
+        if own.is_some_and(|own| own.check().is_ok()) || check_wvd(&bytes).is_ok() {
             accepted.push(path.file_name().unwrap().to_str().unwrap().to_string());
         }
     }
@@ -34,6 +39,8 @@ fn fuzz_corpus_widevine_device_holds_its_invariants() {
         "v2_android_l3",
         "v1_with_vmp_tail",
         "chrome_empty_client_id",
+        "setting_one_line",
+        "setting_wrapped",
     ] {
         assert!(accepted.iter().any(|seed| seed == name), "refused {name}");
     }
