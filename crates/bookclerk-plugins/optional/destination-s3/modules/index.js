@@ -8,6 +8,7 @@ import {
 // src/destination.ts
 import {
   FEATURE_SCALAR_LIMITS,
+  FEATURE_STORAGE_DELETE_IF_MATCH,
   FEATURE_STREAMS,
   ObjectStoreDestination,
   PluginError as PluginError5,
@@ -1613,6 +1614,10 @@ function virtualHostable(bucket) {
 function refusedPrecondition(reply) {
   return reply.status === 412 || reply.status === 409;
 }
+function inconclusive(reply) {
+  const { status } = reply;
+  return status === 401 || status === 403 || status === 429 || status >= 500 && status !== 501;
+}
 var BucketStore = class {
   /** Copies run on the service. */
   serverCopy = true;
@@ -1641,6 +1646,10 @@ var BucketStore = class {
   #probeConditions;
   /** The probe's answer, once asked. */
   #conditionsHold = null;
+  /** Whether a delete's `If-Match` needs its own probe first. */
+  #probeDeletes;
+  /** The delete probe's answer, once asked. */
+  #deletesHold = null;
   /** What the store runs on. */
   #runtime;
   /**
@@ -1685,6 +1694,7 @@ var BucketStore = class {
     this.#region = settings.region ?? "auto";
     this.#label = label;
     this.#probeConditions = settings.conditions === "probe";
+    this.#probeDeletes = settings.deleteConditions !== "enforced";
     this.#runtime = runtime;
     this.bucket = bucket;
     this.prefix = prefix;
@@ -2660,11 +2670,112 @@ var BucketStore = class {
     await this.#deleteFull(full);
     await this.#dropSidecars(full);
   }
+  /**
+   * Removes the object at `key` only while it still has `etag`, with the
+   * condition sent on the `DeleteObject` itself, so an object written at any
+   * moment before the removal is kept.
+   *
+   * An object that is already gone counts as removed: a retried request may
+   * find that its first try succeeded. In a versioned bucket the condition
+   * applies to the current version and the delete adds a delete marker, so
+   * no older version comes back into view.
+   *
+   * @param key - The host key.
+   * @param etag - The ETag a listing or probe reported.
+   * @returns Resolves once that version is gone.
+   * @throws {PluginError} `conflict` when the object changed (it is kept),
+   *   `unsupported` when the service does not enforce the condition (nothing
+   *   is sent to the object), `invalid_params` for a value that is not one
+   *   ETag.
+   */
+  async deleteIfMatch(key, etag) {
+    const full = this.#full(key);
+    const wanted = quoted(etag);
+    if (!/^"[\x21\x23-\x7e]+"$/.test(wanted)) {
+      throw fail("invalid_params", `${key}: not an ETag`);
+    }
+    if (!await this.#deletesEnforced()) {
+      throw fail(
+        "unsupported",
+        `this ${this.#label} service does not enforce If-Match on DeleteObject, so ${key} was kept`
+      );
+    }
+    const reply = await this.#send({
+      method: "DELETE",
+      key: full,
+      headers: { "if-match": wanted },
+      retry: true,
+      what: "delete"
+    });
+    if (reply.ok) {
+      await discard(reply.body);
+    } else {
+      const refusal = await this.#failure(reply, "delete", key);
+      const settled = reply.status === 412 || reply.status === 409 || refusal.code === "not_found";
+      if (!settled) throw refusal;
+      if (await this.head(key) !== null) {
+        throw fail("conflict", `${key} changed since it was read; it was kept`);
+      }
+    }
+    if (!isSidecar(full)) {
+      await this.#deleteFull(sidecarKey(full, wanted)).catch(() => void 0);
+    }
+  }
+  /**
+   * Whether the service refuses a delete whose `If-Match` fails: always for
+   * a store built with `deleteConditions: "enforced"`, otherwise as the
+   * probe found, asked once per store.
+   *
+   * @returns `true` when a version-checked delete may go to the service.
+   */
+  #deletesEnforced() {
+    if (!this.#probeDeletes) return Promise.resolve(true);
+    this.#deletesHold ??= this.#probeDelete().catch((err) => {
+      this.#deletesHold = null;
+      throw err;
+    });
+    return this.#deletesHold;
+  }
+  /**
+   * Checks on a scratch object that `DeleteObject` keeps an object whose
+   * ETag differs from `If-Match` and removes one whose ETag matches.
+   *
+   * @returns `true` when it did both.
+   * @throws {PluginError} When the scratch object cannot be written or read,
+   *   or a delete failed for a reason unrelated to its condition.
+   */
+  async #probeDelete() {
+    const full = this.#full(`.bookclerk-probe/delete-${crypto.randomUUID()}`);
+    const send = (method, more = {}) => this.#send({ method, key: full, retry: false, what: "probe", ...more });
+    const exists = async () => {
+      const reply = await send("HEAD", { retry: true });
+      if (reply.status !== 404 && !reply.ok) throw await this.#failure(reply, "probe");
+      await discard(reply.body);
+      return reply.ok;
+    };
+    const created = await send("PUT", { body: new TextEncoder().encode("probe") });
+    if (!created.ok) throw await this.#failure(created, "probe");
+    try {
+      const etag = this.#etagOf(created, "probe");
+      await discard(created.body);
+      const mismatched = await send("DELETE", { headers: { "if-match": PROBE_MISMATCH } });
+      if (inconclusive(mismatched)) throw await this.#failure(mismatched, "probe");
+      await discard(mismatched.body);
+      if (!refusedPrecondition(mismatched) || !await exists()) return false;
+      const matched = await send("DELETE", { headers: { "if-match": etag } });
+      if (inconclusive(matched)) throw await this.#failure(matched, "probe");
+      await discard(matched.body);
+      return matched.ok && !await exists();
+    } finally {
+      await this.#deleteFull(full).catch(() => void 0);
+    }
+  }
 };
 
 // src/destination.ts
 var RPC_FEATURES = [
   FEATURE_SCALAR_LIMITS,
+  FEATURE_STORAGE_DELETE_IF_MATCH,
   FEATURE_STREAMS,
   ...ObjectStoreDestination.features({ conditionalWrites: "atomic" }, { changes: true })
 ];
@@ -2732,6 +2843,7 @@ function destinationFrom(env, fetcher = isolateFetch) {
         // Amazon S3 enforces write conditions; a compatible store is
         // checked first, since some accept the headers and ignore them.
         conditions: endpoint.custom ? "probe" : "enforced",
+        deleteConditions: endpoint.custom ? "probe" : "enforced",
         label: "S3",
         allowHttp: endpoint.custom
       },
@@ -2792,6 +2904,10 @@ var Storage = class extends StorageEntrypoint {
   /** @inheritDoc */
   delete(key) {
     return this.#dest.delete(key);
+  }
+  /** @inheritDoc */
+  deleteIfMatch(key, etag) {
+    return this.#dest.deleteIfMatch(key, etag);
   }
   /** @inheritDoc */
   commit(key, commitToken) {

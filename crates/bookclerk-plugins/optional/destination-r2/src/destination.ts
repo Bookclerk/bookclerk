@@ -8,6 +8,7 @@
 
 import {
   FEATURE_SCALAR_LIMITS,
+  FEATURE_STORAGE_DELETE_IF_MATCH,
   FEATURE_STREAMS,
   ObjectStoreDestination,
   PluginError,
@@ -21,9 +22,14 @@ import { CloudflareQueue, isApiToken, isHexId } from "./queue.ts";
 import { parseR2Event } from "./r2-events.ts";
 import { BucketStore, normalizePrefix, type Fetcher } from "@bookclerk/bucket-store/store";
 
-/** What every R2 destination does natively, whatever its settings. */
+/**
+ * What every R2 destination does natively, whatever its settings. The
+ * version-checked delete answers `unsupported` while R2 does not enforce
+ * `If-Match` on `DeleteObject`.
+ */
 export const RPC_FEATURES: string[] = [
   FEATURE_SCALAR_LIMITS,
+  FEATURE_STORAGE_DELETE_IF_MATCH,
   FEATURE_STREAMS,
   ...ObjectStoreDestination.features({ conditionalWrites: "atomic" }, { changes: true }),
 ];
@@ -98,6 +104,10 @@ export function destinationFrom(env: Env, fetcher: Fetcher = isolateFetch): Obje
         bucket,
         prefix,
         credentials: { accessKeyId, secretAccessKey },
+        // R2 enforces write conditions but documents no conditional delete,
+        // so the store checks before it trusts one.
+        conditions: "enforced",
+        deleteConditions: "probe",
         label: "R2",
       },
       { fetch: fetcher },

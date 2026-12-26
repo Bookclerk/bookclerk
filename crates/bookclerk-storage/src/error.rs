@@ -40,6 +40,11 @@ pub enum StorageError {
     #[error("conflict: {0}")]
     Conflict(String),
 
+    /// This backend, as configured, cannot do the operation at all; nothing
+    /// was changed. Asking again gives the same answer.
+    #[error("not supported by this storage: {0}")]
+    Unsupported(String),
+
     /// List cursor is missing, stale, or not from this backend.
     #[error("invalid cursor: {0}")]
     InvalidCursor(String),

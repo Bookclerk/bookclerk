@@ -220,6 +220,7 @@ fn guest_error(err: StorageError) -> PluginError {
         other @ (StorageError::Io(_)
         | StorageError::S3(_)
         | StorageError::Remote(_)
+        | StorageError::Unsupported(_)
         | StorageError::Other(_)) => {
             tracing::warn!(error = %other, "bucket binding storage call failed");
             PluginError::unavailable("the storage destination failed")
