@@ -11,8 +11,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use bookclerk_model_pack::{
-    encode_rows, Element, GraphSpec, LanguageTag, PackFile, PackFileName, PackManifest, Pooling,
-    RowPackSpec, TableSpec, TokenizerSpec, PACK_FORMAT,
+    encode_rows, Element, FeatureSpec, GraphSpec, LanguageTag, ModelDescription, ModelKind,
+    PackFile, PackFileName, PackManifest, Pooling, RowPackSpec, SpeechArchitecture, SpeechManifest,
+    TableSpec, TdtDecoderSpec, TdtEncoderSpec, TokenizerSpec, PACK_FORMAT, SPEECH_FORMAT,
 };
 
 #[path = "../../../fuzz/oracles/model_pack.rs"]
@@ -98,6 +99,56 @@ fn description() -> PackManifest {
     }
 }
 
+/// A speech model description shaped like Parakeet TDT's, with a short
+/// vocabulary.
+fn speech_description() -> SpeechManifest {
+    SpeechManifest {
+        format: SPEECH_FORMAT,
+        kind: ModelKind::Speech,
+        model_id: "parakeet-tdt-v3".into(),
+        languages: ["de", "en", "pt-br"]
+            .into_iter()
+            .map(|tag| LanguageTag::try_from(tag.to_owned()).expect("tag"))
+            .collect(),
+        max_audio_ms: 60_000,
+        word_times: true,
+        features: FeatureSpec {
+            mel_bins: 128,
+            fft_samples: 512,
+            window_samples: 400,
+            hop_samples: 160,
+            preemphasis_milli: 970,
+        },
+        architecture: SpeechArchitecture::Tdt {
+            encoder: TdtEncoderSpec {
+                model: file("encoder.onnx"),
+                features_input: "audio_signal".into(),
+                length_input: "length".into(),
+                output: "outputs".into(),
+                width: 1024,
+                stride: 8,
+            },
+            decoder: TdtDecoderSpec {
+                model: file("decoder.onnx"),
+                frame_input: "encoder_outputs".into(),
+                token_input: "targets".into(),
+                token_length_input: "target_length".into(),
+                state_inputs: ["input_states_1".into(), "input_states_2".into()],
+                output: "outputs".into(),
+                state_outputs: ["output_states_1".into(), "output_states_2".into()],
+                state_layers: 2,
+                state_width: 640,
+                durations: vec![0, 1, 2, 3, 4],
+                max_symbols_per_frame: 10,
+            },
+        },
+        vocabulary: ["<unk>", "\u{2581}the", "s", ".", "\u{2581}Stra\u{df}e"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+    }
+}
+
 /// A seed read as a description: the selector byte, then the JSON.
 fn as_description(json: &[u8]) -> Vec<u8> {
     let mut seed = vec![0u8];
@@ -130,6 +181,8 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
     if let Some(last) = bad_row.last_mut() {
         *last ^= 1;
     }
+    let speech = String::from_utf8(speech_description().to_json().expect("json")).expect("utf-8");
+    let speech_seed = |text: String| as_description(text.as_bytes());
     let row = [7u8; 200];
     let several: Vec<(u32, &[u8])> = (0..45).map(|id| (id * 3, &row[..])).collect();
     let blocks = encode_rows(200, &several).expect("pack");
@@ -158,6 +211,62 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
         (
             "description_cut.json",
             as_description(&json[..json.len() / 2]),
+        ),
+        ("speech.json", speech_seed(speech.clone())),
+        (
+            "speech_parent_path.json",
+            speech_seed(speech.replace("encoder.onnx", "../encoder.onnx")),
+        ),
+        (
+            "speech_file_twice.json",
+            speech_seed(speech.replace("decoder.onnx", "encoder.onnx")),
+        ),
+        (
+            "speech_own_name.json",
+            speech_seed(speech.replace("decoder.onnx", "model.json")),
+        ),
+        (
+            "speech_unknown_kind.json",
+            speech_seed(speech.replace("\"speech\"", "\"vision\"")),
+        ),
+        (
+            "speech_format_2.json",
+            speech_seed(speech.replace("\"format\": 1", "\"format\": 2")),
+        ),
+        (
+            "speech_languages_unordered.json",
+            speech_seed(speech.replace("\"de\"", "\"zz\"")),
+        ),
+        (
+            "speech_window_over_fft.json",
+            speech_seed(speech.replace("\"window_samples\": 400", "\"window_samples\": 513")),
+        ),
+        (
+            "speech_fft_not_power.json",
+            speech_seed(speech.replace("\"fft_samples\": 512", "\"fft_samples\": 500")),
+        ),
+        (
+            "speech_state_named_twice.json",
+            speech_seed(speech.replace("input_states_2", "input_states_1")),
+        ),
+        (
+            "speech_control_piece.json",
+            speech_seed(speech.replace("\"s\"", "\"s\\n\"")),
+        ),
+        (
+            "speech_no_durations.json",
+            speech_seed(speech.replace(
+                "0,\n        1,\n        2,\n        3,\n        4\n      ",
+                "",
+            )),
+        ),
+        (
+            "speech_architecture_unknown.json",
+            speech_seed(speech.replace("\"tdt\"", "\"ctc\"")),
+        ),
+        (
+            "speech_cut.json",
+            as_description(&speech.as_bytes()[..speech.len() / 2]),
         ),
         ("rows.bin", as_rows(3, &pack)),
         (
@@ -194,7 +303,7 @@ fn generated_seeds_are_current() {
 
 #[test]
 fn fuzz_corpus_model_pack_holds_invariants() {
-    let (mut descriptions, mut packs) = (0, 0);
+    let (mut descriptions, mut speech, mut packs) = (0, 0, 0);
     for path in corpus_files() {
         let data = std::fs::read(&path).expect("read");
         oracle::check(&data);
@@ -202,14 +311,21 @@ fn fuzz_corpus_model_pack_holds_invariants() {
             continue;
         };
         if *kind == 0 {
-            descriptions += usize::from(PackManifest::parse(rest).is_ok());
+            match ModelDescription::parse(rest) {
+                Ok(ModelDescription::Embedding(_)) => descriptions += 1,
+                Ok(ModelDescription::Speech(_)) => speech += 1,
+                Err(_) => {}
+            }
         } else {
             packs += usize::from(oracle::index(rest, usize::from(*kind)).is_ok());
         }
     }
     // The whole files in the corpus exercise the success invariants.
     assert!(
-        descriptions >= 1 && packs >= 2,
-        "{descriptions} descriptions, {packs} packs read"
+        descriptions >= 1 && speech >= 1 && packs >= 2,
+        "{descriptions} descriptions, {speech} speech descriptions, {packs} packs read"
     );
+    // Each broken speech seed is refused, so the corpus holds exactly the
+    // whole descriptions.
+    assert_eq!((descriptions, speech), (1, 1));
 }

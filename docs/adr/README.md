@@ -138,6 +138,8 @@ a later change supersedes one, its **Status** says so.
   books, downloads and holdings and asks for downloads through
   `env.LIBRARY`, and searches the stores and reads recommendations through
   `env.DISCOVER`.
+- [Open stores](open-stores.md): a store whose titles are free needs no
+  accounts, and a patron adds them one at a time.
 - [Sealed values](sealed-values.md): a sealed secret opens only in the row
   it was stored in, and older formats are refused.
 - [Plugin host values](plugin-host-values.md): a plugin reads host

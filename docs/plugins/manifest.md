@@ -205,7 +205,7 @@ credentials = "shareable"   # or "single_keeper" (the default)
 
 - `shareable`: the store's token is not refreshed or rotated, or several
   copies may refresh it on their own. Libro.fm, Chirp and GraphicAudio
-  declare it.
+  declare it, and so does LibriVox, which has no sign-in.
 - `single_keeper` (the default, also when the key is left out): one place
   keeps and refreshes the sign-in, so a copy refreshing on its own would
   break it. Audible is a single keeper. A branch keeps such an account for
