@@ -157,6 +157,28 @@ async function witnessed(db: D1Database, subjects: readonly string[]): Promise<W
 }
 
 /**
+ * The prints a print now shares a subject with. Read after the print's
+ * witnesses are written, not from what was known before: of two uploads
+ * that arrive together, the one that writes second then sees the first.
+ *
+ * @param db - The intake database.
+ * @param digest - The print's digest.
+ * @param subjects - The subjects the print may have joined.
+ * @returns Digests of the other prints of those subjects that hold it.
+ */
+async function peers(
+  db: D1Database,
+  digest: string,
+  subjects: readonly string[],
+): Promise<string[]> {
+  const others = new Set<string>();
+  for (const prints of (await witnessed(db, subjects)).values())
+    if (prints.has(digest)) for (const other of prints.keys()) others.add(other);
+  others.delete(digest);
+  return [...others];
+}
+
+/**
  * Adds one witness to what is known.
  *
  * @param known - Who has witnessed which print, changed in place.
@@ -285,8 +307,8 @@ export async function answerOffers(
   const known = await witnessed(db, offers.flatMap(offerSubjects));
 
   const writes: D1PreparedStatement[] = [];
-  // Held prints that joined a subject, each with that subject's other prints.
-  const joined = new Map<string, Set<string>>();
+  // Held prints that joined a subject, each with the subjects it joined.
+  const joined = new Map<string, string[]>();
   // The asks to write, one per digest however many offers name it.
   const asks = new Map<string, Offer>();
   const answers = offers.map((offer): OfferAnswer => {
@@ -294,11 +316,10 @@ export async function answerOffers(
     const { open, mine } = openSubjects(known, keyId, offer.digest, subjects);
     if (open.length === 0) return mine > 0 ? "counted" : "full";
     if (held.has(offer.digest)) {
-      let others = joined.get(offer.digest);
-      if (others === undefined) joined.set(offer.digest, (others = new Set()));
+      let into = joined.get(offer.digest);
+      if (into === undefined) joined.set(offer.digest, (into = []));
       for (const subject of open) {
-        for (const other of known.get(subject)?.keys() ?? [])
-          if (other !== offer.digest) others.add(other);
+        into.push(subject);
         note(known, subject, offer.digest, keyId);
         writes.push(witnessStatement(db, subject, offer.digest, keyId, offer.durationMs, now));
       }
@@ -330,13 +351,13 @@ export async function answerOffers(
         ),
     );
   if (writes.length > 0) await db.batch(writes);
-  for (const [digest, others] of joined) {
+  for (const [digest, into] of joined) {
     const load = async (): Promise<Uint32Array | undefined> => {
       const bytes = await bucket.get(inboxKey(digest));
       const parsed = bytes === undefined ? undefined : parsePrint(bytes);
       return parsed?.ok === true ? parsed.hashes : undefined;
     };
-    await compare(db, bucket, digest, held.get(digest) ?? 0, load, [...others]);
+    await compare(db, bucket, digest, held.get(digest) ?? 0, load, await peers(db, digest, into));
   }
   return answers;
 }
@@ -386,10 +407,6 @@ export async function takePrint(
   const known = await witnessed(db, subjects);
   const { open } = openSubjects(known, keyId, digest, subjects);
 
-  const others = new Set<string>();
-  for (const subject of open)
-    for (const other of known.get(subject)?.keys() ?? []) if (other !== digest) others.add(other);
-
   const stored = await db
     .prepare("SELECT 1 AS held FROM fingerprint_prints WHERE digest = ?")
     .bind(digest)
@@ -409,7 +426,14 @@ export async function takePrint(
       ...open.map((subject) => witnessStatement(db, subject, digest, keyId, ask.duration_ms, now)),
     );
   await db.batch(writes);
-  await compare(db, bucket, digest, hashes.length, async () => hashes, [...others]);
+  await compare(
+    db,
+    bucket,
+    digest,
+    hashes.length,
+    async () => hashes,
+    await peers(db, digest, open),
+  );
   return true;
 }
 

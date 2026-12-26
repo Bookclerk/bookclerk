@@ -419,6 +419,24 @@ describe("intake store", () => {
     assert.ok(!kept.some((row) => row["digest"] === fourth.digest));
   });
 
+  it("compares two uploads that race into the same subject", async () => {
+    const inner = memoryBucket();
+    const first = await randomPrint(60);
+    const twin = await twinOf(first);
+    await answerOffers(db, inner, "a", [offerOf(first, "800")], NOW);
+    await answerOffers(db, inner, "b", [offerOf(twin, "800")], NOW);
+    // The twin lands whole after the first has read an empty subject.
+    const racing: typeof inner = {
+      ...inner,
+      put: async (key, bytes) => {
+        await takePrint(db, inner, "b", twin.digest, twin.body, twin.hashes, NOW);
+        await inner.put(key, bytes);
+      },
+    };
+    await takePrint(db, racing, "a", first.digest, first.body, first.hashes, NOW);
+    assert.deepEqual(await rows(db, "SELECT same FROM fingerprint_comparisons"), [{ same: 1 }]);
+  });
+
   it("answers each offer of a batch, also when they repeat", async () => {
     const bucket = memoryBucket();
     const held = await randomPrint(30);
