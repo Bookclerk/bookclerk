@@ -21,6 +21,7 @@ mod atomic_replace;
 mod auth_password;
 mod cache_settings;
 mod cookie_flags;
+mod cookie_write;
 mod database;
 mod desktop;
 mod diagnostics;
@@ -72,6 +73,9 @@ pub use cache_settings::{
     MIN_CACHE_BUDGET_BYTES,
 };
 pub use cookie_flags::{cookie_secure_suffix, oidc_transaction_cookie_flags, session_cookie_flags};
+pub use cookie_write::{
+    cookie_write_exempt, CookieWrite, OPERATOR_SESSION_COOKIE, PORTAL_SESSION_COOKIE,
+};
 pub use database::{
     resolve_postgres_url, ConnectedPostgresUrl, DatabaseConfig, DatabasePluginKind,
     DatabasePostgresConfig, DatabaseSqliteConfig, PostgresConnectionsConfig,

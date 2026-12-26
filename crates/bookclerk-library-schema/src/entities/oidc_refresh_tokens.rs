@@ -1,4 +1,4 @@
-//! SeaORM entity for the `oidc_refresh_tokens` — refresh tokens bound to a User.
+//! SeaORM entity for the `oidc_refresh_tokens` — one refresh grant of a user to a client.
 
 use sea_orm::entity::prelude::*;
 
@@ -9,13 +9,18 @@ pub struct Model {
     /// Surrogate primary key assigned by the database.
     #[sea_orm(primary_key)]
     pub id: i64,
-    /// SHA-256 hex digest of the opaque token (plaintext never stored).
+    /// SHA-256 hex digest of the grant id every token of this grant shares.
     #[sea_orm(unique)]
+    pub grant_hash: String,
+    /// SHA-256 hex digest of the one token valid now; each use replaces it.
     pub token_hash: String,
     /// Registered OIDC client_id.
     pub client_id: String,
     /// Linked first-party [`users::Model`](super::users::Model) row id, when claimed.
     pub user_id: i64,
+    /// The `portal_sessions` row it was approved in, so ending that session
+    /// ends it; NULL when it follows no session.
+    pub session_id: Option<i64>,
     /// OAuth scope string granted to the client.
     pub scope: String,
     /// RFC 3339 expiry for the ticket, session, or code.

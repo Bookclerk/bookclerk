@@ -1993,10 +1993,10 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
             }),
     );
 
-    // CSRF for cookie-authenticated mutating /api/* (after routes registered).
+    // CSRF for cookie-authenticated mutating requests (after routes registered).
     app = app.layer(middleware::from_fn_with_state(
         state,
-        crate::csrf::require_csrf_for_cookie_api,
+        crate::csrf::require_csrf_for_cookies,
     ));
     // A library card is taken out of every request before routing
     // and put back only for the routes that admit it.
@@ -7228,7 +7228,10 @@ async fn legacy_status(state: State<Arc<AppState>>) -> Result<Json<StatusRespons
     operation_id = "legacy_scan",
     request_body = Option<ScanRequest>,
     responses(
-        (status = 200, description = "The scan jobs were accepted; see `POST /api/library/scan` for the other answers.", body = ScanPlanResponse, example = json!({"ok": true, "message": "scan job scan-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f accepted", "job_id": "scan-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f", "job_ids": ["scan-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f"]})),
+        (status = 200, description = "The scan jobs were accepted; see `POST /api/library/scan` for what each answer means.", body = ScanPlanResponse, example = json!({"ok": true, "message": "scan job scan-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f accepted", "job_id": "scan-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f", "job_ids": ["scan-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f"]})),
+        (status = 409, description = "A scan is already pending or running, or no node can run it.", body = PlanConflict, examples(("duplicate" = (summary = "Every planned job is already pending or running", value = json!({"ok": false, "message": "scan already pending or running", "job_id": "scan-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f", "job_ids": ["scan-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f"], "error": "conflict"}))), ("unroutable" = (summary = "No node runs every plugin instance the job requires", value = json!({"ok": false, "message": "no node runs all of the plugin instances this scan job requires (3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b, 8c1d2e3f-4a5b-4c6d-9e7f-0a1b2c3d4e5f); deploy them to a common node", "job_id": "", "error": "unroutable"}))))),
+        (status = 429, description = "The job queue is full.", body = ScanPlanResponse, example = json!({"ok": false, "message": "job queue is full", "job_id": "", "job_ids": [], "error": "queue_full"})),
+        (status = 500, description = "The jobs could not be queued.", body = ActionResponse, example = json!({"ok": false, "message": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection", "job_id": "", "error": "internal_error"})),
     ),
 )]
 #[deprecated(note = "legacy root alias; call the `/api/...` route instead")]
@@ -7247,7 +7250,10 @@ async fn legacy_scan(
     operation_id = "legacy_acquire",
     request_body = Option<AcquireRequestBody>,
     responses(
-        (status = 200, description = "The acquire jobs were accepted; see `POST /api/library/acquire` for the other answers.", body = ActionResponse, example = json!({"ok": true, "message": "acquire job acquire-3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b accepted", "job_id": "acquire-3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b"})),
+        (status = 200, description = "The acquire jobs were accepted; see `POST /api/library/acquire` for what each answer means.", body = ActionResponse, example = json!({"ok": true, "message": "acquire job acquire-3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b accepted", "job_id": "acquire-3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b"})),
+        (status = 409, description = "The same acquire is already pending or running, or no node can run it.", body = PlanConflict, examples(("duplicate" = (summary = "Every planned job is already pending or running", value = json!({"ok": false, "message": "acquire already pending or running", "job_id": "acquire-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f", "job_ids": ["acquire-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f"], "error": "conflict"}))), ("unroutable" = (summary = "No node runs every plugin instance the job requires", value = json!({"ok": false, "message": "no node runs all of the plugin instances this acquire job requires (3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b, 8c1d2e3f-4a5b-4c6d-9e7f-0a1b2c3d4e5f); deploy them to a common node", "job_id": "", "error": "unroutable"}))))),
+        (status = 429, description = "The job queue is full.", body = ScanPlanResponse, example = json!({"ok": false, "message": "job queue is full", "job_id": "", "job_ids": [], "error": "queue_full"})),
+        (status = 500, description = "The jobs could not be queued.", body = ActionResponse, example = json!({"ok": false, "message": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection", "job_id": "", "error": "internal_error"})),
     ),
 )]
 #[deprecated(note = "legacy root alias; call the `/api/...` route instead")]

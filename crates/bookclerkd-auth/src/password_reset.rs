@@ -155,8 +155,8 @@ pub(crate) struct PasswordResetRecoveryBody {
         max_length = 64
     )]
     token: String,
-    /// The password the recovery sets when it completes: 1 to 1024 bytes
-    /// after trimming.
+    /// The password the recovery sets when it completes: at least 8
+    /// characters and at most 1024 bytes, not blank. Used exactly as sent.
     #[schema(example = "new horse battery staple")]
     password: String,
 }
@@ -216,7 +216,8 @@ pub(crate) struct PasswordResetFinishBody {
     /// The token from the link: 64 lowercase hex characters.
     #[schema(example = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")]
     token: String,
-    /// The new password: 1 to 1024 bytes after trimming.
+    /// The new password: at least 8 characters and at most 1024 bytes, not
+    /// blank. Used exactly as sent.
     #[schema(example = "new horse battery staple")]
     password: String,
     /// Six-digit authenticator code, when the link asks for `totp`.
@@ -625,7 +626,7 @@ fn factor_misfit(required: ResetFactor, sent: &ResetSecondFactor) -> Option<Resp
     request_body = PasswordResetFinishBody,
     responses(
         (status = 200, description = "The password is set and every session signed out.", body = PasswordResetDone),
-        (status = 400, description = "`bad_request` when the body is malformed, the password is blank or longer than 1024 bytes, or a second factor is sent for an account without one; `invalid_link` when the link is unknown, used, expired, for an address the account no longer has verified, or for a disabled account.", body = crate::http_error::ErrorJson, example = json!({"error": "invalid_link", "message": "This reset link is invalid or has expired. Ask for a new one.", "status": 400})),
+        (status = 400, description = "`bad_request` when the body is malformed, the password is blank, shorter than 8 characters or longer than 1024 bytes, or a second factor is sent for an account without one; `invalid_link` when the link is unknown, used, expired, for an address the account no longer has verified, or for a disabled account.", body = crate::http_error::ErrorJson, example = json!({"error": "invalid_link", "message": "This reset link is invalid or has expired. Ask for a new one.", "status": 400})),
         (status = 401, description = "The account's second factor is missing (`second_factor_required`) or wrong (`invalid_code`).", body = crate::http_error::ErrorJson, example = json!({"error": "second_factor_required", "message": "Enter the code from your authenticator app.", "status": 401})),
         (status = 415, description = "The body is not sent as `application/json`.", body = crate::http_error::ErrorJson),
         (status = 429, description = "Too many failed attempts from this client, or too many wrong codes for this account; retry after `Retry-After` seconds.", body = crate::auth::LoginThrottled, headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), example = json!({"error": "too_many_requests", "message": "Too many failed login attempts. Try again in 45 seconds.", "status": 429, "retry_after_secs": 45})),
@@ -838,7 +839,7 @@ pub async fn post_password_reset_finish(
     request_body = PasswordResetRecoveryBody,
     responses(
         (status = 202, description = "The recovery started.", body = PasswordResetRecoveryStarted),
-        (status = 400, description = "`bad_request` when the body is malformed, the password is blank or longer than 1024 bytes, or the account has no second factor to recover (finish the reset instead); `invalid_link` when the link is unknown, used, expired, for an address the account no longer has verified, or for a disabled account.", body = crate::http_error::ErrorJson, example = json!({"error": "invalid_link", "message": "This reset link is invalid or has expired. Ask for a new one.", "status": 400})),
+        (status = 400, description = "`bad_request` when the body is malformed, the password is blank, shorter than 8 characters or longer than 1024 bytes, or the account has no second factor to recover (finish the reset instead); `invalid_link` when the link is unknown, used, expired, for an address the account no longer has verified, or for a disabled account.", body = crate::http_error::ErrorJson, example = json!({"error": "invalid_link", "message": "This reset link is invalid or has expired. Ask for a new one.", "status": 400})),
         (status = 415, description = "The body is not sent as `application/json`.", body = crate::http_error::ErrorJson),
         (status = 429, description = "Too many failed attempts from this client; retry after `Retry-After` seconds.", body = crate::auth::LoginThrottled, headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), example = json!({"error": "too_many_requests", "message": "Too many failed login attempts. Try again in 45 seconds.", "status": 429, "retry_after_secs": 45})),
         (status = 500, description = "The password could not be hashed, or the library could not be read or written.", body = crate::http_error::ErrorJson),

@@ -172,15 +172,13 @@ export function LoginPage({
     e.preventDefault();
     setBusy(true);
     setError(null);
-    const nextPassword = claimPassword.trim();
-    const confirm = claimPasswordConfirm.trim();
-    if (nextPassword && nextPassword !== confirm) {
+    if (claimPassword && claimPassword !== claimPasswordConfirm) {
       setError("Passwords do not match.");
       setBusy(false);
       return;
     }
     try {
-      await portalRedeem(ticket.trim(), nextPassword || undefined);
+      await portalRedeem(ticket.trim(), claimPassword || undefined);
       await finishPortal();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Invalid or expired ticket.");

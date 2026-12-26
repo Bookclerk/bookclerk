@@ -247,7 +247,7 @@ async fn elevate_requires_owner_session() {
 }
 
 #[tokio::test]
-async fn elevate_owner_redirects_with_prompt_login() {
+async fn elevate_refuses_a_provider_that_cannot_step_up() {
     use bookclerk_library::{hash_token, UserRole};
     use chrono::{Duration as ChronoDuration, Utc};
     use uuid::Uuid;
@@ -285,17 +285,10 @@ async fn elevate_owner_redirects_with_prompt_login() {
         )
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::TEMPORARY_REDIRECT);
-    let loc = res
-        .headers()
-        .get(axum::http::header::LOCATION)
-        .unwrap()
-        .to_str()
-        .unwrap();
-    assert!(loc.contains("prompt=login"), "{loc}");
-    assert!(
-        loc.starts_with("https://github.com/login/oauth/authorize?"),
-        "{loc}"
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        res.headers()[axum::http::header::LOCATION],
+        "/settings?sso_error=reauth"
     );
 }
 
@@ -1916,4 +1909,149 @@ async fn mock_oidc_rejects_unverified_email_link() {
         identities.iter().all(|p| !p.provider.starts_with("oidc:")),
         "{identities:?}"
     );
+}
+
+/// Runs a whole provider step-up for a linked Owner, with `claims` merged
+/// into the ID token, and returns the authorize URL and where the callback
+/// sent the browser, with the cookies it set.
+async fn step_up(claims: Value) -> (url::Url, String, String) {
+    use bookclerk_library::UserRole;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let idp = MockServer::start().await;
+    let issuer = idp.uri();
+    for (at, body) in [
+        ("/.well-known/openid-configuration", discovery_doc(&issuer)),
+        ("/jwks", crate::oidc_verify::test_jwks_json()),
+        ("/userinfo", serde_json::json!({ "sub": "owner-sub" })),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(at))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&idp)
+            .await;
+    }
+    let provider = OidcProviderConfig {
+        id: "corp".into(),
+        name: "Corp".into(),
+        issuer: Some(issuer.clone()),
+        client_id: "bookclerk".into(),
+        ..OidcProviderConfig::default()
+    };
+    let (_state, app, library) = harness(true, vec![provider]).await;
+    let session = portal_cookie_for_user(&library, UserRole::Owner, "Owner").await;
+    let owner = library.list_users().await.unwrap()[0].id;
+    library
+        .link_portal_identity_to_user("oidc:corp", "owner-sub", owner, Some("Owner"))
+        .await
+        .unwrap();
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/oidc/elevate?provider=corp")
+                .header(axum::http::header::COOKIE, &session)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::TEMPORARY_REDIRECT);
+    let tx_cookie = oidc_tx_cookie_header(&res);
+    let authorize = url::Url::parse(
+        res.headers()[axum::http::header::LOCATION]
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let asked = |name: &str| {
+        authorize
+            .query_pairs()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.into_owned())
+            .unwrap()
+    };
+    assert_eq!(asked("prompt"), "login");
+    assert_eq!(asked("max_age"), "0");
+    let now = chrono::Utc::now().timestamp();
+    let mut id_claims = serde_json::json!({
+        "iss": issuer,
+        "aud": "bookclerk",
+        "sub": "owner-sub",
+        "exp": now + 600,
+        "iat": now,
+        "nonce": asked("nonce"),
+    });
+    id_claims
+        .as_object_mut()
+        .unwrap()
+        .extend(claims.as_object().unwrap().clone());
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "access_token": "at-1",
+            "token_type": "Bearer",
+            "id_token": crate::oidc_verify::test_id_token(&id_claims),
+        })))
+        .mount(&idp)
+        .await;
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/auth/oidc/callback?code=ok&state={}",
+                    asked("state")
+                ))
+                .header(
+                    axum::http::header::COOKIE,
+                    format!("{session}; {tx_cookie}"),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let text = |name| {
+        res.headers()
+            .get_all(name)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    let to = text(axum::http::header::LOCATION);
+    let cookies = text(axum::http::header::SET_COOKIE);
+    (authorize, to, cookies)
+}
+
+/// A provider that let a still-signed-in browser through, or that will not
+/// say when the person signed in, does not elevate the Owner.
+#[tokio::test]
+async fn elevation_requires_a_fresh_provider_sign_in() {
+    let now = chrono::Utc::now().timestamp();
+    let operator = format!("{}=", crate::auth::SESSION_COOKIE);
+
+    let (authorize, to, cookies) = step_up(serde_json::json!({ "auth_time": now })).await;
+    let asked: Vec<_> = authorize.query_pairs().into_owned().collect();
+    assert!(
+        asked.contains(&("prompt".into(), "login".into())),
+        "{asked:?}"
+    );
+    assert!(asked.contains(&("max_age".into(), "0".into())), "{asked:?}");
+    assert_eq!(to, "/settings");
+    assert!(cookies.contains(&operator), "{cookies}");
+
+    for claims in [
+        serde_json::json!({}),
+        serde_json::json!({ "auth_time": now - 3600 }),
+        // Before this request: the provider reused an earlier sign-in.
+        serde_json::json!({ "auth_time": now - 300 }),
+        serde_json::json!({ "auth_time": now + 3600 }),
+        serde_json::json!({ "auth_time": "yesterday" }),
+    ] {
+        let (_, to, cookies) = step_up(claims.clone()).await;
+        assert!(!cookies.contains(&operator), "{claims}: {cookies}");
+        assert!(to.contains("sso_error="), "{claims}: {to}");
+    }
 }

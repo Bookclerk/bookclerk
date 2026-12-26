@@ -1148,6 +1148,10 @@ impl LibraryStore {
                  WHERE user_id = ? AND revoked_at IS NULL",
                 vec![batch::text(&now.to_rfc3339()), batch::int(user_id)],
             ),
+            guarded(
+                "DELETE FROM oidc_auth_codes WHERE user_id = ?",
+                vec![batch::int(user_id)],
+            ),
         ];
         if recovering {
             // The patron recovered because they lost their authenticator

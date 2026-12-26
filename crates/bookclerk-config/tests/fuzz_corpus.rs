@@ -27,6 +27,10 @@ mod intake_settings_oracle;
 #[path = "../../../fuzz/oracles/destination_id.rs"]
 mod destination_id_oracle;
 
+/// The `cookie_write` oracle, shared with the fuzz target.
+#[path = "../../../fuzz/oracles/cookie_write.rs"]
+mod cookie_write_oracle;
+
 /// The `output_copies` oracle, shared with the fuzz target.
 #[path = "../../../fuzz/oracles/output_copies.rs"]
 mod output_copies_oracle;
@@ -139,6 +143,24 @@ fn fuzz_corpus_destination_filter_holds_invariants() {
         checked += 1;
     }
     assert!(checked > 0, "no destination_filter seed");
+}
+
+/// Mirrors `fuzz/fuzz_targets/cookie_write.rs` with the shared oracle.
+// Test code: a missing corpus file is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_cookie_write_replays() {
+    let (mut allowed, mut refused) = (0, 0);
+    for path in corpus_files("cookie_write") {
+        if cookie_write_oracle::check(&std::fs::read(&path).expect("read")) {
+            allowed += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    // The seeds reach both sides.
+    assert!(allowed > 0, "no cookie_write seed was allowed");
+    assert!(refused > 0, "every cookie_write seed was allowed");
 }
 
 /// Mirrors `fuzz/fuzz_targets/output_copies.rs` with the shared oracle.

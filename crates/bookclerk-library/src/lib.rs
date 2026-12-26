@@ -67,11 +67,13 @@ pub use bookclerk_library_schema::{
 };
 pub use bookclerk_secrets::master_key;
 pub use bookclerk_secrets::master_key_recovery;
+pub use oidc_refresh_token::OidcRefreshToken;
 pub use passkey_claim::{
     claimed_passkey, passkey_user_handle, ClaimedPasskey, MAX_CREDENTIAL_ID_BYTES,
 };
 mod named_atomic;
 pub mod notifications;
+mod oidc_refresh_token;
 pub mod operator_token;
 pub mod pacing;
 mod passkey_claim;
@@ -79,9 +81,11 @@ mod password_work;
 pub use bookclerk_library_schema::proxy_txn;
 pub use bookclerk_secrets::password;
 mod playing_order;
+mod provider_sign_in;
 pub use playing_order::{
     compare_numbered, numbered_before, order_is_recorded, sort_in_playing_order, PlayingPosition,
 };
+pub use provider_sign_in::signed_in_since;
 pub mod quality;
 #[doc(hidden)]
 pub use bookclerk_library_schema::schema_state;
@@ -148,7 +152,7 @@ pub use bookclerk_storefront::text::{
 };
 pub use db_atomic::{
     db_atomic_operation_id, db_atomic_request_hash, db_consume_operation_id, execute_db_atomic,
-    execute_named_atomic, ConsumeCallId,
+    execute_named_atomic, ConsumeCallId, OidcRpState,
 };
 pub use email::gravatar_hash;
 pub use error::{EntityKind, LibraryError, Missing, Result};
@@ -224,7 +228,10 @@ pub use operator_token::{
     read_or_create_operator_token, resolve_operator_token, rotate_operator_token,
     ResolveOperatorToken,
 };
-pub use password::{hash_password, verify_password};
+pub use password::{
+    check_new_password, hash_password, verify_password, NewPasswordProblem, MAX_PASSWORD_BYTES,
+    MIN_PASSWORD_CHARS,
+};
 pub use password_work::{check_password, check_recovery_code, hash_new_password};
 pub use proxy_txn::{
     consume_begin_injection, consume_commit_injection, current_exec_budget,
@@ -329,6 +336,7 @@ pub use store::{
         ListeningSettingsEdit, OutsideSession, Run, Sitting, SlotListening, StatsZone,
         LISTENED_DAY_MS, MAX_GOAL_TARGET, MAX_OUTSIDE_SESSION_ID_BYTES, SLOT_SECS,
     },
+    oidc_grants::{NewOidcRefreshGrant, OidcAuthCode, OidcRefreshGrant},
     other_language_files,
     overrides::{ConflictCursor, PinOutcome, ResolutionConflict, MAX_CONFLICT_PAGE},
     pacing::{AccountPaceState, DownloadId, DownloadStarter},

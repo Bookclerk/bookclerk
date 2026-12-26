@@ -673,6 +673,13 @@ input_from = "storage"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.cookie_write]
+crate = "bookclerk-config"
+boundary = "The method, path and Cookie, Origin, Referer and Host headers that decide whether a state-changing request may use a session cookie"
+input_from = "anyone who can reach the library, and any site a signed-in person visits"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.output_copies]
 crate = "bookclerk-config"
 boundary = "A library's extra copies as an operator sends them: the copies array of PUT /api/config/domains/core.output and the stored core.output document"
@@ -1006,6 +1013,20 @@ artifacts = ["bookclerk"]
 crate = "bookclerk-library"
 boundary = "What a patron sends the taste routes: the bodies of POST /api/discover/taste/radar and POST /api/discover/taste/matches, PATCH /api/discover/taste/axes/{axis_id} and PATCH /api/discover/taste, and the axis and work ids in their paths"
 input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.oidc_refresh_token]
+crate = "bookclerk-library"
+boundary = "The refresh token an app presents to POST /oidc/token and POST /oidc/revoke"
+input_from = "anyone who can reach the library"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.provider_sign_in]
+crate = "bookclerk-library"
+boundary = "The ID token claims that show whether an Owner just signed in at an identity provider, from the callback of GET /api/auth/oidc/elevate"
+input_from = "a configured identity provider"
 side = "host"
 artifacts = ["bookclerk"]
 

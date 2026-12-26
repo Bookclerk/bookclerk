@@ -24,6 +24,9 @@ pub struct Model {
     pub code_challenge_method: String,
     /// OAuth scope string granted to the client.
     pub scope: String,
+    /// The `portal_sessions` row it was approved in, so ending that session
+    /// ends it; NULL when it follows no session.
+    pub session_id: Option<i64>,
     /// RFC 3339 expiry for the ticket, session, or code.
     pub expires_at: String,
     /// RFC 3339 time when the auth code was exchanged, if any.

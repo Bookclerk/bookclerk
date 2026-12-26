@@ -1275,6 +1275,8 @@ export interface OidcProvider {
   name: string;
   /** Built-in social preset (`google`, `github`, `apple`, `discord`) when set. */
   preset?: string | null;
+  /** Whether an Owner can confirm operator access through it. */
+  can_step_up: boolean;
 }
 
 /** Linked portal identity (local or `oidc:{id}`). */
@@ -4337,8 +4339,8 @@ export async function saveDiagnosticsSharing(
 export async function portalRedeem(ticket: string, password?: string): Promise<void> {
   const nonce = claimRedeemNonce(ticket);
   const body: { ticket: string; nonce: string; password?: string } = { ticket, nonce };
-  if (password?.trim()) {
-    body.password = password.trim();
+  if (password) {
+    body.password = password;
   }
   const res = await fetch("/api/portal/redeem", {
     method: "POST",

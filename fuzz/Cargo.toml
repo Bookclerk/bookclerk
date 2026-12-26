@@ -264,6 +264,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "cookie_write"
+path = "fuzz_targets/cookie_write.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "output_copies"
 path = "fuzz_targets/output_copies.rs"
 test = false
@@ -882,6 +889,20 @@ bench = false
 [[bin]]
 name = "taste_request"
 path = "fuzz_targets/taste_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oidc_refresh_token"
+path = "fuzz_targets/oidc_refresh_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "provider_sign_in"
+path = "fuzz_targets/provider_sign_in.rs"
 test = false
 doc = false
 bench = false

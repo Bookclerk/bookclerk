@@ -1,21 +1,23 @@
-//! CSRF Origin checks for cookie-authenticated mutating `/api/*` requests.
+//! CSRF Origin checks for cookie-authenticated mutating requests.
 
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
-use axum::http::{header, Method, StatusCode};
+use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use bookclerk_config::CookieWrite;
 
 use crate::api::AppState;
-use crate::auth::{PORTAL_SESSION_COOKIE, SESSION_COOKIE};
 use crate::http_error::ErrorJson;
 
 /// Require `Origin` (or `Referer`) matching `integrations.public_origin` host,
-/// or same-origin `Host`, for cookie-authenticated state-changing `/api/*`
-/// requests. Exempts login / redeem / password / bootstrap paths and the
-/// Apple `form_post` OIDC callback (cross-site POST; bound by the
+/// or same-origin `Host`, for cookie-authenticated state-changing requests,
+/// whatever their path: the routes outside `/api/` (`/scan`, `/acquire`, the
+/// OpenID consent form) take the same cookies, and `SameSite` lets another
+/// origin of the same site send them. Exempts login / redeem / bootstrap paths
+/// and the Apple `form_post` OIDC callback (cross-site POST; bound by the
 /// `bookclerk_oidc_tx` cookie + `state`, not Origin). Requests the desktop
 /// window routes in-process carry [`crate::embedded::WindowRequest`] and are
 /// exempt: the window refuses other origins itself before routing, and
@@ -25,24 +27,15 @@ use crate::http_error::ErrorJson;
 ///
 /// The route's response, or a `403` `forbidden` in the standard JSON error
 /// body when a cookie-authenticated state-changing request comes from
-/// another origin. The refusal is JSON whatever `Accept` asks for: every
-/// route behind the check is an API route, and documents only that body.
-pub async fn require_csrf_for_cookie_api(
+/// another origin. The refusal is JSON whatever `Accept` asks for.
+pub async fn require_csrf_for_cookies(
     State(state): State<Arc<AppState>>,
     req: Request,
     next: Next,
 ) -> Response {
-    if !is_mutating(req.method()) {
-        return next.run(req).await;
-    }
-    let path = req.uri().path();
-    if !path.starts_with("/api/") {
-        return next.run(req).await;
-    }
-    // A browser sign-in's pages are admitted by the token in their path and
-    // never act on the library session (the host strips cookies before the
-    // store sees them), so their forms carry no CSRF proof.
-    if is_csrf_exempt(path) || path.starts_with(bookclerk_integrations::SIGN_IN_MOUNT) {
+    // Reads are the bulk of the traffic and never checked, so they do not
+    // wait for the settings.
+    if matches!(*req.method(), Method::GET | Method::HEAD) {
         return next.run(req).await;
     }
     if req
@@ -52,17 +45,26 @@ pub async fn require_csrf_for_cookie_api(
     {
         return next.run(req).await;
     }
-    if !has_session_cookie(req.headers()) {
-        // Bearer / anonymous — CSRF does not apply.
-        return next.run(req).await;
-    }
-    let cfg = state.config.read().await;
-    let public_origin = cfg
+    let public_origin = state
+        .config
+        .read()
+        .await
         .integrations
         .effective_public_origin()
         .map(str::to_owned);
-    drop(cfg);
-    if origin_ok(req.headers(), public_origin.as_deref()) {
+    let headers = req.headers();
+    let text = |name| headers.get(name).and_then(|value| value.to_str().ok());
+    let bytes = |name| headers.get(name).map(HeaderValue::as_bytes);
+    let write = CookieWrite {
+        method: req.method().as_str(),
+        path: req.uri().path(),
+        cookies: text(header::COOKIE),
+        origin: bytes(header::ORIGIN),
+        referer: bytes(header::REFERER),
+        host: text(header::HOST),
+        public_origin: public_origin.as_deref(),
+    };
+    if write.allowed() {
         next.run(req).await
     } else {
         (
@@ -73,138 +75,26 @@ pub async fn require_csrf_for_cookie_api(
     }
 }
 
-/// True for POST, PUT, PATCH, and DELETE (state-changing methods).
-fn is_mutating(method: &Method) -> bool {
-    matches!(
-        *method,
-        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
-    )
-}
-
-/// True for login, redeem, bootstrap, and IdP callback paths that cannot send Origin.
+/// Whether the check leaves `path` alone for `method`
+/// ([`bookclerk_config::cookie_write_exempt`]); the API document lists the
+/// refusal only on the other routes.
 #[doc(hidden)]
-pub fn is_csrf_exempt(path: &str) -> bool {
-    matches!(
-        path,
-        "/api/auth/login"
-            | "/api/auth/password"
-            | "/api/auth/bootstrap"
-            | "/api/auth/tray-handoff"
-            | "/api/auth/tray-handoff/prepare"
-            | "/api/portal/redeem"
-            | "/api/portal/login/integration"
-            | "/api/auth/oidc/callback"
-            | "/api/auth/passkeys/login/begin"
-            | "/api/auth/passkeys/login/finish"
-            | "/api/auth/totp/login"
-    )
-}
-
-/// True when the request carries an operator or portal session cookie (CSRF applies).
-fn has_session_cookie(headers: &axum::http::HeaderMap) -> bool {
-    let Some(cookie) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) else {
-        return false;
-    };
-    cookie.split(';').any(|part| {
-        let part = part.trim();
-        part.starts_with(&format!("{SESSION_COOKIE}="))
-            || part.starts_with(&format!("{PORTAL_SESSION_COOKIE}="))
-    })
-}
-
-/// Accepts Origin/Referer matching `public_origin`, or same-host when origin is unset.
-fn origin_ok(headers: &axum::http::HeaderMap, public_origin: Option<&str>) -> bool {
-    let host_header = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        return origin_matches(origin, public_origin, host_header.as_deref());
-    }
-    if let Some(referer) = headers.get(header::REFERER).and_then(|v| v.to_str().ok()) {
-        return origin_matches(referer, public_origin, host_header.as_deref());
-    }
-    // No Origin/Referer: allow same-process tools that send Host only when
-    // public_origin is unset (loopback / direct). When public_origin is set,
-    // require an explicit Origin.
-    public_origin.is_none()
-}
-
-/// Compares the Origin/Referer host to `public_origin`, or to `Host` when unset.
-fn origin_matches(origin_or_url: &str, public_origin: Option<&str>, host: Option<&str>) -> bool {
-    let origin_host = host_from_url(origin_or_url);
-    if let Some(pub_origin) = public_origin {
-        if let Some(expected) = host_from_url(pub_origin) {
-            return origin_host.as_deref() == Some(expected.as_str());
-        }
-    }
-    // public_origin unset → same-origin Host check.
-    match (origin_host.as_deref(), host) {
-        (Some(o), Some(h)) => hosts_equal(o, h),
-        _ => false,
-    }
-}
-
-/// Host\[:port\] from an http(s) URL or bare host; `None` for other schemes.
-fn host_from_url(url: &str) -> Option<String> {
-    let url = url.trim();
-    if let Some(rest) = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-    {
-        let hostport = rest.split('/').next()?.split('?').next()?;
-        return Some(hostport.to_ascii_lowercase());
-    }
-    // Bare host:port
-    if url.contains("://") {
-        return None;
-    }
-    Some(url.split('/').next()?.to_ascii_lowercase())
-}
-
-/// Case-insensitive host\[:port\] equality.
-fn hosts_equal(a: &str, b: &str) -> bool {
-    a.eq_ignore_ascii_case(b)
+pub fn is_csrf_exempt(method: &Method, path: &str) -> bool {
+    bookclerk_config::cookie_write_exempt(method.as_str(), path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::HeaderMap;
-    use axum::http::HeaderValue;
 
     #[test]
-    fn public_origin_requires_matching_origin() {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            header::ORIGIN,
-            HeaderValue::from_static("https://evil.example"),
+    fn store_sign_in_pages_are_exempt() {
+        let page = format!(
+            "{}/{}",
+            bookclerk_integrations::SIGN_IN_MOUNT,
+            "0".repeat(32)
         );
-        headers.insert(header::HOST, HeaderValue::from_static("bookclerk.example"));
-        assert!(!origin_ok(&headers, Some("https://bookclerk.example"),));
-        headers.insert(
-            header::ORIGIN,
-            HeaderValue::from_static("https://bookclerk.example"),
-        );
-        assert!(origin_ok(&headers, Some("https://bookclerk.example")));
-    }
-
-    #[test]
-    fn unset_public_origin_allows_same_host() {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            header::ORIGIN,
-            HeaderValue::from_static("http://127.0.0.1:8787"),
-        );
-        headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8787"));
-        assert!(origin_ok(&headers, None));
-    }
-
-    #[test]
-    fn oidc_callback_is_csrf_exempt() {
-        assert!(is_csrf_exempt("/api/auth/oidc/callback"));
-        assert!(is_csrf_exempt("/api/auth/tray-handoff"));
-        assert!(is_csrf_exempt("/api/auth/tray-handoff/prepare"));
-        assert!(!is_csrf_exempt("/api/auth/logout"));
+        assert!(is_csrf_exempt(&Method::POST, &page));
+        assert!(!is_csrf_exempt(&Method::POST, "/api/portal/sign-ins"));
     }
 }

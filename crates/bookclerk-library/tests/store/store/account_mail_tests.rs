@@ -798,23 +798,27 @@ async fn a_reset_survives_a_lost_reply_and_a_factor_enrolled_after_the_check_und
             .await
             .unwrap();
         store
-            .insert_oidc_refresh_token(
-                "kai-refresh",
-                "app",
-                user,
-                "openid",
-                now + Duration::days(1),
-            )
+            .insert_oidc_refresh_grant(&crate::NewOidcRefreshGrant {
+                grant_hash: "kai-grant",
+                token_hash: "kai-refresh",
+                client_id: "app",
+                user_id: user,
+                session_id: None,
+                scope: "openid",
+                expires_at: now + Duration::days(1),
+            })
             .await
             .unwrap();
         store
-            .insert_oidc_refresh_token(
-                "other-refresh",
-                "app",
-                user + 1,
-                "openid",
-                now + Duration::days(1),
-            )
+            .insert_oidc_refresh_grant(&crate::NewOidcRefreshGrant {
+                grant_hash: "other-grant",
+                token_hash: "other-refresh",
+                client_id: "app",
+                user_id: user + 1,
+                session_id: None,
+                scope: "openid",
+                expires_at: now + Duration::days(1),
+            })
             .await
             .unwrap();
         // A new attempt hashes afresh, so its operation id is its own.
@@ -840,7 +844,7 @@ async fn a_reset_survives_a_lost_reply_and_a_factor_enrolled_after_the_check_und
         );
         assert!(
             store
-                .get_oidc_refresh_token("kai-refresh")
+                .get_oidc_refresh_grant("kai-grant")
                 .await
                 .unwrap()
                 .is_none(),
@@ -848,7 +852,7 @@ async fn a_reset_survives_a_lost_reply_and_a_factor_enrolled_after_the_check_und
         );
         assert!(
             store
-                .get_oidc_refresh_token("other-refresh")
+                .get_oidc_refresh_grant("other-grant")
                 .await
                 .unwrap()
                 .is_some(),
@@ -1004,19 +1008,20 @@ fn the_reset_bodies_follow_their_rules() {
         assert!(parse_password_reset_ask(bad).is_err());
     }
     let hex = "0123456789abcdef".repeat(4);
-    let finish =
-        parse_password_reset_finish(format!(r#"{{"token":"{hex}","password":" pw "}}"#).as_bytes())
-            .unwrap();
-    assert_eq!(finish.password.as_str(), "pw");
+    let finish = parse_password_reset_finish(
+        format!(r#"{{"token":"{hex}","password":" a pass "}}"#).as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(finish.password.as_str(), " a pass ");
     assert!(matches!(finish.second_factor, ResetSecondFactor::None));
     let finish = parse_password_reset_finish(
-        format!(r#"{{"token":"{hex}","password":"pw","totp_code":"123456"}}"#).as_bytes(),
+        format!(r#"{{"token":"{hex}","password":"pw-12345","totp_code":"123456"}}"#).as_bytes(),
     )
     .unwrap();
     assert!(matches!(finish.second_factor, ResetSecondFactor::Totp(ref c) if c == "123456"));
     let finish = parse_password_reset_finish(
         format!(
-            r#"{{"token":"{hex}","password":"pw","passkey":{{"challenge_id":"c-1","credential":{{}}}}}}"#
+            r#"{{"token":"{hex}","password":"pw-12345","passkey":{{"challenge_id":"c-1","credential":{{}}}}}}"#
         )
         .as_bytes(),
     )
@@ -1026,8 +1031,10 @@ fn the_reset_bodies_follow_their_rules() {
         ResetSecondFactor::Passkey { ref challenge_id, .. } if challenge_id == "c-1"
     ));
     let finish = parse_password_reset_finish(
-        format!(r#"{{"token":"{hex}","password":"pw","recovery_code":"7k3m q9tb-2xwd hf6p"}}"#)
-            .as_bytes(),
+        format!(
+            r#"{{"token":"{hex}","password":"pw-12345","recovery_code":"7k3m q9tb-2xwd hf6p"}}"#
+        )
+        .as_bytes(),
     )
     .unwrap();
     assert!(matches!(
@@ -1039,24 +1046,27 @@ fn the_reset_bodies_follow_their_rules() {
     for bad in [
         format!(r#"{{"token":"{hex}","password":"  "}}"#),
         format!(r#"{{"token":"{hex}","password":"{long}"}}"#),
-        r#"{"token":"abc","password":"pw"}"#.to_string(),
-        format!(r#"{{"token":"{hex}","password":"pw","totp_code":"12345"}}"#),
-        format!(r#"{{"token":"{hex}","password":"pw","totp_code":"12a456"}}"#),
+        r#"{"token":"abc","password":"pw-12345"}"#.to_string(),
+        format!(r#"{{"token":"{hex}","password":"pw-12345","totp_code":"12345"}}"#),
+        format!(r#"{{"token":"{hex}","password":"pw-12345","totp_code":"12a456"}}"#),
         format!(
-            r#"{{"token":"{hex}","password":"pw","passkey":{{"challenge_id":"","credential":{{}}}}}}"#
+            r#"{{"token":"{hex}","password":"pw-12345","passkey":{{"challenge_id":"","credential":{{}}}}}}"#
         ),
         format!(
-            r#"{{"token":"{hex}","password":"pw","passkey":{{"challenge_id":"c","credential":[]}}}}"#
+            r#"{{"token":"{hex}","password":"pw-12345","passkey":{{"challenge_id":"c","credential":[]}}}}"#
         ),
         format!(
-            r#"{{"token":"{hex}","password":"pw","totp_code":"123456","passkey":{{"challenge_id":"c","credential":{{}}}}}}"#
+            r#"{{"token":"{hex}","password":"pw-12345","totp_code":"123456","passkey":{{"challenge_id":"c","credential":{{}}}}}}"#
         ),
-        format!(r#"{{"token":"{hex}","password":"pw","recovery_code":"7K3M-Q9TB-2XWD"}}"#),
-        format!(r#"{{"token":"{hex}","password":"pw","recovery_code":"7K3M-Q9TB-2XWD-HF6U"}}"#),
+        format!(r#"{{"token":"{hex}","password":"pw-12345","recovery_code":"7K3M-Q9TB-2XWD"}}"#),
         format!(
-            r#"{{"token":"{hex}","password":"pw","totp_code":"123456","recovery_code":"7K3M-Q9TB-2XWD-HF6P"}}"#
+            r#"{{"token":"{hex}","password":"pw-12345","recovery_code":"7K3M-Q9TB-2XWD-HF6U"}}"#
         ),
-        format!(r#"{{"token":"{hex}","password":"pw","other":1}}"#),
+        format!(
+            r#"{{"token":"{hex}","password":"pw-12345","totp_code":"123456","recovery_code":"7K3M-Q9TB-2XWD-HF6P"}}"#
+        ),
+        format!(r#"{{"token":"{hex}","password":"pw-12345","other":1}}"#),
+        format!(r#"{{"token":"{hex}","password":"seven77"}}"#),
     ] {
         assert!(
             parse_password_reset_finish(bad.as_bytes()).is_err(),

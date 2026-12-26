@@ -246,7 +246,7 @@ async fn signing_out_or_revoking_ends_the_card() {
         // Revoked from the session list: the tokens stop working.
         let session = mint(&store, identity, "b", None).await.expect("minted");
         assert!(store
-            .delete_portal_session_by_id_for_identity(session, identity)
+            .delete_portal_session_by_id(session, &[identity])
             .await
             .unwrap());
         assert!(store

@@ -50,6 +50,11 @@ An Owner can **elevate** to operator, with an IdP step-up, a passkey or
 their password. Elevated, they get **Server** and **Plugins** settings and
 impersonation. Administrators can add users but cannot elevate.
 
+The IdP must confirm that the Owner signed in just now, which GitHub and
+Discord can't do; an Owner who signs in with those elevates with a passkey
+or a password (see
+[Elevation and sign-out](integrations.md#elevation-and-sign-out)).
+
 Some changes need elevation because each one decides who can sign in, or
 deletes something hard to rebuild. An Owner's everyday session can read
 these but not change them:
@@ -80,6 +85,16 @@ is locked each answers `429`. A correct password clears the count. It is
 apart from the counts [sign-in itself uses](#too-many-failed-sign-ins).
 
 ## Sign-in methods
+
+### Passwords
+
+- A new password has at least 8 characters and at most 1,024 bytes, and
+  isn't only spaces. This holds wherever one is set: a claim ticket, your
+  account, a reset link, or by an administrator.
+- A password is used exactly as typed, spaces at either end included.
+- Changing yours needs the current one. Setting a first one, on an account
+  that signs in another way, needs a session less than fifteen minutes
+  old: sign out and in again first.
 
 ### Passwords and second factors
 
@@ -1118,12 +1133,13 @@ banner at the top names them (`Impersonating Alex as Owner`), with
 - The Settings pages follow the impersonated role: the patron pages for
   Owners and Administrators, all of Signing in for Owners.
 - The operator's pages, such as **Plugins**, stay operator-only until impersonation ends.
-- Starting ends the session you were signed in with in that browser, so it
-  leaves your list of sessions and no copy of its cookie works. Your other
-  devices stay signed in. The desktop app keeps its own session until you
-  sign out.
-- **Stop** signs an elevated Owner back in as themselves, so ending
+- Starting sets the session you were signed in with in that browser aside:
+  no copy of its cookie works. It stays in your list of sessions, where
+  ending it also signs out the apps you approved in it. Your other devices
+  stay signed in. The desktop app keeps its own session until you sign out.
+- **Stop** signs an elevated Owner back in to that session, so ending
   elevation afterwards leaves them signed in rather than signed out.
+- Signing out while impersonating ends that session and its apps too.
 - Impersonation ends with the operator session behind it: 15 minutes after an
   Owner elevated. A few seconds before, the web app stops it and ends the
   elevation, so the Owner is signed in as themselves again. When no tab was

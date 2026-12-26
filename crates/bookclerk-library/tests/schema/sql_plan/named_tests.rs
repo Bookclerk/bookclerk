@@ -608,6 +608,7 @@ fn take_oidc_rp_state_returns_payload_and_deletes() {
     assert_eq!(payload["nonce"], ["n", "once", "-", "1"].concat());
     assert_eq!(payload["purpose"], "login");
     assert_eq!(payload["user_id"], 42);
+    assert_eq!(payload["created_at"], "2020-01-01T00:00:00Z");
     let n: i64 = conn
         .query_row("SELECT COUNT(*) FROM oidc_rp_states", [], |r| r.get(0))
         .unwrap();

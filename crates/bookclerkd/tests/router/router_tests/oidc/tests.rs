@@ -145,6 +145,7 @@ async fn pkce_happy_path_and_operator_rejected() {
             .method("POST")
             .uri("/oidc/authorize")
             .header(header::COOKIE, &portal_cookie)
+            .header(header::ORIGIN, "http://127.0.0.1:8787")
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(Body::from(format!(
                 "client_id=audiobookshelf&redirect_uri=http%3A%2F%2F127.0.0.1%3A13378%2Fauth%2Fopenid%2Fcallback&response_type=code&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&scope=openid&state=s1&consent={answer}"
@@ -193,7 +194,7 @@ async fn pkce_happy_path_and_operator_rejected() {
     assert!(json.contains("refresh_token"));
 }
 
-async fn oidc_test_state() -> (Arc<AppState>, bookclerk_library::LibraryStore) {
+pub(super) async fn oidc_test_state() -> (Arc<AppState>, bookclerk_library::LibraryStore) {
     use bookclerk_config::{Config, ListenAddrs};
     use bookclerk_integrations::IntegrationRegistry;
     use bookclerk_library::LibraryStore;
@@ -248,7 +249,7 @@ async fn oidc_test_state() -> (Arc<AppState>, bookclerk_library::LibraryStore) {
     (state, library)
 }
 
-async fn json_body(res: axum::http::Response<axum::body::Body>) -> serde_json::Value {
+pub(super) async fn json_body(res: axum::http::Response<axum::body::Body>) -> serde_json::Value {
     use http_body_util::BodyExt;
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     serde_json::from_slice(&bytes)
@@ -688,7 +689,7 @@ async fn token_errors_are_rfc6749_json() {
 async fn token_checks_answer_their_rfc6749_codes() {
     use axum::body::Body;
     use axum::http::Request;
-    use bookclerk_library::{UserRole, UserStatus};
+    use bookclerk_library::{NewOidcRefreshGrant, OidcAuthCode, UserRole, UserStatus};
     use tower::ServiceExt;
 
     const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
@@ -739,21 +740,36 @@ async fn token_checks_answer_their_rfc6749_codes() {
         library
             .insert_oidc_auth_code(
                 &hash_token(code),
-                client,
-                user_id,
-                REDIRECT,
-                &challenge,
-                method,
-                "openid",
+                OidcAuthCode {
+                    client_id: client.into(),
+                    user_id,
+                    redirect_uri: REDIRECT.into(),
+                    code_challenge: challenge.clone(),
+                    code_challenge_method: method.into(),
+                    scope: "openid".into(),
+                    session_id: None,
+                },
                 expires,
             )
             .await
             .unwrap();
     }
     let later = Utc::now() + ChronoDuration::days(1);
-    for (token, client) in [("r-conf", "conf"), ("r-pub", "pub"), ("r-off", "off")] {
+    // A refresh token is its grant's id and a secret, 32 hex digits each.
+    let refresh_token =
+        |grant: char| format!("{}.{}", grant.to_string().repeat(32), "0".repeat(32));
+    let (r_conf, r_pub, r_off) = (refresh_token('a'), refresh_token('b'), refresh_token('c'));
+    for (token, client) in [(&r_conf, "conf"), (&r_pub, "pub"), (&r_off, "off")] {
         library
-            .insert_oidc_refresh_token(&hash_token(token), client, user.id, "openid", later)
+            .insert_oidc_refresh_grant(&NewOidcRefreshGrant {
+                grant_hash: &hash_token(&token[..32]),
+                token_hash: &hash_token(token),
+                client_id: client,
+                user_id: user.id,
+                session_id: None,
+                scope: "openid",
+                expires_at: later,
+            })
             .await
             .unwrap();
     }
@@ -798,22 +814,22 @@ async fn token_checks_answer_their_rfc6749_codes() {
         ),
         ("grant_type=refresh_token".to_string(), StatusCode::BAD_REQUEST, "invalid_request"),
         (
-            "grant_type=refresh_token&refresh_token=r-conf&client_id=pub".to_string(),
+            format!("grant_type=refresh_token&refresh_token={r_conf}&client_id=pub"),
             StatusCode::BAD_REQUEST,
             "invalid_grant",
         ),
         (
-            "grant_type=refresh_token&refresh_token=r-pub".to_string(),
+            format!("grant_type=refresh_token&refresh_token={r_pub}"),
             StatusCode::BAD_REQUEST,
             "invalid_grant",
         ),
         (
-            "grant_type=refresh_token&refresh_token=r-conf&client_secret=wrong".to_string(),
+            format!("grant_type=refresh_token&refresh_token={r_conf}&client_secret=wrong"),
             StatusCode::UNAUTHORIZED,
             "invalid_client",
         ),
         (
-            "grant_type=refresh_token&refresh_token=r-off".to_string(),
+            format!("grant_type=refresh_token&refresh_token={r_off}"),
             StatusCode::UNAUTHORIZED,
             "invalid_client",
         ),
@@ -838,8 +854,9 @@ async fn token_checks_answer_their_rfc6749_codes() {
     // The checks pass for a good code and a good refresh token.
     for body in [
         code("c-ok", "pub", ""),
-        "grant_type=refresh_token&refresh_token=r-conf&client_id=conf&client_secret=s3cret"
-            .to_string(),
+        format!(
+            "grant_type=refresh_token&refresh_token={r_conf}&client_id=conf&client_secret=s3cret"
+        ),
     ] {
         let res = app
             .clone()
