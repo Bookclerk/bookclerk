@@ -36,9 +36,6 @@ type Client =
 /// Signing seed of the enrolled test host.
 const SEED: [u8; 32] = [11; 32];
 
-/// The nonce the test host sends in its hello.
-const NODE_NONCE: [u8; 32] = [13; 32];
-
 /// Box secret of the enrolled test host.
 const BOX_SECRET: [u8; 32] = [12; 32];
 
@@ -194,7 +191,7 @@ async fn handshake_exchange(
         Body::Hello {
             node_id: node_id.into(),
             incarnation: "inc-1".into(),
-            nonce: encode_nonce(&NODE_NONCE),
+            nonce: encode_nonce(&rand::random()),
             software_version: "1.0.0".into(),
             resume,
         },

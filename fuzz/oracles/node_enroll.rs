@@ -92,7 +92,7 @@ fn token(raw: &str) -> bool {
         && LibraryKey::parse(parts[3]).is_ok()
         && parts.get(4).is_none_or(|pin| url_safe(pin));
     let got = parse_invite_token(raw);
-    assert_eq!(got.is_some(), expected, "{raw:?}: {got:?}");
+    assert_eq!(got.is_some(), expected, "{raw:?}");
     let Some(got) = got else {
         return false;
     };
@@ -128,7 +128,7 @@ fn invite_request(body: &[u8]) -> bool {
         ])
     });
     let got = parse_invite_enroll(body);
-    assert_eq!(got.is_ok(), expected.is_some(), "{shown}: {got:?}");
+    assert_eq!(got.is_ok(), expected.is_some(), "{shown}");
     let (Ok(got), Some(expected)) = (got, expected) else {
         return false;
     };
@@ -172,7 +172,7 @@ fn oauth_request(body: &[u8]) -> bool {
         Some((text, connection(fields.get("connection"))?))
     });
     let got = parse_oauth_enroll(body);
-    assert_eq!(got.is_ok(), expected.is_some(), "{shown}: {got:?}");
+    assert_eq!(got.is_ok(), expected.is_some(), "{shown}");
     let (Ok(got), Some((text, connection))) = (got, expected) else {
         return false;
     };
