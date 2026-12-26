@@ -8,6 +8,7 @@ for s in s-base s-wa1 s-wa3 s-wa10 s-wx03 s-wx1 s-bal; do grep -q "\"$s-test\"" 
 t final-q4h06-wx1-300k --teachers q4,h06 --n 300000 $P --wx 1
 t final-q4h06-wx1-wa3-300k --teachers q4,h06 --n 300000 $P --wx 1 --wa 3
 echo CONFIRM-DONE
+./screen3.sh
 ./run.sh encode.py h06 microsoft/harrier-oss-v1-0.6b fp16 genre train 1000000; ./run.sh encode.py q4 Qwen/Qwen3-Embedding-4B fp16 genre train 1000000 24000
 O=$(cat final-options.txt)
 t final-q4h06-1m --teachers q4,h06 --n 1000000 $P $O

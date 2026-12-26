@@ -7,7 +7,7 @@ p = argparse.ArgumentParser(); A = p.add_argument
 A("--tag", required=True); A("--teachers", default=""); A("--wt", type=float, default=1.0); A("--wp", type=float, default=0.3); A("--wg", type=float, default=0.0); A("--gbs", type=int, default=128)
 A("--tt", type=float, default=0.03); A("--ts", type=float, default=0.05); A("--lr", type=float, default=1e-4); A("--epochs", type=int, default=3); A("--bs", type=int, default=256)
 A("--n", type=int, default=0); A("--maxlen", type=int, default=320); A("--final", action="store_true", help="also score the test sets"); A("--init", default=""); A("--seed", type=int, default=0)
-A("--wa", type=float, default=0.0, help="anchor to stock Bekko on general text"); A("--wx", type=float, default=0.0, help="translation pairs"); A("--bal", action="store_true", help="half of each batch not English"); A("--xbs", type=int, default=128); A("--group", type=float, default=0.0, help="share of each batch made of groups of four books by one author"); A("--wself", type=float, default=0.0, help="anchor to stock Bekko on the book texts themselves"); A("--drop", default="", help="JSON list of author ids whose books, and pairs, are not trained on")
+A("--wa", type=float, default=0.0, help="anchor to stock Bekko on general text"); A("--wx", type=float, default=0.0, help="translation pairs"); A("--bal", action="store_true", help="half of each batch not English"); A("--xbs", type=int, default=128); A("--group", type=float, default=0.0, help="share of each batch made of groups of four books by one author"); A("--wself", type=float, default=0.0, help="anchor to stock Bekko on the book texts themselves"); A("--pairs", default="data/pairs.jsonl", help="translation pairs to train on"); A("--drop", default="", help="JSON list of author ids whose books, and pairs, are not trained on")
 a = p.parse_args(); torch.manual_seed(a.seed); np.random.seed(a.seed); guard()
 st = SentenceTransformer(BEKKO[0], revision=BEKKO[1], device="cuda", model_kwargs={"dtype": torch.float32}); tok, net = st.tokenizer, st[0].auto_model
 if a.init: net.load_state_dict(torch.load(a.init, map_location="cuda"))
@@ -83,7 +83,7 @@ if a.wg:
         return F.normalize(M.cuda(), dim=-1)
 if a.wa:
     GT = [json.loads(l)["text"] for l in open("data/general.jsonl")]; GV = torch.from_numpy(embed_all(GT)).cuda(); print("anchor texts", len(GT), flush=True)
-if a.wx: XP = [x for x in map(json.loads, open("data/pairs.jsonl")) if x["g"] not in DROP]; XT, XD = [x for x in XP if x["kind"] == "title"], [x for x in XP if x["kind"] == "desc"]; print("title pairs", len(XT), "description pairs", len(XD), flush=True)
+if a.wx: XP = [x for x in map(json.loads, open(a.pairs)) if x["g"] not in DROP]; XT, XD = [x for x in XP if x["kind"] == "title"], [x for x in XP if x["kind"] == "desc"]; print("title pairs", len(XT), "description pairs", len(XD), flush=True)
 if a.bal:  # not combined with --drop
     en = np.array([i for i, r in enumerate(tr) if r[3] in ("eng", None, "und")]); xx = np.array([i for i, r in enumerate(tr) if r[3] not in ("eng", None, "und")]); print("English or unknown", len(en), "other", len(xx), flush=True)
 use = np.array([i for i, r in enumerate(tr) if not r[4]]); print("books trained on", len(use), flush=True)

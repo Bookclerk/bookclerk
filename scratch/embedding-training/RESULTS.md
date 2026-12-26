@@ -232,13 +232,15 @@ Three remedies were tried on 100,000 books with both teachers (`screen.sh`):
 | pairs 1 | 56.5 | 42.3 | 77.0, 84.3, 77.1 | 53.0, 41.7, 42.9, 32.7 | 41.0, 48.1 | 92.7 |
 | balance | 56.7 | 42.6 | 71.3, 73.3, 70.8 | 52.7, 41.7, 41.6, 32.0 | 38.8, 48.3 | 92.1 |
 | 300,000 books, no remedy | 57.0 | 42.7 | 69.5, 74.2, 69.9 | 53.8, 45.2, 43.8, 33.4 | 41.2, 50.7 | 91.5 |
+| 300,000 books, pairs 1, anchor 3 | 57.8 | 43.4 | 77.3, 83.5, 77.6 | 54.2, 45.3, 43.5, 35.9 | 42.6, 50.2 | 95.2 |
 | 300,000 books, pairs 1 | 56.8 | 42.6 | 75.5, 83.4, 76.0 | 54.0, 43.6, 44.8, 34.6 | 41.8, 49.2 | 93.8 |
 
 Two seeds of one setting differed by 1.6 points on the five-book test, so
 the genre differences between remedies are noise. Pairs bring titles back to
 about 2.5 points of stock Bekko or better for no measurable loss of genre.
-Matching the introduction of the same work across languages stays about 5
-points under stock.
+Pairs 1 with anchor 3 is the best setting: on 300,000 books titles are within
+about one point of stock, and matching the introduction of the same work across
+languages is 3.2 points under it, which misses the target of 2.
 
 ## Full text, on Project Gutenberg books
 
@@ -311,7 +313,8 @@ vector (the mean of the book's passage vectors) is its own book. Brackets are
 | Harrier 0.6b student | 35.4 | 82.1 | 33.2 |
 | Qwen3 4B student | 37.2 | 79.5 | 16.0 |
 | both teachers | 36.8 | 80.3 | 23.3 |
-| both teachers, pairs 1 | 36.4 | 82.8 | |
+| both teachers, pairs 1 | 36.4 | 82.8 | 26.8 |
+| both teachers, pairs 1, anchor 3 | 37.3 (34.6 to 40.1) | 84.4 (80.8 to 87.7) | 27.0 (23.5 to 30.8) |
 | Harrier 0.6b, the teacher | 37.3 | 95.9 | 51.6 |
 | Qwen3 4B, the teacher | 39.1 (36.4 to 41.9) | 89.5 | |
 
@@ -320,8 +323,15 @@ zero) and loses 13 to 16 points of series and half or more of its ability to
 match a description to its own text. The teachers do not have that loss, so it
 comes from the training. The likely cause: a random batch almost never holds two
 books of one series, so nothing teaches the student to keep them together. Two
-remedies are being tried: batches with groups of books by one author, and an
-anchor to stock Bekko on the book texts themselves (`screen2.sh`).
+remedies on 100,000 books (`screen2.sh`), scored on 1,037 books of 327 Wikidata
+series that no run trained on (nearest book of the same series):
+
+| Run | series | dev genre |
+| --- | --- | --- |
+| stock Bekko | 79.8 | 49.9 |
+| pairs 1 | 60.4 | 63.0 |
+| and half of each batch in groups of four books by one author | 65.1 | 62.0 |
+| and an anchor (1) to stock Bekko on the book texts | 72.5 | 62.9 |
 
 Teachers with and without eight passages of 500 characters:
 
@@ -333,3 +343,18 @@ Teachers with and without eight passages of 500 characters:
 | both, series | 95.6 | 97.4 | 85.6 |
 
 Passages do not help genre here; for Qwen3 4B they cost a little.
+
+Trained further on the library (`lib_cv.py`): five folds with whole authors
+held out, five seeds, from the 300,000-book model with pairs 1 and anchor 3.
+The student reads only descriptions.
+
+| Teacher reads | genre | series, nearest |
+| --- | --- | --- |
+| before training on | 37.3 | 84.4 |
+| description | 37.0 | 91.0 |
+| description and passages | 36.6 | 93.3 |
+| difference made by passages | -0.4 (-1.4 to +0.6) | +2.4 (0.7 to 4.2) |
+
+No genre gain is measurable at this library's size; the series gain is small
+but clear of zero. The Gutenberg books showed +1.3 for genre (0.8 to 1.8) with
+four times as many books, an effect this library may be too small to show.
