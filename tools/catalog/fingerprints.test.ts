@@ -309,16 +309,31 @@ describe("fingerprint files", () => {
     const metadata = await readIndexFooter(file);
     // Hash 333 is rows 999 to 1001: the end of one row group and the start of the next.
     const budget = { groups: 8 };
-    assert.deepEqual(await readPostings(file, metadata, 333, budget), [
+    assert.deepEqual(await readPostings(file, metadata, 333, budget, 8), [
       { print: 999 % 7, position: 999 },
       { print: 1000 % 7, position: 1000 },
       { print: 1001 % 7, position: 1001 },
     ]);
     assert.equal(budget.groups, 6);
-    assert.deepEqual(await readPostings(file, metadata, 5000, { groups: 8 }), []);
+    assert.deepEqual(await readPostings(file, metadata, 5000, { groups: 8 }, 8), []);
     const spent: { groups: number; stopped?: boolean } = { groups: 0 };
-    assert.deepEqual(await readPostings(file, metadata, 333, spent), []);
+    assert.deepEqual(await readPostings(file, metadata, 333, spent, 8), []);
     assert.equal(spent.stopped, true);
+    // At its limit a read stops, without the row group that holds the rest.
+    const capped = { groups: 8 };
+    assert.deepEqual(await readPostings(file, metadata, 333, capped, 1), [
+      { print: 999 % 7, position: 999 },
+    ]);
+    assert.equal(capped.groups, 7);
+    // A hash that fills whole row groups is read only as far as the limit.
+    const same = new Int32Array(5000).fill(9);
+    const long = new Uint8Array(writePostingsFile(same, same, position.subarray(0, 5000), 1000));
+    objects.set("r", long);
+    const repeats = blockFile("r", long.length, readBlock);
+    const few = { groups: 8 };
+    const first = await readPostings(repeats, await readIndexFooter(repeats), 9, few, 1500);
+    assert.equal(first.length, 1500);
+    assert.equal(few.groups, 6);
     assert.throws(
       () => writePostingsFile(Int32Array.of(2, 1), new Int32Array(2), new Int32Array(2)),
       RangeError,
@@ -532,9 +547,13 @@ describe("the fold", () => {
     const size = layer.shards[shard] ?? 0;
     const file = blockFile(postingsPath(layer.name, shard), size, readBlock);
     assert.deepEqual(
-      await readPostings(file, await readIndexFooter(file), hashRest(SILENCE_HASH, layer.bits), {
-        groups: 99,
-      }),
+      await readPostings(
+        file,
+        await readIndexFooter(file),
+        hashRest(SILENCE_HASH, layer.bits),
+        { groups: 99 },
+        8,
+      ),
       [],
     );
   });

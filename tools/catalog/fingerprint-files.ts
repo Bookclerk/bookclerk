@@ -438,12 +438,15 @@ export function writePostingsFile(
 }
 
 /**
- * Every place one hash occurs in one postings file.
+ * The first places one hash occurs in one postings file. Reading stops at
+ * the limit, so a hash that repeats through a long print costs neither the
+ * memory for all of its postings nor the row groups that hold the rest.
  *
  * @param file - The hash's shard file, read by ranges.
  * @param metadata - Its footer.
  * @param rest - The hash without its shard bits (hashRest).
  * @param budget - Row groups this read may still spend; spent here.
+ * @param limit - The most postings to return.
  * @returns The postings, in file order.
  */
 export async function readPostings(
@@ -451,10 +454,12 @@ export async function readPostings(
   metadata: FileMetaData,
   rest: number,
   budget: ReadBudget,
+  limit: number,
 ): Promise<Posting[]> {
   const found: Posting[] = [];
   const ranges = groupRanges(metadata);
   for (const [g, group] of metadata.row_groups.entries()) {
+    if (found.length >= limit) break;
     const stats = group.columns[0]?.meta_data?.statistics;
     const min = stats?.min_value;
     const max = stats?.max_value;
@@ -468,6 +473,7 @@ export async function readPostings(
     const rows = await parquetReadObjects({ file, metadata, rowStart, rowEnd });
     for (const { hash, print, position } of rows) {
       if (hash !== rest) continue;
+      if (found.length >= limit) break;
       if (wholeIn(print, 0, 0x7fffffff) && wholeIn(position, 0, MAX_PRINT_HASHES))
         found.push({ print, position });
     }

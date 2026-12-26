@@ -298,8 +298,14 @@ export async function matchClip(
         const file = blockFile(path, size, readBlock);
         const metadata = await footers.get(path, file);
         for (const hash of hashes) {
-          const found = await readPostings(file, metadata, hashRest(hash, bits), budget);
-          for (const posting of found.slice(0, MAX_HASH_POSTINGS)) {
+          const found = await readPostings(
+            file,
+            metadata,
+            hashRest(hash, bits),
+            budget,
+            MAX_HASH_POSTINGS,
+          );
+          for (const posting of found) {
             const key = `${layer}:${posting.print}`;
             let list = votes.get(key);
             if (list === undefined) votes.set(key, (list = []));
