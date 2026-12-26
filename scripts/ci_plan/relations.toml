@@ -344,6 +344,10 @@ paths = [
     "fuzz/oracles/works_filters_request.rs",
     "fuzz/corpus/preferences_request/**",
     "fuzz/oracles/preferences_request.rs",
+    "fuzz/corpus/passkey_claim/**",
+    "fuzz/oracles/passkey_claim.rs",
+    "fuzz/corpus/queue_entry_request/**",
+    "fuzz/oracles/queue_entry_request.rs",
     "fuzz/corpus/pace_request/**",
     "fuzz/oracles/pace_request.rs",
     "fuzz/corpus/account_mail_request/**",
@@ -908,6 +912,15 @@ checks = ["plugin_sdk_abi", "python_sdk", "plugin_examples", "workerd_guests"]
 # names and compare the result with the Rust corpus.
 paths = ["crates/bookclerk-plugins/**/plugin.toml", "examples/**/plugin.toml"]
 checks = ["plugin_sdk_abi", "python_sdk"]
+
+[[check_input]]
+# The global catalog Worker's tests drive the `catalog` plugin's client and
+# pin the answers its unit tests replay (tools/catalog/plugin-contract.test.ts).
+paths = [
+    "crates/bookclerk-plugins/optional/metadata-catalog/src/**",
+    "crates/bookclerk-plugins/optional/metadata-catalog/test/fixtures/**",
+]
+checks = ["catalog_test"]
 
 [[check_input]]
 # The store-answer seeds (`fetch_answer`) are replayed by the TS SDK's

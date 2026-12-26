@@ -25,7 +25,7 @@ here, so both are parsed sans-IO:
   runs no pull request code writes it before any job that does starts, but
   it is still read strictly (``parse_targets``).
 - An ``issue_comment`` ``created`` event whose body is
-  ``@<bot> approve-visuals``,
+  ``@<bot> approve-visuals <set>``,
   the approval of someone without write access, and the team membership
   answer that decides it.
 - The ``issue_comment`` ``edited`` event of the bot's review comment. Anyone
@@ -53,6 +53,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timedelta
 from pathlib import Path
 
 #: Largest lock file read, in bytes: room for every screenshot a set may
@@ -260,7 +261,7 @@ APPROVER_TEAM = "visual-reviewers"
 #: The word of the reply that approves the pending set for someone who
 #: cannot tick the bot's checkbox (that needs write access). The reply
 #: mentions the bot first, like the CLA check's ``recheck``:
-#: ``@bookclerk approve-visuals`` (see ``approve_command``).
+#: ``@bookclerk approve-visuals 0123456789ab`` (see ``approve_command``).
 APPROVE_WORD = "approve-visuals"
 
 #: Every ``role_name`` GitHub returns for a collaborator (custom roles
@@ -614,7 +615,7 @@ def render_comments(
         "",
         checkbox(head, False),
         "",
-        f"Without write access, a visual reviewer approves by replying `{approve_command(bot_login)}`.",
+        f"Without write access, a visual reviewer approves by replying `{approve_command(bot_login, set_commit)}`.",
         "",
     ]
     # Room for the note a set that overflows gets under its summary.
@@ -846,20 +847,30 @@ def parse_membership(raw: bytes) -> bool:
     return state == "active"
 
 
-def approve_command(bot_login: str) -> str:
-    """Returns the approval reply for bot ``bot_login``, such as ``@bookclerk approve-visuals``.
+#: How many digits of a set's commit id an approval reply names.
+SET_DIGITS = 12
+
+
+def approve_command(bot_login: str, set_commit: str) -> str:
+    """Returns the reply that approves one set, ``@bookclerk approve-visuals <set>``.
+
+    The reply names the set, because the comment that shows it can change
+    while someone types: whoever opened the pull request can push new
+    screenshots between the look and the reply.
 
     # Arguments
     * ``bot_login``: the App's login, ``<slug>[bot]``; it is mentioned by
       its slug.
+    * ``set_commit``: the baselines commit the review comment proposes.
 
     # Returns
     The command text.
     """
-    return f"@{bot_login.removesuffix('[bot]')} {APPROVE_WORD}"
+    slug = bot_login.removesuffix("[bot]")
+    return f"@{slug} {APPROVE_WORD} {set_commit[:SET_DIGITS]}"
 
 
-def parse_command(raw: bytes, bot_login: str) -> tuple[int, str] | None:
+def parse_command(raw: bytes, bot_login: str) -> tuple[int, str, str] | None:
     """Reads an ``issue_comment`` ``created`` event as an approval command.
 
     # Arguments
@@ -867,10 +878,12 @@ def parse_command(raw: bytes, bot_login: str) -> tuple[int, str] | None:
     * ``bot_login``: the App's login, such as ``bookclerk[bot]``.
 
     # Returns
-    ``(pull request number, sender login)`` when a user commented exactly
-    ``approve_command(bot_login)`` (surrounding whitespace and ASCII case
-    aside, like a mention) on a pull request;
-    ``None`` for any other comment.
+    ``(pull request number, sender login, set)`` when a user commented
+    exactly ``approve_command`` for some set (surrounding whitespace and
+    ASCII case aside, like a mention) on a pull request. ``set`` is the
+    ``SET_DIGITS`` lowercase digits it names, or empty when it names none,
+    which approves nothing but deserves an answer. ``None`` for any other
+    comment.
 
     # Errors
     ``VisualBaselinesError`` when the payload has the wrong shape.
@@ -885,11 +898,17 @@ def parse_command(raw: bytes, bot_login: str) -> tuple[int, str] | None:
         return None
     body = _field(comment, "body", str, "comment body")
     text = body.strip()
-    if not text.isascii() or text.lower() != approve_command(bot_login).lower():
+    if not text.isascii():
+        return None
+    bare = approve_command(bot_login, "").rstrip().lower()
+    named = text.lower().removeprefix(bare)
+    if named == text.lower() or (
+        named and re.fullmatch(rf" [0-9a-f]{{{SET_DIGITS}}}", named) is None
+    ):
         return None
     number = _field(issue, "number", int, "issue number")
     login = _field(sender, "login", str, "sender login")
-    return (number, login) if number > 0 else None
+    return (number, login, named.strip()) if number > 0 else None
 
 
 class Approval:
@@ -1001,6 +1020,72 @@ def parse_approval(raw: bytes, bot_login: str) -> Approval | None:
     ):
         return None
     return Approval(number, comment_id, login, head, set_commit)
+
+
+#: Seconds an artifact's creation may lie outside its upload step: the step's
+#: times come from the runner's clock, the artifact's from GitHub's.
+UPLOAD_SLACK_SECONDS = 3
+
+
+def uploaded_by(
+    jobs: bytes, artifacts: bytes, job: str, step: str, artifact: str
+) -> bool:
+    """Whether ``artifact`` was uploaded by step ``step`` of job ``job``.
+
+    Any job of a run can upload under any name, so in a run whose jobs run
+    different pull requests' code the name alone doesn't say whose files
+    these are. The step's result and times are what that job reported, and
+    the artifact's creation time is GitHub's.
+
+    # Arguments
+    * ``jobs``: the ``GET /actions/runs/{id}/jobs`` answer (latest attempt).
+    * ``artifacts``: the ``GET /actions/runs/{id}/artifacts`` answer.
+    * ``job``, ``step``, ``artifact``: the names.
+
+    # Returns
+    True when the job and the step exist once, the step succeeded, and the
+    newest artifact of that name was created while it ran.
+
+    # Errors
+    ``VisualBaselinesError`` when an answer has the wrong shape or lists more
+    than one page.
+    """
+
+    def entries(raw: bytes, key: str) -> list[dict[str, object]]:
+        """The objects under ``key``, all of them."""
+        obj = _json_object(raw, key)
+        found = _field(obj, key, list, key)
+        if _field(obj, "total_count", int, key) != len(found) or not all(
+            isinstance(entry, dict) for entry in found
+        ):
+            raise VisualBaselinesError(f"{key} are not one page of objects")
+        return found
+
+    def when(entry: dict[str, object], key: str) -> datetime:
+        """The time under ``key``, which GitHub writes in UTC."""
+        try:
+            at = datetime.fromisoformat(_field(entry, key, str, key))
+        except ValueError as err:
+            raise VisualBaselinesError(f"{key} is not a time") from err
+        if at.tzinfo is None:
+            raise VisualBaselinesError(f"{key} has no time zone")
+        return at
+
+    found = [j for j in entries(jobs, "jobs") if j.get("name") == job]
+    if len(found) != 1 or not isinstance(found[0].get("steps"), list):
+        return False
+    steps = [s for s in found[0]["steps"] if isinstance(s, dict) and s.get("name") == step]
+    named = [a for a in entries(artifacts, "artifacts") if a.get("name") == artifact]
+    if len(steps) != 1 or steps[0].get("conclusion") != "success" or not named:
+        return False
+    newest = max(named, key=lambda a: _field(a, "id", int, "artifact id"))
+    slack = timedelta(seconds=UPLOAD_SLACK_SECONDS)
+    created = when(newest, "created_at")
+    return (
+        when(steps[0], "started_at") - slack
+        <= created
+        <= when(steps[0], "completed_at") + slack
+    )
 
 
 #: Most pull requests one visual recheck run compares, so a burst of

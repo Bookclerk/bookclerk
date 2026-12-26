@@ -34,6 +34,10 @@ concurrency:
   group: dependabot-auto-merge-${{ github.event.pull_request.number }}-${{ github.actor }}
   cancel-in-progress: true
 
+# No job here may restore or save a cache
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: none
+
 jobs:
   enable-auto-merge:
     name: enable auto-merge

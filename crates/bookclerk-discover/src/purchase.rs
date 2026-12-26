@@ -1250,11 +1250,13 @@ fn record_names_card(record: &bookclerk_source::CatalogHit, query: &PurchaseHint
         bookclerk_source::records::IdentifierScheme::Asin => asin
             .as_deref()
             .is_some_and(|asin| id.value.trim().eq_ignore_ascii_case(asin)),
-        // A card names no Open Library or Hardcover id to compare.
+        // A card names no Open Library, Hardcover or catalog id to compare.
         bookclerk_source::records::IdentifierScheme::OpenLibraryEdition
         | bookclerk_source::records::IdentifierScheme::OpenLibraryWork
         | bookclerk_source::records::IdentifierScheme::HardcoverBook
-        | bookclerk_source::records::IdentifierScheme::HardcoverEdition => false,
+        | bookclerk_source::records::IdentifierScheme::HardcoverEdition
+        | bookclerk_source::records::IdentifierScheme::CatalogEdition
+        | bookclerk_source::records::IdentifierScheme::CatalogWork => false,
     })
 }
 
@@ -2962,5 +2964,39 @@ mod tests {
             .map(|h| (h.source.as_str(), h.product_id.as_str()))
             .collect();
         assert_eq!(rows, [("audible", "B00X"), ("libro", "B00X")]);
+    }
+
+    #[test]
+    fn a_record_names_a_card_by_isbn_or_asin_alone() {
+        use bookclerk_source::records::IdentifierScheme as Scheme;
+        let query = PurchaseHintsQuery {
+            isbn: Some("978-0-593-13520-4".into()),
+            asin: Some("B08G9PRS1K".into()),
+            ..PurchaseHintsQuery::default()
+        };
+        let named = |scheme, value: &str| {
+            let record = bookclerk_source::CatalogHit {
+                identifiers: vec![bookclerk_source::records::Identifier {
+                    scheme,
+                    value: value.into(),
+                    marketplace: None,
+                }],
+                ..bookclerk_source::CatalogHit::default()
+            };
+            record_names_card(&record, &query)
+        };
+        assert!(named(Scheme::Isbn, "9780593135204"));
+        assert!(named(Scheme::Asin, "b08g9prs1k"));
+        assert!(!named(Scheme::Isbn, "9780593135211"));
+        for scheme in [
+            Scheme::OpenLibraryEdition,
+            Scheme::OpenLibraryWork,
+            Scheme::HardcoverBook,
+            Scheme::HardcoverEdition,
+            Scheme::CatalogEdition,
+            Scheme::CatalogWork,
+        ] {
+            assert!(!named(scheme, "9780593135204"), "{scheme:?}");
+        }
     }
 }

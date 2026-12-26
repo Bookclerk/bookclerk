@@ -11,7 +11,10 @@ import {
   descriptionJson,
   editionData,
   type EditionData,
+  type EditionMediaData,
   isRecordKind,
+  AUDIO_EDITIONS,
+  audioEditionJson,
   LINK_NAME,
   personData,
   RECORD_IDENTIFIERS,
@@ -110,8 +113,15 @@ describe("records", () => {
       0,
       16,
       22,
+      23,
       24,
       26,
+      27,
+      28,
+      29,
+      31,
+      35,
+      37,
       1.5,
       ...Object.values(NAME_KINDS).flatMap((c) => [c, c + 1]),
     ])
@@ -345,6 +355,129 @@ describe("records", () => {
     assert.equal(count(other), 3);
     assert.equal(kept[0]?.kind, RECORD_KINDS.work);
     assert.equal(kept.at(-1)?.kind, RECORD_KINDS.edition);
+  });
+
+  it("keeps the first audio editions of a work apart from its links", async () => {
+    const work = recordKey(new Uint8Array(16).fill(1));
+    async function* stream() {
+      for (let i = 0; i < AUDIO_EDITIONS + 3; i++)
+        yield { key: work, kind: RECORD_KINDS.audioEdition };
+      yield { key: work, kind: RECORD_KINDS.editionOf };
+    }
+    const kept: number[] = [];
+    for await (const e of capLinks(stream(), 1)) kept.push(e.kind);
+    assert.deepEqual(kept, [
+      ...Array.from({ length: AUDIO_EDITIONS }, () => RECORD_KINDS.audioEdition),
+      RECORD_KINDS.editionOf,
+    ]);
+  });
+
+  it("lists a work's audio editions with their identifiers", () => {
+    const [work, audio, print] = [7, 8, 9].map((n) => new Uint8Array(16).fill(n));
+    assert.ok(work !== undefined && audio !== undefined && print !== undefined);
+    const edition = (media: "audio" | "print") =>
+      editionData(
+        {
+          type: "edition",
+          olid: "OL1M",
+          revision: 1,
+          title: "Dune",
+          publishers: [],
+          media,
+          works: [],
+          authors: [],
+          series: [],
+          languages: [],
+          covers: [],
+          identifiers: [{ scheme: "isbn", value: "9781427201430" }],
+        },
+        undefined,
+        [],
+      );
+    assert.equal(audioEditionJson(edition("print")), undefined);
+    const name = audioEditionJson(edition("audio"));
+    assert.ok(name !== undefined && name < LINK_NAME);
+    const key = recordKey(work);
+    const kind = RECORD_KINDS.audioEdition;
+    assert.deepEqual(
+      recordAnswers([
+        { key, name, kind, cid: audio },
+        // Not what the import writes: passed over.
+        { key, name: '{"audio":1}', kind, cid: print },
+        { key, name: "~", kind, cid: print },
+      ]),
+      [
+        {
+          id: formatId({ kind: "work", bytes: work }),
+          type: "work",
+          audio: [
+            {
+              id: formatId({ kind: "edition", bytes: audio }),
+              identifiers: [["isbn", "9781427201430"]],
+            },
+          ],
+        },
+      ],
+    );
+  });
+
+  it("lets Wikidata's carrier correct a work's audio editions, in any order", () => {
+    const work = new Uint8Array(16).fill(7);
+    const key = recordKey(work);
+    const cid = (n: number) => new Uint8Array(16).fill(n);
+    const id = (n: number) => formatId({ kind: "edition", bytes: cid(n) });
+    const says = (n: number, data: EditionMediaData | object) => ({
+      key,
+      name: JSON.stringify(data),
+      kind: RECORD_KINDS.workEditionMedia,
+      cid: cid(n),
+    });
+    const listed = (n: number) => ({
+      key,
+      name: JSON.stringify({ audio: [["isbn", String(n)]] }),
+      kind: RECORD_KINDS.audioEdition,
+      cid: cid(n),
+    });
+    const entries = [
+      listed(1),
+      listed(2),
+      listed(3),
+      // An ebook after all; still audio; a recording only Wikidata knows;
+      // a print edition nobody listed; two items that disagree; no carrier.
+      says(1, { media: "ebook" }),
+      says(2, { audio: [["isbn", "x"]], media: "audio" }),
+      says(4, { audio: [["isbn", "4"]], media: "audio" }),
+      says(5, { media: "print" }),
+      says(6, { media: "print" }),
+      says(6, { audio: [["isbn", "6"]], media: "audio" }),
+      says(3, { media: 1 }),
+    ];
+    for (const order of [entries, [...entries].reverse()]) {
+      const audio = recordAnswers(order)[0]?.audio ?? [];
+      assert.deepEqual(
+        audio.map((a) => [a.id, a.identifiers[0]?.[1]]).sort(),
+        [
+          [id(2), "2"],
+          [id(3), "3"],
+          [id(4), "4"],
+          [id(6), "6"],
+        ].sort(),
+      );
+    }
+    assert.equal(recordAnswers([listed(1), says(1, { media: "ebook" })])[0]?.audio, undefined);
+  });
+
+  it("caps Wikidata's carriers under a work, audio ones first", async () => {
+    const key = recordKey(new Uint8Array(16).fill(1));
+    const kind = RECORD_KINDS.workEditionMedia;
+    async function* stream() {
+      for (let i = 0; i < 4; i++) yield { key, kind };
+    }
+    const kept: number[] = [];
+    for await (const e of capLinks(stream(), 3)) kept.push(e.kind);
+    assert.equal(kept.length, 3);
+    const audio: EditionMediaData = { audio: [["isbn", "1"]], media: "audio" };
+    assert.ok(JSON.stringify(audio) < JSON.stringify({ media: "ebook" }));
   });
 
   it("splits an edition's series statements", () => {
