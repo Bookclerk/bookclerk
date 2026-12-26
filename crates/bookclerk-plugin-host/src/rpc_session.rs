@@ -8131,6 +8131,15 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_storage_guests_unsupported_answer_is_not_an_outage() {
+        let abi = bookclerk_sdk_error("unsupported", "no If-Match");
+        assert!(matches!(
+            super::PluginStorage::map_err(map_abi(abi)),
+            bookclerk_storage::StorageError::Unsupported(message) if message.contains("no If-Match")
+        ));
+    }
+
     /// A guest ABI error with `code` and `message`.
     fn bookclerk_sdk_error(code: &str, message: &str) -> bookclerk_plugin_sdk::PluginError {
         bookclerk_plugin_sdk::PluginError::from_wire(code, message)

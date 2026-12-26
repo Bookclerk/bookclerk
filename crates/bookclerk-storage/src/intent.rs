@@ -321,7 +321,13 @@ pub async fn enforces_delete_if_match<B: StorageBackend + ?Sized>(
         return Ok(false);
     }
     let key = format!("{prefix}.bookclerk-probe/absent-{}", uuid::Uuid::new_v4());
-    match backend.delete_if_match(&key, "bookclerk-probe").await {
+    enforced(backend.delete_if_match(&key, "bookclerk-probe").await)
+}
+
+/// What a version-checked delete of a key that never existed says about the
+/// backend: whether it judged the identity, or cannot.
+fn enforced(answer: Result<()>) -> Result<bool> {
+    match answer {
         // However a backend treats a missing key or a foreign identity, it
         // got as far as judging them.
         Ok(())
@@ -804,96 +810,22 @@ mod tests {
         assert_eq!(b.get("b").await.unwrap(), Bytes::from_static(b"1"));
     }
 
-    /// A backend that answers every version-checked delete the same way.
-    #[derive(Clone)]
-    struct AnswersDeletes(LocalFsBackend, bool, fn() -> Result<()>);
-
-    #[async_trait::async_trait]
-    impl StorageBackend for AnswersDeletes {
-        fn name(&self) -> &'static str {
-            "answers-deletes"
-        }
-        fn capabilities(&self) -> StorageCapabilities {
-            StorageCapabilities {
-                delete_if_match: self.1,
-                ..StorageCapabilities::default()
-            }
-        }
-        fn clone_box(&self) -> Box<dyn StorageBackend> {
-            Box::new(self.clone())
-        }
-        async fn put(&self, key: &str, data: Bytes, meta: crate::ObjectMeta) -> Result<()> {
-            self.0.put(key, data, meta).await
-        }
-        async fn get(&self, key: &str) -> Result<Bytes> {
-            self.0.get(key).await
-        }
-        async fn exists(&self, key: &str) -> Result<bool> {
-            self.0.exists(key).await
-        }
-        async fn probe(&self, key: &str) -> Result<ObjectProbe> {
-            self.0.probe(key).await
-        }
-        async fn copy(&self, from: &str, to: &str) -> Result<()> {
-            self.0.copy(from, to).await
-        }
-        async fn delete(&self, key: &str) -> Result<()> {
-            panic!("asking must not delete {key} by name");
-        }
-        async fn delete_if_match(&self, key: &str, _: &str) -> Result<()> {
-            assert!(key.starts_with("drop/.bookclerk-probe/"), "{key}");
-            (self.2)()
-        }
-        async fn list_page(
-            &self,
-            prefix: &str,
-            cursor: Option<&str>,
-            limit: u32,
-        ) -> Result<ListPage> {
-            self.0.list_page(prefix, cursor, limit).await
-        }
-        async fn get_stream(
-            &self,
-            key: &str,
-            range: Option<crate::ByteRange>,
-        ) -> Result<(
-            ObjectProbe,
-            std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
-        )> {
-            self.0.get_stream(key, range).await
-        }
-        async fn put_stream(
-            &self,
-            key: &str,
-            body: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
-            meta: crate::ObjectMeta,
-        ) -> Result<PutStreamResult> {
-            self.0.put_stream(key, body, meta).await
-        }
-    }
-
     #[tokio::test]
     async fn asking_for_a_version_checked_delete_tells_unsupported_from_an_outage() {
-        let (_dir, local) = backend().await;
-        let ask = |declared, answer| {
-            let backend = AnswersDeletes(local.clone(), declared, answer);
-            async move { enforces_delete_if_match(&backend, "drop/").await }
-        };
-        assert!(!ask(false, || Ok(())).await.unwrap(), "not declared");
-        assert!(ask(true, || Ok(())).await.unwrap());
-        assert!(ask(true, || Err(StorageError::NotFound("k".into())))
-            .await
-            .unwrap());
-        assert!(ask(true, || Err(StorageError::Conflict("k".into())))
-            .await
-            .unwrap());
-        assert!(!ask(true, || Err(StorageError::Unsupported("k".into())))
-            .await
-            .unwrap());
-        assert!(ask(true, || Err(StorageError::Remote("down".into())))
-            .await
-            .is_err());
+        assert!(enforced(Ok(())).unwrap());
+        assert!(enforced(Err(StorageError::NotFound("k".into()))).unwrap());
+        assert!(enforced(Err(StorageError::Conflict("k".into()))).unwrap());
+        assert!(!enforced(Err(StorageError::Unsupported("k".into()))).unwrap());
+        assert!(enforced(Err(StorageError::Remote("down".into()))).is_err());
+
+        let (dir, local) = backend().await;
+        put(&local, "drop/book.m4b", b"1").await;
         assert!(enforces_delete_if_match(&local, "drop/").await.unwrap());
+        assert!(dir.path().join("drop/book.m4b").exists());
+        let undeclared = crate::FanoutBackend::new(vec![Box::new(local)]).unwrap();
+        assert!(!enforces_delete_if_match(&undeclared, "drop/")
+            .await
+            .unwrap());
     }
 
     #[tokio::test]

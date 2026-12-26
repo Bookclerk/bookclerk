@@ -427,6 +427,10 @@ mod tests {
             plugin_error(StorageError::NotFound("k".into())).code,
             PluginErrorCode::NotFound
         );
+        assert_eq!(
+            plugin_error(StorageError::Unsupported("k".into())).code,
+            PluginErrorCode::Unsupported
+        );
     }
 
     #[test]
