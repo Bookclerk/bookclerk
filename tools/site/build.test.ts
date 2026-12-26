@@ -2,7 +2,7 @@
 // rendered pages in both release states. Run with `npm test`.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "vitest";
@@ -17,6 +17,7 @@ import {
   inlineLogo,
   jsonLd,
   parseDocsCommits,
+  parseDocsHistory,
   plainText,
   readState,
   render,
@@ -744,6 +745,29 @@ test("the docs commits are read for the versions the site serves", () => {
   assert.throws(() => readState({ ...PRE, SITE_DOCS_COMMITS: "main=abc" }), /SITE_DOCS_COMMITS/);
 });
 
+test("the published docs commits are checked and written for the Worker", () => {
+  const first = "0123456789abcdef0123456789abcdef01234567";
+  const main = "a".repeat(40);
+  assert.deepEqual(parseDocsHistory(""), []);
+  assert.deepEqual(parseDocsHistory(`${main}\n${first}\n`), [main, first]);
+  for (const text of ["abcdef0", `${main}0`, main.toUpperCase(), ` ${main}`, `${main} ${first}`])
+    assert.throws(() => parseDocsHistory(text), /SITE_DOCS_HISTORY_FILE/, text);
+
+  const root = mkdtempSync(join(tmpdir(), "bookclerk-docs-history-"));
+  const file = join(root, "history.txt");
+  writeFileSync(file, `${main}\n${first}\n`);
+  const listed = built({ ...REL, SITE_DOCS_HISTORY_FILE: file });
+  const none = built(REL);
+  try {
+    assert.equal(listed.page("docs-commits.txt"), `${main}\n${first}\n`);
+    assert.equal(none.page("docs-commits.txt"), "", "without the file no snapshot is served");
+  } finally {
+    listed.done();
+    none.done();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("the docs shell carries the commits, which do not change its id", () => {
   const main = "a".repeat(40);
   const plain = built(REL);
@@ -823,7 +847,9 @@ test("a build with an IndexNow key serves the key file", () => {
   const plain = built(PRE);
   try {
     assert.ok(
-      !plain.files.some((f) => f.endsWith(".txt") && !/^(robots|llms|llms-full)\.txt$/.test(f)),
+      !plain.files.some(
+        (f) => f.endsWith(".txt") && !/^(robots|llms|llms-full|docs-commits)\.txt$/.test(f),
+      ),
     );
   } finally {
     plain.done();

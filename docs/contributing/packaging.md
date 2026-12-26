@@ -18,6 +18,12 @@ artifact layout (see [Plugin registry](../plugins/registry.md)).
 crates.io is a **catalog**, not a runtime dependency resolver. Nothing is
 compiled from crates.io on the operator's machine.
 
+A crate with the name of a platform plugin is not that plugin: the host's
+private grants for `sqlite` and `local` need the key the platform install
+records. The PostgreSQL adapter (`bookclerk-plugin-database-postgres`) is
+installed separately, so for it the crates.io name counts. Publish that
+name, or reserve it, before a release lets people install it from there.
+
 - `bookclerk plugins search` works today.
 - `bookclerk plugins install` resolves a **prebuilt HTTPS archive** from
   the package's artifact URLs, verifies it, and records it as an installed

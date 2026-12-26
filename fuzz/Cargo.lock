@@ -1429,6 +1429,7 @@ dependencies = [
 name = "bookclerk-plugin-catalog"
 version = "0.1.0"
 dependencies = [
+ "bookclerk-archive",
  "bookclerk-model-pack",
  "bookclerk-plugin-manifest",
  "bookclerk-plugin-sdk",
@@ -1441,14 +1442,12 @@ dependencies = [
  "serde_json",
  "sha2 0.11.0",
  "tar",
- "tempfile",
  "thiserror 2.0.21",
  "toml",
  "tracing",
  "url",
  "walkdir 3.1.1",
  "windows-sys 0.101.0",
- "zip",
 ]
 
 [[package]]

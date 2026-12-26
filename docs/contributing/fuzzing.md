@@ -49,8 +49,9 @@ boundary extends it.
 | `tags_wire`                  | Tag worker frames: requests the worker reads, replies the host reads                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `bookclerk-tags::wire`                                                                                                                                                                                                                                                                                                                                                                                      |
 | `model_pack`                 | Embedding model files in the embedder plugin's data directory: the model description (`model.json`) and the token-row packs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `bookclerk-model-pack::PackManifest::parse`, `RowIndex::parse`                                                                                                                                                                                                                                                                                                                                               |
 | `sentencepiece_model`        | The embedder plugin's tokenizer: a tokenizer file (`tokenizer.spm.fb`), and the book descriptions and search queries it is given                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `bookclerk-sentencepiece::Tokenizer::from_bytes`, `Tokenizer::encode`                                                                                                                                                                                                                                                                                                                                        |
+| `artifact_url` | The address a registry's package manifest names for its archive, and the recorded package coordinate that says whether a file on this host may be named instead | `bookclerk-plugin-catalog::check_remote_url`, `ArtifactSource::of_coordinate` |
 | `model_fetch`                | What the host parses while it downloads an embedding model for the embedder plugin: the registry's token reply and the plugin package's model list (`models.json`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `bookclerk-plugin-catalog::parse_token_reply`, `ModelOffers::parse`                                                                                                                                                                                                                                                                                                                                         |
-| `archive_extract`            | Archives people upload (ZIP, tar and gzip tar): entry names, links, sizes and compression ratios, walked by the media worker's extract job                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `bookclerk-archive::extract`                                                                                                                                                                                                                                                                                                                                                                                |
+| `archive_extract`            | Archives people upload (ZIP, tar and gzip tar): entry names, links, sizes and compression ratios, walked by the media worker's extract job; and plugin packages, walked by the installer                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `bookclerk-archive::extract`                                                                                                                                                                                                                                                                                                                                                                                |
 | `archive_report`             | The media worker's extract report, read by the host: written paths, sizes and totals                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `bookclerk-archive::ExtractReport::validate`                                                                                                                                                                                                                                                                                                                                                                |
 | `chapter_write` | M4B files the media worker writes a chapter list into (store downloads, and what a remux made of them): track ids, chapter references and chunk offsets in `moov`, and the boxes around the media | `bookclerk-media::write_audiobook_chapters` |
 | `media_keep_codec`           | Audio parts the media worker copies into an M4B without re-encoding them (`output.keep_codec_in_m4b`): MP4 sample entries and tables, Ogg and FLAC headers and packets                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `bookclerk-media::package_keeping_codec`                                                                                                                                                                                                                                                                                                                                                                    |
@@ -540,12 +541,14 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   that run past the file or are unknown. The shared oracle is
   `fuzz/oracles/tags_matroska.rs`, replayed from `bookclerk-tags`.
 - **`archive_extract`**: the input is an archive, walked twice into memory
-  under small caps. The walk is deterministic, its report validates under
+  under small caps, once as an upload and once as a plugin package. The walk is deterministic, its report validates under
   the caps it ran with, every written path stays inside the folder by a
   rule written apart from the crate's (relative, no empty, `.` or `..`
   component, no `\`, `:` or control character), no two paths fold to one
   name, and the sink holds exactly the files the report lists with the
-  sizes it states. The shared oracle is `fuzz/oracles/archive_extract.rs`,
+  sizes it states. Only a package walk creates folders of its own, by the
+  same rule, never where a file is and never in a second spelling. The shared oracle is
+  `fuzz/oracles/archive_extract.rs`,
   replayed from `bookclerk-archive`.
 - **`archive_report`**: the input is a worker's JSON report. A report the
   host accepts names only paths that stay inside the folder by the same
@@ -581,6 +584,17 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   apart from the crate's, which uses nothing of the file but the pieces.
   The shared oracle is `fuzz/oracles/sentencepiece_model.rs`, replayed from
   `bookclerk-sentencepiece`.
+- **`artifact_url`**: the first byte picks the reader: `0` reads the rest as
+  a package URL, any other value as a recorded package coordinate. The rules
+  are read from the text by code written apart from the crate's URL parser.
+  An accepted URL was written as `https:` or `http:` without a user name or
+  password, and the address requested is `https://`, or `http://` to
+  `127.0.0.1`, `[::1]` or `localhost` exactly; a plainly written `https://`
+  URL is accepted and goes to the host it names; and the stricter check a
+  library's URLs get accepts nothing this one refuses. Only a local archive
+  or an index that is itself a file may name files on the host. The shared
+  oracle is `fuzz/oracles/artifact_url.rs`, replayed from
+  `bookclerk-plugin-catalog`.
 - **`model_fetch`**: the first byte picks the reader: `0` reads the rest as
   a registry's token reply, any other value as a model list. An accepted
   token is 1 to 8,192 characters of the bearer-token alphabet, by a rule
@@ -2895,6 +2909,13 @@ The tests and corpora live in `tools/diagnostics-collector/`.
   - Oracle: exactly the string `fileId`s of the entries whose `fileName`
     is the object's key, in order, and more to read exactly when
     `nextFileName` is that key and `nextFileId` a string.
+- **Sender's network** (`clientNetwork` in `client-network.ts`). The
+  address in `CF-Connecting-IP` picks the per-minute limit a request to an
+  open route counts against.
+  - Test and corpus: `client-network.fuzz.test.ts`, `corpus/client_network/`.
+  - Oracle: a reader that splits the address by hand names the same network,
+    everything it can't read is `unknown`, and every spelling of one IPv6
+    address gets one key.
 - **Hosted demo run event** (`parseDemoRunEvent` in `demo-runs.ts`). It is
   the value the demo Worker passes to the collector's `DemoRuns`
   entrypoint over its service binding (no public route), and decides what
@@ -3380,7 +3401,9 @@ fuzzing in `npm test`.
   only a version's own `search-index.json` path names its search index.
   A `/docs/v/<name>/` path selects the listed version of that name, else a
   snapshot when the name is 7 to 40 lowercase hex digits, and nothing
-  else; a snapshot's pages stay under its own prefix. The render address
+  else; a snapshot's pages stay under its own prefix. The snapshot is
+  served only at the one published commit its name starts
+  (`publishedCommit`), checked against a plain prefix count. The render address
   the gateway builds for a page (`renderAddress`) reads back to the same
   path and format (`renderFormat`).
 - **Code-block highlighter** (`highlight` in `tools/site/highlight.ts`)
@@ -3469,13 +3492,17 @@ inputs live in `tools/demo/src/routes.ts`, `src/inputs.ts`,
   `cookie/`. Oracle: the session cookie is found exactly when a separate
   walk finds a well-formed `__Host-demo`, and no `__Host-` or `__Secure-`
   cookie is forwarded.
-- **Sign-in page routing** (`signInPageToken`, `routedSession`). A store's
-  sign-in page sends its requests without the demo's cookies, so its path's
-  token picks the session. Corpus `sign_in_path/`. Oracle: the token is
+- **Sign-in page routing** (`signInPageToken`, `loadsDocument`,
+  `routedSession`). A store's sign-in page sends its requests without the
+  demo's cookies, so its path's token picks the session, and the
+  `Sec-Fetch-*` headers say whether a document may load. Corpora
+  `sign_in_path/` and `sign_in_fetch/`. Oracle: a request is a page's part
+  only with exactly one mode that parts use and no document destination; the token is
   exactly a separate walk's 32-lowercase-hex first segment after the
   mount, and over random request sequences (paths, cookies, times) a
   request without a cookie reaches only the session whose cookie request
-  first opened that token's page, and only for six minutes; the store
+  first opened that token's page, only for six minutes, and, when it may
+  load a document, only with the page cookie that session was given; the store
   holds token hashes, never tokens.
 - **Container `Set-Cookie` lines** (`rewriteSetCookie`,
   `portalSessionFrom`). Corpus `set_cookie/`. Oracle: a rewritten

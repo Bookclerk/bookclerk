@@ -1,26 +1,17 @@
-//! Safe ZIP / tar.gz extraction with path traversal and size limits.
+//! Expanding plugin archives, digests, and containment of host paths.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use flate2::read::GzDecoder;
+use bookclerk_archive::{extract_with, DirSink, Limits, Policy, StopReason};
 use sha2::{Digest, Sha256};
-use tar::Archive;
-use zip::ZipArchive;
 
 use crate::error::{CatalogError, Result};
 use crate::target::ArchiveFormat;
 
 /// Hard cap on archive file size before extraction.
 pub const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024; // 512 MiB
-/// Hard cap on total extracted archive bytes.
-pub const MAX_EXTRACTED_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB
-/// Maximum extracted-bytes / archive-bytes ratio before a zip-bomb is rejected (100:1).
-pub const MAX_COMPRESSION_RATIO: u64 = 100;
-/// Hard cap on a single archive member (512 MiB).
-pub const MAX_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
-
 /// SHA-256 hex digest of a file.
 ///
 /// Callers must pass a path already contained under a trusted root (for
@@ -67,7 +58,7 @@ pub fn sha256_bytes(data: &[u8]) -> String {
 ///
 /// Returns an error when the file cannot be read or is neither a gzip tar
 /// nor a zip archive.
-pub fn detect_archive_format(archive: &Path) -> Result<ArchiveFormat> {
+fn detect_archive_format(archive: &Path) -> Result<ArchiveFormat> {
     let mut head = Vec::with_capacity(4);
     File::open(archive)?.take(4).read_to_end(&mut head)?;
     ArchiveFormat::sniff(&head).ok_or_else(|| {
@@ -78,180 +69,67 @@ pub fn detect_archive_format(archive: &Path) -> Result<ArchiveFormat> {
     })
 }
 
-/// Extract an archive into `dest`, refusing path traversal and oversized output.
+/// Expands a plugin archive into `dest`, all of it or not at all.
+///
+/// The walk is `bookclerk-archive`'s, the one uploads go through, under
+/// [`Limits::PACKAGE`] and [`Policy::Package`]: names are held to its path
+/// policy, links and devices are refused, entries are counted, and bytes are
+/// counted as they are written, whatever the archive declares. A package is
+/// checked against digests of its whole tree, so one refused entry refuses
+/// the archive.
+///
+/// # Arguments
+///
+/// * `archive` - The archive, a gzip tar or a ZIP by its first bytes.
+/// * `dest` - The folder to fill, created when missing and otherwise empty.
+///   What was written before a refusal stays there for the caller to remove.
+///
+/// # Returns
+///
+/// The archive's format, read from its bytes.
 ///
 /// # Errors
 ///
-/// Returns an error when the operation fails.
-pub fn extract_archive(archive: &Path, format: ArchiveFormat, dest: &Path) -> Result<()> {
-    if dest.components().any(|c| matches!(c, Component::ParentDir)) {
+/// Returns an error when the archive cannot be read, is larger than
+/// [`MAX_ARCHIVE_BYTES`] or neither format, passes a limit, or holds an
+/// entry the walk refuses.
+pub fn extract_archive(archive: &Path, dest: &Path) -> Result<ArchiveFormat> {
+    for path in [archive, dest] {
+        if path.components().any(|c| matches!(c, Component::ParentDir)) {
+            return Err(CatalogError::message(format!(
+                "refusing archive or folder path with '..': {}",
+                path.display()
+            )));
+        }
+    }
+    let format = detect_archive_format(archive)?;
+    let file = File::open(archive)?;
+    if file.metadata()?.len() > MAX_ARCHIVE_BYTES {
         return Err(CatalogError::message(format!(
-            "refusing extract dest with '..': {}",
-            dest.display()
+            "archive exceeds {MAX_ARCHIVE_BYTES} byte limit"
         )));
     }
     fs::create_dir_all(dest)?;
-    match format {
-        ArchiveFormat::TarGz => extract_tar_gz(archive, dest),
-        ArchiveFormat::Zip => extract_zip(archive, dest),
+    let mut sink = DirSink::new(dest);
+    let report = extract_with(file, &Limits::PACKAGE, Policy::Package, &mut sink)
+        .map_err(|err| CatalogError::message(err.to_string()))?;
+    if let Some(reason) = report.stopped {
+        return Err(CatalogError::message(match reason {
+            StopReason::TooManyEntries => format!(
+                "archive holds more than {} entries",
+                Limits::PACKAGE.max_entries
+            ),
+            StopReason::TotalExceeded => "archive expands past the size limit".to_string(),
+            StopReason::Corrupt => "archive is corrupt".to_string(),
+        }));
     }
-}
-
-/// Extracts a tar.gz while refusing traversal, links, and oversized or high-ratio members.
-fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<()> {
-    // Archive path is under host staging (caller); refuse `..` before open.
-    if archive
-        .components()
-        .any(|c| matches!(c, Component::ParentDir))
-    {
+    if let Some(entry) = report.refused.first() {
         return Err(CatalogError::message(format!(
-            "refusing archive path with '..': {}",
-            archive.display()
+            "refusing archive entry `{}`: {}",
+            entry.name, entry.reason
         )));
     }
-    let file = File::open(archive)?;
-    let meta = file.metadata()?;
-    if meta.len() > MAX_ARCHIVE_BYTES {
-        return Err(CatalogError::message(format!(
-            "archive exceeds {} byte limit",
-            MAX_ARCHIVE_BYTES
-        )));
-    }
-    let dec = GzDecoder::new(file);
-    let mut tar = Archive::new(dec);
-    let mut extracted: u64 = 0;
-    for entry in tar.entries().map_err(io_err)? {
-        let mut entry = entry.map_err(io_err)?;
-        let path = entry.path().map_err(io_err)?.into_owned();
-        let out = safe_join(dest, &path)?;
-        if entry.header().entry_type().is_dir() {
-            fs::create_dir_all(&out)?;
-            continue;
-        }
-        if entry.header().entry_type().is_symlink() || entry.header().entry_type().is_hard_link() {
-            return Err(CatalogError::message(format!(
-                "refusing symlink/hardlink in archive: {}",
-                path.display()
-            )));
-        }
-        let size = entry.header().size().map_err(io_err)?;
-        if size > MAX_ENTRY_BYTES {
-            return Err(CatalogError::message(format!(
-                "archive entry {} exceeds entry size limit",
-                path.display()
-            )));
-        }
-        extracted = extracted.saturating_add(size);
-        if extracted > MAX_EXTRACTED_BYTES {
-            return Err(CatalogError::message(
-                "extracted size exceeds decompression limit",
-            ));
-        }
-        if meta.len() > 0 && extracted / meta.len().max(1) > MAX_COMPRESSION_RATIO {
-            return Err(CatalogError::message(
-                "archive compression ratio exceeds limit",
-            ));
-        }
-        if let Some(parent) = out.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut out_file = File::create(&out)?;
-        io::copy(&mut entry, &mut out_file)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if entry.header().mode().unwrap_or(0) & 0o111 != 0 {
-                let mut perms = out_file.metadata()?.permissions();
-                perms.set_mode(0o755);
-                fs::set_permissions(&out, perms)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Extracts a zip while refusing traversal, symlinks, NULs, and oversized or high-ratio members.
-fn extract_zip(archive: &Path, dest: &Path) -> Result<()> {
-    if archive
-        .components()
-        .any(|c| matches!(c, Component::ParentDir))
-    {
-        return Err(CatalogError::message(format!(
-            "refusing archive path with '..': {}",
-            archive.display()
-        )));
-    }
-    let file = File::open(archive)?;
-    let meta = file.metadata()?;
-    if meta.len() > MAX_ARCHIVE_BYTES {
-        return Err(CatalogError::message(format!(
-            "archive exceeds {} byte limit",
-            MAX_ARCHIVE_BYTES
-        )));
-    }
-    let mut zip = ZipArchive::new(file).map_err(|e| CatalogError::message(e.to_string()))?;
-    let mut extracted: u64 = 0;
-    for i in 0..zip.len() {
-        let mut entry = zip
-            .by_index(i)
-            .map_err(|e| CatalogError::message(e.to_string()))?;
-        // An entry whose name does not decode is refused rather than
-        // guessed at; `safe_join` still checks every decoded path.
-        let name = entry
-            .name()
-            .map_err(|e| CatalogError::message(format!("archive entry name is unreadable: {e}")))?
-            .into_owned();
-        if name.contains('\0') {
-            return Err(CatalogError::message("archive entry name contains NUL"));
-        }
-        let path = PathBuf::from(&name);
-        let out = safe_join(dest, &path)?;
-        if entry.is_dir() {
-            fs::create_dir_all(&out)?;
-            continue;
-        }
-        // zip crate exposes symlink via unix mode / extra fields; reject absolute
-        // and traversal via safe_join. Also reject names that claim to be links
-        // when enclosed name looks like a symlink marker.
-        if entry
-            .unix_mode()
-            .is_some_and(|m| (m & 0o170000) == 0o120000)
-        {
-            return Err(CatalogError::message(format!(
-                "refusing symlink in zip: {name}"
-            )));
-        }
-        let size = entry.size();
-        if size > MAX_ENTRY_BYTES {
-            return Err(CatalogError::message(format!(
-                "archive entry {name} exceeds entry size limit"
-            )));
-        }
-        extracted = extracted.saturating_add(size);
-        if extracted > MAX_EXTRACTED_BYTES {
-            return Err(CatalogError::message(
-                "extracted size exceeds decompression limit",
-            ));
-        }
-        if meta.len() > 0 && extracted / meta.len().max(1) > MAX_COMPRESSION_RATIO {
-            return Err(CatalogError::message(
-                "archive compression ratio exceeds limit",
-            ));
-        }
-        if let Some(parent) = out.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut out_file = File::create(&out)?;
-        io::copy(&mut entry, &mut out_file)?;
-        #[cfg(unix)]
-        if entry.unix_mode().is_some_and(|m| m & 0o111 != 0) {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = fs::metadata(&out)?.permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&out, perms)?;
-        }
-    }
-    Ok(())
+    Ok(format)
 }
 
 /// Join `dest` / `rel` while rejecting absolute paths and `..` escapes.
@@ -523,11 +401,6 @@ pub fn require_mutable_child(root: &Path, path: &Path) -> Result<PathBuf> {
     Ok(lexical)
 }
 
-/// Wraps an I/O or tar error as a catalog message.
-fn io_err(err: impl std::fmt::Display) -> CatalogError {
-    CatalogError::message(err.to_string())
-}
-
 /// Write bytes to a path, creating parents.
 ///
 /// Callers must pass a path already contained under a trusted root.
@@ -549,9 +422,9 @@ pub fn write_file(path: &Path, data: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flate2::write::GzEncoder;
-    use flate2::Compression;
-    use tar::Builder;
+    use bookclerk_archive::fixtures::{
+        gzip, tar_of, tar_with_lying_size, zip_of, TarEntry, ZipEntry,
+    };
 
     #[test]
     fn rejects_zip_slip() {
@@ -583,25 +456,86 @@ mod tests {
         assert!(detect_archive_format(&dir.path().join("missing")).is_err());
     }
 
-    #[test]
-    fn extracts_tar_gz_and_rejects_traversal_entry() {
+    /// Writes `bytes` as an archive and expands it into a new folder.
+    fn expand(bytes: &[u8]) -> (tempfile::TempDir, Result<ArchiveFormat>) {
         let dir = tempfile::tempdir().unwrap();
-        let archive = dir.path().join("ok.tar.gz");
-        {
-            let file = File::create(&archive).unwrap();
-            let enc = GzEncoder::new(file, Compression::default());
-            let mut tar = Builder::new(enc);
+        let archive = dir.path().join("package");
+        fs::write(&archive, bytes).unwrap();
+        let result = extract_archive(&archive, &dir.path().join("out"));
+        (dir, result)
+    }
+
+    #[test]
+    fn a_package_keeps_its_empty_folders_modes_and_archives() {
+        let inner = zip_of(&[ZipEntry::Stored("x", b"x")]);
+        let mut tar = tar::Builder::new(Vec::new());
+        for (name, data, mode) in [
+            ("./plugin.toml", &b"id"[..], 0o644),
+            ("./bin/guest", b"run", 0o755),
+            ("./assets/wheel.zip", &inner, 0o644),
+        ] {
             let mut header = tar::Header::new_gnu();
-            header.set_size(3);
-            header.set_mode(0o644);
-            header.set_cksum();
-            tar.append_data(&mut header, "plugin.toml", &b"hi\n"[..])
-                .unwrap();
-            tar.finish().unwrap();
+            header.set_size(data.len() as u64);
+            header.set_mode(mode);
+            tar.append_data(&mut header, name, data).unwrap();
         }
-        let dest = dir.path().join("out");
-        extract_archive(&archive, ArchiveFormat::TarGz, &dest).unwrap();
-        assert!(dest.join("plugin.toml").is_file());
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Directory);
+        header.set_size(0);
+        header.set_mode(0o755);
+        tar.append_data(&mut header, "./data/empty/", &b""[..])
+            .unwrap();
+        let (dir, result) = expand(&gzip(&tar.into_inner().unwrap()));
+        assert_eq!(result.unwrap(), ArchiveFormat::TarGz);
+        let out = dir.path().join("out");
+        assert!(out.join("data/empty").is_dir());
+        assert_eq!(fs::read(out.join("assets/wheel.zip")).unwrap(), inner);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let executable =
+                |name: &str| fs::metadata(out.join(name)).unwrap().permissions().mode() & 0o111;
+            assert_ne!(executable("bin/guest"), 0);
+            assert_eq!(executable("plugin.toml"), 0);
+        }
+    }
+
+    #[test]
+    fn one_refused_entry_refuses_the_package() {
+        for name in ["../up", "/abs", "a:stream", "CON.txt", "PLUGIN.toml"] {
+            let (_dir, result) = expand(&zip_of(&[
+                ZipEntry::Stored("plugin.toml", b"id"),
+                ZipEntry::Stored(name, b"x"),
+            ]));
+            let err = result.unwrap_err().to_string();
+            assert!(err.contains("refusing archive entry"), "{name}: {err}");
+        }
+        let (_dir, result) = expand(&zip_of(&[ZipEntry::Symlink("link", "/etc/passwd")]));
+        assert!(result.is_err());
+        let (_dir, result) = expand(&gzip(&tar_of(&[TarEntry::HardLink("h", "/etc/passwd")])));
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_package_of_too_many_entries_is_refused() {
+        let names: Vec<String> = (0..=Limits::PACKAGE.max_entries)
+            .map(|i| format!("d{i}/"))
+            .collect();
+        let folders: Vec<ZipEntry<'_>> = names.iter().map(|name| ZipEntry::Dir(name)).collect();
+        let (dir, result) = expand(&zip_of(&folders));
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("more than 50000 entries"), "{err}");
+        assert_eq!(fs::read_dir(dir.path().join("out")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_tar_that_declares_less_than_it_holds_is_counted_by_what_it_writes() {
+        let (_dir, result) = expand(&gzip(&tar_with_lying_size(
+            "bomb.bin",
+            &vec![0u8; 64 * 1024 * 1024],
+        )));
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("expands past the size limit"), "{err}");
     }
 
     #[test]
