@@ -206,6 +206,10 @@ See the [install setup ADR](../../adr/install-setup.md). In the window:
   trims both to what a notification shows (120 and 500 characters) and
   posts it with `notify-rust` (D-Bus on Linux over the same `zbus` as the
   media controls, the notification center on macOS, a toast on Windows).
+  On Windows the installer registers the app's id, `app.bookclerk.desktop`,
+  with its name and icon, and toasts are sent under it. A build that was
+  never installed has no registered id, and Windows may not show toasts from
+  an unknown one, so its toasts show PowerShell as the sender.
   The title and text were bounded by the library's notification rules
   before they reached the inbox.
 - These rules (which requests are refused, the headers the router sees,

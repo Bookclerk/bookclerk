@@ -1768,6 +1768,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "windows-registry",
  "zbus 6.7.0",
 ]
 

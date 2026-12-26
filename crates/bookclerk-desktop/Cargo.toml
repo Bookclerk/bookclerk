@@ -39,6 +39,7 @@ window = [
     "dep:tauri-plugin-autostart",
     "dep:tauri-plugin-single-instance",
     "dep:bookclerk-tray",
+    "dep:windows-registry",
     "dep:zbus",
 ]
 
@@ -101,6 +102,11 @@ tauri-plugin-single-instance = { version = "2.5", optional = true }
 # features of every `tauri` entry that is not, whatever its target, and would
 # make the Linux packages carry libappindicator.
 tauri = { workspace = true, features = ["tray-icon"], optional = true }
+
+# Whether the installer registered the app's id, which its toasts are sent
+# under (`alert.rs`).
+[target.'cfg(windows)'.dependencies]
+windows-registry = { version = "0.6.1", optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
