@@ -543,7 +543,7 @@ impl Totals {
 }
 
 /// [`run_file_fingerprint`] over rows that have stood for `settle`, decoding
-/// through `pool`, for at most `slice`.
+/// through `pool`, starting no further file once `slice` has passed.
 async fn walk_file_fingerprints(
     state: &AppState,
     ctx: Option<&JobExecCtx>,

@@ -105,8 +105,9 @@ closing marks). All of them need a print of every stored file first.
   reads every file once, which `media.fingerprints = false` avoids.
 - The walk shares the `network` job class, which runs one job at a time
   across the library by default. Another job queued during a slice waits
-  for the file being decoded to finish, a few minutes at most for a very
-  long file. When the reserved `media` class gets a worker, the walk
+  for the file being decoded to finish: usually seconds, a few minutes
+  for a very long file, and never more than the half hour one file is
+  allowed. When the reserved `media` class gets a worker, the walk
   moves there.
 - The database grows by about 0.9 MB for each ten hours of audio.
 - A change of algorithm, or of the stream a print is taken from, makes
