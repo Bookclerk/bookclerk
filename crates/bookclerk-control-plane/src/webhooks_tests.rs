@@ -57,6 +57,39 @@ async fn a_token_is_minted_once_and_finds_its_webhook() {
     }
 }
 
+/// A sealed URL token copied onto another webhook's row does not open there.
+#[tokio::test]
+async fn a_sealed_token_opens_only_for_its_own_webhook() {
+    let _dek = master_key_test_read_lock_async().await;
+    ensure_shared_test_dek();
+    let kit = crate::test_support::sqlite::memory(Profile::ALL[0]).await;
+    let store = kit.store();
+    let instance = PluginInstanceId::mint();
+    webhook_url_token(store, &instance, "events").await.unwrap();
+    webhook_url_token(store, &instance, "other").await.unwrap();
+    let copy = ["token_sealed", "token_nonce"].map(|column| {
+        format!(
+            "{column} = (SELECT w.{column} FROM plugin_webhooks w \
+             WHERE w.instance_id = plugin_webhooks.instance_id AND w.name = 'events')"
+        )
+    });
+    run(
+        store,
+        vec![batch::exec(
+            &format!(
+                "UPDATE plugin_webhooks SET {} WHERE name = 'other'",
+                copy.join(", ")
+            ),
+            vec![],
+        )],
+        1,
+    )
+    .await
+    .unwrap();
+    assert!(webhook_url_token(store, &instance, "events").await.is_ok());
+    assert!(webhook_url_token(store, &instance, "other").await.is_err());
+}
+
 #[test]
 fn tokens_parse_only_their_own_shape() {
     assert!(WebhookUrlToken::parse(&"a".repeat(43)).is_some());

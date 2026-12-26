@@ -898,11 +898,11 @@ fn structured_book_record_seeds_are_current() {
 
 /// `read_any_message` selectors of `ContentSource.refreshCredentials`, whose
 /// seeds live in `fuzz/corpus/{abi_decode,abi_roundtrip}/refresh_credentials_*.bin`.
-const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u16 = 257;
+const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u16 = 260;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_RESULT_SELECTOR: u16 = 258;
+const REFRESH_CREDENTIALS_RESULT_SELECTOR: u16 = 261;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_REPLY_SELECTOR: u16 = 259;
+const REFRESH_CREDENTIALS_REPLY_SELECTOR: u16 = 262;
 
 /// The committed `refreshCredentials` seeds (the host's params, a guest's
 /// result with refreshed credentials and an expiry, an empty result, and the
@@ -3630,6 +3630,7 @@ fn ai_run_reply_seeds_are_current() {
                 revision: ai_run_reply_oracle::REVISION.into(),
                 fallbacks: Vec::new(),
             },
+            speech_to_text: Default::default(),
         },
         model: None,
     };
@@ -3720,6 +3721,8 @@ fn ai_run_reply_seeds_are_current() {
         dimensions: Some(384),
         max_tokens: Some(512),
         languages: vec!["en".into(), "de".into(), "pt-BR".into()],
+        max_audio_ms: None,
+        word_times: false,
     };
     let listing = |change: &dyn Fn(&mut AiModel)| {
         let mut changed = model.clone();
@@ -3765,6 +3768,172 @@ fn ai_run_reply_seeds_are_current() {
         seed.extend(encode_ai_models_reply_bytes(&Ok(list)).expect("encode"));
         assert_notify_seed("ai_run_reply", name, &seed);
     }
+
+    let speech_model = AiModel {
+        model_id: "parakeet-v3".into(),
+        task: AiTask::SpeechToText,
+        revision: "sha256:0123abcd".into(),
+        dimensions: None,
+        max_tokens: None,
+        languages: vec!["en".into(), "de".into()],
+        max_audio_ms: Some(30_000),
+        word_times: true,
+    };
+    let speech_listing = |change: &dyn Fn(&mut AiModel)| {
+        let mut changed = speech_model.clone();
+        change(&mut changed);
+        AiModelList {
+            models: vec![changed],
+        }
+    };
+    let speech_listings: Vec<(&str, AiModelList)> = vec![
+        ("models_speech_ok.bin", speech_listing(&|_| {})),
+        (
+            "models_speech_no_audio_limit.bin",
+            speech_listing(&|m| m.max_audio_ms = None),
+        ),
+        (
+            "models_speech_long_audio.bin",
+            speech_listing(&|m| m.max_audio_ms = Some(60_001)),
+        ),
+    ];
+    for (name, list) in speech_listings {
+        let mut seed = vec![1];
+        seed.extend(encode_ai_models_reply_bytes(&Ok(list)).expect("encode"));
+        assert_notify_seed("ai_run_reply", name, &seed);
+    }
+}
+
+/// Seeds for the speech-to-text case of `ai_run_reply`: a reply that
+/// passes, silence, and ones breaking each rule on the text, the words and
+/// the facts beside them. Refresh with `UPDATE_FUZZ_SEEDS=1`.
+// Test code: failed encoding is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn ai_speech_reply_seeds_are_current() {
+    use bookclerk_plugin_abi::ai::encode_ai_run_reply_bytes;
+    use bookclerk_plugin_abi::{
+        AiOutput, AiRunOk, AiSpeechToTextOutput, AiSpeechWord, AiTextEmbeddingsOutput,
+    };
+
+    let word = |text: &str, start_ms: u32, end_ms: u32| AiSpeechWord {
+        text: text.into(),
+        start_ms,
+        end_ms,
+    };
+    let good = AiRunOk {
+        output: AiOutput {
+            text_embeddings: AiTextEmbeddingsOutput::default(),
+            speech_to_text: AiSpeechToTextOutput {
+                text: "It was a bright cold day.".into(),
+                words: vec![
+                    word("It", 80, 240),
+                    word("was", 240, 400),
+                    word("a", 400, 480),
+                    word("bright", 480, 880),
+                    word("cold", 880, 1_200),
+                    word("day.", 1_200, 1_600),
+                ],
+                language: Some("en".into()),
+                revision: ai_run_reply_oracle::REVISION.into(),
+                confidence: Some(93),
+            },
+        },
+        model: None,
+    };
+    let with = |change: &dyn Fn(&mut AiSpeechToTextOutput)| {
+        let mut changed = good.clone();
+        change(&mut changed.output.speech_to_text);
+        changed
+    };
+    // Each case: name, whether the model listed word times, audio length in
+    // milliseconds, reply.
+    let runs: Vec<(&str, bool, u16, AiRunOk)> = vec![
+        ("speech_ok.bin", true, 2_000, good.clone()),
+        (
+            "speech_silence.bin",
+            true,
+            2_000,
+            with(&|o| {
+                o.text.clear();
+                o.words.clear();
+                o.language = None;
+                o.confidence = None;
+            }),
+        ),
+        (
+            "speech_no_word_times.bin",
+            false,
+            2_000,
+            with(&|o| o.words.clear()),
+        ),
+        ("speech_words_not_listed.bin", false, 2_000, good.clone()),
+        ("speech_word_past_audio.bin", true, 1_500, good.clone()),
+        (
+            "speech_word_goes_back.bin",
+            true,
+            2_000,
+            with(&|o| o.words.swap(1, 2)),
+        ),
+        (
+            "speech_word_ends_first.bin",
+            true,
+            2_000,
+            with(&|o| o.words[0] = word("It", 240, 80)),
+        ),
+        (
+            "speech_empty_word.bin",
+            true,
+            2_000,
+            with(&|o| o.words[2].text.clear()),
+        ),
+        (
+            "speech_words_without_text.bin",
+            true,
+            2_000,
+            with(&|o| o.text.clear()),
+        ),
+        (
+            "speech_line_break.bin",
+            true,
+            2_000,
+            with(&|o| o.text = "It was\na bright cold day.".into()),
+        ),
+        (
+            "speech_other_revision.bin",
+            true,
+            2_000,
+            with(&|o| o.revision = "sha256:other".into()),
+        ),
+        (
+            "speech_bad_language.bin",
+            true,
+            2_000,
+            with(&|o| o.language = Some("english language".into())),
+        ),
+        (
+            "speech_too_sure.bin",
+            true,
+            2_000,
+            with(&|o| o.confidence = Some(101)),
+        ),
+        ("speech_with_vectors.bin", true, 2_000, {
+            let mut both = good.clone();
+            both.output.text_embeddings.dimensions = 2;
+            both
+        }),
+        ("speech_names_model.bin", true, 2_000, {
+            let mut named = good.clone();
+            named.model = Some("@other/model".into());
+            named
+        }),
+    ];
+    for (name, word_times, audio_ms, reply) in runs {
+        let mut seed = vec![2, u8::from(word_times)];
+        seed.extend(audio_ms.to_le_bytes());
+        seed.extend(encode_ai_run_reply_bytes(&Ok(reply)).expect("encode"));
+        assert_notify_seed("ai_run_reply", name, &seed);
+    }
 }
 
 #[path = "../../../fuzz/oracles/ai_run.rs"]
@@ -3792,13 +3961,14 @@ fn fuzz_corpus_ai_run_holds_invariants() {
 fn ai_run_seeds_are_current() {
     use bookclerk_plugin_abi::ai::encode_ai_run_params_bytes;
     use bookclerk_plugin_abi::{
-        AiEmbedText, AiInput, AiRunParams, AiTextEmbeddingsInput, AiTextRole,
+        AiEmbedText, AiInput, AiRunParams, AiSpeechToTextInput, AiTextEmbeddingsInput, AiTextRole,
     };
 
     let run = |model: &str, texts: Vec<AiEmbedText>| AiRunParams {
         model: model.into(),
         input: AiInput {
             text_embeddings: AiTextEmbeddingsInput { texts },
+            speech_to_text: Default::default(),
         },
     };
     let text = |text: &str, role| AiEmbedText {
@@ -3832,6 +4002,88 @@ fn ai_run_seeds_are_current() {
         ),
     ];
     for (name, params) in runs {
+        let mut json = vec![0];
+        json.extend(serde_json::to_vec(&params).expect("json"));
+        assert_notify_seed("ai_run", &format!("{name}.json.bin"), &json);
+        let mut capnp = vec![1];
+        capnp.extend(encode_ai_run_params_bytes(&params).expect("encode"));
+        assert_notify_seed("ai_run", &format!("{name}.capnp.bin"), &capnp);
+    }
+
+    // Speech to text: a tenth of a second of audio, then each broken rule.
+    let speech = |model: &str, change: &dyn Fn(&mut AiSpeechToTextInput)| {
+        let mut input = AiSpeechToTextInput {
+            audio: vec![0; 3_200],
+            language: Some("en".into()),
+            hints: vec!["Winston Smith".into(), "Oceania".into()],
+        };
+        change(&mut input);
+        AiRunParams {
+            model: model.into(),
+            input: AiInput {
+                text_embeddings: AiTextEmbeddingsInput::default(),
+                speech_to_text: input,
+            },
+        }
+    };
+    let both = {
+        let mut run = speech("@transcriber/parakeet-v3", &|_| {});
+        run.input.text_embeddings.texts = pair();
+        run
+    };
+    let speech_runs = [
+        ("speech_named", speech("@transcriber/parakeet-v3", &|_| {})),
+        ("speech_alias", speech("@library/speech-to-text", &|_| {})),
+        (
+            "speech_other_alias",
+            speech("@library/text-embeddings", &|_| {}),
+        ),
+        (
+            "speech_bare",
+            speech("@transcriber/parakeet-v3", &|i| {
+                i.language = None;
+                i.hints.clear();
+            }),
+        ),
+        (
+            "speech_no_audio",
+            speech("@transcriber/parakeet-v3", &|i| i.audio.clear()),
+        ),
+        (
+            "speech_half_sample",
+            speech("@transcriber/parakeet-v3", &|i| i.audio.push(0)),
+        ),
+        (
+            "speech_bad_language",
+            speech("@transcriber/parakeet-v3", &|i| {
+                i.language = Some("en_US".into());
+            }),
+        ),
+        (
+            "speech_empty_hint",
+            speech("@transcriber/parakeet-v3", &|i| i.hints.push(String::new())),
+        ),
+        (
+            "speech_hint_line_break",
+            speech("@transcriber/parakeet-v3", &|i| {
+                i.hints.push("Winston\nSmith".into());
+            }),
+        ),
+        (
+            "speech_long_hint",
+            speech("@transcriber/parakeet-v3", &|i| {
+                i.hints.push("a".repeat(129));
+            }),
+        ),
+        (
+            "speech_too_many_hints",
+            speech("@transcriber/parakeet-v3", &|i| {
+                i.hints = (0..65).map(|n| format!("name {n}")).collect();
+            }),
+        ),
+        ("speech_and_texts", both),
+    ];
+    for (name, params) in speech_runs {
         let mut json = vec![0];
         json.extend(serde_json::to_vec(&params).expect("json"));
         assert_notify_seed("ai_run", &format!("{name}.json.bin"), &json);
@@ -4627,7 +4879,7 @@ fn metadata_editions_reply_seeds_are_current() {
             "long_other_identifier.bin",
             1,
             1,
-            with(&|g| g.other_identifiers[1].value = "9".repeat(65)),
+            with(&|g| g.other_identifiers[1].value = "9".repeat(194)),
             false,
         ),
         (

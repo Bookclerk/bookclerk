@@ -713,6 +713,10 @@ pub(crate) enum IdentifierSchemeJson {
     CatalogEdition,
     /// Global catalog id of the work (`W…`).
     CatalogWork,
+    /// Another source's id of the edition, as `label:value` (`librivox:47`).
+    SourceEdition,
+    /// Another source's id of the work, as `label:value`.
+    SourceWork,
 }
 
 impl From<IdentifierScheme> for IdentifierSchemeJson {
@@ -726,6 +730,8 @@ impl From<IdentifierScheme> for IdentifierSchemeJson {
             IdentifierScheme::HardcoverEdition => Self::HardcoverEdition,
             IdentifierScheme::CatalogEdition => Self::CatalogEdition,
             IdentifierScheme::CatalogWork => Self::CatalogWork,
+            IdentifierScheme::SourceEdition => Self::SourceEdition,
+            IdentifierScheme::SourceWork => Self::SourceWork,
         }
     }
 }

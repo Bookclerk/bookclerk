@@ -39,6 +39,8 @@ pub mod entity_pages;
 pub mod event_outbox;
 /// The library's `evidence_checks` module, re-exported with its tests beside it.
 pub mod evidence_checks;
+/// The library's `file_fingerprints` module, re-exported with its tests beside it.
+pub mod file_fingerprints;
 /// The library's `follows` module, re-exported with its tests beside it.
 pub mod follows;
 /// The library's `library_index` module, re-exported with its tests beside it.

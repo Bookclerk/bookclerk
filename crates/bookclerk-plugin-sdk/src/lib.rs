@@ -207,9 +207,12 @@ pub use bookclerk_plugin_abi::{
 };
 pub use bookclerk_plugin_abi::{
     AiEmbedText, AiInput, AiModel, AiModelList, AiModels, AiModelsClient, AiOutput, AiRunOk,
-    AiRunParams, AiRunner, AiRunnerClient, AiTask, AiTextEmbeddingsInput, AiTextEmbeddingsOutput,
-    AiTextRole, MAX_AI_EMBED_DIMENSIONS, MAX_AI_EMBED_TEXTS, MAX_AI_EMBED_TEXT_BYTES,
-    MAX_AI_LANGUAGES, MAX_AI_MODELS, MAX_AI_MODEL_NAME_BYTES,
+    AiRunParams, AiRunner, AiRunnerClient, AiSpeechToTextInput, AiSpeechToTextOutput, AiSpeechWord,
+    AiTask, AiTextEmbeddingsInput, AiTextEmbeddingsOutput, AiTextRole, AI_SPEECH_SAMPLE_RATE_HZ,
+    MAX_AI_EMBED_DIMENSIONS, MAX_AI_EMBED_TEXTS, MAX_AI_EMBED_TEXT_BYTES, MAX_AI_LANGUAGES,
+    MAX_AI_MODELS, MAX_AI_MODEL_NAME_BYTES, MAX_AI_SPEECH_AUDIO_BYTES, MAX_AI_SPEECH_HINTS,
+    MAX_AI_SPEECH_HINT_BYTES, MAX_AI_SPEECH_TEXT_BYTES, MAX_AI_SPEECH_WORDS,
+    MAX_AI_SPEECH_WORD_BYTES,
 };
 pub use bookclerk_plugin_abi::{
     DataPoint, DataPointValue, DataPointsWritten, MetricsDataset, MetricsDatasetClient,

@@ -67,11 +67,13 @@ pub const MAX_EVENT_PUBLISH_BODY_BYTES: u32 = MAX_EVENT_PAYLOAD_BYTES * 2 + 8 * 
 /// JSON-escaped to two bytes (about 70 KiB), plus the envelope.
 pub const MAX_NOTIFY_RAISE_BODY_BYTES: u32 = 128 * 1024;
 
-/// Largest `/ai/run` request body: `maxAiEmbedTexts` texts at
-/// `maxAiEmbedTextBytes` each is 1 MiB of text, and ordinary prose grows
-/// little as JSON. A run made mostly of characters that JSON escapes to
-/// several bytes can pass that and is refused with 413; split it.
-pub const MAX_AI_RUN_BODY_BYTES: u32 = 2 * 1024 * 1024;
+/// Largest `/ai/run` request body. The largest ordinary run is speech to
+/// text: `maxAiSpeechAudioBytes` of audio is 2.56 MB as base64, plus its
+/// hints. `maxAiEmbedTexts` texts at `maxAiEmbedTextBytes` each is 1 MiB
+/// of text, and ordinary prose grows little as JSON; a run made mostly of
+/// characters that JSON escapes to several bytes can pass the cap and is
+/// refused with 413; split it.
+pub const MAX_AI_RUN_BODY_BYTES: u32 = 3 * 1024 * 1024;
 
 /// Largest `/events/read` request body: a cursor plus up to `maxListPage`
 /// event types.
@@ -2019,6 +2021,14 @@ impl GrantedListener for tokio::net::UnixListener {
     type Stream = tokio::net::UnixStream;
     async fn accept(&self) -> Result<Self::Stream> {
         Ok(self.accept().await?.0)
+    }
+}
+
+#[cfg(unix)]
+impl GrantedListener for crate::workerd_peer::WorkerdListener {
+    type Stream = tokio::net::UnixStream;
+    async fn accept(&self) -> Result<Self::Stream> {
+        Ok(self.accept().await?)
     }
 }
 
@@ -4221,6 +4231,7 @@ mod tests {
                         revision: "r1".into(),
                         fallbacks: Vec::new(),
                     },
+                    speech_to_text: Default::default(),
                 },
                 model: Some("@embedder/tiny".into()),
             })
@@ -4261,6 +4272,7 @@ mod tests {
                         })
                         .collect(),
                 },
+                speech_to_text: Default::default(),
             },
         };
         let ok = dispatch_ai(

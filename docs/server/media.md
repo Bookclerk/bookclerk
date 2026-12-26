@@ -408,6 +408,47 @@ it grants a branch, and a branch asks for its copy in the languages it
 keeps (`output.languages`), so a copy written once per language comes in
 the one it plays.
 
+### Audio fingerprints
+
+Each node also computes an acoustic fingerprint of the audio files on
+its destinations: a compact record of what the audio sounds like, which
+stays nearly the same when the file is re-encoded. It lets later features
+tell that two files hold the same recording whatever their format, tags
+or store. The [audio fingerprints ADR](../adr/audio-fingerprints.md) has
+the reasons.
+
+The fingerprint is [Chromaprint](https://acoustid.org/chromaprint)'s:
+about eight 32-bit hashes for each second of audio. A `file_fingerprint`
+job makes it:
+
+1. Every other heartbeat, a node looks for a probed audio file on its
+   destinations with no fingerprint of the bytes now stored, and queues a
+   job pinned to itself. The job waits behind every other job.
+2. The job opens the media worker's decoded stream over the
+   destination's ranged reads, as a player does, and hashes the samples.
+   The file is read once from start to end and is not kept on disk.
+3. It stores the fingerprint with the file's row, unless the file was
+   written again meanwhile.
+4. After two minutes of work the job finishes the file it is reading and
+   ends, and the next heartbeat queues another while files remain. That job continues after the last file
+   this one handled.
+
+Only the first audio stream of a file is fingerprinted. A file the
+worker cannot decode is marked unreadable and is read again only after
+it is rewritten. A file that could not be fetched, or whose read stalls
+for two minutes or takes more than half an hour, is tried again on a
+later pass, and does not hold back the files after it; when a whole pass
+over the files gets nothing done, the node waits a day.
+
+A fingerprint takes about 0.9 MB of the database for each ten hours of
+audio, and never leaves the library.
+
+> [!NOTE]
+> A library's first walk downloads and decodes every stored audio file
+> once. On a destination that bills for downloads, set
+> `media.fingerprints = false` before the first walk if that is not
+> wanted.
+
 ### A file in several languages
 
 In the library's book model a reading in another language is another
@@ -550,11 +591,15 @@ package contains it.
 workers = 0             # 0 derives one per core, capped at 8; 1 when memory.max <= 1 GiB or cpu.max is one core
 isolation = "required"  # required | best-effort | off
 # worker_bin = "/usr/local/bin/bookclerk-media-worker"
+fingerprints = true     # fingerprint stored audio in the background
 ```
 
 Environment variables win over TOML, as everywhere else:
-`BOOKCLERK_MEDIA_WORKERS`, `BOOKCLERK_MEDIA_ISOLATION` and
-`BOOKCLERK_MEDIA_WORKER`.
+`BOOKCLERK_MEDIA_WORKERS`, `BOOKCLERK_MEDIA_ISOLATION`,
+`BOOKCLERK_MEDIA_WORKER` and `BOOKCLERK_MEDIA_FINGERPRINTS`.
+
+`fingerprints` turns the [audio fingerprint](#audio-fingerprints) walk on
+or off. Prints already stored are kept when it is turned off.
 
 ### Isolation modes
 
@@ -663,7 +708,7 @@ get more than it declared.
 
 | Platform | Backend | File system | Syscalls | Network | Memory, CPU, processes |
 | --- | --- | --- | --- | --- | --- |
-| Linux | Landlock and seccomp-bpf | Allowlist, ABI-probed | Deny list | No IP sockets | cgroup v2, only when the spec sets limits (the media spec doesn't) |
+| Linux | Landlock and seccomp-bpf | Allowlist | Deny list | No sockets | cgroup v2, only when the spec sets limits (the media spec doesn't) |
 | macOS | Seatbelt (`sandbox_init`) | Deny-by-default SBPL profile | Not applicable | Denied in the profile | Not supported (file system and network only) |
 | Windows | AppContainer | At spawn only | Not applicable | No network capabilities | Job Object (media defaults: 2 GiB, 64 processes, CPU uncapped) |
 

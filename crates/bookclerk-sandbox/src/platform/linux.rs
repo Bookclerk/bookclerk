@@ -2,6 +2,13 @@
 //!
 //! Both mechanisms are unprivileged. Neither needs user namespaces, which are
 //! restricted by default on Ubuntu 23.10+ and so cannot be relied on.
+//!
+//! Landlock carries the file boundary, and TCP from ABI 4 on. Seccomp carries
+//! which sockets may exist at all, because Landlock cannot say "no sockets":
+//! a jail gets an allow-list of address families (see [`allowed_families`]),
+//! never a list of refused ones, and the interfaces that would create sockets
+//! without `socket(2)` being called (io_uring, the x32 syscall table) are
+//! refused outright.
 
 #![allow(unsafe_code)] // prctl and the Landlock ABI probe are raw syscalls.
 
@@ -11,6 +18,8 @@ use landlock::{
     path_beneath_rules, Access, AccessFs, AccessNet, CompatLevel, Compatible, RestrictionStatus,
     Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus, Scope, ABI,
 };
+#[cfg(target_arch = "x86_64")]
+use seccompiler::sock_filter;
 use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
     SeccompRule, TargetArch,
@@ -21,13 +30,27 @@ use crate::{Capabilities, LayerStatus, NetPolicy, Policy, Report, SandboxError};
 /// Backend name reported in diagnostics.
 pub const BACKEND: &str = "landlock+seccomp";
 
-/// Highest Landlock ABI whose semantics we have tested against.
+/// Highest Landlock ABI whose semantics we have read and rely on.
 ///
-/// Requesting a level the kernel does not have is safe — the ruleset is built
-/// with [`CompatLevel::BestEffort`] and the result is checked — but pinning a
-/// vetted ceiling keeps a future kernel from silently applying access rights we
-/// have never exercised.
-const VETTED_ABI: ABI = ABI::V6;
+/// The ruleset asks for the lower of this and what the kernel reports, so a
+/// future kernel does not silently apply access rights nobody here has looked
+/// at.
+const VETTED_ABI: ABI = ABI::V9;
+
+/// First ABI (Linux 6.2) that can refuse truncating a file. Below it seccomp
+/// does; see [`truncation_rules`].
+const TRUNCATE_ABI: ABI = ABI::V3;
+
+/// First ABI (Linux 6.7) that can refuse TCP `bind` and `connect`.
+const TCP_ABI: ABI = ABI::V4;
+
+/// First ABI (Linux 6.12) that can refuse signals and abstract Unix sockets
+/// across the jail's edge.
+const SCOPE_ABI: ABI = ABI::V6;
+
+/// First ABI (Linux 7.1) that can refuse connecting to a pathname Unix socket
+/// some process outside the jail listens on.
+const UNIX_PATH_ABI: ABI = ABI::V9;
 
 /// Read-only paths every Linux process needs: the loader, shared libraries, the
 /// CA bundle, and resolver configuration.
@@ -106,10 +129,42 @@ fn probe_abi() -> Result<i32, i32> {
     }
 }
 
+/// The Landlock level the running kernel offers ([`ABI::Unsupported`] when
+/// Landlock is missing or switched off).
+fn kernel_abi() -> ABI {
+    ABI::from(probe_abi().unwrap_or(0))
+}
+
+/// What a jail on a kernel at `abi` leaves open, for [`Capabilities::detail`].
+///
+/// # Returns
+///
+/// An empty string when nothing is; otherwise a clause that starts with `; `.
+fn open_edges(abi: ABI) -> String {
+    let mut open = Vec::new();
+    if abi < SCOPE_ABI {
+        open.push("signals to processes outside the jail (needs Linux 6.12)");
+    }
+    if abi < UNIX_PATH_ABI {
+        open.push(
+            "host Unix sockets, only from the workerd front door and a networked \
+             database adapter (needs Linux 7.1)",
+        );
+    }
+    if open.is_empty() {
+        String::new()
+    } else {
+        format!("; this kernel cannot refuse: {}", open.join(", "))
+    }
+}
+
 /// Reports Landlock ABI, seccomp, and whether filesystem/network confinement is available.
 pub fn capabilities() -> Capabilities {
     let (filesystem, detail) = match probe_abi() {
-        Ok(abi) if abi >= 1 => (true, format!("landlock ABI v{abi}")),
+        Ok(abi) if abi >= 1 => (
+            true,
+            format!("landlock ABI v{abi}{}", open_edges(ABI::from(abi))),
+        ),
         Ok(_) => (false, "landlock present but reports ABI v0".to_string()),
         Err(errno) => (
             false,
@@ -130,6 +185,17 @@ pub fn capabilities() -> Capabilities {
 
 /// Applies cgroup ceilings, Landlock, and seccomp to this process; fails closed on FS/net.
 pub fn confine_current_process(policy: &Policy) -> Result<Report, SandboxError> {
+    confine_at(policy, kernel_abi())
+}
+
+/// [`confine_current_process`] for a kernel whose Landlock level is `abi`.
+///
+/// Separate so a test on a new kernel can apply the jail an older one gets.
+///
+/// # Errors
+///
+/// Returns when a backend call fails.
+fn confine_at(policy: &Policy, abi: ABI) -> Result<Report, SandboxError> {
     // Resolve before touching the kernel so a bad path fails loudly first.
     let reads = policy.resolved_reads();
     let writes = policy.resolved_writes();
@@ -138,10 +204,10 @@ pub fn confine_current_process(policy: &Policy) -> Result<Report, SandboxError> 
     // (best-effort); Required still hinges on FS/net, not on a writable cgroup.
     let resources = apply_cgroup_v2_limits(policy);
 
-    let (filesystem, landlock_network) = apply_landlock(policy, &reads, &writes)?;
-    let syscall = apply_seccomp(policy)?;
+    let filesystem = apply_landlock(policy, &reads, &writes, abi)?;
+    let syscall = apply_seccomp(policy, abi)?;
 
-    let network = combine_network_status(policy.net_policy(), landlock_network);
+    let network = network_status(policy.net_policy(), unix_sockets_allowed(policy), abi);
 
     Ok(Report {
         label: policy.label().to_string(),
@@ -721,98 +787,152 @@ fn read_cgroup_procs(dir: &Path) -> Result<Vec<u32>, String> {
     Ok(pids)
 }
 
-/// Fold Landlock's network result together with what seccomp covers.
+/// Whether the jail may create Unix sockets.
 ///
-/// The two mechanisms split the work: Landlock can refuse a TCP `bind` but has
-/// no way to express "no sockets at all", so `Deny` is carried entirely by the
-/// seccomp filter on `socket(2)`. This is only called once that filter has
-/// been applied, so `Deny` is enforced by definition here.
-fn combine_network_status(net: NetPolicy, from_landlock: LayerStatus) -> LayerStatus {
-    match net {
-        NetPolicy::Full => LayerStatus::NotRequested,
-        NetPolicy::Deny | NetPolicy::LocalIpc => LayerStatus::Enforced,
-        NetPolicy::Outbound => from_landlock,
+/// A `LocalIpc` jail is a workerd front door, whose bridge is a Unix socket.
+/// Any other jail gets them only when the host named a directory for them:
+/// until ABI 9 Linux cannot say which pathname sockets a process may connect
+/// to, so a jail that can create one reaches every socket its user can, such
+/// as the session D-Bus or `docker.sock`.
+fn unix_sockets_allowed(policy: &Policy) -> bool {
+    match policy.net_policy() {
+        NetPolicy::Full | NetPolicy::LocalIpc => true,
+        NetPolicy::Deny | NetPolicy::Outbound => policy
+            .unix_socket_dirs_opt()
+            .is_some_and(|dirs| !dirs.is_empty()),
     }
 }
 
-/// Whether a policy needs Landlock to handle `bind`.
+/// Address families `socket(2)` may create, or `None` for no restriction.
 ///
-/// Landlock is the only backend with per-port bind rules, so this question is
-/// Landlock's rather than the policy's. `Full` asks for no restriction and `Deny`
-/// is carried by refusing sockets outright, so neither needs a bind rule.
-fn restricts_bind(net: NetPolicy) -> bool {
-    matches!(net, NetPolicy::Outbound)
+/// An allow-list, so a family nobody thought of (vsock, packet, a protocol a
+/// module brings) is refused. `Outbound` keeps netlink because `getaddrinfo`
+/// asks it which addresses the host has.
+fn allowed_families(policy: &Policy) -> Option<Vec<libc::c_int>> {
+    let mut families = match policy.net_policy() {
+        NetPolicy::Full => return None,
+        NetPolicy::Deny | NetPolicy::LocalIpc => Vec::new(),
+        NetPolicy::Outbound => vec![libc::AF_INET, libc::AF_INET6, libc::AF_NETLINK],
+    };
+    if unix_sockets_allowed(policy) {
+        families.push(libc::AF_UNIX);
+    }
+    Some(families)
 }
 
-/// Apply the Landlock ruleset.
+/// How well the network layer holds on a kernel at `abi`.
 ///
-/// Returns the filesystem status and Landlock's contribution to the network
-/// status, which only covers [`NetPolicy::Outbound`]. The caller combines it
-/// with the seccomp result.
-fn apply_landlock(
-    policy: &Policy,
-    reads: &[std::path::PathBuf],
-    writes: &[std::path::PathBuf],
-) -> Result<(LayerStatus, LayerStatus), SandboxError> {
-    let abi = VETTED_ABI;
-
-    // Landlock can restrict binding but not connecting-in-general, so it covers
-    // `Outbound`. `Deny` is enforced by seccomp instead, because
-    // it must also cover UDP and raw sockets.
-    let restrict_bind = restricts_bind(policy.net_policy());
-
-    let status: RestrictionStatus = (|| -> Result<RestrictionStatus, landlock::RulesetError> {
-        let mut ruleset = Ruleset::default().set_compatibility(CompatLevel::BestEffort);
-        ruleset = ruleset.handle_access(AccessFs::from_all(abi))?;
-        if restrict_bind {
-            ruleset = ruleset.handle_access(AccessNet::BindTcp)?;
+/// Only called once the seccomp filter is in place, so the families it refuses
+/// are refused by definition here. What depends on the kernel is `bind` under
+/// `Outbound`, and which Unix sockets a jail that may create them can reach.
+fn network_status(net: NetPolicy, unix_sockets: bool, abi: ABI) -> LayerStatus {
+    match net {
+        NetPolicy::Full => return LayerStatus::NotRequested,
+        NetPolicy::Outbound if abi < TCP_ABI => {
+            return LayerStatus::Unsupported(
+                "landlock could not restrict TCP bind; inbound listeners are not blocked"
+                    .to_string(),
+            )
         }
-        // Deny signalling and abstract-socket connections to processes outside
-        // this domain (ABI 6+). Downgrades to a no-op on older kernels.
-        // Nested native-behind-workerd guests therefore cannot use a parent
-        // `abstract:` SOCKET_PROXY; the launcher advertises a pathname under
-        // `/proc/self/fd/{inherited dir fd}/` instead (see bookclerk-workerd
-        // `unix_bind::bind_socket_proxy`).
-        ruleset = ruleset.scope(Scope::from_all(abi))?;
+        NetPolicy::Outbound | NetPolicy::Deny | NetPolicy::LocalIpc => {}
+    }
+    if !unix_sockets || abi >= UNIX_PATH_ABI {
+        LayerStatus::Enforced
+    } else if abi >= SCOPE_ABI {
+        LayerStatus::Partial(
+            "host Unix sockets with a path stay reachable; needs Linux 7.1".to_string(),
+        )
+    } else {
+        LayerStatus::Partial("host Unix sockets stay reachable; needs Linux 7.1".to_string())
+    }
+}
 
-        let mut created = ruleset.create()?;
-        created = created.add_rules(path_beneath_rules(reads, AccessFs::from_read(abi)))?;
-        created = created.add_rules(path_beneath_rules(writes, AccessFs::from_all(abi)))?;
-        // `BindTcp` is handled above but no port rule is ever added, so an
-        // `Outbound` process is refused every bind.
-        created.restrict_self()
-    })()
-    .map_err(|err| SandboxError::backend(policy.label(), err))?;
-
-    let filesystem = match status.ruleset {
-        RulesetStatus::FullyEnforced => LayerStatus::Enforced,
-        RulesetStatus::PartiallyEnforced => LayerStatus::Partial(format!(
-            "kernel landlock ABI below v{}; some access rights unhandled",
-            abi as i32
-        )),
+/// How well the filesystem layer holds, given what `restrict_self` reported.
+///
+/// Truncation is not named below ABI 3: seccomp refuses it there.
+fn filesystem_status(ruleset: &RulesetStatus, abi: ABI) -> LayerStatus {
+    match ruleset {
+        RulesetStatus::FullyEnforced if abi >= SCOPE_ABI => LayerStatus::Enforced,
+        RulesetStatus::FullyEnforced => LayerStatus::Partial(
+            "signals to processes outside the jail are not refused; needs Linux 6.12".to_string(),
+        ),
+        RulesetStatus::PartiallyEnforced => LayerStatus::Partial(
+            "the kernel left some requested landlock access rights unhandled".to_string(),
+        ),
         // The bug PR #61 shipped: treating this as success left the process
         // completely unconfined while reporting a jail.
         RulesetStatus::NotEnforced => LayerStatus::Unsupported(
             "kernel has no usable Landlock support; no filesystem allowlist applied".to_string(),
         ),
+    }
+}
+
+/// Apply the Landlock ruleset at the lower of `kernel` and [`VETTED_ABI`].
+///
+/// # Returns
+///
+/// The filesystem layer's status.
+///
+/// # Errors
+///
+/// Returns when the kernel refuses to build or apply the ruleset.
+fn apply_landlock(
+    policy: &Policy,
+    reads: &[std::path::PathBuf],
+    writes: &[std::path::PathBuf],
+    kernel: ABI,
+) -> Result<LayerStatus, SandboxError> {
+    // Without Landlock, ask for everything and let the crate say it got nothing.
+    let abi = if kernel == ABI::Unsupported {
+        VETTED_ABI
+    } else {
+        kernel.min(VETTED_ABI)
     };
 
-    let network = match (policy.net_policy(), &filesystem) {
-        (NetPolicy::Full | NetPolicy::Deny | NetPolicy::LocalIpc, _) => LayerStatus::NotRequested,
-        (NetPolicy::Outbound, LayerStatus::Enforced) => LayerStatus::Enforced,
-        (NetPolicy::Outbound, _) => LayerStatus::Unsupported(
-            "landlock could not restrict TCP bind; inbound listeners are not blocked".to_string(),
-        ),
-    };
+    let status: RestrictionStatus = (|| -> Result<RestrictionStatus, landlock::RulesetError> {
+        let mut ruleset = Ruleset::default().set_compatibility(CompatLevel::BestEffort);
+        // From ABI 9 this includes resolving a pathname Unix socket. No rule
+        // below grants that, so a jail reaches only sockets it listens on
+        // itself, which the kernel always allows.
+        ruleset = ruleset.handle_access(AccessFs::from_all(abi))?;
+        if abi >= TCP_ABI {
+            // No port rule is ever added, so what is handled is refused.
+            ruleset = match policy.net_policy() {
+                NetPolicy::Full => ruleset,
+                NetPolicy::Outbound => ruleset.handle_access(AccessNet::BindTcp)?,
+                // Seccomp already refuses the socket. This also covers one
+                // that arrives some other way, such as an inherited one.
+                NetPolicy::Deny | NetPolicy::LocalIpc => {
+                    ruleset.handle_access(AccessNet::BindTcp | AccessNet::ConnectTcp)?
+                }
+            };
+        }
+        if abi >= SCOPE_ABI {
+            // Deny signalling and abstract-socket connections to processes
+            // outside this domain. Nested native-behind-workerd guests
+            // therefore cannot use a parent `abstract:` SOCKET_PROXY; the host
+            // hands them an inherited link instead.
+            ruleset = ruleset.scope(Scope::from_all(abi))?;
+        }
 
-    Ok((filesystem, network))
+        let mut created = ruleset.create()?;
+        created = created.add_rules(path_beneath_rules(reads, AccessFs::from_read(abi)))?;
+        created = created.add_rules(path_beneath_rules(
+            writes,
+            AccessFs::from_all(abi) & !AccessFs::ResolveUnix,
+        ))?;
+        created.restrict_self()
+    })()
+    .map_err(|err| SandboxError::backend(policy.label(), err))?;
+
+    Ok(filesystem_status(&status.ruleset, abi))
 }
 
 /// Syscalls no Bookclerk component has any business making. Denied with
 /// `EPERM` rather than killing the process, so a library probing for a feature
 /// degrades instead of crashing.
 fn denied_syscalls() -> Vec<i64> {
-    let mut denied = vec![
+    vec![
         libc::SYS_ptrace,
         libc::SYS_process_vm_readv,
         libc::SYS_process_vm_writev,
@@ -846,52 +966,288 @@ fn denied_syscalls() -> Vec<i64> {
         libc::SYS_setregid,
         libc::SYS_setresuid,
         libc::SYS_setresgid,
-    ];
-    #[cfg(target_arch = "x86_64")]
-    {
-        denied.push(libc::SYS_kexec_file_load);
-        denied.push(libc::SYS_ioperm);
-        denied.push(libc::SYS_iopl);
-        denied.push(libc::SYS_modify_ldt);
-    }
-    denied
+        // A ring runs operations, `socket` and `connect` among them, that no
+        // seccomp filter sees.
+        libc::SYS_io_uring_setup,
+        libc::SYS_io_uring_enter,
+        libc::SYS_io_uring_register,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_kexec_file_load,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_ioperm,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_iopl,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_modify_ldt,
+    ]
 }
 
-/// Installs a seccomp-bpf filter denying privileged syscalls and, when asked, IP sockets.
-fn apply_seccomp(policy: &Policy) -> Result<LayerStatus, SandboxError> {
+/// Socket types a jail may create in the Unix family.
+///
+/// Both need a listener to accept them. A datagram socket does not: even one
+/// half of a `socketpair` can `sendto` any pathname socket of that type, such
+/// as the journal's.
+const UNIX_SOCKET_TYPES: [libc::c_int; 2] = [libc::SOCK_STREAM, libc::SOCK_SEQPACKET];
+
+/// Bits of a socket type argument that hold the type; the rest are flags
+/// (`SOCK_TYPE_MASK` in the kernel).
+const SOCKET_TYPE_MASK: u64 = 0xf;
+
+/// Namespace flags `clone(2)` may not carry. `unshare` and `setns` are refused
+/// outright.
+const NAMESPACE_FLAGS: [libc::c_int; 7] = [
+    libc::CLONE_NEWNS,
+    libc::CLONE_NEWCGROUP,
+    libc::CLONE_NEWUTS,
+    libc::CLONE_NEWIPC,
+    libc::CLONE_NEWUSER,
+    libc::CLONE_NEWPID,
+    libc::CLONE_NEWNET,
+];
+
+/// Seccomp rules by syscall number. A syscall matches when any of its rules
+/// does, and an empty list matches every call.
+type SyscallRules = std::collections::BTreeMap<i64, Vec<SeccompRule>>;
+
+/// Widens a C flag or constant to a seccomp operand without sign extension.
+fn operand(value: libc::c_int) -> u64 {
+    u64::from(value.cast_unsigned())
+}
+
+/// A rule matching when every one of `conditions` holds. Each is an argument
+/// index, a comparison and the operand; arguments are compared as 32-bit ints.
+///
+/// # Errors
+///
+/// Returns when an argument index is out of range.
+fn rule(
+    conditions: impl IntoIterator<Item = (u8, SeccompCmpOp, u64)>,
+) -> Result<SeccompRule, seccompiler::BackendError> {
+    let conditions = conditions
+        .into_iter()
+        .map(|(arg, op, value)| SeccompCondition::new(arg, SeccompCmpArgLen::Dword, op, value))
+        .collect::<Result<Vec<_>, _>>()?;
+    SeccompRule::new(conditions)
+}
+
+/// Rules refusing every Unix socket type outside [`UNIX_SOCKET_TYPES`], for a
+/// syscall that takes the family first and the type second.
+///
+/// # Errors
+///
+/// Returns when a rule cannot be built.
+fn unix_type_rules() -> Result<Vec<SeccompRule>, seccompiler::BackendError> {
+    (0..=SOCKET_TYPE_MASK)
+        .filter(|kind| !UNIX_SOCKET_TYPES.iter().any(|ok| operand(*ok) == *kind))
+        .map(|kind| {
+            rule([
+                (0, SeccompCmpOp::Eq, operand(libc::AF_UNIX)),
+                (1, SeccompCmpOp::MaskedEq(SOCKET_TYPE_MASK), kind),
+            ])
+        })
+        .collect()
+}
+
+/// Refuses every socket outside [`allowed_families`].
+///
+/// # Errors
+///
+/// Returns when a rule cannot be built.
+fn socket_rules(policy: &Policy) -> Result<SyscallRules, seccompiler::BackendError> {
+    let mut rules = SyscallRules::new();
+    let Some(families) = allowed_families(policy) else {
+        return Ok(rules);
+    };
+    // Refused when it is none of the allowed families. With no family allowed
+    // the empty list refuses every call.
+    let mut socket = Vec::new();
+    if !families.is_empty() {
+        socket.push(rule(
+            families
+                .iter()
+                .map(|family| (0, SeccompCmpOp::Ne, operand(*family))),
+        )?);
+        socket.extend(unix_type_rules()?);
+    }
+    rules.insert(libc::SYS_socket, socket);
+
+    // Runtimes wake themselves over a connected pair, which reaches nobody
+    // else, so pairs stay available to every jail.
+    let mut pair = vec![rule([(0, SeccompCmpOp::Ne, operand(libc::AF_UNIX))])?];
+    pair.extend(unix_type_rules()?);
+    rules.insert(libc::SYS_socketpair, pair);
+    Ok(rules)
+}
+
+/// Bits of the open flags that hold the access mode, as the kernel reads them.
+/// `libc::O_ACCMODE` has `O_PATH` in it on musl, which would match nothing.
+const ACCESS_MODE: libc::c_int = 3;
+
+/// Refuses truncating a file by name, for kernels whose Landlock cannot
+/// (below [`TRUNCATE_ABI`]).
+///
+/// There, `truncate(2)` needs no grant at all, and neither does opening with
+/// `O_TRUNC` in access mode 3, which asks for neither reading nor writing.
+/// With mode 0 a read grant is enough. `ftruncate` is safe: its descriptor
+/// needed a write grant to open. `openat2` hides its flags behind a pointer,
+/// so [`missing_syscalls`] takes it away.
+///
+/// # Errors
+///
+/// Returns when a rule cannot be built.
+fn truncation_rules() -> Result<SyscallRules, seccompiler::BackendError> {
+    let mask = operand(ACCESS_MODE | libc::O_TRUNC);
+    let truncates_without_write = |flags_arg: u8| {
+        [0, ACCESS_MODE]
+            .into_iter()
+            .map(|mode| {
+                rule([(
+                    flags_arg,
+                    SeccompCmpOp::MaskedEq(mask),
+                    operand(mode | libc::O_TRUNC),
+                )])
+            })
+            .collect::<Result<Vec<_>, _>>()
+    };
+    Ok(SyscallRules::from([
+        (libc::SYS_truncate, Vec::new()),
+        (libc::SYS_openat, truncates_without_write(2)?),
+        #[cfg(target_arch = "x86_64")]
+        (libc::SYS_open, truncates_without_write(1)?),
+    ]))
+}
+
+/// Everything the main filter answers with `EPERM`.
+///
+/// # Errors
+///
+/// Returns when a rule cannot be built.
+fn refused_syscalls(policy: &Policy, abi: ABI) -> Result<SyscallRules, seccompiler::BackendError> {
+    let mut rules: SyscallRules = denied_syscalls()
+        .into_iter()
+        .map(|nr| (nr, Vec::new()))
+        .collect();
+    rules.insert(
+        libc::SYS_clone,
+        NAMESPACE_FLAGS
+            .into_iter()
+            .map(|flag| {
+                let flag = operand(flag);
+                rule([(0, SeccompCmpOp::MaskedEq(flag), flag)])
+            })
+            .collect::<Result<_, _>>()?,
+    );
+    rules.extend(socket_rules(policy)?);
+    if abi < TRUNCATE_ABI {
+        rules.extend(truncation_rules()?);
+    }
+    if !policy.exec_allowed() {
+        rules.insert(libc::SYS_execve, Vec::new());
+        rules.insert(libc::SYS_execveat, Vec::new());
+        // No new process either, only threads: a child could leave its
+        // process group and outlive the kill that ends its parent.
+        let thread = operand(libc::CLONE_THREAD);
+        rules.entry(libc::SYS_clone).or_default().push(rule([(
+            0,
+            SeccompCmpOp::MaskedEq(thread),
+            0,
+        )])?);
+        // Other architectures only have `clone`.
+        #[cfg(target_arch = "x86_64")]
+        rules.extend([(libc::SYS_fork, Vec::new()), (libc::SYS_vfork, Vec::new())]);
+    }
+    Ok(rules)
+}
+
+/// Syscalls answered with `ENOSYS`, as a kernel without them would.
+///
+/// Both take their flags in memory, which a filter cannot read, and C
+/// libraries fall back to the older call on `ENOSYS` alone.
+fn missing_syscalls(abi: ABI) -> SyscallRules {
+    let mut rules = SyscallRules::from([(libc::SYS_clone3, Vec::new())]);
+    if abi < TRUNCATE_ABI {
+        rules.insert(libc::SYS_openat2, Vec::new());
+    }
+    rules
+}
+
+/// Bit that marks an x32 syscall number (`__X32_SYSCALL_BIT`).
+#[cfg(target_arch = "x86_64")]
+const X32_SYSCALL_BIT: u32 = 0x4000_0000;
+
+/// A filter that refuses the x32 syscall table with `EPERM`.
+///
+/// Kernels built with x32 (Debian's and Ubuntu's) accept each syscall under a
+/// second number, and report the same architecture for both, so the numbers in
+/// the main filter would not match. Nothing Bookclerk ships or runs is x32.
+#[cfg(target_arch = "x86_64")]
+fn x32_filter() -> Result<BpfProgram, std::num::TryFromIntError> {
+    let op =
+        |code: u32, jt: u8, jf: u8, k: u32| -> Result<sock_filter, std::num::TryFromIntError> {
+            Ok(sock_filter {
+                code: u16::try_from(code)?,
+                jt,
+                jf,
+                k,
+            })
+        };
+    let refuse = libc::SECCOMP_RET_ERRNO | libc::EPERM.cast_unsigned();
+    Ok(vec![
+        // Offset 0 of `seccomp_data` is the syscall number.
+        op(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0)?,
+        op(
+            libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K,
+            0,
+            1,
+            X32_SYSCALL_BIT,
+        )?,
+        op(libc::BPF_RET | libc::BPF_K, 0, 0, refuse)?,
+        op(libc::BPF_RET | libc::BPF_K, 0, 0, libc::SECCOMP_RET_ALLOW)?,
+    ])
+}
+
+/// Builds the seccomp programs for `policy` on a kernel at `abi`.
+///
+/// # Errors
+///
+/// Returns when the architecture is unknown or a filter does not compile.
+fn seccomp_programs(policy: &Policy, abi: ABI) -> Result<Vec<BpfProgram>, SandboxError> {
     let arch: TargetArch = std::env::consts::ARCH.try_into().map_err(|_| {
         SandboxError::backend(policy.label(), "unsupported architecture for seccomp")
     })?;
+    let backend = |err: seccompiler::BackendError| SandboxError::backend(policy.label(), err);
+    let compile = |rules: SyscallRules, errno: libc::c_int| -> Result<BpfProgram, SandboxError> {
+        SeccompFilter::new(
+            rules,
+            // Default: allow. Syscalls are a deny list, not an allow list: the
+            // filesystem allowlist is the primary boundary, and an allow list
+            // over tokio plus three codec libraries would break on every
+            // dependency bump. Socket families, which are few, are an allow
+            // list.
+            SeccompAction::Allow,
+            SeccompAction::Errno(errno.cast_unsigned()),
+            arch,
+        )
+        .and_then(BpfProgram::try_from)
+        .map_err(backend)
+    };
+    let programs = vec![
+        compile(refused_syscalls(policy, abi).map_err(backend)?, libc::EPERM)?,
+        compile(missing_syscalls(abi), libc::ENOSYS)?,
+        #[cfg(target_arch = "x86_64")]
+        x32_filter().map_err(|err| SandboxError::backend(policy.label(), err))?,
+    ];
+    Ok(programs)
+}
 
-    let mut rules: Vec<(i64, Vec<SeccompRule>)> = denied_syscalls()
-        .into_iter()
-        .map(|nr| (nr, vec![]))
-        .collect();
-
-    // `NetPolicy::Deny` means no IP sockets of any kind. Filtering `socket` by
-    // address family also covers UDP and raw, which Landlock's TCP-only network
-    // rules cannot reach.
-    // `LocalIpc` is the same on Linux: a workerd jail talks only over Unix
-    // sockets.
-    if matches!(policy.net_policy(), NetPolicy::Deny | NetPolicy::LocalIpc) {
-        let mut socket_rules = Vec::new();
-        for family in [libc::AF_INET, libc::AF_INET6, libc::AF_PACKET] {
-            let condition =
-                SeccompCondition::new(0, SeccompCmpArgLen::Dword, SeccompCmpOp::Eq, family as u64)
-                    .map_err(|err| SandboxError::backend(policy.label(), err))?;
-            socket_rules.push(
-                SeccompRule::new(vec![condition])
-                    .map_err(|err| SandboxError::backend(policy.label(), err))?,
-            );
-        }
-        rules.push((libc::SYS_socket, socket_rules));
-    }
-
-    if !policy.exec_allowed() {
-        rules.push((libc::SYS_execve, vec![]));
-        rules.push((libc::SYS_execveat, vec![]));
-        rules.extend(new_process_rules(policy)?);
-    }
+/// Installs the seccomp filters: privileged syscalls, sockets the policy does
+/// not grant, and the ways around a filter.
+///
+/// # Errors
+///
+/// Returns when a filter cannot be built or the kernel refuses it.
+fn apply_seccomp(policy: &Policy, abi: ABI) -> Result<LayerStatus, SandboxError> {
+    let programs = seccomp_programs(policy, abi)?;
 
     // Landlock's `restrict_self` already sets it, but seccomp must not depend
     // on Landlock having succeeded.
@@ -906,71 +1262,13 @@ fn apply_seccomp(policy: &Policy) -> Result<LayerStatus, SandboxError> {
         ));
     }
 
-    install_filter(policy, arch, rules, libc::EPERM)?;
-    if !policy.exec_allowed() {
-        // `clone3` takes its flags in memory, where a filter cannot read
-        // them. Reported as missing, it makes the C library start threads
-        // with `clone`, whose flags the rules above do read.
-        install_filter(policy, arch, vec![(libc::SYS_clone3, vec![])], libc::ENOSYS)?;
+    // Filters add up: the kernel runs all of them and takes the strictest answer.
+    for program in &programs {
+        seccompiler::apply_filter(program)
+            .map_err(|err| SandboxError::backend(policy.label(), err))?;
     }
 
     Ok(LayerStatus::Enforced)
-}
-
-/// Rules that refuse every way to start a process but `clone3`, and let
-/// threads start.
-///
-/// Killing a confined process then ends all of it: a child could leave its
-/// process group and outlive it.
-///
-/// # Errors
-///
-/// Returns [`SandboxError`] when a rule cannot be built.
-fn new_process_rules(policy: &Policy) -> Result<Vec<(i64, Vec<SeccompRule>)>, SandboxError> {
-    let thread = libc::CLONE_THREAD as u64;
-    let not_a_thread = SeccompCondition::new(
-        0,
-        SeccompCmpArgLen::Dword,
-        SeccompCmpOp::MaskedEq(thread),
-        0,
-    )
-    .and_then(|condition| SeccompRule::new(vec![condition]))
-    .map_err(|err| SandboxError::backend(policy.label(), err))?;
-    #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
-    let mut rules = vec![(libc::SYS_clone, vec![not_a_thread])];
-    // Other architectures only have `clone`.
-    #[cfg(target_arch = "x86_64")]
-    rules.extend([(libc::SYS_fork, vec![]), (libc::SYS_vfork, vec![])]);
-    Ok(rules)
-}
-
-/// Installs one seccomp filter that answers each of `rules` with `errno` and
-/// allows everything else.
-///
-/// This is a deny list, not an allow list: the filesystem allowlist is the
-/// primary boundary, and an allow list over tokio plus three codec libraries
-/// would break on every dependency bump.
-///
-/// # Errors
-///
-/// Returns [`SandboxError`] when the filter cannot be built or installed.
-fn install_filter(
-    policy: &Policy,
-    arch: TargetArch,
-    rules: Vec<(i64, Vec<SeccompRule>)>,
-    errno: i32,
-) -> Result<(), SandboxError> {
-    let filter = SeccompFilter::new(
-        rules.into_iter().collect(),
-        SeccompAction::Allow,
-        SeccompAction::Errno(errno.unsigned_abs()),
-        arch,
-    )
-    .map_err(|err| SandboxError::backend(policy.label(), err))?;
-    let program: BpfProgram = filter
-        .try_into()
-        .map_err(|err| SandboxError::backend(policy.label(), format!("{err:?}")))?;
-    seccompiler::apply_filter(&program).map_err(|err| SandboxError::backend(policy.label(), err))
 }
 
 #[cfg(test)]
@@ -1010,39 +1308,91 @@ mod tests {
     /// "not requested" — which reads like the restriction never engaged. The
     /// media worker runs with `Deny`, so that is the line operators see most.
     #[test]
-    fn deny_reports_as_enforced_even_though_landlock_did_not_do_it() {
-        assert_eq!(
-            combine_network_status(NetPolicy::Deny, LayerStatus::NotRequested),
-            LayerStatus::Enforced
-        );
+    fn a_jail_without_unix_sockets_denies_the_network_on_every_kernel() {
+        for abi in [ABI::V1, ABI::V5, ABI::V8, ABI::V9] {
+            assert_eq!(
+                network_status(NetPolicy::Deny, false, abi),
+                LayerStatus::Enforced
+            );
+        }
+    }
+
+    /// An operator must be able to see that a front door still reaches host
+    /// sockets, and `required` must still accept the kernels people run.
+    #[test]
+    fn unix_sockets_are_partial_until_landlock_covers_them() {
+        for net in [NetPolicy::Deny, NetPolicy::LocalIpc] {
+            for abi in [ABI::V1, ABI::V5, ABI::V6, ABI::V8] {
+                let status = network_status(net, true, abi);
+                assert!(
+                    matches!(&status, LayerStatus::Partial(detail) if detail.contains("7.1")),
+                    "{net:?} {abi:?}: {status}"
+                );
+            }
+            assert_eq!(network_status(net, true, ABI::V9), LayerStatus::Enforced);
+        }
     }
 
     #[test]
-    fn outbound_reports_what_landlock_managed() {
+    fn outbound_needs_a_kernel_that_refuses_bind() {
+        assert!(network_status(NetPolicy::Outbound, false, ABI::V3).is_gap());
         assert_eq!(
-            combine_network_status(NetPolicy::Outbound, LayerStatus::Enforced),
+            network_status(NetPolicy::Outbound, false, ABI::V4),
             LayerStatus::Enforced
         );
-        let unsupported = LayerStatus::Unsupported("no bind restriction".into());
-        assert_eq!(
-            combine_network_status(NetPolicy::Outbound, unsupported.clone()),
-            unsupported
-        );
-    }
-
-    #[test]
-    fn only_the_outbound_policy_restricts_bind() {
-        assert!(restricts_bind(NetPolicy::Outbound));
-        assert!(!restricts_bind(NetPolicy::LocalIpc));
-        assert!(!restricts_bind(NetPolicy::Deny));
-        assert!(!restricts_bind(NetPolicy::Full));
     }
 
     #[test]
     fn full_network_is_not_a_restriction() {
         assert_eq!(
-            combine_network_status(NetPolicy::Full, LayerStatus::NotRequested),
+            network_status(NetPolicy::Full, true, ABI::V1),
             LayerStatus::NotRequested
+        );
+        assert!(allowed_families(&Policy::new("t").net(NetPolicy::Full)).is_none());
+    }
+
+    #[test]
+    fn filesystem_status_names_what_an_old_kernel_lacks() {
+        let status = |abi| filesystem_status(&RulesetStatus::FullyEnforced, abi);
+        assert_eq!(status(ABI::V6), LayerStatus::Enforced);
+        assert_eq!(status(ABI::V9), LayerStatus::Enforced);
+        assert!(
+            matches!(status(ABI::V5), LayerStatus::Partial(detail) if detail.contains("signals"))
+        );
+        assert!(matches!(
+            filesystem_status(&RulesetStatus::PartiallyEnforced, ABI::V9),
+            LayerStatus::Partial(_)
+        ));
+        assert!(filesystem_status(&RulesetStatus::NotEnforced, ABI::V9).is_gap());
+    }
+
+    #[test]
+    fn capabilities_name_what_an_old_kernel_leaves_open() {
+        assert_eq!(open_edges(ABI::V9), "");
+        let recent = open_edges(ABI::V7);
+        assert!(recent.contains("Unix sockets") && !recent.contains("signals"));
+        let old = open_edges(ABI::V4);
+        assert!(old.contains("Unix sockets") && old.contains("signals"));
+    }
+
+    #[test]
+    fn only_a_front_door_or_a_named_directory_gets_unix_sockets() {
+        let policy = |net| Policy::new("t").net(net);
+        let dirs = |dirs: &[&str]| Some(dirs.iter().map(std::path::PathBuf::from).collect());
+        assert!(unix_sockets_allowed(&policy(NetPolicy::LocalIpc)));
+        for net in [NetPolicy::Deny, NetPolicy::Outbound] {
+            assert!(!unix_sockets_allowed(&policy(net)));
+            assert!(!unix_sockets_allowed(
+                &policy(net).unix_socket_dirs(dirs(&[]))
+            ));
+            assert!(unix_sockets_allowed(
+                &policy(net).unix_socket_dirs(dirs(&["/tmp/ipc"]))
+            ));
+        }
+        assert_eq!(allowed_families(&policy(NetPolicy::Deny)), Some(Vec::new()));
+        assert_eq!(
+            allowed_families(&policy(NetPolicy::LocalIpc)),
+            Some(vec![libc::AF_UNIX])
         );
     }
 
@@ -1052,6 +1402,123 @@ mod tests {
         assert!(denied.contains(&libc::SYS_ptrace));
         assert!(denied.contains(&libc::SYS_init_module));
         assert!(denied.contains(&libc::SYS_setuid));
+    }
+
+    /// Names the directory the jailed half of the old-kernel test works in.
+    const OLD_KERNEL_DIR: &str = "BOOKCLERK_SANDBOX_TEST_OLD_KERNEL_DIR";
+
+    /// `truncate(2)` on `path`, then the two ways to truncate by opening
+    /// without asking to write.
+    fn try_to_truncate(path: &Path) -> Vec<(&'static str, std::io::Result<()>)> {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("no NUL");
+        let check = |rc: libc::c_int| {
+            if rc < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        };
+        // SAFETY: `name` is NUL-terminated and outlives the calls. A descriptor
+        // that does open stays open until this short-lived child exits.
+        unsafe {
+            vec![
+                ("truncate", check(libc::truncate(name.as_ptr(), 0))),
+                (
+                    "open to read",
+                    check(libc::open(name.as_ptr(), libc::O_RDONLY | libc::O_TRUNC)),
+                ),
+                (
+                    "open for neither",
+                    check(libc::open(name.as_ptr(), ACCESS_MODE | libc::O_TRUNC)),
+                ),
+            ]
+        }
+    }
+
+    /// Child half of [`an_old_kernel_still_refuses_truncation`]; does nothing
+    /// in an ordinary run.
+    #[test]
+    fn old_kernel_child() {
+        let Some(dir) = std::env::var_os(OLD_KERNEL_DIR) else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        let policy = Policy::new("test-old-kernel")
+            .read(dir.join("install"))
+            .write(dir.join("data"))
+            .enforcement(crate::Enforcement::Required);
+        let report = confine_at(&policy, ABI::V1).expect("confine");
+        report.require_enforced().expect("required passes");
+
+        for path in ["master.key", "install/plugin.toml"] {
+            for (how, result) in try_to_truncate(&dir.join(path)) {
+                assert!(result.is_err(), "{how} truncated {path}");
+            }
+        }
+        // `openat2` hides its flags from the filter, so it must look missing.
+        // SAFETY: null arguments; at worst the kernel reports a fault.
+        let rc = unsafe { libc::syscall(libc::SYS_openat2, 0, 0, 0, 0) };
+        assert_eq!(rc, -1);
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ENOSYS)
+        );
+
+        // Its own files can still be rewritten and shortened.
+        let own = dir.join("data").join("state");
+        std::fs::write(&own, b"longer").expect("write");
+        std::fs::write(&own, b"new").expect("rewrite");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&own)
+            .and_then(|file| file.set_len(1))
+            .expect("shorten through a descriptor");
+        assert_eq!(std::fs::read(&own).expect("read"), b"n");
+    }
+
+    /// Landlock before ABI 3 has no say over truncation, so on those kernels a
+    /// guest could empty `master.key` or `library.db` by name.
+    #[test]
+    fn an_old_kernel_still_refuses_truncation() {
+        if !capabilities().filesystem {
+            eprintln!("skipping: no confinement on this host");
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        for sub in ["install", "data"] {
+            std::fs::create_dir(dir.path().join(sub)).expect("mkdir");
+        }
+        let kept = [
+            dir.path().join("master.key"),
+            dir.path().join("install/plugin.toml"),
+        ];
+        for path in &kept {
+            std::fs::write(path, b"contents").expect("write");
+        }
+        let output = std::process::Command::new(std::env::current_exe().expect("current_exe"))
+            .args([
+                "--exact",
+                "--nocapture",
+                "platform::linux::tests::old_kernel_child",
+            ])
+            .env(OLD_KERNEL_DIR, dir.path())
+            .output()
+            .expect("run child");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "child failed\nstdout: {stdout}\nstderr: {}",
+            String::from_utf8_lossy(&output.stderr),
+        );
+        for path in &kept {
+            assert_eq!(
+                std::fs::read(path).expect("read"),
+                b"contents",
+                "{} was emptied",
+                path.display()
+            );
+        }
     }
 
     #[test]

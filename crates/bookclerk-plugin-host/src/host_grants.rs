@@ -4,7 +4,7 @@
 //!
 //! The host reads them itself, each time it opens the guest's entrypoints:
 //!
-//! - a name `N` comes only from the host variable `BOOKCLERK_PLUGIN_<ID>_N`,
+//! - a name `N` comes only from the host variable `BOOKCLERK_PLUGIN_<ID>__N`,
 //!   never from `N`, so nothing outside the host's own prefix reaches a
 //!   plugin;
 //! - a path is resolved on this host ([`resolve_host_path`]: `~/<p>` under
@@ -469,8 +469,8 @@ reason = "Shared AWS credentials."
         let grants = HostGrants::granted_with_home(&m, &grant, Path::new("/nonexistent"), None)
             .expect("granted");
         let (env, files) = grants.read_with(|variable| match variable {
-            "BOOKCLERK_PLUGIN_S3_AWS_PROFILE" => Some("prod".into()),
-            "BOOKCLERK_PLUGIN_S3_AWS_REGION" => Some("eu-west-1".into()),
+            "BOOKCLERK_PLUGIN_S3__AWS_PROFILE" => Some("prod".into()),
+            "BOOKCLERK_PLUGIN_S3__AWS_REGION" => Some("eu-west-1".into()),
             "AWS_PROFILE" => Some("unprefixed".into()),
             _ => None,
         });

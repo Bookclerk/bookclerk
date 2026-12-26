@@ -42,6 +42,12 @@ store sign-ins, the operator token and plugin secrets.
 > `bookclerk config master-key export` or Settings → Address and safety.
 > Without the key, sealed values cannot be read.
 
+A sealed value opens only in the row it was stored in, so someone who can
+write the database can't have one plugin handed another's secret. They can
+still change settings, or put back an older value of the same row, so keep
+the database's own credentials safe too. On PostgreSQL, give Bookclerk
+[a role of its own](database.md#the-postgresql-role).
+
 Details: [Database](database.md) and
 [Configuration → Bootstrap files](configuration.md#bootstrap-files).
 
@@ -172,6 +178,10 @@ default:
 - Untrusted audio is decoded only by the confined media worker.
 - When either helper is missing, Bookclerk refuses the work instead of
   running it unconfined.
+
+On Linux, run kernel 6.12 or later where you can and give Bookclerk a user
+of its own. Older kernels leave small gaps in the jail that
+[Managing plugins](plugins.md#kernel-version-on-linux) names.
 
 Details: [Managing plugins → Isolation modes](plugins.md#isolation-modes)
 and [Media worker](media.md).

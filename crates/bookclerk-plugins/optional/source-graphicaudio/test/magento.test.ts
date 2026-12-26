@@ -17,6 +17,7 @@ const {
   extractFormKey,
   findPlayerListenUrl,
   formatRank,
+  fullSizeImage,
   parseDownloadableProducts,
   parseLibraryItems,
   remainingFromText,
@@ -101,6 +102,19 @@ test("downloadable rows read their title, attempts and format", () => {
   assert.equal(selectDownloadable(choices, "Book", "auto")?.optionLabel, "M4B Zip");
   assert.equal(selectDownloadable(choices, "book", "mp3")?.optionLabel, "MP3 Zip");
   assert.equal(selectDownloadable(choices, "Other", "auto"), undefined);
+});
+
+test("a scaled product image names its original", () => {
+  const base = "https://www.graphicaudio.net/media/catalog/product";
+  const hash = "580bce3b044d0b0a78a636a27ee66f51";
+  assert.equal(fullSizeImage(`${base}/cache/${hash}/w/a/w.jpg`), `${base}/w/a/w.jpg`);
+  for (const other of [
+    `${base}/w/a/w.jpg`,
+    `${base}/cache/small/w/a/w.jpg`,
+    `https://cdn.test/cache/${hash}/w.jpg`,
+  ]) {
+    assert.equal(fullSizeImage(other), other);
+  }
 });
 
 test("library and player pages give titles, listen links and streams", () => {

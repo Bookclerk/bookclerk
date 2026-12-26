@@ -10,7 +10,8 @@
 //! Every backend here works without root, without setuid helpers, and without
 //! user namespaces or bind mounts:
 //!
-//! - **Linux** — Landlock filesystem allowlist plus a seccomp-bpf deny list.
+//! - **Linux** — Landlock filesystem allowlist plus seccomp-bpf: a syscall deny
+//!   list and an allow-list of socket families.
 //! - **macOS** — Seatbelt (`sandbox_init`) with a deny-default SBPL profile.
 //! - **Windows** — AppContainer applied at `CreateProcess`; see
 //!   [`spawn`]. A process cannot confine *itself* on Windows, so
@@ -145,22 +146,25 @@ pub enum Enforcement {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NetPolicy {
-    /// No IP sockets at all. Media workers only touch local files.
+    /// No sockets of any kind, apart from a connected pair and what
+    /// [`Policy::unix_socket_dirs`] allows. Media workers only touch local files.
     #[default]
     Deny,
     /// Outbound connections allowed, inbound listeners refused. Enough for a
-    /// storefront plugin that only fetches over HTTPS.
+    /// storefront plugin that only fetches over HTTPS. Linux also refuses
+    /// every socket that is not IP or the netlink one name lookups use.
     Outbound,
     /// Unrestricted. The daemon binds its own control-plane listener.
     Full,
     /// No IP reach beyond the process's own local IPC: a workerd jail.
     ///
-    /// On Linux and macOS this is [`Deny`](Self::Deny): no IPv4, IPv6 or
-    /// packet sockets, only the Unix sockets the policy's socket directories
-    /// allow. Workerd on Windows has no Unix sockets, so there its bridge
-    /// listens on loopback inside the AppContainer. That needs no network
-    /// capability, so the container gets none and reaches neither the internet
-    /// nor the local network.
+    /// On Linux and macOS this is [`Deny`](Self::Deny) plus Unix sockets: on
+    /// macOS the ones the policy's socket directories allow, on Linux all but
+    /// datagram ones (see [`Policy::unix_socket_dirs`] for which it reaches).
+    /// Workerd on Windows has no Unix sockets, so there its bridge listens on
+    /// loopback inside the AppContainer. That needs no network capability, so
+    /// the container gets none and reaches neither the internet nor the local
+    /// network.
     LocalIpc,
 }
 
@@ -191,7 +195,7 @@ pub struct Policy {
     active_processes: Option<u32>,
     /// CPU hard-cap: unspecified (label default), off, or a percent.
     cpu_rate: CpuRate,
-    /// macOS Seatbelt pathname Unix-socket directories (`None` = writable paths).
+    /// Directories for pathname Unix sockets; see [`Policy::unix_socket_dirs`].
     unix_socket_dirs: Option<Vec<PathBuf>>,
     /// Linux cgroup v2 leaf to join instead of creating `bookclerk-<pid>`.
     cgroup_dir: Option<PathBuf>,
@@ -565,6 +569,11 @@ impl Policy {
     /// `None` (the default) keeps the historical Seatbelt rule: UDS under every
     /// writable path. Hosts that want an explicit list — the native-behind-workerd
     /// gateway session directory, or no UDS for a Deny guest — set this.
+    ///
+    /// On Linux a [`NetPolicy::Deny`] or [`NetPolicy::Outbound`] process may
+    /// create Unix sockets only when this names at least one directory. Which
+    /// sockets it then reaches is up to the kernel: only its own from Linux
+    /// 7.1, any its user can before. See [`Spec::unix_socket_dirs`].
     #[must_use]
     pub fn unix_socket_dirs(mut self, dirs: Option<Vec<PathBuf>>) -> Self {
         self.unix_socket_dirs = dirs;

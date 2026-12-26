@@ -248,7 +248,7 @@ description rather than widening the change silently.
   tables or `BOOKCLERK_*` env overrides. The one route from the host's
   environment or files to a plugin is consented
   [host values](docs/adr/plugin-host-values.md): variables only under
-  `BOOKCLERK_PLUGIN_<ID>_`, files read-only and never inside a protected
+  `BOOKCLERK_PLUGIN_<ID>__`, files read-only and never inside a protected
   folder, read by the host.
 - Prefer a plugin entrypoint or job/event over host special-casing.
 
@@ -463,7 +463,7 @@ When exercising real store credentials in this cloud environment:
   configured" — expected; the daemon + control plane still run for everything
   else. Tokens live in the `encrypted_secrets` DB table (Audible, Libro.fm,
   GraphicAudio, Chirp), sealed with the process DEK from `master.key`
-  (XChaCha20-Poly1305, `sealed-v1` format). Set `BOOKCLERK_AUTH_PASSWORD`
+  (XChaCha20-Poly1305, `sealed-v2` format, bound to the row). Set `BOOKCLERK_AUTH_PASSWORD`
   (preferred) or `[auth].password` to wrap `master.key` at rest — strongly
   recommended for production. A later password wraps existing BCK1 via
   `bookclerk config master-key wrap` or daemon config reload.
@@ -505,7 +505,7 @@ When exercising real store credentials in this cloud environment:
 - S3/MinIO: `bucket`, `region`, `endpoint`, `force_path_style`, `prefix` and
   the `access_key_id` / `secret_access_key` / `session_token` secrets are the
   `s3` plugin's settings (a TypeScript workerd guest). With no sealed keys
-  it reads consented host values (`BOOKCLERK_PLUGIN_S3_AWS_*` variables,
+  it reads consented host values (`BOOKCLERK_PLUGIN_S3__AWS_*` variables,
   `~/.aws/credentials` and `~/.aws/config`), then ECS and EC2 metadata.
   `endpoint` may be host-only; `https://` is prepended for a bare hostname,
   and a custom endpoint is always addressed path style. Local output root is the `local` plugin's

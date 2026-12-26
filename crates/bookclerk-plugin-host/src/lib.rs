@@ -227,7 +227,7 @@ pub use install_preflight::{
 pub use instance_bindings::{
     binding_grant_flags, prepare_open_for_instance, prepared_open_from_resolved, PreparedOpen,
 };
-pub use jail::{guest_reservation, plugin_data_dir};
+pub use jail::{guest_reservation, host_confinement, plugin_data_dir};
 pub use kv_binding::{KvNamespaces, LibraryKvNamespace};
 pub use library_binding::{set_library_services, LibraryServices, PluginDownload};
 pub use manifest::{

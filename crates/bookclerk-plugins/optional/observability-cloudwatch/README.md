@@ -9,7 +9,7 @@ CloudWatch, through each service's OTLP endpoint. It runs in `workerd`.
   never following a redirect.
 - Requests are signed with SigV4 (services `logs`, `xray` and
   `monitoring`) using the access key in the settings or, without one,
-  the AWS credentials the host shares (`BOOKCLERK_PLUGIN_CLOUDWATCH_AWS_*`
+  the AWS credentials the host shares (`BOOKCLERK_PLUGIN_CLOUDWATCH__AWS_*`
   variables, `~/.aws` files, the ECS or EC2 role). A CloudWatch API key
   set for a signal is sent as a bearer token instead.
 - Logs need a log group that exists; spans go to `aws/spans` unless a

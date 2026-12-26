@@ -34,21 +34,22 @@ use crate::entities::{
     copy_grants, cover_fingerprints, cover_sources, credits, discover_call_slots,
     discover_taste_axis_choices, discover_taste_exclusions, discover_taste_settings, domain_events,
     edition_acquisitions, edition_chapters, edition_copies, edition_enrich_attempts,
-    edition_evidence_checks, edition_file_streams, edition_files, edition_identifiers,
-    edition_progress, editions, embeddings, encrypted_secrets, entity_catalog_ids, entity_merges,
-    event_deliveries, event_outbox_stats, expressions, holdings, ignored_titles, ingest_batches,
-    ingest_members, intake_items, job_secret_handoffs, job_temp_paths, jobs, library_identity,
-    library_links, link_copy_files, link_imports, link_requests, listening_history_reads,
-    listening_progress, listening_settings, listening_slots, listing_offers, metadata_claims,
-    node_credentials, node_enrollment_links, node_upload_sessions, nodes, notifications,
-    notify_deliveries, notify_destinations, notify_inbox, notify_inbox_routes,
-    notify_patron_offers, notify_patron_prefs, notify_patron_targets, notify_route_revisions,
-    notify_routes, oidc_auth_codes, oidc_clients, oidc_refresh_tokens, oidc_rp_states,
-    operator_sessions, patron_controls, patron_follows, patron_links, patron_scope_keys,
-    patron_scopes, patron_sharing, pending_joins, person_biographies, person_changes,
-    person_held_works, person_links, person_notified_works, person_outbox, person_records,
-    playback_furthest, playback_queue, playback_sessions, player_card_tokens, player_cards,
-    player_passwords, plugin_artifacts, plugin_cron_cursors, plugin_deployments, plugin_installs,
+    edition_evidence_checks, edition_file_fingerprint_segments, edition_file_fingerprints,
+    edition_file_streams, edition_files, edition_identifiers, edition_progress, editions,
+    embeddings, encrypted_secrets, entity_catalog_ids, entity_merges, event_deliveries,
+    event_outbox_stats, expressions, holdings, ignored_titles, ingest_batches, ingest_members,
+    intake_items, job_secret_handoffs, job_temp_paths, jobs, library_identity, library_links,
+    link_copy_files, link_imports, link_requests, listening_history_reads, listening_progress,
+    listening_settings, listening_slots, listing_offers, metadata_claims, node_credentials,
+    node_enrollment_links, node_upload_sessions, nodes, notifications, notify_deliveries,
+    notify_destinations, notify_inbox, notify_inbox_routes, notify_patron_offers,
+    notify_patron_prefs, notify_patron_targets, notify_route_revisions, notify_routes,
+    oidc_auth_codes, oidc_clients, oidc_refresh_tokens, oidc_rp_states, operator_sessions,
+    patron_controls, patron_follows, patron_links, patron_scope_keys, patron_scopes,
+    patron_sharing, pending_joins, person_biographies, person_changes, person_held_works,
+    person_links, person_notified_works, person_outbox, person_records, playback_furthest,
+    playback_queue, playback_sessions, player_card_tokens, player_cards, player_passwords,
+    plugin_artifacts, plugin_cron_cursors, plugin_deployments, plugin_installs,
     plugin_instance_defaults, plugin_instances, plugin_kv, plugin_patron_changes,
     plugin_patron_links, plugin_placements, plugin_schemas, plugin_versions, plugin_webhooks,
     portal_identities, portal_sessions, recovery_codes, recovery_notices, recovery_policy,
@@ -328,6 +329,9 @@ macro_rules! copied_entities {
         $each!(resolution_conflicts);
         $each!(edition_files);
         $each!(edition_file_streams);
+        // A print's segments, then the row that says they are complete.
+        $each!(edition_file_fingerprint_segments);
+        $each!(edition_file_fingerprints);
         $each!(edition_acquisitions);
         $each!(edition_copies);
         // Cover hashes, then the addresses that name them.

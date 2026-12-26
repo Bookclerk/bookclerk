@@ -17,6 +17,7 @@
     clippy::expect_used,
     clippy::unwrap_used
 )]
+#![cfg_attr(target_os = "linux", allow(unsafe_code))] // Raw syscalls a guest could make.
 
 use std::path::Path;
 use std::process::Command;
@@ -100,6 +101,12 @@ fn helper_entry_point() {
         "plugin_guest_shape" => child_plugin_guest_shape(&allowed),
         #[cfg(target_os = "macos")]
         "guest_pathname_ipc" => child_guest_pathname_ipc(&allowed, &denied),
+        #[cfg(target_os = "linux")]
+        "linux_guest_sockets" => linux::child_guest_sockets(&allowed, &denied),
+        #[cfg(target_os = "linux")]
+        "linux_front_door_sockets" => linux::child_front_door_sockets(&allowed, &denied),
+        #[cfg(target_os = "linux")]
+        "linux_filter_bypasses" => linux::child_filter_bypasses(&allowed),
         other => Err(format!("unknown helper role {other}")),
     };
 
@@ -750,4 +757,250 @@ fn exchange_unix(
     }
     rx.recv_timeout(timeout)
         .map_err(|_| format!("{} accept timed out", path.display()))?
+}
+
+/// Cases for the Landlock and seccomp backend: what a native guest and a
+/// workerd front door can reach through a socket.
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::io::{Error, ErrorKind};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
+    use std::path::Path;
+
+    use bookclerk_sandbox::{Enforcement, LayerStatus, NetPolicy, Policy};
+
+    use super::{backend_enforces_filesystem, run_helper};
+
+    /// Stream socket the test listens on outside the jail, like a session bus.
+    const HOST_STREAM: &str = "bus.sock";
+    /// Datagram socket the test listens on outside the jail, like a journal.
+    const HOST_DATAGRAM: &str = "journal.sock";
+
+    /// Highest address family number any kernel has had, with room to spare.
+    const FAMILIES: std::ops::Range<libc::c_int> = 0..64;
+
+    /// Turns a syscall's return value into a result.
+    fn check(rc: libc::c_long) -> Result<libc::c_long, Error> {
+        if rc < 0 {
+            Err(Error::last_os_error())
+        } else {
+            Ok(rc)
+        }
+    }
+
+    /// `socket(2)`, closing the descriptor again.
+    fn open_socket(family: libc::c_int, kind: libc::c_int) -> Result<OwnedFd, Error> {
+        // SAFETY: no pointers; a non-negative result is a descriptor we own.
+        unsafe {
+            let fd = check(libc::c_long::from(libc::socket(family, kind, 0)))?;
+            Ok(OwnedFd::from_raw_fd(fd as i32))
+        }
+    }
+
+    /// Fails unless `result` is the refusal a seccomp filter gives.
+    fn expect_eperm<T>(what: &str, result: Result<T, Error>) -> Result<(), String> {
+        match result {
+            Ok(_) => Err(format!("{what} succeeded inside the jail")),
+            Err(err) if err.raw_os_error() == Some(libc::EPERM) => Ok(()),
+            // Any other error came from the kernel's own code, past the filter.
+            Err(err) => Err(format!("{what} got past the filter: {err}")),
+        }
+    }
+
+    /// The native guest's jail: no network, and no socket directory.
+    fn guest(allowed: &Path) -> Policy {
+        Policy::new("plugin:probe:guest")
+            .write(allowed)
+            .net(NetPolicy::Deny)
+            .unix_socket_dirs(Some(Vec::new()))
+            .allow_exec(true)
+            .enforcement(Enforcement::Required)
+    }
+
+    /// A guest that could connect to the session bus could ask it to start a
+    /// program with no jail at all.
+    pub(super) fn child_guest_sockets(allowed: &Path, outside: &Path) -> Result<(), String> {
+        let stream = outside.join(HOST_STREAM);
+        let datagram = outside.join(HOST_DATAGRAM);
+        // Both must work before, so a refusal after is the jail's.
+        UnixStream::connect(&stream).map_err(|err| format!("reach the bus unjailed: {err}"))?;
+        UnixDatagram::unbound()
+            .and_then(|socket| socket.send_to(b"before", &datagram))
+            .map_err(|err| format!("reach the journal unjailed: {err}"))?;
+
+        guest(allowed)
+            .confine_current_process()
+            .map_err(|err| format!("confinement failed: {err}"))?;
+
+        expect_eperm("connecting to a host socket", UnixStream::connect(&stream))?;
+        expect_eperm("a datagram pair", UnixDatagram::pair())?;
+        for family in FAMILIES {
+            for kind in [libc::SOCK_STREAM, libc::SOCK_DGRAM, libc::SOCK_RAW] {
+                expect_eperm(
+                    &format!("socket({family}, {kind})"),
+                    open_socket(family, kind),
+                )?;
+            }
+        }
+
+        // What runtimes need of sockets still has to work.
+        UnixStream::pair().map_err(|err| format!("a stream pair: {err}"))?;
+        Ok(())
+    }
+
+    /// The front door needs a Unix socket of its own and nothing of the host's.
+    pub(super) fn child_front_door_sockets(allowed: &Path, outside: &Path) -> Result<(), String> {
+        let report = Policy::new("plugin:probe:gateway")
+            .write(allowed)
+            .net(NetPolicy::LocalIpc)
+            .allow_exec(true)
+            .enforcement(Enforcement::Required)
+            .confine_current_process()
+            .map_err(|err| format!("confinement failed: {err}"))?;
+
+        let own = allowed.join("bridge.sock");
+        let listener = UnixListener::bind(&own).map_err(|err| format!("bind its own: {err}"))?;
+        UnixStream::connect(&own).map_err(|err| format!("connect to its own: {err}"))?;
+        listener.accept().map_err(|err| format!("accept: {err}"))?;
+
+        expect_eperm("a datagram socket", UnixDatagram::unbound())?;
+        for family in FAMILIES.filter(|family| *family != libc::AF_UNIX) {
+            expect_eperm(
+                &format!("socket({family})"),
+                open_socket(family, libc::SOCK_STREAM),
+            )?;
+        }
+
+        // Only a new enough Landlock keeps it from the host's sockets, and the
+        // report has to say which of the two this is.
+        let reached = UnixStream::connect(outside.join(HOST_STREAM));
+        match (&report.network, reached) {
+            (LayerStatus::Enforced, Err(err)) if err.kind() == ErrorKind::PermissionDenied => {
+                Ok(())
+            }
+            (LayerStatus::Partial(_), Ok(_)) => Ok(()),
+            (status, outcome) => Err(format!(
+                "report says network={status}, but a host socket gave {outcome:?}"
+            )),
+        }
+    }
+
+    /// Ways to make a socket, or any refused call, that skip `socket(2)`.
+    pub(super) fn child_filter_bypasses(allowed: &Path) -> Result<(), String> {
+        let inherited = open_socket(libc::AF_INET, libc::SOCK_STREAM)
+            .map_err(|err| format!("open a socket unjailed: {err}"))?;
+        guest(allowed)
+            .confine_current_process()
+            .map_err(|err| format!("confinement failed: {err}"))?;
+
+        // A ring runs `socket` and `connect` where no filter sees them.
+        for (name, nr) in [
+            ("io_uring_setup", libc::SYS_io_uring_setup),
+            ("io_uring_enter", libc::SYS_io_uring_enter),
+            ("io_uring_register", libc::SYS_io_uring_register),
+        ] {
+            // SAFETY: null arguments; at worst the kernel reports a fault.
+            expect_eperm(name, check(unsafe { libc::syscall(nr, 0, 0, 0, 0, 0, 0) }))?;
+        }
+
+        // On x86-64 the same calls exist under a second set of numbers. A
+        // kernel without that table answers `ENOSYS`, so `EPERM` is the filter.
+        #[cfg(target_arch = "x86_64")]
+        for nr in [libc::SYS_socket, libc::SYS_execve, libc::SYS_getpid] {
+            const X32_SYSCALL_BIT: libc::c_long = 0x4000_0000;
+            // SAFETY: null arguments; at worst the kernel reports a fault.
+            let answer = check(unsafe { libc::syscall(X32_SYSCALL_BIT | nr, 0, 0, 0) });
+            expect_eperm(&format!("x32 syscall {nr}"), answer)?;
+        }
+
+        // New namespaces would bring back what the filter's `unshare` rule
+        // takes away. `clone3` must look missing, or C libraries give up
+        // instead of falling back to `clone`.
+        // SAFETY: with these arguments a successful `clone` acts like `fork`,
+        // and the child leaves at once.
+        let cloned = unsafe {
+            let flags = libc::c_long::from(libc::CLONE_NEWUSER | libc::SIGCHLD);
+            let pid = libc::syscall(libc::SYS_clone, flags, 0, 0, 0, 0);
+            if pid == 0 {
+                libc::_exit(0);
+            }
+            pid
+        };
+        expect_eperm("clone(CLONE_NEWUSER)", check(cloned))?;
+        // SAFETY: a null argument struct of size zero is refused by any kernel.
+        let clone3 = check(unsafe { libc::syscall(libc::SYS_clone3, 0, 0) });
+        match clone3 {
+            Err(err) if err.raw_os_error() == Some(libc::ENOSYS) => {}
+            other => return Err(format!("clone3 gave {other:?}, expected ENOSYS")),
+        }
+        std::thread::spawn(|| ())
+            .join()
+            .map_err(|_| "a thread panicked".to_string())?;
+        std::process::Command::new("/bin/true")
+            .status()
+            .map_err(|err| format!("start a child: {err}"))?;
+
+        // A TCP socket from before the jail must not connect either. Port 9 is
+        // closed, so a refusal by the peer means the kernel tried.
+        let addr = libc::sockaddr_in {
+            sin_family: libc::AF_INET as libc::sa_family_t,
+            sin_port: 9_u16.to_be(),
+            sin_addr: libc::in_addr {
+                s_addr: u32::from(std::net::Ipv4Addr::LOCALHOST).to_be(),
+            },
+            sin_zero: [0; 8],
+        };
+        // SAFETY: `addr` outlives the call and its size is passed with it.
+        let connected = check(libc::c_long::from(unsafe {
+            libc::connect(
+                inherited.as_raw_fd(),
+                std::ptr::from_ref(&addr).cast(),
+                size_of_val(&addr) as libc::socklen_t,
+            )
+        }));
+        // SAFETY: asks for the Landlock version; no memory is passed.
+        let abi = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, 0, 0, 1) };
+        match connected {
+            Err(err) if err.raw_os_error() == Some(libc::EACCES) => Ok(()),
+            // TCP rules came with ABI 4.
+            _ if abi < 4 => Ok(()),
+            other => Err(format!("an inherited TCP socket connected: {other:?}")),
+        }
+    }
+
+    /// Runs `role` beside two listening host sockets and expects it to pass.
+    fn run_beside_host_sockets(role: &str) {
+        if !backend_enforces_filesystem() {
+            eprintln!("skipping: no confinement on this host");
+            return;
+        }
+        let jail = tempfile::tempdir().expect("tempdir");
+        let host = tempfile::tempdir().expect("tempdir");
+        let _stream = UnixListener::bind(host.path().join(HOST_STREAM)).expect("bind stream");
+        let _datagram = UnixDatagram::bind(host.path().join(HOST_DATAGRAM)).expect("bind datagram");
+
+        let output = run_helper(role, jail.path(), host.path());
+        assert!(
+            output.status.success(),
+            "helper failed\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+
+    #[test]
+    fn a_native_guest_reaches_no_host_socket() {
+        run_beside_host_sockets("linux_guest_sockets");
+    }
+
+    #[test]
+    fn a_front_door_reaches_its_own_unix_sockets_only() {
+        run_beside_host_sockets("linux_front_door_sockets");
+    }
+
+    #[test]
+    fn a_guest_cannot_go_around_the_syscall_filter() {
+        run_beside_host_sockets("linux_filter_bypasses");
+    }
 }

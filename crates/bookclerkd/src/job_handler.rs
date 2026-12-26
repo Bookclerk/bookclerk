@@ -156,6 +156,9 @@ impl JobTransport for InProcessJobTransport {
                 crate::chapter_align::run_chapter_align(&self.state, &cmd.payload, Some(&ctx)).await
             }
             JobKind::FileProbe => crate::file_probes::run_file_probe(&self.state, Some(&ctx)).await,
+            JobKind::FileFingerprint => {
+                crate::file_fingerprints::run_file_fingerprint(&self.state, Some(&ctx)).await
+            }
             JobKind::EditionLookup => {
                 crate::edition_lookup::run_edition_lookup(&self.state, Some(&ctx)).await
             }
