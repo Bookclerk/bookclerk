@@ -48,8 +48,9 @@ pub const DEK_LEN: usize = 32;
 pub const MAX_SHARED_BRANCH_BOOTSTRAP_BYTES: usize = 64 * 1024;
 
 /// The longest database credential (a Postgres URL) a bootstrap may carry,
-/// in bytes.
-pub const MAX_BOOTSTRAP_CREDENTIAL_BYTES: usize = 4096;
+/// in bytes: the URL also carries the certificates of a private authority
+/// (`sslrootcert`).
+pub const MAX_BOOTSTRAP_CREDENTIAL_BYTES: usize = 32 * 1024;
 
 /// How a joining install connects to a library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, utoipa::ToSchema)]

@@ -251,10 +251,19 @@ fn postgres_target(config: &Config) -> PluginResult<bookclerk_config::ConnectedP
     if let Some(url) = &config.connected_postgres_url {
         return Ok(url.clone());
     }
-    let url = resolve_postgres_url(config).map_err(|_| {
-        PluginError::message("the configured PostgreSQL connection could not be read")
+    let url = resolve_postgres_url(config).map_err(|err| {
+        PluginError::message(format!(
+            "the configured PostgreSQL connection could not be read: {err}"
+        ))
     })?;
     bookclerk_config::register_secret(url.as_str());
+    // The guest that connects has no log of its own.
+    if let Some(warning) = bookclerk_db_exec::pg_transport::PgTransport::from_url(&url)
+        .ok()
+        .and_then(|transport| transport.warning())
+    {
+        tracing::warn!("{warning}");
+    }
     Ok(bookclerk_config::ConnectedPostgresUrl::new(url))
 }
 
@@ -4264,9 +4273,11 @@ mod tests {
             .await
             .err()
             .expect("no credential, no guest");
-        assert_eq!(
-            err.to_string(),
-            "the configured PostgreSQL connection could not be read"
+        let err = err.to_string();
+        assert!(
+            err.starts_with("the configured PostgreSQL connection could not be read: ")
+                && err.contains("database.url"),
+            "{err}"
         );
 
         let original = "postgres://one:first-secret@127.0.0.1:1/library";
@@ -4323,6 +4334,44 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         assert!(!active.accepts_runtime_config(&mut live.clone()));
         assert!(binding_url() == original);
+    }
+
+    /// The guest has no log of its own, so the host must say it.
+    #[test]
+    fn a_weak_postgres_connection_is_logged_once_without_its_url() {
+        struct Sink(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("log").extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let logged = |url: &str| {
+            let bytes = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&bytes);
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || Sink(Arc::clone(&sink)))
+                .finish();
+            let mut config = Config::default();
+            config.database.plugin = "postgres".into();
+            config.database.postgres.url = Some(url.into());
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::callsite::rebuild_interest_cache();
+                config.connected_postgres_url = Some(postgres_target(&config).expect("url"));
+                postgres_target(&config).expect("pinned url");
+            });
+            let text = bytes.lock().expect("log").clone();
+            String::from_utf8(text).expect("utf-8 log")
+        };
+        let text = logged("postgres://u:hunter2-weak@db/lib?sslmode=disable");
+        assert_eq!(text.matches("not encrypted").count(), 1, "{text}");
+        assert!(!text.contains("hunter2"), "{text}");
+        let text = logged("postgres://u:hunter2-weak@localhost/lib?sslmode=disable");
+        assert!(!text.contains("not encrypted"), "{text}");
     }
 
     #[tokio::test]

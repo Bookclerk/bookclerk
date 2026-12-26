@@ -656,6 +656,7 @@ async fn sources(
             id: s.id().into(),
             name: s.display_name().into(),
             auth: s.portal_auth_mode().as_str().into(),
+            open_titles: s.offers_open_titles(),
             config_options,
             brand: BrandInfo {
                 bg: brand.bg.into(),
@@ -689,6 +690,10 @@ struct SourceInfo {
     /// are not listed).
     #[schema(example = "password")]
     auth: String,
+    /// Whether the store's titles are free and need no sign-in, so any of
+    /// them can be added with `POST /api/store-books/take`.
+    #[schema(example = false)]
+    open_titles: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     /// Store-specific knobs the SPA can present (omitted when empty).
     config_options: Vec<SourceConfigOptionInfo>,
@@ -1300,6 +1305,11 @@ async fn connections(
         // Still list (and allow revoke of) connections even when the source
         // plugin is not deployed here — only new connect/login needs it.
         let content = find_source(&state, &link.plugin_key).await;
+        // The account a patron's free titles are held through is nothing
+        // they connected, and there is nothing at the store to check.
+        if content.as_ref().is_some_and(|s| s.offers_open_titles()) {
+            continue;
+        }
         let source_enabled = content.is_some();
         let scan = scan_view(&library, &link.plugin_key, &link.account_id, acct.as_ref()).await?;
         let personal_sync = match content.as_ref() {
@@ -1423,6 +1433,7 @@ struct ConnectionScanRequestBody {
             ("invalid" = (summary = "Not a boolean.", value = json!({"error": "invalid input: scan body: invalid type: string \"yes\", expected a boolean at line 1 column 16"}))),
             ("not_linked" = (summary = "No link between this identity and the account.", value = json!({"error": "account not linked to this identity"}))),
             ("signed_out" = (summary = "The account was revoked.", value = json!({"error": "this account is signed out; connect it again"}))),
+            ("open_store" = (summary = "The store's titles are free to take, with no library to check.", value = json!({"error": "this store keeps no library to check"}))),
         )),
         (status = 401, description = "The caller is not signed in, or the portal session expired.", body = PortalErrorBody, examples(
             ("not_signed_in" = (summary = "No portal session cookie.", value = json!({"error": "not signed in"}))),
@@ -1452,6 +1463,12 @@ async fn set_connection_scan(
     }) else {
         return Err(PortalError::bad("account not linked to this identity"));
     };
+    if find_source(&state, &link.plugin_key)
+        .await
+        .is_some_and(|s| s.offers_open_titles())
+    {
+        return Err(PortalError::bad("this store keeps no library to check"));
+    }
     if !library
         .set_connected_scan_enabled(identity.id, &link.plugin_key, &link.account_id, enabled)
         .await?
