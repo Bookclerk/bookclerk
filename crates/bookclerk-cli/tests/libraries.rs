@@ -127,7 +127,7 @@ fn join_with_stdin(files: &Path, input: &str) -> std::process::Output {
     child.wait_with_output().expect("wait for bookclerk")
 }
 
-/// `list` shows the link without key material, `approve` checks the
+/// `list` shows the link without secret keys, `approve` checks the
 /// reviewed request and narrows the grant, `revoke` clears it, and `leave`
 /// marks the link left and deletes its keys.
 #[tokio::test]
@@ -146,13 +146,14 @@ async fn list_approve_revoke_and_leave() {
         listed["libraries"],
         json!([{
             "library_id": LIBRARY,
+            "library_key": bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]),
             "owner_origin": "https://owner.example",
             "node_id": "node-7",
             "pinned": false,
             "state": "active",
             "enrolled_at": listed["libraries"][0]["enrolled_at"],
         }]),
-        "a link without key material"
+        "a link with the library's public key and no secret one"
     );
 
     let consents = json_out(&run_bookclerk(
