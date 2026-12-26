@@ -502,22 +502,45 @@ impl DiagnosticsHandle {
             self.spawn_claimed(trigger);
         } else {
             // Still deliver via the serialized gate so the report is not dropped.
-            self.upload_blocking(trigger);
+            self.upload_best_effort(trigger);
         }
     }
 
-    /// Best-effort upload of the current ring buffer (blocking).
+    /// Uploads the current ring buffer (blocking) for a caller that can do
+    /// nothing about a failure: the panic hook and the CLI's exit path. A
+    /// failure is noted on stderr.
     ///
-    /// Used by the panic hook, CLI exit path, and tests. Waits for any in-flight
-    /// upload to finish (serialized upload gate) so crash reports
-    /// are not dropped and concurrent POSTs cannot overlap.
-    pub fn upload_blocking(&self, trigger: &str) {
+    /// # Arguments
+    ///
+    /// * `trigger` - Why the report is sent.
+    pub fn upload_best_effort(&self, trigger: &str) {
+        note_failed_upload(trigger, &self.upload_blocking(trigger));
+    }
+
+    /// Uploads the current ring buffer and waits for the collector's answer.
+    ///
+    /// Waits for any in-flight upload to finish (serialized upload gate), so
+    /// reports are not dropped and concurrent POSTs cannot overlap.
+    ///
+    /// # Arguments
+    ///
+    /// * `trigger` - Why the report is sent.
+    ///
+    /// # Returns
+    ///
+    /// The accepted report's ID, or `None` when the collector accepted it
+    /// but its reply names none.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the report was not sent or not accepted.
+    pub fn upload_blocking(&self, trigger: &str) -> Result<Option<crate::ReportId>, UploadError> {
         if !self.upload_enabled() {
-            return;
+            return Err(UploadError::NotSharing);
         }
         // Mark busy so burst spawn_upload bails; gate serializes the HTTP body.
         self.inner.upload_in_flight.store(true, Ordering::SeqCst);
-        self.run_upload(trigger);
+        self.run_upload(trigger)
     }
 
     /// Try to claim `upload_in_flight`, waiting up to `timeout`.
@@ -570,7 +593,7 @@ impl DiagnosticsHandle {
         // upload writes to stderr rather than the log.
         if crate::task::spawn_thread_detached(
             std::thread::Builder::new().name("bookclerk-diag-upload".into()),
-            move || handle.run_upload(trigger),
+            move || note_failed_upload(trigger, &handle.run_upload(trigger)),
         )
         .is_err()
         {
@@ -579,7 +602,11 @@ impl DiagnosticsHandle {
     }
 
     /// Serializes HTTP, sanitizes events, and POSTs; refuses the body if a registered secret remains.
-    fn run_upload(&self, trigger: &str) {
+    ///
+    /// # Errors
+    ///
+    /// Returns why the report was not sent or not accepted.
+    fn run_upload(&self, trigger: &str) -> Result<Option<crate::ReportId>, UploadError> {
         // Serialize HTTP so a crash/explicit waiter never overlaps a burst POST.
         let gate = self
             .inner
@@ -589,7 +616,7 @@ impl DiagnosticsHandle {
         // Report sharing may have been turned off while this upload waited.
         if !self.upload_enabled() {
             self.inner.upload_in_flight.store(false, Ordering::SeqCst);
-            return;
+            return Err(UploadError::NotSharing);
         }
 
         // Read before the copies: if sharing is turned off (or off and on
@@ -645,11 +672,7 @@ impl DiagnosticsHandle {
         // The history write needs no gate; later uploads need not wait on it.
         drop(gate);
 
-        // Avoid tracing recursion from the upload path: report on stderr.
-        match result {
-            Ok(reply) => self.remember_report(trigger, &reply),
-            Err(err) => eprintln!("bookclerk: diagnostics upload failed ({trigger}): {err}"),
-        }
+        Ok(self.remember_report(trigger, &result?))
     }
 
     /// Records an accepted report in the install's report history.
@@ -658,19 +681,24 @@ impl DiagnosticsHandle {
     ///
     /// * `trigger` - Why the report was sent.
     /// * `reply` - The collector's reply body.
-    fn remember_report(&self, trigger: &str, reply: &[u8]) {
+    ///
+    /// # Returns
+    ///
+    /// The report's ID, or `None` when the reply names none.
+    fn remember_report(&self, trigger: &str, reply: &[u8]) -> Option<crate::ReportId> {
         let reply = match crate::parse_submit_reply(reply) {
             Ok(reply) => reply,
             Err(err) => {
                 eprintln!("bookclerk: diagnostics report sent but not recorded: {err}");
-                return;
+                return None;
             }
         };
+        let report_id = reply.report_id;
         let Some(files_dir) = self.inner.files_dir.get() else {
-            return;
+            return Some(report_id);
         };
         let record = crate::ReportRecord {
-            report_id: reply.report_id,
+            report_id: report_id.clone(),
             trigger: trigger.to_string(),
             version: self.inner.version.clone(),
             sent_at_unix_ms: unix_now_ms(),
@@ -680,6 +708,37 @@ impl DiagnosticsHandle {
         if let Err(err) = crate::record_report(files_dir, record) {
             eprintln!("bookclerk: diagnostics report sent but not recorded: {err}");
         }
+        Some(report_id)
+    }
+}
+
+/// Why a diagnostics report did not reach the collector's store.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum UploadError {
+    /// Report sharing is off, or no collector address is set.
+    #[error("diagnostics report sharing is off or has no collector address")]
+    NotSharing,
+    /// The collector takes no more reports from here for now: its daily
+    /// quota or its limit for this network is used up.
+    #[error("the collector takes no more reports for now (HTTP 429); try again later")]
+    LimitReached,
+    /// The report was held back, the collector was not reached, or it
+    /// refused the report. Holds the reason.
+    #[error("{0}")]
+    Failed(String),
+}
+
+/// Notes a failed background upload on stderr; the log would feed the ring
+/// buffer the upload reads. Sharing that is off is not a failure.
+///
+/// # Arguments
+///
+/// * `trigger` - Why the report was sent.
+/// * `result` - What came of it.
+fn note_failed_upload(trigger: &str, result: &Result<Option<crate::ReportId>, UploadError>) {
+    match result {
+        Ok(_) | Err(UploadError::NotSharing) => {}
+        Err(err) => eprintln!("bookclerk: diagnostics upload failed ({trigger}): {err}"),
     }
 }
 
@@ -792,25 +851,29 @@ fn post_http_payload(
     config: &DiagnosticsConfig,
     payload: &UploadPayload,
     still_sharing: &dyn Fn() -> bool,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, UploadError> {
     use crate::redact::contains_registered_secret;
 
-    let body = serde_json::to_string(payload).map_err(|e| e.to_string())?;
+    let body = serde_json::to_string(payload).map_err(|e| UploadError::Failed(e.to_string()))?;
     let body = redact_str(&body);
     // Hard stop: never upload if a registered secret is still visible.
     if contains_registered_secret(&body) {
-        return Err(
+        return Err(UploadError::Failed(
             "refusing diagnostics upload: registered secret still present after redaction".into(),
-        );
+        ));
     }
     let url = config.effective_submit_url();
     if url.is_empty() {
-        return Err("diagnostics collector_url is empty".into());
+        return Err(UploadError::Failed(
+            "diagnostics collector_url is empty".into(),
+        ));
     }
     // No lock covers the send itself, but the payload built while sharing
     // was turned off is not sent.
     if !still_sharing() {
-        return Err("report sharing was turned off; nothing was sent".into());
+        return Err(UploadError::Failed(
+            "report sharing was turned off; nothing was sent".into(),
+        ));
     }
     let mut response = ureq::post(&url)
         .header("Content-Type", "application/json")
@@ -822,7 +885,10 @@ fn post_http_payload(
         .timeout_global(Some(Duration::from_secs(10)))
         .build()
         .send(body.as_str())
-        .map_err(|e| format!("diagnostics collector upload failed: {e}"))?;
+        .map_err(|e| match e {
+            ureq::Error::StatusCode(429) => UploadError::LimitReached,
+            other => UploadError::Failed(format!("diagnostics collector upload failed: {other}")),
+        })?;
     let limit = u64::try_from(crate::MAX_SUBMIT_REPLY_BYTES + 1).unwrap_or(u64::MAX);
     // The report is stored once the collector answered; a reply that cannot
     // be read only costs the history entry.
@@ -1021,7 +1087,7 @@ fn install_panic_hook() {
             if let Ok(mut guard) = handle.inner.ring.lock() {
                 guard.push(event, true);
             }
-            handle.upload_blocking("crash");
+            handle.upload_best_effort("crash");
         }
         prev(info);
     }));
@@ -1126,7 +1192,7 @@ mod tests {
             ProcessRole::Daemon,
         );
         push_test_event(&handle, "ERROR", "boom Atna|should-not-upload");
-        handle.upload_blocking("test");
+        assert_eq!(handle.upload_blocking("test"), Err(UploadError::NotSharing));
         assert_eq!(handle.uploads_attempted(), 0);
     }
 
@@ -1157,7 +1223,7 @@ mod tests {
             telemetry: None,
         };
         let err = post_http_payload(&config, &payload, &|| false).unwrap_err();
-        assert!(err.contains("turned off"), "{err}");
+        assert!(err.to_string().contains("turned off"), "{err}");
     }
 
     #[test]
@@ -1221,7 +1287,7 @@ mod tests {
                     .push(("title".into(), "My Secret Audiobook Title".into()));
             }
         }
-        handle.upload_blocking("test");
+        assert_eq!(handle.upload_blocking("test"), Ok(None));
         server.join().unwrap();
 
         let captured = body.lock().unwrap().clone();
@@ -1298,7 +1364,8 @@ mod tests {
         );
         handle.set_files_dir(dir.path());
         push_test_event(&handle, "ERROR", "boom");
-        handle.upload_blocking("crash");
+        let sent = handle.upload_blocking("crash").unwrap();
+        assert_eq!(sent.as_ref().map(crate::ReportId::as_str), Some(id));
         server.join().unwrap();
         let rows = crate::load_report_history(dir.path());
         assert_eq!(rows.len(), 1);
@@ -1323,8 +1390,64 @@ mod tests {
         );
         handle.set_files_dir(dir.path());
         push_test_event(&handle, "ERROR", "boom");
-        handle.upload_blocking("crash");
+        assert_eq!(handle.upload_blocking("crash"), Ok(None));
         server.join().unwrap();
+        assert_eq!(handle.uploads_attempted(), 1);
+        assert!(crate::load_report_history(dir.path()).is_empty());
+    }
+
+    /// A report the collector turned away is not taken for a sent one.
+    #[test]
+    fn a_refused_report_says_so_and_records_nothing() {
+        for status in ["429 Too Many Requests", "503 Service Unavailable"] {
+            let (addr, server) = serve_once(format!(
+                "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ));
+            let dir = tempfile::tempdir().unwrap();
+            let handle = DiagnosticsHandle::new(
+                DiagnosticsConfig {
+                    share_reports: true,
+                    collector_url: format!("http://{addr}"),
+                    ..DiagnosticsConfig::default()
+                },
+                "0.0.0-test",
+                ProcessRole::Cli,
+            );
+            handle.set_files_dir(dir.path());
+            push_test_event(&handle, "ERROR", "boom");
+            let err = handle.upload_blocking("cli_manual").unwrap_err();
+            server.join().unwrap();
+            match err {
+                UploadError::LimitReached => assert!(status.starts_with("429")),
+                UploadError::Failed(why) => assert!(why.contains("503"), "{status}: {why}"),
+                UploadError::NotSharing => panic!("{status}: sharing is on"),
+            }
+            assert!(crate::load_report_history(dir.path()).is_empty());
+        }
+    }
+
+    /// A refused background upload leaves the way free for the next one.
+    #[test]
+    fn a_refused_background_report_frees_the_upload_slot() {
+        let (addr, server) = serve_once(
+            "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .into(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let handle = DiagnosticsHandle::new(
+            DiagnosticsConfig {
+                share_reports: true,
+                collector_url: format!("http://{addr}"),
+                ..DiagnosticsConfig::default()
+            },
+            "0.0.0-test",
+            ProcessRole::Daemon,
+        );
+        handle.set_files_dir(dir.path());
+        push_test_event(&handle, "ERROR", "boom");
+        handle.request_upload("job_failed");
+        server.join().unwrap();
+        assert!(handle.try_claim_in_flight(Duration::from_secs(30)));
         assert_eq!(handle.uploads_attempted(), 1);
         assert!(crate::load_report_history(dir.path()).is_empty());
     }
@@ -1462,7 +1585,7 @@ mod tests {
                 true,
             );
         }
-        handle.upload_blocking("test");
+        assert_eq!(handle.upload_blocking("test"), Ok(None));
         server.join().unwrap();
         clear_registered_secrets();
 

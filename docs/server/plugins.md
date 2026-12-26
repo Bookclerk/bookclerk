@@ -562,6 +562,13 @@ A node's **headroom** is its budget minus what is committed:
 - For memory, headroom is the budget minus the reservations, and never
   more than the memory the machine has free.
 
+On a small machine the reservations can pass the budget, because they are
+the plugins' upper limits and not what they use. The **Status** page and
+**Settings → Branches** then say so. Nothing is refused: plugins that share
+too little CPU are slower when busy together, and the system can stop one
+when they need more memory than there is. To lower the limits, set
+`[plugins.jail]`.
+
 ### Candidates
 
 A node qualifies for an instance when:

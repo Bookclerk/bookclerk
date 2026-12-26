@@ -47,6 +47,12 @@ function count(n: number, one: string, many: string): string {
 /**
  * How the whole library does, in four figures.
  *
+ * What is set aside is the sum of the plugins' upper limits, not what they
+ * use, so on a small machine it can pass what there is. The figure then
+ * says "All" rather than a share above the whole, and the detail what that
+ * means: too little processor makes plugins slower, too little memory can
+ * stop one.
+ *
  * @param library - The library's counters.
  * @returns Branches, processor, memory and work, in that order.
  */
@@ -55,6 +61,10 @@ export function libraryFigures(library: LibrarySummary): LibraryFigure[] {
   const cpu = library.cpu_budget_millicores;
   // Zero when no branch could read its memory: nothing is a share of it.
   const memory = library.memory_budget_bytes;
+  const cpuShared = `${cores(cpu)} ${cpu === 1000 ? "core" : "cores"}`;
+  const cpuShort = cpu > 0 && library.cpu_reserved_millicores > cpu;
+  const memoryShort = memory > 0 && library.memory_reserved_bytes > memory;
+  const running = `${count(library.running_guests, "plugin", "plugins")} running`;
   const kinds = [
     library.branch_nodes > 0
       ? `${count(library.branch_nodes, "keeps its", "keep their")} own database`
@@ -74,18 +84,20 @@ export function libraryFigures(library: LibrarySummary): LibraryFigure[] {
       alarm: library.live < library.nodes,
     },
     {
-      value: share(library.cpu_reserved_millicores, cpu),
+      value: cpuShort ? "All" : share(library.cpu_reserved_millicores, cpu),
       label: "of the processor set aside",
-      detail: `${cores(library.cpu_reserved_millicores)} of ${cores(cpu)} ${
-        cpu === 1000 ? "core" : "cores"
-      }, ${count(library.running_guests, "plugin", "plugins")} running`,
-      alarm: library.cpu_reserved_millicores > cpu,
+      detail: cpuShort
+        ? `${running}. Their limits add up to ${cores(library.cpu_reserved_millicores)} cores and they share ${cpuShared}, so they are slower when busy together`
+        : `${cores(library.cpu_reserved_millicores)} of ${cpuShared}, ${running}`,
+      alarm: false,
     },
     {
-      value: memory > 0 ? share(library.memory_reserved_bytes, memory) : "?",
+      value: memoryShort ? "All" : memory > 0 ? share(library.memory_reserved_bytes, memory) : "?",
       label: "of the memory set aside",
-      detail: `${size(library.memory_reserved_bytes)} of ${size(memory || null)}`,
-      alarm: memory > 0 && library.memory_reserved_bytes > memory,
+      detail: memoryShort
+        ? `The plugins' limits add up to ${size(library.memory_reserved_bytes)} and they share ${size(memory)}, so one can be stopped when all are busy`
+        : `${size(library.memory_reserved_bytes)} of ${size(memory || null)}`,
+      alarm: memoryShort,
     },
     {
       value: String(library.active_jobs),

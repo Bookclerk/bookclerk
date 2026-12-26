@@ -2770,6 +2770,26 @@ async fn scan_all_is_planned_per_account_and_needs_a_requester() {
             .unwrap()
     };
 
+    // The document allows `null` for a body that may be left out. As a
+    // Member who owns nothing, so no job is queued.
+    let nobody = Router::new()
+        .route("/api/library/acquire", post(super::trigger_acquire))
+        .layer(axum::Extension(super::ScanRequester::User(member)))
+        .with_state(state.clone());
+    for body in ["null", "{}"] {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/library/acquire")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let answer = nobody.clone().oneshot(request).await.unwrap();
+        let answer: serde_json::Value =
+            serde_json::from_slice(&answer.into_body().collect().await.unwrap().to_bytes())
+                .unwrap_or_default();
+        assert_eq!(answer["error"], "nothing_to_acquire", "{body}");
+    }
+
     // Without the auth layer's requester the handler refuses.
     let bare = Router::new()
         .route("/api/library/scan", post(super::trigger_scan))

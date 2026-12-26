@@ -3231,14 +3231,23 @@ mod tests {
     }
 
     /// A handler that reads a JSON body declares it, so generated clients
-    /// can send it.
+    /// can send it, and one whose body is declared optional takes the `null`
+    /// the document then allows: `Option<Json<T>>` alone is `None` only when
+    /// the request has no body, and answers `null` with 422.
     #[test]
     fn json_bodies_are_declared() {
         let roots = [
             Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../bookclerk-integrations/src/portal"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../bookclerkd-auth/src"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../bookclerkd-core/src"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../bookclerkd-link/src"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../bookclerkd-media/src"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../bookclerkd-node/src"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../bookclerkd-works/src"),
         ];
         let mut missing = Vec::new();
+        let mut refuse_null = Vec::new();
         for root in roots {
             let mut stack = vec![root];
             while let Some(dir) = stack.pop() {
@@ -3266,13 +3275,15 @@ mod tests {
                         let signature = &rest[fn_at..sig_end];
                         let reads_json =
                             signature.contains(": Json<") || signature.contains(": Option<Json<");
+                        let name = signature[3..].split(['(', '<']).next().unwrap_or("");
+                        let name = format!("{}: {name}", path.display());
                         if reads_json && !attr.contains("request_body") {
-                            let name = signature[3..]
-                                .split(['(', '<'])
-                                .next()
-                                .unwrap_or("")
-                                .to_string();
-                            missing.push(format!("{}: {name}", path.display()));
+                            missing.push(name.clone());
+                        }
+                        let optional = attr.contains("request_body = Option<")
+                            || attr.contains("request_body(content = Option<");
+                        if optional && !signature.contains("Json<Option<") {
+                            refuse_null.push(name);
                         }
                     }
                 }
@@ -3281,6 +3292,10 @@ mod tests {
         assert!(
             missing.is_empty(),
             "handlers read a JSON body their #[utoipa::path] does not declare: {missing:?}"
+        );
+        assert!(
+            refuse_null.is_empty(),
+            "handlers refuse the `null` their optional body allows: {refuse_null:?}"
         );
     }
 

@@ -62,7 +62,7 @@ Environment variables win over `config.toml`. Settings the database owns
 
 | Variable | Role |
 | --- | --- |
-| `BOOKCLERK_FILES_DIR` | The state root: database, plugins, cache and so on |
+| `BOOKCLERK_FILES_DIR` | The state root: database, plugins, cache and so on. A relative path is taken from the folder the command runs in |
 | `BOOKCLERK_CONFIG` | Path to `config.toml` |
 | `BOOKCLERK_DATABASE_PLUGIN` | The database plugin: `sqlite` or `postgres` |
 | `BOOKCLERK_DATABASE_SQLITE_PATH` | The SQLite file path |

@@ -1902,13 +1902,15 @@ async fn installed_upgrade_registers_new_events_before_replacing_the_guest() {
         crate::plugin_installs::approve_plugin_version(
             axum::extract::State(state.clone()),
             axum::extract::Path((new.version.plugin_key.clone(), new.version.version.clone())),
-            Some(axum::Json(crate::plugin_installs::PluginVersionApproval {
-                refuse_scopes: refuse
-                    .split_whitespace()
-                    .map(|s| s.parse().unwrap())
-                    .collect(),
-                reset,
-            })),
+            Some(axum::Json(Some(
+                crate::plugin_installs::PluginVersionApproval {
+                    refuse_scopes: refuse
+                        .split_whitespace()
+                        .map(|s| s.parse().unwrap())
+                        .collect(),
+                    reset,
+                },
+            ))),
         )
     };
     for refuse in ["plugins.echo_new:read", ""] {
