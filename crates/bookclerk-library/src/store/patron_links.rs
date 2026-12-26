@@ -76,7 +76,7 @@ static LIVE_TOKENS: Mutex<VecDeque<(i64, Zeroizing<String>)>> = Mutex::new(VecDe
 ///
 /// Tokens that have expired by `now_ms` are forgotten, so the registry
 /// every log line is checked against holds one lifetime of them at most.
-fn keep_out_of_logs(token: &Zeroizing<String>, expires_at_ms: i64, now_ms: i64) {
+pub(super) fn keep_out_of_logs(token: &Zeroizing<String>, expires_at_ms: i64, now_ms: i64) {
     bookclerk_config::register_secret(token.as_str());
     let mut live = LIVE_TOKENS.lock().unwrap_or_else(PoisonError::into_inner);
     while let Some((_, expired)) = live.pop_front_if(|(until, _)| *until <= now_ms) {

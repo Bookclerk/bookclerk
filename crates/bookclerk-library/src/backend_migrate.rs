@@ -108,6 +108,10 @@ pub const LEFT_BEHIND_TABLES: &[(&str, &str)] = &[
         "transient: cancel links of pending recoveries, which are left behind with them",
     ),
     (
+        "plugin_link_codes",
+        "transient: codes that work for ten minutes, which a person makes again",
+    ),
+    (
         "plugin_patron_link_requests",
         "transient: one-time link addresses, which a plugin asks for again",
     ),

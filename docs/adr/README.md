@@ -142,6 +142,9 @@ a later change supersedes one, its **Status** says so.
 - [Plugin activity bindings](plugin-activity-bindings.md): a plugin looks
   up and changes what patrons do with books through `env.ACTIVITY`, and a
   patron links their outside account to themselves through `env.PATRONS`.
+- [Plugin link codes](plugin-link-codes.md): a person makes a short code in
+  the web app and types it where a plugin serves them, to link their account
+  or connect a shared place to the library.
 - [Plugin library bindings](plugin-library-bindings.md): a plugin looks up
   books, downloads and holdings and asks for downloads through
   `env.LIBRARY`, and searches the stores and reads recommendations through

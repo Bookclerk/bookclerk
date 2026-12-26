@@ -1216,6 +1216,10 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 self.calls.append(("linked", external_id))
                 return {"patronId": "7"} if external_id == "known" else {"patronId": None}
 
+            async def redeemCode(self, params: dict) -> dict:
+                self.calls.append(("redeemCode", params))
+                return {"patronId": "7" if params["kind"] == "patron" else None}
+
         stub = _ActivityStub()
         seen: list = []
 
@@ -1233,6 +1237,9 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 seen.append(await env.PATRONS.linked("known"))
                 seen.append(await env.PATRONS.linked("other"))
                 seen.append((await env.PATRONS.link_url("9", "@riley"))["url"])
+                account = {"external_id": "9", "label": "@riley"}
+                seen.append(await env.PATRONS.redeem_code("patron", code="ABCD-2345", **account))
+                seen.append(await env.PATRONS.redeem_code("library", code_hash="h"))
                 return {}
 
         scopes = [
@@ -1254,6 +1261,8 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 "7",
                 None,
                 "https://l/#t",
+                "7",
+                None,
                 "no ACTIVITY",
             ],
         )
@@ -1268,6 +1277,16 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 ("linked", "known"),
                 ("linked", "other"),
                 ("linkUrl", {"externalId": "9", "label": "@riley"}),
+                (
+                    "redeemCode",
+                    {
+                        "kind": "patron",
+                        "code": "ABCD-2345",
+                        "externalId": "9",
+                        "label": "@riley",
+                    },
+                ),
+                ("redeemCode", {"kind": "library", "codeHash": "h"}),
             ],
         )
 

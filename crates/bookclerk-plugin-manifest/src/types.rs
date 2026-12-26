@@ -2426,6 +2426,11 @@ pub struct PluginManifest {
     /// `core.events` queue; `[queues]` names plugin-owned queues.
     #[serde(default, skip_serializing_if = "QueuesManifest::is_default")]
     pub queues: QueuesManifest,
+    /// Codes made in the web app that link an account elsewhere to a patron
+    /// or connect something for the whole library (`[link_codes]`); see
+    /// [`crate::LinkCodesManifest`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_codes: Option<crate::LinkCodesManifest>,
     /// Host-mediated work filesystem binding (`[work_fs]`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_fs: Option<NamedBinding>,
@@ -4550,6 +4555,9 @@ impl PluginManifest {
         }
         self.bindings.validate()?;
         self.validate_queues()?;
+        if let Some(codes) = &self.link_codes {
+            codes.validate(self)?;
+        }
         self.validate_kv_namespaces()?;
         Ok(())
     }

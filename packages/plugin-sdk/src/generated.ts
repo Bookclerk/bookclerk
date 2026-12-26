@@ -57,6 +57,7 @@ import type {
   ActivityKind,
   ActivityFollowKind,
   ActivityOutcome,
+  LinkCodeKind,
   ProvisionGrantKind,
   ObservabilitySignal,
   ObservabilityEncoding,
@@ -117,6 +118,7 @@ export type {
   ActivityKind,
   ActivityFollowKind,
   ActivityOutcome,
+  LinkCodeKind,
   ProvisionGrantKind,
   ObservabilitySignal,
   ObservabilityEncoding,
@@ -2705,6 +2707,17 @@ export interface Patrons {
    * @returns {@link EmptyReply}
    */
   unlink(externalId: string): Promise<EmptyReply>;
+  /**
+   * Use up a link code someone made in the web app and typed elsewhere. A
+   * patron's code links the outside account to that patron; a library's code
+   * says that an Administrator wants the plugin connected there. A code that
+   * was used, has expired or was made for another plugin is `not_found`.
+   * Needs `patrons:write`.
+   *
+   * @param params - The code, and who typed it.
+   * @returns {@link RedeemCodeReply}
+   */
+  redeemCode(params: RedeemCodeParams): Promise<RedeemCodeReply>;
 }
 
 /**
@@ -6678,6 +6691,66 @@ export interface PatronLinked {
 /** Result union of `Patrons.linked`. */
 export type PatronLinkedReply =
   | { kind: "ok"; value: PatronLinked } // The link, or none.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/**
+ * JSON body of the message the host puts on the queue `[link_codes]` names
+ * when someone makes a code. It never carries the code itself: a plugin whose
+ * service must recognize the code compares hashes.
+ */
+export interface LinkCodeMade {
+  /** Whom the code is for. */
+  kind: LinkCodeKind;
+  /**
+   * SHA-256 of the code's `linkCodeChars` capital characters, as unpadded
+   * base64url.
+   */
+  codeHash: string;
+  /** When the code stops working. */
+  expiresAtUnixMs: number;
+}
+
+/** Params of `Patrons.redeemCode`. Exactly one of `code` and `codeHash` is set. */
+export interface RedeemCodeParams {
+  /** Whom the code must be for; one for the other is `not_found`. */
+  kind: LinkCodeKind;
+  /**
+   * The code as the person typed it: spaces, hyphens and small letters do not
+   * matter, and `O`, `I` and `L` read as digits.
+   * Omitted when absent (wire zero value).
+   */
+  code?: string;
+  /**
+   * The code's hash instead, as `LinkCodeMade.codeHash`.
+   * Omitted when absent (wire zero value).
+   */
+  codeHash?: string;
+  /**
+   * For a patron's code, the own id of the account it was typed from
+   * (`PatronLinkParams.externalId`); absent for a library's.
+   * Omitted when absent (wire zero value).
+   */
+  externalId?: string;
+  /**
+   * For a patron's code, how the patron knows that account
+   * (`PatronLinkParams.label`); absent for a library's.
+   * Omitted when absent (wire zero value).
+   */
+  label?: string;
+}
+
+/** Success payload of `Patrons.redeemCode`. */
+export interface CodeRedeemed {
+  /**
+   * The patron the account is now linked to; absent for a library's code.
+   * Omitted when absent (wire zero value).
+   */
+  patronId?: string;
+}
+
+/** Result union of `Patrons.redeemCode`. */
+export type RedeemCodeReply =
+  | { kind: "ok"; value: CodeRedeemed } // The code was used up.
   | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /**

@@ -155,6 +155,7 @@ pub mod plugin_installs;
 pub mod plugin_instance_defaults;
 pub mod plugin_instances;
 pub mod plugin_kv;
+pub mod plugin_link_codes;
 pub mod plugin_patron_changes;
 pub mod plugin_patron_link_requests;
 pub mod plugin_patron_links;

@@ -207,8 +207,8 @@ pub use models::{
     EventDeliveryRecord, EventFacts, EventStreamPage, EventStreamRead, EventStreamStart,
     EventSubscriber, EventSubscriberCatalogRecord, EventSubscriberNodeRecord, EventWakeGrant,
     GlobalQueueEntry, HeldAs, JobClaimCursor, JobClaimPage, JobFence, JobKind, JobPayload,
-    JobRecord, JobResourceClass, JobState, JobTempPath, JobTrigger, LibraryLayout,
-    ListeningProgressRecord, MatchPercent, OidcClientRecord, OperatorSessionRecord,
+    JobRecord, JobResourceClass, JobState, JobTempPath, JobTrigger, LibraryLayout, LinkCodeCatalog,
+    LinkCodeText, ListeningProgressRecord, MatchPercent, OidcClientRecord, OperatorSessionRecord,
     PendingWakeProgress, PortalIdentity, PortalSessionKind, PortalSessionRecord,
     PublishDomainEventOutcome, PublishDomainEventSpec, QueueWisher, ReadingShelf, RequestStatus,
     SecurityAuditEvent, StoreSearchLayout, StoredPasskey, StorefrontAllowance, TasteChart,
@@ -217,9 +217,9 @@ pub use models::{
     UserRecord, UserRole, UserSsoPicture, UserStatus, UserTitleState, WishlistPurchaseHint,
     WishlistStoreEdition, WorkRecord, CORE_EVENTS_QUEUE, EVENT_DELIVERY_DEFAULT_RETENTION_SECS,
     EVENT_DELIVERY_MAX_ATTEMPTS, EVENT_RESOURCE_CLASS_NETWORK, EVENT_SUBSCRIBER_HEARTBEAT_TTL_SECS,
-    HOST_CONSUMER_PREFIX, JOB_PAYLOAD_VERSION, MAX_QUEUE_NAME_LEN, MAX_QUEUE_WISHERS,
-    NODE_QUEUE_PREFIX, OPERATOR_PREFS_KEY, QUEUE_CONTENT_TYPE_BYTES, QUEUE_CONTENT_TYPE_JSON,
-    QUEUE_CONTENT_TYPE_TEXT,
+    HOST_CONSUMER_PREFIX, JOB_PAYLOAD_VERSION, LINK_CODE_SOURCE, MAX_QUEUE_NAME_LEN,
+    MAX_QUEUE_WISHERS, NODE_QUEUE_PREFIX, OPERATOR_PREFS_KEY, QUEUE_CONTENT_TYPE_BYTES,
+    QUEUE_CONTENT_TYPE_JSON, QUEUE_CONTENT_TYPE_TEXT,
 };
 pub use named_atomic::{NamedAtomicBackend, NamedAtomicRunner};
 pub use operator_token::{
@@ -322,6 +322,10 @@ pub use store::{
     library_stats::{
         FurthestPlace, PatronRating, PlayingNow, ReviewedWork, SeriesShelf, ShelfWork,
         WorkFacetValue,
+    },
+    link_codes::{
+        parse_link_code_request, LinkCodePlugin, LinkCodeRequest, NewLinkCode, RedeemedLinkCode,
+        LINK_CODE_SPACING_MS,
     },
     listening::{ListeningIdentifiers, ListeningMatch, ListeningProgressWrite},
     listening_history::{HistoryPeople, HistoryRead},

@@ -60,6 +60,7 @@ pub mod error;
 pub mod fmt;
 pub mod host_paths;
 pub mod id;
+pub mod link_codes;
 pub mod logo;
 pub mod scope;
 pub mod setting_network;
@@ -92,6 +93,9 @@ pub use host_paths::{
     PROTECTED_HOME_PATHS, PROTECTED_UNIX_PATHS, PROTECTED_WINDOWS_PATHS, UNPROTECTED_UNIX_HOLES,
 };
 pub use id::validate_plugin_id;
+pub use link_codes::{
+    LinkCodeKindManifest, LinkCodesManifest, MAX_LINK_CODE_HINT_CHARS, MAX_LINK_CODE_NAME_CHARS,
+};
 pub use logo::{
     embedded_logo_api_path, logo_content_type, validate_logo, LogoKind, LOGO_EXTENSIONS,
     MAX_EMBEDDED_LOGO_BYTES,

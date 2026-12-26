@@ -107,6 +107,20 @@ dead_letter_queue = "jobs-dlq"
 retry_delay = 30
 max_concurrency = 2
 
+[bindings.patrons]
+access = ["write"]
+
+[link_codes]
+queue = "jobs"
+
+[link_codes.library]
+hint = "Type /pair and the code."
+name = "Chat server"
+
+[link_codes.patron]
+hint = "Type /link and the code."
+name = "Chat"
+
 [[metrics.datasets]]
 dataset = "downloads"
 binding = "DOWNLOADS"

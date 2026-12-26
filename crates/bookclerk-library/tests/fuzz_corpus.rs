@@ -804,8 +804,8 @@ fn fuzz_corpus_password_reset_request_replays() {
 }
 
 /// The `connected_services_request` oracle, shared with the fuzz target: a
-/// link address's token and a link's removal are accepted exactly when they
-/// have the documented shape.
+/// link address's token, a link's removal and a link code's plugin are
+/// accepted exactly when they have the documented shape.
 #[path = "../../../fuzz/oracles/connected_services_request.rs"]
 mod connected_services_request_oracle;
 

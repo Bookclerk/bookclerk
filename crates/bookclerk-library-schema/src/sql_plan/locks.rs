@@ -56,6 +56,17 @@ pub fn event_inflight_lock(plugin_id: &str, resource_class: &str) -> TxnLockName
     TxnLockName::parse(&name).expect("digest lock name")
 }
 
+/// The lock that serializes making and using up link codes for one plugin:
+/// both read `plugin_link_codes` before they write.
+#[must_use]
+pub fn link_code_lock(plugin_key: &str) -> TxnLockName {
+    let digest = Sha256::digest(plugin_key.as_bytes());
+    let name = format!("link-codes:{}", hex::encode(&digest[..16]));
+    // Lowercase letters, a hyphen, a colon and 32 hex digits, as above.
+    #[allow(clippy::expect_used)]
+    TxnLockName::parse(&name).expect("digest lock name")
+}
+
 /// Takes `locks` on the caller's open transaction, for the in-process
 /// fallbacks local tools and tests run without a database plugin.
 ///
@@ -100,6 +111,7 @@ mod tests {
     #[test]
     fn lock_names_satisfy_the_grammar() {
         assert_eq!(job_queue_lock().as_str(), JOB_QUEUE_LOCK);
+        assert_ne!(link_code_lock("a"), link_code_lock("b"));
         let a = event_inflight_lock("Some Plugin/ID", "");
         assert!(a.as_str().starts_with("event-inflight:"));
         assert_eq!(a, event_inflight_lock("Some Plugin/ID", "network"));

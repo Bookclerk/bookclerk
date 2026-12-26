@@ -80,6 +80,9 @@ binding = "SYNCED"
 required = true
 reason = "Tells other plugins."
 
+[bindings.patrons]
+access = ["write"]
+
 [[databases]]
 binding = "DB"
 
@@ -127,6 +130,17 @@ max_retries = 4
 dead_letter_queue = "jobs-dlq"
 retry_delay = 30
 max_concurrency = 2
+
+[link_codes]
+queue = "jobs"
+
+[link_codes.patron]
+name = "Chat"
+hint = "Type /link and the code."
+
+[link_codes.library]
+name = "Chat server"
+hint = "Type /pair and the code."
 
 [work_fs]
 binding = "WORK"

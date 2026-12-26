@@ -9,8 +9,8 @@ use tracing::Instrument as _;
 use std::collections::BTreeMap;
 
 use bookclerk_control_plane::{
-    list_present_deployments_for_node, load_active_version, load_plugin_instance, route_ranks,
-    RouteRank,
+    list_present_deployments_for_node, load_active_version, load_plugin_instance, load_version,
+    route_ranks, RouteRank,
 };
 use bookclerk_integrations::{
     DomainEvent, EventResult, EventSubscription, Integration, QueueBatch, QueueMessage,
@@ -18,7 +18,8 @@ use bookclerk_integrations::{
 };
 use bookclerk_library::{
     catalog_subscribers_for_event, subscription_matches_event, wake_grants_from_subscriptions,
-    EventCatalogSubscription, LibraryStore, PublishDomainEventSpec, QUEUE_CONTENT_TYPE_BYTES,
+    EventCatalogSubscription, LibraryStore, LinkCodeCatalog, LinkCodeText, PublishDomainEventSpec,
+    QUEUE_CONTENT_TYPE_BYTES,
 };
 use chrono::{TimeZone, Utc};
 use tokio::time::MissedTickBehavior;
@@ -290,7 +291,7 @@ pub async fn upsert_event_subscriber_catalog(state: &AppState) {
     let mut retry = false;
     let cfg = state.config.read().await.clone();
     let node_id = event_node_id(&cfg.paths().files_dir);
-    let loaded = {
+    let mut loaded = {
         let integrations = state.integrations.read().await;
         integrations
             .all()
@@ -313,9 +314,9 @@ pub async fn upsert_event_subscriber_catalog(state: &AppState) {
     crate::library_index::upsert_catalog_row(&library, &node_id).await;
     crate::store_sync::upsert_catalog_row(&library, &node_id).await;
     members.extend(host_consumer_ids(&cfg.paths().files_dir, &node_id));
-    let loaded_instances: std::collections::HashSet<&str> = loaded
+    let loaded_instances: std::collections::HashSet<String> = loaded
         .iter()
-        .filter_map(|row| row.instance_id.as_deref())
+        .filter_map(|row| row.instance_id.clone())
         .collect();
     // Subscriptions belong to the deployment, not to a running process: an
     // instance deployed here but not loaded still subscribes, so its copies
@@ -413,6 +414,19 @@ pub async fn upsert_event_subscriber_catalog(state: &AppState) {
             key.clone(),
             active_version_subscriptions(&library, key).await,
         );
+    }
+    for row in &mut loaded {
+        let Some(ActiveVersion::Unapproved(active)) = installed.get(&row.key) else {
+            continue;
+        };
+        let running = row
+            .instance_id
+            .as_deref()
+            .and_then(|id| runtime.running_version(id))
+            .filter(|running| running != active);
+        if let Some(running) = running {
+            keep_link_codes(&library, &row.key, &running, &mut row.runtime_subs).await;
+        }
     }
     let subscriptions = |key: &str, loaded: Option<(&str, &Vec<EventCatalogSubscription>)>| {
         match installed.get(key) {
@@ -628,6 +642,40 @@ fn previous_version_subscriptions(
         .unwrap_or_default()
 }
 
+/// Marks the queue a guest's link codes are announced on. A guest reports the
+/// queues it consumes and nothing of `[link_codes]`, so that comes from the
+/// installed version it runs.
+///
+/// # Arguments
+///
+/// * `running` - The version that runs.
+/// * `subs` - What the guest reports. A row without link codes stays as it is.
+async fn keep_link_codes(
+    library: &LibraryStore,
+    plugin_key: &str,
+    running: &str,
+    subs: &mut [EventCatalogSubscription],
+) {
+    let granted = match load_version(library, plugin_key, running).await {
+        Ok(Some(version)) => installed_version_subscriptions(&version),
+        Ok(None) => return,
+        Err(err) => Err(err.to_string()),
+    };
+    match granted {
+        Ok(granted) => {
+            for (sub, codes) in granted
+                .iter()
+                .filter_map(|row| Some((row, row.link_codes.as_ref()?)))
+            {
+                if let Some(row) = subs.iter_mut().find(|row| row.queue == sub.queue) {
+                    row.link_codes = Some(codes.clone());
+                }
+            }
+        }
+        Err(err) => warn!(plugin_key, running, error = %err, "running version takes no link codes"),
+    }
+}
+
 /// Granted subscriptions of the active installed version of `plugin_key`.
 ///
 /// An install whose manifest, key or grant does not parse would not be
@@ -777,6 +825,13 @@ fn granted_manifest_subscriptions(
     let effective = stored
         .filter(|grant| bookclerk_plugin_host::grant_covers(grant, &requested))
         .map(|grant| bookclerk_plugin_host::effective_grant(grant, &requested));
+    let redeems = "patrons:write".parse::<bookclerk_plugin_host::Scope>();
+    let takes_codes = manifest.link_codes.as_ref().filter(|_| {
+        effective
+            .as_ref()
+            .zip(redeems.as_ref().ok())
+            .is_some_and(|(grant, scope)| grant.allows_scope(scope))
+    });
     let mut rows = effective
         .as_ref()
         .map(|grant| bookclerk_plugin_host::granted_event_subscriptions(manifest, grant))
@@ -788,9 +843,33 @@ fn granted_manifest_subscriptions(
                 effective
                     .as_ref()
                     .is_some_and(|g| g.allows_queue_consumer(row.queue_name()))
+            })
+            .map(|row| EventCatalogSubscription {
+                link_codes: takes_codes
+                    .filter(|codes| codes.queue == row.queue)
+                    .map(|codes| link_code_catalog(codes, plugin_key.canonical())),
+                ..row
             }),
     );
     rows
+}
+
+/// What the web app is told of a manifest's `[link_codes]`.
+fn link_code_catalog(
+    codes: &bookclerk_plugin_manifest::LinkCodesManifest,
+    plugin_key: &str,
+) -> LinkCodeCatalog {
+    let text = |row: &Option<bookclerk_plugin_manifest::LinkCodeKindManifest>| {
+        row.as_ref().map(|row| LinkCodeText {
+            name: row.name.trim().to_owned(),
+            hint: row.hint.trim().to_owned(),
+        })
+    };
+    LinkCodeCatalog {
+        plugin_key: plugin_key.to_owned(),
+        patron: text(&codes.patron),
+        library: text(&codes.library),
+    }
 }
 
 /// Catalog rows a loaded integration advertises at runtime: its event
@@ -838,6 +917,7 @@ fn catalog_from_runtime(subs: &[EventSubscription]) -> Vec<EventCatalogSubscript
             message_retention_secs: s.message_retention_secs,
             identity: s.identity,
             from: s.from.clone(),
+            link_codes: None,
         })
         .collect()
 }
@@ -3032,6 +3112,87 @@ message_retention_period = 120
         .unwrap();
         let queues = queue_catalog_from_manifest(&manifest);
         assert_eq!(queues[0].message_retention_secs, Some(120));
+    }
+
+    /// A chat plugin that takes link codes.
+    const CHAT_TOML: &str = r#"
+api_version = 3
+id = "chat"
+version = "0.1.0"
+runtime = "native"
+command = "./guest"
+
+[capabilities.network]
+mode = "deny"
+
+[[queues.consumers]]
+queue = "jobs"
+
+[[queues.consumers]]
+queue = "link-codes"
+
+[bindings.patrons]
+access = ["write"]
+
+[link_codes]
+queue = "link-codes"
+
+[link_codes.patron]
+name = "Discord"
+hint = "Type /link and the code."
+"#;
+
+    #[tokio::test]
+    async fn a_running_version_takes_link_codes_while_the_next_waits_for_approval() {
+        let files = tempfile::tempdir().unwrap();
+        let (_state, store) = crate::test_support::test_state(&files).await;
+        let manifest = bookclerk_plugin_host::PluginManifest::parse(CHAT_TOML).unwrap();
+        let key = bookclerk_plugin_catalog::PluginKey::parse(INSTALLED_ECHO_KEY).unwrap();
+        let mut chat = installed_echo(
+            serde_json::to_string(&bookclerk_plugin_host::consent_request(&manifest, &key))
+                .unwrap(),
+        );
+        chat.manifest_id = "chat".into();
+        chat.manifest_toml = CHAT_TOML.into();
+        let actor = bookclerk_control_plane::ConfigActor::Bootstrap;
+        bookclerk_control_plane::add_plugin_version(&store, &actor, chat)
+            .await
+            .unwrap();
+        // What the guest reports: its queues, and nothing about codes.
+        let reported = || {
+            ["jobs", "link-codes"]
+                .map(EventCatalogSubscription::queue)
+                .to_vec()
+        };
+        let mut subs = reported();
+        keep_link_codes(&store, INSTALLED_ECHO_KEY, "0.1.0", &mut subs).await;
+        assert!(subs[0].link_codes.is_none());
+        let codes = subs[1].link_codes.as_ref().expect("still takes codes");
+        assert_eq!(codes.plugin_key, key.canonical());
+        assert_eq!(codes.patron.as_ref().expect("a patron's").name, "Discord");
+
+        let mut subs = reported();
+        keep_link_codes(&store, INSTALLED_ECHO_KEY, "0.0.9", &mut subs).await;
+        assert_eq!(subs, reported(), "an unknown version takes none");
+    }
+
+    #[test]
+    fn link_codes_are_offered_only_with_the_scope_to_use_them_up() {
+        let manifest = bookclerk_plugin_host::PluginManifest::parse(CHAT_TOML).unwrap();
+        let key = bookclerk_plugin_catalog::PluginKey::parse("platform:bookclerk/chat").unwrap();
+        let asked = bookclerk_plugin_host::consent_request(&manifest, &key);
+        let offered = |grant: &bookclerk_plugin_host::PluginGrant| {
+            granted_manifest_subscriptions(&manifest, &key, Some(grant))
+                .into_iter()
+                .filter(|row| row.link_codes.is_some())
+                .map(|row| row.queue)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(offered(&asked), ["link-codes"]);
+        let refused = ["patrons:write".parse().unwrap()].into();
+        let without =
+            bookclerk_plugin_host::refuse_scopes(asked.clone(), &asked, &refused).unwrap();
+        assert!(offered(&without).is_empty());
     }
 
     #[test]
