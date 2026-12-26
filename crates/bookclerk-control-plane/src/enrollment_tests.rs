@@ -1205,6 +1205,31 @@ async fn a_shared_branch_redeem_records_a_shared_node_with_no_socket_credential(
     ));
 }
 
+/// A link counts as confirmed only when its maker was asked for a second
+/// factor: a Member promoted between that check and the insert still gets a
+/// branch that waits for its confirmation.
+#[tokio::test]
+async fn a_link_made_without_a_second_factor_is_never_confirmed() {
+    let _guard = master_key_test_lock_async().await;
+    let (store, _dir) = library().await;
+    let admin = user(&store, UserRole::Administrator, "Sam").await;
+    let as_admin = EnrollmentActor::User { user_id: admin };
+    for (check, confirmed, device) in [(MintCheck::NotAsked, 0, 3), (MintCheck::Confirmed, 1, 4)] {
+        let minted = mint_enrollment_link_after(&store, &as_admin, admin, "", None, check)
+            .await
+            .unwrap();
+        let branch = redeem_enrollment_link(&store, &redeem_request(&minted, device))
+            .await
+            .unwrap();
+        let node = crate::entities::nodes::Entity::find_by_id(branch.node_id)
+            .one(store.db())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(node.owner_confirmed, confirmed, "{check:?}");
+    }
+}
+
 #[tokio::test]
 async fn library_contents_counts_what_an_install_holds() {
     let _guard = master_key_test_lock_async().await;

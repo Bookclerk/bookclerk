@@ -78,7 +78,7 @@ const OWN_PAGE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; base-
 const HAND_OFF_TTL: Duration = Duration::from_secs(120);
 
 /// How long a browser sign-in may take before the store gives up.
-pub(crate) const SIGN_IN_TTL: Duration = Duration::from_secs(300);
+pub(crate) const SIGN_IN_TTL: Duration = Duration::from_secs(600);
 
 /// How long a sign-in path keeps answering after the login's own time limit,
 /// so the last page (the "you can close this tab" page) still loads.

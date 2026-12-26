@@ -131,6 +131,9 @@ fn open(library_id: String, record: &EncryptedSecretRecord) -> Result<LibraryIde
         .as_slice()
         .try_into()
         .map_err(|_| LibraryError::Invalid("the stored library key is malformed".into()))?;
+    // The scrubber matches text, so it is told the forms a log could show.
+    bookclerk_config::register_secret(Zeroizing::new(hex::encode(seed)).as_str());
+    bookclerk_config::register_secret(Zeroizing::new(crate::enrollment::base64_url(seed)).as_str());
     Ok(LibraryIdentity {
         library_id,
         seed: Zeroizing::new(*seed),

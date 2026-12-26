@@ -1454,6 +1454,41 @@ async fn a_limited_patrons_host_reports_no_scan() {
     assert_eq!(claim(&w.store).await.expect("an acquire").job.id, acquire);
 }
 
+/// A Member's branch that sends a row for a title the library confirmed ends
+/// the confirmation before it writes, so a batch that fails after that row
+/// leaves nothing confirmed.
+#[tokio::test]
+async fn a_failed_batch_leaves_no_rewritten_holding_confirmed() {
+    let _guard = master_key_test_lock_async().await;
+    let w = world().await;
+    let job_id = enqueue(&w.store, JobKind::Scan, "riley-acct").await;
+    let fence = claim(&w.store).await.unwrap().job.lease_generation;
+    let report = |rows: Vec<_>| accept_scan_results(&w.store, HOST, &job_id, fence, PLUGIN, rows);
+    let confirmed = || async {
+        crate::entities::holdings::Entity::find()
+            .filter(crate::entities::holdings::Column::Vouched.eq(1))
+            .all(w.store.db())
+            .await
+            .unwrap()
+            .len()
+    };
+    let rows = vec![scanned("riley-acct", "p1"), scanned("riley-acct", "p2")];
+    report(rows).await.unwrap();
+    let listed = ["p1".to_string(), "p2".to_string()];
+    let library = crate::ScanReporter::Library;
+    w.store
+        .mark_holdings_seen(PLUGIN, "riley-acct", "pass", &listed, library)
+        .await
+        .unwrap();
+    assert_eq!(confirmed().await, 2);
+
+    let mut broken = scanned("riley-acct", "p3");
+    broken.title = String::new();
+    let rows = vec![scanned("riley-acct", "p1"), broken];
+    report(rows).await.unwrap_err();
+    assert_eq!(confirmed().await, 1, "p2 was not in the batch");
+}
+
 /// A Host's pass reports go through the same checks as its rows: a
 /// removals batch or pass end for another user's account, a malformed one,
 /// or one under a stale fence changes nothing, while the job's own account

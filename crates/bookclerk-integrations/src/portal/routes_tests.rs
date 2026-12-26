@@ -1252,7 +1252,7 @@ fn page_cookie(headers: &HeaderMap, path: &str) -> String {
     assert_eq!(set.len(), 1);
     let line = set[0].to_str().unwrap();
     assert!(line.starts_with("bookclerk_sign_in_page="), "{line}");
-    let scope = format!("; Path={path}; HttpOnly; SameSite=Lax; Max-Age=360");
+    let scope = format!("; Path={path}; HttpOnly; SameSite=Lax; Max-Age=660");
     assert!(line.contains(&scope), "{line}");
     line.split(';').next().unwrap().to_owned()
 }

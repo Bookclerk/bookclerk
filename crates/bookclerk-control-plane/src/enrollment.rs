@@ -610,6 +610,39 @@ pub async fn mint_enrollment_link(
     label: &str,
     ttl: Option<std::time::Duration>,
 ) -> Result<MintedLink> {
+    mint_enrollment_link_after(store, actor, for_user_id, label, ttl, MintCheck::Confirmed).await
+}
+
+/// What the caller of [`mint_enrollment_link_after`] checked before minting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MintCheck {
+    /// The operator mints, or the minter just gave a second factor.
+    Confirmed,
+    /// The minter's role asked for no second factor when it was checked. The
+    /// link never counts as confirmed, even if the role changed since.
+    NotAsked,
+}
+
+/// [`mint_enrollment_link`], saying what was checked of the minter. A branch
+/// that joins with a link made without a second factor is trusted only with
+/// its owner's work until it is confirmed.
+///
+/// # Arguments
+///
+/// * `check` - What the caller checked; the rest is as for
+///   [`mint_enrollment_link`].
+///
+/// # Errors
+///
+/// As [`mint_enrollment_link`].
+pub async fn mint_enrollment_link_after(
+    store: &LibraryStore,
+    actor: &EnrollmentActor,
+    for_user_id: i64,
+    label: &str,
+    ttl: Option<std::time::Duration>,
+    check: MintCheck,
+) -> Result<MintedLink> {
     let resolved = resolve(store, actor).await?;
     // Authorize before reading the target, so a member cannot probe user ids.
     if !resolved.covers_user(for_user_id) {
@@ -657,10 +690,10 @@ pub async fn mint_enrollment_link(
         created_by: &resolved.audit(),
         created_at: &stamp(now),
         expires_at: &stamp(now + ttl),
-        // Only an Owner or the operator makes a link for someone else, so
-        // the minter of a privileged user's link is one the web app asks
-        // for a second factor, or the operator.
-        owner_confirmed: for_user.role.is_privileged(),
+        // The role is read again here, so it alone doesn't say that a
+        // second factor was given: a Member may have been promoted since
+        // the check asked them for none.
+        owner_confirmed: check == MintCheck::Confirmed && for_user.role.is_privileged(),
     };
     if !insert_link_while_switch_holds(store, &enrollment, &row).await? {
         return Err(enrollment_disabled());
@@ -689,7 +722,7 @@ fn invite_key_text(secret: &EnrollmentSecret) -> String {
 }
 
 /// base64url without padding.
-fn base64_url(bytes: &[u8]) -> String {
+pub(crate) fn base64_url(bytes: &[u8]) -> String {
     use base64::Engine as _;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }

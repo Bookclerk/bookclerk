@@ -72,9 +72,10 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use bookclerk_control_plane::{
     confirm_branch, library_identity, list_enrollment_links, load_branch_enrollment,
-    mint_enrollment_link, redeem_enrollment_link, revoke_enrollment_link, revoke_node_credential,
-    set_branch_enrollment_enabled, verify_library_owner, verify_node_owner, ConfigActor,
-    EnrollmentActor, EnrollmentLink, NodeCredential, RedeemProof, RedeemRequest,
+    mint_enrollment_link_after, redeem_enrollment_link, revoke_enrollment_link,
+    revoke_node_credential, set_branch_enrollment_enabled, verify_library_owner, verify_node_owner,
+    ConfigActor, EnrollmentActor, EnrollmentLink, MintCheck, NodeCredential, RedeemProof,
+    RedeemRequest,
 };
 use bookclerk_library::LibraryError;
 use bookclerk_node_proto::{
@@ -308,17 +309,26 @@ pub async fn post_node_invite(
     };
     let library = state.library_snapshot().await;
     // The switch is read for the caller, who mints.
-    if let UserCaller::User { user_id } = caller {
-        may_invite_branches(&library, user_id).await?;
-        let user = branch::consenting_user(&state, caller).await?;
-        branch::confirm_trusted_branch(&state, &headers, &user, body.step_up).await?;
-    }
-    let minted = mint_enrollment_link(
+    let check = match caller {
+        UserCaller::User { user_id } => {
+            may_invite_branches(&library, user_id).await?;
+            let user = branch::consenting_user(&state, caller).await?;
+            branch::confirm_trusted_branch(&state, &headers, &user, body.step_up).await?;
+            if user.role.is_privileged() {
+                MintCheck::Confirmed
+            } else {
+                MintCheck::NotAsked
+            }
+        }
+        UserCaller::Operator => MintCheck::Confirmed,
+    };
+    let minted = mint_enrollment_link_after(
         &library,
         &actor(caller),
         for_user_id,
         &body.label,
         body.ttl_secs.map(std::time::Duration::from_secs),
+        check,
     )
     .await
     .map_err(events_error)?;
