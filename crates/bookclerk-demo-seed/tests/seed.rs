@@ -16,7 +16,7 @@ use bookclerk_demo_seed::{
     JobLimits, Lookup, Mode, SeedReport, SeedStart, Seeded, StoreRecords, VisitorSeeded,
     SAMPLE_BRANCH, SAMPLE_LOGIN, STOREFRONTS, VISITOR_LOGIN, VISITOR_PASSWORD_ENV,
 };
-use bookclerk_library::entities::{editions, nodes, store_listings, works};
+use bookclerk_library::entities::{domain_events, editions, nodes, store_listings, works};
 use bookclerk_library::{AcquireStatus, DiscoverSubject, JobKind, LibraryStore, UserRole};
 use bookclerk_source::records::{self, CreditRole, IdentifierScheme};
 use bookclerk_source::CatalogHit;
@@ -347,6 +347,26 @@ async fn both_people_have_listened_up_to_yesterday() {
         .await
         .unwrap();
     seed_listening(&store, &keys, &records, now).await.unwrap();
+
+    // No store hears of it: a patron's own change queues a store sync per
+    // book, which fills the job queue and keeps Discover from being ranked.
+    let events = domain_events::Entity::find().all(store.db()).await.unwrap();
+    let origins: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.event_type.starts_with("progress_")
+                || event.event_type == bookclerk_library::READING_STATUS_CHANGED
+        })
+        .map(|event| {
+            let payload: serde_json::Value = serde_json::from_str(&event.payload).unwrap();
+            payload["origin"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert!(!origins.is_empty());
+    assert!(
+        origins.iter().all(|origin| origin == "import"),
+        "{origins:?}"
+    );
 
     let mut ids = Vec::new();
     for login in [SAMPLE_LOGIN, VISITOR_LOGIN] {

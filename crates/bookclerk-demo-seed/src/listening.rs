@@ -11,7 +11,8 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
 use bookclerk_library::{
-    EditionProgressEdit, LibraryStore, OfflineListening, OutsideSession, PlaybackMs, PositionCopy,
+    ChangeOrigin, EditionProgressEdit, LibraryStore, OfflineListening, OutsideSession, PlaybackMs,
+    PositionCopy,
 };
 use chrono::{DateTime, Duration, NaiveTime, Utc};
 
@@ -264,11 +265,14 @@ fn ended(session: &Session) -> DateTime<Utc> {
     session.start + Duration::milliseconds(session.listened_ms)
 }
 
-/// A sitting as the library is told of listening it did not see.
+/// A sitting as the library is told of listening it did not see: a history
+/// brought in, which no store hears of. As the patron's own it would queue a
+/// store sync for every book, on accounts that have no sign-in.
 fn offline(session: &Session) -> OfflineListening {
     OfflineListening {
         at: ended(session),
         listened: PlaybackMs::from_stored(session.listened_ms),
+        origin: ChangeOrigin::Import,
     }
 }
 
