@@ -454,10 +454,12 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(
             sorted(p.lint_packages()),
             # host, cli, and the daemon: their tests spawn guests through the launcher.
+            # manifest: its compatibility page names tests in this file.
             [
                 "bookclerk-cli",
                 "bookclerk-dev",
                 "bookclerk-plugin-host",
+                "bookclerk-plugin-manifest",
                 "bookclerk-plugin-tools",
                 "bookclerk-workerd",
                 "bookclerkd",
@@ -518,7 +520,7 @@ class ScenarioTests(unittest.TestCase):
         e2e_cmd = [c for key, c in planned_commands(artifact(p), "e2e", CTX) if not key][0]
         self.assertEqual(
             e2e_cmd.argv,
-            ["cargo", "test", "-p", E2E_PACKAGE, "--lib", "--test", "staged_plugins", "--test", "installed_plugin_path", "--test", "cold_start", "--test", "workerd_isolate_egress", "--test", "workerd_email_notifier", "--test", "workerd_notifier_routes", "--test", "workerd_otlp_destination", "--test", "workerd_tail_consumer", "--test", "workerd_listening_history"],
+            ["cargo", "test", "-p", E2E_PACKAGE, "--lib", "--test", "staged_plugins", "--test", "installed_plugin_path", "--test", "cold_start", "--test", "workerd_isolate_egress", "--test", "workerd_email_notifier", "--test", "workerd_notifier_routes", "--test", "workerd_otlp_destination", "--test", "workerd_tail_consumer", "--test", "workerd_listening_history", "--test", "workerd_storefront_settings", "--test", "workerd_durable_state", "--test", "workerd_python_storefront"],
         )
         self.assertEqual(e2e_cmd.env["BOOKCLERK_STAGED_PLUGINS"], "postgres")
         self.assertEqual(e2e_cmd.env["BOOKCLERK_REQUIRE_STAGED_PLUGINS"], "1")

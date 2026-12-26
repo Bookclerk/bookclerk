@@ -61,7 +61,8 @@ packaged.
 
 The release tag and per-architecture sha256 digests live in
 [`crates/bookclerk-workerd/workerd-pin.json`](../../crates/bookclerk-workerd/workerd-pin.json).
-The Rust `pin.rs` and the SDK stub copies are generated from it by
+The Rust `pin.rs`, the SDK stub copies and the pinned date quoted in
+[plugin.toml](../plugins/manifest.md#workerd) are generated from it by
 `scripts/sync-workerd-pin.py`.
 
 > [!IMPORTANT]

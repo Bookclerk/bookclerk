@@ -21,6 +21,8 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", 
 
 [dev-dependencies]
 bookclerk-config.workspace = true
+# The storefront settings test: the instance document a deployment reads.
+bookclerk-control-plane.workspace = true
 bookclerk-db-testkit.workspace = true
 # The cross-plugin model run: the node's model router, and the loopback
 # registry the host downloads the model from.
@@ -47,6 +49,8 @@ prost.workspace = true
 tracing.workspace = true
 bookclerk-sandbox.workspace = true
 bookclerk-sentencepiece.workspace = true
+# The storefront tests sign in and scan the way the daemon does.
+bookclerk-source.workspace = true
 bookclerk-workerd.workspace = true
 # The STARTTLS case's server: a self-signed certificate for the dialed
 # address, so the relay's refusal is certificate validation.

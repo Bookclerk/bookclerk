@@ -2394,6 +2394,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "bookclerk-config",
+ "bookclerk-control-plane",
  "bookclerk-db-testkit",
  "bookclerk-integrations",
  "bookclerk-library",
@@ -2407,6 +2408,7 @@ dependencies = [
  "bookclerk-plugin-sdk",
  "bookclerk-sandbox",
  "bookclerk-sentencepiece",
+ "bookclerk-source",
  "bookclerk-tls",
  "bookclerk-workerd",
  "flate2",

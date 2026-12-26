@@ -914,6 +914,14 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(echo.seen["list"], [b"x"])
         self.assertIsInstance(echo.seen["bytes"], bytes)
 
+        # The Workers runtime hands over arguments it already converted, with
+        # the ``memoryview`` values still inside.
+        converted = JsParams().to_py()
+        record = await echo.bookclerkInvoke({}, "parse", converted)
+        self.assertEqual(record, {"present": ["title"], "title": "Nested"})
+        self.assertEqual(echo.seen["list"], [b"x"])
+        self.assertIsInstance(echo.seen["bytes"], bytes)
+
     async def test_ai_defaults_and_dispatch(self) -> None:
         """AiEntrypoint is healthy, lists nothing, refuses run, and dispatches overrides."""
         from bookclerk_plugin_sdk.workerd import pack_embedding_vectors, unpack_embedding_vectors

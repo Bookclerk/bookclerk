@@ -1,0 +1,40 @@
+api_version = 3
+id = "durable_state"
+name = "Durable state fixture"
+version = "1.0.0"
+runtime = "workerd"
+entrypoints = ["storage"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 30000
+subrequests = 50
+
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+[[modules]]
+name = "migrations.json"
+path = "migrations.json"
+type = "json"
+
+[capabilities.network]
+mode = "deny"
+
+[triggers]
+jobs = ["stream_copy"]
+
+[vars]
+
+[[kv_namespaces]]
+binding = "KV"
+
+[[databases]]
+binding = "DB"
