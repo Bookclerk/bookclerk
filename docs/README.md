@@ -148,6 +148,8 @@ Build and agent conventions for this repository live in
 - [Uploads and ingest batches](adr/uploads-and-ingest.md): one batch per upload, patron holdings for uploaded books, strong identifiers only, archives expanded under caps
 - [What needs the operator](adr/owner-and-operator.md): the rule for which actions need elevation, and the switches an Owner sets on each Administrator
 - [Ingress plugins](adr/ingress-plugins.md): one action gives an install a stable public address, through relay or dynamic DNS plugins
+- [Hosted dashboard](adr/hosted-dashboard.md) (proposed): a hosted relay gives each library an address on a separate domain, and an account site holds the subscription and the list of libraries
+- [Direct connections](adr/direct-connections.md) (proposed): a signed-in page talks to the install over WebRTC, with the public address as the fallback
 - [Notifications](adr/notifications.md): the host routes events into send jobs, notifier plugins send them, and account mail carries reset and recovery
 - [One-click unsubscribe](adr/one-click-unsubscribe.md): a signed link in each patron notification turns that type off at that address, with no sign-in
 - [Drop folders](adr/drop-folders.md): a storage instance can be a watched drop folder instead of a destination, settled by the host and added by the ingest job
