@@ -217,7 +217,7 @@ const LEAST_WORKERS: usize = 2;
 /// Tokio's default 2 MiB of poll frames, and a debug daemon aborted with a
 /// stack overflow when it stored a download.
 ///
-/// The runtime has at least [`LEAST_WORKERS`] worker threads.
+/// The runtime has at least two worker threads, also on a single core.
 ///
 /// # Arguments
 ///
