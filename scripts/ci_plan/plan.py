@@ -217,10 +217,11 @@ PLAN_JOB_TEST_PREFIX = "scripts/tests/"
 # branch, and build nothing; the coverage gate
 # runs in CI Gate on every run, as does the Web API contract report, Codecov reads its settings itself, and the
 # bundle uploader in tools/codecov only runs in coverage-upload.yml; the
-# mutation testing reports, settings and starting commit only run in mutation.yml,
+# mutation testing plans, reports, settings and starting commit only run in mutation.yml,
 # mutation-workers.yml and mutation-python.yml; the merge-queue re-enqueue
 # check only runs in merge-queue-requeue.yml; the ClusterFuzzLite artifact
-# lookup only runs inside the cflite-*.yml fuzzing jobs; the demo deploy's
+# lookup and the split of the fuzz targets only run inside the cflite-*.yml
+# fuzzing jobs; the demo deploy's
 # registry and health readers only run in demo-deploy.yml; the pull request
 # lane picker runs in the plan job itself, after the plan is resolved; the
 # model pack builder, its pins, check texts and Python packages only run in
@@ -257,6 +258,9 @@ PLAN_JOB_SCRIPT_FILES = frozenset(
         "scripts/stryker.config.json",
         "scripts/mutmut_report.py",
         "scripts/mutation_base.py",
+        "scripts/mutation_plan.py",
+        "scripts/mutation_security.toml",
+        "scripts/fuzz_shard.py",
     }
 )
 

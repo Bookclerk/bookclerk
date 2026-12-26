@@ -1,0 +1,1 @@
+{"version": 1, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "waiting": {"crates/a.rs": {"done": []}}, "last": {"changed": {"a": "2026-12-26"}, "security": {}}, "security": {"crates/k/src/lib.rs": ["open"]}, "seconds": {"a": 41.5}}

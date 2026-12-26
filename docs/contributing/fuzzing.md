@@ -2625,6 +2625,18 @@ for a copy restored from the workflow's cache as for a download.
     sparse entries each have a non-empty name and version without a path
     separator.
 
+- **Mutation testing waiting list** (`parse_state` in
+  `scripts/mutation_plan.py`). The nightly Rust mutation run reads the
+  `state.json` its last scheduled run stored, through the GitHub API, and its
+  paths and commits become git arguments (see
+  [Mutation testing](ci.md#rust)). Paths must be relative `.rs` files with
+  no `..`, commits full SHAs, and anything else fails the run.
+  - Test and corpus: `scripts/tests/test_mutation_plan.py`,
+    `scripts/tests/mutation_state_corpus/` (files named `ok__<case>` or
+    `bad__<case>`), with 20,000 mutations of them.
+  - Oracle: the test's own reading of the format, character by character,
+    must accept and refuse the same documents, and an accepted one must read
+    back the same after it is written.
 - **Mutation testing start commit** (`choose` in
   `scripts/mutation_base.py`). The nightly mutation workflows read the
   commit of their last successful run from the GitHub API and diff `main`
@@ -4658,7 +4670,7 @@ pull-request workflow's path filter.
 | Workflow           | When                                                                             | What                                                                                                                            |
 | ------------------ | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `cflite-pr.yml`    | Pull requests touching `fuzz/`, the fuzzed crates, or the ClusterFuzzLite config | 10 minutes, AddressSanitizer, code-change mode through `.clusterfuzzlite/actions/run-fuzzers`; fails on a new crash             |
-| `cflite-batch.yml` | Daily, and `workflow_dispatch`                                                   | 45 minutes of batch fuzzing split across targets, then [crash triage](#fuzz-crash-triage), corpus pruning and a coverage report |
+| `cflite-batch.yml` | Daily, and `workflow_dispatch`                                                   | 20 minutes of batch fuzzing in each of three [shards](#build-disk-use), then [crash triage](#fuzz-crash-triage), corpus pruning and a coverage report |
 
 The batch run's triage is private, and its corpus and coverage report are
 kept as Actions artifacts.
@@ -4693,7 +4705,7 @@ instead of fuzzing with the stock lookup. Bump the image as described in
 
 The build config lives in `.clusterfuzzlite/` (`Dockerfile`, `build.sh`,
 `project.yaml`). `build.sh` packages every target `cargo fuzz list`
-reports.
+reports, or one [shard](#build-disk-use) of them.
 
 ### Build memory use
 
@@ -4710,9 +4722,10 @@ number it chose at the start of the build.
 
 ### Build disk use
 
-Every fuzz job builds all targets, and each sanitized binary carries debug
-info for every crate it links, so the binaries together take most of a
-GitHub-hosted runner's disk. Two measures keep the build inside it:
+Each sanitized binary carries debug info for every crate it links. With 174
+targets, the binaries of one build took 107 GB of the 145 GB a GitHub-hosted
+runner has, and grew by about 11 GB in four days. These measures keep a build
+inside it:
 
 1. Before each build, `.github/actions/cflite-free-disk` removes
    preinstalled SDKs the fuzz jobs never use (.NET, Android, Haskell and the
@@ -4721,6 +4734,24 @@ GitHub-hosted runner's disk. Two measures keep the build inside it:
 2. Once `cargo fuzz build` finishes, `build.sh` sets the binaries aside,
    deletes the rest of the build tree, and then moves each binary into `$OUT`
    instead of copying it, so a binary is never on disk twice for long.
+3. In `cflite-batch.yml`, the `batch`, `triage` and `prune` jobs each build
+   and run one of three **shards**. A job sets `CFL_EXTRA_FUZZ_SHARD=i/3`
+   (ClusterFuzzLite passes only `CFL_EXTRA_*` variables into the build), and
+   `scripts/fuzz_shard.py` narrows the build's own copy of `fuzz/Cargo.toml`
+   to every third target by name. Corpora are kept per target, so the shards
+   never write to the same one, and a target's corpus survives a change of
+   the number of shards. `cflite-pr.yml` still builds every target, because
+   its run picks targets by the lines a pull request changes.
+4. The `coverage` job makes one report out of every target, so it is not
+   split. Its binaries need no debug info: `llvm-cov` reads the coverage map
+   inside them. The base image's wrapper built them with it, incrementally,
+   and then copied the whole build tree, which ran out of disk. `build.sh`
+   runs the same `cargo build` without all three, and the build tree then
+   takes about 11 GB.
+
+To add a shard, extend the `shard` lists, the `/3` and the numbered outputs
+in `cflite-batch.yml`; `scripts/tests/test_fuzz_crash_triage.py` fails when
+the jobs disagree.
 
 `build.sh` prints the free space before and after this, so a job log shows
 how close the build came to the limit. `scripts/tests/test_fuzz_crash_triage.py`
@@ -4803,7 +4834,7 @@ Instead:
      whose merge runs past it, or fails, keeps its corpus as it was, and
      the log says so; the other targets are still pruned and the job
      passes. Any other error fails it.
-2. **Seal the crashes.** When `batch` kept crashes, it sends them with its
+2. **Seal the crashes.** When a `batch` shard kept crashes, it sends them with its
    log to the diagnostics collector as a `fuzz-crashes` sealed report
    (`scripts/sealed_report.py`). That report only hands the crashes to the
    `triage` job: once the run's triage report is stored it leaves the
@@ -4813,7 +4844,7 @@ Instead:
    it stays listed too. See
    [Reading sealed reports](#reading-sealed-reports).
 3. **Reproduce and classify.** `triage` reads the crashes back from the
-   collector (allowed only within the same run), rebuilds the fuzzers from
+   collector (allowed only within the same run), rebuilds the shard's fuzzers from
    the same commit and runs `fuzz-crash-triage.py reproduce` in the same
    image. Each crash is:
    - re-run, and dropped unless it reproduces;
@@ -4830,10 +4861,11 @@ Instead:
    `triage` ran the fuzzers, so it never holds the App key (see
    [Where the App key may be used](automation.md#where-the-app-key-may-be-used)).
    It hands its output to the `file` job as a second `fuzz-crashes` report.
-4. **File.** The `file` job reads that report back and stores it as the
+4. **File.** The `file` job reads each shard's report back and stores it as a
    `fuzz-triage` sealed report, with
    the signatures of the crashes that reproduced
-   (`fuzz-crash-triage.py meta`). When nothing reproduced, the collector
+   (`fuzz-crash-triage.py meta`). While any shard's crashes were not all
+   tried, it tells the collector to keep the run's crashes reports listed. When nothing reproduced, the collector
    doesn't keep it. Otherwise it keeps it while any draft advisory for
    those signatures is open, then 14 more days, and 90 days at most
    ([ADR](../adr/sealed-report-lifetimes.md)).
@@ -4851,7 +4883,8 @@ Instead:
 Every step prints the same fixed line to the public job log whatever it
 found. Counts of unique crashes or filed drafts would tell anyone that an
 unfixed crash exists. The batch log still shows how many crash files were
-kept, and whether the seal and triage steps ran.
+kept, and whether the seal and triage steps ran, for each
+[shard](#build-disk-use). It names no target.
 
 ### What gets filed
 
@@ -4919,8 +4952,8 @@ input, whether it runs host-side, and which shipped artifacts contain it.
 `fuzz/Cargo.toml` or in the [boundary table](#rust-boundaries) lacks an
 entry. So adding a target means adding one there too.
 
-- A new sanitizer needs a matrix entry in both jobs, and an output of its
-  own on `batch` (the single `crashes-id` output holds one report ID).
+- A new sanitizer needs a matrix entry in both jobs, and outputs of its own
+  (each `crashes-<shard>` output holds one report ID).
 - A new run-fuzzers image digest is bumped as described in
   [Run-fuzzers image](#run-fuzzers-image), and re-tested.
 

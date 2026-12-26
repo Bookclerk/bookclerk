@@ -1,36 +1,49 @@
-# Nightly mutation testing of the Rust code merged since the last run
-# (docs/contributing/ci.md#mutation-testing).
+# Mutation testing of the Rust code (docs/contributing/ci.md#mutation-testing).
 #
 # - Coverage shows which lines the tests run, not whether a test would
 #   notice them doing the wrong thing. cargo-mutants makes small changes to
-#   the changed functions (a flipped comparison, a body that returns a
-#   default) and runs the package's tests against each; a change every test
-#   still passes on is a "missed" mutant, reported in the job summary and
-#   filed as an issue (mutation-issue.yml).
-# - Only the functions changed since the last successful run are mutated
-#   (`--in-diff`, from the default branch's diff against that run's commit;
-#   scripts/mutation_base.py), so the cost follows what merged that day. It
-#   runs off pull requests so it never slows them, and stops at a time
-#   limit and reports what it tested.
-# - Never a required check. Settings live in .cargo/mutants.toml.
+#   functions (a flipped comparison, a body that returns a default) and runs
+#   the package's tests against each; a change every test still passes on is
+#   a "missed" mutant, reported in the job summary and filed as an issue
+#   (mutation-issue.yml).
+# - Every night it tests functions that changed. More changes in a day than
+#   a night can test, so scripts/mutation_plan.py keeps what is left on a
+#   list the next night carries forward, and gives the packages turns, the
+#   one tested longest ago first. The list is an artifact of each scheduled
+#   run.
+# - Every Sunday a second run goes through the packages in
+#   scripts/mutation_security.toml, changed or not, and goes on each week
+#   where it stopped.
+# - It runs off pull requests so it never slows them, in a few parallel
+#   jobs that stop at a time limit and report what they tested. Never a
+#   required check. Settings live in .cargo/mutants.toml.
 #
-# A manual run can start from an older commit (`base`).
+# A manual run can start from an older commit (`base`). It never changes the
+# list.
 
 name: Mutation testing
 
 on:
   schedule:
     - cron: "17 2 * * *"
+    # The security pass (the `pass` step below compares this string).
+    - cron: "17 14 * * 0"
   workflow_dispatch:
     inputs:
+      pass:
+        description: "What to test: code that changed, or the security packages"
+        type: choice
+        options: [changed, security]
+        default: changed
       base:
-        description: "Commit to start from (default: the last successful run's)"
+        description: "Test the changes since this commit instead of the waiting list (`changed` only)"
         required: false
         default: ""
 
 permissions:
   contents: read
 
+# One run at a time: each reads the list the one before it wrote.
 concurrency:
   group: mutation-rust
   cancel-in-progress: false
@@ -46,44 +59,24 @@ env:
   RUST_BACKTRACE: "0"
 
 jobs:
-  rust:
-    name: Rust mutants
+  plan:
+    name: Choose the mutants
     runs-on: ubuntu-latest
-    # The mutants' 4 hours (plus 5 minutes to stop) and room for the build.
-    timeout-minutes: 300
-    # As in CI's `unit + integration tests` job: confinement tests that would
-    # otherwise skip without enforcement must run, or their mutants would
-    # all read as missed.
-    env:
-      BOOKCLERK_SANDBOX_REQUIRE_ENFORCEMENT: "1"
-      BOOKCLERK_SANDBOX_REQUIRE_SPAWN_ENFORCEMENT: "1"
+    timeout-minutes: 30
     permissions:
       contents: read
-      # The last successful run's commit (scripts/mutation_base.py).
+      # The list the last scheduled run left (scripts/mutation_plan.py).
       actions: read
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+      pass: ${{ steps.pass.outputs.pass }}
     steps:
-      # Full history, to diff against the last run's commit.
+      # Full history: each waiting file is diffed against the commit before
+      # its oldest untested change.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-
-      # What merged since the last successful run. Its line numbers match
-      # this checkout.
-      - name: Diff the code merged since the last run
-        id: diff
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BASE: ${{ inputs.base }}
-        run: |
-          set -euo pipefail
-          base=$(python3 scripts/mutation_base.py --workflow mutation.yml --base "${BASE:-}")
-          git diff "$base" HEAD > "$RUNNER_TEMP/pr.diff"
-          # Nothing to build or mutate when no Rust file changed.
-          if [ -n "$(git diff --name-only "$base" HEAD -- '*.rs')" ]; then
-            echo "rust=true" >> "$GITHUB_OUTPUT"
-          fi
-          echo "Mutating the Rust changes in \`$base..$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"
 
       # Tool versions shared with the Dev Container and rust-toolchain.toml
       # (docs/contributing/ci.md#tool-versions).
@@ -93,7 +86,85 @@ jobs:
         run: python3 scripts/tool_versions.py github-output >> "$GITHUB_OUTPUT"
 
       - name: Install Rust toolchain
-        if: steps.diff.outputs.rust == 'true'
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ steps.pins.outputs.rust }}
+          # The components rust-toolchain.toml lists; otherwise rustup
+          # installs them on the first cargo call, racing parallel calls.
+          components: rustfmt, clippy
+
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-mutants@27.1.0
+
+      - name: Choose the pass
+        id: pass
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+          INPUT: ${{ inputs.pass }}
+        run: |
+          if [ "$SCHEDULE" = "17 14 * * 0" ]; then pass=security; else pass="${INPUT:-changed}"; fi
+          echo "pass=$pass" >> "$GITHUB_OUTPUT"
+
+      - name: Choose the mutants
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PASS: ${{ steps.pass.outputs.pass }}
+          BASE: ${{ inputs.base }}
+          SEED: ${{ github.run_number }}
+          # Parallel jobs, each on a runner for up to 4 hours.
+          JOBS: "4"
+        run: |
+          set -euo pipefail
+          python3 scripts/mutation_plan.py plan --pass "$PASS" --out "$RUNNER_TEMP/plan" --jobs "$JOBS" --seed "$SEED" --base="$BASE" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the plan
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-plan-rust
+          path: ${{ runner.temp }}/plan/plan.json
+          if-no-files-found: error
+          retention-days: 7
+
+  rust:
+    name: Rust mutants (${{ matrix.job }})
+    needs: plan
+    if: needs.plan.outputs.jobs != '[]'
+    runs-on: ubuntu-latest
+    # The mutants' 4 hours (plus 5 minutes to stop) and room for the build.
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    # As in CI's `unit + integration tests` job: confinement tests that would
+    # otherwise skip without enforcement must run, or their mutants would
+    # all read as missed.
+    env:
+      BOOKCLERK_SANDBOX_REQUIRE_ENFORCEMENT: "1"
+      BOOKCLERK_SANDBOX_REQUIRE_SPAWN_ENFORCEMENT: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mutation-plan-rust
+          path: ${{ runner.temp }}/plan
+
+      # Tool versions shared with the Dev Container and rust-toolchain.toml
+      # (docs/contributing/ci.md#tool-versions).
+      - name: Read tool pins
+        id: pins
+        shell: bash
+        run: python3 scripts/tool_versions.py github-output >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ steps.pins.outputs.rust }}
@@ -102,13 +173,11 @@ jobs:
           components: rustfmt, clippy
 
       - name: Install cargo-nextest and cargo-mutants
-        if: steps.diff.outputs.rust == 'true'
         uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }},cargo-mutants@27.1.0
 
       - name: Install capnproto
-        if: steps.diff.outputs.rust == 'true'
         uses: ./.github/actions/install-capnproto
 
       # Its own cache: mutant builds cap lints, so CI's `debug` cache would
@@ -117,20 +186,19 @@ jobs:
       # reports none, so it compiles what only the tests need.
       - name: Cache cargo
         id: cargo-cache
-        if: steps.diff.outputs.rust == 'true'
         uses: ./.github/actions/cargo-cache
         with:
           name: mutants
           plan-files: .github/workflows/mutation.yml
           build-only: "false"
-          save: "true"
+          # The jobs build the same prerequisites, so one saves them.
+          save: ${{ matrix.job == 0 }}
 
       # The mutant builds fill the target directory as the night goes on, and
       # a runner whose disk fills up loses contact with GitHub, taking the
       # log and every result with it. Remove preinstalled SDKs the job never
       # uses to give it room.
       - name: Free disk space
-        if: steps.diff.outputs.rust == 'true'
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           df -h / "$RUNNER_TEMP" "$GITHUB_WORKSPACE"
@@ -141,52 +209,21 @@ jobs:
       # skipping. The planner lists them; its summary stays out of this
       # job's.
       - name: Build the test prerequisites
-        if: steps.diff.outputs.rust == 'true'
         run: |
           set -euo pipefail
           env -u GITHUB_STEP_SUMMARY python3 scripts/ci-exec.py resolve --force-full --event pull_request --run-id "$GITHUB_RUN_ID" > /dev/null
           python3 scripts/ci-exec.py prereqs rust_test --github-env
-
-      # Mutants live only in function bodies, so a file changed only outside
-      # them (an attribute, a constant, a struct the code reads) gives none
-      # from the diff. Such files are mutated whole instead, so the tests of
-      # the code beside the changed data are checked too: the diff is
-      # rewritten to mark the lines of their mutants. Past the budget, lines
-      # spread across the files are marked until they admit the budget's
-      # worth, starting at a point that follows the run number.
-      # Each mutant runs its package's whole test suite
-      # (about 2 minutes for bookclerk-library), so a file with 230 mutants
-      # would otherwise hold a runner for the whole time limit.
-      - name: Widen to files changed outside functions
-        if: steps.diff.outputs.rust == 'true'
-        env:
-          SEED: ${{ github.run_number }}
-          WIDEN_BUDGET: "60"
-        run: |
-          set -euo pipefail
-          cargo mutants --workspace --in-diff "$RUNNER_TEMP/pr.diff" --list > "$RUNNER_TEMP/listed.txt"
-          python3 scripts/mutation_report.py widen --diff "$RUNNER_TEMP/pr.diff" --listed "$RUNNER_TEMP/listed.txt" > "$RUNNER_TEMP/widened.txt"
-          if [ -s "$RUNNER_TEMP/widened.txt" ]; then
-            mapfile -t files < "$RUNNER_TEMP/widened.txt"
-            filters=()
-            for f in "${files[@]}"; do filters+=(--file "$f"); done
-            cargo mutants --workspace --list --json "${filters[@]}" > "$RUNNER_TEMP/widened-listed.json"
-            python3 scripts/mutation_report.py sample --diff "$RUNNER_TEMP/pr.diff" \
-              --listed "$RUNNER_TEMP/widened-listed.json" --budget "$WIDEN_BUDGET" --seed "$SEED" \
-              --record "$RUNNER_TEMP/sample.json"
-          fi
 
       # `--in-place` mutates this checkout, which the runner throws away;
       # cargo-mutants restores each file after its mutant. The time limit
       # stops it with SIGINT, which still writes the lists of what it tested.
       # A watchdog does the same when the disk or memory runs low: a runner
       # that runs out loses contact with GitHub, and the job then fails with
-      # no log and no results, so the next run retries an ever larger range.
+      # no log and no results.
       # It also logs the disk and memory left every 10 minutes.
       - name: Test the mutants
-        id: mutants
-        if: steps.diff.outputs.rust == 'true'
         env:
+          JOB: ${{ matrix.job }}
           # Each mutant rebuilds only what it changed. Set on the step:
           # the cache step exports CARGO_INCREMENTAL=0 for the rest of the job.
           CARGO_INCREMENTAL: "1"
@@ -201,7 +238,14 @@ jobs:
           # The run's time limit, in minutes.
           TIME_LIMIT_MIN: "240"
         run: |
-          set +e
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/results"
+          # This job's packages and an exact pattern for each of its mutants.
+          python3 scripts/mutation_plan.py select --plan "$RUNNER_TEMP/plan/plan.json" --job "$JOB" \
+            --diff "$RUNNER_TEMP/job.diff" > "$RUNNER_TEMP/args"
+          mapfile -d '' -t mutants_args < "$RUNNER_TEMP/args"
+          echo "Testing $(grep -zc '^--re$' "$RUNNER_TEMP/args") mutants"
+          set +e +u
           # Cap cargo-mutants and everything it starts in a cgroup that holds
           # all but MEMORY_HEADROOM_MIB of the runner's memory. A mutant that
           # allocates without bound (a loop bound or a size turned into
@@ -231,7 +275,7 @@ jobs:
               echo "::warning::Could not move cargo-mutants into its cgroup; running uncapped"
             fi
             exec timeout --signal=INT --kill-after=5m "${TIME_LIMIT_MIN}m" \
-              cargo mutants --workspace --in-diff "$RUNNER_TEMP/pr.diff" --in-place --no-shuffle --output "$RUNNER_TEMP"
+              cargo mutants "${mutants_args[@]}" --in-place --no-shuffle --output "$RUNNER_TEMP/results"
           ) &
           mutants=$!
           started=$SECONDS
@@ -268,24 +312,24 @@ jobs:
           wait "$mutants"
           code=$?
           elapsed=$((SECONDS - started))
-          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "$code" > "$RUNNER_TEMP/results/code"
           # Only an interrupted run is a stopped one: a run that ended on its
           # own (a baseline failure, an error) keeps its exit code's meaning,
           # even if the watchdog fired as it was ending. timeout exits 124
           # when the limit's SIGINT stopped the run, and 137 when it then had
           # to send SIGKILL; the watchdog's SIGINT gives 130 or 137. A 130 or
           # 137 with neither (cargo-mutants itself killed, for instance by
-          # the memory cap) is an error, so the next run retries the range.
+          # the memory cap) is an error, which the report job fails the run for.
           if [ "$code" -eq 130 ] || [ "$code" -eq 137 ]; then
             if [ -n "$reason" ]; then
-              echo "stopped=$reason" >> "$GITHUB_OUTPUT"
+              echo "$reason" > "$RUNNER_TEMP/results/stopped"
             elif [ "$code" -eq 137 ] && [ "$elapsed" -ge $((TIME_LIMIT_MIN * 60)) ]; then
-              echo "stopped=time-limit" >> "$GITHUB_OUTPUT"
+              echo "time-limit" > "$RUNNER_TEMP/results/stopped"
             else
               echo "::warning::cargo-mutants was killed after ${elapsed}s, before the time limit and without the watchdog (exit $code)"
             fi
           elif [ "$code" -eq 124 ]; then
-            echo "stopped=time-limit" >> "$GITHUB_OUTPUT"
+            echo "time-limit" > "$RUNNER_TEMP/results/stopped"
           fi
           df -h "$GITHUB_WORKSPACE/target"
           if [ -n "$cgroup" ] && [ -r "$cgroup/memory.events" ]; then
@@ -298,57 +342,26 @@ jobs:
           # mutant as caught. When the kill lands on the cargo process itself,
           # cargo-mutants records an unattributed "Failure" that no list file
           # holds; name those so the summary is not read as complete.
-          outcomes="$RUNNER_TEMP/mutants.out/outcomes.json"
+          outcomes="$RUNNER_TEMP/results/mutants.out/outcomes.json"
           if [ -r "$outcomes" ]; then
             unattributed=$(jq -r '.outcomes[] | select(.summary == "Failure" and .scenario != "Baseline") | .scenario.Mutant.name // "unnamed mutant"' "$outcomes")
             if [ -n "$unattributed" ]; then
               while read -r name; do echo "::warning title=Unattributed mutant failure::${name}"; done <<< "$unattributed"
               {
                 echo "> [!WARNING]"
-                echo "> Incomplete results: $(wc -l <<< "$unattributed") mutant(s) failed in a way cargo-mutants could not classify (see the step's warnings), so they are in no list below."
+                echo "> Incomplete results: $(wc -l <<< "$unattributed") mutant(s) failed in a way cargo-mutants could not classify (see the step's warnings), so they are in no list."
                 echo
               } >> "$GITHUB_STEP_SUMMARY"
             fi
           fi
           exit 0
 
-      - name: Report
-        if: ${{ !cancelled() }}
-        env:
-          RUST: ${{ steps.diff.outputs.rust }}
-          DIFF: ${{ steps.diff.outcome }}
-          CODE: ${{ steps.mutants.outputs.code }}
-          STOPPED: ${{ steps.mutants.outputs.stopped }}
-        run: |
-          set -euo pipefail
-          if [ "$DIFF" != "success" ]; then
-            echo "Could not choose the range to mutate; check the job log." >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          if [ "${RUST:-}" != "true" ]; then
-            echo "No Rust file changed since the last run, so nothing was mutated." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          mkdir -p "$RUNNER_TEMP/issue"
-          args=(--out "$RUNNER_TEMP/mutants.out" --exit-code "${CODE:-1}" --widened "$RUNNER_TEMP/widened.txt" --sample "$RUNNER_TEMP/sample.json" --issue "$RUNNER_TEMP/issue/rust.md")
-          if [ -n "${STOPPED:-}" ]; then args+=(--stopped "$STOPPED"); fi
-          python3 scripts/mutation_report.py "${args[@]}"
-
       - name: Upload the results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mutants-rust
-          path: ${{ runner.temp }}/mutants.out
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Upload the issue body
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: mutation-issue-rust
-          path: ${{ runner.temp }}/issue/rust.md
+          name: mutants-rust-${{ matrix.job }}
+          path: ${{ runner.temp }}/results
           if-no-files-found: ignore
           retention-days: 7
 
@@ -361,9 +374,69 @@ jobs:
           key: ${{ steps.cargo-cache.outputs.key }}
           paths: ${{ steps.cargo-cache.outputs.paths }}
 
+  report:
+    name: Report
+    needs: [plan, rust]
+    # Also when a job failed: what the others tested counts, and what it was
+    # given waits for the next run.
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    cache-mode: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mutation-plan-rust
+          path: ${{ runner.temp }}/plan
+
+      - name: Download the results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mutants-rust-*
+          path: ${{ runner.temp }}/results
+
+      - name: Record what was tested
+        run: >-
+          python3 scripts/mutation_plan.py finish --plan "$RUNNER_TEMP/plan/plan.json"
+          --results "$RUNNER_TEMP/results" --state "$RUNNER_TEMP/state/state.json"
+
+      # The next scheduled run starts from this. A manual run, which may
+      # start from any commit, never stores one.
+      - name: Store the waiting list
+        if: github.event_name == 'schedule'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-state-rust
+          path: ${{ runner.temp }}/state/state.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Report
+        env:
+          AREA: ${{ needs.plan.outputs.pass == 'security' && 'rust-security' || 'rust' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/issue"
+          python3 scripts/mutation_report.py --plan "$RUNNER_TEMP/plan/plan.json" --results "$RUNNER_TEMP/results" \
+            --state "$RUNNER_TEMP/state/state.json" --issue "$RUNNER_TEMP/issue/$AREA.md"
+
+      - name: Upload the issue body
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-issue-rust
+          path: ${{ runner.temp }}/issue/*.md
+          if-no-files-found: ignore
+          retention-days: 7
+
   issue:
     cache-mode: none
-    needs: rust
+    needs: report
     if: ${{ !cancelled() }}
     permissions:
       issues: write
