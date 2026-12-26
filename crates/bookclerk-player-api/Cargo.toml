@@ -10,11 +10,16 @@ authors.workspace = true
 
 [dependencies]
 base64.workspace = true
+jsonwebtoken.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 url.workspace = true
 utoipa.workspace = true
+
+[dev-dependencies]
+# The access_token oracle signs its tokens itself.
+aws-lc-rs.workspace = true
 
 [lints]
 workspace = true

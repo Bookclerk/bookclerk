@@ -982,31 +982,19 @@ pub async fn userinfo(
         tracing::error!(error = %err, "OIDC signing key not available");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
-    let claims = key.verify(token).ok_or(StatusCode::UNAUTHORIZED)?;
-    if claims.get("token_use").and_then(|v| v.as_str()) != Some("access") {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-    let sub = claims
-        .get("sub")
-        .and_then(|v| v.as_str())
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-    let user_id: i64 = sub.parse().map_err(|_| StatusCode::UNAUTHORIZED)?;
+    let access = key.verify(token).ok_or(StatusCode::UNAUTHORIZED)?;
     let user = library
-        .get_user(user_id)
+        .get_user(access.user_id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
     if matches!(user.status, bookclerk_library::UserStatus::Disabled) {
         return Err(StatusCode::FORBIDDEN);
     }
-    let scope = claims
-        .get("scope")
-        .and_then(|v| v.as_str())
-        .unwrap_or("openid profile");
     Ok(Json(UserinfoResponse::for_user(
-        sub.to_owned(),
+        access.user_id.to_string(),
         &user,
-        scope,
+        &access.scope,
     )))
 }
 

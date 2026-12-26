@@ -932,6 +932,13 @@ input_from = "anyone who can reach the library (sign-in), any patron with a play
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.access_token]
+crate = "bookclerk-player-api"
+boundary = "The access token an app sends in the Authorization header of GET /oidc/userinfo"
+input_from = "anyone who can reach the library"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.player_socket]
 crate = "bookclerk-player-api"
 boundary = "Text frames a player app sends on the /player/socket.io websocket (Engine.IO 4, Socket.IO 5)"

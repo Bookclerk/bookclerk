@@ -14,6 +14,8 @@
 //! - [`socket`]: the Engine.IO and Socket.IO framing of the
 //!   websocket-only endpoint at `/player/socket.io`.
 //! - [`oauth`]: player passwords and the browser sign-in's parameters.
+//! - [`access_token`]: the check of the access tokens an app sends to
+//!   `GET /oidc/userinfo`.
 //! - [`ids`]: the ids the API hands out for libraries, items and files.
 //! - [`time`]: seconds on the wire, milliseconds in the playback core.
 //! - [`tracks`]: how long each audio file of an item plays.
@@ -21,6 +23,7 @@
 //! Nothing here decides who may see or play what: the host applies the
 //! patron's scope and the playback grant before it builds an answer.
 
+pub mod access_token;
 pub mod ids;
 pub mod oauth;
 pub mod request;

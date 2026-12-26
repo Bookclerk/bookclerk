@@ -21,8 +21,9 @@ use bookclerk_library::secrets::{
     unseal_secret,
 };
 use bookclerk_library::LibraryStore;
+use bookclerk_player_api::access_token::{AccessToken, AccessTokenKey};
 use jsonwebtoken::jwk::{AlgorithmParameters, Jwk, ThumbprintHash};
-use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
+use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::Serialize;
 use serde_json::Value;
 use zeroize::Zeroizing;
@@ -43,7 +44,7 @@ pub struct SigningKey {
     /// The private key.
     signs: EncodingKey,
     /// The public key, as this daemon checks its own access tokens.
-    checks: DecodingKey,
+    checks: AccessTokenKey,
     /// The public key as apps read it.
     public: PublicSigningKey,
 }
@@ -95,7 +96,7 @@ impl SigningKey {
             anyhow::bail!("the signing key is not an RSA key");
         };
         Ok(Self {
-            checks: DecodingKey::from_rsa_components(&rsa.n, &rsa.e)?,
+            checks: AccessTokenKey::from_components(&rsa.n, &rsa.e)?,
             public: PublicSigningKey {
                 kty: "RSA",
                 usage: "sig",
@@ -119,23 +120,14 @@ impl SigningKey {
         Ok(jsonwebtoken::encode(&header, claims, &self.signs)?)
     }
 
-    /// The claims of a token this key signed that has not expired.
-    ///
-    /// The issuer and audience are not checked: only this daemon accepts
-    /// its access tokens, whichever app they were issued to.
+    /// Reads an access token this key signed that has not expired.
     ///
     /// # Returns
     ///
-    /// `None` for any other algorithm, key or signature, and for a token
-    /// without `exp` or past it.
+    /// `None` for any other text; [`AccessTokenKey::verify`] has the rules.
     #[must_use]
-    pub fn verify(&self, token: &str) -> Option<Value> {
-        let mut rules = Validation::new(ALGORITHM);
-        rules.validate_aud = false;
-        rules.leeway = 0;
-        jsonwebtoken::decode::<Value>(token, &self.checks, &rules)
-            .ok()
-            .map(|token| token.claims)
+    pub fn verify(&self, token: &str) -> Option<AccessToken> {
+        self.checks.verify(token)
     }
 }
 
@@ -190,10 +182,29 @@ async fn stored_key(library: &LibraryStore) -> anyhow::Result<Option<SigningKey>
     .await?;
     let Some(row) = row else { return Ok(None) };
     let pem = Zeroizing::new(unseal_secret(&row)?);
+    hide_in_logs(&pem);
     SigningKey::from_pem(&pem).map(Some)
 }
 
+/// Registers a private key with log and diagnostics redaction.
+///
+/// The whole PEM, and the same text as JSON or a debug format writes it,
+/// with each line break as `\\n`.
+///
+/// # Arguments
+///
+/// * `pem` - The key's PKCS#8 PEM.
+fn hide_in_logs(pem: &[u8]) {
+    if let Ok(text) = std::str::from_utf8(pem) {
+        bookclerk_config::register_secret(text);
+        let on_one_line = Zeroizing::new(text.trim().replace('\n', "\\n"));
+        bookclerk_config::register_secret(on_one_line.as_str());
+    }
+}
+
 /// A new random 2048-bit RSA key, as PKCS#8 PEM.
+///
+/// Logs hide it from here on.
 ///
 /// # Errors
 ///
@@ -211,6 +222,7 @@ fn make_key() -> anyhow::Result<Zeroizing<Vec<u8>>> {
         pem.push(b'\n');
     }
     pem.extend_from_slice(b"-----END PRIVATE KEY-----\n");
+    hide_in_logs(&pem);
     Ok(pem)
 }
 
@@ -248,20 +260,22 @@ mod tests {
 
     /// Claims that expire `secs` from now.
     fn claims(secs: i64) -> Value {
-        serde_json::json!({ "sub": "1", "aud": "app", "exp": Utc::now().timestamp() + secs })
+        serde_json::json!({ "sub": "1", "aud": "app", "token_use": "access", "exp": Utc::now().timestamp() + secs })
     }
 
     #[test]
     fn only_its_own_unexpired_tokens_verify() {
         let key = SigningKey::from_pem(&make_key().unwrap()).unwrap();
         let token = key.sign(&claims(60)).unwrap();
-        assert_eq!(key.verify(&token).unwrap()["sub"], "1");
+        assert_eq!(key.verify(&token).unwrap().user_id, 1);
         let header = jsonwebtoken::decode_header(&token).unwrap();
         assert_eq!(header.alg, Algorithm::RS256);
         assert_eq!(header.kid.as_deref(), Some(key.public.kid.as_str()));
 
         assert!(key.verify(&key.sign(&claims(-1)).unwrap()).is_none());
-        let no_expiry = key.sign(&serde_json::json!({ "sub": "1" })).unwrap();
+        let no_expiry = key
+            .sign(&serde_json::json!({ "sub": "1", "token_use": "access" }))
+            .unwrap();
         assert!(key.verify(&no_expiry).is_none());
         let other = SigningKey::from_pem(&make_key().unwrap()).unwrap();
         assert!(other.verify(&token).is_none());
@@ -277,6 +291,44 @@ mod tests {
         assert!(key.verify(&hs256).is_none());
         let unsigned = token.rsplit_once('.').unwrap().0;
         assert!(key.verify(&format!("{unsigned}.")).is_none());
+    }
+
+    #[test]
+    fn a_new_key_is_hidden_in_logs() {
+        let pem = make_key().unwrap();
+        let pem = std::str::from_utf8(&pem).unwrap();
+        assert!(bookclerk_config::contains_registered_secret(pem));
+        let quoted = format!("{pem:?}");
+        assert!(bookclerk_config::contains_registered_secret(&quoted));
+    }
+
+    #[tokio::test]
+    async fn a_stored_key_is_hidden_in_logs() {
+        let (_state, library) =
+            crate::test_support::phase2_state_unseeded("operator-token-for-tests").await;
+        // Stored by another process: this one never made it.
+        let pem = make_key().unwrap();
+        let text = std::str::from_utf8(&pem).unwrap();
+        let quoted = text.trim().replace('\n', "\\n");
+        bookclerk_config::unregister_secret(text);
+        bookclerk_config::unregister_secret(&quoted);
+        assert!(!bookclerk_config::contains_registered_secret(text));
+        let record = build_sealed_record(
+            &pem,
+            secret_kind::OIDC_SIGNING_KEY,
+            KEY_PROVIDER,
+            secret_account_type::OPERATOR,
+            KEY_ROW,
+            KEY_ROW,
+        )
+        .unwrap();
+        insert_secret_if_absent(library.db(), &record)
+            .await
+            .unwrap();
+
+        signing_key(&library).await.unwrap();
+        assert!(bookclerk_config::contains_registered_secret(text));
+        assert!(bookclerk_config::contains_registered_secret(&quoted));
     }
 
     #[test]

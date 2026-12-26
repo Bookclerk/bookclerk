@@ -1244,6 +1244,8 @@ reason = "PluginSession::spawn_with launches bookclerk-jail; the native_gateway 
 [[test_input]]
 package = "bookclerk-player-api"
 paths = [
+    "fuzz/corpus/access_token/**",
+    "fuzz/oracles/access_token.rs",
     "fuzz/corpus/player_request/**",
     "fuzz/oracles/player_request.rs",
     "fuzz/corpus/player_socket/**",
