@@ -13,6 +13,7 @@ import {
   pluginOn,
   pluginPermissions,
   pluginRef,
+  pluginRuns,
   pluginState,
   pluginVersionLine,
 } from "@/lib/plugins";
@@ -267,5 +268,34 @@ describe("pluginPermissions", () => {
       "Learns and sends nothing",
     );
     expect(events(consent)).toBeUndefined();
+  });
+});
+
+describe("pluginRuns", () => {
+  it("tells a plugin that runs from one that is only on", () => {
+    const status = (value: string) => plugin({ deployment: { ...running, status: value } });
+    expect(pluginRuns(plugin())).toBe(true);
+    expect(pluginRuns(status("running"))).toBe(true);
+    expect(pluginRuns(status("materialized"))).toBe(false);
+    expect(pluginRuns(status("error"))).toBe(false);
+    expect(pluginRuns(plugin({ deployment: undefined }))).toBe(false);
+  });
+
+  it("follows the branches a placed plugin runs on", () => {
+    const placed = (count: number) =>
+      plugin({
+        deployment: undefined,
+        placement: {
+          replicas: 2,
+          constraints: [],
+          revision: 1,
+          placed: count,
+          detail: "",
+          scheduled_at: running.observed_at,
+          updated_at: running.observed_at,
+        },
+      });
+    expect(pluginRuns(placed(1))).toBe(true);
+    expect(pluginRuns(placed(0))).toBe(false);
   });
 });

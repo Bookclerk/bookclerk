@@ -107,9 +107,30 @@ describe("jobTitle", () => {
           progress: "filled=3 failed=0",
         }),
       ),
-    ).toBe("Copied stored books to the destinations missing them");
+    ).toBe("Copied 3 books to the destinations missing them");
     expect(jobTitle(job({ pdf_only: true, status: "succeeded" }))).toBe(
       "Downloaded the PDF of Dracula",
+    );
+  });
+
+  it("says what a fill that ended came to", () => {
+    const ended = (progress: string | null, more: Partial<JobInfo> = {}) =>
+      jobTitle(job({ copies_only: true, status: "succeeded", progress, ...more }));
+    const all = { book: null, title_id: null };
+    expect(ended("filled=1 failed=0")).toBe("Copied Dracula to the destinations missing it");
+    expect(ended("filled=0 failed=0")).toBe("Found no copy of Dracula to make");
+    expect(ended("filled=1 failed=0", all)).toBe("Copied 1 book to the destinations missing it");
+    expect(ended("filled=0 failed=0", all)).toBe("Found no book to copy");
+    expect(ended(null, all)).toBe("Copied stored books to the destinations missing them");
+    const kits = { ...all, account: "kit" };
+    expect(ended("filled=0 failed=0", kits)).toBe(
+      "Found no book to copy from the store account kit",
+    );
+    expect(ended("filled=2 failed=0", kits)).toBe(
+      "Copied 2 books from the store account kit to the destinations missing them",
+    );
+    expect(ended(null, { ...kits, status: "running" })).toBe(
+      "Copying stored books from the store account kit to the destinations missing them",
     );
   });
 

@@ -3412,6 +3412,12 @@ export function answer(
         json: { plugin_instance_id: id, provisioning: id === "s3-default" ? S3_SETUP : null },
       };
     }
+    const storageRole = /^\/api\/config\/plugin-instances\/([^/]+)\/intake$/.exec(pathname);
+    if (method === "GET" && storageRole) {
+      // Every sample storage plugin is a destination, not a drop folder.
+      const id = decodeURIComponent(storageRole[1] ?? "");
+      return { json: { plugin_instance_id: id, revision: 0, intake: null } };
+    }
     if (method === "GET" && pathname === `/api/observability/traces/${SAMPLE_TRACE}`) {
       return observabilityTrace();
     }

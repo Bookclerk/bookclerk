@@ -5466,6 +5466,39 @@ export async function triggerAcquire(body: {
   return parseJobAdmit(res);
 }
 
+/**
+ * Whether a storage instance is a drop folder, which Bookclerk takes books
+ * from, rather than a destination it writes them to. Operator only.
+ *
+ * @param instanceId - The storage plugin's instance.
+ * @returns True for a drop folder.
+ */
+export async function isDropFolder(instanceId: string): Promise<boolean> {
+  const res = await fetchRetryingBusy(
+    `/api/config/plugin-instances/${encodeURIComponent(instanceId)}/intake`,
+    { credentials: "include" },
+  );
+  return (await parseJson<{ intake: object | null }>(res)).intake !== null;
+}
+
+/**
+ * Queues a fill of the whole library: each destination gets the stored
+ * books it lacks, copied from another destination. Nothing is downloaded.
+ * Owners, Administrators and the operator only.
+ *
+ * @returns Action ack including `job_id`; its `error` is `conflict` when
+ *   the same fill already waits or runs.
+ */
+export async function triggerFill(): Promise<ActionResponse> {
+  const res = await fetch("/api/library/fill", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  return parseJobAdmit(res);
+}
+
 /** One copy of a book: a format at a quality, as `output.copies` names it. */
 export interface OutputCopy {
   /** `m4b`, `mp3`, `mp3_chapters`, `opus` (or `original`, which a convert refuses). */

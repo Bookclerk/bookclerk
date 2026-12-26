@@ -4409,6 +4409,84 @@ test("a book nobody knows, and one that did not load, say so", async ({ page }) 
   await expect(page.getByRole("heading", { name: /Baskervilles/, level: 1 })).toBeVisible();
 });
 
+test("a fill starts from Activity or a storage plugin's page, once confirmed", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  const { problems } = await serveSamples(page, "operator");
+  const sent: unknown[] = [];
+  let underWay = false;
+  await page.route("**/api/library/fill", async (route) => {
+    sent.push(route.request().postDataJSON());
+    await route.fulfill({
+      status: underWay ? 409 : 200,
+      json: {
+        ok: !underWay,
+        message: "fill",
+        job_id: "job-9",
+        ...(underWay ? { error: "conflict" } : {}),
+      },
+    });
+  });
+  const questions: string[] = [];
+  let answer = false;
+  page.on("dialog", async (dialog) => {
+    questions.push(dialog.message());
+    await (answer ? dialog.accept() : dialog.dismiss());
+  });
+
+  // A bookstore has nothing to fill, and neither has the way to it.
+  await page.goto(APP_ORIGIN + "/settings/plugins/libro");
+  await expect(page.getByRole("switch", { name: "On", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Copy them" })).toHaveCount(0);
+
+  // Neither has a drop folder, which no book is written to.
+  const dropFolder = "**/api/config/plugin-instances/local-default/intake";
+  await page.route(dropFolder, (route) =>
+    route.fulfill({
+      json: {
+        plugin_instance_id: "local-default",
+        revision: 1,
+        intake: {
+          settle_seconds: 60,
+          scan_interval_seconds: 300,
+          after_ingest: "move",
+          attribute_to: "subfolder",
+          ignore: [],
+        },
+      },
+    }),
+  );
+  const role = page.waitForResponse(dropFolder);
+  await page.goto(APP_ORIGIN + "/settings/plugins/local");
+  await role;
+  await expect(page.getByText("Changes made outside Bookclerk")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Copy them" })).toHaveCount(0);
+  await page.unroute(dropFolder);
+
+  await page.goto(APP_ORIGIN + "/settings/plugins/local");
+  const copy = page.getByRole("button", { name: "Copy them" });
+  await copy.click();
+  await expect(copy).toBeEnabled();
+  expect(questions).toHaveLength(1);
+  expect(questions[0]).toContain("Nothing is downloaded from a store");
+  expect(sent).toEqual([]);
+
+  answer = true;
+  await copy.click();
+  await expect(
+    page.getByText("Copying stored books to the destinations missing them."),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "See it in Activity" }).click();
+  await expect(page).toHaveURL(/\/activity$/);
+
+  underWay = true;
+  await page.getByRole("button", { name: "Fill destinations" }).click();
+  await expect(page.getByText("Stored books are already being copied")).toBeAttached();
+  expect(sent).toEqual([{}, {}]);
+  expect(problems.filter((one) => !one.includes("409"))).toEqual([]);
+});
+
 test("Activity repeats a failed download, answers a delivery and opens what failed", async ({
   page,
 }, testInfo) => {
