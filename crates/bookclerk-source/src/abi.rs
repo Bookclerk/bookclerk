@@ -12,15 +12,16 @@ use bookclerk_plugin_abi as abi;
 pub use bookclerk_storefront::abi::*;
 
 use crate::options::DownloadOptions;
+use bookclerk_storefront::CatalogHit;
 
-/// Wire tri-state for the remote CDM provider (`None` = classic default,
-/// `Some("off")` / `Some("")` = disabled, otherwise a URL).
+/// The CDM provider as every guest call gets it: `off` when the operator
+/// turned it off, otherwise absent. Naming the service takes the account
+/// owner's permission, so only the fetch of that account adds it
+/// ([`bookclerk_library::CdmService::as_wire`]).
 fn widevine_cdm_provider_to_abi(provider: Option<&str>) -> Option<String> {
-    match provider {
-        None => None,
-        Some(value) if value.trim().is_empty() => Some("off".into()),
-        Some(value) => Some(value.to_string()),
-    }
+    bookclerk_library::CdmService::from_setting(provider)
+        .is_none()
+        .then(|| "off".into())
 }
 
 impl From<&DownloadOptions> for abi::FetchOptions {
@@ -110,13 +111,7 @@ pub fn scanned_title(plugin_id: &str, book: abi::ScanBook) -> Option<ScannedTitl
     };
     let is_explicit = bookclerk_storefront::abi::explicitness_to_flag(book.explicitness);
     let description = book.description.clone();
-    // Only an address the cover routes would serve: the edition keeps the
-    // first cover it gets, so another one would hide a usable cover.
-    let cover_url = book
-        .cover_url
-        .as_deref()
-        .and_then(bookclerk_storefront::records::sample_url)
-        .filter(|url| bookclerk_cover::token::is_coverable(url));
+    let cover_url = served_cover(book.cover_url.as_deref());
     let entitlement = scan_entitlement(book.entitlement);
     let access = scan_access(book.access);
     let book = scan_book_to_new(plugin_id, book)?;
@@ -128,6 +123,94 @@ pub fn scanned_title(plugin_id: &str, book: abi::ScanBook) -> Option<ScannedTitl
         cover_url,
         entitlement,
         access,
+    })
+}
+
+/// A cover address as the library keeps one: only an address the cover
+/// routes would serve, since the edition keeps the first cover it gets and
+/// another one would hide a usable cover.
+fn served_cover(url: Option<&str>) -> Option<String> {
+    url.and_then(bookclerk_storefront::records::sample_url)
+        .filter(|url| bookclerk_cover::token::is_coverable(url))
+}
+
+/// The title a catalog record of an open store describes, held by
+/// `account_id` for free, as a scan would record it.
+///
+/// # Arguments
+///
+/// * `plugin_id` - The plugin that produced the record; it owns the listing.
+/// * `account_id` - The library's account for that store.
+/// * `marketplace` - The marketplace the store was asked about.
+/// * `hit` - The catalog record.
+///
+/// # Returns
+///
+/// `None` for a record of anything but an audio edition of a named kind,
+/// or that is not a valid listing.
+#[must_use]
+pub fn free_title(
+    plugin_id: &str,
+    account_id: &str,
+    marketplace: &str,
+    hit: &CatalogHit,
+) -> Option<ScannedTitle> {
+    use bookclerk_storefront::records;
+    if hit.media_kind != records::MediaKind::Audio {
+        return None;
+    }
+    let mut draft = bookclerk_storefront::listing::catalog_hit_draft(hit, marketplace);
+    draft.plugin_key = plugin_id.to_string();
+    let listing = bookclerk_resolve::Listing::from_draft(&draft)
+        .map_err(|err| {
+            tracing::warn!(
+                plugin = plugin_id,
+                product_id = %hit.product_id,
+                error = %err,
+                "catalog record is not a valid listing"
+            );
+        })
+        .ok()?;
+    let hit = hit.clone().decode_html_entities();
+    let has_parent = hit
+        .parent_product_id
+        .as_deref()
+        .is_some_and(|id| !id.trim().is_empty());
+    let content_kind = records::content_kind(hit.work_kind, has_parent)?;
+    Some(ScannedTitle {
+        book: NewBook {
+            plugin_key: String::new(),
+            source: plugin_id.to_string(),
+            account_id: account_id.to_string(),
+            asin: hit.asin_in(marketplace),
+            isbn: hit.isbn(),
+            marketplace: marketplace.to_string(),
+            authors: hit.authors(),
+            narrators: hit.narrators(),
+            series: hit.series(),
+            series_index: hit.series_index(),
+            series_asin: hit
+                .series_entries
+                .first()
+                .and_then(|entry| entry.store_series_id.clone())
+                .filter(|id| !id.trim().is_empty()),
+            purchased_at: None,
+            length_minutes: hit.length_minutes,
+            is_abridged: hit.is_abridged == Some(true),
+            content_kind: content_kind.to_string(),
+            published_at: hit.published_at.as_deref().and_then(parse_rfc3339),
+            title: hit.title,
+            publisher: hit.publisher,
+            categories: hit.categories,
+            subtitle: hit.subtitle,
+            product_id: hit.product_id,
+        },
+        listing: Some(listing),
+        is_explicit: hit.is_explicit,
+        description: hit.description,
+        cover_url: served_cover(hit.cover_url.as_deref()),
+        entitlement: bookclerk_resolve::Entitlement::Free,
+        access: bookclerk_resolve::HoldingAccess::Available,
     })
 }
 
@@ -236,6 +319,59 @@ pub fn scan_book_to_new(plugin_id: &str, book: abi::ScanBook) -> Option<NewBook>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_catalog_record_becomes_a_free_title() {
+        use bookclerk_storefront::records;
+        let credit = records::credit("Jane Austen", records::CreditRole::Author).unwrap();
+        let hit = CatalogHit {
+            product_id: "86".into(),
+            title: "Emma &amp; Co".into(),
+            media_kind: records::MediaKind::Audio,
+            work_kind: records::WorkKind::Book,
+            expression_kind: records::ExpressionKind::Narration,
+            credits: vec![credit],
+            identifiers: records::identifier(
+                records::IdentifierScheme::SourceEdition,
+                "librivox:86",
+                None,
+            )
+            .into_iter()
+            .collect(),
+            length_minutes: Some(990),
+            cover_url: Some("http://plain.example/a.jpg".into()),
+            ..CatalogHit::default()
+        };
+        let title = free_title("librivox", "acct", "us", &hit).unwrap();
+        assert_eq!(title.book.title, "Emma & Co");
+        assert_eq!(title.book.authors.as_deref(), Some("Jane Austen"));
+        assert_eq!(title.book.account_id, "acct");
+        assert_eq!(title.entitlement, bookclerk_resolve::Entitlement::Free);
+        let listing = title.listing.unwrap();
+        assert_eq!(listing.key.product_id, "86");
+        let ids: Vec<&str> = listing
+            .edition_identifiers()
+            .map(|id| id.value.as_str())
+            .collect();
+        assert_eq!(ids, ["librivox:86"], "the source's own id is kept");
+        assert_eq!(title.cover_url, None, "only https covers are served");
+        for refused in [
+            CatalogHit {
+                media_kind: records::MediaKind::Ebook,
+                ..hit.clone()
+            },
+            CatalogHit {
+                product_id: String::new(),
+                ..hit.clone()
+            },
+            CatalogHit {
+                work_kind: records::WorkKind::Unspecified,
+                ..hit.clone()
+            },
+        ] {
+            assert!(free_title("librivox", "acct", "us", &refused).is_none());
+        }
+    }
 
     /// A scan record with every kind named: a narrated audiobook.
     fn audio_book() -> abi::ScanBook {
@@ -530,17 +666,19 @@ mod tests {
     }
 
     #[test]
-    fn fetch_options_carry_cdm_provider_tri_state() {
+    fn fetch_options_never_name_a_cdm_service_by_themselves() {
         let mut download = DownloadOptions {
             widevine_cdm_provider: Some(String::new()),
             ..DownloadOptions::default()
         };
         let fetch = abi::FetchOptions::from(&download);
         assert_eq!(fetch.widevine_cdm_provider.as_deref(), Some("off"));
-        download.widevine_cdm_provider = None;
-        assert!(abi::FetchOptions::from(&download)
-            .widevine_cdm_provider
-            .is_none());
+        for service in [None, Some("https://cdm.example/".to_string())] {
+            download.widevine_cdm_provider = service;
+            assert!(abi::FetchOptions::from(&download)
+                .widevine_cdm_provider
+                .is_none());
+        }
         download.cover_size = "1215".into();
         let fetch = abi::FetchOptions::from(&download);
         let rebuilt = DownloadOptions::from_fetch_options(&fetch);

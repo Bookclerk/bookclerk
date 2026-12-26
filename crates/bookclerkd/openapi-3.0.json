@@ -46035,6 +46035,285 @@
         "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
       }
     },
+    "/api/store-books/take": {
+      "post": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Adds a free book from an open store to the library and downloads it.",
+        "description": "Only a store whose titles are all free and need no sign-in takes this\n(`open_titles` in the store list). The book is held through the\ncaller's own account at that store, made the first time, and its\ndownload starts at once. Adding a book again starts its download again\nwhen the library still has no copy. Members need to be allowed to\nconnect store accounts, since either way they bring books in.",
+        "operationId": "take_title",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TakeTitleBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The book is in the library, and downloading unless a copy was there.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TitleTaken"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The store or product id is malformed, or the store's titles are not free to take. As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "examples": {
+                  "malformed": {
+                    "summary": "Not a product id.",
+                    "value": {
+                      "error": "invalid input: invalid product_id"
+                    }
+                  },
+                  "not_open": {
+                    "summary": "The store sells its books or needs a sign-in.",
+                    "value": {
+                      "error": "this store's books can't be added without buying them"
+                    }
+                  }
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "The session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not bring in books from stores. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/ErrorMessage"
+                            },
+                            {
+                              "$ref": "#/components/schemas/ErrorJson"
+                            }
+                          ]
+                        },
+                        {
+                          "$ref": "#/components/schemas/ErrorJson"
+                        }
+                      ]
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "this library's administrator hasn't allowed you to add books from stores"
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The store is not enabled here or does not have the book, or the book is outside the caller's scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "no such book at the stores"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No node can run the download. The book is in the library without a copy.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "no node can run this job"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `store` at line 1 column 2"
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read or written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the book could not be added to the library"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The store did not answer, the job queue is full or admission is paused; try again later. When the sign-in could not be checked because the library did not answer in time, the answer is `session_check_unavailable` instead, with `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again; sent only with `session_check_unavailable`."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "LibriVox did not answer; try again later"
+                    }
+                  },
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
     "/api/discover/title-ratings": {
       "post": {
         "tags": [
@@ -72333,6 +72612,190 @@
         "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
       }
     },
+    "/api/portal/sources/{source}/connections/{account_id}/widevine-device": {
+      "post": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Answers whether an outside service may be asked for a Widevine device\nfile with one of the caller's own store accounts.",
+        "description": "Asking sends the service one request signed with the account's sign-in.\nThe answer covers the service shown on the account only. A file the\naccount already has stays in use after a refusal.",
+        "operationId": "portal_set_connection_widevine_device",
+        "parameters": [
+          {
+            "name": "source",
+            "in": "path",
+            "description": "Source plugin id or PluginKey.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Store account id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "question",
+            "in": "query",
+            "description": "The `question` the owner was shown. The answer is refused when the\naccount is asked another one by now.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WidevineDeviceRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer was stored; the question as it now stands.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WidevineDeviceView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not `{\"enabled\": true|false}`, the account is not linked to this identity, no download has needed the service, or the question is now about another service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "examples": {
+                  "invalid": {
+                    "summary": "Not a boolean.",
+                    "value": {
+                      "error": "invalid input: widevine-device body: invalid type: string \"yes\", expected a boolean at line 1 column 16"
+                    }
+                  },
+                  "not_asked": {
+                    "summary": "Nothing to answer.",
+                    "value": {
+                      "error": "no download from this account has needed a Widevine device file"
+                    }
+                  },
+                  "not_linked": {
+                    "summary": "No link between this identity and the account.",
+                    "value": {
+                      "error": "account not linked to this identity"
+                    }
+                  },
+                  "service_changed": {
+                    "summary": "The library's administrator chose another service since.",
+                    "value": {
+                      "error": "the device service changed since the page was loaded; reload it and answer again"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the portal session expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "examples": {
+                  "not_signed_in": {
+                    "summary": "No portal session cookie.",
+                    "value": {
+                      "error": "not signed in"
+                    }
+                  },
+                  "session_expired": {
+                    "summary": "The cookie names a session that is gone.",
+                    "value": {
+                      "error": "session expired"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "forbidden",
+                  "message": "You do not have access to this resource.",
+                  "status": 403
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is longer than 256 bytes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "the body is at most 256 bytes"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare an `application/json` body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "examples": {
+                  "not_json": {
+                    "summary": "No JSON Content-Type.",
+                    "value": {
+                      "error": "the body must be sent as application/json"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      }
+    },
     "/api/portal/sources/{source}/connections/{account_id}/scan": {
       "post": {
         "tags": [
@@ -72400,6 +72863,12 @@
                     "summary": "No link between this identity and the account.",
                     "value": {
                       "error": "account not linked to this identity"
+                    }
+                  },
+                  "open_store": {
+                    "summary": "The store's titles are free to take, with no library to check.",
+                    "value": {
+                      "error": "this store keeps no library to check"
                     }
                   },
                   "signed_out": {
@@ -78172,6 +78641,33 @@
                 "type": "string",
                 "description": "Why the last sync failed, when it did.",
                 "example": null,
+                "nullable": true
+              }
+            },
+            "nullable": true
+          },
+          "widevine_device": {
+            "description": "The question whether an outside service may be asked for a Widevine\ndevice file; absent until a download from the account needed one.",
+            "type": "object",
+            "required": [
+              "question",
+              "answer"
+            ],
+            "properties": {
+              "question": {
+                "type": "string",
+                "description": "Id of this question, to send back with the answer; new whenever the\nservice changes.",
+                "example": "6f1c1f0e-6f0b-4a53-9a51-0c6b7d6f3f0a"
+              },
+              "answer": {
+                "type": "string",
+                "description": "`asked` while the owner has not answered, then `allowed` or\n`refused`. Nothing is sent to the service unless it is `allowed`.",
+                "example": "asked"
+              },
+              "service_host": {
+                "type": "string",
+                "description": "Host name of the service when the library's administrator chose\nanother one; absent for the store plugin's own (AudibleCdm).",
+                "example": "cdm.example.com",
                 "nullable": true
               }
             },
@@ -102757,6 +103253,7 @@
           "id",
           "name",
           "auth",
+          "open_titles",
           "brand"
         ],
         "properties": {
@@ -102774,6 +103271,11 @@
             "type": "string",
             "description": "Portal auth mode (`password` or `oauth`; catalog-only `none` stores\nare not listed).",
             "example": "password"
+          },
+          "open_titles": {
+            "type": "boolean",
+            "description": "Whether the store's titles are free and need no sign-in, so any of\nthem can be added with `POST /api/store-books/take`.",
+            "example": false
           },
           "config_options": {
             "type": "array",
@@ -103628,6 +104130,27 @@
             "type": "string",
             "description": "The destination name of the instance that receives the items; its\nplugin must carry the `tail` signal.",
             "example": "tail"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TakeTitleBody": {
+        "type": "object",
+        "description": "`POST /api/store-books/take` body: the free title to add.",
+        "required": [
+          "store",
+          "product_id"
+        ],
+        "properties": {
+          "store": {
+            "type": "string",
+            "description": "The storefront's id, as a card's `candidate_source` gives it.",
+            "example": "librivox"
+          },
+          "product_id": {
+            "type": "string",
+            "description": "The store's own id for the product.",
+            "example": "47"
           }
         },
         "additionalProperties": false
@@ -104921,6 +105444,26 @@
           }
         ],
         "description": "`POST /api/discover/title-sample` request: the title as title-meta\nsees it, and the edition this library holds of it, when it holds one."
+      },
+      "TitleTaken": {
+        "type": "object",
+        "description": "`POST /api/store-books/take` answer.",
+        "required": [
+          "work_id"
+        ],
+        "properties": {
+          "work_id": {
+            "type": "string",
+            "description": "The book's work in the library (`GET /api/library/works/{id}`).",
+            "example": "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
+          },
+          "job_id": {
+            "type": "string",
+            "description": "The download, as `/api/jobs` lists it; absent when the library\nalready has a copy.",
+            "example": "acquire-3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b",
+            "nullable": true
+          }
+        }
       },
       "TogetherJson": {
         "type": "object",
@@ -106460,6 +107003,47 @@
           }
         },
         "additionalProperties": false
+      },
+      "WidevineDeviceRequestBody": {
+        "type": "object",
+        "description": "Body of the Widevine device route.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the service may be asked for a device file.",
+            "example": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "WidevineDeviceView": {
+        "type": "object",
+        "description": "Whether an outside service may be asked for a Widevine device file with\none store account's sign-in\n(`docs/server/stores.md#the-widevine-cdm`).",
+        "required": [
+          "question",
+          "answer"
+        ],
+        "properties": {
+          "question": {
+            "type": "string",
+            "description": "Id of this question, to send back with the answer; new whenever the\nservice changes.",
+            "example": "6f1c1f0e-6f0b-4a53-9a51-0c6b7d6f3f0a"
+          },
+          "answer": {
+            "type": "string",
+            "description": "`asked` while the owner has not answered, then `allowed` or\n`refused`. Nothing is sent to the service unless it is `allowed`.",
+            "example": "asked"
+          },
+          "service_host": {
+            "type": "string",
+            "description": "Host name of the service when the library's administrator chose\nanother one; absent for the store plugin's own (AudibleCdm).",
+            "example": "cdm.example.com",
+            "nullable": true
+          }
+        }
       },
       "WindowBooks": {
         "type": "object",

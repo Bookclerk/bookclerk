@@ -62,7 +62,9 @@ pub mod secret_kind {
     pub const SOURCE_AUTH: &str = "source_auth";
     /// S3 / object-storage credentials.
     pub const S3: &str = "s3";
-    /// Widevine L3 CDM device blob (`kind = widevine`).
+    /// Widevine L3 CDM device blob of older installs. Nothing writes it now
+    /// (an account's CDM is kept inside its [`SOURCE_AUTH`] credentials);
+    /// revoking an account still deletes it.
     pub const WIDEVINE: &str = "widevine";
     /// Daemon HTTP operator API token (Bearer / GUI login).
     pub const OPERATOR_TOKEN: &str = "operator_token";
