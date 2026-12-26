@@ -380,3 +380,29 @@ The student reads only descriptions.
 No genre gain is measurable at this library's size; the series gain is small
 but clear of zero. The Gutenberg books showed +1.3 for genre (0.8 to 1.8) with
 four times as many books, an effect this library may be too small to show.
+
+## The chosen settings on 300,000 books, and the shipped 8-bit form
+
+Both teachers, pairs 1, anchor 3 on general text, anchor 1 on the book texts,
+without the books of the library's authors (`final-q4h06-best-300k`).
+`pack8.py` puts the trained weights into the published graph and rounds it as
+`scripts/model_packs.py` does; both forms were scored through ONNX Runtime.
+
+| Measure | stock | stock, 8-bit | trained | trained, 8-bit |
+| --- | --- | --- | --- | --- |
+| dev genre | 49.9 | 50.0 | 63.5 | 63.5 |
+| test, five-book | 43.1 | 43.2 | 56.6 | 56.4 |
+| test, one book | 30.3 | 30.2 | 42.5 | 42.3 |
+| titles en→de, es, fr | 77.6, 82.6, 78.5 | 77.6, 82.3, 78.7 | 77.3, 83.8, 79.2 | 77.6, 83.8, 79.0 |
+| same work en→es | 98.4 | 98.4 | 97.6 | 97.8 |
+| Wikipedia genre en, es, fr, de | 30.2, 25.2, 20.7, 19.5 | 30.0, 25.0, 20.7, 19.6 | 52.6, 44.3, 41.3, 34.3 | 52.6, 43.8, 41.1, 33.8 |
+| series, Wikidata | 79.7 | 79.2 | 74.0 | 73.4 |
+| library genre | 28.4 (26.1 to 30.7) | 28.0 (25.8 to 30.3) | 37.4 (34.8 to 40.2) | 37.1 (34.5 to 39.8) |
+| library series | 95.6 (93.6 to 97.4) | 95.1 (92.8 to 97.2) | 93.1 (90.5 to 95.6) | 92.8 (90.0 to 95.4) |
+| own book | 49.0 (44.9 to 53.0) | 48.3 (44.0 to 52.3) | 38.9 (35.0 to 42.9) | 38.5 (34.7 to 42.8) |
+
+Rounding moves no measure by more than 0.7 points, so training that accounts
+for it is not needed. Cosine between the two forms, over 1,634 library texts:
+mean 0.9961 and lowest 0.9884 for the trained model, 0.9967 and 0.9931 for
+stock. The pack's bar of 0.992 is measured on its own check texts, so the final
+model has to pass there; if it does not, one more layer stays in full precision.
