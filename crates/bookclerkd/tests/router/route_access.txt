@@ -83,6 +83,7 @@ GET /api/config/branch-enrollment OperatorOrUser require_operator_or_user_auth
 PUT /api/config/branch-enrollment OperatorOrUser require_operator_or_user_auth
 GET /api/config/branches OperatorOrUser require_operator_or_user_auth
 PUT /api/config/branches OperatorOrUser require_operator_or_user_auth
+POST /api/config/branches/confirm OperatorOrUser require_operator_or_user_auth
 PUT /api/config/branches/members-books OperatorOrUser require_operator_or_user_auth
 POST /api/config/branches/titles/remove OperatorOrUser require_operator_or_user_auth
 GET /api/config/clerk OperatorOrUser require_operator_or_user_auth
