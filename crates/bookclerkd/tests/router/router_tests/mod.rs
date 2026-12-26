@@ -15,6 +15,7 @@ mod discover_jobs;
 pub(crate) mod download_requests;
 mod entity_pages;
 mod follows;
+mod free_titles;
 pub(crate) mod ingress;
 mod library_chapters;
 mod library_evidence;

@@ -49,7 +49,7 @@ portal for services like [Audiobookshelf](https://www.audiobookshelf.org/).
 
 | Area | Capabilities |
 | --- | --- |
-| **Sources** | Audible, Libro.fm, Chirp, GraphicAudio (enable/disable per store) |
+| **Sources** | Audible, Libro.fm, Chirp, GraphicAudio, LibriVox (enable/disable per store) |
 | **Library** | Unified SQLite catalog (UUID keys; ASIN/ISBN as attributes), Tantivy search, tags/ratings |
 | **Acquire** | Native Adrm + Widevine/CENC decrypt, optional MP3, covers/PDFs/cues/chapters |
 | **Destinations** | Local filesystem and/or S3/MinIO (write to every enabled destination) |
@@ -70,9 +70,11 @@ flowchart LR
     Libro["Libro.fm"]
     Chirp
     GA["GraphicAudio"]
+    LibriVox
     ExtSource["external source plugins*"]
   end
   Audible & Libro & Chirp & GA & ExtSource --> Scan["scan"]
+  LibriVox -- "Add to library" --> DB
   Scan --> DB[("library.db")]
   DB --> Acquire["acquire (+ pack)"]
   subgraph Destinations

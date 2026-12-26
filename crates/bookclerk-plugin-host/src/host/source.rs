@@ -444,6 +444,9 @@ pub struct ExternalSource {
     contributor_listing: bool,
     /// Declared `CatalogCapabilities.relatedListing` from `describe()`.
     related_listing: bool,
+    /// Declared `CatalogCapabilities.openTitles` from `describe()`, when
+    /// the rest of the declaration allows it ([`open_titles`]).
+    open_titles: bool,
     /// Declared `CatalogCapabilities.feeds` from `describe()`.
     feeds: bool,
     /// Declared `CatalogCapabilities.personalReads` / `personalWrites`.
@@ -476,6 +479,29 @@ pub struct ExternalSource {
     fetching: Arc<tokio::sync::Mutex<()>>,
     /// When each account's sign-in is next due a refresh.
     sign_ins: Arc<SignIns>,
+}
+
+/// Whether the store's titles are open: `catalog.openTitles`, honoured only
+/// for a store with no sign-in (`portalAuthMode = none`) that answers
+/// `catalogDetail` by product id, as the ABI asks. A declaration without
+/// those is logged and ignored, so a store with accounts never has titles
+/// taken without one.
+fn open_titles(
+    plugin: &str,
+    auth_mode: PortalAuthMode,
+    catalog: &bookclerk_plugin_sdk::CatalogCapabilities,
+) -> bool {
+    if !catalog.open_titles {
+        return false;
+    }
+    let honoured = auth_mode == PortalAuthMode::None && catalog.detail_by_product_id;
+    if !honoured {
+        tracing::warn!(
+            plugin,
+            "ignoring catalog.openTitles: it needs portalAuthMode `none` and detailByProductId"
+        );
+    }
+    honoured
 }
 
 /// Receives the credentials a guest refreshed while it used credentials an
@@ -1095,6 +1121,7 @@ impl ExternalSource {
         let series_listing = describe.catalog.series_listing;
         let contributor_listing = describe.catalog.contributor_listing;
         let related_listing = describe.catalog.related_listing;
+        let open_titles = open_titles(&plugin.manifest.id, auth_mode, &describe.catalog);
         let feeds = describe.catalog.feeds;
         let personal_state = bookclerk_source::PersonalStateSupport {
             reads: describe.catalog.personal_reads.clone(),
@@ -1132,6 +1159,7 @@ impl ExternalSource {
             series_listing,
             contributor_listing,
             related_listing,
+            open_titles,
             feeds,
             personal_state,
             acquire_pace,
@@ -1778,6 +1806,10 @@ impl ContentSource for ExternalSource {
 
     fn answers_related_listing(&self) -> bool {
         self.related_listing
+    }
+
+    fn offers_open_titles(&self) -> bool {
+        self.open_titles
     }
 
     async fn list_entity(
@@ -3646,6 +3678,24 @@ mod tests {
     use bookclerk_library::configure_master_key;
     use std::sync::OnceLock;
     use tempfile::TempDir;
+
+    /// Only a store with no sign-in that looks a title up by product id may
+    /// give its titles away.
+    #[test]
+    fn open_titles_need_a_store_with_no_sign_in() {
+        let declared = |open_titles, detail_by_product_id| {
+            let catalog = bookclerk_plugin_sdk::CatalogCapabilities {
+                open_titles,
+                detail_by_product_id,
+                ..Default::default()
+            };
+            move |mode| super::open_titles("free", mode, &catalog)
+        };
+        assert!(declared(true, true)(PortalAuthMode::None));
+        assert!(!declared(true, true)(PortalAuthMode::Password));
+        assert!(!declared(true, false)(PortalAuthMode::None));
+        assert!(!declared(false, true)(PortalAuthMode::None));
+    }
 
     fn shared_test_master_key() {
         static SHARED: OnceLock<TempDir> = OnceLock::new();

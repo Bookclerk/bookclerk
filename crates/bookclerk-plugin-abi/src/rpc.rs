@@ -8095,6 +8095,7 @@ mod tests {
                     dimensions: true,
                 },
                 wanted_titles: true,
+                open_titles: true,
             },
             ..PluginDescribe::default()
         };

@@ -1,16 +1,20 @@
 //! The readers accept what the pack builder writes.
 //!
-//! `tests/fixtures/builder-model.json` and `builder-base.rows` are written
-//! by `scripts/model_packs.py`; `scripts/tests/test_model_packs.py` fails
+//! `tests/fixtures/builder-model.json`, `builder-base.rows` and
+//! `builder-speech-model.json` are written by `scripts/model_packs.py`; `scripts/tests/test_model_packs.py` fails
 //! when the builder would write other bytes. Here the same files go
 //! through the readers the plugin uses.
 // Test code: a failed assertion or a bad fixture is the test failing.
 #![allow(clippy::missing_panics_doc, clippy::expect_used, clippy::unwrap_used)]
 
-use bookclerk_model_pack::{Element, PackManifest, Pooling, RowIndex};
+use bookclerk_model_pack::{
+    Element, ModelDescription, PackManifest, Pooling, RowIndex, SpeechArchitecture, SpeechManifest,
+};
 
 /// The model description the builder wrote.
 const MODEL_JSON: &[u8] = include_bytes!("fixtures/builder-model.json");
+/// The speech model description the builder wrote.
+const SPEECH_MODEL_JSON: &[u8] = include_bytes!("fixtures/builder-speech-model.json");
 /// The row pack the builder wrote: six rows of six bytes.
 const BASE_ROWS: &[u8] = include_bytes!("fixtures/builder-base.rows");
 
@@ -63,4 +67,40 @@ fn the_builders_row_pack_holds_the_rows_the_description_lists() {
     assert_eq!(row(0), Some(&[0u8, 1, 2, 3, 4, 5][..]));
     assert_eq!(row(5), Some(&[30u8, 31, 32, 33, 34, 35][..]));
     assert_eq!(row(6), None);
+}
+
+#[test]
+fn the_builders_speech_description_parses_and_writes_back_unchanged() {
+    let manifest = SpeechManifest::parse(SPEECH_MODEL_JSON).expect("the builder's model.json");
+    assert_eq!(manifest.model_id, "heard");
+    assert_eq!(manifest.max_audio_ms, 60_000);
+    assert!(manifest.word_times);
+    assert_eq!(
+        manifest
+            .languages
+            .iter()
+            .map(|tag| tag.as_str())
+            .collect::<Vec<_>>(),
+        ["de", "en"]
+    );
+    // The blank piece the published list ends with is not in the pack.
+    assert_eq!(manifest.vocabulary, ["<unk>", "▁a", "b", "▁c", "."]);
+    assert_eq!(manifest.blank_token(), 5);
+    let SpeechArchitecture::Tdt { encoder, decoder } = &manifest.architecture;
+    assert_eq!((encoder.width, encoder.stride), (3, 2));
+    assert_eq!(decoder.durations, [0, 1, 2]);
+    assert_eq!(
+        manifest
+            .files()
+            .map(|file| file.file.as_str())
+            .collect::<Vec<_>>(),
+        ["encoder.onnx", "decoder.onnx"]
+    );
+    // The builder and this crate write the same bytes.
+    assert_eq!(manifest.to_json().expect("writes"), SPEECH_MODEL_JSON);
+    // A reader that does not know the kind beforehand reads it as speech.
+    assert!(matches!(
+        ModelDescription::parse(SPEECH_MODEL_JSON),
+        Ok(ModelDescription::Speech(_))
+    ));
 }
