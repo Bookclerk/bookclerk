@@ -124,6 +124,7 @@ jobs:
 
   publish:
     name: publish to the docs repository
+    cache-mode: none
     needs: build
     # A manual run publishes only from main.
     if: github.event_name == 'release' || github.ref == 'refs/heads/main'

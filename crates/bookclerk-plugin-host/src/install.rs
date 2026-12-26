@@ -23,9 +23,9 @@ use bookclerk_control_plane::{
 };
 use bookclerk_library::LibraryStore;
 use bookclerk_plugin_catalog::{
-    detect_archive_format, extract_archive, fetch_artifact, fetch_owner_artifact,
-    host_bookclerk_target, is_platform_plugin_key, payload_root_sha256, require_mutable_child,
-    safe_join, select_target, sha256_file, ArchiveFormat, ArtifactTarget, BookclerkPackageManifest,
+    extract_archive, fetch_artifact, fetch_owner_artifact, host_bookclerk_target,
+    is_platform_plugin_key, payload_root_sha256, require_mutable_child, safe_join, select_target,
+    sha256_file, ArchiveFormat, ArtifactSource, ArtifactTarget, BookclerkPackageManifest,
     Installer, PackageCoordinate, PluginKey, PluginMutationLock, RegistrySource,
 };
 
@@ -176,8 +176,7 @@ fn inspect_archive(
     let result = (|| {
         let archive_sha256 = sha256_file(archive).map_err(cat)?;
         let tree = scratch.join("tree");
-        let format = detect_archive_format(archive).map_err(cat)?;
-        extract_archive(archive, format, &tree).map_err(cat)?;
+        let format = extract_archive(archive, &tree).map_err(cat)?;
         let root = safe_join(&tree, Path::new(&artifact.archive_root)).map_err(cat)?;
         let manifest_toml = std::fs::read_to_string(root.join("plugin.toml"))
             .map_err(|err| PluginError::message(format!("archive has no plugin.toml: {err}")))?;
@@ -236,6 +235,7 @@ pub async fn add_package_version(
     let archive = request.archive.clone();
     let target = request.target.clone();
     let offline = request.offline;
+    let coordinate = request.coordinate.clone();
     let inspected: Vec<(ArtifactTarget, Inspected, Option<PathBuf>)> =
         bookclerk_config::task::spawn_blocking(move || -> Result<_> {
             let mut out = Vec::new();
@@ -249,9 +249,11 @@ pub async fn add_package_version(
             } else {
                 let scratch = files.join("plugins").join(".staging");
                 std::fs::create_dir_all(&scratch).map_err(io)?;
+                let source = ArtifactSource::of_coordinate(&coordinate);
                 for artifact in &package.artifacts {
                     let download = scratch.join(format!("fetch-{}", uuid::Uuid::new_v4().simple()));
-                    let fetched = fetch_artifact(&artifact.url, &download, offline).map_err(cat);
+                    let fetched =
+                        fetch_artifact(&artifact.url, &download, offline, source).map_err(cat);
                     let inspected = fetched.and_then(|()| {
                         let actual = sha256_file(&download).map_err(cat)?;
                         if actual != artifact.archive_sha256 {
@@ -436,8 +438,10 @@ pub fn host_artifact(version: &PluginVersion) -> Result<&PluginArtifact> {
 /// Makes the active version's tree available under
 /// `plugins/.versions/<payload digest>` and returns that path.
 ///
-/// A cached digest is reused as is; otherwise the archive is fetched (from
-/// the library blob store, a `file:` path, or HTTPS), its digest checked,
+/// A cached tree is hashed again and reused when it still has the version's
+/// digest; one that was changed on disk is replaced. Otherwise the archive is fetched (from
+/// the library blob store, HTTPS, or a `file:` path the operator's own
+/// archive or index named, never a registry's), its digest checked,
 /// extracted under `.staging`, the payload-root digest checked against the
 /// version, and renamed into place under the plugin mutation lock.
 ///
@@ -452,7 +456,8 @@ pub async fn materialize_version(
     files_dir: &Path,
     version: &PluginVersion,
 ) -> Result<PathBuf> {
-    materialize_from(store, files_dir, version, ArtifactOrigin::Local).await
+    let source = ArtifactSource::of_coordinate(&version.coordinate);
+    materialize_from(store, files_dir, version, ArtifactOrigin::Local(source)).await
 }
 
 /// [`materialize_version`] for a version a library deploys to this
@@ -489,7 +494,7 @@ pub async fn materialize_owner_version(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ArtifactOrigin {
     /// This node's operator or registry ([`fetch_artifact`]).
-    Local,
+    Local(ArtifactSource),
     /// A library, on a branch node ([`fetch_owner_artifact`]).
     Owner,
 }
@@ -503,7 +508,7 @@ async fn materialize_from(
 ) -> Result<PathBuf> {
     let artifact = host_artifact(version)?.clone();
     // Both digests are checked before either names a path or the cached
-    // tree is reused: a reused tree is trusted by its digest alone.
+    // tree is reused.
     if !is_sha256_hex(&artifact.archive_sha256) {
         return Err(PluginError::message(format!(
             "version {} {} archive digest is not 64 lowercase hex digits",
@@ -511,7 +516,12 @@ async fn materialize_from(
         )));
     }
     let cache = version_cache_path(files_dir, &artifact.payload_root_sha256)?;
-    if cache.join("plugin.toml").is_file() {
+    let (tree, digest) = (cache.clone(), artifact.payload_root_sha256.clone());
+    let reusable =
+        bookclerk_config::task::spawn_blocking(move || cached_tree_is_intact(&tree, &digest))
+            .await
+            .map_err(|err| PluginError::message(format!("materialize task: {err}")))?;
+    if reusable {
         return Ok(cache);
     }
     let blob = match artifact.url.strip_prefix(ARTIFACT_BLOB_SCHEME) {
@@ -536,6 +546,41 @@ async fn materialize_from(
     .map_err(|err| PluginError::message(format!("materialize task: {err}")))?
 }
 
+/// Whether the cached tree at `cache` is there and still holds what the
+/// version recorded.
+///
+/// Only the host writes the cache, so a tree that differs was changed by
+/// something outside Bookclerk; it is logged and not run.
+///
+/// # Arguments
+///
+/// * `cache` - The version's folder in the cache.
+/// * `payload_root_sha256_hex` - The payload digest the version recorded.
+fn cached_tree_is_intact(cache: &Path, payload_root_sha256_hex: &str) -> bool {
+    if !cache.join("plugin.toml").is_file() {
+        return false;
+    }
+    match payload_root_sha256(cache) {
+        Ok(actual) if actual == payload_root_sha256_hex => true,
+        Ok(actual) => {
+            tracing::warn!(
+                expected = payload_root_sha256_hex,
+                actual,
+                "a cached plugin version was changed on disk; replacing it"
+            );
+            false
+        }
+        Err(err) => {
+            tracing::warn!(
+                expected = payload_root_sha256_hex,
+                error = %err,
+                "a cached plugin version could not be checked; replacing it"
+            );
+            false
+        }
+    }
+}
+
 /// Filesystem half of [`materialize_version`].
 ///
 /// The archive is fetched and its digest checked without the plugin mutation
@@ -551,9 +596,6 @@ fn materialize_blocking(
     cache: &Path,
     origin: ArtifactOrigin,
 ) -> Result<PathBuf> {
-    if cache.join("plugin.toml").is_file() {
-        return Ok(cache.to_path_buf());
-    }
     let plugins = files_dir.join("plugins");
     std::fs::create_dir_all(plugins.join(".staging")).map_err(io)?;
     std::fs::create_dir_all(plugins.join(VERSION_CACHE_DIR)).map_err(io)?;
@@ -572,7 +614,9 @@ fn materialize_blocking(
         match blob {
             Some(bytes) => std::fs::write(&archive, bytes).map_err(io)?,
             None => match origin {
-                ArtifactOrigin::Local => fetch_artifact(&artifact.url, &archive, false),
+                ArtifactOrigin::Local(source) => {
+                    fetch_artifact(&artifact.url, &archive, false, source)
+                }
                 ArtifactOrigin::Owner => fetch_owner_artifact(&artifact.url, &archive),
             }
             .map_err(cat)?,
@@ -586,13 +630,12 @@ fn materialize_blocking(
         }
         let _lock = PluginMutationLock::acquire(files_dir).map_err(cat)?;
         // Another materialization of this version may have finished first.
-        if cache.join("plugin.toml").is_file() {
+        if cached_tree_is_intact(cache, &artifact.payload_root_sha256) {
             return Ok(cache.to_path_buf());
         }
         let tree = staging.join("tree");
         // The bytes, not the recorded format, pick the parser.
-        let format = detect_archive_format(&archive).map_err(cat)?;
-        extract_archive(&archive, format, &tree).map_err(cat)?;
+        extract_archive(&archive, &tree).map_err(cat)?;
         let root = safe_join(&tree, Path::new(&artifact.archive_root)).map_err(cat)?;
         let payload = payload_root_sha256(&root).map_err(cat)?;
         if payload != artifact.payload_root_sha256 {
@@ -611,6 +654,11 @@ fn materialize_blocking(
             }
         }
         let dest = require_mutable_child(&plugins, cache).map_err(cat)?;
+        // What is in the way is not this version's tree; it goes with the
+        // staging folder.
+        if std::fs::symlink_metadata(&dest).is_ok() {
+            std::fs::rename(&dest, staging.join("replaced")).map_err(io)?;
+        }
         std::fs::rename(&root, &dest).map_err(io)?;
         Ok(dest)
     })();

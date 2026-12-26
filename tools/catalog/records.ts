@@ -77,6 +77,19 @@ export const RECORD_KINDS = {
   // holding the same recording (26), the map of positions between them
   // (27), a segment that recurs across recordings (28) and a partial
   // overlap that is never merge evidence (29).
+  /**
+   * One of a work's audio editions, keyed by the work: its identifiers, so
+   * a reader learns which recordings a book has from the work's record
+   * alone, without reading every edition (AUDIO_EDITIONS).
+   */
+  audioEdition: 30,
+  // 31 to 35 are kept for LibriVox recordings.
+  /**
+   * How Wikidata says one of a work's editions is published, keyed by the
+   * work. It corrects the work's audio editions as an edition's own facts
+   * correct its `media` (EditionMediaData).
+   */
+  workEditionMedia: 36,
 } as const;
 
 /** A record entry's kind code. */
@@ -107,6 +120,8 @@ export const RECORD_SOURCES: Readonly<Record<RecordKindCode, RecordSource>> = {
   14: "wikipedia",
   15: "wikidata",
   25: "wikipedia",
+  30: "openlibrary",
+  36: "wikidata",
 };
 
 /**
@@ -117,6 +132,9 @@ export const LINK_NAME = "~";
 
 /** Most link entries (editions of a work, works of a series) kept under one key. */
 export const RECORD_LINKS = 64;
+
+/** Most audio editions kept under one work. */
+export const AUDIO_EDITIONS = 16;
 
 /** Most UTF-8 bytes of one record's JSON. */
 export const RECORD_BYTES = 32 * 1024;
@@ -182,6 +200,32 @@ export interface EditionData {
   readonly covers: number[];
   /** Normalized identifiers as [scheme, value]. */
   readonly identifiers: [string, string][];
+}
+
+/** What an audio edition's entry under its work holds. */
+export interface AudioEditionData {
+  /** Normalized identifiers as [scheme, value]. */
+  readonly audio: [string, string][];
+}
+
+/**
+ * The entry that names an audio edition under its work.
+ *
+ * @param edition - The edition's record.
+ * @returns Its JSON, or undefined when the edition is not known to be audio.
+ */
+export function audioEditionJson(edition: EditionData): string | undefined {
+  return edition.media === "audio"
+    ? JSON.stringify({ audio: edition.identifiers } satisfies AudioEditionData)
+    : undefined;
+}
+
+/** What Wikidata's entry about the carrier of a work's edition holds. */
+export interface EditionMediaData {
+  /** Normalized identifiers as [scheme, value], for an audio edition. */
+  readonly audio?: [string, string][];
+  /** How the edition is published. */
+  readonly media: MediaKind;
 }
 
 /** What a work record holds. */
@@ -343,8 +387,11 @@ export function recordJson(data: EditionData | WorkData | PersonData): string | 
 }
 
 /**
- * Drops a work's link entries past the RECORD_LINKS-th from a stream of
- * record entries in key order; every other entry passes.
+ * Drops a work's link entries past the RECORD_LINKS-th, its audio
+ * editions past the AUDIO_EDITIONS-th and Wikidata's statements about its
+ * editions' carriers past the RECORD_LINKS-th, from a stream of record
+ * entries in key order; every other entry passes. Statements that name an
+ * audio edition sort first, so a cut drops others.
  *
  * @param entries - Record entries sorted as name-runs.ts sorts them.
  * @param max - Most links kept per work; RECORD_LINKS unless a test needs fewer.
@@ -356,14 +403,24 @@ export async function* capLinks<T extends { readonly key: string; readonly kind:
 ): AsyncGenerator<T> {
   let key = "";
   let links = 0;
+  let audio = 0;
+  let media = 0;
   for await (const entry of entries) {
+    if (entry.key !== key) {
+      key = entry.key;
+      links = 0;
+      audio = 0;
+      media = 0;
+    }
     if (entry.kind === RECORD_KINDS.editionOf || entry.kind === RECORD_KINDS.seriesWork) {
-      if (entry.key !== key) {
-        key = entry.key;
-        links = 0;
-      }
       links += 1;
       if (links > max) continue;
+    } else if (entry.kind === RECORD_KINDS.audioEdition) {
+      audio += 1;
+      if (audio > AUDIO_EDITIONS) continue;
+    } else if (entry.kind === RECORD_KINDS.workEditionMedia) {
+      media += 1;
+      if (media > max) continue;
     }
     yield entry;
   }
@@ -399,6 +456,8 @@ export const RECORD_KIND_OF: Readonly<Record<RecordKindCode, CatalogKind>> = {
   14: "edition",
   15: "work",
   25: "person",
+  30: "work",
+  36: "work",
 };
 
 /** A series as its record holds it. */
@@ -445,6 +504,14 @@ export interface Resolved {
   readonly pages?: Sourced<number>;
 }
 
+/** One of a work's audio editions as the records route answers it. */
+export interface AudioEditionAnswer {
+  /** The edition's catalog id. */
+  readonly id: string;
+  /** Normalized identifiers as [scheme, value]. */
+  readonly identifiers: [string, string][];
+}
+
 /** One record as the records route answers it. */
 export interface RecordAnswer {
   /** The record's catalog id. */
@@ -455,6 +522,8 @@ export interface RecordAnswer {
   readonly data?: EditionData | WorkData | PersonData | SeriesData;
   /** A work's editions' ids, when it has any. */
   readonly editions?: string[];
+  /** A work's audio editions with their identifiers, when it has any. */
+  readonly audio?: AudioEditionAnswer[];
   /** A series' works' ids, when it has any. */
   readonly works?: string[];
   /** Its description, when the import kept one. */
@@ -575,6 +644,8 @@ function plotOrder(a: PlotFact, b: PlotFact): number {
  * there (a work known only from its editions):
  *
  * - a work's link entries become its `editions`, a series' its `works`;
+ * - a work's audio edition entries become its `audio`, less those Wikidata
+ *   says are published otherwise and with those only Wikidata says are audio;
  * - a description entry becomes `description`;
  * - look-alike links become `maybeSame`;
  * - Wikidata's facts become `wikidata`, a Wikipedia plot `plot`;
@@ -596,6 +667,8 @@ export function recordAnswers(
     type: RecordAnswer["type"];
     data?: EditionData | WorkData | PersonData | SeriesData;
     editions: string[];
+    audio: AudioEditionAnswer[];
+    corrected: Map<string, AudioEditionAnswer | undefined>;
     works: string[];
     description?: DescriptionData;
     maybeSame: string[];
@@ -616,6 +689,8 @@ export function recordAnswers(
         id: formatId({ kind: type, bytes: keyBytes(key) }),
         type,
         editions: [],
+        audio: [],
+        corrected: new Map(),
         works: [],
         maybeSame: [],
       };
@@ -649,6 +724,8 @@ export function recordAnswers(
       case RECORD_KINDS.editionPlot:
       case RECORD_KINDS.workEditionFacts:
       case RECORD_KINDS.personBio:
+      case RECORD_KINDS.audioEdition:
+      case RECORD_KINDS.workEditionMedia:
         break;
     }
     let data: unknown;
@@ -682,6 +759,27 @@ export function recordAnswers(
           (d.viaEdition === undefined || qidOrder(facts.qid, d.viaEdition.qid) < 0)
         )
           d.viaEdition = facts;
+        continue;
+      }
+      case RECORD_KINDS.audioEdition: {
+        const { audio } = data as Partial<AudioEditionData>;
+        if (Array.isArray(audio))
+          draft(e.key, type).audio.push({
+            id: formatId({ kind: "edition", bytes: e.cid }),
+            identifiers: audio,
+          });
+        continue;
+      }
+      case RECORD_KINDS.workEditionMedia: {
+        const { audio, media } = data as Partial<EditionMediaData>;
+        if (typeof media !== "string") continue;
+        const { corrected } = draft(e.key, type);
+        const id = formatId({ kind: "edition", bytes: e.cid });
+        // Two items about one edition: one that names a recording wins, so
+        // the answer does not depend on the order entries were read in.
+        if (media === "audio" && Array.isArray(audio))
+          corrected.set(id, { id, identifiers: audio });
+        else if (!corrected.has(id)) corrected.set(id, undefined);
         continue;
       }
       case RECORD_KINDS.personBio: {
@@ -720,11 +818,18 @@ export function recordAnswers(
   for (const d of drafts.values()) {
     if (d.wikidata === undefined && d.viaEdition !== undefined) d.wikidata = d.viaEdition;
     const resolved = resolveRecord(d);
+    // Wikidata's carrier leads here as it does on the edition's own record.
+    const listed = new Set(d.audio.map((edition) => edition.id));
+    const audio = [
+      ...d.audio.filter(({ id }) => !d.corrected.has(id) || d.corrected.get(id) !== undefined),
+      ...[...d.corrected.values()].filter((c) => c !== undefined).filter((c) => !listed.has(c.id)),
+    ].slice(0, AUDIO_EDITIONS);
     out.push({
       id: d.id,
       type: d.type,
       ...(d.data === undefined ? {} : { data: d.data }),
       ...(d.editions.length === 0 ? {} : { editions: d.editions }),
+      ...(audio.length === 0 ? {} : { audio }),
       ...(d.works.length === 0 ? {} : { works: d.works }),
       ...(d.description === undefined ? {} : { description: d.description }),
       ...(d.maybeSame.length === 0 ? {} : { maybeSame: d.maybeSame }),
@@ -765,7 +870,9 @@ export function isRecordKind(kind: number): kind is RecordKindCode {
   return (
     Number.isInteger(kind) &&
     ((kind >= RECORD_KINDS.edition && kind <= RECORD_KINDS.workEditionFacts) ||
-      kind === RECORD_KINDS.personBio)
+      kind === RECORD_KINDS.personBio ||
+      kind === RECORD_KINDS.audioEdition ||
+      kind === RECORD_KINDS.workEditionMedia)
   );
 }
 

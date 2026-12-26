@@ -305,13 +305,7 @@ impl OpenSessionBody {
                 "edition_id must be 1 to {MAX_EDITION_ID_BYTES} bytes"
             )));
         }
-        if self.language.as_deref().is_some_and(|code| {
-            !(2..=3).contains(&code.len()) || !code.bytes().all(|b| b.is_ascii_lowercase())
-        }) {
-            return Err(LibraryError::Invalid(
-                "language must be 2 or 3 lowercase letters".into(),
-            ));
-        }
+        let language = primary_language(self.language)?;
         if self.preferred_languages.len() > MAX_PREFERRED_LANGUAGES
             || self
                 .preferred_languages
@@ -336,7 +330,7 @@ impl OpenSessionBody {
             edition_id: self.edition_id,
             player: self.player.into(),
             player_name: name[..end].to_string(),
-            language: self.language,
+            language,
             preferred_languages: self.preferred_languages,
         })
     }
@@ -561,6 +555,12 @@ pub struct NewBookmarkBody {
     #[serde(default)]
     #[schema(example = "The storm")]
     title: String,
+    /// The language `position_ms` was measured in, one of the manifest's
+    /// `languages`; left out, the one the caller's web player plays the
+    /// edition in now, else the one a new session would play.
+    #[serde(default)]
+    #[schema(example = "en")]
+    language: Option<String>,
 }
 
 /// [`NewBookmarkBody`]'s fields as JSON carries them; read only from a
@@ -573,6 +573,9 @@ struct NewBookmarkFields {
     /// See [`NewBookmarkBody::title`].
     #[serde(default)]
     title: String,
+    /// See [`NewBookmarkBody::language`].
+    #[serde(default)]
+    language: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for NewBookmarkBody {
@@ -587,6 +590,7 @@ impl<'de> Deserialize<'de> for NewBookmarkBody {
         Ok(Self {
             position_ms: fields.position_ms,
             title: fields.title,
+            language: fields.language,
         })
     }
 }
@@ -598,6 +602,26 @@ pub struct NewBookmarkRequest {
     pub position: PlaybackMs,
     /// The note, trimmed; may be empty.
     pub title: String,
+    /// The language the place was measured in: 2 or 3 lowercase ASCII
+    /// letters.
+    pub language: Option<String>,
+}
+
+/// The `language` of a body as given, once checked to be a primary code.
+///
+/// # Errors
+///
+/// Returns [`LibraryError::Invalid`] for one that is not 2 or 3 lowercase
+/// ASCII letters.
+fn primary_language(language: Option<String>) -> Result<Option<String>> {
+    if language.as_deref().is_some_and(|code| {
+        !matches!(code.len(), 2 | 3) || !code.bytes().all(|b| b.is_ascii_lowercase())
+    }) {
+        return Err(LibraryError::Invalid(
+            "language must be 2 or 3 lowercase letters".into(),
+        ));
+    }
+    Ok(language)
 }
 
 impl NewBookmarkBody {
@@ -606,12 +630,13 @@ impl NewBookmarkBody {
     /// # Errors
     ///
     /// Returns [`LibraryError::Invalid`] for a position past
-    /// [`MAX_PLAYBACK_MS`], or a title that is too long or has a control
-    /// character.
+    /// [`MAX_PLAYBACK_MS`], a title that is too long or has a control
+    /// character, or a `language` that is not 2 or 3 lowercase letters.
     pub fn validate(self) -> Result<NewBookmarkRequest> {
         Ok(NewBookmarkRequest {
             position: length("position_ms", self.position_ms)?,
             title: bookmark_title(&self.title)?,
+            language: primary_language(self.language)?,
         })
     }
 }
@@ -623,7 +648,7 @@ impl NewBookmarkBody {
 ///
 /// Returns [`LibraryError::Invalid`] for a body over
 /// [`MAX_PLAYBACK_BODY_BYTES`], bytes that are not the body's JSON shape,
-/// a position past [`MAX_PLAYBACK_MS`] or a refused title.
+/// a position past [`MAX_PLAYBACK_MS`], or a refused title or language.
 pub fn parse_new_bookmark_request(body: &[u8]) -> Result<NewBookmarkRequest> {
     read_body::<NewBookmarkBody>(body, "bookmark body")?.validate()
 }
@@ -643,6 +668,12 @@ pub struct BookmarkEditBody {
     #[serde(default)]
     #[schema(example = "The storm breaks")]
     title: Option<String>,
+    /// The language `position_ms` is measured in, and the answer's place is
+    /// to be told in; left out, as for a new bookmark. It alone changes
+    /// nothing.
+    #[serde(default)]
+    #[schema(example = "en")]
+    language: Option<String>,
 }
 
 /// [`BookmarkEditBody`]'s fields as JSON carries them; read only from a
@@ -656,6 +687,9 @@ struct BookmarkEditFields {
     /// See [`BookmarkEditBody::title`].
     #[serde(default)]
     title: Option<String>,
+    /// See [`BookmarkEditBody::language`].
+    #[serde(default)]
+    language: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for BookmarkEditBody {
@@ -668,6 +702,7 @@ impl<'de> Deserialize<'de> for BookmarkEditBody {
         Ok(Self {
             position_ms: fields.position_ms,
             title: fields.title,
+            language: fields.language,
         })
     }
 }
@@ -679,6 +714,8 @@ pub struct BookmarkEditRequest {
     pub position: Option<PlaybackMs>,
     /// The new note, trimmed; `None` keeps it.
     pub title: Option<String>,
+    /// The language the caller plays: 2 or 3 lowercase ASCII letters.
+    pub language: Option<String>,
 }
 
 impl BookmarkEditBody {
@@ -687,8 +724,8 @@ impl BookmarkEditBody {
     /// # Errors
     ///
     /// Returns [`LibraryError::Invalid`] for a position past
-    /// [`MAX_PLAYBACK_MS`], or a title that is too long or has a control
-    /// character.
+    /// [`MAX_PLAYBACK_MS`], a title that is too long or has a control
+    /// character, or a `language` that is not 2 or 3 lowercase letters.
     pub fn validate(self) -> Result<BookmarkEditRequest> {
         Ok(BookmarkEditRequest {
             position: self
@@ -696,6 +733,7 @@ impl BookmarkEditBody {
                 .map(|ms| length("position_ms", ms))
                 .transpose()?,
             title: self.title.as_deref().map(bookmark_title).transpose()?,
+            language: primary_language(self.language)?,
         })
     }
 }
@@ -707,7 +745,7 @@ impl BookmarkEditBody {
 ///
 /// Returns [`LibraryError::Invalid`] for a body over
 /// [`MAX_PLAYBACK_BODY_BYTES`], bytes that are not the body's JSON shape,
-/// a position past [`MAX_PLAYBACK_MS`] or a refused title.
+/// a position past [`MAX_PLAYBACK_MS`], or a refused title or language.
 pub fn parse_bookmark_edit_request(body: &[u8]) -> Result<BookmarkEditRequest> {
     read_body::<BookmarkEditBody>(body, "bookmark body")?.validate()
 }
@@ -1007,6 +1045,7 @@ mod tests {
             br#"{"position_ms": 5184000001}"#,
             br#"{"position_ms": 1, "title": "a\nb"}"#,
             br#"{"position_ms": 1, "title": null}"#,
+            br#"{"position_ms": 1, "language": "es-MX"}"#,
             format!(r#"{{"position_ms": 1, "title": "{longest}x"}}"#).as_bytes(),
         ] {
             assert!(
@@ -1023,12 +1062,18 @@ mod tests {
             parse_bookmark_edit_request(b"{}").unwrap(),
             BookmarkEditRequest {
                 position: None,
-                title: None
+                title: None,
+                language: None,
             }
         );
         let edit = parse_bookmark_edit_request(br#"{"position_ms": 3, "title": " "}"#).unwrap();
         assert_eq!(edit.position.map(PlaybackMs::get), Some(3));
         assert_eq!(edit.title.as_deref(), Some(""));
+        let edit = parse_bookmark_edit_request(br#"{"language": "es"}"#).unwrap();
+        assert_eq!(edit.language.as_deref(), Some("es"));
+        let made =
+            parse_new_bookmark_request(br#"{"position_ms": 1, "language": "es"}"#).unwrap();
+        assert_eq!(made.language.as_deref(), Some("es"));
         assert_eq!(
             parse_bookmark_edit_request(br#"{"title": null}"#)
                 .unwrap()
@@ -1040,6 +1085,7 @@ mod tests {
             br#"{"position_ms": 5184000001}"#,
             br#"{"title": "a\u0000b"}"#,
             br#"{"note": "x"}"#,
+            br#"{"language": "Spanish"}"#,
         ] {
             assert!(
                 matches!(

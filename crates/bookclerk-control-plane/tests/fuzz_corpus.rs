@@ -48,9 +48,9 @@ fn must_refuse(path: &Path) -> bool {
         })
 }
 
-/// The `plan_authz` oracle, shared with the fuzz target: every job the scan
-/// and acquire planners plan for a Member reaches only accounts linked to
-/// that Member.
+/// The `plan_authz` oracle, shared with the fuzz target: every job the scan,
+/// acquire and fill planners plan for a Member reaches only accounts linked
+/// to that Member, and a fill copies exactly the titles it names.
 #[path = "../../../fuzz/oracles/plan_authz.rs"]
 mod plan_authz_oracle;
 

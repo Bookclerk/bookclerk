@@ -223,6 +223,7 @@ GET /api/library/editions/{id}/patrons OperatorOrPortal admit_clerk_token > requ
 GET /api/library/editions/{id}/playback OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/editions/{id}/sample OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/evidence/review OperatorOrUser require_operator_or_user_auth
+POST /api/library/fill OperatorOrAdministrator require_operator_or_administrator_auth
 DELETE /api/library/listings/{id}/pin OperatorOrUser require_operator_or_user_auth
 PUT /api/library/listings/{id}/pin OperatorOrUser require_operator_or_user_auth
 GET /api/library/narrators OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth

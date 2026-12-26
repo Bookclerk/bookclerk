@@ -51,7 +51,8 @@ there before.
    command line opens for a health check or a test call have no library
    attached, so they get neither binding, like `EVENTS` and `ACTIVITY`.
 8. **Calls are limited** to 120 a minute for `LIBRARY`, and to 20 for
-   `DISCOVER`, since one search asks every store.
+   `DISCOVER`, since one search asks every store. The sessions of one plugin
+   on a computer share the minute.
 
 ## Alternatives
 

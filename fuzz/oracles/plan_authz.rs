@@ -1,14 +1,16 @@
 //! Shared oracle for the `plan_authz` fuzz target and the `bookclerk-library`
 //! corpus replay test (`docs/adr/untrusted-input-fuzzing.md`).
 //!
-//! The boundary is the scan and acquire planners
-//! (`bookclerk_control_plane::plan_scan` / `plan_acquire`) acting
-//! for a Member: the request body a signed-in Member sends to
+//! The boundary is the scan, acquire and fill planners
+//! (`bookclerk_control_plane::plan_scan` / `plan_acquire` / `plan_fill`).
+//! They act for a Member: the request body a signed-in Member sends to
 //! `POST /api/library/scan` or `POST /api/library/acquire`, or a scan their
-//! Host asks for. The input decodes into a small library (store accounts on
-//! two plugins with colliding ids and labels, who owns each, library rows,
-//! which plugins have an instance) and one request (scan or acquire, an
-//! account needle, title ids and an instance pin).
+//! Host asks for. A fill (`POST /api/library/fill`) is planned for the
+//! operator too, whom the route is for. The input decodes into a small
+//! library (store accounts on two plugins with colliding ids and labels, who
+//! owns each, library rows, which plugins have an instance) and one request
+//! (scan, acquire or fill, an account needle, title ids and an instance pin;
+//! a fill takes no pin, but a Member's may be planned with one).
 //!
 //! The invariant, checked against this file's own model of the library and
 //! not the planner's queries: every job planned for the Member names an
@@ -17,13 +19,18 @@
 //! says so, within the pinned instance's plugin when it is pinned) is linked
 //! to the Member. A refusal is
 //! `Forbidden` or `Invalid`, never a database error.
+//!
+//! A fill, whoever asks, plans only jobs that copy, for exactly the titles
+//! named: a list of blank ids is refused rather than widened into the whole
+//! library. The operator gets one job per title, naming an account only
+//! when the request does.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bookclerk_control_plane::{
-    create_plugin_instance, plan_acquire, plan_scan, ConfigActor, ScanRequester,
+    create_plugin_instance, plan_acquire, plan_fill, plan_scan, ConfigActor, ScanRequester,
 };
-use bookclerk_library::{LibraryError, LibraryStore, NewBook, UserRole};
+use bookclerk_library::{JobPayload, LibraryError, LibraryStore, NewBook, UserRole};
 use bookclerk_storefront::AccountMatch;
 
 /// Largest input worth decoding; the scenario reads a few dozen bytes.
@@ -108,6 +115,19 @@ enum Pin {
     Unknown,
 }
 
+/// What the request asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    /// A Member's scan.
+    Scan,
+    /// A Member's acquire.
+    Acquire,
+    /// A Member's fill.
+    MemberFill,
+    /// The operator's fill.
+    OperatorFill,
+}
+
 /// The decoded library and request.
 #[derive(Debug, Clone)]
 struct Scenario {
@@ -117,11 +137,11 @@ struct Scenario {
     books: Vec<Book>,
     /// Which plugins get a default instance.
     instances: [bool; 2],
-    /// True for an acquire, false for a scan.
-    acquire: bool,
+    /// What is asked for, and by whom.
+    ask: Ask,
     /// Account needle.
     needle: Option<&'static str>,
-    /// Title ids (acquire only).
+    /// Title ids (not for a scan).
     titles: Vec<&'static str>,
     /// Instance pin.
     pin: Pin,
@@ -194,11 +214,18 @@ fn decode(data: &[u8]) -> Scenario {
         3 => Pin::Garbage,
         _ => Pin::Unknown,
     };
+    // Read last, so inputs from before fills keep their meaning.
+    let ask = match (b.next() % 3, acquire) {
+        (0, false) => Ask::Scan,
+        (0, true) => Ask::Acquire,
+        (1, _) => Ask::MemberFill,
+        _ => Ask::OperatorFill,
+    };
     Scenario {
         accounts,
         books,
         instances,
-        acquire,
+        ask,
         needle,
         titles,
         pin,
@@ -216,7 +243,8 @@ fn decode(data: &[u8]) -> Scenario {
 ///
 /// Panics when a planned job reaches an account the Member does not own,
 /// names no account, or pins an instance that does not exist, or when the
-/// planner fails with anything but `Forbidden` or `Invalid`.
+/// planner fails with anything but `Forbidden` or `Invalid`, or when a
+/// fill's jobs are not the ones asked for ([`check_fill`]).
 // Harness setup: a library that cannot be built is the harness failing, not
 // an input the planners must tolerate.
 #[allow(clippy::expect_used)]
@@ -329,17 +357,27 @@ async fn run(s: &Scenario) -> usize {
         Pin::Unknown => Some("00000000-0000-4000-8000-000000000000".into()),
     };
     let requester = ScanRequester::User(member);
-    let plan = if s.acquire {
-        let titles: Vec<String> = s.titles.iter().map(|t| (*t).to_string()).collect();
-        plan_acquire(&store, requester, s.needle, &titles, pin.as_deref()).await
-    } else {
-        plan_scan(&store, requester, s.needle, pin.as_deref()).await
+    let titles: Vec<String> = s.titles.iter().map(|t| (*t).to_string()).collect();
+    let plan = match s.ask {
+        Ask::Scan => plan_scan(&store, requester, s.needle, pin.as_deref()).await,
+        Ask::Acquire => plan_acquire(&store, requester, s.needle, &titles, pin.as_deref()).await,
+        Ask::MemberFill => plan_fill(&store, requester, s.needle, &titles).await,
+        Ask::OperatorFill => plan_fill(&store, ScanRequester::Operator, s.needle, &titles).await,
     };
     let jobs = match plan {
         Ok(jobs) => jobs,
         Err(LibraryError::Forbidden(_) | LibraryError::Invalid(_)) => return 0,
         Err(err) => panic!("planner failed with {err} for {s:?}"),
     };
+    match s.ask {
+        Ask::Scan | Ask::Acquire => {}
+        Ask::MemberFill => check_fill(s, &jobs),
+        Ask::OperatorFill => {
+            check_fill(s, &jobs);
+            // The operator may reach every account.
+            return jobs.len();
+        }
+    }
     for job in &jobs {
         let needle = job
             .account
@@ -379,4 +417,51 @@ async fn run(s: &Scenario) -> usize {
         }
     }
     jobs.len()
+}
+
+/// Checks an accepted fill's `jobs` against its request.
+///
+/// # Panics
+///
+/// Panics when a job could download, when the titles planned
+/// are not the ones named (or a request naming only blanks was accepted),
+/// or when the operator's jobs are not one per title with an account
+/// exactly when the request names one.
+fn check_fill(s: &Scenario, jobs: &[JobPayload]) {
+    assert!(
+        jobs.iter().all(|job| job.copies_only && !job.force),
+        "a fill's job does more than copy: {jobs:?} for {s:?}"
+    );
+    let named: BTreeSet<String> = s
+        .titles
+        .iter()
+        .map(|title| title.trim().to_ascii_lowercase())
+        .filter(|title| !title.is_empty())
+        .collect();
+    let planned: BTreeSet<String> = jobs
+        .iter()
+        .filter_map(|job| job.title.as_ref())
+        .map(|title| title.to_ascii_lowercase())
+        .collect();
+    assert_eq!(
+        planned, named,
+        "a fill's titles changed: {jobs:?} for {s:?}"
+    );
+    assert!(
+        s.titles.is_empty() || jobs.iter().all(|job| job.title.is_some()),
+        "a fill of named titles widened to the library: {jobs:?} for {s:?}"
+    );
+    if s.ask == Ask::OperatorFill {
+        assert_eq!(
+            jobs.len(),
+            named.len().max(1),
+            "the operator's fill is not one job per title: {jobs:?} for {s:?}"
+        );
+        assert!(
+            jobs.iter()
+                .all(|job| job.account.is_some() == s.needle.is_some()
+                    && job.plugin_instance_id.is_none()),
+            "the operator's fill names another account scope: {jobs:?} for {s:?}"
+        );
+    }
 }

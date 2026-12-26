@@ -183,6 +183,38 @@ Alternatives considered:
   month as query usage, about $40 a month for one model at 10 million
   works, against cents for files.
 
+### Sign-in
+
+A plugin gets its token from `POST /catalog/v1/session`, the one POST route
+that takes none. There is no account, no email and no CAPTCHA:
+
+```json
+{"v": 1, "key": "<Ed25519 public key>", "at": 1796800000, "nonce": 81234, "sig": "<signature>"}
+```
+
+- The plugin signs the text
+  `bookclerk-catalog-session:v1:<route address>:<key>:<at>:<nonce>`. The
+  address in it keeps one catalog from using a sign-in made for another.
+- The SHA-256 of that text must start with 18 zero bits, about 260,000
+  tries or a second of work in `workerd`. The work covers the time, so it
+  cannot be done ahead and hoarded; the Worker accepts a time within five
+  minutes of its own.
+- The answer is a `basic` token for an hour,
+  `{"token", "tier", "expires_in"}`. Its key id is the SHA-256 of the
+  public key. A malformed body answers 400, and a stale time, missing work
+  or bad signature answers 403, each with an `error` naming which.
+- The Worker stores nothing. The same body sent again gets a token for the
+  same key id and so shares its rate limit.
+
+Reading needs no standing, so the plugin makes a new key pair for every
+sign-in, which is when its token ends or the host has put the idle plugin
+to sleep, and keeps neither key: the Worker cannot link one hour's reads to
+the next hour's, and the library holds no secret for them. A second of
+work is a brake on minting keys, not proof of a separate person. The
+per-IP rule above stays the defence against a flood, and contributing
+will need a lasting key registered with more work (see
+[Contributions, trust and access](#contributions-trust-and-access)).
+
 ### Identifier index
 
 Identifiers are normalized to one spelling before anything else touches
@@ -204,6 +236,39 @@ holds each row group's key range, so a reader:
 Nodes send the first 20 bits of each key, never the key or the
 identifier. The Worker answers with every row under that prefix (about 100) and the node keeps the one that matches, so the Worker learns a set
 of about 100 identifiers, not which one a library holds.
+
+One prefix hides a book; several prefixes about the same book would not,
+because the Worker holds the links between them. The edition whose key is
+in one bucket and whose work is in another is usually the only such
+edition. So the `catalog` plugin follows two rules:
+
+- It asks by one identifier of a book at a time, and by another only when
+  the first is unknown. Later calls for the same book's plot or author
+  repeat the lookup's requests instead of reading that one record alone.
+- Before it reads the record behind a row, it cuts the answered rows of
+  the same kind (identifiers of editions, or titles) into
+  fixed runs of at least four, in key order, and reads the records, works
+  and authors of the whole run. Every row of a run leads to the same
+  requests, so repeated lookups do not narrow it down. Across one book's
+  steps the Worker can tell the run, not the book in it. A bucket with
+  fewer than four rows is read whole, so there the cover is smaller.
+
+Placing many books at once (`editions`) sends all their prefixes
+together, each with its whole run. If two of them were one book, that
+request would show both of its runs. The host only asks this about the
+entries of public lists, never about what a library holds.
+
+Two cases stay weaker. A person whom no known book leads to is read alone,
+by the id an earlier answer gave. And a book searched by its title because
+it had no ISBN, then asked for by an ASIN the catalog does know, goes out
+in two different runs that share only that book.
+
+The rules hide a book from what one book's requests say. They do not hide
+a pattern across books: a Worker that kept requests and compared them, by
+key within an hour or by IP address for longer, could notice that two
+runs share an author and infer both books. So the Worker keeps and logs
+no requests, and that part is a promise about the service rather than a
+property of the protocol.
 
 ### Name index
 
@@ -319,7 +384,8 @@ ids of their own, outside their work's bucket.
 An entry is one source's statement about one record, and its kind names
 the source (`RECORD_SOURCES` in `records.ts`): the kinds above are Open
 Library's; Wikidata's facts about a work, an edition and a person, a
-series and a series' link to one of its works are Wikidata's; a work's or
+series, a series' link to one of its works and the format of a work's
+edition are Wikidata's; a work's or
 edition's plot and a person's bio are Wikipedia's. Three more codes (22 to 24) are kept for vested
 contributed claims, and four (26 to 29) for what audio fingerprints show
 about recordings: two editions holding the same recording, the map of
@@ -341,6 +407,17 @@ catalog id.
   its source, and the answer still carries every source's statement
   (`data`, `wikidata`, `plot`), so a node's own claim resolver can rank
   them its own way.
+- A work's audio editions are listed twice: as links like every edition,
+  and as entries of their own under the work with the edition's
+  identifiers (kind 30, at most 16 a work), returned as the work's
+  `audio`. A node that knows a print edition learns which recordings the
+  book has from the work's record alone. Reading each linked edition to
+  find the audio ones would take a request or more for every book, and
+  the runs of cover multiply that. Only audio editions carry the entry,
+  so it adds next to nothing to the files. Wikidata's format corrects the
+  list as it corrects an edition's own: its import files the format of
+  each edition it describes under the work too (kind 36), an edition it
+  calls print or ebook leaves `audio`, and one only it calls audio joins.
 - A series is a record of its own (`{"name", "qid"}`), under an id
   derived from its Wikidata id (`wd:Q…`) as imported records derive theirs
   from Open Library keys. It lists its works through link entries, capped
@@ -742,8 +819,10 @@ accounts corroborate it, and a node's weight ramps up over 30 days and is
 cut when its claims are contradicted. Access tiers follow vested facts
 over 90 days, with no penalty for taking more than giving: the Open
 Library base and a baseline allowance are free to every install, and
-credit raises limits. The catalog plugin has its own Ed25519 key, not the
-node's identity. No IP addresses are stored.
+credit raises limits. A plugin that contributes has its own lasting
+Ed25519 key, not the node's identity, sealed in the library and used only
+to contribute; reads keep the passing keys of [Sign-in](#sign-in). No IP
+addresses are stored.
 
 ### Data and licensing
 
@@ -784,6 +863,26 @@ Nodes reach the catalog through a first-party `catalog` plugin: a
 metadata provider that looks identifiers up and subscribes to edition
 events to contribute what the node has resolved. Its ABI additions land
 in the plugin contract and all three SDKs together.
+
+The read side is built
+(`crates/bookclerk-plugins/optional/metadata-catalog`): `lookup` by ISBN,
+ASIN and Open Library id, `passages` from the plots and `person` from the
+bios. `editions` places up to 50 identifiers under their works in one
+lookup and as many record reads as their runs need, and lists each work's
+audio editions from the work's own record. The host asks for 20 at a time,
+at most seven requests, so the plugin's spacing fits the call's time limit.
+A book whose records the service cut short is left out of the answer, and
+the host keeps the placement it had. A record found by an identifier
+names itself with the `catalogEdition` and `catalogWork` schemes of the
+plugin contract; the host keeps the work's id as a work identifier, so two
+editions the catalog puts under one work join, as they do by an Open
+Library work id. Vectors taken from the catalog come next. `search` answers a title and author through the title's exact key in the
+lookup route, not the names route, which would see the title: the plugin
+reads the works of a run of at least four titles, compares the author
+itself, and returns records without identifiers or person ids, so a match fills
+gaps and never decides that two works, or two people, are one. The plugin ships its own copy of the
+normalization, id and sign-in rules, and
+`tools/catalog/plugin-contract.test.ts` holds the two sides together.
 
 ## Consequences
 

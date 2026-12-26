@@ -151,13 +151,16 @@ async fn answers_run_beside_the_queue_and_end_with_the_sender() {
 }
 
 /// A webhook's URL outlives the grant that made it, but a guest whose grant
-/// lost `webhooks` does not start, so nothing reaches it.
+/// lost all its webhooks does not start, so nothing reaches it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_guest_without_the_webhooks_grant_does_not_start() {
+async fn a_guest_with_no_webhook_approved_does_not_start() {
     let files = tempfile::tempdir().expect("tempdir");
-    let err = spawn(&files, &["webhooks"]).await.err().expect("refused");
+    let err = spawn(&files, &["webhook:commands"])
+        .await
+        .err()
+        .expect("refused");
     assert!(
-        err.to_string().contains("lacks binding `webhooks`"),
+        err.to_string().contains("approves none of its webhooks"),
         "{err}"
     );
 }

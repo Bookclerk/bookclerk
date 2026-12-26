@@ -13,11 +13,14 @@
 # and the Python SDK's runtime dependencies (none; the run fails if one
 # appears).
 #
-# Three jobs keep secrets away from third-party build code:
+# Four jobs keep secrets away from third-party code:
 # - `fetch` reads the alerts with a read-only token that is revoked as soon as
-#   that step ends, then computes the dependency closures from lockfiles and
+#   that step ends, and seals them with OSV_REMEDIATION_BUNDLE_KEY. It holds
+#   the App key, so it installs nothing
+#   (docs/contributing/automation.md#where-the-app-key-may-be-used).
+# - `plan` opens them and computes the dependency closures from lockfiles and
 #   `cargo metadata` (which runs no build script). Its output is sealed with
-#   OSV_REMEDIATION_BUNDLE_KEY.
+#   the same key.
 # - `analyze` has no secrets and no token. It builds the web UI and, on the
 #   weekly scheduled scan or a manual run when an advisory needs it, the
 #   shipped binaries. Its output names no advisory (bundled packages and
@@ -54,9 +57,13 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+# Only `analyze` restores a cache, and no job here saves one
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: none
+
 jobs:
   fetch:
-    name: read alerts and plan
+    name: read alerts
     # Only full scans of main, as in osv-remediate.yml: `branches` matches the
     # triggering run's head branch name, which a fork PR can also call `main`,
     # so the event is checked too. Every job checks out `github.sha`, the tip
@@ -67,9 +74,6 @@ jobs:
        github.event.workflow_run.conclusion == 'success' &&
        contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event.workflow_run.event))
     runs-on: ubuntu-latest
-    outputs:
-      call-analysis: ${{ steps.plan.outputs.call-analysis }}
-      bundle: ${{ steps.plan.outputs.bundle }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,6 +110,34 @@ jobs:
           mkdir -p "$RUNNER_TEMP/osv-advisories"
           python3 scripts/osv-advisories.py fetch --out "$RUNNER_TEMP/osv-advisories/state.json"
 
+      - name: Seal the alerts
+        env:
+          BUNDLE_KEY: ${{ secrets.OSV_REMEDIATION_BUNDLE_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/osv-advisories-sealed"
+          scripts/osv-remediation-bundle.sh seal "$RUNNER_TEMP/osv-advisories" "$RUNNER_TEMP/osv-advisories-sealed/sealed.bin"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: osv-advisories-alerts
+          path: ${{ runner.temp }}/osv-advisories-sealed/sealed.bin
+          if-no-files-found: error
+          retention-days: 1
+
+  # No App key here, because it installs a toolchain.
+  plan:
+    name: plan
+    needs: fetch
+    runs-on: ubuntu-latest
+    outputs:
+      call-analysis: ${{ steps.plan.outputs.call-analysis }}
+      bundle: ${{ steps.plan.outputs.bundle }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       # Tool versions shared with the Dev Container and rust-toolchain.toml
       # (docs/contributing/ci.md#tool-versions).
       - name: Read tool pins
@@ -120,6 +152,17 @@ jobs:
           # The components rust-toolchain.toml lists; otherwise rustup
           # installs them on the first cargo call, racing parallel calls.
           components: rustfmt, clippy
+
+      - name: Fetch the sealed alerts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: osv-advisories-alerts
+          path: ${{ runner.temp }}/osv-advisories-sealed
+
+      - name: Open the alerts
+        env:
+          BUNDLE_KEY: ${{ secrets.OSV_REMEDIATION_BUNDLE_KEY }}
+        run: scripts/osv-remediation-bundle.sh open "$RUNNER_TEMP/osv-advisories-sealed/sealed.bin" "$RUNNER_TEMP/osv-advisories"
 
       # `cargo metadata` downloads and resolves packages but runs no build
       # script or proc macro; the rest is lockfile parsing.
@@ -155,7 +198,8 @@ jobs:
 
   analyze:
     name: analyze bundles and binaries
-    needs: fetch
+    cache-mode: read
+    needs: plan
     runs-on: ubuntu-latest
     # The call-analysis build compiles every shipped binary with fat LTO.
     timeout-minutes: 300
@@ -167,7 +211,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        if: needs.fetch.outputs.bundle == 'true'
+        if: needs.plan.outputs.bundle == 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .tool-versions
@@ -176,7 +220,7 @@ jobs:
       # empty listing, which no verdict reads.
       - name: List the packages in the web UI bundle
         env:
-          BUNDLE: ${{ needs.fetch.outputs.bundle }}
+          BUNDLE: ${{ needs.plan.outputs.bundle }}
         run: |
           mkdir -p "$RUNNER_TEMP/osv-advisories-analysis"
           if [ "$BUNDLE" = true ]; then
@@ -193,7 +237,7 @@ jobs:
         run: python3 scripts/tool_versions.py github-output >> "$GITHUB_OUTPUT"
 
       - name: Install Rust toolchain
-        if: needs.fetch.outputs.call-analysis == 'true'
+        if: needs.plan.outputs.call-analysis == 'true'
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ steps.pins.outputs.rust }}
@@ -202,11 +246,11 @@ jobs:
           components: rustfmt, clippy
 
       - name: Install capnproto
-        if: needs.fetch.outputs.call-analysis == 'true'
+        if: needs.plan.outputs.call-analysis == 'true'
         uses: ./.github/actions/install-capnproto
 
       - name: Prepare the call-analysis build
-        if: needs.fetch.outputs.call-analysis == 'true'
+        if: needs.plan.outputs.call-analysis == 'true'
         run: |
           set -euo pipefail
           # Fat-LTO builds with debug info of every shipped binary need more
@@ -215,7 +259,7 @@ jobs:
           df -h "$RUNNER_TEMP" | tail -1
 
       - name: Call analysis
-        if: needs.fetch.outputs.call-analysis == 'true'
+        if: needs.plan.outputs.call-analysis == 'true'
         run: |
           python3 scripts/osv-advisories.py calls \
             --out "$RUNNER_TEMP/osv-advisories-analysis/calls.json" \
@@ -230,10 +274,10 @@ jobs:
 
   file:
     name: decide and file
-    needs: [fetch, analyze]
+    needs: [plan, analyze]
     # A failed analysis does not hold back the verdicts: missing output
     # counts as "not analyzed", which files on the closure alone.
-    if: ${{ !cancelled() && needs.fetch.result == 'success' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

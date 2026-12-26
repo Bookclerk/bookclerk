@@ -14,12 +14,14 @@
 # request that pins another Playwright release is left out: the image below is
 # main's and lacks that release's browsers.
 #
-# Trust: `targets` runs main's code only and uploads `recheck-targets` before
-# any job that runs pull request code starts; artifact names can't be reused
-# within a run, so no later job can replace it. `plan` and `visual` run the
-# pull request's merge commit with a read-only token and no secrets, like the
-# CI jobs of a pull request. Only pull requests a maintainer queued (auto-merge
-# needs write access) are rechecked, and every proposal still needs approval.
+# Trust: `targets` runs main's code only. `plan` and `visual` run the pull
+# request's merge commit with a read-only token, no secrets and no cache, like
+# the CI jobs of a pull request, although the run itself is main's. Any job of
+# a run can upload an artifact under any name, so the bot takes the targets
+# and each pull request's set only when the step that should upload them
+# succeeded and the artifact was made while it ran. Only pull requests a
+# maintainer queued (auto-merge needs write access) are rechecked, and every
+# proposal still needs approval.
 
 name: Visual recheck
 
@@ -34,6 +36,11 @@ concurrency:
   cancel-in-progress: true
 
 permissions: {}
+
+# This run belongs to main, but its jobs run pull request code: without this
+# they could save a cache every later run of main restores
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: none
 
 jobs:
   targets:
@@ -88,8 +95,10 @@ jobs:
           OUT_DIR: ${{ runner.temp }}/recheck-targets
         run: python3 scripts/visual_baselines_bot.py recheck-targets >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # The bot finds this step by its name (RECHECK_TARGETS_JOB).
+      - name: Upload the targets
         if: steps.pick.outputs.count != '0'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: recheck-targets
           path: ${{ runner.temp }}/recheck-targets
@@ -197,6 +206,7 @@ jobs:
           CI_VISUAL_BASELINES: ${{ steps.baselines.outputs.dir }}
         run: python3 scripts/ci-exec.py run ui_visual
 
+      # The bot finds this step by its name (RECHECK_SET_JOB).
       - name: Upload the visual results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

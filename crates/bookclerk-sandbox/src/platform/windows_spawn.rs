@@ -62,7 +62,7 @@ pub struct AppContainerLaunch {
 /// | --- | --- |
 /// | [`Deny`](NetPolicy::Deny) | _(none)_ |
 /// | [`Outbound`](NetPolicy::Outbound) | `internetClient` |
-/// | [`LocalIpc`](NetPolicy::LocalIpc) | `privateNetworkClientServer` (in-container loopback bridge) |
+/// | [`LocalIpc`](NetPolicy::LocalIpc) | _(none)_: loopback inside one container needs no capability |
 /// | [`Full`](NetPolicy::Full) | `internetClient`, `internetClientServer`, `privateNetworkClientServer` |
 #[must_use]
 pub fn plan_appcontainer(policy: &Policy) -> AppContainerLaunch {
@@ -135,9 +135,10 @@ pub fn unique_profile_moniker(label: &str) -> String {
 /// Win32 capability SIDs granted for the requested network policy.
 fn capability_names_for(net: NetPolicy) -> Vec<&'static str> {
     match net {
-        NetPolicy::Deny => Vec::new(),
+        // Loopback between processes of one container needs no capability, and
+        // `privateNetworkClientServer` would open the local network as well.
+        NetPolicy::Deny | NetPolicy::LocalIpc => Vec::new(),
         NetPolicy::Outbound => vec!["internetClient"],
-        NetPolicy::LocalIpc => vec!["privateNetworkClientServer"],
         NetPolicy::Full => vec![
             "internetClient",
             "internetClientServer",
@@ -2626,9 +2627,9 @@ mod tests {
     }
 
     #[test]
-    fn local_ipc_maps_to_private_network_without_internet() {
+    fn local_ipc_maps_to_no_network_caps() {
         let plan = plan_appcontainer(&Policy::new("t").net(NetPolicy::LocalIpc));
-        assert_eq!(plan.capability_names, ["privateNetworkClientServer"]);
+        assert!(plan.capability_names.is_empty());
     }
 
     #[test]

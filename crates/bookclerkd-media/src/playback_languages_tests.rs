@@ -222,3 +222,75 @@ fn a_position_maps_to_the_same_fraction_of_the_same_chapter() {
     );
     assert_eq!(map_by_chapter(at(10), &[], &[]), None);
 }
+
+/// What a copy on `local` offers whose recordings are `written`, each a
+/// language and its keys, the first by default.
+fn written_in(files: &[ProbedAudioFile], written: &[(&str, &[&str])]) -> CopyLanguages {
+    let recordings: Vec<PlaybackRecording> = written
+        .iter()
+        .map(|(language, keys)| PlaybackRecording {
+            language: (*language).into(),
+            tracks: keys
+                .iter()
+                .map(|key| PlaybackTrack {
+                    key: (*key).into(),
+                    content_type: Some("audio/mpeg".into()),
+                    bitrate_kbps: None,
+                    lossless: false,
+                })
+                .collect(),
+            digest: format!("digest-{language}"),
+        })
+        .collect();
+    CopyLanguages::of_recordings(files, "local", &recordings[0].tracks, &recordings)
+}
+
+#[test]
+fn a_copy_written_once_per_language_plays_the_files_of_the_one_chosen() {
+    let mp3 = |key: &str, language: Option<&str>, ms| {
+        let mut one = file(key, vec![stream(0, "xx", StreamRole::Main, ms)]);
+        one.streams[0].language = language.map(str::to_owned);
+        if let Some(probe) = one.probe.as_mut() {
+            probe.content_type = "audio/mpeg".into();
+        }
+        one
+    };
+    let files = [
+        mp3("en.mp3", Some("en"), 100_000),
+        // Its tags name no language: the library's record of it does.
+        mp3("es 1.mp3", None, 70_000),
+        mp3("es 2.mp3", None, 50_000),
+    ];
+    let copy = written_in(
+        &files,
+        &[("en", &["en.mp3"]), ("es", &["es 1.mp3", "es 2.mp3"])],
+    );
+    assert!(copy.written_per_language());
+    assert_eq!(copy.languages(), ["en", "es"]);
+    assert_eq!(copy.default_language(), Some("en"));
+    assert_eq!(copy.duration_ms(Some("en")), Some(100_000));
+    assert_eq!(copy.duration_ms(Some("es")), Some(120_000));
+    assert_eq!(copy.duration_ms(None), Some(100_000));
+    assert_eq!(copy.track_ms(1, "es"), Some(50_000));
+    assert_eq!(copy.track_ms(1, "en"), None, "English is one file");
+    assert_eq!(
+        copy.own_keys(Some("es")),
+        Some(["es 1.mp3".to_owned(), "es 2.mp3".to_owned()].as_slice())
+    );
+    assert_eq!(copy.own_keys(Some("fr")), None);
+    assert_eq!(copy.own_keys(None), None);
+    assert!(copy.stream_for(0, Some("es")).is_none(), "served whole");
+    assert_eq!(
+        copy.choose(Some("es"), None, &[], None).as_deref(),
+        Some("es")
+    );
+    assert_eq!(
+        copy.chapter_language(Some("es"), &edition(Some("en"))),
+        ChapterLanguage::Other("es".into())
+    );
+
+    // One recording is no choice.
+    let alone = written_in(&files, &[("en", &["en.mp3"])]);
+    assert!(!alone.written_per_language());
+    assert!(alone.languages().is_empty());
+}
