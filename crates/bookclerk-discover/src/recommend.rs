@@ -2073,10 +2073,11 @@ pub(crate) async fn retain_unowned_works(
 /// language.
 const EVERY_LANGUAGE: &str = "__all__";
 
-/// The languages a person's shelves suggest titles in.
+/// The languages a person's shelves suggest titles in, and the ones an
+/// author's or narrator's page lists first ([`crate::subject_languages`]).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ShelfLanguages {
+pub enum ShelfLanguages {
     /// Every language: the person chose "All languages".
     Every,
     /// These normalized codes (`en`, `es`, …) alone.
@@ -2117,6 +2118,26 @@ impl ShelfLanguages {
             Self::Every => true,
             Self::Only(codes) => codes.contains(code),
         }
+    }
+
+    /// The language that puts a title outside these.
+    ///
+    /// # Arguments
+    ///
+    /// * `language` - The title's language as a store or the library names
+    ///   it (`English`, `en-US`, `spa`).
+    ///
+    /// # Returns
+    ///
+    /// The normalized code of a language that is not one of these. `None`
+    /// for a title in one of them, or whose language is missing or one
+    /// [`crate::normalize_language`] does not know: such a title is never
+    /// treated as foreign.
+    #[must_use]
+    pub fn other_language(&self, language: Option<&str>) -> Option<String> {
+        language
+            .and_then(bookclerk_source::normalize_language)
+            .filter(|code| !self.allows(code))
     }
 }
 
@@ -2222,12 +2243,7 @@ pub(crate) fn retain_reader_languages(
     mut candidates: Vec<crate::candidates::StorefrontCandidate>,
     languages: &ShelfLanguages,
 ) -> Vec<crate::candidates::StorefrontCandidate> {
-    candidates.retain(|c| {
-        c.language
-            .as_deref()
-            .and_then(bookclerk_source::normalize_language)
-            .is_none_or(|code| languages.allows(&code))
-    });
+    candidates.retain(|c| languages.other_language(c.language.as_deref()).is_none());
     candidates
 }
 

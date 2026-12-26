@@ -376,6 +376,15 @@ async fn record(
             ));
             break;
         }
+        // Checked before the read, not after a wait that ran out: a timer
+        // of no length is only polled after the read it bounds, so a chunk
+        // already buffered would be taken with no time left to wait for it.
+        if waited >= limits.chunk {
+            failed = Some(Unprinted::Transient(
+                "the media worker sent no audio in time".to_owned(),
+            ));
+            break;
+        }
         // Waits in short steps, so a cancelled job is not held for the
         // whole chunk timeout by a worker that has gone quiet.
         let step = limits.chunk.saturating_sub(waited).min(CANCEL_STEP);
@@ -384,12 +393,6 @@ async fn record(
             Ok(None) => break,
             Err(_) => {
                 waited += step;
-                if waited >= limits.chunk {
-                    failed = Some(Unprinted::Transient(
-                        "the media worker sent no audio in time".to_owned(),
-                    ));
-                    break;
-                }
                 continue;
             }
         };

@@ -3009,7 +3009,7 @@
             }
           },
           "429": {
-            "description": "Too many attempts from this client; retry after `Retry-After` seconds.",
+            "description": "Too many failed attempts from this client or for this account; retry after `Retry-After` seconds.",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -44838,7 +44838,7 @@
         "tags": [
           "Discover"
         ],
-        "summary": "Reads an author or narrator page: their held books, their series,\ntheir other books the pool knows and, on an author page, the narrators\nthey work with (on a narrator page, the authors they read and the top\ngenres of their books).",
+        "summary": "Reads an author or narrator page: their held books, their series,\ntheir other books the pool knows, which of all these are in languages\nthe caller does not read and, on an author page, the narrators\nthey work with (on a narrator page, the authors they read and the top\ngenres of their books).",
         "description": "Reads stored data only. When the person's store text is missing or more\nthan a week old, a catalog fill is queued and `store.filling` is true;\nwhen the metadata providers were never asked about them, or more than a\nmonth ago, a person lookup is queued and `about.filling` is true.",
         "operationId": "get_person_page",
         "parameters": [
@@ -58219,7 +58219,7 @@
           "Auth"
         ],
         "summary": "Rate-limits and starts passkey sign-in, for a named account or, with no\n`login`, for whichever account the passkey that answers belongs to.",
-        "description": "Records a failure on any error. Only a finished sign-in clears the\nclient's failures.",
+        "description": "A refusal does not say why, and counts toward the client's sign-in\nthrottle.",
         "operationId": "login_begin",
         "requestBody": {
           "content": {
@@ -58264,46 +58264,16 @@
             }
           },
           "401": {
-            "description": "No user has this login name or email.",
+            "description": "No passkey sign-in for this name (`passkey_unavailable`): nobody has it, or the account is disabled or has no usable passkey.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiError"
+                  "$ref": "#/components/schemas/ErrorJson"
                 },
                 "example": {
-                  "error": "unauthorized",
-                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "error": "passkey_unavailable",
+                  "message": "No passkey sign-in for that name. Check the name, or sign in another way.",
                   "status": 401
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The user is disabled.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                },
-                "example": {
-                  "error": "forbidden",
-                  "message": "You do not have access to this resource.",
-                  "status": 403
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "The user has no usable passkeys.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                },
-                "example": {
-                  "error": "not_found",
-                  "message": "That page or resource was not found.",
-                  "status": 404
                 }
               }
             }
@@ -58342,15 +58312,26 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts from this client; try later.",
+            "description": "Too many failed attempts from this client; retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiError"
+                  "$ref": "#/components/schemas/LoginThrottled"
                 },
                 "example": {
                   "error": "too_many_requests",
-                  "message": "Too many requests. Try again shortly.",
+                  "message": "Too many failed login attempts. Try again in 45 seconds.",
+                  "retry_after_secs": 45,
                   "status": 429
                 }
               }
@@ -58501,15 +58482,26 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts from this client; try later.",
+            "description": "Too many failed attempts from this client; retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiError"
+                  "$ref": "#/components/schemas/LoginThrottled"
                 },
                 "example": {
                   "error": "too_many_requests",
-                  "message": "Too many requests. Try again shortly.",
+                  "message": "Too many failed login attempts. Try again in 45 seconds.",
+                  "retry_after_secs": 45,
                   "status": 429
                 }
               }
@@ -58967,15 +58959,26 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts from this client; try later.",
+            "description": "Too many failed attempts from this client or for this account; retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiError"
+                  "$ref": "#/components/schemas/LoginThrottled"
                 },
                 "example": {
                   "error": "too_many_requests",
-                  "message": "Too many requests. Try again shortly.",
+                  "message": "Too many failed login attempts. Try again in 45 seconds.",
+                  "retry_after_secs": 45,
                   "status": 429
                 }
               }
@@ -60479,7 +60482,7 @@
           "Auth"
         ],
         "summary": "Finishes a reset: checks the account's second factor when it has one,\nuses the link up, sets the password, signs every device out and mails\na password-changed notice to the verified address.",
-        "description": "Access: anyone holding the link; a wrong second factor or a link that\ndoes not work counts toward the client's sign-in throttle.",
+        "description": "Access: anyone holding the link; a wrong second factor or a link that\ndoes not work counts toward the client's sign-in throttle, and a wrong\nauthenticator code toward the account's own as well.",
         "operationId": "post_password_reset_finish",
         "requestBody": {
           "content": {
@@ -60563,7 +60566,7 @@
             }
           },
           "429": {
-            "description": "Too many failed attempts from this client; retry after `Retry-After` seconds.",
+            "description": "Too many failed attempts from this client, or too many wrong codes for this account; retry after `Retry-After` seconds.",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -62658,6 +62661,27 @@
                   "type": "string"
                 },
                 "example": "Failed to deserialize the JSON body into the target type: missing field `username` at line 1 column 2"
+              }
+            }
+          },
+          "429": {
+            "description": "Too many refused sign-ins from this client; try again after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Too Many Requests"
               }
             }
           },
@@ -70443,6 +70467,29 @@
               }
             }
           },
+          "429": {
+            "description": "Too many tickets from this client did not redeem; try again after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "Too many failed sign-in attempts. Try again in 45 seconds."
+                }
+              }
+            }
+          },
           "503": {
             "description": "The library's atomic redeem did not answer in time or its reply was lost; redeem again with the same ticket and nonce.",
             "content": {
@@ -70451,7 +70498,7 @@
                   "$ref": "#/components/schemas/PortalErrorBody"
                 },
                 "example": {
-                  "error": "deadline_exceeded: host RPC deadline elapsed"
+                  "error": "The library did not answer in time. Try again."
                 }
               }
             }
@@ -70511,7 +70558,7 @@
                   "library_failed": {
                     "summary": "The library database refused the step.",
                     "value": {
-                      "error": "ORM / database plugin error: Execution Error: error returned from database: database is locked"
+                      "error": "The library could not complete the sign-in. Try again."
                     }
                   },
                   "no_credential_login": {
@@ -70529,7 +70576,7 @@
                   "refused": {
                     "summary": "The integration rejected the credentials.",
                     "value": {
-                      "error": "internal: integration API error (401): Invalid user or password"
+                      "error": "The sign-in was refused. Check the username and password, and try again."
                     }
                   }
                 }
@@ -70572,6 +70619,42 @@
                   "type": "string"
                 },
                 "example": "Failed to deserialize the JSON body into the target type: missing field `provider` at line 1 column 2"
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts from this client or for this account; try again after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "Too many failed sign-in attempts. Try again in 45 seconds."
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The integration's system did not answer; the attempt does not count.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "The app this account belongs to did not answer. Try again later."
+                }
               }
             }
           },
@@ -71838,6 +71921,190 @@
                     "summary": "The store syncs nothing.",
                     "value": {
                       "error": "this store syncs no personal state"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the portal session expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "examples": {
+                  "not_signed_in": {
+                    "summary": "No portal session cookie.",
+                    "value": {
+                      "error": "not signed in"
+                    }
+                  },
+                  "session_expired": {
+                    "summary": "The cookie names a session that is gone.",
+                    "value": {
+                      "error": "session expired"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "forbidden",
+                  "message": "You do not have access to this resource.",
+                  "status": 403
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is longer than 256 bytes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "the body is at most 256 bytes"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare an `application/json` body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "examples": {
+                  "not_json": {
+                    "summary": "No JSON Content-Type.",
+                    "value": {
+                      "error": "the body must be sent as application/json"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      }
+    },
+    "/api/portal/sources/{source}/connections/{account_id}/widevine-device": {
+      "post": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Answers whether an outside service may be asked for a Widevine device\nfile with one of the caller's own store accounts.",
+        "description": "Asking sends the service one request signed with the account's sign-in.\nThe answer covers the service shown on the account only. A file the\naccount already has stays in use after a refusal.",
+        "operationId": "portal_set_connection_widevine_device",
+        "parameters": [
+          {
+            "name": "source",
+            "in": "path",
+            "description": "Source plugin id or PluginKey.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Store account id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "question",
+            "in": "query",
+            "description": "The `question` the owner was shown. The answer is refused when the\naccount is asked another one by now.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WidevineDeviceRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer was stored; the question as it now stands.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WidevineDeviceView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not `{\"enabled\": true|false}`, the account is not linked to this identity, no download has needed the service, or the question is now about another service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "examples": {
+                  "invalid": {
+                    "summary": "Not a boolean.",
+                    "value": {
+                      "error": "invalid input: widevine-device body: invalid type: string \"yes\", expected a boolean at line 1 column 16"
+                    }
+                  },
+                  "not_asked": {
+                    "summary": "Nothing to answer.",
+                    "value": {
+                      "error": "no download from this account has needed a Widevine device file"
+                    }
+                  },
+                  "not_linked": {
+                    "summary": "No link between this identity and the account.",
+                    "value": {
+                      "error": "account not linked to this identity"
+                    }
+                  },
+                  "service_changed": {
+                    "summary": "The library's administrator chose another service since.",
+                    "value": {
+                      "error": "the device service changed since the page was loaded; reload it and answer again"
                     }
                   }
                 }
@@ -77633,6 +77900,17 @@
                 "type": "null"
               }
             ]
+          },
+          "widevine_device": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WidevineDeviceView",
+                "description": "The question whether an outside service may be asked for a Widevine\ndevice file; absent until a download from the account needed one."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -83264,6 +83542,31 @@
           }
         },
         "additionalProperties": false
+      },
+      "LanguageGroupJson": {
+        "type": "object",
+        "description": "The books of a person page in one language the caller does not read.",
+        "required": [
+          "language",
+          "work_ids"
+        ],
+        "properties": {
+          "language": {
+            "type": "string",
+            "description": "Normalized language code.",
+            "example": "es"
+          },
+          "work_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The works in it, each one of `held` or `others`, by id.",
+            "example": [
+              "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
+            ]
+          }
+        }
       },
       "LanguageMoveJson": {
         "type": "object",
@@ -90856,6 +91159,8 @@
           "held",
           "series",
           "others",
+          "other_languages",
+          "recordings",
           "collaborators",
           "genres"
         ],
@@ -90901,7 +91206,21 @@
             "items": {
               "$ref": "#/components/schemas/Recommendation"
             },
-            "description": "Their other books the pool knows, newest first."
+            "description": "Their other books the pool knows, newest first. A book sold in one\nof the caller's languages is shown as sold in it."
+          },
+          "other_languages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LanguageGroupJson"
+            },
+            "description": "The books of `held` and `others` in languages the caller does not\nread, one group a language, most books first. The caller's languages\nare those of their Discover shelves: the one chosen in Preferences,\nelse the ones they listen in. A book in none of the groups is in one\nof them, or in a language no store gave."
+          },
+          "recordings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkRecordingsJson"
+            },
+            "description": "What the works of `held` and `others` are recorded as, by work id:\neach work is listed once above, whatever forms it comes in. A work\nwhose recordings are of no known kind is left out."
           },
           "collaborators": {
             "type": "array",
@@ -90966,8 +91285,7 @@
         "required": [
           "id",
           "name",
-          "books",
-          "held"
+          "work_ids"
         ],
         "properties": {
           "id": {
@@ -90980,17 +91298,15 @@
             "description": "Display name.",
             "example": "The Expanse"
           },
-          "books": {
-            "type": "integer",
-            "description": "The person's books in it that the page shows.",
-            "example": 9,
-            "minimum": 0
-          },
-          "held": {
-            "type": "integer",
-            "description": "How many of those the library holds.",
-            "example": 4,
-            "minimum": 0
+          "work_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The person's books in it that the page shows, each one of `held` or\n`others`.",
+            "example": [
+              "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
+            ]
           }
         }
       },
@@ -96559,6 +96875,38 @@
               "$ref": "#/components/schemas/BranchAvailability"
             },
             "description": "Branches of this library that currently list this title (they\nanswered a catalog lookup for its work). Filled when the feed is\nread, never stored with it."
+          }
+        }
+      },
+      "RecordingCountJson": {
+        "type": "object",
+        "description": "One kind of recording of a work, with how many there are of it.",
+        "required": [
+          "recording",
+          "count",
+          "held",
+          "other_language"
+        ],
+        "properties": {
+          "recording": {
+            "$ref": "#/components/schemas/RecordingTrack",
+            "description": "The kind, whether it is abridged, and its language."
+          },
+          "count": {
+            "type": "integer",
+            "description": "Recordings of the kind the library holds or a store sells: two\nnarrators' readings are two.",
+            "example": 2,
+            "minimum": 0
+          },
+          "held": {
+            "type": "boolean",
+            "description": "Whether the library holds one of them.",
+            "example": true
+          },
+          "other_language": {
+            "type": "boolean",
+            "description": "Whether it is in a language the caller does not read.",
+            "example": false
           }
         }
       },
@@ -103386,6 +103734,49 @@
         },
         "additionalProperties": false
       },
+      "WidevineDeviceRequestBody": {
+        "type": "object",
+        "description": "Body of the Widevine device route.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the service may be asked for a device file.",
+            "example": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "WidevineDeviceView": {
+        "type": "object",
+        "description": "Whether an outside service may be asked for a Widevine device file with\none store account's sign-in\n(`docs/server/stores.md#the-widevine-cdm`).",
+        "required": [
+          "question",
+          "answer"
+        ],
+        "properties": {
+          "question": {
+            "type": "string",
+            "description": "Id of this question, to send back with the answer; new whenever the\nservice changes.",
+            "example": "6f1c1f0e-6f0b-4a53-9a51-0c6b7d6f3f0a"
+          },
+          "answer": {
+            "type": "string",
+            "description": "`asked` while the owner has not answered, then `allowed` or\n`refused`. Nothing is sent to the service unless it is `allowed`.",
+            "example": "asked"
+          },
+          "service_host": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Host name of the service when the library's administrator chose\nanother one; absent for the store plugin's own (AudibleCdm).",
+            "example": "cdm.example.com"
+          }
+        }
+      },
       "WindowBooks": {
         "type": "object",
         "description": "JSON body for `GET /api/config/join/window`.",
@@ -103985,6 +104376,28 @@
             "description": "That edition's runtime in milliseconds, once a player reported it.",
             "example": 40920000,
             "minimum": 0
+          }
+        }
+      },
+      "WorkRecordingsJson": {
+        "type": "object",
+        "description": "What one work of a person page is recorded as, so its one card can name\nevery form of it.",
+        "required": [
+          "work_id",
+          "recordings"
+        ],
+        "properties": {
+          "work_id": {
+            "type": "string",
+            "description": "The work, one of `held` or `others`.",
+            "example": "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
+          },
+          "recordings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecordingCountJson"
+            },
+            "description": "Its kinds of recording, the ones the library holds first."
           }
         }
       },

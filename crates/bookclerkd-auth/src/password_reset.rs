@@ -26,15 +26,19 @@ use bookclerk_library::notifications::{
     PasswordResetAsk, PasswordResetFinish, PasswordResetLink, PasswordResetRecovery,
     PasswordResetToken, ResetSecondFactor,
 };
-use bookclerk_library::{hash_password, LibraryStore, UserRecord, UserStatus};
+use bookclerk_library::{
+    check_recovery_code, hash_new_password, LibraryStore, UserRecord, UserStatus,
+};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::account_mail::ResetRequest;
 use crate::api::AppState;
-use crate::auth::{json_auth_error, password_throttle_key, too_many_requests, ClientIp};
+use crate::auth::{json_auth_error, too_many_requests, ClientIp};
 use crate::openapi::{Access, RouteGroup};
+use crate::totp::check_admitted_code;
+use bookclerkd_core::account_throttle::{SignInAccount, SignInStep};
 
 /// The WebAuthn challenge kind of a reset's passkey step.
 #[doc(hidden)]
@@ -279,6 +283,9 @@ pub fn unavailable() -> Response {
         "The library could not be read or changed.",
     )
 }
+
+/// The account count an authenticator code entered to finish a reset goes to.
+const CODE_STEP: SignInStep = SignInStep::ResetSecondFactor;
 
 /// The client's throttle key for asking for links. It is separate from
 /// [`throttle_key`], so asking for several links cannot lock a patron out
@@ -561,12 +568,57 @@ pub async fn post_password_reset_passkey(
     }
 }
 
+/// The refusal of a second factor of another kind than the account asks
+/// for, or of none where it asks for one.
+///
+/// # Arguments
+///
+/// * `required` - What the account asks for.
+/// * `sent` - What the request carries.
+///
+/// # Returns
+///
+/// `None` when `sent` is of a kind that can be checked.
+fn factor_misfit(required: ResetFactor, sent: &ResetSecondFactor) -> Option<Response> {
+    match (required, sent) {
+        (ResetFactor::None, ResetSecondFactor::None)
+        | (ResetFactor::Totp, ResetSecondFactor::Totp(_))
+        | (ResetFactor::Passkey, ResetSecondFactor::Passkey { .. })
+        | (ResetFactor::Totp | ResetFactor::Passkey, ResetSecondFactor::RecoveryCode(_)) => None,
+        (ResetFactor::Totp, ResetSecondFactor::None | ResetSecondFactor::Passkey { .. }) => {
+            Some(json_auth_error(
+                StatusCode::UNAUTHORIZED,
+                "second_factor_required",
+                "Enter the code from your authenticator app.",
+            ))
+        }
+        (ResetFactor::Passkey, ResetSecondFactor::None | ResetSecondFactor::Totp(_)) => {
+            Some(json_auth_error(
+                StatusCode::UNAUTHORIZED,
+                "second_factor_required",
+                "Confirm with one of your passkeys.",
+            ))
+        }
+        (
+            ResetFactor::None,
+            ResetSecondFactor::Totp(_)
+            | ResetSecondFactor::Passkey { .. }
+            | ResetSecondFactor::RecoveryCode(_),
+        ) => Some(json_auth_error(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "This account has no second factor; send none.",
+        )),
+    }
+}
+
 /// Finishes a reset: checks the account's second factor when it has one,
 /// uses the link up, sets the password, signs every device out and mails
 /// a password-changed notice to the verified address.
 ///
 /// Access: anyone holding the link; a wrong second factor or a link that
-/// does not work counts toward the client's sign-in throttle.
+/// does not work counts toward the client's sign-in throttle, and a wrong
+/// authenticator code toward the account's own as well.
 #[utoipa::path(
     post,
     path = "/api/auth/password-reset/finish",
@@ -576,7 +628,7 @@ pub async fn post_password_reset_passkey(
         (status = 400, description = "`bad_request` when the body is malformed, the password is blank or longer than 1024 bytes, or a second factor is sent for an account without one; `invalid_link` when the link is unknown, used, expired, for an address the account no longer has verified, or for a disabled account.", body = crate::http_error::ErrorJson, example = json!({"error": "invalid_link", "message": "This reset link is invalid or has expired. Ask for a new one.", "status": 400})),
         (status = 401, description = "The account's second factor is missing (`second_factor_required`) or wrong (`invalid_code`).", body = crate::http_error::ErrorJson, example = json!({"error": "second_factor_required", "message": "Enter the code from your authenticator app.", "status": 401})),
         (status = 415, description = "The body is not sent as `application/json`.", body = crate::http_error::ErrorJson),
-        (status = 429, description = "Too many failed attempts from this client; retry after `Retry-After` seconds.", body = crate::auth::LoginThrottled, headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), example = json!({"error": "too_many_requests", "message": "Too many failed login attempts. Try again in 45 seconds.", "status": 429, "retry_after_secs": 45})),
+        (status = 429, description = "Too many failed attempts from this client, or too many wrong codes for this account; retry after `Retry-After` seconds.", body = crate::auth::LoginThrottled, headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), example = json!({"error": "too_many_requests", "message": "Too many failed login attempts. Try again in 45 seconds.", "status": 429, "retry_after_secs": 45})),
         (status = 500, description = "The password could not be hashed, or the library could not be read or written.", body = crate::http_error::ErrorJson),
     ),
 )]
@@ -622,16 +674,52 @@ pub async fn post_password_reset_finish(
             "That second factor is not right. Try again.",
         )
     };
+    if let Some(refusal) = factor_misfit(required, &finish.second_factor) {
+        return refusal;
+    }
+    // An authenticator code counts for the account too, so changing address
+    // does not buy more guesses. Counted before the password is hashed: a
+    // locked account costs no hash.
+    //
+    // The password is hashed before the code is checked, so that nothing
+    // that can wait stands between using the code up and what it is for.
+    let mut hashed = None;
+    // The time step of the authenticator code this reset used up.
+    let mut code_step = None;
+    if let ResetSecondFactor::Totp(code) = &finish.second_factor {
+        let attempt = match auth
+            .begin_account_attempt(SignInAccount::User(user.id), CODE_STEP, &client)
+            .await
+        {
+            Ok(attempt) => attempt,
+            Err(retry_after) => return too_many_requests(retry_after),
+        };
+        let Ok(hash) = hash_new_password(&finish.password).await else {
+            auth.withdraw_account_attempt(&attempt).await;
+            return unavailable();
+        };
+        hashed = Some(hash);
+        match check_admitted_code(&auth, &library, &user, code, CODE_STEP, &attempt).await {
+            Ok(Some(time_step)) => code_step = Some(time_step),
+            Ok(None) => {
+                let _ = auth.record_login_failure(&key).await;
+                return wrong_factor();
+            }
+            Err(_) => return unavailable(),
+        }
+    }
     let mut stored = required.stored();
     match (required, &finish.second_factor) {
-        (ResetFactor::None, ResetSecondFactor::None) => {}
+        // A code was checked above.
+        (ResetFactor::None, ResetSecondFactor::None)
+        | (ResetFactor::Totp, ResetSecondFactor::Totp(_)) => {}
         (ResetFactor::Totp | ResetFactor::Passkey, ResetSecondFactor::RecoveryCode(code)) => {
             let hash = match library.recovery_code_hash(user.id, code.selector()).await {
                 Ok(hash) => hash,
                 Err(_) => return unavailable(),
             };
             let matches = match hash {
-                Some(hash) => match code.verify(&hash) {
+                Some(hash) => match check_recovery_code(code, hash).await {
                     Ok(matches) => matches,
                     Err(_) => return unavailable(),
                 },
@@ -644,16 +732,6 @@ pub async fn post_password_reset_finish(
             stored = bookclerk_library::notifications::PasswordResetFactor::RecoveryCode {
                 selector: code.selector().to_string(),
             };
-        }
-        (ResetFactor::Totp, ResetSecondFactor::Totp(code)) => {
-            match crate::totp::verify_user_totp(&library, &user, code).await {
-                Ok(true) => {}
-                Ok(false) => {
-                    let _ = auth.record_login_failure(&key).await;
-                    return wrong_factor();
-                }
-                Err(_) => return unavailable(),
-            }
         }
         (
             ResetFactor::Passkey,
@@ -682,35 +760,30 @@ pub async fn post_password_reset_finish(
                 }
             }
         }
-        (ResetFactor::Totp, ResetSecondFactor::None | ResetSecondFactor::Passkey { .. }) => {
-            return json_auth_error(
-                StatusCode::UNAUTHORIZED,
-                "second_factor_required",
-                "Enter the code from your authenticator app.",
-            )
-        }
-        (ResetFactor::Passkey, ResetSecondFactor::None | ResetSecondFactor::Totp(_)) => {
-            return json_auth_error(
-                StatusCode::UNAUTHORIZED,
-                "second_factor_required",
-                "Confirm with one of your passkeys.",
-            )
-        }
-        (
+        // Refused above.
+        (ResetFactor::Totp, ResetSecondFactor::None | ResetSecondFactor::Passkey { .. })
+        | (ResetFactor::Passkey, ResetSecondFactor::None | ResetSecondFactor::Totp(_))
+        | (
             ResetFactor::None,
             ResetSecondFactor::Totp(_)
             | ResetSecondFactor::Passkey { .. }
             | ResetSecondFactor::RecoveryCode(_),
-        ) => {
-            return json_auth_error(
-                StatusCode::BAD_REQUEST,
-                "bad_request",
-                "This account has no second factor; send none.",
-            )
-        }
+        ) => return wrong_factor(),
     }
-    let Ok(hash) = hash_password(&finish.password) else {
-        return unavailable();
+    // The other factors are checked first: a wrong one costs no hash.
+    let hash = match hashed {
+        Some(hash) => hash,
+        None => match hash_new_password(&finish.password).await {
+            Ok(hash) => hash,
+            Err(_) => return unavailable(),
+        },
+    };
+    // Leaves the code usable for another try, once it is certain that the
+    // password was not set with it.
+    let release_code = || async {
+        if let Some(time_step) = code_step {
+            auth.release_code_step(user.id, time_step).await;
+        }
     };
     // One atomic write sets the password, signs every session out and
     // spends the link, and repeats the factor check: a factor enrolled
@@ -722,13 +795,21 @@ pub async fn post_password_reset_finish(
     {
         Ok(Some(done)) => done.revoked_sessions,
         Ok(None) => {
+            release_code().await;
             let _ = auth.record_login_failure(&key).await;
             return invalid_link();
         }
-        Err(_) => return unavailable(),
+        // The password may be set all the same, and the code used for it.
+        Err(
+            bookclerk_library::LibraryError::Unavailable(_)
+            | bookclerk_library::LibraryError::OutcomeUnknown { .. },
+        ) => return unavailable(),
+        Err(_) => {
+            release_code().await;
+            return unavailable();
+        }
     };
-    auth.clear_login_failures(&password_throttle_key(user.id))
-        .await;
+    auth.clear_account_lockouts(user.id).await;
     if let Some(address) = user.email.as_deref() {
         crate::account_mail::queue_password_changed(&state, user.id, address).await;
     }
@@ -813,7 +894,7 @@ pub async fn post_password_reset_recovery(
         Ok(policy) => policy,
         Err(_) => return unavailable(),
     };
-    let Ok(hash) = hash_password(&recovery.password) else {
+    let Ok(hash) = hash_new_password(&recovery.password).await else {
         return unavailable();
     };
     let now = Utc::now();

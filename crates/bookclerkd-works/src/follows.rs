@@ -214,7 +214,7 @@ async fn admitted(
             .collect());
     };
     Ok(
-        scoped_works(state, library, work_ids, track, Some(scope), route)
+        scoped_works(state, library, work_ids, track, Some(scope), None, route)
             .await?
             .ids_in(work_ids),
     )
@@ -246,9 +246,17 @@ async fn visible_followed(
         if scope.hides_name(facet(kind), &followed.entity.name) {
             return Err(error(StatusCode::NOT_FOUND, missing));
         }
-        let scoped = scoped_works(state, library, &followed.work_ids, None, Some(scope), route)
-            .await
-            .map_err(IntoResponse::into_response)?;
+        let scoped = scoped_works(
+            state,
+            library,
+            &followed.work_ids,
+            None,
+            Some(scope),
+            None,
+            route,
+        )
+        .await
+        .map_err(IntoResponse::into_response)?;
         if scoped.all_hidden() {
             return Err(error(StatusCode::NOT_FOUND, missing));
         }
