@@ -435,7 +435,11 @@ Reports are redacted before they leave the machine:
 A report includes `os`, `arch`, the Linux or macOS distribution string,
 and the rustc channel and release.
 
-The collector keeps no client IP address, and no hash of one. Each report
+The collector keeps no client IP address, and no hash of one. To stop
+floods, `/submit` and `/checkin` count requests per network with
+Cloudflare's rate limiting, which counts by the minute (see
+[Sender limits](#sender-limits)); the address never reaches storage, a
+report or the logs. Each report
 stores the uploader's `User-Agent` (at most 200 characters). Cloudflare
 Workers Logs keep only the Worker's own log lines, such as status codes
 and retry counts. Invocation logs and traces, which record each request's
@@ -1129,9 +1133,12 @@ mutes, triage and sync, and connected agents (an approval row, its last use at m
 administrative activity can use more of that headroom. Check-ins live for 35
 days; the cron also drops prior months' salts.
 
-`/submit` uploads the validated report to B2 first. A full admission quota
-returns 429 with the B2 object available to the scheduled sweep. The request
-gets no access code or dashboard index row. Failed queue writes return 503
+`/submit` checks the admission quota before it uploads the validated report
+to B2. Once the quota is used up it returns 429 and stores nothing, so a
+flood cannot fill the bucket. When the quota cannot be read it returns 503
+and stores nothing either. Uploads that were under way together when the
+last place was taken also return 429, without an access code or dashboard
+index row, but their B2 objects stay available to the scheduled sweep. Failed queue writes return 503
 and leave the same recovery path. Setting either queue cap to zero disables
 that admission lane. With no D1 binding the collector keeps its B2-only
 behavior. `/checkin` also returns 429 after its cap.
@@ -1146,6 +1153,34 @@ The cron sync and the reindex stay within Workers Free's 50 D1 queries and
 50 subrequests per invocation. Each issue page, pull request batch or
 listing page is written in one or two batches that also save the cursor,
 and work left over continues in the next run or press.
+
+### Sender limits
+
+The daily quotas are shared by every sender, so each network may only make
+so many requests a minute; past that the answer is 429 and nothing is
+stored:
+
+| Route | Binding | Requests a minute per network |
+| --- | --- | ---: |
+| `/submit`, at most | `SUBMIT_LIMIT` | 5 |
+| `/submit`, all day | `SUBMIT_STEADY_LIMIT` | 1 |
+| `/checkin` | `CHECKIN_LIMIT` | 3 |
+
+- A network is an IPv4 address or an IPv6 /48 (`client-network.ts`).
+  Cloudflare's rate-limiting binding holds the count, by the minute; the
+  collector never stores or logs the address.
+- Reports come in short runs: a burst, then the job that failed. So a
+  network may send up to five a minute until a quarter of the day's report
+  quota is used, by anyone. After that each network gets one a minute.
+- That leaves one network short of the whole quota: at most 500 + 1,440 of
+  2,000 reports, and 4,320 of 5,000 check-ins. A test keeps it that way;
+  lower the limits when lowering a quota. Many networks together still can
+  use it up.
+- Only a report that passes validation counts, so a refused body does not
+  use up the sender's turn. An automatic report turned away is not queued:
+  the next failure sends one again.
+- Cloudflare counts per location and approximately, so a few more may pass.
+- Without the bindings, or when one fails, only the daily quotas hold.
 
 ### Hosted demo runs
 
