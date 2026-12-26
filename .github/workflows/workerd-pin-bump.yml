@@ -6,6 +6,12 @@
 # - Open a PR with the automation App token and turn on auto-merge, so the
 #   merge queue lands it once the PR's required checks pass.
 #
+# The new workerd has not been reviewed when it runs here, so the job that
+# builds and runs it (`test`) holds no secret and passes nothing on.
+# `publish` holds the App key and runs only main's own scripts: it makes the
+# bump again and checks it is byte for byte the one `select` chose
+# (docs/contributing/automation.md#where-the-app-key-may-be-used).
+#
 # The App token is required: the organization does not let GITHUB_TOKEN open
 # pull requests, and pushes made with GITHUB_TOKEN would not start CI on the
 # PR. See docs/contributing/automation.md#automation-app.
@@ -39,29 +45,23 @@ env:
   RUST_LIB_BACKTRACE: "0"
   WORKERD_PIN_COOLDOWN_DAYS: "7"
 
+# Only `test` reads main's caches; no job may save one
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: none
+
 jobs:
-  bump:
-    name: bump pin + test + PR
+  select:
+    name: pick a release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      bump: ${{ steps.select.outputs.bump }}
+      tag: ${{ steps.pin.outputs.tag }}
+      tree: ${{ steps.pin.outputs.tree }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-
-      # Tool versions shared with the Dev Container and rust-toolchain.toml
-      # (docs/contributing/ci.md#tool-versions).
-      - name: Read tool pins
-        id: pins
-        shell: bash
-        run: python3 scripts/tool_versions.py github-output >> "$GITHUB_OUTPUT"
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: ${{ steps.pins.outputs.rust }}
-          # The components rust-toolchain.toml lists; otherwise rustup
-          # installs them on the first cargo call, racing parallel calls.
-          components: rustfmt, clippy
+          persist-credentials: false
 
       - name: Select eligible workerd release
         id: select
@@ -87,28 +87,52 @@ jobs:
         id: pin
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          python3 scripts/bump-workerd-pin.py \
-            --cooldown-days "$WORKERD_PIN_COOLDOWN_DAYS" --write
-          python3 scripts/sync-workerd-pin.py --check
-          tag="$(python3 -c 'import json; print(json.load(open("crates/bookclerk-workerd/workerd-pin.json"))["release_tag"])')"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+        run: scripts/ci/workerd-bump.sh "$WORKERD_PIN_COOLDOWN_DAYS"
+
+  test:
+    name: test the new workerd
+    needs: select
+    if: needs.select.outputs.bump == 'true'
+    runs-on: ubuntu-latest
+    cache-mode: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Tool versions shared with the Dev Container and rust-toolchain.toml
+      # (docs/contributing/ci.md#tool-versions).
+      - name: Read tool pins
+        id: pins
+        shell: bash
+        run: python3 scripts/tool_versions.py github-output >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ steps.pins.outputs.rust }}
+          # The components rust-toolchain.toml lists; otherwise rustup
+          # installs them on the first cargo call, racing parallel calls.
+          components: rustfmt, clippy
+
+      - name: Apply pin bump
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TREE: ${{ needs.select.outputs.tree }}
+        run: scripts/ci/workerd-bump.sh "$WORKERD_PIN_COOLDOWN_DAYS" "$TREE"
 
       # bookclerk-workerd depends on bookclerk-plugin-abi-wire, whose build.rs
       # invokes the capnp compiler (same as ci.yml check/release/postgres jobs).
       - name: Install capnproto
-        if: steps.select.outputs.bump == 'true'
         uses: ./.github/actions/install-capnproto
 
       # Restore only: CI saves this cache on main.
       - name: Cache cargo
-        if: steps.select.outputs.bump == 'true'
         uses: ./.github/actions/cargo-cache
         with:
           name: debug
 
       - name: Build launcher + ensure workerd
-        if: steps.select.outputs.bump == 'true'
         run: |
           cargo build -p bookclerk-workerd -p bookclerk-dev
           cargo ensure-workerd
@@ -116,13 +140,28 @@ jobs:
           test -x target/debug/bookclerk-workerd
 
       - name: Echo workerd integration tests
-        if: steps.select.outputs.bump == 'true'
         run: |
           chmod +x scripts/test-workerd-echo.sh
           ./scripts/test-workerd-echo.sh debug
 
+  publish:
+    name: open the PR
+    needs: [select, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The bump the tests ran, made again here.
+      - name: Apply pin bump
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TREE: ${{ needs.select.outputs.tree }}
+        run: scripts/ci/workerd-bump.sh "$WORKERD_PIN_COOLDOWN_DAYS" "$TREE"
+
       - name: Mint automation App token
-        if: steps.select.outputs.bump == 'true'
         id: app
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -132,7 +171,6 @@ jobs:
           permission-pull-requests: write
 
       - name: Create or update pull request
-        if: steps.select.outputs.bump == 'true'
         id: cpr
         uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
@@ -140,16 +178,16 @@ jobs:
           # Commit through the API so the commit is signed and attributed to the App.
           sign-commits: true
           commit-message: |
-            build(deps): bump workerd pin to ${{ steps.pin.outputs.tag }}
+            build(deps): bump workerd pin to ${{ needs.select.outputs.tag }}
 
             Cloudflare workerd releases daily; Bookclerk pins a release only after
             a ${{ env.WORKERD_PIN_COOLDOWN_DAYS }}-day publish cooldown (supply-chain).
           branch: deps/workerd-pin
           delete-branch: true
-          title: "build(deps): bump workerd pin to ${{ steps.pin.outputs.tag }}"
+          title: "build(deps): bump workerd pin to ${{ needs.select.outputs.tag }}"
           body: |
             ## Summary
-            - Bump pinned Cloudflare `workerd` to `${{ steps.pin.outputs.tag }}`
+            - Bump pinned Cloudflare `workerd` to `${{ needs.select.outputs.tag }}`
             - Cooldown: releases must be published ≥ **${{ env.WORKERD_PIN_COOLDOWN_DAYS }} days** ago
             - Echo workerd guests (`ts` / `python` / `rust`) describe + health + `cliInvoke` passed in this workflow
 
@@ -181,7 +219,6 @@ jobs:
       # so a run whose earlier `gh pr merge --auto` failed gets another try.
       # Enabling auto-merge again on a PR that already has it is a no-op.
       - name: Enable auto-merge
-        if: steps.select.outputs.bump == 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |

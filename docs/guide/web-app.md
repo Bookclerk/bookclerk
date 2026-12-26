@@ -259,8 +259,10 @@ Depending on how your library is set up, you can sign in with:
   if your Owner turned one on;
 - your Audiobookshelf account, if your library is connected to one.
 
-Type your username first, then choose **Use a passkey** or enter your
-password.
+To use a passkey, choose **Use a passkey** and pick yours: you don't need to
+type your username. If your browser doesn't offer the passkey, as can happen
+with an older one or a security key, type your username first, then choose
+**Use a passkey** again. For a password, type your username and the password.
 
 New people join with an invite link: open it, or choose **I have an
 invitation** on the sign-in page and paste it there. See

@@ -185,6 +185,7 @@ export function wishBody(
     published_at: detail.published_at ?? undefined,
     genres: detail.categories ?? undefined,
     language: detail.language ?? undefined,
+    queue_entry: detail.queue_entry ?? undefined,
     notes,
   };
 }

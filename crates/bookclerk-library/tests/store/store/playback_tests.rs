@@ -36,6 +36,14 @@ async fn evidence(store: &LibraryStore) -> i64 {
         .evidence
 }
 
+/// A place in an edition whose copy has no choice of languages.
+fn plain(position: PlaybackMs) -> BookmarkPlace<'static> {
+    BookmarkPlace {
+        position,
+        language: None,
+    }
+}
+
 /// A timeline length of `ms` milliseconds.
 fn ms(ms: u64) -> PlaybackMs {
     PlaybackMs::new(ms).expect("in range")
@@ -690,15 +698,25 @@ async fn bookmarks_belong_to_their_person_under_every_profile() {
             .unwrap()
             .id;
         let late = store
-            .add_bookmark(user, &edition, ms(90_000), "  the storm  ")
+            .add_bookmark(user, &edition, plain(ms(90_000)), "  the storm  ")
             .await
             .unwrap()
             .unwrap();
         let early = store
-            .add_bookmark(user, &edition, ms(5_000), "")
+            .add_bookmark(
+                user,
+                &edition,
+                BookmarkPlace {
+                    position: ms(5_000),
+                    language: Some("es"),
+                },
+                "",
+            )
             .await
             .unwrap()
             .unwrap();
+        assert_eq!(late.language, None, "{name}");
+        assert_eq!(early.language.as_deref(), Some("es"), "{name}");
         assert_eq!(late.title, "the storm", "{name}");
         let listed = store.list_bookmarks(user, &edition).await.unwrap();
         let ids: Vec<&str> = listed.iter().map(|b| b.id.as_str()).collect();
@@ -715,7 +733,7 @@ async fn bookmarks_belong_to_their_person_under_every_profile() {
             .unwrap()
             .is_none());
         let edited = store
-            .edit_bookmark(user, &late.id, Some(ms(91_000)), None)
+            .edit_bookmark(user, &late.id, Some(plain(ms(91_000))), None)
             .await
             .unwrap()
             .unwrap();
@@ -728,6 +746,25 @@ async fn bookmarks_belong_to_their_person_under_every_profile() {
             .unwrap();
         assert_eq!(renamed.title, "", "{name}: an empty title clears it");
         assert_eq!(renamed.position, ms(91_000), "{name}");
+
+        // A note alone keeps the place's language; a new place brings its
+        // own.
+        let noted = store
+            .edit_bookmark(user, &early.id, None, Some("noted"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(noted.language.as_deref(), Some("es"), "{name}");
+        let moved = store
+            .edit_bookmark(user, &early.id, Some(plain(ms(6_000))), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (moved.position, moved.language),
+            (ms(6_000), None),
+            "{name}"
+        );
 
         assert!(!store.delete_bookmark(other, &early.id).await.unwrap());
         assert!(store.delete_bookmark(user, &early.id).await.unwrap());
@@ -742,13 +779,13 @@ async fn an_edition_takes_a_bounded_number_of_bookmarks() {
     let (user, edition, _) = listener(&store, "B0PLAY0008").await;
     for index in 0..MAX_BOOKMARKS_PER_EDITION {
         assert!(store
-            .add_bookmark(user, &edition, ms(index), "")
+            .add_bookmark(user, &edition, plain(ms(index)), "")
             .await
             .unwrap()
             .is_some());
     }
     assert!(store
-        .add_bookmark(user, &edition, ms(1), "one too many")
+        .add_bookmark(user, &edition, plain(ms(1)), "one too many")
         .await
         .unwrap()
         .is_none());
@@ -803,7 +840,7 @@ async fn a_deleted_person_leaves_no_listening_state() {
         .is_empty());
     assert!(!store.listening_settings(&[user]).await.unwrap().is_empty());
     let bookmark = store
-        .add_bookmark(user, &edition, ms(1), "")
+        .add_bookmark(user, &edition, plain(ms(1)), "")
         .await
         .unwrap()
         .unwrap();
@@ -870,7 +907,7 @@ async fn lists_read_whole_when_a_reply_holds_one_row() {
     }
     for position in [30_000, 10_000, 20_000] {
         store
-            .add_bookmark(user, &editions[0], ms(position), "")
+            .add_bookmark(user, &editions[0], plain(ms(position)), "")
             .await
             .unwrap()
             .unwrap();

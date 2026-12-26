@@ -1704,7 +1704,8 @@ edition and language, which only rises),
 `playback_sessions` (one row per stretch of listening, with the language
 it plays and where its unbroken listening began, kept as history after
 it closes), `playback_queue` (the books a user put up next, one row per
-place in the list), `bookmarks` (places a user marked) and `patron_sharing`
+place in the list), `bookmarks` (places a user
+marked, each with the language it was measured in) and `patron_sharing`
 (whether a user shows the others their place in a book, `places`, the
 reviews they wrote, `reviews`, and their listening, `stats`; a user with no
 row does all three). The library-wide switches for those are the

@@ -2,8 +2,9 @@
 # bump passes the full CI suite, and only then publish it and queue it.
 #
 # Runs after each full OSV scan of main (push, schedule or manual run of
-# osv-scanner.yml). Reads the open OSV-Scanner alerts with the automation App
-# token, then `scripts/osv-remediate.py` tries lockfile-only updates
+# osv-scanner.yml). `alerts` reads the open OSV-Scanner alerts with the
+# automation App token and seals them, then `bump` runs
+# `scripts/osv-remediate.py`, which tries lockfile-only updates
 # (Cargo.lock, package-lock.json, uv.lock) that move each flagged package out of its
 # advisory's affected ranges. Manifests are never edited.
 #
@@ -44,6 +45,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+
+# Only `verify` restores a cache, and no job here saves one
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: none
 
 jobs:
   pending:
@@ -86,10 +91,49 @@ jobs:
             echo "open=false" >> "$GITHUB_OUTPUT"
           fi
 
-  bump:
-    name: bump flagged dependencies
+  # The only job that reads the alerts. It holds the App key, so it runs no
+  # package manager and downloads no tool; `bump`, which does both, gets the
+  # alerts sealed (docs/contributing/automation.md#where-the-app-key-may-be-used).
+  alerts:
+    name: read alerts
     needs: pending
     if: needs.pending.outputs.open == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Mint alert-read token
+        id: read
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
+          permission-security-events: read
+
+      - name: Read and seal the open alerts
+        env:
+          ALERTS_TOKEN: ${{ steps.read.outputs.token }}
+          BUNDLE_KEY: ${{ secrets.OSV_REMEDIATION_BUNDLE_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/osv-alerts" "$RUNNER_TEMP/osv-alerts-sealed"
+          python3 scripts/osv-remediate.py --ref refs/heads/main \
+            --write-alerts "$RUNNER_TEMP/osv-alerts/alerts.json"
+          scripts/osv-remediation-bundle.sh seal "$RUNNER_TEMP/osv-alerts" "$RUNNER_TEMP/osv-alerts-sealed/sealed.bin"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: osv-remediation-alerts
+          path: ${{ runner.temp }}/osv-alerts-sealed/sealed.bin
+          if-no-files-found: error
+          retention-days: 1
+
+  bump:
+    name: bump flagged dependencies
+    needs: alerts
     runs-on: ubuntu-latest
     outputs:
       changed: ${{ steps.bump.outputs.changed }}
@@ -127,23 +171,24 @@ jobs:
           version-file: .tool-versions
           enable-cache: false
 
-      - name: Mint alert-read token
-        id: read
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      - name: Fetch the sealed alerts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          client-id: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
-          private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
-          permission-security-events: read
+          name: osv-remediation-alerts
+          path: ${{ runner.temp }}/osv-alerts-sealed
+
+      - name: Open the alerts
+        env:
+          BUNDLE_KEY: ${{ secrets.OSV_REMEDIATION_BUNDLE_KEY }}
+        run: scripts/osv-remediation-bundle.sh open "$RUNNER_TEMP/osv-alerts-sealed/sealed.bin" "$RUNNER_TEMP/osv-alerts"
 
       - name: Apply lockfile bumps
         id: bump
-        env:
-          ALERTS_TOKEN: ${{ steps.read.outputs.token }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/osv-remediation"
           python3 scripts/osv-remediate.py \
-            --ref refs/heads/main \
+            --alerts "$RUNNER_TEMP/osv-alerts/alerts.json" \
             --summary "$RUNNER_TEMP/osv-remediation/summary.md" \
             --github-output "$GITHUB_OUTPUT"
 
@@ -178,6 +223,9 @@ jobs:
 
   verify:
     name: verify
+    # The bump isn't reviewed yet, so its CI run restores main's caches but
+    # can't save one (docs/contributing/ci.md#who-may-write-the-cache).
+    cache-mode: read
     needs: bump
     if: needs.bump.outputs.changed == 'true'
     # ci.yml's fail-fast job needs `actions: write` to cancel this run when a

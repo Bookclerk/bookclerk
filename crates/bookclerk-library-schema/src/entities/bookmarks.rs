@@ -17,6 +17,9 @@ pub struct Model {
     pub edition_id: String,
     /// The marked place, in milliseconds from the edition's start.
     pub position_ms: i64,
+    /// The language of the recording the place was marked in (normalized,
+    /// `en`); `''` when the edition's copy had no choice of languages.
+    pub language: String,
     /// The person's note for it; may be empty.
     pub title: String,
     /// RFC 3339 time it was made.

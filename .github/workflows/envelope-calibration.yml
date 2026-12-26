@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+# These jobs restore main's caches and never save one
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: read
+
 jobs:
   measure:
     if: >-

@@ -685,6 +685,52 @@ fn fuzz_corpus_playback_request_replays() {
     assert!(refused > 0, "every playback_request seed was accepted");
 }
 
+/// The `passkey_claim` oracle, shared with the fuzz target: a sign-in with
+/// no username claims an account only through a user handle the library
+/// gives out.
+#[path = "../../../fuzz/oracles/passkey_claim.rs"]
+mod passkey_claim_oracle;
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_passkey_claim_replays() {
+    let (mut read, mut refused) = (0, 0);
+    for path in corpus_files("passkey_claim") {
+        if passkey_claim_oracle::check(&std::fs::read(&path).expect("read")) {
+            read += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    // The seeds reach both sides.
+    assert!(read > 0, "no passkey_claim seed was read");
+    assert!(refused > 0, "every passkey_claim seed was read");
+}
+
+/// The `queue_entry_request` oracle, shared with the fuzz target: a wish's
+/// queue entry is accepted exactly when it has the documented shape, and
+/// finds only the entry of its own work and recording.
+#[path = "../../../fuzz/oracles/queue_entry_request.rs"]
+mod queue_entry_request_oracle;
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_queue_entry_request_replays() {
+    let (mut accepted, mut refused) = (0, 0);
+    for path in corpus_files("queue_entry_request") {
+        if queue_entry_request_oracle::check(&std::fs::read(&path).expect("read")) {
+            accepted += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    // The seeds reach both sides.
+    assert!(accepted > 0, "no queue_entry_request seed was accepted");
+    assert!(refused > 0, "every queue_entry_request seed was accepted");
+}
+
 /// The `pace_request` oracle, shared with the fuzz target: a store
 /// account's pace change body is accepted exactly when it has the
 /// documented shape, and only a custom pace carries numbers.

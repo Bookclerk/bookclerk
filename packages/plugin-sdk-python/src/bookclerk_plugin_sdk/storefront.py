@@ -313,14 +313,15 @@ def normalize_identifier(scheme: str, raw: str) -> str | None:
     """An identifier in the form the library compares.
 
     ASINs are upper-cased; ISBNs lose separators and become ISBN-13 when they
-    are a valid ISBN-10.
+    are a valid ISBN-10; catalog ids are upper-cased.
 
     Args:
         scheme: The identifier's scheme.
         raw: The value as the store gave it.
 
     Returns:
-        The normalized value, or ``None`` when blank.
+        The normalized value, or ``None`` when blank or a catalog id that is
+        not in its form.
     """
     value = _trim(raw)
     if not value:
@@ -331,6 +332,11 @@ def normalize_identifier(scheme: str, raw: str) -> str | None:
         compact = re.sub(r"[- ‐-―]", "", value)
         compact = re.sub(r"[a-z]", lambda m: m.group(0).upper(), compact)
         out = _isbn10_to_13(compact) or compact
+    elif scheme in ("catalogEdition", "catalogWork"):
+        out = re.sub(r"[a-z]", lambda m: m.group(0).upper(), value)
+        letter = "E" if scheme == "catalogEdition" else "W"
+        if re.fullmatch(letter + r"[0-7][0-9A-HJKMNP-TV-Z]{25}", out) is None:
+            return None
     else:
         out = value
     return out or None

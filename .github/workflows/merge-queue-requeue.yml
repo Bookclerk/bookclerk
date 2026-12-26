@@ -46,6 +46,10 @@ concurrency:
   group: merge-queue-requeue-${{ github.event.workflow_run.id }}
   cancel-in-progress: false
 
+# No job here may restore or save a cache
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: none
+
 jobs:
   requeue:
     name: re-enqueue after a missing runner
