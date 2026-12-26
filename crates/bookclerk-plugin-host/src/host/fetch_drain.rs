@@ -298,12 +298,14 @@ impl FetchDrain {
     }
 
     /// [`Self::room_beside`] for the audio of a reply that also brought a
-    /// companion PDF: when there is less room than asked for, the PDF is
-    /// removed and its room given to the audio.
+    /// companion PDF: once the audio has used up all the room there is beside
+    /// the PDF, the PDF is removed and its room given to the audio.
     ///
     /// # Arguments
     ///
-    /// * `bytes` - As in [`Self::room_beside`].
+    /// * `bytes` - As in [`Self::room_beside`]; a guess, so less room than
+    ///   this may still be enough.
+    /// * `spent` - The room the expansions ran out of, when they did.
     /// * `pdf` - The drained PDF's key, taken when the PDF is removed.
     ///
     /// # Errors
@@ -312,10 +314,14 @@ impl FetchDrain {
     pub(crate) async fn room_before_pdf(
         &self,
         bytes: u64,
+        spent: Option<u64>,
         pdf: &std::sync::Mutex<Option<String>>,
     ) -> std::result::Result<Option<u64>, PluginError> {
         let room = self.room_beside(bytes).await?;
-        if room.is_none_or(|room| room >= bytes) {
+        let used_up = room
+            .zip(spent)
+            .is_some_and(|(room, spent)| room < bytes && room <= spent);
+        if !used_up {
             return Ok(room);
         }
         let key = pdf

@@ -969,12 +969,19 @@ async fn an_expansion_takes_the_companion_pdfs_room() {
         let drained = drain.drain(&mut files, &[]).await.unwrap();
         let path = &drained.paths["companion-pdf"];
         let key = std::sync::Mutex::new(Some("companion-pdf".to_string()));
-        assert_eq!(drain.room_before_pdf(50, &key).await.unwrap(), Some(56));
-        assert!(path.exists() && key.lock().unwrap().is_some());
-        assert_eq!(drain.room_before_pdf(60, &key).await.unwrap(), Some(70));
+        // Room for all that is asked, for less than that before a walk
+        // showed it is needed, and for more than the last walk had.
+        for (bytes, spent) in [(50, None), (60, None), (80, Some(40))] {
+            let room = drain.room_before_pdf(bytes, spent, &key).await.unwrap();
+            assert_eq!(room, Some(56), "{bytes} {spent:?}");
+            assert!(path.exists() && key.lock().unwrap().is_some());
+        }
+        let room = drain.room_before_pdf(80, Some(56), &key).await.unwrap();
+        assert_eq!(room, Some(70));
         assert!(!path.exists() && key.lock().unwrap().is_none());
         assert!(drained.paths["part-0001"].exists());
-        assert_eq!(drain.room_before_pdf(80, &key).await.unwrap(), Some(70));
+        let room = drain.room_before_pdf(140, Some(70), &key).await.unwrap();
+        assert_eq!(room, Some(70));
     }
 }
 

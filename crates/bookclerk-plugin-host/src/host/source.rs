@@ -3629,9 +3629,9 @@ async fn drain_reply(
         super::fetch_archive::expand_archives(
             &mut fetch,
             archives,
-            |bytes| async move {
+            |bytes, spent| async move {
                 drain
-                    .room_before_pdf(bytes, pdf)
+                    .room_before_pdf(bytes, spent, pdf)
                     .await
                     .map_err(|err| err.to_string())
             },

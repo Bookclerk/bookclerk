@@ -95,7 +95,9 @@ pub(crate) struct ArchiveJob {
 ///   together, or as much as there is, and answers the bytes they may write
 ///   (`None` when the fetch is not bounded). It is asked for about an
 ///   archive's own size, and for twice as much each time a walk runs out,
-///   so an expansion does not hold room other acquires could use.
+///   so an expansion does not hold room other acquires could use. Its second
+///   argument is the total the last walk of this archive ran out of, `None`
+///   before the first: an ask alone does not say the room is needed.
 /// * `extract` - Runs one walk and returns its checked report: the confined
 ///   worker in production.
 /// * `silent` - Whether an expanded file with an audio name holds no audio
@@ -115,7 +117,7 @@ pub(crate) async fn expand_archives<R, RoomFut, F, Fut, S, SilentFut>(
     mut silent: S,
 ) -> Result<(), String>
 where
-    R: FnMut(u64) -> RoomFut,
+    R: FnMut(u64, Option<u64>) -> RoomFut,
     RoomFut: std::future::Future<Output = Result<Option<u64>, String>>,
     F: FnMut(PathBuf, PathBuf, Limits) -> Fut,
     Fut: std::future::Future<Output = Result<ExtractReport, String>>,
@@ -135,7 +137,8 @@ where
         let mut had = None;
         let report = loop {
             empty_dir(&job.output_dir).map_err(|err| failed(&err))?;
-            let left = room(used.saturating_add(wanted))
+            let spent = had.map(|had: u64| used.saturating_add(had));
+            let left = room(used.saturating_add(wanted), spent)
                 .await
                 .map_err(|err| failed(&err))?
                 .map(|total| total.saturating_sub(used));
@@ -299,13 +302,15 @@ mod tests {
     }
 
     /// No bound.
-    async fn unbounded(_bytes: u64) -> Result<Option<u64>, String> {
+    async fn unbounded(_bytes: u64, _spent: Option<u64>) -> Result<Option<u64>, String> {
         Ok(None)
     }
 
     /// At most `most` bytes, whatever is asked for.
-    fn room_of(most: u64) -> impl FnMut(u64) -> std::future::Ready<Result<Option<u64>, String>> {
-        move |bytes| std::future::ready(Ok(Some(bytes.min(most))))
+    fn room_of(
+        most: u64,
+    ) -> impl FnMut(u64, Option<u64>) -> std::future::Ready<Result<Option<u64>, String>> {
+        move |bytes, _| std::future::ready(Ok(Some(bytes.min(most))))
     }
 
     /// An archive that expands past its own size is walked again with
@@ -329,8 +334,8 @@ mod tests {
                 expand_archives(
                     &mut fetch_with(&[]),
                     vec![job],
-                    |bytes| {
-                        asked.borrow_mut().push(bytes);
+                    |bytes, spent| {
+                        asked.borrow_mut().push((bytes, spent));
                         std::future::ready(Ok(Some(bytes.min(most))))
                     },
                     // Needs three times the first room.
@@ -349,10 +354,15 @@ mod tests {
         };
         // The walk that fits ends the loop (this report lists no audio).
         assert!(expand(u64::MAX).await.contains("holds no audio"));
-        assert_eq!(asked.take(), [start, 2 * start, 4 * start]);
+        let asks = [
+            (start, None),
+            (2 * start, Some(start)),
+            (4 * start, Some(2 * start)),
+        ];
+        assert_eq!(asked.take(), asks);
         // With no more room given it is not walked for ever.
         assert!(expand(2 * start).await.contains("could not be expanded"));
-        assert_eq!(asked.take(), [start, 2 * start, 4 * start]);
+        assert_eq!(asked.take(), asks);
     }
 
     fn fetch_with(parts: &[&str]) -> SourceFetch {
