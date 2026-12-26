@@ -613,10 +613,10 @@ added or left out. A release put together any other way gets no image tags.
 
 ### Signing
 
-Nothing is signed with a platform certificate yet: Windows and macOS warn
+The first release ships without platform certificates: Windows and macOS warn
 before the first start. The provenance attestations above are signed, and say
 where a file was built, but neither system reads them. The packaging is ready
-for the certificates:
+for certificates later:
 
 - **Programs inside a package** are signed by `cargo package-platform`
   (`crates/bookclerk-dev/src/signing.rs`), before a plugin's receipt and the

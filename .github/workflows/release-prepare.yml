@@ -298,7 +298,9 @@ jobs:
             "Built and tested from $GITHUB_SHA by [this run]($RUN_URL)." "" \
             "To check a download, put \`SHA256SUMS\` beside it and run" \
             "\`sha256sum --check --ignore-missing SHA256SUMS\`, or run" \
-            "\`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`." > "$RUNNER_TEMP/notes.md"
+            "\`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`." "" \
+            "Windows and macOS warn before the first start: the packages carry no" \
+            "certificate yet." > "$RUNNER_TEMP/notes.md"
           gh release create "v$VERSION" "$FILES"/* --repo "$GITHUB_REPOSITORY" --draft \
             --target "$GITHUB_SHA" --title "Bookclerk $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
           echo "Draft v$VERSION is ready for a person to review and publish." >> "$GITHUB_STEP_SUMMARY"
