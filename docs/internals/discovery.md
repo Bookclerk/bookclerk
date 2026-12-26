@@ -3376,7 +3376,7 @@ it.
 | `q` | Query (min 2 chars) |
 | `page_size` | Default 24, clamp 1–48 (`limit` still accepted) |
 | `cursor` | Opaque hex cursor (per-source page counters + query fingerprint) |
-| `sort` | `relevance` (default) / `popularity` / `rating` / `title` / `author` / `price` / `length` / `for_you` ([the taste match](#the-taste-match)) — storefront rank (`rankHint`, declared by Audible today) for relevance/popularity; host re-ranks price/length/rating/title/author. Rating sort uses a Bayesian average of `rating_overall` with `rating_count` (prior mean 4.0, strength 100) so tiny sample 5.0s do not outrank high-volume 4.8s |
+| `sort` | `relevance` (default) / `popularity` / `rating` / `title` / `author` / `price` / `length` / `for_you` ([the taste match](#the-taste-match)) — storefront rank (`rankHint`: every bundled store declares it for relevance, only Audible for popularity; hits without one come after the ranked ones); host re-ranks price/length/rating/title/author. Rating sort uses a Bayesian average of `rating_overall` with `rating_count` (prior mean 4.0, strength 100) so tiny sample 5.0s do not outrank high-volume 4.8s |
 | `sort_dir` | `asc` / `desc` (defaults: desc for relevance/popularity/rating/price; asc for title/author/length). Relevance ignores direction for ranking |
 | `field` | Optional scoped search: `author` / `narrator` / `series` / `genre` |
 | `rank` | `meaning` (default) / `store` — how a `relevance` page is ordered; see [Ordering a page with its meaning](#ordering-a-page-with-its-meaning) |

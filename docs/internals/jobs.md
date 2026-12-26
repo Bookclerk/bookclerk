@@ -1068,7 +1068,9 @@ list is skipped), and:
 A job pinned to a node (`JobPayload.node_id`) is failed as `unroutable`
 when that node has never sent a heartbeat, or its last one is older than
 the grace period, so a removed or long-stopped node does not keep its
-queued work. While the node is live, any requirements the job has are
+queued work. The node that sweeps never fails its own pinned jobs this
+way: started again after a long stop, it may sweep before its first
+heartbeat. While the node is live, any requirements the job has are
 reconciled like any other job's.
 
 The grace period is a wall-clock stamp rather than a count of unsettled
