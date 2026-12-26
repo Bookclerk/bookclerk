@@ -146,7 +146,6 @@ format = "enriched_m4b"
 # Prefer Widevine/CENC; L3 CDM auto-provisions via AudibleCdm.
 widevine = false
 xhe_aac = false
-# widevine_cdm = "widevine.wvd"
 # widevine_cdm_provider = "off"
 
 # Naming profiles: audiobookshelf (default) | classic.

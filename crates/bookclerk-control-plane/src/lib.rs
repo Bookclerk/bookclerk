@@ -252,8 +252,8 @@ pub use instance_config::{
     resolve_instance_bindings_with, seal_instance_secret, set_secret_ref, set_setting,
     InstanceBindingGrant, InstanceConfigDocument, InstanceConfigReplace, InstanceSecretRefV1,
     PluginInstanceConfigV1, PrunedInstanceConfig, RequiredSettings, ResolvedInstanceBindings,
-    SettingCell, SettingValue, MAX_INSTANCE_SECRET_REFS, MAX_INSTANCE_SETTINGS,
-    MAX_INSTANCE_SETTING_BYTES, PLUGIN_INSTANCE_CONFIG_SCHEMA_VERSION,
+    SettingCell, SettingValue, MAX_INSTANCE_SECRET_BYTES, MAX_INSTANCE_SECRET_REFS,
+    MAX_INSTANCE_SETTINGS, MAX_INSTANCE_SETTING_BYTES, PLUGIN_INSTANCE_CONFIG_SCHEMA_VERSION,
 };
 pub use instances::{
     create_node_local_instance, create_plugin_instance, default_instance_for_key,
@@ -338,10 +338,9 @@ pub use observability::{
     load_observability_settings, replace_observability_settings, ObservabilityReplace,
 };
 pub use output::{
-    import_output_if_absent, is_output_setting_key, load_output, overlay_output,
-    portable_output_seed, replace_output, OutputReplace, OutputSettingsV1,
-    MAX_OUTPUT_REPLACEMENT_RULES, MAX_OUTPUT_TEMPLATE_BYTES, OUTPUT_NAMESPACE,
-    OUTPUT_SCHEMA_VERSION, OUTPUT_SETTING_ALIASES, OUTPUT_SETTING_KEYS,
+    import_output_if_absent, is_output_setting_key, load_output, overlay_output, replace_output,
+    OutputReplace, OutputSettingsV1, MAX_OUTPUT_REPLACEMENT_RULES, MAX_OUTPUT_TEMPLATE_BYTES,
+    OUTPUT_NAMESPACE, OUTPUT_SCHEMA_VERSION, OUTPUT_SETTING_ALIASES, OUTPUT_SETTING_KEYS,
 };
 pub use ownership::{nodes_owned_by, set_node_owner, verify_node_owner};
 pub use patron_links::{
@@ -717,7 +716,7 @@ pub async fn bootstrap_control_plane(
     let output = import_output_if_absent(
         store,
         &ConfigActor::Bootstrap,
-        &output::portable_output_seed(&seed.output, files_dir),
+        &seed.output,
         "bootstrap-core-output",
     )
     .await?;

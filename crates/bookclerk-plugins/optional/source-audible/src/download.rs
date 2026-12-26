@@ -340,7 +340,7 @@ async fn fetch_via_widevine(
     forced: bool,
 ) -> Result<(AccountClient, EncryptedDownload, LicenseSummary)> {
     let (cdm, origin) = ensure_widevine_cdm(
-        options.widevine_cdm.as_deref(),
+        options.own_device.as_ref(),
         account_cdm,
         options.widevine_cdm_provider.as_deref(),
     )

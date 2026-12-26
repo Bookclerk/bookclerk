@@ -5,8 +5,6 @@
 //! types: [`DownloadOptions`] (built from the host configuration) and the
 //! library rows a scan record becomes ([`NewBook`], [`ScannedTitle`]).
 
-use std::path::PathBuf;
-
 use bookclerk_library::{NewBook, ScannedTitle};
 use bookclerk_plugin_abi as abi;
 pub use bookclerk_storefront::abi::*;
@@ -29,10 +27,8 @@ impl From<&DownloadOptions> for abi::FetchOptions {
         Self {
             widevine: download.widevine,
             xhe_aac: download.xhe_aac,
-            widevine_cdm_path: download
-                .widevine_cdm
-                .as_ref()
-                .map(|p| p.display().to_string()),
+            // Retired: the file was never readable in the guest's jail.
+            widevine_cdm_path: None,
             widevine_cdm_provider: widevine_cdm_provider_to_abi(
                 download.widevine_cdm_provider.as_deref(),
             ),
@@ -64,7 +60,6 @@ impl DownloadOptions {
     pub fn apply_fetch_options(&mut self, fetch: &abi::FetchOptions) {
         self.widevine = fetch.widevine;
         self.xhe_aac = fetch.xhe_aac;
-        self.widevine_cdm = fetch.widevine_cdm_path.as_deref().map(PathBuf::from);
         self.widevine_cdm_provider = fetch.widevine_cdm_provider.clone();
         self.download_cover = fetch.download_cover;
         self.download_pdf = fetch.download_pdf;

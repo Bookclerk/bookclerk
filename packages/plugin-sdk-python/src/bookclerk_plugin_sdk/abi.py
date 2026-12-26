@@ -5427,8 +5427,10 @@ class FetchOptions(TypedDict):
     Attributes:
         widevine: Prefer Widevine/CENC download when the store offers it.
         xheAac: Prefer xHE-AAC on the Widevine path when offered.
-        widevineCdmPath: Local Widevine `.wvd` path granted to the guest. Omitted when
-            absent (wire zero value).
+        widevineCdmPath: Retired: hosts never send it and guests ignore it. A guest
+            cannot read a path its jail does not hold; a plugin that takes a device file
+            of the operator's declares a `secret` setting. Omitted when absent (wire
+            zero value).
         widevineCdmProvider: The outside service that may hand out a Widevine device
             file for this account: `default` for the one the plugin knows, or the
             service's URL. Sent only once the account's owner allowed that service.

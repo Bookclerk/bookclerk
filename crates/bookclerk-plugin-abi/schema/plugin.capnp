@@ -3607,7 +3607,9 @@ struct FetchOptions {
   widevine @0 :Bool;
   # Prefer xHE-AAC on the Widevine path when offered.
   xheAac @1 :Bool;
-  # Local Widevine `.wvd` path granted to the guest.
+  # Retired: hosts never send it and guests ignore it. A guest cannot read a
+  # path its jail does not hold; a plugin that takes a device file of the
+  # operator's declares a `secret` setting.
   widevineCdmPath @2 :Text $optional;
   # The outside service that may hand out a Widevine device file for this
   # account: `default` for the one the plugin knows, or the service's URL.

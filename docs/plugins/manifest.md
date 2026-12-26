@@ -975,6 +975,8 @@ type = "secret"              # sealed in the database, delivered in SECRETS; no 
   `CONFIG`.
 - The guest sees the schema defaults, with the instance document on top,
   as `env.CONFIG`, and sealed values as `env.SECRETS`.
+- A `secret` value is text of at most 16 KiB, so a small key file fits in
+  base64. Any other string is at most 1 KiB.
 - `required = true` makes a spawn fail with an `error` observation when
   neither the document nor a default supplies the key.
 - An `account` entry holds the id of one of the plugin's own connected

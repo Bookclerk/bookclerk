@@ -4109,7 +4109,9 @@ pub struct FetchOptions {
     /// Prefer xHE-AAC on the Widevine path when offered.
     #[serde(default)]
     pub xhe_aac: bool,
-    /// Local Widevine `.wvd` path granted to the guest.
+    /// Retired: hosts never send it and guests ignore it. A guest cannot read a
+    /// path its jail does not hold; a plugin that takes a device file of the
+    /// operator's declares a `secret` setting.
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub widevine_cdm_path: Option<String>,

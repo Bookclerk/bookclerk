@@ -708,7 +708,8 @@ Store credentials and other runtime secrets are stored in the
 
 - store credentials for Audible, Libro.fm, Chirp and GraphicAudio;
 - the Widevine device file of an Audible account, inside its store
-  credentials;
+  credentials, or [your own](stores.md#your-own-device-file) as the Audible
+  plugin's `widevine_device` setting;
 - S3 destination keys, which are `secret` settings of the `s3` plugin
   instance. With none set, the guest uses the AWS credentials the operator
   shares with it (see

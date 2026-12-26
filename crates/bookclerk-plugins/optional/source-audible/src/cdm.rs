@@ -3,7 +3,7 @@
 //! Audible's Widevine path needs an L3 device file (`.wvd`). A fetch takes,
 //! in this order:
 //!
-//! 1. the operator's own file (`output.widevine_cdm`);
+//! 1. the operator's own file (the `widevine_device` secret setting);
 //! 2. the one kept in the account's sealed credentials (`widevine_b64`);
 //! 3. a new one from classic Libation's AudibleCdm service, unless
 //!    `output.widevine_cdm_provider` is `off`.
@@ -15,7 +15,6 @@
 //! does not ask again while the guest runs.
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use audible_rs::auth::Authenticator;
@@ -43,6 +42,60 @@ pub const MAX_WVD_BYTES: usize = provider::MAX_WVD_BYTES;
 
 /// The credentials field that holds the account's device file in base64.
 pub(crate) const WIDEVINE_FIELD: &str = "widevine_b64";
+
+/// The secret setting that holds the operator's own device file in base64.
+pub const OWN_DEVICE_SETTING: &str = "widevine_device";
+
+/// The operator's own device file as the `widevine_device` setting holds it:
+/// base64 text, not checked until a fetch needs it, so a bad value fails that
+/// fetch and nothing else. It holds a private key, so its `Debug` shows only
+/// the length.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OwnDevice(String);
+
+impl OwnDevice {
+    /// Reads the setting from the instance's `SECRETS` object.
+    ///
+    /// # Arguments
+    ///
+    /// * `secrets` - The `SECRETS` binding as JSON; `Null` when the plugin
+    ///   was given none.
+    ///
+    /// # Returns
+    ///
+    /// `None` when the setting is unset or blank.
+    #[must_use]
+    pub fn from_secrets(secrets: &Value) -> Option<Self> {
+        let text = secrets.get(OWN_DEVICE_SETTING)?.as_str()?;
+        (!text.trim().is_empty()).then(|| Self(text.to_owned()))
+    }
+
+    /// Loads the device. White space in the base64 is ignored: tools wrap
+    /// long lines.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudibleError::Widevine`] naming the setting, never quoting
+    /// the value, when it is not base64 or not a usable device file.
+    fn load(&self) -> Result<WidevineCdm> {
+        let encoded: String = self.0.split_ascii_whitespace().collect();
+        STANDARD
+            .decode(encoded)
+            .map_err(|_| AudibleError::Widevine("the value is not base64".into()))
+            .and_then(|bytes| load_wvd(&bytes))
+            .map_err(|err| {
+                AudibleError::Widevine(format!(
+                    "the Audible plugin's `{OWN_DEVICE_SETTING}` setting: {err}"
+                ))
+            })
+    }
+}
+
+impl std::fmt::Debug for OwnDevice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "OwnDevice({} bytes)", self.0.len())
+    }
+}
 
 /// Loaded Widevine CDM client.
 pub struct WidevineCdm {
@@ -159,7 +212,8 @@ pub fn cdm_endpoint(allowed: Option<&str>) -> Result<&str> {
         None | Some("") => Err(AudibleError::CdmServiceNotAllowed),
         Some("off") => Err(AudibleError::Widevine(
             "this account has no Widevine CDM (.wvd) and output.widevine_cdm_provider is off; \
-             set output.widevine_cdm or turn the provider on in Settings → Files and names"
+             save your own file as the Audible plugin's widevine_device setting, or turn the \
+             provider on in Settings → Files and names"
                 .into(),
         )),
         Some("default") => Ok(DEFAULT_WIDEVINE_CDM_PROVIDER),
@@ -175,7 +229,7 @@ pub fn cdm_endpoint(allowed: Option<&str>) -> Result<&str> {
 ///
 /// # Arguments
 ///
-/// * `configured` - `output.widevine_cdm`, already absolute.
+/// * `own` - The operator's own device file, when the setting holds one.
 /// * `account` - The account's credentials; remembers a provisioned device.
 /// * `provider_url` - The service the owner allowed ([`cdm_endpoint`]).
 ///
@@ -185,17 +239,17 @@ pub fn cdm_endpoint(allowed: Option<&str>) -> Result<&str> {
 ///
 /// # Errors
 ///
-/// Returns [`AudibleError::Widevine`] when the configured file does not
+/// Returns [`AudibleError::Widevine`] when the operator's own file does not
 /// load, or when the account has no usable device and provisioning is off or
 /// fails, and [`AudibleError::CdmServiceNotAllowed`] when the owner has not
 /// allowed it.
 pub(crate) async fn ensure_widevine_cdm(
-    configured: Option<&Path>,
+    own: Option<&OwnDevice>,
     account: &AccountCdm<'_>,
     provider_url: Option<&str>,
 ) -> Result<(WidevineCdm, CdmOrigin)> {
-    if let Some(path) = configured {
-        return Ok((load_configured(path).await?, CdmOrigin::Configured));
+    if let Some(own) = own {
+        return Ok((own.load()?, CdmOrigin::Configured));
     }
     if let Some(cdm) = account.stored() {
         return Ok((cdm, CdmOrigin::Account));
@@ -208,23 +262,6 @@ pub(crate) async fn ensure_widevine_cdm(
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some(wvd);
     Ok((cdm, CdmOrigin::Provisioned))
-}
-
-/// Reads and loads the operator's own device file.
-///
-/// # Errors
-///
-/// Returns [`AudibleError::Widevine`] naming the setting when the file does
-/// not read or load.
-async fn load_configured(path: &Path) -> Result<WidevineCdm> {
-    let shown = path.display();
-    let bytes = tokio::fs::read(path).await.map_err(|err| {
-        AudibleError::Widevine(format!(
-            "the Audible plugin cannot read output.widevine_cdm ({shown}): {err}"
-        ))
-    })?;
-    load_wvd(&bytes)
-        .map_err(|err| AudibleError::Widevine(format!("output.widevine_cdm ({shown}): {err}")))
 }
 
 /// The device this process provisioned for the account's registration at
@@ -402,9 +439,9 @@ pub(crate) mod tests {
     }
 
     /// The error text of a refused [`ensure_widevine_cdm`].
-    async fn refusal(configured: Option<&Path>, creds: &Value, provider: &str) -> String {
+    async fn refusal(own: Option<&OwnDevice>, creds: &Value, provider: &str) -> String {
         let account = AccountCdm::new(creds);
-        let err = ensure_widevine_cdm(configured, &account, Some(provider))
+        let err = ensure_widevine_cdm(own, &account, Some(provider))
             .await
             .err()
             .expect("no CDM");
@@ -485,25 +522,45 @@ pub(crate) mod tests {
     async fn the_operators_own_file_wins_and_never_falls_back() {
         let server = provider_answering(ResponseTemplate::new(500), 0).await;
         let creds = credentials("SERIAL-OWN");
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("own.wvd");
+        let own = |text: &str| OwnDevice::from_secrets(&json!({ OWN_DEVICE_SETTING: text }));
 
-        let missing = refusal(Some(&path), &creds, &server.uri()).await;
-        assert!(
-            missing.contains("cannot read output.widevine_cdm"),
-            "{missing}"
-        );
-        std::fs::write(&path, b"WVD").unwrap();
-        let broken = refusal(Some(&path), &creds, &server.uri()).await;
-        assert!(broken.contains("output.widevine_cdm"), "{broken}");
+        for broken in ["own.wvd", &STANDARD.encode(b"WVD")] {
+            let err = refusal(own(broken).as_ref(), &creds, &server.uri()).await;
+            assert!(err.contains(OWN_DEVICE_SETTING), "{err}");
+            assert!(!err.contains(broken), "{err}");
+        }
 
-        std::fs::write(&path, DEVICE_FILE).unwrap();
-        let account = AccountCdm::new(&creds);
-        let (_, origin) = ensure_widevine_cdm(Some(&path), &account, Some(&server.uri()))
-            .await
-            .unwrap();
-        assert_eq!(origin, CdmOrigin::Configured);
-        assert!(account.provisioned().is_none());
+        // As a tool that wraps its lines writes it.
+        let encoded = STANDARD.encode(DEVICE_FILE);
+        let (first, rest) = encoded.split_at(76);
+        for text in [encoded.clone(), format!("{first}\r\n{rest}\n")] {
+            let own = own(&text);
+            let account = AccountCdm::new(&creds);
+            // Neither the service nor the owner is asked, whatever is allowed.
+            for provider in [Some(server.uri()), None] {
+                let (_, origin) = ensure_widevine_cdm(own.as_ref(), &account, provider.as_deref())
+                    .await
+                    .unwrap();
+                assert_eq!(origin, CdmOrigin::Configured);
+            }
+            assert!(account.provisioned().is_none());
+            assert_eq!(
+                format!("{:?}", own.unwrap()),
+                format!("OwnDevice({} bytes)", text.len())
+            );
+        }
+    }
+
+    #[test]
+    fn an_unset_or_blank_setting_is_no_device() {
+        for secrets in [
+            Value::Null,
+            json!({}),
+            json!({ OWN_DEVICE_SETTING: " \n" }),
+            json!({ OWN_DEVICE_SETTING: 7 }),
+        ] {
+            assert_eq!(OwnDevice::from_secrets(&secrets), None);
+        }
     }
 
     #[tokio::test]

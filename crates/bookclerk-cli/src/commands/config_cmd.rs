@@ -7,9 +7,9 @@ use bookclerk_config::{
 };
 use bookclerk_control_plane::{
     bootstrap_control_plane, is_cache_setting_key, is_output_setting_key, load_branch_enrollment,
-    load_cache_settings, load_events, load_output, portable_output_seed, replace_events,
-    replace_output, set_branch_enrollment_enabled, update_cache_settings, ConfigActor,
-    EventsReplace, EventsSettingsV1, OutputReplace, OutputSettingsV1, OUTPUT_SETTING_KEYS,
+    load_cache_settings, load_events, load_output, replace_events, replace_output,
+    set_branch_enrollment_enabled, update_cache_settings, ConfigActor, EventsReplace,
+    EventsSettingsV1, OutputReplace, OutputSettingsV1, OUTPUT_SETTING_KEYS,
 };
 use bookclerk_library::{
     export_master_key, import_master_key, inspect_master_key, master_key_envelope,
@@ -189,16 +189,14 @@ pub async fn run(
         ConfigCommand::Get { key, bare } => {
             if bare {
                 // `output.*` reads the database document, like `config get`.
-                let output = match bare_output_body(
-                    load_output_for_show(config).await,
-                    &portable_output_seed(&config.output, &config.paths().files_dir),
-                ) {
-                    Ok(body) => Some(body),
-                    Err(err) => {
-                        eprintln!("output.* omitted: {}", safe_events_load_error(&err));
-                        None
-                    }
-                };
+                let output =
+                    match bare_output_body(load_output_for_show(config).await, &config.output) {
+                        Ok(body) => Some(body),
+                        Err(err) => {
+                            eprintln!("output.* omitted: {}", safe_events_load_error(&err));
+                            None
+                        }
+                    };
                 for (classic, dotted) in classic_key_aliases() {
                     let value = if is_output_setting_key(dotted) {
                         output.as_ref().and_then(|body| body.get(dotted))
@@ -619,9 +617,7 @@ async fn run_template(command: TemplateCommand, config: &Config) -> anyhow::Resu
             let mut overlaid = config.clone();
             match load_output(&store).await {
                 Ok(doc) => {
-                    let files_dir = overlaid.paths.as_ref().map(|p| p.files_dir.clone());
-                    doc.body
-                        .apply_to(&mut overlaid.output, files_dir.as_deref());
+                    doc.body.apply_to(&mut overlaid.output);
                 }
                 Err(bookclerk_library::LibraryError::NotFound(_)) => {}
                 Err(err) => return Err(err.into()),
@@ -1185,10 +1181,9 @@ async fn print_output_authority(config: &Config) {
             println!("output.authority = transitional");
             let detail = safe_events_load_error(&err);
             println!("output.source = config.toml / environment ({detail})");
-            let seed = portable_output_seed(&config.output, &config.paths().files_dir);
             // What the first enrollment will store: an out-of-range value
             // shows its default, marked.
-            let (seed, replaced) = OutputSettingsV1::from_seed_lenient(&seed);
+            let (seed, replaced) = OutputSettingsV1::from_seed_lenient(&config.output);
             for key in OUTPUT_SETTING_KEYS {
                 let value = seed.get(key).unwrap_or_default();
                 if replaced

@@ -122,8 +122,6 @@ pub struct OutputConfig {
     pub widevine: bool,
     /// Prefer xHE-AAC on the Widevine path when offered.
     pub xhe_aac: bool,
-    /// Optional local Widevine `.wvd` path (absolute or relative to `BOOKCLERK_FILES_DIR`).
-    pub widevine_cdm: Option<PathBuf>,
     /// Remote L3 CDM provider. `None` uses classic Libation AudibleCdm; empty/`off` disables.
     /// Asked only for accounts whose owner allowed it.
     pub widevine_cdm_provider: Option<String>,
@@ -213,7 +211,6 @@ impl Default for OutputConfig {
             languages: Vec::new(),
             widevine: false,
             xhe_aac: false,
-            widevine_cdm: None,
             widevine_cdm_provider: None,
             naming_profile: NamingProfile::default(),
             folder_template: None,

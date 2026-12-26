@@ -2853,7 +2853,7 @@ async fn warn_about_copy_rules(store: &LibraryStore, filter: &bookclerk_config::
         return;
     };
     let mut config = bookclerk_config::OutputConfig::default();
-    output.body.apply_to(&mut config, None);
+    output.body.apply_to(&mut config);
     let copies = config.copies_to_make();
     for warning in copy_rule_warnings(filter, &copies) {
         eprintln!("warning: {warning}");
