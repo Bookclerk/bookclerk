@@ -32,6 +32,9 @@ CREATE TABLE links (
   -- did. A waiting link holds a place, so the limit counts it and /forget
   -- deletes it, but nothing is sent to the library because of it.
   waits_until INTEGER NOT NULL DEFAULT 0,
+  -- Random id of the request it waits for, which tells the library's answer
+  -- to it from the answer to one before; null until the library is asked.
+  request_id TEXT,
   PRIMARY KEY (user_id, library_id)
 ) STRICT;
 

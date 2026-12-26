@@ -3481,6 +3481,12 @@ The tests and corpora live in `tools/discord/` (see the
   - Corpus: `corpus/credential/`.
   - Oracle: fixed offsets into the text, with base64url checked by counting
     bits.
+- **Discord's signature** (`isFromDiscord` in `signature.ts`). It decides
+  from two headers and the raw body whether Discord sent a request.
+  - Corpus: `corpus/signature/`. A seed's name says whether it is accepted.
+  - Oracle: signing the same timestamp and body again. A request is accepted
+    exactly when the timestamp is 1 to 12 digits within five minutes of now
+    and the signature is the one that signing gives.
 - **Interaction** (`parseInteraction` in `interactions.ts`). It reads a
   body Discord signed.
   - Corpus: `corpus/interaction/`.

@@ -58,13 +58,13 @@ export interface Pairing {
   readonly blockedUntil: number;
 }
 
-/** What became of a request to pair once its library agreed. */
-export type PairOutcome =
-  /** The server is paired. */
-  | "paired"
-  /** A newer request for the same library took its place. */
+/** What became of a request to link or pair once its library agreed. */
+export type Outcome =
+  /** Linked or paired. */
+  | "done"
+  /** A newer request with the same library took its place. */
   | "replaced"
-  /** It was ended while the library decided, or another library has the server. */
+  /** It was ended while the library decided, or another library was faster. */
   | "ended";
 
 /** Reads and writes routing rows. */
@@ -305,18 +305,48 @@ export class Routing {
   }
 
   /**
-   * Completes a link that {@link reserveLink} holds a place for.
+   * Names the request that a place held by {@link reserveLink} waits for. It
+   * replaces the request before.
    *
    * @param user - Discord user id.
    * @param library - Library id.
-   * @returns False when the link was ended while the library decided.
+   * @returns The request's id.
    */
-  async link(user: string, library: string): Promise<boolean> {
-    const { meta } = await this.#db
-      .prepare("UPDATE links SET waits_until = 0 WHERE user_id = ? AND library_id = ?")
-      .bind(user, library)
+  async requestLink(user: string, library: string): Promise<string> {
+    const id = crypto.randomUUID();
+    await this.#db
+      .prepare(
+        `UPDATE links SET request_id = ?
+         WHERE user_id = ? AND library_id = ? AND waits_until > 0`,
+      )
+      .bind(id, user, library)
       .run();
-    return meta.changes === 1;
+    return id;
+  }
+
+  /**
+   * Completes a request of {@link requestLink}. A link that is there already
+   * counts as done.
+   *
+   * @param user - Discord user id.
+   * @param library - Library id.
+   * @param request - The request's id.
+   * @returns What became of it.
+   */
+  async link(user: string, library: string, request: string): Promise<Outcome> {
+    const [linked, row] = await this.#db.batch([
+      this.#db
+        .prepare(
+          `UPDATE links SET waits_until = 0, request_id = NULL
+           WHERE user_id = ? AND library_id = ? AND (waits_until = 0 OR request_id = ?)`,
+        )
+        .bind(user, library, request),
+      this.#db
+        .prepare("SELECT 1 FROM links WHERE user_id = ? AND library_id = ?")
+        .bind(user, library),
+    ]);
+    if (linked?.meta.changes === 1) return "done";
+    return row !== undefined && row.results.length > 0 ? "replaced" : "ended";
   }
 
   /**
@@ -422,7 +452,7 @@ export class Routing {
    * @param request - The request's id.
    * @returns What became of it.
    */
-  async pair(guild: string, library: string, request: string): Promise<PairOutcome> {
+  async pair(guild: string, library: string, request: string): Promise<Outcome> {
     const [paired, , newer] = await this.#db.batch([
       this.#db
         .prepare(
@@ -445,7 +475,7 @@ export class Routing {
         )
         .bind(guild, library),
     ]);
-    if (paired?.meta.changes === 1) return "paired";
+    if (paired?.meta.changes === 1) return "done";
     return newer !== undefined && newer.results.length > 0 ? "replaced" : "ended";
   }
 

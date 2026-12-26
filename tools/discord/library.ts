@@ -64,7 +64,7 @@ export interface Asked {
   readonly user: string;
   /** The question. */
   readonly question: Question;
-  /** For a pairing, the id of the waiting request it settles. */
+  /** For a link or a pairing, the id of the waiting request it settles. */
   readonly request?: string;
 }
 
@@ -334,18 +334,22 @@ export class LibrarySocket extends DurableObject<Env> {
         return answer.kind === "books"
           ? booksMessage(question.kind, name, answer)
           : refusedMessage("failed");
-      case "link":
-        if (answer.kind !== "done") return refusedMessage("failed");
-        if (await routing.link(user, id)) return linkedMessage("patron", name);
+      case "link": {
+        if (answer.kind !== "done" || waiting.request === undefined)
+          return refusedMessage("failed");
+        const outcome = await routing.link(user, id, waiting.request);
+        if (outcome === "done") return linkedMessage("patron", name);
+        if (outcome === "replaced") return message(TEXT.replaced);
         // They ended it while the library decided: it must not think it holds.
         await this.tell(id, { type: "unlinked", user });
         return message(TEXT.cancelled);
+      }
       case "pair": {
         if (answer.kind !== "done" || waiting.request === undefined)
           return refusedMessage("failed");
         const { guild } = question;
         const outcome = await routing.pair(guild, id, waiting.request);
-        if (outcome === "paired") return linkedMessage("server", name);
+        if (outcome === "done") return linkedMessage("server", name);
         if (outcome === "replaced") return message(TEXT.replaced);
         const current = (await routing.pairing(guild))?.library;
         // Another library got there first, or the server was unpaired while

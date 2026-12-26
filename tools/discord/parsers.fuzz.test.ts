@@ -13,7 +13,9 @@ import { MAX_AUTHORS, MAX_BOOKS, MAX_FRAME, MAX_TEXT, parseFrame } from "./frame
 import { CODE_LENGTH, normalizeCode, parseInteraction } from "./interactions.ts";
 import { MAX_LIBRARY_NAME, parseCredential, parseRegistration } from "./library-key.ts";
 import { addedMessage, booksMessage, MAX_CONTENT, plain } from "./render.ts";
-import { mutate, rng, seeds } from "./test-support/fuzz.ts";
+import { isFromDiscord, MAX_SKEW_SECONDS } from "./signature.ts";
+import { PUBLIC_KEY, sign } from "./test-support/bot.ts";
+import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 
 /** Mutated inputs per target. */
 const ROUNDS = 20_000;
@@ -455,5 +457,99 @@ describe("Discord's replies", () => {
       assert.equal(readOutcome(400, text), "failed");
       return gone;
     });
+  });
+});
+
+describe("Discord's signature", () => {
+  /** The clock, which the corpus was signed for. */
+  const NOW = 1_798_300_000;
+
+  /** Mutated requests; each one is signed and checked. */
+  const SIGNED_ROUNDS = 4_000;
+
+  /**
+   * The verdict of the code under test.
+   *
+   * @param key - Public key.
+   * @param timestamp - The timestamp header.
+   * @param signature - The signature header.
+   * @param body - The body.
+   * @returns Whether it was accepted.
+   */
+  function verdict(
+    key: string,
+    timestamp: string,
+    signature: string,
+    body: string,
+  ): Promise<boolean> {
+    const bytes = new TextEncoder().encode(body);
+    return isFromDiscord(key, { signature, timestamp }, bytes, NOW * 1000);
+  }
+
+  /**
+   * What the verdict must be. An Ed25519 signature is a function of the key
+   * and the message, so signing again tells the one that is right without
+   * verifying any.
+   *
+   * @param timestamp - The timestamp header.
+   * @param signature - The signature header.
+   * @param body - The body.
+   * @returns Whether to accept it.
+   */
+  async function oracle(timestamp: string, signature: string, body: string): Promise<boolean> {
+    if (timestamp.length < 1 || timestamp.length > 12) return false;
+    let seconds = 0;
+    for (const ch of timestamp) {
+      const digit = "0123456789".indexOf(ch);
+      if (digit < 0) return false;
+      seconds = seconds * 10 + digit;
+    }
+    if (seconds < NOW - MAX_SKEW_SECONDS || seconds > NOW + MAX_SKEW_SECONDS) return false;
+    const right = (await sign(body, timestamp))["X-Signature-Ed25519"] ?? "";
+    // ASCII only: other characters also become a hex digit in lower case.
+    const digits = signature.replaceAll(/[A-F]/g, (ch) => ch.toLowerCase());
+    return digits === right;
+  }
+
+  it("judges every seed as its name says", async () => {
+    for (const [name, text] of seeds("signature")) {
+      const { key, timestamp, signature, body } = JSON.parse(text) as Record<string, string>;
+      const accepted = await verdict(key ?? "", timestamp ?? "", signature ?? "", body ?? "");
+      assert.equal(accepted, name.startsWith("accept_"), name);
+    }
+  });
+
+  it("accepts exactly a recent timestamp with the one right signature", async () => {
+    const corpus = seeds("signature").map(
+      ([, text]) => JSON.parse(text) as Record<"timestamp" | "body", string>,
+    );
+    const rand = rng(0x516e);
+    const parts = ["0", "1", "9", "a", "F", "+", "-", ".", " ", "e3", "00"];
+    const seen = { accepted: 0, late: 0, forged: 0 };
+    for (let i = 0; i < SIGNED_ROUNDS; i++) {
+      let { timestamp, body } = choose(rand, corpus);
+      // Signed after these changes, so only the timestamp can be wrong.
+      if (rand() < 0.5) timestamp = String(NOW + Math.floor((rand() - 0.5) * 3 * MAX_SKEW_SECONDS));
+      if (rand() < 0.2) timestamp = mutate(rand, timestamp, parts);
+      if (rand() < 0.5) body = mutate(rand, body, parts);
+      let signature = (await sign(body, timestamp))["X-Signature-Ed25519"] ?? "";
+      const honest = signature;
+      // Changed after it was signed.
+      const change = rand();
+      if (change < 0.15) signature = mutate(rand, signature, parts);
+      else if (change < 0.3) timestamp = mutate(rand, timestamp, parts);
+      else if (change < 0.45) body = mutate(rand, body, parts);
+      else if (change < 0.55) signature = signature.toUpperCase();
+      // A digit moved between the timestamp and the body signs the same.
+      else if (change < 0.6)
+        [timestamp, body] = [timestamp.slice(0, -1), timestamp.slice(-1) + body];
+      const expected = await oracle(timestamp, signature, body);
+      const input = JSON.stringify({ timestamp, signature, body });
+      assert.equal(await verdict(PUBLIC_KEY, timestamp, signature, body), expected, input);
+      if (expected) seen.accepted += 1;
+      else if (signature === honest) seen.late += 1;
+      else seen.forged += 1;
+    }
+    assert.ok(seen.accepted > 0 && seen.late > 0 && seen.forged > 0, JSON.stringify(seen));
   });
 });

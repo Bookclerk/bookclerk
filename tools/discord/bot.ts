@@ -87,7 +87,7 @@ function objectOf(env: Env, id: string): DurableObjectStub<LibrarySocket> {
  * @param origin - Who asked.
  * @param library - Library id.
  * @param question - The question.
- * @param request - For a pairing, the id of the waiting request.
+ * @param request - For a link or a pairing, the id of the waiting request.
  */
 async function ask(
   context: Context,
@@ -221,7 +221,7 @@ async function confirm(
   const request =
     origin.server !== undefined && question.kind === "pair"
       ? await routing.requestPair(question.guild, library, origin.server.channel)
-      : undefined;
+      : await routing.requestLink(origin.user.id, library);
   context.later(ask(context, origin, library, question, request));
   return { type: RESPONSE.deferredUpdate };
 }

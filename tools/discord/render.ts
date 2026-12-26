@@ -233,7 +233,7 @@ export const TEXT = {
   whichLibrary: "No linked library has that name or number. `/libraries` lists yours.",
   forgotten: "Done. The bot has deleted everything it kept about you.",
   cancelled: "Nothing was changed.",
-  replaced: "Nothing was changed: a newer code was confirmed for this server.",
+  replaced: "Nothing was changed: a newer code was confirmed.",
   offline: "That library is offline right now. Try again later.",
   silent: "That library did not answer. Try again later.",
   busy: "That library is busy. Try again in a moment.",

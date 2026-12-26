@@ -379,7 +379,7 @@ export async function pair(
   channel: string,
 ): Promise<boolean> {
   const request = await routing.requestPair(guild, library, channel);
-  return (await routing.pair(guild, library, request)) === "paired";
+  return (await routing.pair(guild, library, request)) === "done";
 }
 
 /**
@@ -391,7 +391,7 @@ export async function pair(
  */
 export async function link(routing: Routing, user: string, library: string): Promise<void> {
   await routing.reserveLink(user, library);
-  await routing.link(user, library);
+  await routing.link(user, library, await routing.requestLink(user, library));
 }
 
 /**

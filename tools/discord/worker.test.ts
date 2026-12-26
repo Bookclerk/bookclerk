@@ -306,6 +306,24 @@ describe("linking", () => {
     assert.deepEqual(await routing.librariesOf(ID.user), []);
   });
 
+  it("links by the answer to the newest code only", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    const press = async (): Promise<Record<string, unknown>> => {
+      await interact(3, { custom_id: await typeCode(library, "link") });
+      return library.next();
+    };
+    const older = await press();
+    await type("forget");
+    assert.deepEqual(await library.next(), { type: "unlinked", user: ID.user });
+    const newer = await press();
+    library.send({ type: "answer", nonce: older["nonce"], answer: { kind: "done" } });
+    assert.equal((await sent()).body.content, TEXT.replaced);
+    const refused = { kind: "refused", reason: "expired" };
+    library.send({ type: "answer", nonce: newer["nonce"], answer: refused });
+    await sent();
+    assert.deepEqual(await routing.librariesOf(ID.user), []);
+  });
+
   it("does not link by an answer past its time, also before the alarm ran", async () => {
     const library = await (await FakeLibrary.register()).connect();
     await interact(3, { custom_id: await typeCode(library, "link") });

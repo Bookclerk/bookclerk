@@ -115,8 +115,8 @@ describe("Routing", () => {
     assert.equal((await routing.librariesOf(ID.user)).length, MAX_LINKS - 1);
     now += RESERVE_MS;
     assert.equal(await routing.reserveLink(ID.user, "b"), true);
-    assert.equal(await routing.link(ID.user, "a"), false);
-    assert.equal(await routing.link(ID.user, "b"), true);
+    assert.equal(await routing.link(ID.user, "a", "r"), "ended");
+    await link(routing, ID.user, "b");
     // One that is linked stays linked while it is asked for again.
     assert.equal(await routing.reserveLink(ID.user, "b"), true);
     now += RESERVE_MS;
@@ -126,9 +126,18 @@ describe("Routing", () => {
 
   it("forgets a link that still waits", async () => {
     await routing.reserveLink(ID.user, "a");
+    const older = await routing.requestLink(ID.user, "a");
     assert.deepEqual(await routing.forget(ID.user), ["a"]);
-    assert.equal(await routing.link(ID.user, "a"), false);
+    assert.equal(await routing.link(ID.user, "a", older), "ended");
+    // The answer to the forgotten request does not settle a newer one.
+    await routing.reserveLink(ID.user, "a");
+    assert.equal(await routing.link(ID.user, "a", older), "replaced");
+    const newer = await routing.requestLink(ID.user, "a");
+    assert.equal(await routing.link(ID.user, "a", older), "replaced");
     assert.deepEqual(await routing.librariesOf(ID.user), []);
+    assert.equal(await routing.link(ID.user, "a", newer), "done");
+    assert.equal((await routing.librariesOf(ID.user)).length, 1);
+    await routing.forget(ID.user);
     await routing.reserveLink(ID.user, "a");
     now += RESERVE_MS;
     await routing.purge();
@@ -164,7 +173,7 @@ describe("Routing", () => {
     const newer = await routing.requestPair(ID.guild, "a", "c2");
     assert.equal(await routing.pair(ID.guild, "a", older), "replaced");
     assert.equal(await routing.pairing(ID.guild), undefined);
-    assert.equal(await routing.pair(ID.guild, "a", newer), "paired");
+    assert.equal(await routing.pair(ID.guild, "a", newer), "done");
     assert.equal(await routing.pair(ID.guild, "a", older), "replaced");
     assert.equal((await routing.pairing(ID.guild))?.channel, "c2");
   });
