@@ -1086,6 +1086,13 @@ input_from = "store"
 side = "guest"
 artifacts = ["bookclerk"]
 
+[targets.widevine_device]
+crate = "bookclerk-plugin-source-audible"
+boundary = "A Widevine device file (.wvd) as the provisioning service answers it, which is sealed with the account and used for its later Widevine downloads"
+input_from = "third-party service"
+side = "guest"
+artifacts = ["bookclerk"]
+
 [targets.audible_catalog]
 crate = "bookclerk-audible-catalog"
 boundary = "Audible public catalog answers: search results and a title's similar titles"

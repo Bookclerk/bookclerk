@@ -3609,8 +3609,12 @@ struct FetchOptions {
   xheAac @1 :Bool;
   # Local Widevine `.wvd` path granted to the guest.
   widevineCdmPath @2 :Text $optional;
-  # Remote L3 CDM provider URL; empty means the classic default, `off`
-  # disables remote provisioning.
+  # The outside service that may hand out a Widevine device file for this
+  # account: `default` for the one the plugin knows, or the service's URL.
+  # Sent only once the account's owner allowed that service. Empty means they
+  # have not: send nothing to any service, and when the download needs a file
+  # fail with `forbidden` and `details.reason = "cdm_service_not_allowed"`;
+  # the host then asks the owner. `off` means the operator turned it off.
   widevineCdmProvider @3 :Text $optional;
   # When true, download a cover image alongside audio.
   downloadCover @4 :Bool;

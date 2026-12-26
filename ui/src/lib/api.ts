@@ -681,6 +681,11 @@ export interface PortalConnection {
   pace: PortalPace;
   /** The patron's own state that syncs with this account; absent when its store syncs none. */
   personal_sync?: PortalPersonalSync;
+  /**
+   * Whether an outside service may be asked for a Widevine device file;
+   * absent until a download from the account needed one.
+   */
+  widevine_device?: PortalWidevineDevice;
 }
 
 /** `GET /api/portal/connections`. */
@@ -702,6 +707,16 @@ export interface PortalScan {
   checked_at?: string | null;
   /** Titles the library holds through the account. */
   title_count: number;
+}
+
+/** Whether an outside service may be asked for a Widevine device file with a store account. */
+export interface PortalWidevineDevice {
+  /** Id of this question, sent back with the answer; new when the service changes. */
+  question: string;
+  /** `asked` until the account's owner answers; nothing is sent unless `allowed`. */
+  answer: "asked" | "allowed" | "refused";
+  /** Host of a service the administrator chose; absent for the store plugin's own. */
+  service_host?: string;
 }
 
 /** A personal-state field a store syncs. */
@@ -4546,6 +4561,34 @@ export async function portalSetConnectionScan(
     },
   );
   return parseJson<PortalScan>(res);
+}
+
+/**
+ * Answers whether an outside service may be asked for a Widevine device file
+ * with one of the caller's store accounts.
+ *
+ * @param source - Source id or PluginKey from {@link portalConnections}.
+ * @param accountId - Store account id from {@link portalConnections}.
+ * @param question - The {@link PortalWidevineDevice.question} the owner saw.
+ * @param enabled - Whether the service may be asked.
+ * @returns The question as it now stands.
+ */
+export async function portalSetWidevineDevice(
+  source: string,
+  accountId: string,
+  question: string,
+  enabled: boolean,
+): Promise<PortalWidevineDevice> {
+  const res = await fetch(
+    `/api/portal/sources/${encodeURIComponent(source)}/connections/${encodeURIComponent(accountId)}/widevine-device?question=${encodeURIComponent(question)}`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    },
+  );
+  return parseJson<PortalWidevineDevice>(res);
 }
 
 /**

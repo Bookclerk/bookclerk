@@ -290,6 +290,15 @@ pub async fn revoke_account_link(
         ),
         forget_keeper("account_credential_revisions"),
         forget_keeper("account_shares"),
+        // The answer was this owner's; whoever links the account next is
+        // asked again.
+        batch::exec(
+            &format!(
+                "DELETE FROM account_cdm_consent \
+                 WHERE plugin_key = ? AND account_id = ? AND {LINKED}"
+            ),
+            with_linked(vec![text(plugin_key), text(account_id)]),
+        ),
     ]);
     let unlink_index = statements.len();
     statements.push(batch::exec(

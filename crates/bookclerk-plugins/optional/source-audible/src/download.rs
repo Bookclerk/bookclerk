@@ -8,10 +8,11 @@ use audible_rs::downloader::{self, Quality};
 use audible_rs::models::content::DownloadLicense;
 use serde::{Deserialize, Serialize};
 
+use crate::cdm::{ensure_widevine_cdm, AccountCdm};
 use crate::drm::join_cache_component;
 use crate::error::{AudibleError, Result};
 use crate::options::{Bitrate, DownloadOptions};
-use crate::widevine::{ensure_widevine_cdm, fetch_widevine_download};
+use crate::widevine::fetch_widevine_download;
 
 /// Authenticated Audible client bound to one account.
 ///
@@ -252,20 +253,25 @@ pub async fn download_licensed_audio(
 ///
 /// Strategy:
 /// - If `options.widevine`: Widevine first (CDM required unless Mpeg fallback).
-/// - Else try Adrm; on 000307 automatically fall back to Widevine when a CDM is available.
+/// - Else try Adrm; on 000307 automatically fall back to Widevine.
+///
+/// The Widevine path takes its CDM from [`ensure_widevine_cdm`], which
+/// provisions one when the account has none. `account_cdm` then holds it for
+/// the caller to hand back.
 ///
 /// # Errors
 ///
 /// Returns an error when the operation fails.
 pub async fn fetch_and_download_with_client(
     account_client: AccountClient,
-    files_dir: &Path,
+    account_cdm: &AccountCdm<'_>,
     asin: &str,
     options: &DownloadOptions,
     cache_dir: &Path,
 ) -> Result<(AccountClient, EncryptedDownload, LicenseSummary)> {
     if options.widevine {
-        return fetch_via_widevine(account_client, asin, options, cache_dir, files_dir, true).await;
+        return fetch_via_widevine(account_client, account_cdm, asin, options, cache_dir, true)
+            .await;
     }
 
     match request_content_license(
@@ -319,7 +325,7 @@ pub async fn fetch_and_download_with_client(
                 asin,
                 "Adrm unavailable (000307); falling back to Widevine/CENC"
             );
-            fetch_via_widevine(account_client, asin, options, cache_dir, files_dir, false).await
+            fetch_via_widevine(account_client, account_cdm, asin, options, cache_dir, false).await
         }
         Err(err) => Err(err),
     }
@@ -328,22 +334,21 @@ pub async fn fetch_and_download_with_client(
 /// Downloads via Widevine L3 after ensuring a CDM, returning the encrypted payload and license summary.
 async fn fetch_via_widevine(
     account_client: AccountClient,
+    account_cdm: &AccountCdm<'_>,
     asin: &str,
     options: &DownloadOptions,
     cache_dir: &Path,
-    files_dir: &Path,
     forced: bool,
 ) -> Result<(AccountClient, EncryptedDownload, LicenseSummary)> {
-    let (cdm, cdm_path) = ensure_widevine_cdm(
-        files_dir,
+    let (cdm, origin) = ensure_widevine_cdm(
         options.widevine_cdm.as_deref(),
-        None,
+        account_cdm,
         options.widevine_cdm_provider.as_deref(),
     )
     .await?;
     tracing::info!(
         asin,
-        cdm = %cdm_path.display(),
+        cdm_origin = ?origin,
         forced,
         xhe = options.xhe_aac,
         "starting Widevine acquire path"

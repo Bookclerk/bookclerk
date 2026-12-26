@@ -1953,6 +1953,22 @@ A single-keeper storefront (see
 2. **`refreshCredentials`.** Only the keeper calls it, on a schedule of its
    own as well as before its calls.
 
+#### Widevine device services
+
+A storefront that needs a Widevine device file may get one from an outside
+service only when `fetch.widevineCdmProvider` names it on `fetchTitle`:
+`default` for the service the plugin knows, or a URL. The host sends it once
+the account's owner has allowed that service.
+
+- **Empty.** The owner has not allowed one. Send nothing to any service, and
+  if the download needs a file, fail with `forbidden` and
+  `details.reason = "cdm_service_not_allowed"`
+  (`PluginError::cdm_service_not_allowed` in Rust). The host then asks the
+  owner on the Accounts page.
+- **`off`.** The operator turned the service off. Fail without that reason.
+
+`qualityOffers` never names a service.
+
 #### Catalog search capabilities
 
 Discover's catalog search merges every storefront's `searchCatalog` hits

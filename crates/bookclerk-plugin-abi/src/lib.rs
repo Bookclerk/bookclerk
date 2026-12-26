@@ -188,7 +188,10 @@ pub use db_handles::{
 pub use db_locks::TxnLockName;
 pub use db_notify::{DbCommitNotice, DbNotifications, DbSubscriptionId, SubscriptionChannel};
 pub use db_value::{db_type_from_declared, normalize_db_value_for_column, DbType, DbValue};
-pub use error::{LimitExceeded, PluginError, PluginErrorCode, Result, REFRESH_KEPT_ELSEWHERE};
+pub use error::{
+    LimitExceeded, PluginError, PluginErrorCode, Result, CDM_SERVICE_NOT_ALLOWED,
+    REFRESH_KEPT_ELSEWHERE,
+};
 pub use event_read::{
     is_cursor_event_id, parse_event_read_json, validate_event_read_request, EventCursor,
     EventReadPage, EventReadQuery, EventReadRequest, EventReadStart, MAX_CURSOR_CREATED_AT_BYTES,

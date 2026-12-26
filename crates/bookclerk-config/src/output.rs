@@ -118,13 +118,14 @@ pub struct OutputConfig {
     /// [`crate::MAX_OUTPUT_LANGUAGES`]. Empty (the default) keeps every
     /// language.
     pub languages: Vec<crate::OutputLanguage>,
-    /// Prefer Widevine/CENC (also enables Adrm→Widevine fallback; auto-provisions L3 CDM).
+    /// Prefer Widevine/CENC (also enables Adrm→Widevine fallback; the L3 CDM needs the account owner's permission).
     pub widevine: bool,
     /// Prefer xHE-AAC on the Widevine path when offered.
     pub xhe_aac: bool,
     /// Optional local Widevine `.wvd` path (absolute or relative to `BOOKCLERK_FILES_DIR`).
     pub widevine_cdm: Option<PathBuf>,
     /// Remote L3 CDM provider. `None` uses classic Libation AudibleCdm; empty/`off` disables.
+    /// Asked only for accounts whose owner allowed it.
     pub widevine_cdm_provider: Option<String>,
     /// Named path-template preset (`audiobookshelf` default, or `classic`).
     pub naming_profile: NamingProfile,
