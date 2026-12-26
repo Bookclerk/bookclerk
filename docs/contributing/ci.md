@@ -787,6 +787,7 @@ paths):
 | `tools/demo/**` and the files the demo copies | The hosted demo Worker's tests (`demo_test`) |
 | `tools/catalog/**` | The global catalog Worker's tests (`catalog_test`) |
 | `tools/link/**` | The sign-in relay Worker's tests (`link_test`) |
+| `tools/discord/**` | The Discord bot Worker's tests (`discord_test`) |
 | Markdown, TypeScript, JavaScript, JSON, YAML or CSS anywhere (not lockfiles) | Formatting and Markdown lint (`lint`), on top of whatever else the file selects |
 | `.prettierrc.json`, `.prettierignore`, `.markdownlint-cli2.jsonc`, `tools/lint/**` | Only `lint` |
 | Root `Cargo.toml` or `Cargo.lock` changes confined to workspace members (see below) | The members whose entries changed, as if their own manifests changed |
@@ -951,7 +952,7 @@ when a step matches no test. Name such tests `postgres_*`.
 | `macOS (sandbox, gateway, tray)` | Any of the three jobs above runs, outside a pull request other than a dependency bump | The macOS run of each of them, one step each; see [macOS job](#macos-job) |
 | `postgres 16/17/18` | An owning package's unit tests are affected | Only the owners' steps, on every supported major |
 | `windows cluster startup + identity` | A `[windows_cluster].paths` input changed, or the full suite; never on a pull request other than a dependency bump | See [Windows cluster](#windows-cluster-startup-and-identity) |
-| `website + collector Workers` | See [Workers](#website-and-collector-workers) | `site_test`, `site_audit`, `collector_test`, `demo_test`, `catalog_test`, `link_test`; no Rust toolchain |
+| `website + collector Workers` | See [Workers](#website-and-collector-workers) | `site_test`, `site_audit`, `collector_test`, `demo_test`, `catalog_test`, `link_test`, `discord_test`; no Rust toolchain |
 | `UI visual and accessibility` | A file under `ui/`, `tools/site/`, `tools/diagnostics-collector/` or `assets/brand/` changed, `SECURITY.md` or `crates/bookclerkd/openapi.json` changed, or the full suite | `ui_visual` in the pinned Playwright image; see [UI visual job](#ui-visual-job) |
 | `CI Gate` | Always | The stable required check (see the [contract](#plan--execution-contract)) |
 
@@ -1416,8 +1417,11 @@ The job's checks are selected by path, with no Rust toolchain:
 - **`link_test`**: `npm run typecheck` (strict `tsc --noEmit`),
   `npm run lint` (oxlint) and `npm test` in `tools/link`, the sign-in
   relay Worker. Selected by its folder.
+- **`discord_test`**: `npm run typecheck` (strict `tsc --noEmit`),
+  `npm run lint` (oxlint) and `npm test` in `tools/discord`, the Discord
+  bot Worker. Selected by its folder.
 
-The full suite runs all six.
+The full suite runs all seven.
 
 `npm test` is Vitest in every Worker, configured in each one's
 `vitest.config.ts` with up to two projects (the sign-in relay has only
@@ -1461,7 +1465,7 @@ These run outside `CI Gate`:
   same expiry, the root exceptions that the fuzz lockfile shares. The scan
   also flags deprecated packages. The Workers' `osv-scanner.toml`
   files (`tools/demo`, `tools/diagnostics-collector`, `tools/site`,
-  `tools/catalog`, `tools/link`) exempt
+  `tools/catalog`, `tools/link`, `tools/discord`) exempt
   `node-domexception`, which reaches them only through wrangler's
   Cloudflare SDK, with an `effectiveUntil` review date. The two
   TypeDoc packages (`ui/typedoc`, `packages/plugin-sdk/typedoc`) exempt
@@ -1715,7 +1719,7 @@ extra test run:
 | Area | Measured by | Tool |
 | --- | --- | --- |
 | `rust` | `test` (`rust_test`) | [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov), source-based LLVM coverage |
-| `site`, `collector`, `demo`, `catalog`, `link` | Workers (`site_test`, `collector_test`, `demo_test`, `catalog_test`, `link_test`) | Vitest V8 coverage (`npm run coverage`) |
+| `site`, `collector`, `demo`, `catalog`, `link`, `discord` | Workers (`site_test`, `collector_test`, `demo_test`, `catalog_test`, `link_test`, `discord_test`) | Vitest V8 coverage (`npm run coverage`) |
 | `python-sdk` | `fmt / clippy / docs` (`python_sdk`) | pytest-cov |
 | `workerd-guests` | `fmt / clippy / docs` (`workerd_guests`) | Node's test runner coverage (`node --test --experimental-test-coverage`) |
 
@@ -1974,7 +1978,7 @@ at least 1 KiB. That gives early notice before a Worker nears Cloudflare's
 script size limit.
 
 1. The `ui` check keeps `ui/dist` after its build. The Worker checks
-   (`site_audit`, `collector_test`, `demo_test`, `catalog_test`, `link_test`) bundle each Worker with
+   (`site_audit`, `collector_test`, `demo_test`, `catalog_test`, `link_test`, `discord_test`) bundle each Worker with
    `wrangler deploy --dry-run --outdir`, the same bundling a deploy does,
    without deploying or needing an account. Each lands in
    `$CI_BUNDLE_DIR/<bundle>/`, uploaded as a `bundle-*` artifact.
@@ -2285,7 +2289,7 @@ the budgets in
 [`scripts/worker_startup.toml`](../../scripts/worker_startup.toml).
 
 - **Pull requests:** each Worker check (`site_audit`, `collector_test`,
-  `demo_test`, `catalog_test`, `link_test`) bundles its Worker and runs `wrangler check startup` on it
+  `demo_test`, `catalog_test`, `link_test`, `discord_test`) bundles its Worker and runs `wrangler check startup` on it
   seven times. That profiles startup locally in workerd and needs no
   Cloudflare account, so forks get it too. The step summary shows each
   run's active CPU time and the median, and a median over the Worker's
@@ -2543,6 +2547,7 @@ With `SELECTIVE_CI=1`, a pull request should see these jobs after `plan`:
 | `tools/demo/**` only | Workers (`demo_test`), `fmt / clippy / docs` (`lint` only) | No Rust toolchain; `packaging/demo/**` selects nothing |
 | `tools/catalog/**` only | Workers (`catalog_test`), `fmt / clippy / docs` (`lint` only) | No Rust toolchain |
 | `tools/link/**` only | Workers (`link_test`), `fmt / clippy / docs` (`lint` only) | No Rust toolchain |
+| `tools/discord/**` only | Workers (`discord_test`), `fmt / clippy / docs` (`lint` only) | No Rust toolchain |
 | `README.md`, `AGENTS.md`, other top-level prose, `config/config.example.toml`, `scripts/tests/**` | `fmt / clippy / docs` (`lint` only) for Markdown and JSON | The plan job runs the planner and lint tests on every event |
 | `ui/**` only | `fmt / clippy / docs` (UI, UI API docs and `lint`) | No Rust toolchain checks |
 | `crates/bookclerk-cli/src/**` | check, test (`-p bookclerk-cli`), release (`bookclerk-cli`), postgres (`cli_export` only) | No E2E |

@@ -1,0 +1,75 @@
+# Cloudflare Worker for the Bookclerk Discord bot (docs/adr/discord-bot.md).
+# Not deployed yet: there is no deploy workflow, and none is added until the
+# owner has registered the Discord application and approved the deployment.
+name = "bookclerk-discord"
+main = "worker.ts"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+# DISCORD_PUBLIC_KEY and DISCORD_APPLICATION_ID are public and set at deploy.
+# DISCORD_BOT_TOKEN is a secret (wrangler secret put), never in this file.
+# Without them the interactions route answers 503 and nothing is posted.
+
+# One object per library, holding its WebSockets (library.ts).
+[[durable_objects.bindings]]
+name = "LIBRARIES"
+class_name = "LibrarySocket"
+
+[[migrations]]
+tag = "v1-library-socket"
+new_sqlite_classes = ["LibrarySocket"]
+
+# Who linked which library (routing.ts, migrations/). The database is created
+# when the Worker is first deployed; until its id stands here the binding is
+# left out and every route but robots.txt answers 503.
+# [[d1_databases]]
+# binding = "ROUTING"
+# database_name = "bookclerk-discord-routing"
+# database_id = "<set when the database is created>"
+# migrations_dir = "migrations"
+
+# Rate limits (requests per 60 s). Counters are keyed by client IP, Discord
+# user id or library id in Cloudflare's rate limiter; no address is stored.
+[[ratelimits]]
+name = "LIMIT_LIBRARY"
+namespace_id = "3001"
+simple = { limit = 30, period = 60 }
+
+[[ratelimits]]
+name = "LIMIT_REGISTER"
+namespace_id = "3002"
+simple = { limit = 600, period = 60 }
+
+[[ratelimits]]
+name = "LIMIT_CODES"
+namespace_id = "3003"
+simple = { limit = 10, period = 60 }
+
+[[ratelimits]]
+name = "LIMIT_COMMANDS"
+namespace_id = "3004"
+simple = { limit = 30, period = 60 }
+
+[[ratelimits]]
+name = "LIMIT_FRAMES"
+namespace_id = "3005"
+simple = { limit = 300, period = 60 }
+
+[[ratelimits]]
+name = "LIMIT_POSTS"
+namespace_id = "3006"
+simple = { limit = 10, period = 60 }
+
+# The daily clean-up (purge in worker.ts).
+[triggers]
+crons = ["30 3 * * *"]
+
+# Workers Logs keep only the Worker's own console lines, and it writes none.
+# Invocation logs and traces stay off: outgoing URLs carry interaction
+# tokens, and requests carry library secrets in a header.
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+invocation_logs = false

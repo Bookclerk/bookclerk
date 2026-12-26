@@ -84,6 +84,14 @@ paths = ["tools/link/"]
 suffixes = [".ts"]
 floor = 98
 
+[areas.discord]
+report = "discord/lcov.info"
+test_results = "discord/junit.xml"
+root = "tools/discord"
+paths = ["tools/discord/"]
+suffixes = [".ts"]
+floor = 98
+
 [areas.collector]
 report = "collector/lcov.info"
 test_results = "collector/junit.xml"
