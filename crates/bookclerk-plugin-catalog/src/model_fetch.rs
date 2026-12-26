@@ -25,7 +25,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use bookclerk_model_pack::{
-    file_matches, PackManifest, Sha256Hex, MANIFEST_FILE, MAX_MANIFEST_BYTES,
+    file_matches, ModelDescription, Sha256Hex, MANIFEST_FILE, MAX_MANIFEST_BYTES,
 };
 use bookclerk_tls::ureq;
 use serde::Deserialize;
@@ -291,6 +291,17 @@ impl ModelOffers {
         self.models.get(model_id)
     }
 
+    /// Whether the packs are published under `registry`, a registry host
+    /// and repository prefix (`ghcr.io/bookclerk/models`).
+    ///
+    /// # Arguments
+    ///
+    /// * `registry` - The host and prefix to compare with, exactly.
+    #[must_use]
+    pub fn is_published_under(&self, registry: &str) -> bool {
+        self.registry == registry
+    }
+
     /// The registry the packs are published in, reached over HTTPS.
     #[must_use]
     pub fn registry(&self) -> ModelRegistry {
@@ -466,7 +477,7 @@ pub fn model_installed(offer: &ModelOffer, model_dir: &Path) -> bool {
     let Ok(manifest) = read_pinned_description(offer, &model_dir.join(MANIFEST_FILE)) else {
         return false;
     };
-    let complete = manifest.files().all(|file| {
+    let complete = manifest.files().into_iter().all(|file| {
         fs::metadata(model_dir.join(file.file.as_str()))
             .is_ok_and(|meta| meta.is_file() && meta.len() == file.bytes)
     });
@@ -474,7 +485,7 @@ pub fn model_installed(offer: &ModelOffer, model_dir: &Path) -> bool {
 }
 
 /// Reads a `model.json` and checks it is the pinned one.
-fn read_pinned_description(offer: &ModelOffer, path: &Path) -> Result<PackManifest> {
+fn read_pinned_description(offer: &ModelOffer, path: &Path) -> Result<ModelDescription> {
     let mut bytes = Vec::new();
     let cap = offer.model_json.bytes.saturating_add(1);
     fs::File::open(path)?.take(cap).read_to_end(&mut bytes)?;
@@ -483,7 +494,7 @@ fn read_pinned_description(offer: &ModelOffer, path: &Path) -> Result<PackManife
             "the model description is not the pinned one",
         ));
     }
-    PackManifest::parse(&bytes).map_err(|err| CatalogError::message(err.to_string()))
+    ModelDescription::parse(&bytes).map_err(|err| CatalogError::message(err.to_string()))
 }
 
 /// Asks the registry for a pull token for one model's repository.
@@ -561,14 +572,17 @@ pub fn fetch_model(
             read_pinned_description(offer, &description_path)?
         }
     };
-    if manifest.model_id != model_id {
+    if manifest.model_id() != model_id {
         return Err(CatalogError::message(
             "the pinned model description is for another model",
         ));
     }
-    let total = manifest.files().fold(offer.model_json.bytes, |sum, file| {
-        sum.saturating_add(file.bytes)
-    });
+    let total = manifest
+        .files()
+        .into_iter()
+        .fold(offer.model_json.bytes, |sum, file| {
+            sum.saturating_add(file.bytes)
+        });
     if total > MAX_MODEL_BYTES {
         return Err(CatalogError::message("the model is over the size limit"));
     }
@@ -626,12 +640,16 @@ fn fetch_file(
 
 /// Removes everything in a download directory that the description does
 /// not list, so an installed model holds exactly its files.
-fn remove_unlisted(incoming: &Path, manifest: &PackManifest) -> Result<()> {
+fn remove_unlisted(incoming: &Path, manifest: &ModelDescription) -> Result<()> {
     for entry in fs::read_dir(incoming)? {
         let entry = entry?;
         let name = entry.file_name();
         let listed = name.to_str().is_some_and(|name| {
-            name == MANIFEST_FILE || manifest.files().any(|file| file.file.as_str() == name)
+            name == MANIFEST_FILE
+                || manifest
+                    .files()
+                    .into_iter()
+                    .any(|file| file.file.as_str() == name)
         });
         if !listed {
             let path = entry.path();

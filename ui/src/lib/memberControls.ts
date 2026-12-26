@@ -16,7 +16,7 @@ export const MEMBER_CONTROLS: readonly MemberControlInfo[] = [
     control: "link_accounts",
     label: "Link store accounts",
     detail:
-      "Connect a store, sign in to one again, or bring connections from another library. Connections already here keep working.",
+      "Connect a store, sign in to one again, bring connections from another library, or add a free book from a store with no sign-in. Connections already here keep working.",
   },
   {
     control: "download",

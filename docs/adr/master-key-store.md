@@ -156,6 +156,10 @@ in the same store as the key, even though it is already sealed:
 - On a keychain or `systemd-creds` install the sealed token goes in an
   item of its own, and `database.credential` holds only a pointer (`BCD3`
   or `BCD4`) with the DEK's fingerprint.
+  A sealed credential over 2,048 bytes, the most an item holds, stays in the
+  file on both: a PostgreSQL URL that carries a private authority's
+  certificates. The key that opens it is still in the keychain or sealed to
+  the TPM.
 - The items use their own names: keychain service
   `app.bookclerk.database-credential`, `systemd-creds` credential
   `bookclerk-database-credential` and files

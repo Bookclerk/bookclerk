@@ -14,11 +14,25 @@
 //! be inside the policy. Every statement with placeholders is also offered as
 //! execute-many (its binds as two parameter sets), which the host must admit
 //! exactly when it admits the single write, and never for a read.
+//!
+//! PostgreSQL runs the same statements, and there is no in-memory PostgreSQL
+//! to compile them on. What SQLite saw holds for it only if both engines
+//! split the text the same way, so the statement as the PostgreSQL adapter
+//! lowers it is read by PostgreSQL's lexical rules ([`sql_words`]): every
+//! word in it must be one SQLite's rules find in the guest's text, or one
+//! the lowering writes ([`POSTGRES_LOWERING_WORDS`]). The replay test also
+//! runs the admitted seeds on a real server (`postgres_*`), under a role
+//! that holds only the policy's grants.
+
+#[path = "sql_words.rs"]
+pub mod sql_words;
 
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use bookclerk_db_exec::{lower_canonical_sql, lower_canonical_sql_typed};
+use bookclerk_db_exec::{
+    lower_canonical_ddl_to_postgres_with, lower_canonical_sql, lower_canonical_sql_typed,
+};
 use bookclerk_plugin_abi::{
     authorize_guest_sql_policy, guest_statement_kind, sql_type_env_from_canonical_statements,
     typecheck_execute_request_proofs, validate_guest_execute_request_for_policy,
@@ -149,7 +163,7 @@ fn typed_env() -> &'static SqlTypeEnv {
     ENV.get_or_init(|| sql_type_env_from_canonical_statements(SCHEMA))
 }
 
-/// Lowers `sql` for SQLite the way the host lowers it under `variant`.
+/// Lowers `sql` for `backend` the way the host lowers it under `variant`.
 ///
 /// A typed variant executes through the typed adapter, which lowers a non-DDL
 /// statement with its type proof (`lower_canonical_sql_typed`), so the
@@ -162,18 +176,125 @@ fn typed_env() -> &'static SqlTypeEnv {
 /// # Errors
 ///
 /// The lowering's own rejection of a proof it should accept, as text.
-pub fn lowered_for(variant: Variant, sql: &str, text_binds: bool) -> Result<String, String> {
+pub fn lowered_for(
+    backend: DatabaseBackend,
+    variant: Variant,
+    sql: &str,
+    text_binds: bool,
+) -> Result<String, String> {
     if variant.typed() && !is_ddl(sql) {
         if let Ok(proofs) =
             typecheck_execute_request_proofs(&request_for(sql, text_binds), typed_env())
         {
             // The adapter lowers the trimmed statement, which the proof is
             // bound to.
-            return lower_canonical_sql_typed(DatabaseBackend::Sqlite, sql.trim(), proofs.first())
+            return lower_canonical_sql_typed(backend, sql.trim(), proofs.first())
                 .map_err(|err| err.to_string());
         }
     }
-    Ok(lower_canonical_sql(DatabaseBackend::Sqlite, sql))
+    if backend == DatabaseBackend::Postgres && is_ddl(sql) {
+        return lower_canonical_ddl_to_postgres_with(sql, Some(typed_env()))
+            .map_err(|err| err.to_string());
+    }
+    Ok(lower_canonical_sql(backend, sql))
+}
+
+/// Words the PostgreSQL lowering writes into a statement. Those starting
+/// with [`LOWERING_ALIAS_PREFIX`] are its own aliases.
+pub const POSTGRES_LOWERING_WORDS: &[&str] = &[
+    "a",
+    "and",
+    "as",
+    "b",
+    "bigint",
+    "bytea",
+    "c",
+    "case",
+    "cast",
+    "coalesce",
+    "collate",
+    "conflict",
+    "decode",
+    "do",
+    "double",
+    "else",
+    "end",
+    "epoch",
+    "extract",
+    "false",
+    "first",
+    "from",
+    "greatest",
+    "integer",
+    "is",
+    "json",
+    "json_build_object",
+    "jsonb",
+    "lateral",
+    "least",
+    "like",
+    "lower",
+    "not",
+    "nothing",
+    "null",
+    "nulls",
+    "numeric",
+    "on",
+    "or",
+    "order",
+    "precision",
+    "s",
+    "select",
+    "substr",
+    "text",
+    "then",
+    "timestamptz",
+    "true",
+    "upper",
+    "v",
+    "when",
+    "where",
+];
+
+/// Prefix of the aliases the PostgreSQL lowering makes up.
+const LOWERING_ALIAS_PREFIX: &str = "_bc_";
+
+/// Reads the PostgreSQL form of an admitted `sql` by PostgreSQL's lexical
+/// rules and returns the first way it differs from what SQLite read, `None`
+/// when they agree.
+///
+/// # Arguments
+///
+/// * `dialect` - The PostgreSQL settings to read it under;
+///   [`sql_words::POSTGRES`] is what the adapter pins.
+#[must_use]
+pub fn postgres_divergence(
+    variant: Variant,
+    sql: &str,
+    text_binds: bool,
+    dialect: sql_words::Dialect,
+) -> Option<String> {
+    let lowered = match lowered_for(DatabaseBackend::Postgres, variant, sql, text_binds) {
+        Ok(lowered) => lowered,
+        // The adapter refuses an index it cannot type; nothing runs.
+        Err(_) if is_ddl(sql) => return None,
+        Err(message) => return Some(format!("typed lowering failed: {message}")),
+    };
+    let written = match sql_words::words(sql, sql_words::Dialect::Sqlite) {
+        Ok(words) => words,
+        Err(why) => return Some(format!("{why} in the guest's text")),
+    };
+    match sql_words::words(&lowered, dialect) {
+        Ok(words) => words
+            .into_iter()
+            .find(|word| {
+                !written.contains(word)
+                    && !word.starts_with(LOWERING_ALIAS_PREFIX)
+                    && !POSTGRES_LOWERING_WORDS.contains(&word.as_str())
+            })
+            .map(|word| format!("postgres reads `{word}`, which sqlite does not, in {lowered:?}")),
+        Err(why) => Some(format!("{why} in {lowered:?}")),
+    }
 }
 
 /// One access SQLite's authorizer reported while compiling a statement.
@@ -454,7 +575,7 @@ thread_local! {
 /// [`Access::Unprepared`] finding.
 #[must_use]
 pub fn sqlite_accesses_for(variant: Variant, sql: &str, text_binds: bool) -> Vec<Access> {
-    match lowered_for(variant, sql, text_binds) {
+    match lowered_for(DatabaseBackend::Sqlite, variant, sql, text_binds) {
         Ok(lowered) => accesses_of(sql, &lowered),
         Err(message) => vec![Access::Unprepared(format!(
             "typed lowering failed: {message}"
@@ -584,7 +705,8 @@ fn ddl_error_excused(message: &str) -> bool {
 }
 
 /// True when the statement's first word is a DDL verb.
-fn is_ddl(sql: &str) -> bool {
+#[must_use]
+pub fn is_ddl(sql: &str) -> bool {
     // The grammar skips leading trivia before the verb; so must this.
     let mut rest = sql;
     loop {
@@ -837,6 +959,9 @@ pub fn check(data: &[u8]) -> bool {
     let accesses = sqlite_accesses_for(variant, sql, text_binds);
     if let Some(why) = violation(variant, &accesses) {
         panic!("{variant:?} admitted {sql:?}: {why}; sqlite saw {accesses:?}");
+    }
+    if let Some(why) = postgres_divergence(variant, sql, text_binds, sql_words::POSTGRES) {
+        panic!("{variant:?} admitted {sql:?}: {why}");
     }
     true
 }

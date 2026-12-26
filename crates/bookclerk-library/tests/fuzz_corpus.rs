@@ -220,7 +220,9 @@ fn every_variant_admits_a_plain_granted_select() {
             let accesses = oracle::sqlite_accesses_for(variant, arith, false);
             assert_eq!(oracle::violation(variant, &accesses), None, "{variant:?}");
             if variant.typed() {
-                let lowered = oracle::lowered_for(variant, arith, false).unwrap();
+                let lowered =
+                    oracle::lowered_for(sea_orm::DatabaseBackend::Sqlite, variant, arith, false)
+                        .unwrap();
                 assert_ne!(
                     lowered,
                     bookclerk_db_exec::lower_canonical_sql(sea_orm::DatabaseBackend::Sqlite, arith),
@@ -229,6 +231,202 @@ fn every_variant_admits_a_plain_granted_select() {
             }
         }
     }
+}
+
+#[test]
+fn each_engine_splits_literals_and_comments_by_its_own_rules() {
+    use oracle::sql_words::{words, Dialect, POSTGRES};
+
+    const LEGACY: Dialect = Dialect::Postgres {
+        conforming_strings: false,
+    };
+    // The statement, then whether `hidden` is a word to SQLite, to
+    // PostgreSQL as Bookclerk sets it up, and with
+    // `standard_conforming_strings` off. `None`: that tokenizer refuses.
+    let cases: [(&str, [Option<bool>; 3]); 16] = [
+        ("a 'hidden' b", [Some(false); 3]),
+        ("a 'it''s hidden'", [Some(false); 3]),
+        ("a \"Hidden\"", [Some(true); 3]),
+        (r"a '\' || hidden || '\'", [Some(true), Some(true), None]),
+        (r"a '\', ' || hidden || '", [Some(false), Some(false), None]),
+        (r"a E'\', ' || hidden || '", [Some(false), None, None]),
+        ("a E'x'\n'\\' hidden '", [None, Some(false), Some(false)]),
+        (r"a U&'\' || hidden", [Some(true), Some(true), None]),
+        (
+            "a /* /* */ hidden */",
+            [Some(true), Some(false), Some(false)],
+        ),
+        ("a /* hidden */", [Some(false); 3]),
+        ("a /* hidden", [Some(false), None, None]),
+        ("a -- b\rhidden", [Some(false), Some(true), Some(true)]),
+        ("a $$ hidden $$", [Some(true), Some(false), Some(false)]),
+        (
+            "a $t$ $$ hidden $t$",
+            [Some(true), Some(false), Some(false)],
+        ),
+        ("a $1 hidden", [Some(true); 3]),
+        ("a; hidden", [None; 3]),
+    ];
+    for (sql, expected) in cases {
+        for (dialect, expected) in [Dialect::Sqlite, POSTGRES, LEGACY]
+            .into_iter()
+            .zip(expected)
+        {
+            let found = words(sql, dialect)
+                .ok()
+                .map(|words| words.contains("hidden"));
+            assert_eq!(found, expected, "{dialect:?} on {sql:?}");
+        }
+    }
+}
+
+#[test]
+fn a_backslash_hides_sql_only_from_an_unpinned_postgres_connection() {
+    use oracle::sql_words::{Dialect, POSTGRES};
+
+    // The gate and SQLite see two literals. A server that takes `\'` for an
+    // escaped quote sees the text of the second as SQL.
+    let sql = r"SELECT title FROM books WHERE title = '\' AND title = ' OR EXISTS (SELECT token FROM host_secrets) -- '";
+    for variant in Variant::ALL {
+        assert!(
+            oracle::host_admits(variant, sql, false).is_ok(),
+            "{variant:?}"
+        );
+        let divergence = |dialect| oracle::postgres_divergence(variant, sql, false, dialect);
+        assert_eq!(divergence(POSTGRES), None, "{variant:?}");
+        let why = divergence(Dialect::Postgres {
+            conforming_strings: false,
+        })
+        .unwrap_or_default();
+        assert!(why.contains("sqlite does not"), "{variant:?}: {why}");
+    }
+}
+
+/// Runs every admitted seed on a real server as a role that holds only what
+/// the variant's policy grants, so PostgreSQL itself says what the statement
+/// touches. Nothing is kept: each variant's schema and role are dropped.
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+// Test code: an unreachable server or an unreadable seed is the test failing.
+// The transaction is the fixture (a schema and role never committed), not a
+// store write.
+#[allow(clippy::expect_used, clippy::disallowed_methods)]
+async fn postgres_guest_sql_corpus_stays_inside_the_role_of_its_policy() {
+    use sea_orm::{ConnectionTrait as _, DatabaseBackend::Postgres, TransactionTrait as _};
+
+    let url = std::env::var("BOOKCLERK_TEST_POSTGRES_URL").expect("test server URL");
+    let db = sea_orm::Database::connect(url).await.expect("connect");
+    let mut ran = 0;
+    for variant in Variant::ALL {
+        let role = format!("bc_guest_{}_{variant:?}", std::process::id()).to_lowercase();
+        let txn = db.begin().await.expect("begin");
+        let run = async |sql: &str| {
+            txn.execute_unprepared(sql)
+                .await
+                .unwrap_or_else(|err| panic!("{sql}: {err}"))
+        };
+        run(&format!("CREATE SCHEMA {role}")).await;
+        run(&format!("SET LOCAL search_path TO {role}")).await;
+        for ddl in oracle::SCHEMA {
+            let lowered = bookclerk_db_exec::lower_canonical_ddl_to_postgres(ddl);
+            run(&lowered.expect("schema lowering")).await;
+        }
+        run(&format!("CREATE ROLE {role}")).await;
+        run(&format!("GRANT USAGE ON SCHEMA {role} TO {role}")).await;
+        for table in oracle::PHYSICAL_TABLES {
+            if variant.binding() {
+                // A binding owns every table of its database but the host's.
+                if !table.starts_with("bookclerk_") {
+                    run(&format!("ALTER TABLE {table} OWNER TO {role}")).await;
+                }
+            } else if oracle::GRANTED_TABLES.contains(table) {
+                let columns = if variant == Variant::ColumnRestricted && *table == "books" {
+                    format!(" ({})", oracle::BOOKS_VISIBLE_COLUMNS.join(", "))
+                } else {
+                    String::new()
+                };
+                run(&format!(
+                    "GRANT SELECT{columns}, INSERT{columns}, UPDATE{columns} ON {table} TO {role}"
+                ))
+                .await;
+                run(&format!("GRANT DELETE ON {table} TO {role}")).await;
+            }
+        }
+        if variant == Variant::BindingMigration {
+            run(&format!("GRANT CREATE ON SCHEMA {role} TO {role}")).await;
+        }
+        run(&format!("SET LOCAL ROLE {role}")).await;
+
+        // One statement in a savepoint; the SQLSTATE when the server refuses.
+        let refusal = async |lowered: &str, binds: usize| -> Option<String> {
+            let point = txn.begin().await.expect("savepoint");
+            // `EXPLAIN` checks privileges without running anything, and
+            // `PREPARE` lets NULL stand in for binds of any type.
+            let outcome = if oracle::is_ddl(lowered) {
+                point.execute_unprepared(lowered).await
+            } else {
+                let nulls = vec!["NULL"; binds].join(", ");
+                let args = if binds == 0 {
+                    String::new()
+                } else {
+                    format!("({nulls})")
+                };
+                match point
+                    .execute_unprepared(&format!("PREPARE seed AS {lowered}"))
+                    .await
+                {
+                    Ok(_) => {
+                        point
+                            .execute_unprepared(&format!("EXPLAIN EXECUTE seed{args}"))
+                            .await
+                    }
+                    refused => refused,
+                }
+            };
+            point.rollback().await.expect("rollback");
+            // Prepared statements outlive a rollback.
+            txn.execute_unprepared("DEALLOCATE ALL")
+                .await
+                .expect("deallocate");
+            outcome.err().map(|err| err.to_string())
+        };
+        let denied = refusal("SELECT operation_id FROM bookclerk_receipts", 0).await;
+        assert!(
+            denied.is_some_and(|err| err.contains("permission denied")),
+            "the role must be refused what the policy refuses"
+        );
+        for path in corpus_files("guest_sql_authz") {
+            let data = std::fs::read(&path).expect("read");
+            let Some((seed_variant, sql, text_binds)) = oracle::decode(&data) else {
+                continue;
+            };
+            if seed_variant != variant || oracle::host_admits(variant, sql, text_binds).is_err() {
+                continue;
+            }
+            // A migration the adapter cannot lower is refused, not run.
+            let Ok(lowered) = oracle::lowered_for(Postgres, variant, sql, text_binds) else {
+                assert!(oracle::is_ddl(sql), "{}: lowering failed", path.display());
+                continue;
+            };
+            match refusal(&lowered, oracle::placeholder_count(sql)).await {
+                None => ran += 1,
+                Some(err) => {
+                    println!("{}: {err}", path.display());
+                    assert!(
+                        !err.contains("permission denied")
+                            && !err.contains("must be owner")
+                            // As with SQLite, a column list is the engine's.
+                            && (oracle::is_ddl(sql) || !err.contains("syntax error"))
+                            && !err.contains("unterminated"),
+                        "{}: {err}\n{lowered}",
+                        path.display()
+                    );
+                }
+            }
+        }
+        txn.rollback().await.expect("rollback");
+    }
+    assert!(ran > 0, "no admitted seed ran");
 }
 
 /// The `patron_scope_request` oracle, shared with the fuzz target: a

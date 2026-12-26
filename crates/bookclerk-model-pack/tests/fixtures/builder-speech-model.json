@@ -1,0 +1,67 @@
+{
+  "format": 1,
+  "kind": "speech",
+  "model_id": "heard",
+  "languages": [
+    "de",
+    "en"
+  ],
+  "max_audio_ms": 60000,
+  "word_times": true,
+  "features": {
+    "mel_bins": 4,
+    "fft_samples": 256,
+    "window_samples": 200,
+    "hop_samples": 160,
+    "preemphasis_milli": 970
+  },
+  "architecture": {
+    "type": "tdt",
+    "encoder": {
+      "model": {
+        "file": "encoder.onnx",
+        "bytes": 7,
+        "sha256": "9ff94c3eb0c1d350b76101c553e6e70c1178b96fc7fd738182e39e2a3f1b9ebe"
+      },
+      "features_input": "audio_signal",
+      "length_input": "length",
+      "output": "outputs",
+      "width": 3,
+      "stride": 2
+    },
+    "decoder": {
+      "model": {
+        "file": "decoder.onnx",
+        "bytes": 7,
+        "sha256": "c9fbd9152b7ff1375f060ed14c4fac7b6be8709b34cd20c2aeaf8962b100c1ad"
+      },
+      "frame_input": "encoder_outputs",
+      "token_input": "targets",
+      "token_length_input": "target_length",
+      "state_inputs": [
+        "input_states_1",
+        "input_states_2"
+      ],
+      "output": "outputs",
+      "state_outputs": [
+        "output_states_1",
+        "output_states_2"
+      ],
+      "state_layers": 1,
+      "state_width": 2,
+      "durations": [
+        0,
+        1,
+        2
+      ],
+      "max_symbols_per_frame": 4
+    }
+  },
+  "vocabulary": [
+    "<unk>",
+    "▁a",
+    "b",
+    "▁c",
+    "."
+  ]
+}

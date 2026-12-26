@@ -12,7 +12,7 @@ others go deeper.
 - [Use Bookclerk](guide/README.md): the shelf for people who buy audiobooks
 - [What is Bookclerk?](guide/what-is-bookclerk.md): what it does, whether it is ready, and how to try the demo
 - [Getting started](guide/getting-started.md): install Bookclerk, create your account, connect a store and bring in your books
-- [Stores](guide/stores.md): Audible, Libro.fm, Chirp and GraphicAudio
+- [Stores](guide/stores.md): Audible, Libro.fm, Chirp, GraphicAudio and LibriVox
 - [Where your books go](guide/where-books-go.md): folders, cloud storage and file names
 - [Discover and wishlist](guide/discover.md): suggestions, catalog search and the wishlist
 - [The web app](guide/web-app.md): the screens, roles and ways to sign in
@@ -72,6 +72,7 @@ others go deeper.
 - [Embedding model benchmarks](internals/embedding-benchmarks.md): how candidate models match taste across languages, and what they cost to run
 - [Taste evaluation](internals/taste-evaluation.md): how the taste profile's scoring is measured on real vectors, and what the measurements say
 - [Embedding model packs](internals/model-packs.md): how a model is stored on disk, how the `embedder` plugin runs it, and how it was checked
+- [Speech model packs](internals/speech-model-packs.md): how a speech-to-text model is stored on disk, how the optional `transcriber` plugin runs it, and how it was checked
 - [Durable job queue](internals/jobs.md): admission, leases and crash recovery
 - [Bounded storage](internals/storage-bounds.md): size caps, streams, paged scans and checkpoints
 - [The guest jail](internals/guest-jail.md): why plugins run as jailed processes, and how each platform confines them
@@ -154,6 +155,7 @@ Build and agent conventions for this repository live in
 - [The embedder in Rust](adr/rust-embedder.md): the embedder plugin runs one 8-bit model with a Rust runtime and tokenizer, without C or C++
 - [Transcripts](adr/transcripts.md): speech to text is a task of the `ai` entrypoint, served by an optional plugin; a transcript stays with its audio and only vectors leave
 - [Genre vocabulary](adr/genre-vocabulary.md): one curated vocabulary in four facets; plugins send store labels and ladders unchanged, and the host matches them
+- [Open stores](adr/open-stores.md): a store whose titles are free needs no accounts, and a patron adds them one at a time
 - [Sealed values](adr/sealed-values.md): a sealed secret opens only in the row it was stored in, and older formats are refused
 - [Plugin host values](adr/plugin-host-values.md): a plugin reads host variables (only under `BOOKCLERK_PLUGIN_<ID>__`) and files read-only (outside protected system folders), through consent
 - [Copy sources](adr/copy-sources.md): every copy into storage goes through the receiver's acquire, and an offer carries the whole edition in playing order

@@ -208,6 +208,111 @@ BOOKCLERK_DATABASE_POSTGRES_URL_FILE=/run/secrets/postgres_url
 > Prefer `url_file` in production, so the password isn't in
 > `config.toml`.
 
+### TLS
+
+A connection to another machine uses TLS unless its URL turns it off, and
+by default Bookclerk checks the server's certificate before it sends the password. A connection
+to this machine (`localhost`, `127.0.0.0/8` or `::1`) needs no TLS.
+`sslmode` in the URL picks something else:
+
+| `sslmode` | Server on another machine | Server on this machine |
+| --- | --- | --- |
+| not set, `prefer` or `allow` | Same as `verify-full` | No TLS |
+| `disable` | No TLS (logs a warning) | No TLS |
+| `require` | TLS, but any certificate is accepted (logs a warning) | The same |
+| `verify-ca` or `verify-full` | TLS; the certificate must come from a trusted authority and name the server | The same |
+
+`prefer` and `allow` normally mean "TLS if the server offers it". Someone
+on the network can answer "no" for the server, so Bookclerk treats them as
+not set. `verify-ca` normally skips the name, but the public authorities
+are always trusted and give a certificate to anyone, so Bookclerk checks the
+name for it too.
+
+A server in another container or on a private network counts as another
+machine, whatever its address. The usual PostgreSQL container has TLS turned
+off, so a Compose setup with one needs `sslmode=disable` in the URL:
+
+```toml
+[database.postgres]
+url = "postgres://bookclerk:secret@postgres:5432/bookclerk?sslmode=disable"
+```
+
+> [!WARNING]
+> With `sslmode=disable`, anyone on the network between Bookclerk and the
+> server can read the password and the library's data. Use it only on a
+> network that nobody else is on, such as a Compose project's own network.
+
+#### A certificate from a private authority
+
+The public certificate authorities are trusted already. Many servers use
+their own authority instead, including self-hosted ones and some managed
+services (Amazon RDS, for example, publishes a certificate bundle for each
+region). Add that authority's certificate with `sslrootcert`:
+
+```toml
+[database.postgres]
+url = "postgres://bookclerk:secret@db.example.com/bookclerk?sslrootcert=postgres-ca.pem"
+```
+
+- The path is a PEM file, relative to the files folder unless it is
+  absolute.
+- Bookclerk reads the file at startup and passes only its certificates to
+  the database plugin, never a private key that shares the file. They can
+  be at most 24 KiB of PEM.
+- Shared branches receive the certificates with the connection URL, so they
+  need no copy of the file.
+- With `sslrootcert` set, `sslmode=require` checks the certificate too, as
+  `verify-full` does.
+- `sslrootcert=system` names the public authorities.
+
+A server that signs its own certificate works too: name that certificate in
+`sslrootcert`. It has to name the server and must not be a certificate
+authority itself, which `openssl` makes it unless told otherwise:
+
+```sh
+openssl req -new -x509 -days 825 -nodes -newkey rsa:4096 \
+  -keyout server.key -out server.crt -subj "/CN=db.example.com" \
+  -addext "subjectAltName=DNS:db.example.com" \
+  -addext "basicConstraints=critical,CA:FALSE"
+```
+
+Use `IP:` in place of `DNS:` when the URL names an address.
+
+Restart the daemon after you change the certificate file. Client
+certificates (`sslcert`, `sslkey`) are not supported.
+
+#### Connections set up before this rule
+
+Earlier builds turned TLS off unless the URL asked for `require` or
+stronger. An existing URL now behaves like this:
+
+- **Server on this machine**: nothing changes.
+- **Another machine, no `sslmode` (or `prefer` or `allow`)**: the
+  connection now needs TLS with a certificate Bookclerk trusts. If the
+  server has none, the library does not open and the error says what is
+  missing. Turn on TLS on the server (`ssl = on`), and add `sslrootcert`
+  if its authority is private. On a network you trust, such as a Compose
+  project's own, `sslmode=disable` keeps the connection as it was.
+- **Another machine, `sslmode=disable`**: still works, and now logs a
+  warning.
+- **`sslmode=require`**: still works, and now logs a warning because the
+  certificate isn't checked. Remove `sslmode`, or add `sslrootcert`.
+- **`verify-full`**: still works, and `sslrootcert` now works with it.
+- **`verify-ca`**: now also needs a certificate that names the server.
+
+A [shared branch](branches.md) keeps its own copy of the URL, from when it
+joined, so changing the library's URL doesn't change the branch's. If its
+library no longer opens, put the new URL in a file on the branch and set
+`[database.postgres].url_file` there, or join again.
+
+### String literals
+
+Every connection turns on PostgreSQL's `standard_conforming_strings`,
+whatever the server, database or role sets, and refuses to continue if the
+server doesn't accept it. Bookclerk checks each plugin's SQL before it
+runs, and that check depends on a backslash inside `'...'` being an
+ordinary character.
+
 ### The PostgreSQL role
 
 Give Bookclerk a role and a database of its own. The role needs no more

@@ -95,6 +95,21 @@ By default the daemon listens on loopback only (`127.0.0.1:8787` and
 
 Details: [Operations → Reverse proxy](operations.md#reverse-proxy--tls).
 
+### Reach PostgreSQL over TLS
+
+A library database on another machine is reached over TLS, and by default
+the server's certificate is checked before the password is sent.
+
+- Leave `sslmode` out of the connection URL, or set `verify-full`.
+  `sslmode=require` encrypts but accepts any certificate.
+- `sslmode=disable` sends the password and the library's data unencrypted.
+  Use it only on a network that nobody else is on, such as a Compose
+  project's own network. Bookclerk logs a warning.
+- For a server with its own certificate authority, add
+  `sslrootcert=<file>`.
+
+Details: [Database → TLS](database.md#tls).
+
 ### Branches talk over TLS
 
 Hosts of one library talk to each other over TLS, except on loopback.

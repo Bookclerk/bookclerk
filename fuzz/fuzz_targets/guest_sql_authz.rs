@@ -8,6 +8,8 @@
 //! in-memory database under SQLite's own authorizer callback, an independent
 //! view of every table, column and function the statement touches. Each such
 //! access must be inside the policy (`docs/adr/untrusted-input-fuzzing.md`).
+//! Its PostgreSQL form is read by PostgreSQL's lexical rules and may hold no
+//! word SQLite did not read in the statement.
 //! The replay test in `bookclerk-library/tests/fuzz_corpus.rs` shares the
 //! oracle in `fuzz/oracles/guest_sql_authz.rs`.
 

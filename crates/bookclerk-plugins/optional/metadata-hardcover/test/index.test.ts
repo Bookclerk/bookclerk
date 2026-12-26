@@ -153,6 +153,7 @@ test("describe names the plugin", async () => {
         personalMatch: "identifiers",
         ratingScale: { kind: "halfStars", steps: 0, dimensions: false },
         wantedTitles: true,
+        openTitles: false,
       },
     },
   );

@@ -90,6 +90,8 @@ struct Identity {
     answers_contributor_listing: bool,
     /// Whether the store answers a product's related list.
     answers_related_listing: bool,
+    /// Whether the store's titles are free to download with no sign-in.
+    offers_open_titles: bool,
     /// Whether the store publishes ranked feeds.
     answers_feeds: bool,
     /// Which parts of an account holder's own state the store reads and writes.
@@ -121,6 +123,7 @@ impl Identity {
             answers_contributor_listing: guest
                 .answers_entity_listing(bookclerk_source::EntityKind::Contributor),
             answers_related_listing: guest.answers_related_listing(),
+            offers_open_titles: guest.offers_open_titles(),
             answers_feeds: guest.answers_feeds(),
             personal_state: guest.personal_state_support(),
             acquire_pace: guest.acquire_pace(),
@@ -420,6 +423,10 @@ impl ContentSource for OnDemandSource {
 
     fn answers_related_listing(&self) -> bool {
         self.identity.answers_related_listing
+    }
+
+    fn offers_open_titles(&self) -> bool {
+        self.identity.offers_open_titles
     }
 
     async fn list_entity(
