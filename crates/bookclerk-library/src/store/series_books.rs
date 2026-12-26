@@ -17,7 +17,7 @@ use bookclerk_resolve::{BookTitle, Place};
 use sea_orm::sea_query::{Condition, Expr, ExprTrait as _, Query};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
-use super::entity_pages::{held_recordings, reading_order, EntityRef, SeriesEntryRow};
+use super::entity_pages::{held_recordings, reading_order, EntityRef, SeriesEntryRow, SeriesPlace};
 use super::library_model::find_chunked_paged;
 use super::recording_tracks::{group_by_track, TrackGroup, WorkRecording};
 use super::LibraryStore;
@@ -76,6 +76,7 @@ impl SeriesBooks {
         visible: Option<&BTreeSet<String>>,
         today: &str,
     ) -> SeriesCount {
+        let language = track.track.language.as_deref();
         let mut books: Vec<Book> = Vec::new();
         let (mut sets, mut held_sets) = (0usize, Vec::new());
         for entry in &self.entries {
@@ -86,7 +87,11 @@ impl SeriesBooks {
                 continue;
             }
             let title = BookTitle::read(&work.title, &self.series.name);
-            let place = entry.position.as_deref().and_then(Place::read);
+            let place = entry
+                .place_in(language)
+                .position
+                .as_deref()
+                .and_then(Place::read);
             if title.is_box_set() || matches!(place, Some(Place::Several(..))) {
                 sets += 1;
                 if work.held {
@@ -151,19 +156,30 @@ pub(super) fn entries_by_work(rows: Vec<series_entries::Model>) -> Vec<SeriesEnt
             .entry(row.work_id.clone())
             .or_insert_with(|| SeriesEntryRow {
                 work_id: row.work_id,
-                languages: BTreeSet::new(),
-                position: None,
-                sort_position: None,
+                places: BTreeMap::new(),
             });
-        entry.languages.insert(row.language);
-        if entry.position.is_none() {
-            entry.position = row.position;
-            entry.sort_position = row.sort_position;
-        }
+        entry.places.insert(
+            row.language,
+            SeriesPlace {
+                position: row.position,
+                sort_position: row.sort_position,
+            },
+        );
     }
     let mut entries: Vec<SeriesEntryRow> = of_work.into_values().collect();
-    entries.sort_by(reading_order);
+    sort_entries(&mut entries, None);
     entries
+}
+
+/// Puts a series' entries in the reading order of its recordings in one
+/// language.
+///
+/// # Arguments
+///
+/// * `entries` - The entries.
+/// * `language` - The recordings' language; `None` when it is unknown.
+pub fn sort_entries(entries: &mut [SeriesEntryRow], language: Option<&str>) {
+    entries.sort_by(|a, b| reading_order(a, b, language));
 }
 
 /// The kinds of recording `entries` exist in: [`group_by_track`] over the

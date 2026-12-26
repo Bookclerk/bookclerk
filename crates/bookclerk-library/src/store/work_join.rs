@@ -437,8 +437,7 @@ impl LibraryStore {
                     .collect();
                 let ids: Vec<String> = ids.into_iter().collect();
                 super::library_model::find_chunked::<series::Entity, _>(self, &ids, |part| {
-                    series::Entity::find()
-                        .filter(series::Column::Id.is_in(part.iter().cloned()))
+                    series::Entity::find().filter(series::Column::Id.is_in(part.iter().cloned()))
                 })
                 .await?
                 .into_iter()
@@ -621,7 +620,32 @@ pub fn join_statements(p: &JoinWrite<'_>) -> Vec<TypedDbStatement> {
             batch::text(p.survivor),
         ],
     ));
-    // The survivor's own credits stand: the works share their author.
+    // Two stores' copies of one book in one language: an author only one of
+    // them names is an author of the book. An identifier can join a
+    // translation, whose store may name the translator as an author, so
+    // there the survivor's own credits stand.
+    if matches!(p.evidence, JoinEvidence::SeriesPlace { .. }) {
+        out.push(batch::exec(
+            &format!(
+                "INSERT INTO credits \
+                 (target_kind, target_id, contributor_id, role, position, created_at) \
+                 SELECT 'work', ?, l.contributor_id, l.role, \
+                    l.position + (SELECT COALESCE(MAX(m.position), -1) + 1 FROM credits m \
+                       WHERE m.target_kind = 'work' AND m.target_id = ?), l.created_at \
+                 FROM credits l WHERE l.target_kind = 'work' AND l.target_id = ? AND {JOINED} \
+                 AND NOT EXISTS (SELECT 1 FROM credits o WHERE o.target_kind = 'work' \
+                    AND o.target_id = ? AND o.contributor_id = l.contributor_id \
+                    AND o.role = l.role)"
+            ),
+            vec![
+                batch::text(p.survivor),
+                batch::text(p.survivor),
+                batch::text(p.loser),
+                batch::text(p.join_id),
+                batch::text(p.survivor),
+            ],
+        ));
+    }
     for table in ["credits", "entity_catalog_ids"] {
         out.push(delete_of_loser(
             p,

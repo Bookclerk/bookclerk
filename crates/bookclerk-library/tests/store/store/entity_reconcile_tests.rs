@@ -216,7 +216,7 @@ async fn one_place_in_one_series_is_one_book_from_every_store() {
             Sold {
                 product: "A2",
                 title: "Children of Ruin: Children of Time, Book 2",
-                authors: by,
+                authors: &[("Adrian Tchaikovsky", ""), ("Ann First", "")],
                 series: at("2"),
                 ..Sold::default()
             },
@@ -243,7 +243,7 @@ async fn one_place_in_one_series_is_one_book_from_every_store() {
                 store: "chirp",
                 product: "C2",
                 title: "Children of Ruin",
-                authors: by,
+                authors: &[("Adrian Tchaikovsky", ""), ("Mel Second", "")],
                 series: at("2"),
                 ..Sold::default()
             },
@@ -308,6 +308,15 @@ async fn one_place_in_one_series_is_one_book_from_every_store() {
                 "{name}"
             );
         }
+        assert_eq!(
+            store
+                .people_of_works(std::slice::from_ref(&now), crate::PersonRole::Author)
+                .await
+                .unwrap()
+                .len(),
+            3,
+            "{name}: an author only one store names is kept"
+        );
         let recordings = store
             .work_recordings(std::slice::from_ref(&now))
             .await

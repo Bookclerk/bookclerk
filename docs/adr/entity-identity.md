@@ -119,7 +119,8 @@ A publisher's series of translations is not the original's. Each
 `series_entries` row names the language of the listings that carry it, as part
 of its key, and is empty when they name none. A work shows the series of the
 recordings the library holds of it, and a series lists only the recordings in
-its entries' languages.
+its entries' languages. Each language keeps its own position, because a
+translation can be numbered differently.
 
 ## Consequences
 

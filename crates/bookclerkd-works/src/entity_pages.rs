@@ -1410,7 +1410,11 @@ pub(crate) async fn get_series_page(
     };
     let taste_match = visible.taste_match();
     let mut entries = Vec::with_capacity(shown.len());
-    for entry in page.entries {
+    // Each language can number the series its own way.
+    let language = group.and_then(|g| g.track.language.as_deref());
+    let mut rows = page.entries;
+    bookclerk_library::sort_entries(&mut rows, language);
+    for entry in rows {
         let held = visible.held.remove(&entry.work_id);
         let card = visible.cards.remove(&entry.work_id);
         if held.is_none() && card.is_none() {
@@ -1418,8 +1422,8 @@ pub(crate) async fn get_series_page(
         }
         entries.push(SeriesEntryJson {
             wished: wished.contains(&entry.work_id),
+            position: entry.place_in(language).position,
             work_id: entry.work_id,
-            position: entry.position,
             held,
             card,
         });

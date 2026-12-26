@@ -8399,7 +8399,7 @@ pub use recovery_requests::{
     RECOVERY_NOTICE_INTERVAL,
 };
 pub use request_queue::{QueueRank, StoredQueueRank, MAX_QUEUE_REASONS};
-pub use series_books::{series_tracks, SeriesBooks, SeriesCount};
+pub use series_books::{series_tracks, sort_entries, SeriesBooks, SeriesCount};
 pub use stats_request::{
     parse_shared_goal_request, parse_stats_query, parse_stats_settings_request, GoalBody,
     SharedGoalBody, StatsAsk, StatsPeriod, StatsSettingsBody, MAX_SHARED_GOAL_HOURS,

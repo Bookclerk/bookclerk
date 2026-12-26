@@ -3,10 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use bookclerk_resolve as resolve;
 
 use super::*;
-use crate::store::entity_pages::{EntityRef, SeriesEntryRow};
+use crate::store::entity_pages::{EntityRef, SeriesEntryRow, SeriesPlace};
 use crate::store::recording_tracks::{RecordingKind, RecordingTrack, WorkRecording};
 use crate::test_support::{sqlite::memory, Profile};
-use crate::{series_tracks, NewBook, SeriesBooks, SeriesCount};
+use crate::{series_tracks, sort_entries, NewBook, SeriesBooks, SeriesCount};
 
 /// One book of a series under test: its title, its place, whether it is
 /// held, and when it comes out.
@@ -42,9 +42,13 @@ fn empyrean(rows: &[Row]) -> SeriesBooks {
             );
             SeriesEntryRow {
                 work_id,
-                languages: BTreeSet::from(["en".to_string()]),
-                position: place.map(str::to_string),
-                sort_position: None,
+                places: BTreeMap::from([(
+                    "en".to_string(),
+                    SeriesPlace {
+                        position: place.map(str::to_string),
+                        sort_position: place.and_then(|place| place.parse().ok()),
+                    },
+                )]),
             }
         })
         .collect();
@@ -121,6 +125,45 @@ fn copies_box_sets_and_books_to_come_are_no_books_of_their_own() {
         ]),
         (1, 2)
     );
+}
+
+/// A translation split in two shifts the numbers after it: each language's
+/// books are placed and counted by its own.
+#[test]
+fn each_language_numbers_the_series_its_own_way() {
+    let mut series = empyrean(&[
+        Row("Fourth Wing", Some("1"), false, None),
+        Row("Iron Flame", Some("2"), false, None),
+        Row("The Empyrean Box Set", Some("1-2"), true, None),
+    ]);
+    // In German the first two trade places and the second stands past the
+    // box set's.
+    for (entry, place) in series.entries.iter_mut().zip(["3", "1", "1-2"]) {
+        entry.places.insert(
+            "de".into(),
+            SeriesPlace {
+                position: Some(place.into()),
+                sort_position: place.parse().ok(),
+            },
+        );
+    }
+    let english = series.tracks[0].clone();
+    let mut german = english.clone();
+    german.track.language = Some("de".into());
+    let count = |track| series.count(track, None, "2026-12-26");
+    assert_eq!(count(&english), SeriesCount { held: 2, books: 2 });
+    assert_eq!(count(&german), SeriesCount { held: 1, books: 2 });
+    let order = |language| {
+        let mut entries = series.entries.clone();
+        sort_entries(&mut entries, language);
+        entries
+            .into_iter()
+            .take(2)
+            .map(|entry| entry.work_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order(Some("en")), ["w0", "w1"]);
+    assert_eq!(order(Some("de")), ["w1", "w0"]);
 }
 
 #[test]

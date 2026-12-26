@@ -645,6 +645,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk", "rust-sdk"]
 
+[targets.book_title]
+crate = "bookclerk-resolve"
+boundary = "A store's title and series position, read for which book of the series they name before two works are joined"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.library_resolve]
 crate = "bookclerk-resolve"
 boundary = "Store listings resolved into works, expressions and editions"

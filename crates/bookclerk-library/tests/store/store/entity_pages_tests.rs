@@ -112,7 +112,11 @@ async fn a_series_page_reads_its_books_in_order_and_follows_a_merge() {
 
         let page = store.series_page_rows(&id).await.unwrap().unwrap();
         assert_eq!(page.series.name, "The Expanse");
-        let positions: Vec<_> = page.entries.iter().map(|e| e.position.clone()).collect();
+        let positions: Vec<_> = page
+            .entries
+            .iter()
+            .map(|e| e.place_in(None).position)
+            .collect();
         assert_eq!(
             positions,
             [Some("1".to_string()), Some("2".to_string())],

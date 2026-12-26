@@ -106,10 +106,16 @@ pub struct EntityStoreText {
 pub struct SeriesEntryRow {
     /// The entry's work.
     pub work_id: String,
-    /// The languages whose recordings of the work the series lists; an
-    /// empty one stands for every language.
-    pub languages: BTreeSet<String>,
-    /// Its position as the stores give it (`1`, `2.5`, `Prequel`).
+    /// The languages whose recordings of the work the series lists, each
+    /// with the work's place there: translations can be numbered otherwise
+    /// than the original. An empty language stands for every one.
+    pub places: BTreeMap<String, SeriesPlace>,
+}
+
+/// Where in its series a work stands.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SeriesPlace {
+    /// The position as the stores give it (`1`, `2.5`, `Prequel`).
     pub position: Option<String>,
     /// That position as a number, when it reads as one.
     pub sort_position: Option<f64>,
@@ -124,8 +130,30 @@ impl SeriesEntryRow {
     ///   which every series may list.
     #[must_use]
     pub fn covers(&self, language: Option<&str>) -> bool {
-        self.languages.contains("")
-            || language.is_none_or(|language| self.languages.contains(language))
+        self.places.contains_key("")
+            || language.is_none_or(|language| self.places.contains_key(language))
+    }
+
+    /// The work's place among the recordings in `language`.
+    ///
+    /// # Arguments
+    ///
+    /// * `language` - The recordings' language; `None` when it is unknown.
+    ///
+    /// # Returns
+    ///
+    /// The place the series gives it in that language, else in every
+    /// language, else in the first (by code) that numbers it.
+    #[must_use]
+    pub fn place_in(&self, language: Option<&str>) -> SeriesPlace {
+        let numbered = |place: &&SeriesPlace| place.position.is_some();
+        language
+            .and_then(|language| self.places.get(language))
+            .filter(numbered)
+            .or_else(|| self.places.get("").filter(numbered))
+            .or_else(|| self.places.values().find(numbered))
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
@@ -338,10 +366,17 @@ pub struct EntityWorks {
 /// Credit levels a person is found at, from the work down.
 const CREDIT_LEVELS: [&str; 3] = ["work", "expression", "edition"];
 
-/// The rows ordered by reading position: numbered ones by number, then
-/// the rest; ties by work id.
-pub(super) fn reading_order(a: &SeriesEntryRow, b: &SeriesEntryRow) -> std::cmp::Ordering {
-    match (a.sort_position, b.sort_position) {
+/// The rows ordered by reading position among the recordings in
+/// `language`: numbered ones by number, then the rest; ties by work id.
+pub(super) fn reading_order(
+    a: &SeriesEntryRow,
+    b: &SeriesEntryRow,
+    language: Option<&str>,
+) -> std::cmp::Ordering {
+    match (
+        a.place_in(language).sort_position,
+        b.place_in(language).sort_position,
+    ) {
         (Some(x), Some(y)) => x.total_cmp(&y),
         (Some(_), None) => std::cmp::Ordering::Less,
         (None, Some(_)) => std::cmp::Ordering::Greater,
