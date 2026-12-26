@@ -4,8 +4,8 @@
 -- row does not say when in a day a library was awake. The one exception is
 -- an ask's expiry, kept in seconds because it bounds an hour: it says when
 -- a key last offered that print. The upload removes the ask; otherwise it
--- stays, lapsed, until the key next offers anything, and for good if the
--- key never does (sweeping those is the fold job's, which is not built).
+-- stays, lapsed, until the key next offers anything or the fold removes it
+-- an hour after it lapsed.
 
 -- Keys registered to contribute. The id is the SHA-256 of the public key.
 CREATE TABLE contributor_keys (

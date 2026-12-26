@@ -3038,6 +3038,40 @@ The tests and corpora live in `tools/catalog/` (see the
     gives the same hashes, and `printBytes` spells them back to the same
     bytes. The comparison of two prints matches a bit-by-bit count over
     the same alignments.
+- **Fingerprint manifests** (`parseFingerprintManifest` in
+  `fingerprint-files.ts`). It reads `fingerprints/manifest.json`, which the
+  fold writes and the fold, the lookup and the match read back from the
+  bucket.
+  - Test and corpus: `fingerprint-manifest.fuzz.test.ts`,
+    `corpus/fingerprint_manifest/`.
+  - Oracle: an independent validator (version 1, at most 16 layers with
+    distinct names of lowercase letters, digits and dashes, a sequence no
+    less than the layer count, whole sizes and row counts in range, and one
+    shard size per value of the layer's 1 to 12 shard bits) accepts exactly
+    the same documents and yields the same sequence and layers, and
+    `fingerprintManifestBytes` spells an accepted manifest so that it reads
+    back the same.
+- **Published fingerprint files** (`readPrintPrefix`, `readPrintRow` and
+  `readPostings` in `fingerprint-files.ts`). They read a layer's prints
+  file and its postings files, Parquet files the fold wrote, back from the
+  bucket for every lookup and match.
+  - Test and corpus: `fingerprint-layer-files.fuzz.test.ts`,
+    `corpus/fingerprint_files/` (hex; two small files from the Worker's own
+    writers).
+  - Oracle: read whole, the seeds give exactly the rows they were written
+    from, which the test computes again by formula. With bytes changed, cut
+    or added, a reader may refuse the file by throwing, and whatever it
+    returns is still usable: digests of 32 bytes under the prefix asked
+    for, counts and positions in range, lists of subject strings, no more
+    postings than the limit and no more row groups than the budget.
+- **Clips to match** (`parseClip` in `prints.ts`). It reads the bytes of
+  the clip a match request sends.
+  - Test and corpus: `clips.fuzz.test.ts`, `corpus/clips/` (hex).
+  - Oracle: an independent reading accepts exactly the same bodies (the
+    algorithm byte, then 60 to 1,000 whole big-endian hashes) and gives
+    the same hashes. The comparison of a clip with a stretch of a print
+    (`clipError`) matches a bit-by-bit count over the same alignments,
+    with the clip inside the stretch or hanging over either end.
 - **Resumable gzip decoder** (`inflateRange`, `gzipHeader` and
   `checkGzipTrailer` in `inflate.ts`). It decodes the Open Library dumps a
   byte range at a time.
@@ -3144,7 +3178,9 @@ The tests and corpora live in `tools/catalog/` (see the
     lengths, and of catalog ids by their own alphabet, accepts exactly the
     same calls with the same values; identifier values and name requests
     go to `normalize` and `parseNameRequest`, fuzzed above against their
-    own oracles. No argument may make `checkToolCall` throw.
+    own oracles, and a clip's hashes must be 60 to 600 numbers that are
+    each their own unsigned 32-bit value. No argument may make
+    `checkToolCall` throw.
 - **Wikidata dump lines** (`parseEntityLine`, `mayBeBook`,
   `entityIdHint` and `parseBookLine` in `wikidata-dump.ts`). They read
   each line of Wikidata's JSON dump, which `scripts/filter-wikidata.ts`

@@ -37,6 +37,15 @@ export const SAME_RECORDING_ERROR = 0.2;
 /** Hashes one print may be shifted against another when they are compared. */
 export const COMPARE_SHIFT = 4;
 
+/** Fewest hashes in a clip to match: about seven seconds of audio. */
+export const MIN_CLIP_HASHES = 60;
+
+/** Most hashes in a clip to match: about two minutes of audio. */
+export const MAX_CLIP_HASHES = 1000;
+
+/** Longest clip body accepted, in bytes. */
+export const MAX_CLIP_BODY = 1 + 4 * MAX_CLIP_HASHES;
+
 /** Why a print body was refused. */
 export type PrintRefusal = "empty" | "algorithm" | "length" | "too_long";
 
@@ -64,6 +73,31 @@ export function parsePrint(body: Uint8Array): PrintParse {
   const hashes = new Uint32Array(count);
   for (let i = 0; i < count; i++) hashes[i] = view.getUint32(4 * i);
   return { ok: true, hashes };
+}
+
+/** Why a clip body was refused. */
+export type ClipRefusal = PrintRefusal | "too_short";
+
+/** The outcome of parsing a clip body. */
+export type ClipParse =
+  | { readonly ok: true; readonly hashes: Uint32Array }
+  | { readonly ok: false; readonly reason: ClipRefusal };
+
+/**
+ * Parses a clip to match: a print's bytes, of a stretch of audio rather
+ * than a whole file.
+ *
+ * @param body - The request body's bytes.
+ * @returns The hashes in order, or why the body was refused: as parsePrint
+ *   refuses a print, or with fewer than MIN_CLIP_HASHES or more than
+ *   MAX_CLIP_HASHES hashes.
+ */
+export function parseClip(body: Uint8Array): ClipParse {
+  if (body.length > MAX_CLIP_BODY) return { ok: false, reason: "too_long" };
+  const parsed = parsePrint(body);
+  if (!parsed.ok) return parsed;
+  if (parsed.hashes.length < MIN_CLIP_HASHES) return { ok: false, reason: "too_short" };
+  return parsed;
 }
 
 /**
@@ -139,4 +173,38 @@ export function printError(a: Uint32Array, b: Uint32Array): number {
  */
 export function sameRecording(a: Uint32Array, b: Uint32Array): boolean {
   return printError(a, b) < SAME_RECORDING_ERROR;
+}
+
+/**
+ * The smallest share of differing bits between a clip and a stretch of a
+ * print, with the clip slid up to COMPARE_SHIFT hashes either way from
+ * where the index placed it.
+ *
+ * @param clip - The clip's hashes.
+ * @param stretch - Hashes of the print around the place.
+ * @param at - Where in `stretch` the clip's first hash is expected; it may
+ *   be negative when the clip starts before the stretch.
+ * @returns The share from 0 to 1, and the clip's start in `stretch` at the
+ *   shift that gave it; a share of 1 when no shift leaves MIN_CLIP_HASHES
+ *   hashes of overlap.
+ */
+export function clipError(
+  clip: Uint32Array,
+  stretch: Uint32Array,
+  at: number,
+): { readonly error: number; readonly start: number } {
+  let best = { error: 1, start: at };
+  for (let shift = -COMPARE_SHIFT; shift <= COMPARE_SHIFT; shift++) {
+    // Hash i of the clip sits beside hash start + i of the stretch.
+    const start = at + shift;
+    const from = Math.max(0, -start);
+    const to = Math.min(clip.length, stretch.length - start);
+    if (to - from < MIN_CLIP_HASHES) continue;
+    let differing = 0;
+    for (let i = from; i < to; i++)
+      differing += popcount((clip[i] ?? 0) ^ (stretch[start + i] ?? 0));
+    const error = differing / (32 * (to - from));
+    if (error < best.error) best = { error, start };
+  }
+  return best;
 }
