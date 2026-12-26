@@ -78,10 +78,13 @@ impl StagedFile {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Err(missing()),
             Err(err) => return Err(err.into()),
         }
-        if !std::fs::symlink_metadata(&candidate)?.is_file() {
-            return Err(missing());
-        }
-        let moved = std::fs::rename(&candidate, &self.output);
+        // A file that could not be looked at may still be the caller's own,
+        // so it is kept like one that could not move.
+        let moved = match std::fs::symlink_metadata(&candidate) {
+            Ok(found) if !found.is_file() => return Err(missing()),
+            Ok(_) => std::fs::rename(&candidate, &self.output),
+            Err(err) => Err(err),
+        };
         if let (Err(err), true) = (&moved, self.owed) {
             taken.disable_cleanup(true);
             warn_kept(&self.output, &candidate, err);
