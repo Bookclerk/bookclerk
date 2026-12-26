@@ -348,7 +348,20 @@ export function titleFromListenPath(path) {
     return decodeHtmlEntities(slug.replaceAll("-", " "));
 }
 /**
- * The cover of a grid item or library card: the first image source that is not a placeholder.
+ * The original of a Magento product image. Pages link copies scaled for
+ * their own layout (200 pixels in a grid, 600 on a product page) under
+ * `/media/catalog/product/cache/<hash>/`; the uploaded image, 1200 pixels
+ * square for a cover, is at the same path without that folder.
+ *
+ * @param url - An image URL from a page.
+ * @returns The original's URL, or `url` when it names no scaled copy.
+ */
+export function fullSizeImage(url) {
+    return url.replace(/(\/media\/catalog\/product)\/cache\/[0-9a-f]{32}(?=\/)/, "$1");
+}
+/**
+ * The cover of a grid item or library card at full size: the first image
+ * source that is not a placeholder.
  *
  * @param el - The grid item or card.
  * @returns The URL, or `undefined`.
@@ -361,7 +374,7 @@ export function itemCover(el) {
             !src.startsWith("data:") &&
             !src.includes("placeholder") &&
             !src.includes("blank.gif")) {
-            return src;
+            return fullSizeImage(src);
         }
     }
     return undefined;
