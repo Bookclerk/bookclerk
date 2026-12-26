@@ -434,30 +434,41 @@ impl LibraryStore {
         Ok(batch::rows_affected(&reply, 0) > 0)
     }
 
-    /// Removes the print of `file`'s key and its segments, in one batch.
+    /// Removes the print of `file`'s key and its segments, in one batch,
+    /// while the file row still carries the `written_at` the walk read: a
+    /// late write for bytes since replaced leaves the newer print alone.
     ///
     /// # Errors
     ///
     /// Returns the database error.
     async fn clear_file_fingerprint(&self, file: &UnprintedFile, write: &uuid::Uuid) -> Result<()> {
+        let (guard, guard_values) = still_written(file);
         let key = || {
-            vec![
+            let mut values = vec![
                 batch::text(&file.destination),
                 batch::text(&file.storage_key),
                 batch::int(FIRST_STREAM),
-            ]
+            ];
+            values.extend(guard_values.iter().cloned());
+            values
         };
         self.execute_host_batch(batch::request(
             &format!("file-fingerprint-{write}-clear"),
             vec![
                 batch::exec(
-                    "DELETE FROM edition_file_fingerprints \
-                     WHERE destination = ? AND storage_key = ? AND stream_index = ?",
+                    &format!(
+                        "DELETE FROM edition_file_fingerprints \
+                         WHERE destination = ? AND storage_key = ? AND stream_index = ? \
+                         AND {guard}"
+                    ),
                     key(),
                 ),
                 batch::exec(
-                    "DELETE FROM edition_file_fingerprint_segments \
-                     WHERE destination = ? AND storage_key = ? AND stream_index = ?",
+                    &format!(
+                        "DELETE FROM edition_file_fingerprint_segments \
+                         WHERE destination = ? AND storage_key = ? AND stream_index = ? \
+                         AND {guard}"
+                    ),
                     key(),
                 ),
             ],

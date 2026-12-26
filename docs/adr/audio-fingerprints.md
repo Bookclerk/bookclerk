@@ -79,7 +79,8 @@ closing marks). All of them need a print of every stored file first.
    Every other heartbeat a node looks for a probed audio file on its
    destinations with no current print and queues one `file_fingerprint`
    job pinned to itself, at a priority below every other job's. The job
-   works for at most two minutes and ends; the next beat queues the next
+   starts no further file after two minutes of work and ends when the
+   file it is reading is done; the next beat queues the next
    slice after whatever else was waiting, and that slice continues after
    the last file this one handled, so files that keep failing at the
    front of the order cannot hold the rest back. It does not hold the node's

@@ -15,9 +15,10 @@
 //! parsed in this process: without a worker the walk stops.
 //!
 //! A node runs few jobs at a time, and a library's first walk may have
-//! thousands of books to decode, so one job works for at most
-//! two minutes and then ends; the next beat queues the next slice, after
-//! whatever else was waiting. A print is stored only while the file row
+//! thousands of books to decode, so one job starts no further file once
+//! it has worked for two minutes, and ends when the file it is reading is
+//! done; the next beat queues the next slice, after whatever else was
+//! waiting. A print is stored only while the file row
 //! still carries the `written_at` the walk read, so a file replaced while
 //! it was decoded keeps no print of the old bytes. Audio the worker cannot
 //! decode is recorded as unreadable and not read again until the file is
@@ -47,7 +48,10 @@ use crate::jobs::{admit, job_cancelled, queue_limits, AdmitJob};
 use crate::node_api::uploads::{owner_destinations, OwnerDestination};
 use crate::samples::StoredFile;
 
-/// How long one job works before it ends and lets other jobs run.
+/// How long one job works before it starts no further file. The file it
+/// is reading is finished first, within the limits one file is read
+/// under, so a file that takes longer than this is not started over on
+/// every slice.
 const SLICE: Duration = Duration::from_secs(120);
 
 /// How long a node waits after a walk that fingerprinted nothing before it
@@ -80,6 +84,10 @@ const FILE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// How often the walk asks the library, while it reads one file, whether
 /// the job was cancelled.
 const CANCEL_POLL: Duration = Duration::from_secs(10);
+
+/// The longest single wait for a decoded chunk before the walk looks at
+/// the job's cancel flag again.
+const CANCEL_STEP: Duration = Duration::from_secs(1);
 
 /// Claim priority of a walk: below the default of 0, so anything else
 /// waiting is claimed first.
@@ -349,6 +357,7 @@ async fn record(
     let mut frames = 0_u64;
     let per_frame = u64::from(header.channels.max(1));
     let mut failed = None;
+    let mut waited = Duration::ZERO;
     loop {
         if limits.ctx.is_some_and(JobExecCtx::is_cancelled) {
             failed = Some(Unprinted::Cancelled);
@@ -367,16 +376,24 @@ async fn record(
             ));
             break;
         }
-        let chunk = match tokio::time::timeout(limits.chunk, stream.next_chunk()).await {
+        // Waits in short steps, so a cancelled job is not held for the
+        // whole chunk timeout by a worker that has gone quiet.
+        let step = limits.chunk.saturating_sub(waited).min(CANCEL_STEP);
+        let chunk = match tokio::time::timeout(step, stream.next_chunk()).await {
             Ok(Some(chunk)) => chunk,
             Ok(None) => break,
             Err(_) => {
-                failed = Some(Unprinted::Transient(
-                    "the media worker sent no audio in time".to_owned(),
-                ));
-                break;
+                waited += step;
+                if waited >= limits.chunk {
+                    failed = Some(Unprinted::Transient(
+                        "the media worker sent no audio in time".to_owned(),
+                    ));
+                    break;
+                }
+                continue;
             }
         };
+        waited = Duration::ZERO;
         match chunk {
             Ok(chunk) => {
                 frames += u64::try_from(chunk.len()).unwrap_or(u64::MAX) / per_frame;
@@ -494,6 +511,10 @@ pub async fn run_file_fingerprint(
     state: &AppState,
     ctx: Option<&JobExecCtx>,
 ) -> anyhow::Result<String> {
+    // The setting may have been turned off while the job waited its turn.
+    if !state.config.read().await.media.fingerprints {
+        return Ok("fingerprints are turned off".to_owned());
+    }
     walk_file_fingerprints(state, ctx, &bookclerk_media::pool(), SETTLE, SLICE).await
 }
 
@@ -580,9 +601,18 @@ async fn walk_file_fingerprints(
                 }
             };
             match printed {
-                Printed::Stored => totals.stored += 1,
-                Printed::Unreadable => totals.unreadable += 1,
-                Printed::Skipped => totals.skipped += 1,
+                Printed::Stored => {
+                    totals.stored += 1;
+                    pass.changed = true;
+                }
+                Printed::Unreadable => {
+                    totals.unreadable += 1;
+                    pass.changed = true;
+                }
+                Printed::Skipped => {
+                    totals.skipped += 1;
+                    pass.skipped = true;
+                }
                 Printed::Moved => totals.moved += 1,
                 Printed::NoWorker => break 'walk "no confined media worker",
                 Printed::Cancelled => {
@@ -599,8 +629,6 @@ async fn walk_file_fingerprints(
                 .await;
         }
     };
-    pass.changed |= totals.stored + totals.unreadable > 0;
-    pass.skipped |= totals.skipped > 0;
     // A slice that ran out of time continues where it stopped on the next
     // beat. A pass that reached the end having changed nothing while files
     // remain, or one with no worker to decode with, would repeat as it is.

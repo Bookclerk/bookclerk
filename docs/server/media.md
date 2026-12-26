@@ -427,8 +427,8 @@ job makes it:
    The file is read once from start to end and is not kept on disk.
 3. It stores the fingerprint with the file's row, unless the file was
    written again meanwhile.
-4. After two minutes of work the job ends, and the next heartbeat queues
-   another while files remain. That job continues after the last file
+4. After two minutes of work the job finishes the file it is reading and
+   ends, and the next heartbeat queues another while files remain. That job continues after the last file
    this one handled.
 
 Only the first audio stream of a file is fingerprinted. A file the

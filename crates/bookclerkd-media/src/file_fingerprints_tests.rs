@@ -128,6 +128,11 @@ async fn the_walk_fingerprints_probed_audio() {
     state.config.write().await.media.fingerprints = false;
     queue_file_fingerprint_settled(&state, "node-a", Duration::ZERO).await;
     assert!(!admitted().await);
+    // A walk queued before the setting was turned off does nothing either.
+    assert_eq!(
+        run_file_fingerprint(&state, None).await.expect("run"),
+        "fingerprints are turned off"
+    );
     state.config.write().await.media.fingerprints = true;
 
     // Otherwise it queues one walk, which absorbs another.
@@ -185,6 +190,44 @@ async fn the_walk_fingerprints_probed_audio() {
             .expect("print");
         assert_eq!(printed, Printed::Skipped);
     }
+    assert_eq!(unprinted().await.len(), 2);
+
+    // A cancelled job stops at the file it is reading, stores nothing and
+    // keeps its place.
+    let queued = library
+        .list_jobs(10)
+        .await
+        .expect("jobs")
+        .into_iter()
+        .find(|job| job.kind == JobKind::FileFingerprint)
+        .expect("the queued walk");
+    let job = library
+        .claim_job_by_id(&queued.id, queued.lease_generation, "test-owner", 300)
+        .await
+        .expect("claim")
+        .expect("the job is due");
+    let ctx = JobExecCtx {
+        fence: job.fence().expect("fence"),
+        cancel: std::sync::Arc::default(),
+        attempt_count: job.attempt_count,
+        dedup_key: job.dedup_key,
+        lease_expires_at: job.lease_expires_at,
+        checkpoint: None,
+        invocation_sequence: 1,
+        host: None,
+        host_bindings: None,
+    };
+    ctx.request_cancel();
+    let limits = Limits {
+        ctx: Some(&ctx),
+        library: &library,
+        chunk: CHUNK_TIMEOUT,
+        file: FILE_TIMEOUT,
+    };
+    let printed = print_one(&pool, &library, &destinations[0], &heard, &limits)
+        .await
+        .expect("print");
+    assert_eq!(printed, Printed::Cancelled);
     assert_eq!(unprinted().await.len(), 2);
 
     // A slice continues after the last file the one before handled, and a

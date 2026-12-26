@@ -173,6 +173,17 @@ async fn a_print_describes_only_the_bytes_it_was_made_from() {
 
         assert!(store.store_file_fingerprint(&file, &print).await.unwrap());
         assert!(unprinted(&store).await.is_empty());
+        // A late write for the bytes the key held before leaves the print
+        // of the bytes it holds now alone.
+        assert!(!store.store_file_fingerprint(&stale, &print).await.unwrap());
+        assert!(!store
+            .mark_file_fingerprint_unreadable(&stale, ALGORITHM)
+            .await
+            .unwrap());
+        assert!(matches!(
+            store.file_fingerprint("local", "B/B.mp3").await.unwrap(),
+            FilePrintState::Stored(_)
+        ));
         // A rewrite of the file makes its print stale and lists it again.
         rewrite(&store, "B/B.mp3", "2001-02-03T04:05:06Z").await;
         assert_eq!(
