@@ -1,18 +1,18 @@
 """Student training on the GPU: train.py's loss (teacher similarity at 384 and 128 numbers, short/long pair)
 over data/train.jsonl, with one or more teachers averaged as similarity matrices, and Wikidata genres as an
 optional graded target on a batch of their own (few works have them). Results go to runs.jsonl."""
-import argparse, collections, torch.nn.functional as F
+import argparse, collections, re, torch.nn.functional as F
 from gpu import *
 p = argparse.ArgumentParser(); A = p.add_argument
 A("--tag", required=True); A("--teachers", default=""); A("--wt", type=float, default=1.0); A("--wp", type=float, default=0.3); A("--wg", type=float, default=0.0); A("--gbs", type=int, default=128)
 A("--tt", type=float, default=0.03); A("--ts", type=float, default=0.05); A("--lr", type=float, default=1e-4); A("--epochs", type=int, default=3); A("--bs", type=int, default=256)
 A("--n", type=int, default=0); A("--maxlen", type=int, default=320); A("--final", action="store_true", help="also score the test sets"); A("--init", default=""); A("--seed", type=int, default=0)
-A("--wa", type=float, default=0.0, help="anchor to stock Bekko on general text"); A("--wx", type=float, default=0.0, help="translation pairs"); A("--bal", action="store_true", help="half of each batch not English"); A("--xbs", type=int, default=128); A("--group", type=float, default=0.0, help="share of each batch made of groups of four books by one author"); A("--wself", type=float, default=0.0, help="anchor to stock Bekko on the book texts themselves"); A("--pairs", default="data/pairs.jsonl", help="translation pairs to train on"); A("--drop", default="", help="JSON list of author ids whose books, and pairs, are not trained on")
+A("--wa", type=float, default=0.0, help="anchor to stock Bekko on general text"); A("--wx", type=float, default=0.0, help="translation pairs"); A("--bal", action="store_true", help="half of each batch not English"); A("--xbs", type=int, default=128); A("--group", type=float, default=0.0, help="share of each batch made of groups of four books by one author"); A("--wself", type=float, default=0.0, help="anchor to stock Bekko on the book texts themselves"); A("--wo", type=float, default=0.0, help="a description against its own book's passages"); A("--wpp", type=float, default=0.0, help="passages of one book against each other"); A("--own", default="data/pg_passages.jsonl", help="files with passages, comma separated"); A("--obs", type=int, default=48); A("--ckpt", action="store_true", help="recompute instead of keeping activations"); A("--pairs", default="data/pairs.jsonl", help="translation pairs to train on"); A("--drop", default="", help="JSON list of author ids whose books, and pairs, are not trained on")
 a = p.parse_args(); torch.manual_seed(a.seed); np.random.seed(a.seed); guard()
 st = SentenceTransformer(BEKKO[0], revision=BEKKO[1], device="cuda", model_kwargs={"dtype": torch.float32}); tok, net = st.tokenizer, st[0].auto_model
 if a.init: net.load_state_dict(torch.load(a.init, map_location="cuda"))
 for q in net.embeddings.parameters(): q.requires_grad = False
-if a.bs > 256: net.gradient_checkpointing_enable()
+if a.bs > 256 or a.ckpt: net.gradient_checkpointing_enable()
 def enc(texts, maxlen=512):
     b = tok(texts, padding=True, truncation=True, max_length=maxlen, return_tensors="pt").to("cuda")
     with torch.autocast("cuda", torch.bfloat16): h = net(**b).last_hidden_state
@@ -82,14 +82,37 @@ if a.wg:
                 if g in vocab: M[k, vocab[g]] = idf[g]
         return F.normalize(M.cuda(), dim=-1)
 if a.wa:
-    GT = [json.loads(l)["text"] for l in open("data/general.jsonl")]; GV = torch.from_numpy(embed_all(GT)).cuda(); print("anchor texts", len(GT), flush=True)
+    GT = [json.loads(l)["text"] for l in open("data/general.jsonl")]; GV = torch.from_numpy(embed_all(GT)).half(); print("anchor texts", len(GT), flush=True)
 if a.wx: XP = [x for x in map(json.loads, open(a.pairs)) if x["g"] not in DROP]; XT, XD = [x for x in XP if x["kind"] == "title"], [x for x in XP if x["kind"] == "desc"]; print("title pairs", len(XT), "description pairs", len(XD), flush=True)
+def own_books():
+    """Books with passages: training books, and a tenth held out by author. Both without the authors of --drop."""
+    X = [d for f in a.own.split(",") for d in map(json.loads, open(f)) if d["passages"] and not DROP & set(d["authors"])]; out = ([], [])
+    for d in X:
+        if d["text"]: d["text"] = re.split(r"\W*\b(?:Summary|Introduction|Description|Dedicated proof)\b[- ](?:by|listen)", d["text"])[0]
+        out[int(__import__("hashlib").sha256(d["authors"][0].encode()).hexdigest()[:8], 16) % 10 == 0].append(d)
+    return out
+if a.wo or a.wpp:
+    OW, OV = own_books(); OD = [d for d in OW if d["text"]]; OV = [d for d in OV if d["text"]][:600]; print("own-text books", len(OW), "with a description", len(OD), "held out", len(OV), flush=True)
+def distinct(g, X, m):
+    """m books of m different first authors, so that no author's other book counts as a wrong answer."""
+    out, seen = [], set()
+    while len(out) < m:
+        d = X[g.randint(len(X))]
+        if not seen & set(d["authors"]): out.append(d); seen |= set(d["authors"])
+    return out
+def nce(U, V):
+    y = torch.arange(len(U), device="cuda"); r = 0
+    for d in (384, 128): L = F.normalize(U[:, :d], dim=-1) @ F.normalize(V[:, :d], dim=-1).T / 0.05; r = r + (F.cross_entropy(L, y) + F.cross_entropy(L.T, y)) / 4
+    return r
+def own_dev():
+    P = embed_all([p for d in OV for p in d["passages"]]); o = np.repeat(np.arange(len(OV)), [len(d["passages"]) for d in OV]); C = np.stack([P[o == i].mean(0) for i in range(len(OV))]); C /= np.linalg.norm(C, axis=1, keepdims=True)
+    return round(float(np.mean(np.argmax(embed_all([d["text"] for d in OV]) @ C.T, 1) == np.arange(len(OV)))), 4)
 if a.bal:  # not combined with --drop
     en = np.array([i for i, r in enumerate(tr) if r[3] in ("eng", None, "und")]); xx = np.array([i for i, r in enumerate(tr) if r[3] not in ("eng", None, "und")]); print("English or unknown", len(en), "other", len(xx), flush=True)
 use = np.array([i for i, r in enumerate(tr) if not r[4]]); print("books trained on", len(use), flush=True)
 if a.group:  # authors with four books or more; very large ones (series factories, "Anonymous") are left out
     by = collections.defaultdict(list); [by[tr[i][5]].append(i) for i in use]; GA = [np.array(v) for v in by.values() if 4 <= len(v) <= 200]; print("author groups", len(GA), flush=True)
-if a.wself: V0 = torch.from_numpy(embed_all([r[0] for r in tr])).half().cuda()
+if a.wself: V0 = torch.from_numpy(embed_all([r[0] for r in tr])).half()  # kept in main memory
 def order_of(g):
     """An epoch's books: all in random order, or, balanced, half of every batch in other languages (drawn again when they run out)."""
     if a.group:
@@ -118,7 +141,7 @@ for ep in range(a.epochs):
         if a.wg:  # its own backward pass: the gradients add up to the same sum, and only one batch is held in memory
             k = g.choice(gi, a.gbs, replace=False); G = gmat(k); (a.wg * distil(enc_batch([tr[j][0] for j in k], a.maxlen, 64), G @ G.T, 0.1)).backward()
         if a.wa:
-            k = g.randint(0, len(GT), a.xbs); (a.wa * (1 - (enc_batch([GT[j] for j in k], a.maxlen, 64) * GV[k]).sum(1)).mean()).backward()
+            k = g.randint(0, len(GT), a.xbs); (a.wa * (1 - (enc_batch([GT[j] for j in k], a.maxlen, 64) * GV[torch.from_numpy(k)].cuda().float()).sum(1)).mean()).backward()
         if a.wx:  # titles against titles, descriptions against descriptions
             for X, m in ((XT, a.xbs), (XD, 32)):
                 if len(X) < 1000: continue
@@ -126,8 +149,13 @@ for ep in range(a.epochs):
                 loss2 = 0
                 for d in (384, 128): L = F.normalize(U[:, :d], dim=-1) @ F.normalize(V[:, :d], dim=-1).T / 0.05; loss2 = loss2 + (F.cross_entropy(L, y) + F.cross_entropy(L.T, y)) / 4
                 (a.wx * loss2 * (1.0 if X is XT else 0.5)).backward()
+        if a.wo:  # the content vector is the mean of single passage vectors, as in use
+            D = distinct(g, OD, a.obs); C = enc_batch([d["passages"][j] for d in D for j in g.choice(len(d["passages"]), 3, replace=False)], 192, 72).view(len(D), 3, -1).mean(1); (a.wo * nce(enc_batch([d["text"] for d in D], a.maxlen, 48), C)).backward()
+        if a.wpp:  # title and one passage against three others
+            D = distinct(g, OW, a.obs); J = [g.choice(len(d["passages"]), 4, replace=False) for d in D]
+            C = enc_batch([d["passages"][i] for d, j in zip(D, J) for i in j[:3]], 192, 72).view(len(D), 3, -1).mean(1); (a.wpp * nce(enc_batch([d["title"] + "\n" + d["passages"][j[3]] for d, j in zip(D, J)], 192, 48), C)).backward()
         torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0); opt.step(); sched.step(); step += 1
         if step % 200 == 0:
             print(f"ep {ep} step {step}/{steps} loss {loss.item():.4f} {step * a.bs / (time.time() - t0):.0f} texts/s", flush=True); guard()
-    last = ep == a.epochs - 1; save(evaluate(last and a.final), epoch=ep + 1, rows=N, val_kl=val_loss(), seconds=round(time.time() - t0)); net.train()
+    last = ep == a.epochs - 1; save({**evaluate(last and a.final), **({'own_dev': own_dev()} if last and (a.wo or a.wpp) else {})}, epoch=ep + 1, rows=N, val_kl=val_loss(), seconds=round(time.time() - t0)); net.train()
 torch.save(net.state_dict(), f"models/{a.tag}.pt")
