@@ -203,6 +203,7 @@ fn work(job_id: &str, fence: i64, lease_secs: u64) -> Body {
             for_node_owner: true,
             scan_tokens: Vec::new(),
             refresh_kept_elsewhere: Vec::new(),
+            cdm_services: Vec::new(),
             trace_parent: None,
         },
         fence,

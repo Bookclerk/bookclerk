@@ -1301,10 +1301,9 @@ impl Config {
     pub fn warn_unsupported_options(&self) {
         if self.output.widevine && self.output.widevine_cdm.is_none() {
             tracing::info!(
-                "output.widevine=true — L3 CDM auto-provisions via AudibleCdm on first Widevine \
-                 acquire (Android auth from `bookclerk auth login`), stored in encrypted_secrets. \
-                 Optional BYO: output.widevine_cdm / {{files_dir}}/widevine.wvd \
-                 (or set output.widevine_cdm_provider=off)"
+                "output.widevine=true — a Widevine acquire needs an L3 CDM, which comes from \
+                 output.widevine_cdm_provider (default: AudibleCdm, a third-party service; \
+                 off = never) once the account's owner allows it on the Accounts page"
             );
         }
         if self.auth_password().is_none() {

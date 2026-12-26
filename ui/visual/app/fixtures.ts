@@ -2413,6 +2413,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
               pushed_at: "2026-01-15T12:01:00Z",
               last_error: null,
             },
+            widevine_device: { question: "q1", answer: "asked" },
           },
           {
             account_id: "robin@libro",
