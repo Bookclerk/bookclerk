@@ -884,8 +884,26 @@ impl LibraryStore {
                 })
                 .collect();
             works.sort_by(|a, b| a.keep.cmp(&b.keep));
-            // A work joins a book when it is one with every work already in
-            // it: `Dune` alone may be `Dune: Part` of either of two.
+            // `Star Wars` alone may be `Star Wars: Alliances` or `Star Wars:
+            // Treason`: a work that fits two books which differ joins none.
+            let unclear: BTreeSet<&str> = works
+                .iter()
+                .filter(|work| {
+                    let alike: Vec<&PlacedWork<'_>> = works
+                        .iter()
+                        .filter(|other| other.id != work.id && same_book(work, other, series_name))
+                        .collect();
+                    alike.iter().enumerate().any(|(at, one)| {
+                        alike
+                            .iter()
+                            .skip(at + 1)
+                            .any(|other| !same_book(one, other, series_name))
+                    })
+                })
+                .map(|work| work.id)
+                .collect();
+            works.retain(|work| !unclear.contains(work.id));
+            // A work joins a book when it is one with every work in it.
             let mut books: Vec<Vec<PlacedWork<'_>>> = Vec::new();
             for work in works {
                 let book = books.iter().position(|book| {

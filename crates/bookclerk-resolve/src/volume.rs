@@ -121,8 +121,9 @@ fn without_place(text: &str) -> (Vec<&str>, bool) {
 pub struct BookTitle {
     /// The title proper, cleaned: without subtitle, series label or notes.
     name: String,
-    /// The subtitle after it, cleaned; `None` without one or when it only
-    /// describes the book (`a novel`).
+    /// What follows it, cleaned: every subtitle but the series' name and
+    /// those that only describe the book (`a novel`). `None` when nothing
+    /// is left.
     subtitle: Option<String>,
     /// The part of a longer recording, as `1` of `Some(3)`.
     part: Option<(u32, Option<u32>)>,
@@ -203,18 +204,22 @@ impl BookTitle {
             .next()
             .or_else(|| pieces.first().map(|piece| words(piece).join(" ")))
             .unwrap_or_default();
-        let mut subtitle = named.next().filter(|text| !is_plain_subtitle(text, &label));
+        let is_series =
+            |text: &str| !label.is_empty() && words(&series_key(text)).join(" ") == label;
+        // All that is left can tell two books apart, not only the first
+        // (`Star Wars: The High Republic: Light of the Jedi`).
+        let mut rest = named.filter(|text| !is_plain_subtitle(text, &label) && !is_series(text));
         // The series' name alone is the title of its first book, or a label
         // before the title (`Mistborn: The Final Empire`).
-        if !label.is_empty() && name == label {
-            if let Some(title) = subtitle.take() {
+        if is_series(&name) {
+            if let Some(title) = rest.next() {
                 name = title;
-                subtitle = named.next().filter(|text| !is_plain_subtitle(text, &label));
             }
         }
+        let subtitle: Vec<String> = rest.collect();
         Self {
             name,
-            subtitle,
+            subtitle: (!subtitle.is_empty()).then(|| subtitle.join(": ")),
             part,
             dramatised,
             box_set,
@@ -225,6 +230,14 @@ impl BookTitle {
     #[must_use]
     pub fn is_box_set(&self) -> bool {
         self.box_set
+    }
+
+    /// Whether a subtitle narrows it down. A title without one can name the
+    /// same book as each of two that differ ([`Self::same_book`]), so read
+    /// those with one first when gathering copies.
+    #[must_use]
+    pub fn has_subtitle(&self) -> bool {
+        self.subtitle.is_some()
     }
 
     /// Whether this and `other`, at one place in one series by one author,
@@ -327,6 +340,28 @@ mod tests {
             "The Empyrean",
             "Fourth Wing: A Novel of the Empyrean",
             "Fourth Wing: A Novel"
+        ));
+    }
+
+    #[test]
+    fn every_subtitle_tells_two_books_apart() {
+        let series = "The High Republic";
+        let light = "Star Wars: The High Republic: Light of the Jedi";
+        assert!(!same(
+            series,
+            light,
+            "Star Wars: The High Republic: Into the Dark"
+        ));
+        assert!(same(series, light, "Star Wars: Light of the Jedi: A Novel"));
+        assert!(same(
+            series,
+            "The High Republic: Light of the Jedi",
+            "Light of the Jedi"
+        ));
+        assert!(!same(
+            "Saga",
+            "Star Wars: A Novel: Alliances",
+            "Star Wars: A Novel: Treason"
         ));
     }
 

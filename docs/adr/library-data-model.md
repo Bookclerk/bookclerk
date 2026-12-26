@@ -216,10 +216,11 @@ expression and a work:
    the place in it, a recording of each is of one kind and language, and
    their titles name one book once the series label is taken off. A box
    set, a part of a longer recording and a dramatisation stay apart from
-   the book. An author only one of the copies names is kept; a join by
+   the book, and a title that fits two books which differ joins neither.
+   An author only one of the copies names is kept; a join by
    identifier keeps the surviving work's authors alone, because a
-   translation's store may name the translator as one. A title alone never causes such a join. The works stay apart when they share no
-   author, when an Administrator split either of them off, when either is a
+   translation's store may name the translator as one. A title alone never
+   causes such a join. The works stay apart when they share no author, when an Administrator split either of them off, when either is a
    podcast, or when one person has a shelf, rating, review or open wish on
    both, so nothing anyone wrote is dropped.
 4. `resolution_overrides` win over every automatic step.

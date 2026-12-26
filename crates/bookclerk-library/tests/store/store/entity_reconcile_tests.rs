@@ -289,6 +289,27 @@ async fn one_place_in_one_series_is_one_book_from_every_store() {
                 .await,
             );
         }
+        // A title that fits two books which differ joins neither.
+        for (product, title) in [
+            ("C7", "Children of Memory"),
+            ("C8", "Children of Memory: The Descent"),
+            ("C9", "Children of Memory: The Return"),
+        ] {
+            apart.push(
+                sold(
+                    &store,
+                    Sold {
+                        store: "chirp",
+                        product,
+                        title,
+                        authors: by,
+                        series: at("3"),
+                        ..Sold::default()
+                    },
+                )
+                .await,
+            );
+        }
         let before = works::Entity::find().all(store.db()).await.unwrap().len();
         let joined = store.reconcile_entities().await.unwrap();
         assert_eq!(joined.works, 1, "{name}");
@@ -300,7 +321,7 @@ async fn one_place_in_one_series_is_one_book_from_every_store() {
             Some(&now),
             "{name}"
         );
-        assert!(!apart.contains(&chirp), "{name}: four other works");
+        assert!(!apart.contains(&chirp), "{name}: other works");
         for work in &apart {
             assert_eq!(
                 store.current_work_id(work).await.unwrap().as_ref(),

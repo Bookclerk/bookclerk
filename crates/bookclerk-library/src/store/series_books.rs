@@ -48,7 +48,7 @@ pub struct SeriesBooks {
 struct Book {
     /// Its place, when the series numbers it.
     place: Option<f64>,
-    /// Its title, as the first of its listings gives it.
+    /// Its title, as the most specific of its listings gives it.
     title: BookTitle,
     /// Whether the library holds it.
     held: bool,
@@ -78,7 +78,7 @@ impl SeriesBooks {
         today: &str,
     ) -> SeriesCount {
         let language = track.track.language.as_deref();
-        let mut books: Vec<Book> = Vec::new();
+        let mut copies: Vec<Book> = Vec::new();
         let (mut sets, mut held_sets) = (0usize, Vec::new());
         for entry in &self.entries {
             let Some(work) = track.works.get(&entry.work_id) else {
@@ -112,16 +112,25 @@ impl SeriesBooks {
                 Some(Place::One(at)) => Some(at),
                 Some(Place::Several(..)) | None => None,
             };
+            copies.push(Book {
+                place,
+                title,
+                held: work.held,
+            });
+        }
+        // Titles with a subtitle first: one without can be either of two
+        // books and must not make them one.
+        copies.sort_by_key(|copy| !copy.title.has_subtitle());
+        let mut books: Vec<Book> = Vec::new();
+        for copy in copies {
             let same = books.iter_mut().find(|book| {
-                place.is_some() && book.place == place && book.title.same_book(&title)
+                copy.place.is_some()
+                    && book.place == copy.place
+                    && book.title.same_book(&copy.title)
             });
             match same {
-                Some(book) => book.held |= work.held,
-                None => books.push(Book {
-                    place,
-                    title,
-                    held: work.held,
-                }),
+                Some(book) => book.held |= copy.held,
+                None => books.push(copy),
             }
         }
         if books.is_empty() {

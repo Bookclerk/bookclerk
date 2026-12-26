@@ -15,6 +15,7 @@
 //! - two titles of plain ASCII that are one book share a word;
 //! - a title and the same title marked as a part, another part, a box set
 //!   or a dramatisation are two books;
+//! - a plain title with one more subtitle and with another are two books;
 //! - a position is a finite number of at least zero that the label spells,
 //!   or a range from a smaller to a larger one of two or more numbers.
 
@@ -97,6 +98,21 @@ fn check_variants(title: &str, series: &str) {
     differs(format!("{title} Omnibus"));
     if !names_dramatisation(title) {
         differs(format!("{title} [Dramatized Adaptation]"));
+    }
+    // Marks other than a colon can end the title before the subtitle.
+    let plain_text = |text: &str| {
+        text.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == ':')
+    };
+    if plain_text(title)
+        && title.contains(|c: char| c.is_ascii_alphanumeric())
+        && !series.to_lowercase().contains("ending")
+    {
+        let ends = |end: &str| BookTitle::read(&format!("{title}: {end} Ending"), series);
+        assert!(
+            !ends("Bright").same_book(&ends("Dark")),
+            "two subtitles of {title:?} are one book of {series:?}"
+        );
     }
     // A title that names a part already is told by that one.
     let words = spaced(title);

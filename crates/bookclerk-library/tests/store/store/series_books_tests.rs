@@ -90,6 +90,12 @@ fn copies_box_sets_and_books_to_come_are_no_books_of_their_own() {
         ]),
         (1, 2)
     );
+    // A title that fits two books is a copy of one, in whatever order.
+    let bare = || Row("Star Wars", Some("1"), false, None);
+    let first = || Row("Star Wars: Alliances", Some("1"), true, None);
+    let second = || Row("Star Wars: Treason", Some("1"), false, None);
+    assert_eq!(counted(&[bare(), first(), second()]), (1, 2));
+    assert_eq!(counted(&[first(), second(), bare()]), (1, 2));
     // An announced book counts once it is held.
     let announced = |held| {
         counted(&[
