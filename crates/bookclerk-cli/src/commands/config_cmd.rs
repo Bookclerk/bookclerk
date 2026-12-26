@@ -1711,4 +1711,21 @@ mod tests {
             .to_string();
         assert!(missing.contains("for account acct"), "{missing}");
     }
+
+    /// `config set media.fingerprints` changes what `config get` then
+    /// reads, both ways, also after the file is written and read back.
+    #[test]
+    fn media_fingerprints_is_set_and_read_back() {
+        let mut config = Config::default();
+        for value in ["false", "true"] {
+            apply_setting_overrides(&mut config, &[("media.fingerprints", value)]);
+            assert_eq!(
+                lookup(&config, "media.fingerprints").as_deref(),
+                Some(value)
+            );
+            let written = config.to_toml_string().expect("serialize");
+            let read: Config = toml::from_str(&written).expect("parse");
+            assert_eq!(lookup(&read, "media.fingerprints").as_deref(), Some(value));
+        }
+    }
 }
