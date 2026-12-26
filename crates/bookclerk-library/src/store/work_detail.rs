@@ -408,7 +408,8 @@ impl LibraryStore {
     /// # Arguments
     ///
     /// * `work_id` - The work. A podcast episode's id reads as missing:
-    ///   its show is the work the library lists.
+    ///   its show is the work the library lists. The id of a work joined
+    ///   into another reads as that work.
     ///
     /// # Returns
     ///
@@ -418,11 +419,19 @@ impl LibraryStore {
     ///
     /// Returns [`LibraryError::Orm`] when a read fails.
     pub async fn library_work_detail(&self, work_id: &str) -> Result<Option<WorkDetail>> {
-        let Some(mut work) = works::Entity::find_by_id(work_id.to_string())
-            .one(self.db())
-            .await
-            .map_err(LibraryError::Orm)?
-        else {
+        let find = |id: String| async move {
+            works::Entity::find_by_id(id)
+                .one(self.db())
+                .await
+                .map_err(LibraryError::Orm)
+        };
+        let mut found = find(work_id.to_string()).await?;
+        if found.is_none() {
+            if let Some(survivor) = self.merge_survivor("work", work_id).await? {
+                found = find(survivor).await?;
+            }
+        }
+        let Some(mut work) = found else {
             return Ok(None);
         };
         self.complete_work_texts(std::slice::from_mut(&mut work))

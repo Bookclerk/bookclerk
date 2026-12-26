@@ -3291,45 +3291,80 @@ impl LibraryStore {
     }
 
     /// Attaches a work-level identifier enrichment found (an OpenLibrary
-    /// work id); a value another work already holds is left there.
+    /// work id).
+    ///
+    /// A value another work already holds says the two are one: `work_id`
+    /// is joined into that work, unless something keeps them apart (no
+    /// author in common, an Administrator's split, a podcast, or a person
+    /// who has shelved, rated, reviewed or wished for both), and then the
+    /// value stays where it is.
+    ///
+    /// # Arguments
+    ///
+    /// * `work_id` - The work the value is for; one joined away since it
+    ///   was read stands for the work it was joined into.
+    /// * `scheme` - The value's scheme; one that names an edition attaches
+    ///   nothing.
+    /// * `raw` - The value as the provider wrote it.
+    ///
+    /// # Returns
+    ///
+    /// The work that stands for `work_id` now: itself, or the work it was
+    /// joined into. A caller that goes on writing to the work uses this id.
     ///
     /// # Errors
     ///
-    /// Returns [`LibraryError::Orm`] when the write fails.
+    /// Returns the database error of a failed read or write.
     pub async fn add_work_identifier(
         &self,
         work_id: &str,
         scheme: resolve::IdentifierScheme,
         raw: &str,
-    ) -> Result<()> {
+    ) -> Result<String> {
         use sea_orm::{sea_query::OnConflict, ActiveValue::Set};
+        let given = work_id.to_string();
         if scheme.level() != resolve::Level::Work {
-            return Ok(());
+            return Ok(given);
         }
         let Some(key) = resolve::IdentifierKey::new(scheme, raw, None, "") else {
-            return Ok(());
+            return Ok(given);
         };
-        // The first work to claim an identifier keeps it, including one a
-        // concurrent link batch claimed a moment ago.
-        let am = work_identifiers::ActiveModel {
-            scheme: Set(key.scheme.as_str().to_string()),
-            value: Set(key.value),
-            work_id: Set(work_id.to_string()),
-            created_at: Set(now_str()),
+        let mut owner = self.owner_of_work_identifier(&key).await?;
+        if owner.as_deref() == Some(work_id) {
+            return Ok(given);
+        }
+        let Some(work_id) = self.current_work_id(work_id).await? else {
+            return Ok(given);
         };
-        work_identifiers::Entity::insert(am)
-            .on_conflict(
-                OnConflict::columns([
-                    work_identifiers::Column::Scheme,
-                    work_identifiers::Column::Value,
-                ])
-                .do_nothing()
-                .to_owned(),
-            )
-            .exec_without_returning(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
-        Ok(())
+        if owner.is_none() {
+            // The first work to claim an identifier keeps it, including one
+            // a concurrent link batch claimed a moment ago.
+            let am = work_identifiers::ActiveModel {
+                scheme: Set(key.scheme.as_str().to_string()),
+                value: Set(key.value.clone()),
+                work_id: Set(work_id.clone()),
+                created_at: Set(now_str()),
+            };
+            work_identifiers::Entity::insert(am)
+                .on_conflict(
+                    OnConflict::columns([
+                        work_identifiers::Column::Scheme,
+                        work_identifiers::Column::Value,
+                    ])
+                    .do_nothing()
+                    .to_owned(),
+                )
+                .exec_without_returning(&self.db)
+                .await
+                .map_err(LibraryError::Orm)?;
+            owner = self.owner_of_work_identifier(&key).await?;
+        }
+        match owner {
+            Some(owner) if owner != work_id && self.join_works(&owner, &work_id, &key).await? => {
+                Ok(owner)
+            }
+            _ => Ok(work_id),
+        }
     }
 }
 

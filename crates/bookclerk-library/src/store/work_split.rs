@@ -282,7 +282,7 @@ impl LibraryStore {
     /// with the storefront to name as the event's source: one with a
     /// listing when there is one (its store's PluginKey), else any edition
     /// (source `host`), else `None`.
-    async fn edition_to_publish(
+    pub(super) async fn edition_to_publish(
         &self,
         expression_ids: &[String],
     ) -> Result<Option<(String, String)>> {
@@ -511,10 +511,46 @@ pub fn split_statements(p: &SplitWrite<'_>) -> Vec<TypedDbStatement> {
 /// The `edition_updated` outbox insert for `edition_id`, published only
 /// when the split created its work.
 fn split_event(p: &SplitWrite<'_>, edition_id: &str, source: &str) -> TypedDbStatement {
-    let dedup_key = format!("edition_updated:{edition_id}:{}", p.revision);
-    let payload = serde_json::json!({ "editionId": edition_id }).to_string();
+    edition_updated_when(
+        &EditionUpdated {
+            edition_id,
+            source,
+            work_id: p.work_id,
+            revision: p.revision,
+            now: p.now,
+        },
+        "EXISTS (SELECT 1 FROM works WHERE id = ?)",
+        p.new_id,
+    )
+}
+
+/// One `edition_updated` event a split or a join publishes.
+pub(super) struct EditionUpdated<'a> {
+    /// The edition whose work changed.
+    pub(super) edition_id: &'a str,
+    /// The event's source: a store's PluginKey, or `host`.
+    pub(super) source: &'a str,
+    /// The work split, or the work joined into another (the event's
+    /// correlation id).
+    pub(super) work_id: &'a str,
+    /// The write's revision, in the event's dedup key.
+    pub(super) revision: &'a str,
+    /// RFC 3339 write time.
+    pub(super) now: &'a str,
+}
+
+/// The outbox insert of `event`, published only while the SQL condition
+/// `condition`, which binds `bind`, holds.
+pub(super) fn edition_updated_when(
+    event: &EditionUpdated<'_>,
+    condition: &str,
+    bind: &str,
+) -> TypedDbStatement {
+    let dedup_key = format!("edition_updated:{}:{}", event.edition_id, event.revision);
+    let payload = serde_json::json!({ "editionId": event.edition_id }).to_string();
     batch::exec(
-        "INSERT OR IGNORE INTO domain_events (\
+        &format!(
+            "INSERT OR IGNORE INTO domain_events (\
             id, event_type, schema_version, occurred_at, account_id, source, \
             correlation_id, causation_id, dedup_key, payload, ordering_key, \
             dispatch_state, created_at, wake_pending, trace_parent\
@@ -523,20 +559,21 @@ fn split_event(p: &SplitWrite<'_>, edition_id: &str, source: &str) -> TypedDbSta
             SELECT 1 FROM domain_events \
             WHERE queue_name = 'core.events' AND account_id = '' AND source = ? \
               AND event_type = 'edition_updated' AND dedup_key = ?\
-         ) AND EXISTS (SELECT 1 FROM works WHERE id = ?)",
+         ) AND {condition}"
+        ),
         vec![
             batch::text(&Uuid::new_v4().to_string()),
-            batch::text(p.now),
-            batch::text(source),
-            batch::text(p.work_id),
+            batch::text(event.now),
+            batch::text(event.source),
+            batch::text(event.work_id),
             batch::text(&dedup_key),
             batch::text(&payload),
-            batch::text(edition_id),
-            batch::text(p.now),
+            batch::text(event.edition_id),
+            batch::text(event.now),
             batch::text(&crate::store::current_trace_parent()),
-            batch::text(source),
+            batch::text(event.source),
             batch::text(&dedup_key),
-            batch::text(p.new_id),
+            batch::text(bind),
         ],
     )
 }

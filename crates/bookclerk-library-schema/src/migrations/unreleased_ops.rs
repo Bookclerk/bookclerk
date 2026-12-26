@@ -442,14 +442,14 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_series_identifiers_series ON series_identifiers(series_id)",
     ),
-    // Two series or two contributors found to be one: the loser's entries,
-    // credits and ids moved to the survivor and the loser row was deleted.
+    // Two series, two contributors or two works found to be one: what the
+    // loser had moved to the survivor and the loser row was deleted.
     // An id handed out before the merge still opens the survivor's page
     // through this row; a later merge of the survivor re-points it.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS entity_merges (
         id TEXT PRIMARY KEY,
-        kind TEXT NOT NULL CHECK (kind IN ('series', 'contributor')),
+        kind TEXT NOT NULL CHECK (kind IN ('series', 'contributor', 'work')),
         loser_id TEXT NOT NULL,
         survivor_id TEXT NOT NULL,
         merged_at TEXT NOT NULL

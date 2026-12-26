@@ -261,6 +261,9 @@ Bookclerk asks every deployed metadata provider, in turn, when it:
   during acquire;
 - fills gaps (subjects, description, cover, language) on owned books with
   `bookclerk discover enrich-metadata`, or during `discover recommend`;
+  the record's ids for the work are kept too, and when another book in the
+  library already has one of them, the two become one book with both
+  recordings (see [One book, several recordings](#one-book-several-recordings));
 - reads the biographies and pictures on author and narrator pages
   (`audnexus`, [`wikipedia`](#wikipedia) and [`catalog`](#bookclerk-catalog)).
 
@@ -340,6 +343,23 @@ later.
 > [!NOTE]
 > Hardcover's API terms forbid using its data to train large language
 > models that are published or used commercially.
+
+### One book, several recordings
+
+A translation is a book of its own in the store that sells it, and two
+stores may give one book different titles. When a provider's record for one
+of your books names a work your library already has under another title, the
+two become one book: its page lists both recordings, and the address of the
+one that went away opens it.
+
+Only an id decides this, never a title. Two books stay separate when:
+
+- no author is on both;
+- an Administrator has split them;
+- one person has a shelf, a rating, a review or an open wish on both.
+
+A split puts them back: it moves the recordings you choose to a book of
+their own, and the two are not joined again.
 
 ### Hardcover shelves
 

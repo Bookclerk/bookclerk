@@ -2337,6 +2337,13 @@ pub(crate) async fn put_work_state(
         ));
     };
     let library = state.library_snapshot().await;
+    // A page opened before the work was joined into another names the id it
+    // had then.
+    let id = library
+        .current_work_id(&id)
+        .await
+        .map_err(|err| read_failed("PUT /api/library/works/{id}/state", &err))?
+        .unwrap_or(id);
     // The finished flag and the shelf follow each other, so an edit of one
     // needs the other's stored value.
     let current = library
