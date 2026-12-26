@@ -471,8 +471,9 @@ impl LibraryStore {
     /// # Returns
     ///
     /// [`FilePrintState::Missing`] when there is no row, the key is
-    /// unrecorded, the file was rewritten since the print was made, or the
-    /// segments read do not match the row's count.
+    /// unrecorded, the file was rewritten since the print was made, the
+    /// segments read do not match the row's count, or the print was
+    /// replaced while its segments were read.
     ///
     /// # Errors
     ///
@@ -534,6 +535,16 @@ impl LibraryStore {
             }
         }
         if parts.len() != count {
+            return Ok(FilePrintState::Missing);
+        }
+        // The segments were read over several statements. A print stored
+        // meanwhile replaces them under the same key, so they belong to
+        // `row` only if the row still stands as it was read.
+        let still = prints::Entity::find_by_id((destination.to_owned(), key.to_owned(), FIRST_STREAM))
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?;
+        if still.as_ref() != Some(&row) {
             return Ok(FilePrintState::Missing);
         }
         Ok(FilePrintState::Stored(FilePrint {
