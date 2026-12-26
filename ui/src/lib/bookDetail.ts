@@ -25,7 +25,12 @@ import {
 } from "@/lib/catalogTitle";
 import { pricesVisible } from "@/lib/pricesVisible";
 import { queueEntryRef } from "@/lib/recording";
-import { titleDetailFromCatalog, titleDetailFromWork, type TitleDetail } from "@/lib/titleDetail";
+import {
+  listingStore,
+  titleDetailFromCatalog,
+  titleDetailFromWork,
+  type TitleDetail,
+} from "@/lib/titleDetail";
 
 /**
  * Merges the library's own record of a title into `detail`. The library
@@ -447,7 +452,7 @@ export function storeLinksOf(work: WorkDetail): StoreLink[] {
   if (!pricesVisible()) return [];
   const out = new Map<string, string>();
   for (const listing of work.editions.flatMap((e) => e.listings)) {
-    const source = (listing.store ?? listing.plugin_key).toLowerCase();
+    const source = listingStore(listing).toLowerCase();
     const url = listing.url ?? storePage(source, listing.product_id);
     if (url && !out.has(source)) out.set(source, url);
   }

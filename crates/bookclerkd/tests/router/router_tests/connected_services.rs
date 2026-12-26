@@ -7,13 +7,13 @@ use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
 /// The operator token of these tests.
-const TOKEN: &str = "op-token-connected";
+pub(super) const TOKEN: &str = "op-token-connected";
 
 /// The plugin that asks for links.
 const PLUGIN: &str = "local:discord";
 
 /// Sends `method uri` with `body`, as the operator or with `cookie`.
-async fn call(
+pub(super) async fn call(
     app: &axum::Router,
     cookie: Option<&str>,
     method: &str,
@@ -47,7 +47,7 @@ async fn call(
 }
 
 /// A new patron's session cookie.
-async fn patron(library: &bookclerk_library::LibraryStore, external: &str) -> String {
+pub(super) async fn patron(library: &bookclerk_library::LibraryStore, external: &str) -> String {
     library
         .upsert_portal_identity("test", external, Some(external))
         .await
