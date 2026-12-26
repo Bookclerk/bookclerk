@@ -1381,6 +1381,32 @@ fn version_fixture(version: &str, payload: char) -> PluginVersion {
     }
 }
 
+/// A plugin key keeps the manifest id its first version was installed
+/// under: host variables, notification types and OIDC origins are named
+/// after it, so a version that renames itself is refused.
+#[tokio::test]
+async fn a_version_cannot_change_the_plugins_alias() {
+    let _guard = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = file_store(dir.path().join("library.db").as_path()).await;
+    add_plugin_version(&store, &operator(), version_fixture("1.0.0", 'b'))
+        .await
+        .unwrap();
+    let mut renamed = version_fixture("1.1.0", 'c');
+    renamed.manifest_id = "s3_aws".into();
+    let err = add_plugin_version(&store, &operator(), renamed.clone())
+        .await
+        .expect_err("another id under the same key");
+    assert!(err.to_string().contains("s3_aws"), "{err}");
+    assert!(load_version(&store, &renamed.plugin_key, "1.1.0")
+        .await
+        .unwrap()
+        .is_none());
+    add_plugin_version(&store, &operator(), version_fixture("1.1.0", 'c'))
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn installs_activate_roll_back_and_wake_every_node() {
     let _guard = master_key_test_lock_async().await;

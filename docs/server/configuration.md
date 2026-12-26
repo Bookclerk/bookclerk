@@ -69,7 +69,7 @@ Environment variables win over `config.toml`. Settings the database owns
 | `BOOKCLERK_DATABASE_POSTGRES_URL`, `BOOKCLERK_DATABASE_POSTGRES_URL_FILE` | The PostgreSQL connection URL, or a file that holds it |
 | `BOOKCLERK_DAEMON_LISTEN` | The daemon's listen addresses |
 | `BOOKCLERK_LOG`, `RUST_LOG` | Log filter |
-| `BOOKCLERK_AUTH_PASSWORD` | Wraps `master.key` at rest (preferred over `[auth].password`); needed for legacy `json-encrypted` rows |
+| `BOOKCLERK_AUTH_PASSWORD` | Wraps `master.key` at rest (preferred over `[auth].password`) |
 | `BOOKCLERK_AUTH_PASSWORD_FILE` | Path of a file holding that password, such as a Docker, Podman or Kubernetes secret under `/run/secrets/`; can't be combined with `BOOKCLERK_AUTH_PASSWORD`. Without either, a `bookclerk-auth-password` systemd credential in `$CREDENTIALS_DIRECTORY` is read (see [Keeping the auth password off disk](operations.md#keeping-the-auth-password-off-disk)) |
 | `BOOKCLERK_OIDC_<ID>_CLIENT_SECRET` | Client secret of sign-in provider `<ID>` (hyphens become underscores) |
 | `BOOKCLERK_DISCOVERY_RECOMMEND_LIMIT` | How many recommendations by default |
@@ -83,6 +83,7 @@ Environment variables win over `config.toml`. Settings the database owns
 | `BOOKCLERK_MEDIA_WORKERS` | Concurrent codec jobs (`0` means one per core, up to 8) |
 | `BOOKCLERK_MEDIA_ISOLATION` | `required`, `best-effort` or `off` |
 | `BOOKCLERK_MEDIA_WORKER` | Path to `bookclerk-media-worker` |
+| `BOOKCLERK_MEDIA_FINGERPRINTS` | `true` or `false`: whether stored audio is [fingerprinted](media.md#audio-fingerprints) in the background (default `true`) |
 | `BOOKCLERK_PLUGIN_DIRS` | Extra plugin search folders (an OS path list) |
 | `BOOKCLERK_PLUGIN_ISOLATION` | `required`, `best-effort` or `off`, for plugins |
 | `BOOKCLERK_PLUGIN_JAIL` | Path to `bookclerk-jail` |
@@ -298,7 +299,9 @@ While it is on, a branch can join with a sign-in (**Join a library**).
 
 Any active user can mint a branch invite for themselves, with **Add a
 branch** or `POST /api/config/node-invites`. The operator or an Owner can
-mint one for any active user. An invite is shown once and never cached.
+mint one for any active user. A signed-in Owner or Administrator confirms
+each one with a [second factor](branches.md#confirming-a-trusted-branch).
+An invite is shown once and never cached.
 
 ```sh
 bookclerk nodes invite --user riley --ttl 24h
@@ -476,13 +479,16 @@ and `config/config.example.toml`.
 workers = 0             # 0 derives one per core, capped at 8
 isolation = "required"  # required | best-effort | off
 # worker_bin = "/usr/local/bin/bookclerk-media-worker"
+fingerprints = true     # fingerprint stored audio in the background
 ```
 
 Decoding, encoding and packaging run in `bookclerk-media-worker` child
 processes, each confined to the paths its job declared. `required`
 refuses media work when the jail doesn't engage, `off` runs the worker
 unconfined, and every mode needs the worker installed. A reload applies changes to new jobs and lets the
-old pool drain, so no restart is needed. See [Media worker](media.md).
+old pool drain, so no restart is needed. `fingerprints` turns the
+background [audio fingerprint](media.md#audio-fingerprints) walk on or
+off. See [Media worker](media.md).
 
 ## Upload limits
 

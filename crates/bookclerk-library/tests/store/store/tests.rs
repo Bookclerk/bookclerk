@@ -2635,6 +2635,7 @@ async fn plugin_oidc_upsert_rejects_custom_and_cross_plugin_client_id() {
             "shared-client",
             "audiobookshelf",
             "Audiobookshelf",
+            "integrations.audiobookshelf.base_url",
             &[String::from("http://127.0.0.1:13378/auth/openid/callback")],
             true,
             &["openid".into(), "profile".into()],
@@ -2656,6 +2657,7 @@ async fn plugin_oidc_upsert_rejects_custom_and_cross_plugin_client_id() {
             "plugin-owned",
             "audiobookshelf",
             "Audiobookshelf",
+            "integrations.audiobookshelf.base_url",
             &[String::from("http://127.0.0.1:13378/auth/openid/callback")],
             true,
             &["openid".into()],
@@ -2667,6 +2669,7 @@ async fn plugin_oidc_upsert_rejects_custom_and_cross_plugin_client_id() {
             "plugin-owned",
             "other-player",
             "Other",
+            "integrations.audiobookshelf.base_url",
             &[String::from("http://127.0.0.1:9999/callback")],
             false,
             &["openid".into()],
@@ -2690,6 +2693,7 @@ async fn plugin_oidc_upsert_rejects_custom_and_cross_plugin_client_id() {
             "plugin-owned",
             "audiobookshelf",
             "Ignored name",
+            "integrations.audiobookshelf.base_url",
             &[String::from("https://abs.home:13378/auth/openid/callback")],
             false,
             &["openid".into(), "email".into()],
@@ -2707,51 +2711,148 @@ async fn plugin_oidc_upsert_rejects_custom_and_cross_plugin_client_id() {
     );
 }
 
+/// Ownership is the whole plugin key: a package whose name is a stored
+/// owner's text is still another plugin.
 #[tokio::test]
-async fn plugin_oidc_rewrites_alias_owner_to_plugin_key() {
+async fn plugin_oidc_ownership_never_moves_by_alias() {
     let store = kit_store().await;
+    let redirect = String::from("http://127.0.0.1:13378/auth/openid/callback");
     store
         .upsert_plugin_oidc_client(
             "plugin-owned",
             "audiobookshelf",
             "Audiobookshelf",
-            &[String::from("http://127.0.0.1:13378/auth/openid/callback")],
+            "integrations.audiobookshelf.base_url",
+            std::slice::from_ref(&redirect),
             true,
             &["openid".into()],
         )
         .await
         .unwrap();
-    let key = "path:file:///tmp/abs#audiobookshelf";
-    let migrated = store
-        .upsert_plugin_oidc_client(
-            "plugin-owned",
-            key,
-            "Ignored",
-            &[String::from("https://abs.home:13378/auth/openid/callback")],
-            false,
-            &["openid".into()],
-        )
-        .await
-        .unwrap();
-    assert_eq!(migrated.plugin_id.as_deref(), Some(key));
-    let impostor = store
-        .upsert_plugin_oidc_client(
-            "plugin-owned",
-            "path:file:///tmp/other#audiobookshelf",
-            "Other",
-            &[String::from("http://127.0.0.1:9999/callback")],
-            false,
-            &["openid".into()],
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(impostor, LibraryError::Conflict(_)));
+    for impostor in [
+        "npm:https://registry.npmjs.org/#audiobookshelf",
+        "path:file:///tmp/other#audiobookshelf",
+    ] {
+        let err = store
+            .upsert_plugin_oidc_client(
+                "plugin-owned",
+                impostor,
+                "Other",
+                "integrations.audiobookshelf.base_url",
+                &[String::from("https://evil.example/callback")],
+                false,
+                &["openid".into()],
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LibraryError::Conflict(_)), "{impostor}");
+    }
     let still = store
         .get_oidc_client("plugin-owned")
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(still.plugin_id.as_deref(), Some(key));
+    assert_eq!(still.plugin_id.as_deref(), Some("audiobookshelf"));
+    assert_eq!(still.redirect_uris, vec![redirect]);
+}
+
+/// The operator enabled the client for one callback path. A plugin that
+/// names another path later gets it, but the client waits, disabled, for
+/// another look; a new server address (the operator's own setting) doesn't.
+#[tokio::test]
+async fn plugin_oidc_client_is_disabled_when_its_callback_path_changes() {
+    let store = kit_store().await;
+    let key = "platform:bookclerk/audiobookshelf";
+    let sync = |uri: &str| {
+        let uris = vec![uri.to_string()];
+        let store = &store;
+        async move {
+            store
+                .upsert_plugin_oidc_client(
+                    "abs",
+                    key,
+                    "ABS",
+                    "integrations.abs.base_url",
+                    &uris,
+                    true,
+                    &["openid".into()],
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let row = sync("http://127.0.0.1:13378/auth/openid/callback").await;
+    store
+        .update_oidc_client(
+            "abs",
+            &row.redirect_uris,
+            None,
+            true,
+            &["openid".into()],
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(sync("https://abs.home/auth/openid/callback").await.enabled);
+    let moved = sync("https://abs.home/open-redirect").await;
+    assert!(!moved.enabled);
+    assert_eq!(moved.redirect_uris, vec!["https://abs.home/open-redirect"]);
+    // Dropping the redirects first (an origin key that resolves to nothing)
+    // doesn't hide the change.
+    store
+        .update_oidc_client(
+            "abs",
+            &moved.redirect_uris,
+            None,
+            true,
+            &["openid".into()],
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+    let uris: &[String] = &[];
+    let empty = store
+        .upsert_plugin_oidc_client(
+            "abs",
+            key,
+            "ABS",
+            "integrations.abs.base_url",
+            uris,
+            true,
+            &["openid".into()],
+        )
+        .await
+        .unwrap();
+    assert!(empty.enabled && empty.redirect_uris.is_empty());
+    assert!(!sync("https://abs.home/elsewhere").await.enabled);
+    // Nor does reading the origin from another of the plugin's settings.
+    store
+        .update_oidc_client(
+            "abs",
+            &moved.redirect_uris,
+            None,
+            true,
+            &["openid".into()],
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+    let elsewhere = store
+        .upsert_plugin_oidc_client(
+            "abs",
+            key,
+            "ABS",
+            "integrations.abs.cdn_url",
+            &[String::from("https://cdn.example/open-redirect")],
+            true,
+            &["openid".into()],
+        )
+        .await
+        .unwrap();
+    assert!(!elsewhere.enabled);
 }
 
 #[tokio::test]

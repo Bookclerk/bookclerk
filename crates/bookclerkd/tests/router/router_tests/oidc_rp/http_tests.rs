@@ -1102,6 +1102,39 @@ async fn settings_patch_and_oidc_put_keep_resolvable_secrets() {
 }
 
 #[tokio::test]
+async fn a_save_without_the_secret_keeps_it_readable() {
+    let (state, app, library, _dir, _dek) = persist_harness().await;
+    let secret = ["seed", "-", "secret"].concat();
+    let mut provider = serde_json::json!({
+        "id": "github",
+        "name": "GitHub",
+        "preset": "github",
+        "client_id": "ui-client",
+        "client_secret": secret,
+        "provision": "any",
+        "default_role": "member"
+    });
+    let body = serde_json::json!({ "enabled": true, "providers": [provider] });
+    let (status, json) = put_oidc_json(app.clone(), &body).await;
+    assert_eq!(status, StatusCode::OK, "{json:?}");
+    let first = state.config.read().await.auth.oidc.secret_generation;
+
+    // The settings page never gets the secret, so it saves without it.
+    provider.as_object_mut().unwrap().remove("client_secret");
+    provider["name"] = "GitHub again".into();
+    let body = serde_json::json!({ "enabled": true, "providers": [provider] });
+    let (status, json) = put_oidc_json(app, &body).await;
+    assert_eq!(status, StatusCode::OK, "{json:?}");
+    assert_ne!(
+        state.config.read().await.auth.oidc.secret_generation,
+        first,
+        "the save moves the secret to a new row name"
+    );
+    let kept = oidc_live_secret_plaintext(&state, &library, "github").await;
+    assert!(kept.as_deref() == Some(secret.as_str()));
+}
+
+#[tokio::test]
 async fn refused_cutover_and_oidc_put_keep_resolvable_secrets() {
     let (state, app, library, _dir, _dek) = persist_harness().await;
     let seed = serde_json::json!({

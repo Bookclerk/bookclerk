@@ -331,6 +331,45 @@ impl LibraryStore {
         account_id: Option<&str>,
         id: &str,
     ) -> Result<Vec<AcquireTitle>> {
+        self.titles_named(&["account"], account_id, id).await
+    }
+
+    /// The titles `id` names that a stored copy may be spread for, in
+    /// holding order: the accounts' ([`Self::acquire_titles_named`]) and,
+    /// with no account named, the branches' node holdings too
+    /// ([`AcquireTitle::held_by_branch`]).
+    ///
+    /// # Arguments
+    ///
+    /// * `account_id` - As for [`Self::acquire_titles_named`].
+    /// * `id` - As for [`Self::acquire_titles_named`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub async fn stored_titles_named(
+        &self,
+        account_id: Option<&str>,
+        id: &str,
+    ) -> Result<Vec<AcquireTitle>> {
+        let kinds: &[&str] = match account_id {
+            Some(_) => &["account"],
+            None => &["account", "node"],
+        };
+        self.titles_named(kinds, account_id, id).await
+    }
+
+    /// [`Self::acquire_titles_named`] over the holdings of `holder_kinds`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    async fn titles_named(
+        &self,
+        holder_kinds: &[&str],
+        account_id: Option<&str>,
+        id: &str,
+    ) -> Result<Vec<AcquireTitle>> {
         use super::library_model::{find_chunked, find_chunked_paged};
         let id = bookclerk_resolve::stored_product_id(id);
         if id.is_empty() {
@@ -403,7 +442,7 @@ impl LibraryStore {
             |part| {
                 account(
                     super::holdings::find_holdings()
-                        .filter(holdings::Column::HolderKind.eq("account"))
+                        .filter(holdings::Column::HolderKind.is_in(holder_kinds.iter().copied()))
                         .filter(holdings::Column::ListingId.is_in(part.to_vec())),
                 )
             },
@@ -414,7 +453,7 @@ impl LibraryStore {
                 self,
                 account(
                     super::holdings::find_holdings()
-                        .filter(holdings::Column::HolderKind.eq("account"))
+                        .filter(holdings::Column::HolderKind.is_in(holder_kinds.iter().copied()))
                         .filter(holdings::Column::Id.is_in(holding_ids)),
                 ),
                 &[holdings::Column::Id],
@@ -701,12 +740,62 @@ impl LibraryStore {
         after: Option<&str>,
         limit: u64,
     ) -> Result<AcquireTitlePage> {
+        self.titles_page(&["account"], account_id, after, limit)
+            .await
+    }
+
+    /// One page of the titles a stored copy may be spread for, in holding
+    /// order: the accounts' ([`Self::acquire_titles_page`]) and, with no
+    /// account named, the branches' node holdings too
+    /// ([`AcquireTitle::held_by_branch`]).
+    ///
+    /// # Arguments
+    ///
+    /// * `account_id` - Only the titles of the accounts this id or label
+    ///   names (ignoring ASCII case), when set.
+    /// * `after` - The previous page's [`AcquireTitlePage::next`], or the
+    ///   holding id of the last title dealt with; `None` for the first
+    ///   page.
+    /// * `limit` - As for [`Self::acquire_titles_page`].
+    ///
+    /// # Returns
+    ///
+    /// As [`Self::acquire_titles_page`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub async fn stored_titles_page(
+        &self,
+        account_id: Option<&str>,
+        after: Option<&str>,
+        limit: u64,
+    ) -> Result<AcquireTitlePage> {
+        let kinds: &[&str] = match account_id {
+            Some(_) => &["account"],
+            None => &["account", "node"],
+        };
+        self.titles_page(kinds, account_id, after, limit).await
+    }
+
+    /// [`Self::acquire_titles_page`] over the holdings of `holder_kinds`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    async fn titles_page(
+        &self,
+        holder_kinds: &[&str],
+        account_id: Option<&str>,
+        after: Option<&str>,
+        limit: u64,
+    ) -> Result<AcquireTitlePage> {
         let want = match self.db_capabilities().max_result_rows {
             0 => limit.clamp(1, 64),
             rows => limit.clamp(1, 64).min(u64::from(rows).max(1)),
         };
         let mut query = super::holdings::find_holdings()
-            .filter(holdings::Column::HolderKind.eq("account"))
+            .filter(holdings::Column::HolderKind.is_in(holder_kinds.iter().copied()))
             .order_by_asc(holdings::Column::Id)
             .limit(want);
         let named = match account_id {

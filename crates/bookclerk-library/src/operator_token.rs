@@ -6,7 +6,7 @@
 //! 3. One-time import from a legacy `operator.token` file (then delete the file)
 //! 4. Mint a new token and seal it here
 //!
-//! Payload is UTF-8 plaintext of the token string (sealed-v1 via process DEK).
+//! Payload is UTF-8 plaintext of the token string (sealed-v2 via process DEK).
 
 use std::path::{Path, PathBuf};
 
@@ -99,7 +99,7 @@ pub async fn load_operator_token(db: &DatabaseConnection) -> Result<Option<Strin
     Ok(Some(token))
 }
 
-/// Persist an operator token into `encrypted_secrets` (sealed-v1).
+/// Persist an operator token into `encrypted_secrets` (sealed-v2).
 ///
 /// # Errors
 ///
@@ -248,7 +248,7 @@ mod tests {
 
     static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-    /// Shared process DEK for sealed-v1 operator-token tests (held for the full test).
+    /// Shared process DEK for sealed-v2 operator-token tests (held for the full test).
     async fn setup_dek() -> tokio::sync::RwLockReadGuard<'static, ()> {
         let guard = master_key_test_read_lock_async().await;
         ensure_shared_test_dek();

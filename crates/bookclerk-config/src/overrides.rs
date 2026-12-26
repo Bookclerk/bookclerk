@@ -506,6 +506,11 @@ fn apply_dotted_override(config: &mut Config, key: &str, value: &str) {
                 config.media.isolation = isolation;
             }
         }
+        "media.fingerprints" => {
+            if let Some(on) = parse_bool(v) {
+                config.media.fingerprints = on;
+            }
+        }
         "plugins.jail.memory_mib" => {
             if v.is_empty() {
                 config.plugins.jail.memory_mib = None;
@@ -652,6 +657,7 @@ mod tests {
         ("plugins.isolation", "off"),
         ("plugins.webhooks", "off"),
         ("media.isolation", "off"),
+        ("media.fingerprints", "false"),
         ("plugins.jail.memory_mib", "777"),
         ("plugins.jail.cpu_rate_percent", "7"),
         ("plugins.jail.extra_processes", "7"),

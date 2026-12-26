@@ -117,6 +117,7 @@ mod requests;
 mod sealed;
 mod shared_branch;
 mod signature;
+mod step_up;
 mod tunnel;
 mod upload_part;
 mod window;
@@ -245,6 +246,9 @@ pub use signature::{
     verify_auth, ArtifactRequest, AuthContext, AuthError, ARTIFACT_AUTH_SCHEME, ARTIFACT_DOMAIN,
     ARTIFACT_REQUEST_MAX_SKEW_SECS, AUTH_DOMAIN, NONCE_LEN,
 };
+#[doc(hidden)]
+pub use step_up::{credential_schema, parse_node_invite, PostNodeInvite};
+pub use step_up::{parse_step_up, StepUp};
 pub use tunnel::{
     normalize_tunnel_path, tunnel_refusal, TunnelExposure, TunnelRefusal, BRANCH_API_PATHS,
     LEGACY_CONTROL_PATHS, OPERATOR_ONLY_PATHS,

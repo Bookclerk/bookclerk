@@ -9,6 +9,7 @@ members = [
     "crates/bookclerk-config",
     "crates/bookclerk-control-plane",
     "crates/bookclerk-cover",
+    "crates/bookclerk-fingerprint",
     "crates/bookclerk-db-exec",
     "crates/bookclerk-db-guest",
     "crates/bookclerk-db-testkit",
@@ -149,6 +150,7 @@ bookclerk-enrich = { path = "crates/bookclerk-enrich" }
 bookclerk-sandbox = { path = "crates/bookclerk-sandbox" }
 bookclerk-mp4 = { path = "crates/bookclerk-mp4" }
 bookclerk-cover = { path = "crates/bookclerk-cover" }
+bookclerk-fingerprint = { path = "crates/bookclerk-fingerprint" }
 bookclerk-tags = { path = "crates/bookclerk-tags" }
 bookclerk-sentencepiece = { path = "crates/bookclerk-sentencepiece" }
 bookclerk-model-pack = { path = "crates/bookclerk-model-pack" }
@@ -311,6 +313,7 @@ hex = "0.4"
 semver = "1"
 sha2 = "0.11"
 hmac = "0.13"
+hkdf = "0.13"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 walkdir = "3"
 # Whether two paths name one file (device + inode, or volume + file index on

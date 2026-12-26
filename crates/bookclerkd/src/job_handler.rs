@@ -67,6 +67,18 @@ impl JobTransport for InProcessJobTransport {
                 )
                 .await
             }
+            JobKind::Acquire if cmd.payload.copies_only => {
+                crate::jobs::run_fill(
+                    &self.state,
+                    &crate::jobs::FillScope {
+                        title: cmd.payload.title.as_deref(),
+                        account: cmd.payload.account.as_deref(),
+                        plugin_instance_id: cmd.payload.plugin_instance_id.as_deref(),
+                    },
+                    Some(&ctx),
+                )
+                .await
+            }
             JobKind::Acquire => {
                 run_acquire(
                     &self.state,
@@ -144,6 +156,9 @@ impl JobTransport for InProcessJobTransport {
                 crate::chapter_align::run_chapter_align(&self.state, &cmd.payload, Some(&ctx)).await
             }
             JobKind::FileProbe => crate::file_probes::run_file_probe(&self.state, Some(&ctx)).await,
+            JobKind::FileFingerprint => {
+                crate::file_fingerprints::run_file_fingerprint(&self.state, Some(&ctx)).await
+            }
             JobKind::EditionLookup => {
                 crate::edition_lookup::run_edition_lookup(&self.state, Some(&ctx)).await
             }

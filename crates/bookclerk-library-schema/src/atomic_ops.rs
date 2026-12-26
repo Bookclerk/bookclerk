@@ -187,7 +187,7 @@ pub enum DbAtomicParams {
     ConfirmTotpEnrollment {
         /// `users.id` to enroll.
         user_id: i64,
-        /// Payload format (`sealed-v1`).
+        /// Payload format (`sealed-v2`).
         format: String,
         /// Sealed TOTP secret bytes (`b64:…`).
         ciphertext: String,
@@ -197,19 +197,19 @@ pub enum DbAtomicParams {
         /// AEAD nonce (`b64:…`), if any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cipher_nonce: Option<String>,
-        /// Legacy KDF algorithm, if any.
+        /// KDF algorithm; no current format has one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kdf_algorithm: Option<String>,
-        /// Legacy KDF salt (`b64:…`), if any.
+        /// KDF salt (`b64:…`); no current format has one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kdf_salt: Option<String>,
-        /// Legacy Argon2 memory cost in KiB, if any.
+        /// KDF memory cost in KiB; no current format has one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kdf_m_cost: Option<i64>,
-        /// Legacy Argon2 time cost, if any.
+        /// KDF iterations; no current format has any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kdf_t_cost: Option<i64>,
-        /// Legacy Argon2 parallelism, if any.
+        /// KDF parallel lanes; no current format has any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kdf_p_cost: Option<i64>,
         /// RFC 3339 timestamp to store as `created_at` on the primary row.

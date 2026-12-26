@@ -274,6 +274,7 @@ async fn scan_pass(state: &Arc<AppState>) {
         crate::jobs::AcquireAsk {
             paced: true,
             convert: None,
+            copies_only: false,
             ..crate::jobs::AcquireAsk::default()
         },
         JobTrigger::Scheduler,

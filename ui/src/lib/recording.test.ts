@@ -8,6 +8,7 @@ import {
   recordingKey,
   recordingLabel,
   sameRecording,
+  writtenLanguage,
 } from "@/lib/recording";
 
 const narrated: RecordingTrack = { kind: "narration", abridged: false, language: "en" };
@@ -25,6 +26,14 @@ describe("recording", () => {
     expect(sameRecording(narrated, dramatised)).toBe(false);
     expect(sameRecording(null, undefined)).toBe(true);
     expect(sameRecording(narrated, null)).toBe(false);
+  });
+
+  it("names a language as a store writes it", () => {
+    expect(writtenLanguage("english", "en")).toBe("English");
+    expect(writtenLanguage("de", "en")).toBe("German");
+    expect(writtenLanguage("en-US", "en")).toBe("American English");
+    expect(writtenLanguage(" ", "en")).toBeNull();
+    expect(writtenLanguage(null)).toBeNull();
   });
 
   it("labels a track", () => {

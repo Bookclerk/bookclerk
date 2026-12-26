@@ -683,7 +683,7 @@ export interface Bindings {
   webhooks?: Webhooks | null;
   /**
    * `HOST_ENV`: the `[capabilities.host_env]` names the operator approved,
-   * each with the value of the host variable `BOOKCLERK_PLUGIN_<ID>_<NAME>`;
+   * each with the value of the host variable `BOOKCLERK_PLUGIN_<ID>__<NAME>`;
    * a name whose variable is unset (or longer than `maxHostEnvValueBytes`)
    * is left out. Sorted by `key`; empty when none is declared or approved.
    */

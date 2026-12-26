@@ -343,10 +343,10 @@ reason = "Shared AWS credentials and profiles."
 
 - **`host_env`** lists 1 to 32 exact names (`[A-Z_][A-Z0-9_]*`, at most
   64 bytes, never starting with `BOOKCLERK_`). The host reads name `N`
-  only from `BOOKCLERK_PLUGIN_<ID>_N`, where `<ID>` is the manifest `id`
-  in upper case, so the operator sets each value explicitly for that
+  only from `BOOKCLERK_PLUGIN_<ID>__N`, where `<ID>` is the manifest `id`
+  in upper case and two underscores follow it, so the operator sets each value explicitly for that
   plugin. `AWS_PROFILE` for the `s3` plugin comes from
-  `BOOKCLERK_PLUGIN_S3_AWS_PROFILE`. Nothing outside that prefix reaches
+  `BOOKCLERK_PLUGIN_S3__AWS_PROFILE`. Nothing outside that prefix reaches
   a plugin. The plugin reads the values as
   [`env.HOST_ENV`](abi.md#host-values-envhost_env-and-envhost_files), by
   the short name; a name whose variable is unset is absent.

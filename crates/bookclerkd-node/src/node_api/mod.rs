@@ -39,6 +39,7 @@ pub mod clerk;
 pub mod clerk_socket;
 #[doc(hidden)]
 pub mod copies;
+mod frame_budget;
 #[doc(hidden)]
 pub mod host_accounts;
 mod host_catalog;
@@ -76,6 +77,7 @@ use bookclerk_control_plane::{
     NodeCredential, RedeemRequest,
 };
 use bookclerk_library::LibraryError;
+use bookclerk_node_proto::PostNodeInvite;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use bookclerkd_core::node_gate::check_transport;
@@ -162,6 +164,11 @@ pub struct NodeInviteCreated {
 pub struct NodeInvitesResponse {
     /// The links the caller may see, newest first.
     pub links: Vec<EnrollmentLinkView>,
+    /// How the caller can confirm making a link: empty for an Owner or
+    /// Administrator who must set up a second factor first, `null` when
+    /// nothing is asked.
+    #[schema(example = json!(["totp", "passkey"]))]
+    pub step_up: Option<Vec<branch::StepUpMethod>>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -220,34 +227,18 @@ pub struct EnrolledNodeView {
     pub node_id: String,
 }
 
-/// `POST /api/config/node-invites` body.
-#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
-#[serde(deny_unknown_fields)]
-#[doc(hidden)]
-pub struct PostNodeInvite {
-    /// User who will own the node. Defaults to the caller; the operator
-    /// must name one.
-    #[serde(default)]
-    #[schema(example = 7)]
-    user_id: Option<i64>,
-    /// Link lifetime in seconds (default 24 h, 5 min to 7 days).
-    #[serde(default)]
-    #[schema(example = 86400)]
-    ttl_secs: Option<u64>,
-    /// Label shown in listings.
-    #[serde(default)]
-    #[schema(example = "Study Mac mini")]
-    label: String,
-}
-
 /// `POST /api/config/node-invites`: mint an enrollment link. Any user may
 /// mint one for themselves while branch enrollment is on; the operator or an
-/// Owner may mint for any active user.
+/// Owner may mint for any active user. A signed-in Owner or Administrator
+/// confirms with a fresh second factor (`step_up`), as approving a branch
+/// does.
 ///
 /// # Arguments
 ///
 /// * `caller` - Who is asking; decides whose links they may mint.
-/// * `body` - Owner, lifetime, and label of the new link.
+/// * `headers` - The request's headers, for the passkey check's origin.
+/// * `body` - Owner, lifetime, and label of the new link, and the
+///   confirmation.
 ///
 /// # Returns
 ///
@@ -256,8 +247,9 @@ pub struct PostNodeInvite {
 /// # Errors
 ///
 /// Returns 503 `node_api_pin_unavailable` in `self_signed` mode while the
-/// certificate's SPKI pin cannot be read (nothing is minted), and an error
-/// response when the library refuses the mint.
+/// certificate's SPKI pin cannot be read (nothing is minted), 403 or 429
+/// when an Owner or Administrator is not confirmed, and an error response
+/// when the library refuses the mint.
 #[utoipa::path(
     post,
     path = "/api/config/node-invites",
@@ -271,13 +263,15 @@ pub struct PostNodeInvite {
             ("user_disabled" = (summary = "The user the link is for is disabled.", value = json!({"error": "user 7 is disabled"}))),
         )),
         (status = 401, description = "The caller is not signed in."),
-        (status = 403, description = "The user may not mint a link for that user, branch enrollment is off, the session has no user account (the standard error body), or the user must enroll a second factor first (`mfa_enrollment_required`).", body = crate::http_error::ErrorAnswer, examples(
+        (status = 403, description = "The user may not mint a link for that user, branch enrollment is off, an Owner or Administrator is not confirmed (`step_up_required`, `step_up_failed`, or `step_up_unavailable` with no second factor set up), the session has no user account (the standard error body), or the user must enroll a second factor first (`mfa_enrollment_required`).", body = crate::http_error::ErrorAnswer, examples(
             ("other_user" = (summary = "A member asked for another user's link.", value = json!({"error": "only the operator or an Owner may mint an enrollment link for another user"}))),
             ("enrollment_disabled" = (summary = "Branch enrollment is switched off.", value = json!({"error": "branch enrollment is disabled for this library"}))),
+            ("step_up_required" = (summary = "An Owner or Administrator sent no second factor.", value = json!({"error": "step_up_required", "detail": "confirm with your authenticator app or a passkey to let this branch join"}))),
             ("no_user" = (summary = "The session has no user account.", value = json!({"error": "forbidden", "message": "You do not have access to this resource.", "status": 403}))),
             ("mfa_enrollment_required" = (summary = "The user must enroll a second factor first.", value = json!({"error": "mfa_enrollment_required", "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.", "status": 403}))),
         )),
         (status = 404, description = "No such user.", body = crate::http_error::ErrorMessage, example = json!({"error": "user 7 not found"})),
+        (status = 429, description = "Too many wrong second factors; wait a few minutes.", body = crate::http_error::ErrorDetail, example = json!({"error": "step_up_locked", "detail": "too many wrong tries; wait a few minutes"})),
         (status = 500, description = "The library database could not be read or written.", body = crate::http_error::ErrorMessage, example = json!({"error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"})),
         (status = 503, description = "The node API's certificate pin is not available yet (`node_api_pin_unavailable`).", body = crate::http_error::ErrorMessage, example = json!({"error": "node_api_pin_unavailable"})),
     ),
@@ -285,6 +279,7 @@ pub struct PostNodeInvite {
 pub async fn post_node_invite(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<UserCaller>,
+    headers: HeaderMap,
     Json(body): Json<PostNodeInvite>,
 ) -> Result<Response, Response> {
     let for_user_id = match (body.user_id, caller) {
@@ -338,6 +333,8 @@ pub async fn post_node_invite(
             }
             Err(err) => return Err(events_error(err)),
         }
+        let user = branch::consenting_user(&state, caller).await?;
+        branch::confirm_trusted_branch(&state, &headers, &user, body.step_up).await?;
     }
     let minted = mint_enrollment_link(
         &library,
@@ -406,8 +403,16 @@ pub async fn get_node_invites(
         };
         links.retain(|link| Some(link.for_user_id) == own);
     }
+    let step_up = match caller {
+        UserCaller::User { .. } => {
+            let user = branch::consenting_user(&state, caller).await?;
+            branch::branch_step_up_methods(&library, &user).await?
+        }
+        UserCaller::Operator => None,
+    };
     Ok(Json(NodeInvitesResponse {
         links: links.iter().map(link_json).collect(),
+        step_up,
     }))
 }
 

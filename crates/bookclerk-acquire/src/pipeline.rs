@@ -54,6 +54,32 @@ use stored::{
     written_destinations, CopyWrite, CopyWrites, ExistingPlan, HeldCopy, StoredCopies,
 };
 
+/// Which of an acquired title's copies a run that only fills destinations
+/// ([`AcquireRequest::filling`]) makes beside the ones never made and the
+/// pending ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filling {
+    /// The ones that failed for good. One whose file went missing stays so,
+    /// as `output.missing_files` left it.
+    Failed,
+    /// Those, and the ones whose files went missing: the title was asked
+    /// for by name.
+    FailedAndMissing,
+}
+
+impl Filling {
+    /// Whether a copy in `state` is made again.
+    #[must_use]
+    pub fn remakes(self, state: bookclerk_library::CopyState) -> bool {
+        use bookclerk_library::CopyState;
+        match state {
+            CopyState::Stored => false,
+            CopyState::Pending | CopyState::Failed => true,
+            CopyState::Missing => self == Self::FailedAndMissing,
+        }
+    }
+}
+
 /// Request to acquire a single title.
 #[derive(Debug, Clone)]
 pub struct AcquireRequest {
@@ -127,6 +153,12 @@ pub struct AcquireRequest {
     /// ([`bookclerk_library::AcquireWriter::for_offer`]), so they stay
     /// known as that branch's delivery. `None` for every other acquire.
     pub record_as: Option<bookclerk_library::AcquireWriter>,
+    /// Set when the title is acquired and this run only gives destinations
+    /// the copies they lack ([`Filling`]). The title then stays acquired
+    /// where it is recorded whatever becomes of the run, also when it is cut
+    /// short, and a copy that fails is recorded nowhere: either record would
+    /// have a later acquire ask the store. `None` for every other acquire.
+    pub filling: Option<Filling>,
     /// The edition (`editions.id`) the title sold when the caller read it.
     /// `None` takes the one it sells when the acquire starts. The files are
     /// recorded for that edition, and the acquire fails rather than mark
@@ -341,7 +373,8 @@ pub async fn acquire_book_indexed(
     source: &dyn ContentSource,
 ) -> Result<AcquireResult> {
     let placed = placed_destinations(destinations, &req)?;
-    let destinations = placed.as_ref().unwrap_or(destinations);
+    let every = destinations;
+    let destinations = placed.as_ref().unwrap_or(every);
     let owner = file_owner_of_request(library, &req).await?;
     pin_call_number(&mut req, owner.as_ref());
     if req.edition.is_some() {
@@ -361,6 +394,23 @@ pub async fn acquire_book_indexed(
         Some(writer) => AcquireRun::guarding_as(writer, guarded),
         None => AcquireRun::guarding(guarded),
     };
+    // A fill has nothing but the stored copies to go by, so it also reads the
+    // ones on destinations whose filter no longer takes the book. They are in
+    // no copy's target set, so nothing is written there.
+    let with_sources = match (&owner, req.filling) {
+        (Some(owner), Some(_)) => {
+            let holders: Vec<String> = library
+                .copies_of_editions(&[owner.id().to_owned()])
+                .await?
+                .into_iter()
+                .filter(|copy| copy.state == bookclerk_library::CopyState::Stored)
+                .map(|copy| copy.destination)
+                .collect();
+            Some(destinations.with_sources(every, &holders))
+        }
+        (_, None) | (None, _) => None,
+    };
+    let destinations = with_sources.as_ref().unwrap_or(destinations);
     let recorded = recording_destinations(
         library,
         destinations,
@@ -394,7 +444,9 @@ pub async fn acquire_book_indexed(
     // The edition the copies are recorded for (its `FileOwner` id).
     let edition = owner.as_ref().map(FileOwner::id);
     let stored = match edition {
-        Some(edition) => StoredCopies::read(library, edition, destinations).await?,
+        Some(edition) => StoredCopies::read(library, edition, destinations)
+            .await?
+            .owing(req.filling),
         None => StoredCopies::untracked(),
     };
     // Each outcome's copies are recorded before the title is marked
@@ -1367,7 +1419,9 @@ async fn title_of_request(
 }
 
 /// Records `req`'s acquire state on the edition being acquired, as the
-/// title [`title_of_request`] reads.
+/// title [`title_of_request`] reads. A request that is
+/// [`AcquireRequest::filling`] destinations records no other state than
+/// acquired.
 ///
 /// # Errors
 ///
@@ -1380,6 +1434,9 @@ async fn record_status(
     storage_key: Option<&str>,
     error_message: Option<&str>,
 ) -> bookclerk_library::Result<()> {
+    if req.filling.is_some() && status != AcquireStatus::Acquired {
+        return Ok(());
+    }
     let title = title_of_request(library, req).await?;
     library
         .write_title_acquire_status(&title, status, storage_key, error_message)
@@ -6873,6 +6930,7 @@ pub(crate) mod tests {
             library_copies: LibraryCopySource::default(),
             destination_keys: crate::keys::DestinationKeys::default(),
             record_as: None,
+            filling: None,
             edition: None,
         }
     }

@@ -908,7 +908,7 @@ fn job_kind_all_lists_every_variant() {
     use crate::models::JobKind;
     // Exhaustive on purpose: a new variant stops this from compiling
     // until it is added here, and the assertion fails until `ALL` has it.
-    fn every(kind: JobKind) -> [JobKind; 26] {
+    fn every(kind: JobKind) -> [JobKind; 27] {
         match kind {
             JobKind::Scan
             | JobKind::Acquire
@@ -931,6 +931,7 @@ fn job_kind_all_lists_every_variant() {
             | JobKind::NotifySend
             | JobKind::ChapterAlign
             | JobKind::FileProbe
+            | JobKind::FileFingerprint
             | JobKind::EditionLookup
             | JobKind::PassageLookup
             | JobKind::PersonLookup
@@ -957,6 +958,7 @@ fn job_kind_all_lists_every_variant() {
                 JobKind::NotifySend,
                 JobKind::ChapterAlign,
                 JobKind::FileProbe,
+                JobKind::FileFingerprint,
                 JobKind::EditionLookup,
                 JobKind::PassageLookup,
                 JobKind::PersonLookup,
@@ -1147,7 +1149,7 @@ fn enqueue_keeps_forced_and_pdf_acquires_distinct() {
 fn confirm_totp_params(user_id: i64) -> DbAtomicParams {
     DbAtomicParams::ConfirmTotpEnrollment {
         user_id,
-        format: "sealed-v1".into(),
+        format: "sealed-v2".into(),
         ciphertext: "b64:AA==".into(),
         cipher_algorithm: Some("xchacha20poly1305".into()),
         cipher_nonce: Some("b64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into()),
@@ -1237,7 +1239,7 @@ fn seed_totp_secret(conn: &Connection, user_id: i64, name: &str) {
         "INSERT INTO encrypted_secrets (\
                 kind, provider, account_type, account_id, name, format, ciphertext, \
                 created_at, updated_at\
-             ) VALUES ('totp', 'local', 'user', ?, ?, 'sealed-v1', x'00', \
+             ) VALUES ('totp', 'local', 'user', ?, ?, 'sealed-v2', x'00', \
                 '2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z')",
         rusqlite::params![user_id.to_string(), name],
     )

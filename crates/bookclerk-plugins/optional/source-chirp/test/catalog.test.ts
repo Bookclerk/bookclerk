@@ -271,7 +271,10 @@ test("a zero-limit search returns the default page", async () => {
   const hits = await searchCatalog(client(), search({ limit: 0, page: 2 }));
   assert.equal(hits.length, DEFAULT_SEARCH_LIMIT);
   assert.equal(hits[0]?.title, "Title 0");
+  assert.equal(hits[0]?.rankHint, DEFAULT_SEARCH_LIMIT + 1);
   assert.equal(fake.seen.length, 1);
+  const popular = await searchCatalog(client(), search({ limit: 0, page: 2, sort: "popularity" }));
+  assert.equal(popular[0]?.rankHint, undefined);
 });
 
 test("a first-page search tops typeahead up with full results and filters by language", async () => {
@@ -305,10 +308,10 @@ test("a first-page search tops typeahead up with full results and filters by lan
   });
   const hits = await searchCatalog(client(), search({ language: "en-US" }));
   assert.deepEqual(
-    hits.map((h) => [h.productId, h.description]),
+    hits.map((h) => [h.productId, h.description, h.rankHint]),
     [
-      ["1", "Full row"],
-      ["3", undefined],
+      ["1", "Full row", 1],
+      ["3", undefined, 2],
     ],
   );
 });
