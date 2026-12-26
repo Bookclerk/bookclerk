@@ -312,9 +312,7 @@ async fn cli_main() -> ExitCode {
                 Err(err) => {
                     tracing::error!("{err:#}");
                     eprintln!("error: {err:#}");
-                    if let Some(diag) = bookclerk_config::diagnostics_global() {
-                        diag.upload_blocking("cli_error");
-                    }
+                    report_failure(&err);
                     ExitCode::FAILURE
                 }
             };
@@ -349,15 +347,32 @@ async fn cli_main() -> ExitCode {
             Err(err) => {
                 tracing::error!("{err:#}");
                 eprintln!("error: {err:#}");
-                if let Some(diag) = bookclerk_config::diagnostics_global() {
-                    diag.upload_blocking("cli_error");
-                }
+                report_failure(&err);
                 ExitCode::FAILURE
             }
         }
     }
     .instrument(root)
     .await
+}
+
+/// Sends a diagnostics report about a failed command, when reports are
+/// shared.
+///
+/// # Arguments
+///
+/// * `err` - Why the command failed. A report the collector just refused
+///   (`bookclerk diagnostics upload`) is not followed by another.
+fn report_failure(err: &anyhow::Error) {
+    if err
+        .downcast_ref::<bookclerk_config::UploadError>()
+        .is_some()
+    {
+        return;
+    }
+    if let Some(diag) = bookclerk_config::diagnostics_global() {
+        diag.upload_best_effort("cli_error");
+    }
 }
 
 /// Builds the clap command tree, injecting dynamically discovered plugin subcommands.

@@ -509,11 +509,11 @@ pub(crate) async fn wish_series(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
-    body: Option<Json<SeriesWishRequest>>,
+    body: Option<Json<Option<SeriesWishRequest>>>,
 ) -> Result<Json<SeriesWishJson>, Response> {
     const ROUTE: &str = "POST /api/series/{id}/wish";
     let id = entity_id(&id, "series not found")?;
-    let body = body.map(|Json(b)| b).unwrap_or_default();
+    let body = body.and_then(|Json(b)| b).unwrap_or_default();
     let (subject, identity_id) = caller(&state, &headers).await?;
     let library = state.library_snapshot().await;
     // Before the tracks are read, so a hidden series answers as missing
