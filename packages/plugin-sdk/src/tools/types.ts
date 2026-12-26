@@ -339,10 +339,13 @@ export function envPropertiesFor(m: Manifest): EnvProperty[] {
       throw new Error("plugin.toml: binding is declared twice");
     }
     seen.add(p.name);
-    const typed = TYPED_ENV_PROPERTIES.get(p.name);
-    if (typed !== undefined && typed !== p.type) {
+    // The name comes from our own table, not the manifest: the text there can
+    // be an oauth name, and an error that includes it is logged as clear text.
+    const known = [...TYPED_ENV_PROPERTIES].find(([name]) => name === p.name);
+    if (known !== undefined && known[1] !== p.type) {
+      const [name, typed] = known;
       throw new Error(
-        `plugin.toml: binding \`${p.name}\` is a ${typed} on BookclerkEnv; rename it so the generated Env compiles`,
+        `plugin.toml: binding \`${name}\` is a ${typed} on BookclerkEnv; rename it so the generated Env compiles`,
       );
     }
   }
