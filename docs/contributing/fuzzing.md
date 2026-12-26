@@ -2896,6 +2896,13 @@ The tests and corpora live in `tools/diagnostics-collector/`.
   - Oracle: exactly the string `fileId`s of the entries whose `fileName`
     is the object's key, in order, and more to read exactly when
     `nextFileName` is that key and `nextFileId` a string.
+- **Sender's network** (`clientNetwork` in `client-network.ts`). The
+  address in `CF-Connecting-IP` picks the per-minute limit a request to an
+  open route counts against.
+  - Test and corpus: `client-network.fuzz.test.ts`, `corpus/client_network/`.
+  - Oracle: a reader that splits the address by hand names the same network,
+    everything it can't read is `unknown`, and every spelling of one IPv6
+    address gets one key.
 - **Hosted demo run event** (`parseDemoRunEvent` in `demo-runs.ts`). It is
   the value the demo Worker passes to the collector's `DemoRuns`
   entrypoint over its service binding (no public route), and decides what
@@ -3381,7 +3388,9 @@ fuzzing in `npm test`.
   only a version's own `search-index.json` path names its search index.
   A `/docs/v/<name>/` path selects the listed version of that name, else a
   snapshot when the name is 7 to 40 lowercase hex digits, and nothing
-  else; a snapshot's pages stay under its own prefix. The render address
+  else; a snapshot's pages stay under its own prefix. The snapshot is
+  served only at the one published commit its name starts
+  (`publishedCommit`), checked against a plain prefix count. The render address
   the gateway builds for a page (`renderAddress`) reads back to the same
   path and format (`renderFormat`).
 - **Code-block highlighter** (`highlight` in `tools/site/highlight.ts`)
@@ -3470,13 +3479,17 @@ inputs live in `tools/demo/src/routes.ts`, `src/inputs.ts`,
   `cookie/`. Oracle: the session cookie is found exactly when a separate
   walk finds a well-formed `__Host-demo`, and no `__Host-` or `__Secure-`
   cookie is forwarded.
-- **Sign-in page routing** (`signInPageToken`, `routedSession`). A store's
-  sign-in page sends its requests without the demo's cookies, so its path's
-  token picks the session. Corpus `sign_in_path/`. Oracle: the token is
+- **Sign-in page routing** (`signInPageToken`, `loadsDocument`,
+  `routedSession`). A store's sign-in page sends its requests without the
+  demo's cookies, so its path's token picks the session, and the
+  `Sec-Fetch-*` headers say whether a document may load. Corpora
+  `sign_in_path/` and `sign_in_fetch/`. Oracle: a request is a page's part
+  only with exactly one mode that parts use and no document destination; the token is
   exactly a separate walk's 32-lowercase-hex first segment after the
   mount, and over random request sequences (paths, cookies, times) a
   request without a cookie reaches only the session whose cookie request
-  first opened that token's page, and only for six minutes; the store
+  first opened that token's page, only for six minutes, and, when it may
+  load a document, only with the page cookie that session was given; the store
   holds token hashes, never tokens.
 - **Container `Set-Cookie` lines** (`rewriteSetCookie`,
   `portalSessionFrom`). Corpus `set_cookie/`. Oracle: a rewritten

@@ -744,11 +744,27 @@ describe("a running session", () => {
     assert.equal(opened.status, 200);
     assert.equal(opened.headers.get("Referrer-Policy"), "no-referrer");
     assert.equal(opened.headers.get("Cross-Origin-Embedder-Policy"), null);
-    // The page's form posts from a sandbox: no cookie, `Origin: null`.
+    const [line = "", ...more] = opened.headers.getSetCookie();
+    assert.deepEqual(more, []);
+    assert.match(
+      line,
+      new RegExp(
+        `^__Secure-demo-sign-in=[0-9a-f]{64}; Path=${page}; Max-Age=360; HttpOnly; Secure; SameSite=None$`,
+      ),
+    );
+    const pageCookie = line.slice(0, line.indexOf(";"));
+    // The page's form posts from a sandbox: `Origin: null`, no session
+    // cookie, only the page's own.
     const posted = await handle(
       new Request(`${ORIGIN}${page}/ap/signin`, {
         method: "POST",
-        headers: { Origin: "null", "Content-Type": "application/x-www-form-urlencoded" },
+        headers: {
+          Cookie: pageCookie,
+          Origin: "null",
+          "Content-Type": "application/x-www-form-urlencoded",
+          "Sec-Fetch-Mode": "navigate",
+          "Sec-Fetch-Dest": "document",
+        },
         body: "email=a",
       }),
       env,
@@ -766,8 +782,57 @@ describe("a running session", () => {
     );
     assert.equal(other.status, 401);
     deps.advance(7 * 60 * 1000);
-    const late = await handle(new Request(`${ORIGIN}${page}`), env, deps);
+    const late = await handle(
+      new Request(`${ORIGIN}${page}`, { headers: { Cookie: pageCookie } }),
+      env,
+      deps,
+    );
     assert.equal(late.status, 401);
+    assert.equal(stub.forwarded.length, 2);
+  });
+
+  it("does not open a sign-in page in a browser that did not start it", async () => {
+    const { env, deps, cookie, stub } = await ready();
+    const page = `/api/portal/sign-in/${"a1".repeat(16)}`;
+    const opened = await handle(
+      new Request(`${ORIGIN}${page}`, { headers: { Cookie: cookie } }),
+      env,
+      deps,
+    );
+    assert.equal(opened.status, 200);
+    /** Loads the page as a browser without a demo session does. */
+    const load = (headers: Record<string, string>, method = "GET", path = page) =>
+      handle(new Request(`${ORIGIN}${path}`, { method, headers }), env, deps);
+    // The link, sent to somebody else within the claim: the demo's front page.
+    const navigation = {
+      Accept: "text/html",
+      "Sec-Fetch-Mode": "navigate",
+      "Sec-Fetch-Dest": "document",
+      "Sec-Fetch-Site": "none",
+    };
+    const followed = await load(navigation);
+    assert.equal(followed.status, 303);
+    assert.equal(followed.headers.get("Location"), "/");
+    assert.deepEqual(followed.headers.getSetCookie(), []);
+    // Nor in a frame, by a form post, without the browser's own headers, or
+    // with the page cookie of another page or a made-up one.
+    const wrong = `__Secure-demo-sign-in=${"0".repeat(64)}`;
+    for (const res of [
+      await load({ ...navigation, "Sec-Fetch-Dest": "iframe" }),
+      await load({ "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "object" }),
+      await load({ ...navigation, Origin: "https://evil.example" }, "POST", `${page}/ap/signin`),
+      await load({}),
+      await load({ ...navigation, Cookie: wrong }),
+    ])
+      assert.ok(res.status === 303 || res.status === 401, String(res.status));
+    assert.equal(stub.forwarded.length, 1, "nothing reached the other visitor's copy");
+    // A part of the opened page still loads where browsers withhold its cookie.
+    const part = await load(
+      { "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "image" },
+      "GET",
+      `${page}/logo.png`,
+    );
+    assert.equal(part.status, 200);
     assert.equal(stub.forwarded.length, 2);
   });
 
