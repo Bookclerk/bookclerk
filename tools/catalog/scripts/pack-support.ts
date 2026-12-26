@@ -9,10 +9,10 @@ import { parquetReadObjects, type AsyncBuffer } from "hyparquet";
 
 import { indexKey, rowCode, type Identifier } from "../identifiers.ts";
 import { formatId, parseId } from "../ids.ts";
-import { comparedLanguage } from "../languages.ts";
 import { RECORD_LAYOUT, streamNameFiles, type NameFile } from "../name-files.ts";
 import { buildNameRun, mergeNameStreams, type NameEntry, type RunPieces } from "../name-runs.ts";
 import { capLinks, keyBytes, RECORD_KINDS, recordKey, type EditionData } from "../records.ts";
+import { editionLanguages } from "../translations.ts";
 
 /** Bytes read from a spilled run at a time while merging. */
 const PIECE = 1024 * 1024;
@@ -127,8 +127,8 @@ export async function editionSummaries(
 
 /** What a pack reads of a work's editions. */
 export interface WorkEditions {
-  /** Codes of the editions' languages. */
-  readonly languages: Set<string>;
+  /** Codes of the editions' languages; undefined when some edition's is unknown. */
+  languages: Set<string> | undefined;
   /** Whether some audio edition has an ISBN or ASIN. */
   audio: boolean;
 }
@@ -140,6 +140,8 @@ export interface WorkEditions {
  * @param folder - A folder laid out like the bucket.
  * @param of - The catalog generation.
  * @param works - Record keys (recordKey) of the works wanted.
+ * @param stated - Languages another source states of an edition, by record
+ *   key, for editions whose record names none.
  * @returns The works that have editions, by record key, and the keys of
  *   those that have a record of their own.
  */
@@ -147,6 +149,7 @@ export async function workEditions(
   folder: string,
   of: string,
   works: ReadonlySet<string>,
+  stated: ReadonlyMap<string, ReadonlySet<string>>,
 ): Promise<{ editions: Map<string, WorkEditions>; recorded: Set<string> }> {
   const found = new Map<string, WorkEditions>();
   const recorded = new Set<string>();
@@ -159,11 +162,13 @@ export async function workEditions(
     const key = ids.get(/"work":"(W[0-9A-Z]{26})"/.exec(name)?.[1] ?? "");
     if (key === undefined) continue;
     const data = JSON.parse(name) as EditionData;
-    const held = found.get(key) ?? { languages: new Set<string>(), audio: false };
-    for (const code of data.languages) {
-      const known = comparedLanguage(code);
-      if (known !== undefined) held.languages.add(known);
-    }
+    const held: WorkEditions = found.get(key) ?? { languages: new Set(), audio: false };
+    const spoken = editionLanguages(
+      data.languages,
+      typeof at === "string" ? stated.get(at) : undefined,
+    );
+    if (spoken === undefined) held.languages = undefined;
+    else for (const code of spoken) held.languages?.add(code);
     held.audio ||=
       data.media === "audio" && data.identifiers.some(([s]) => s === "isbn" || s === "asin");
     found.set(key, held);

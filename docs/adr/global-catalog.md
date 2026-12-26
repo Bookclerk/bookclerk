@@ -865,8 +865,9 @@ one Open Library work and the named work is another, the pack
 - both languages are known and differ (British and American English are
   one language here);
 - every claim about the translated work names the same original;
-- no edition of the translated work is in the original's language, which
-  would make it a second copy of the original or a mix of both.
+- the language of every edition of the translated work is known, from its
+  record or else from Wikidata, and none is the original's, which would
+  make the work a second copy of the original or a mix of both.
 
 An original is never itself a translation: a translation made from a
 translation is linked to the first text, and claims that run in a circle

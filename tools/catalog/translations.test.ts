@@ -7,6 +7,7 @@ import { formatId, openLibraryWorkId } from "./ids.ts";
 import { comparedLanguage, languageCode } from "./languages.ts";
 import { recordAnswers, recordKey } from "./records.ts";
 import {
+  editionLanguages,
   translationClaim,
   translationEntries,
   Translations,
@@ -83,6 +84,7 @@ async function settle(
       item: `Q${item}`,
       original: `OL${from}W`,
       originalLanguages: ["fre"],
+      languages: ["eng"],
     };
     const id = await work(translated);
     all.add(claim, [id]);
@@ -101,6 +103,7 @@ describe("translation claims", () => {
       item: "Q500",
       original: "OL1W",
       originalLanguages: ["fre"],
+      languages: ["eng"],
     });
   });
 
@@ -132,6 +135,20 @@ describe("translation claims", () => {
         ],
       },
     ]);
+  });
+
+  it("takes an edition's stated language only when its record names none", () => {
+    const stated = new Set(["ger"]);
+    assert.deepEqual(editionLanguages(["eng", "cmn"], stated), new Set(["eng", "chi"]));
+    for (const recorded of [[], ["und"], ["eng", "mul"]]) {
+      assert.deepEqual(editionLanguages(recorded, stated), stated);
+      assert.equal(editionLanguages(recorded), undefined);
+    }
+    const all = new Translations();
+    const claim = translationClaim(edition, linked);
+    assert.ok(claim !== undefined);
+    all.add(claim, [], ["aa"]);
+    assert.deepEqual(all.stated, new Map([["aa", new Set(["eng"])]]));
   });
 
   it("knows the variants of a language as one", () => {

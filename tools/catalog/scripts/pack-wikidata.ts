@@ -175,13 +175,18 @@ for await (const book of entities(books)) {
   if (claim === undefined) continue;
   const { works, editions } = await catalogIdsOf(book, joins);
   const reached = [...editions.keys()].flatMap((key) => joins.workOf?.(key) ?? []);
-  translations.add(claim, [...works.values(), ...reached]);
+  translations.add(claim, [...works.values(), ...reached], editions.keys());
 }
 for (const entity of linked.values()) await add(entity, "person");
 if (catalog !== undefined && catalogGeneration !== undefined) {
   const claimed = translations.works();
   const wanted = new Set([...claimed, ...(await translations.originals())]);
-  const { editions, recorded } = await workEditions(catalog, catalogGeneration, wanted);
+  const { editions, recorded } = await workEditions(
+    catalog,
+    catalogGeneration,
+    wanted,
+    translations.stated,
+  );
   const links = await translations.links(
     (key) => editions.get(key)?.languages,
     (key) => recorded.has(key),

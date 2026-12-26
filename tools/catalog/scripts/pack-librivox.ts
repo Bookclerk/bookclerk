@@ -51,9 +51,6 @@ import {
   type IdentifierText,
 } from "./pack-support.ts";
 
-/** Most catalog editions one number is joined to. */
-const MAX_EDITIONS = 32;
-
 const [pagesFolder, outFolder, generation, catalog, catalogGeneration, wikidata] =
   process.argv.slice(2);
 if (pagesFolder === undefined || outFolder === undefined || generation === undefined)
@@ -222,8 +219,10 @@ if (catalog !== undefined && catalogGeneration !== undefined) {
     ...[...books.keys()].map((value): Identifier => ({ scheme: "librivox", value })),
     ...[...texts].map((value): Identifier => ({ scheme: "gutenberg", value })),
   ];
-  for (const [id, cids] of await idsByIdentifier(catalog, catalogGeneration, wanted, MAX_EDITIONS))
-    for (const cid of cids) addEdition(id, cid);
+  // Every edition counts: one left out could be the one that shows a number
+  // leads to a second work.
+  const named = await idsByIdentifier(catalog, catalogGeneration, wanted, Infinity);
+  for (const [id, cids] of named) for (const cid of cids) addEdition(id, cid);
   const editions = await editionSummaries(
     catalog,
     catalogGeneration,

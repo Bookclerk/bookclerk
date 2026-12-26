@@ -7,7 +7,7 @@
 // the original's. A link is made only when nothing speaks against it; a
 // title never makes one. Sans-IO: entities and lookups in, links out.
 
-import { languageCode } from "./languages.ts";
+import { comparedLanguage, languageCode } from "./languages.ts";
 import { openLibraryWorkId } from "./ids.ts";
 import type { NameEntry } from "./name-runs.ts";
 import { LINK_NAME, RECORD_KINDS, recordKey, type TranslationData } from "./records.ts";
@@ -38,6 +38,8 @@ export interface TranslationClaim {
   readonly original: string;
   /** Codes of the original's languages. */
   readonly originalLanguages: readonly string[];
+  /** Codes of the item's own languages. */
+  readonly languages: readonly string[];
 }
 
 /** One translated work and its original. */
@@ -94,7 +96,28 @@ export function translationClaim(
   const from = languagesOf(parent, linked);
   const to = languagesOf(entity, linked);
   if (from === undefined || to === undefined || to.some((c) => from.includes(c))) return undefined;
-  return { item: entity.qid, original: original.value, originalLanguages: from };
+  return { item: entity.qid, original: original.value, originalLanguages: from, languages: to };
+}
+
+/**
+ * The languages of one edition.
+ *
+ * @param recorded - The codes its record holds.
+ * @param stated - Codes another source states of it.
+ * @returns The record's codes when each names a language, else those
+ *   stated, else undefined: its language is unknown.
+ */
+export function editionLanguages(
+  recorded: readonly string[],
+  stated?: ReadonlySet<string>,
+): ReadonlySet<string> | undefined {
+  const known = new Set<string>();
+  for (const code of recorded) {
+    const compared = comparedLanguage(code);
+    if (compared === undefined) return stated;
+    known.add(compared);
+  }
+  return known.size === 0 ? stated : known;
 }
 
 /** Collects claims, then settles which works they link. */
@@ -102,13 +125,22 @@ export class Translations {
   /** Claims by the translated work's record key. */
   private readonly claims = new Map<string, { work: Uint8Array; claims: TranslationClaim[] }>();
 
+  /** Languages the claims' items state of editions, by the edition's record key. */
+  readonly stated = new Map<string, Set<string>>();
+
   /**
    * Notes an item's claim about each work it is an edition of.
    *
    * @param claim - The claim.
    * @param works - Those works' ids.
+   * @param editions - Record keys of the editions the item is.
    */
-  add(claim: TranslationClaim, works: Iterable<Uint8Array>): void {
+  add(claim: TranslationClaim, works: Iterable<Uint8Array>, editions: Iterable<string> = []): void {
+    for (const edition of editions) {
+      const codes = this.stated.get(edition) ?? new Set();
+      for (const code of claim.languages) codes.add(code);
+      this.stated.set(edition, codes);
+    }
     for (const work of works) {
       const held = this.claims.get(recordKey(work));
       if (held === undefined) this.claims.set(recordKey(work), { work, claims: [claim] });
@@ -134,14 +166,15 @@ export class Translations {
    * The links nothing speaks against. A work that claims tie to two
    * originals (a collection), that is its own original, or that also has an
    * edition in the original's language (a second copy of the original, or a
-   * mix) gets none, nor does one whose editions' languages are unknown or
+   * mix) gets none, nor does one with an edition of unknown language or
    * whose original the catalog has no record of.
    *
    * An original is never a translation itself: a translation made from a
    * translation is linked to the first text, and works whose claims run in
    * a circle get no link.
    *
-   * @param languages - Codes of a work's editions' languages, by record key.
+   * @param languages - Codes of a work's editions' languages, by record key;
+   *   undefined when some edition's is unknown.
    * @param has - Whether the catalog has a work's record, by record key.
    * @returns The links, in the order of their works' keys.
    */
