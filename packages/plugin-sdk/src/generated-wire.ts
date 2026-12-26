@@ -6245,6 +6245,7 @@ export const CatalogCapabilitiesCodec: StructCodec<T.CatalogCapabilities> = {
       RatingScaleCodec.write(s.initStruct(2, 1, 0), v.ratingScale, caps);
     }
     s.setBool(9, v.wantedTitles ?? false);
+    s.setBool(10, v.openTitles ?? false);
   },
   read(s, caps) {
     return {
@@ -6262,6 +6263,7 @@ export const CatalogCapabilitiesCodec: StructCodec<T.CatalogCapabilities> = {
       personalMatch: fromOrd(A.PERSONAL_MATCHS, s.getUint16(1), "PersonalMatch"),
       ratingScale: RatingScaleCodec.read(s.getStruct(2, 1, 0), caps),
       wantedTitles: s.getBool(9),
+      openTitles: s.getBool(10),
     };
   },
 };

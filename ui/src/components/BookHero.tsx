@@ -1,5 +1,5 @@
 import { useId, useState, type ReactNode } from "react";
-import { Bookmark, Check, Download, Library, Pause, Play } from "lucide-react";
+import { Bookmark, Check, Download, Library, Pause, Play, Plus } from "lucide-react";
 import { BookCover } from "@/components/BookCover";
 import { NameList, type MetaSearch } from "@/components/BookFacts";
 import { BookShelfPanel } from "@/components/BookShelfPanel";
@@ -127,6 +127,10 @@ export interface BookHeroProps {
   sampleOffer?: SampleOffer;
   /** Queues what is left to acquire, when the viewer may. */
   onAcquire?: () => void;
+  /** Adds a free edition of the book, when a store gives one away. */
+  onAddFree?: () => void;
+  /** Whether the library lists that edition already, without a copy of it. */
+  freeHeld?: boolean;
   /** Wishes for the book, when it can be wished for. */
   onWish?: () => void;
   /** Takes the wish back, when there is one. */
@@ -265,8 +269,23 @@ export function BookHero(props: BookHeroProps) {
                   Acquire
                 </Button>
               ) : null}
+              {props.onAddFree ? (
+                <Button className="min-h-11 px-5" disabled={busy} onClick={props.onAddFree}>
+                  {props.freeHeld ? (
+                    <Download className="h-4 w-4" aria-hidden />
+                  ) : (
+                    <Plus className="h-4 w-4" aria-hidden />
+                  )}
+                  {props.freeHeld ? "Download" : "Add to library"}
+                </Button>
+              ) : null}
               {props.onWish ? (
-                <Button className="min-h-11 px-5" disabled={busy} onClick={props.onWish}>
+                <Button
+                  variant={props.onAddFree ? "secondary" : undefined}
+                  className="min-h-11 px-5"
+                  disabled={busy}
+                  onClick={props.onWish}
+                >
                   <Bookmark className="h-4 w-4" aria-hidden />
                   Wishlist
                 </Button>

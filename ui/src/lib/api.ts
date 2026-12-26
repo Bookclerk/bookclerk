@@ -667,6 +667,11 @@ export interface PortalSource {
   id: string;
   name: string;
   auth: string;
+  /**
+   * Whether its titles are free and need no sign-in, so any of them can be
+   * added with {@link takeFreeTitle}. Absent from an older server.
+   */
+  open_titles?: boolean;
   brand: PortalBrand;
 }
 
@@ -5535,6 +5540,31 @@ export async function triggerAcquire(body: {
     body: JSON.stringify(body),
   });
   return parseJobAdmit(res);
+}
+
+/** What {@link takeFreeTitle} answers. */
+export interface TitleTaken {
+  /** The book's work in the library. */
+  work_id: string;
+  /** Its download; absent when the library already has a copy. */
+  job_id?: string;
+}
+
+/**
+ * Adds a free book of a store with no sign-in to the library, and starts
+ * its download.
+ *
+ * @param edition - The store and its id for the book.
+ * @returns The book's work and its download.
+ */
+export async function takeFreeTitle(edition: StoreEdition): Promise<TitleTaken> {
+  const res = await fetch("/api/store-books/take", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ store: edition.source, product_id: edition.product_id }),
+  });
+  return parseJson(res);
 }
 
 /** One copy of a book: a format at a quality, as `output.copies` names it. */

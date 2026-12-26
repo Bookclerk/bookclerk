@@ -1,0 +1,105 @@
+api_version = 3
+id = "librivox"
+name = "LibriVox"
+description = "Adds LibriVox's free public domain audiobooks: search them and add them to your library, with no account."
+version = "0.1.0"
+logo = "https://www.google.com/s2/favicons?domain=librivox.org&sz=128"
+runtime = "workerd"
+entrypoints = ["storefront"]
+# LibriVox has no accounts, so there is no login to keep.
+credentials = "shareable"
+
+[workerd]
+compatibility_date = "2026-08-01"
+compatibility_flags = []
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 30000
+# A book is one file per section, each a request the Internet Archive
+# answers with two redirects, for up to 512 files.
+subrequests = 2000
+
+# Emitted from `src/` by `npm run build`; CI fails when they drift.
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+[[modules]]
+name = "catalog.js"
+path = "catalog.js"
+type = "js"
+
+[[modules]]
+name = "fetch.js"
+path = "fetch.js"
+type = "js"
+
+[[modules]]
+name = "client.js"
+path = "client.js"
+type = "js"
+
+[[modules]]
+name = "records.js"
+path = "records.js"
+type = "js"
+
+[[modules]]
+name = "books.js"
+path = "books.js"
+type = "js"
+
+[[modules]]
+name = "archive.js"
+path = "archive.js"
+type = "js"
+
+[[modules]]
+name = "parse.js"
+path = "parse.js"
+type = "js"
+
+[media]
+works = ["book"]
+lists = ["audio"]
+fetches = ["audio"]
+
+# Each recording is reported by LibriVox's own number, as other plugins do.
+[source_ids]
+editions = ["librivox"]
+
+# Pace for downloads Bookclerk starts itself. The recordings are served by
+# the Internet Archive, a charity, so they are fetched gently.
+[acquire]
+downloads_per_day = 50
+min_gap_seconds = 60
+cooldown_seconds = 3600
+
+[capabilities.network]
+mode = "outbound"
+# The catalog API, and the Internet Archive, which holds the recordings and
+# redirects each download to one of its file servers.
+domains = ["librivox.org", "archive.org", "*.archive.org"]
+
+[vars]
+
+[[settings]]
+key = "quality"
+label = "Audio quality"
+type = "enum"
+default = "128"
+description = "Which MP3 files to download. A recording that has only one of them is downloaded as it is."
+
+[[settings.values]]
+id = "128"
+label = "Standard (128 kbps)"
+
+[[settings.values]]
+id = "64"
+label = "Smaller files (64 kbps)"
+
+[secrets]

@@ -2033,6 +2033,12 @@ and enrichment by declaring it:
   ISBN or ASIN (see [Price lookups](#price-lookups)). The host never sends
   an identifier lookup a store has not declared.
 
+- **Open titles.** Set `catalog.openTitles` in `describe()` when every
+  title your catalog lists is free to take with no sign-in, as public
+  domain recordings are (see [Open stores](#open-stores)). The host
+  honours it only beside `portalAuthMode = none` and
+  `catalog.detailByProductId`.
+
 All default to off. The first-party storefronts declare them as follows:
 Audible ranks its hits, prices exact ASINs and lists series (by series
 ASIN) and authors (by author ASIN), Libro.fm answers ISBN and product
@@ -2040,7 +2046,29 @@ detail lookups and prices exact ISBNs, GraphicAudio answers product detail
 lookups and lists series (by the path of the series page), and Chirp lists
 series (by slug) and publishes its top and free deals as two `deals`
 feeds. All four answer title searches
-with records and declare related lists.
+with records and declare related lists. LibriVox is an open store: it ranks
+its hits, answers product detail lookups, publishes its newest recordings
+as a feed and declares open titles.
+
+#### Open stores
+
+An open store gives every title away and has no accounts: LibriVox's
+public domain recordings are the first-party example. It declares
+`portalAuthMode = none`, `catalog.detailByProductId` and
+`catalog.openTitles`, and implements `searchCatalog`, `catalogDetail`,
+`purchaseHint` (a price of zero with the label `Free`) and `fetchTitle`.
+
+- Accounts never offers it, and no scan asks it for anything: `login`,
+  `listAccounts` and `scan` can refuse as `unsupported`.
+- A book's page shows **Add to library** for an edition it lists.
+  `POST /api/store-books/take` reads the title again with `catalogDetail`,
+  records it as held for free and queues its download. An answer whose
+  product id is not the one asked for adds nothing.
+- `fetchTitle` is called as for any store, with an account id the host made
+  up for that patron and no credentials. Don't expect either to mean
+  anything to your store.
+- Fail with `rate_limited` when the source asks you to slow down. The host
+  then waits as it does for any store.
 
 #### Series and people listings
 
@@ -2136,7 +2164,8 @@ with `rate_limited` when the source throttles. The SDK defaults fail
 with `unsupported`.
 
 A storefront can publish feeds and nothing else: a **catalog-only**
-storefront. It answers `portalAuthMode = none` in `describe()`, so the
+storefront (one with no sign-in whose books can be taken is an
+[open store](#open-stores) instead). It answers `portalAuthMode = none` in `describe()`, so the
 Accounts page does not offer it and the sign-in routes refuse it (it never
 holds an account to scan or fetch from). Discover still names it among its
 stores, with its brand, and a patron can hide it in Preferences

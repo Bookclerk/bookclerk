@@ -31,6 +31,7 @@ pub mod edition_lookup;
 pub mod embedding;
 pub mod entity_pages;
 pub mod follows;
+pub mod free_titles;
 pub mod library_index;
 pub mod library_meaning;
 pub mod library_overrides;

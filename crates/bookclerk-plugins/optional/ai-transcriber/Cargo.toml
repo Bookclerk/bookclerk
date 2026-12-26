@@ -1,0 +1,41 @@
+[package]
+name = "bookclerk-plugin-ai-transcriber"
+description = "Speech-to-text model plugin: runs speech models on audiobook audio inside the plugin jail"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+keywords = ["bookclerk", "bookclerk-plugin", "speech-to-text"]
+
+[package.metadata.bookclerk]
+api_version = 3
+kind = "ai"
+id = "transcriber"
+display_name = "Transcripts"
+
+[[bin]]
+name = "bookclerk-plugin-ai-transcriber"
+path = "src/main.rs"
+
+[dependencies]
+async-trait.workspace = true
+bookclerk-model-pack.workspace = true
+bookclerk-plugin-sdk.workspace = true
+# Runs the graphs. The same exact version as the embedder's, so one copy
+# of the runtime is reviewed. `contrib` adds the operators an 8-bit LSTM
+# uses (`DynamicQuantizeLSTM`), which the published 8-bit decoders hold.
+rten = { version = "=0.28.0", default-features = false, features = ["onnx_format", "contrib"] }
+rten-tensor = "=0.28.0"
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true
