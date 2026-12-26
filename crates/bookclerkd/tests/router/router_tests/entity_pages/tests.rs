@@ -182,6 +182,13 @@ async fn pages_show_held_books_then_store_cards_and_respect_a_scope() {
     assert_eq!(person["role"], "author");
     assert_eq!(person["held"].as_array().map(Vec::len), Some(1));
     assert_eq!(names(&person["series"]), ["Dune"]);
+    assert_eq!(
+        person["series"][0]["work_ids"],
+        serde_json::json!([dune]),
+        "{person}"
+    );
+    // No store said the book's language: it is not set apart.
+    assert_eq!(person["other_languages"], serde_json::json!([]), "{person}");
     assert_eq!(names(&person["collaborators"]), ["Scott Brick"]);
     let narrator = names_of["narrators"][0]["id"].as_str().expect("id");
     let (status, person) = get_json(
@@ -367,6 +374,231 @@ async fn a_series_page_splits_its_recordings_into_tracks() {
     let (status, page) = get_json(&app, None, &format!("/api/series/{series_id}?track=nope")).await;
     assert_eq!(status, StatusCode::OK, "{page}");
     assert_eq!(page["track"], "narration:full:en");
+}
+
+/// Records an Audible listing by Frank Herbert the library does not hold,
+/// in `language`; returns its listing id.
+async fn pool_translation(
+    library: &LibraryStore,
+    asin: &str,
+    title: &str,
+    language: &str,
+) -> String {
+    let draft = resolve::ListingDraft {
+        plugin_key: "audible".into(),
+        marketplace: Some("us".into()),
+        product_id: asin.into(),
+        work_kind: Some(resolve::WorkKind::Book),
+        expression_kind: Some(resolve::ExpressionKind::Narration),
+        media_kind: Some(resolve::MediaKind::Audio),
+        language: Some(language.into()),
+        title: title.into(),
+        credits: vec![("Frank Herbert".into(), resolve::CreditRole::Author, None)],
+        store_ids: vec![resolve::DraftStoreId {
+            kind: Some(resolve::StoreEntityKind::Contributor),
+            name: "Frank Herbert".into(),
+            value: "AFRANK".into(),
+        }],
+        ..resolve::ListingDraft::default()
+    };
+    library
+        .record_catalog_listings(&[CatalogListing {
+            draft,
+            detail: ListingDetail {
+                authors: Some("Frank Herbert".into()),
+                language: Some(language.into()),
+                ..ListingDetail::default()
+            },
+            offers: Vec::new(),
+        }])
+        .await
+        .expect("pool listing")
+        .ids[0]
+        .clone()
+        .expect("a valid listing")
+}
+
+#[tokio::test]
+async fn an_author_page_sets_books_in_other_languages_apart() {
+    let (_state, app, library) = crate::auth::tests::phase2_harness("op-token-pages").await;
+    let listing = pool_translation(&library, "T001", "The Dosadi Experiment", "english").await;
+    pool_translation(&library, "T002", "Los creadores de Dios", "spanish").await;
+    pool_translation(&library, "T003", "Proyecto Jonas", "spanish").await;
+    pool_translation(&library, "T004", "Hellstroms Brut", "german").await;
+    // One work sold in both languages, the translation listed first.
+    pool_translation(&library, "A005", "Destination: Void", "spanish").await;
+    pool_translation(&library, "T005", "Destination: Void", "english").await;
+
+    let work = library
+        .works_of_listings(&[listing])
+        .await
+        .expect("works")
+        .remove(0);
+    let (_, names_of) = get_json(&app, None, &format!("/api/works/{work}/entities")).await;
+    let author = names_of["authors"][0]["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let uri = format!("/api/contributors/{author}");
+
+    /// The titles of the works of each language group.
+    fn grouped(page: &serde_json::Value) -> Vec<(String, Vec<String>)> {
+        let title = |id: &serde_json::Value| {
+            page["others"]
+                .as_array()
+                .expect("others")
+                .iter()
+                .find(|c| c["work_id"] == *id)
+                .and_then(|c| c["title"].as_str())
+                .expect("a grouped work is on the page")
+                .to_string()
+        };
+        page["other_languages"]
+            .as_array()
+            .expect("groups")
+            .iter()
+            .map(|g| {
+                let mut titles: Vec<String> = g["work_ids"]
+                    .as_array()
+                    .expect("works")
+                    .iter()
+                    .map(title)
+                    .collect();
+                titles.sort();
+                (g["language"].as_str().expect("code").to_string(), titles)
+            })
+            .collect()
+    }
+
+    // With no books to go by, the reader's language is English.
+    let (status, page) = get_json(&app, None, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["others"].as_array().map(Vec::len), Some(5), "{page}");
+    assert_eq!(
+        grouped(&page),
+        [
+            (
+                "es".to_string(),
+                vec![
+                    "Los creadores de Dios".to_string(),
+                    "Proyecto Jonas".to_string()
+                ]
+            ),
+            ("de".to_string(), vec!["Hellstroms Brut".to_string()]),
+        ]
+    );
+    let both = page["others"]
+        .as_array()
+        .expect("others")
+        .iter()
+        .find(|c| c["title"] == "Destination: Void")
+        .expect("the work sold in both");
+    assert_eq!(both["candidate_product_id"], "T005", "{both}");
+    // Its one card names both recordings.
+    let recordings = page["recordings"]
+        .as_array()
+        .expect("recordings")
+        .iter()
+        .find(|r| r["work_id"] == both["work_id"])
+        .and_then(|r| r["recordings"].as_array())
+        .expect("the work's recordings");
+    let mut forms: Vec<_> = recordings
+        .iter()
+        .map(|r| {
+            assert_eq!((&r["count"], &r["held"]), (&1.into(), &false.into()));
+            (
+                r["recording"]["language"].as_str().expect("language"),
+                r["other_language"].as_bool().expect("flag"),
+            )
+        })
+        .collect();
+    forms.sort_unstable();
+    assert_eq!(forms, [("en", false), ("es", true)], "{page}");
+
+    // The language chosen in Preferences replaces it, and every language
+    // sets no book apart.
+    for (choice, expected) in [("es", vec!["en", "de"]), ("__all__", vec![])] {
+        library
+            .edit_user_preferences(
+                bookclerk_library::OPERATOR_PREFS_KEY,
+                None,
+                &bookclerk_library::UserPreferencesEdit {
+                    discover_language: Some(Some(choice.into())),
+                    ..bookclerk_library::UserPreferencesEdit::default()
+                },
+            )
+            .await
+            .expect("preference");
+        let (_, page) = get_json(&app, None, &uri).await;
+        let mut codes: Vec<String> = grouped(&page).into_iter().map(|(code, _)| code).collect();
+        codes.sort();
+        let mut expected: Vec<&str> = expected;
+        expected.sort_unstable();
+        assert_eq!(codes, expected, "{page}");
+        if choice == "es" {
+            // The work sold in both is now shown as the translation.
+            let shown: Vec<_> = page["others"]
+                .as_array()
+                .expect("others")
+                .iter()
+                .map(|c| c["candidate_product_id"].clone())
+                .collect();
+            assert!(shown.contains(&"A005".into()), "{page}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_held_book_is_judged_by_its_recordings_language() {
+    use sea_orm::ConnectionTrait;
+
+    let (_state, app, library) = crate::auth::tests::phase2_harness("op-token-pages").await;
+    library
+        .upsert_account("audible", "acct", "us", None, true, "audible")
+        .await
+        .expect("account");
+    let work = scan(
+        &library,
+        "B001",
+        "Der Wüstenplanet",
+        "Frank Herbert",
+        Some("1"),
+    )
+    .await;
+    library
+        .refresh_library_works(std::slice::from_ref(&work))
+        .await
+        .expect("index");
+    let (_, names_of) = get_json(&app, None, &format!("/api/works/{work}/entities")).await;
+    let author = names_of["authors"][0]["id"].as_str().expect("id");
+    let uri = format!("/api/contributors/{author}");
+
+    // The only book there is says the reader listens in German.
+    library
+        .connection()
+        .execute_unprepared("UPDATE expressions SET language = 'de'")
+        .await
+        .expect("language");
+    let (_, page) = get_json(&app, None, &uri).await;
+    assert_eq!(page["other_languages"], serde_json::json!([]), "{page}");
+
+    library
+        .edit_user_preferences(
+            bookclerk_library::OPERATOR_PREFS_KEY,
+            None,
+            &bookclerk_library::UserPreferencesEdit {
+                discover_language: Some(Some("en".into())),
+                ..bookclerk_library::UserPreferencesEdit::default()
+            },
+        )
+        .await
+        .expect("preference");
+    let (_, page) = get_json(&app, None, &uri).await;
+    assert_eq!(
+        page["other_languages"],
+        serde_json::json!([{ "language": "de", "work_ids": [work] }]),
+        "{page}"
+    );
 }
 
 /// Sends `method uri` with `body` as the caller `auth` names (a header and

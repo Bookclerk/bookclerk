@@ -290,7 +290,7 @@ export interface LibraryStats {
   top_authors: HeldName[];
   /** The narrators with the most books. */
   top_narrators: HeldName[];
-  /** The stores the books came from, by plugin id. */
+  /** The stores the books came from, by store id. */
   sources: HeldName[];
   /** The longest books. */
   longest: string[];

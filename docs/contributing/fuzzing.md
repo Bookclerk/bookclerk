@@ -24,6 +24,7 @@ boundary extends it.
 | `sql_lower`                  | Adapter lowering of canonical SQL                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-db-exec`                                                                                                                                                                                                                                                                                                                                                                                         |
 | `mp4_parse`                  | ISO-BMFF parse, remux (into a second file and in place) and single-stream view of store downloads                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-mp4`                                                                                                                                                                                                                                                                                                                                                                                             |
 | `audible_decrypt`            | The Audible plugin's progressive decrypt of a download: each audio track's `tenc`, auxiliary IV tables and sample tables                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | `bookclerk-plugin-source-audible::decrypt_cenc_native`, `decrypt_adrm_native`                                                                                                                                                                                                                                                                                                                               |
+| `widevine_device` | A Widevine device file (`.wvd`) as the provisioning service answers it, which is sealed with the account and used for its later Widevine downloads | `bookclerk-plugin-source-audible::check_wvd` |
 | `granted_http`               | The granted reverse channel                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `bookclerk-workerd::granted_http`                                                                                                                                                                                                                                                                                                                                                                           |
 | `bridge_error`               | The isolate's error body when a fetched file fails to open on the bridge (`GET /fetch/stream`), or the error it recorded for a file that failed after sending bytes (`GET /fetch/stream/failure`), which keeps its code and details on the host                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `bookclerk-workerd::bridge_http`                                                                                                                                                                                                                                                                                                                                                                            |
 | `workerd_control`            | Lines on workerd's stdout, shared with plugin isolates, that report the bridge RPC port on Windows (`--control-fd`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `bookclerk-workerd::control`                                                                                                                                                                                                                                                                                                                                                                                |
@@ -220,6 +221,13 @@ The others check:
   pass over an all-clear file copies the payloads unchanged. A file is
   treated as fragmented, and these progressive checks skipped, only by its
   top-level boxes, never by bytes inside `mdat`.
+- **`widevine_device`**: an accepted file is within the size cap, has the
+  layout of a version 1 or 2 device file, read a second time by plain
+  slicing, and holds a key that is one DER sequence filling its field. Cut
+  anywhere inside the layout it is refused, bytes after the client id
+  never change the answer, and a refusal's text never quotes the file. The
+  shared oracle is `fuzz/oracles/widevine_device.rs`, replayed from
+  `bookclerk-plugin-source-audible`.
 - **`mp4_parse`**: an untrimmed remux that succeeds keeps every input
   audio track that has samples, in order, with the same sample sizes and
   payload bytes, and writes each track's samples in one run of `mdat`
@@ -2976,6 +2984,39 @@ The tests and corpora live in `tools/catalog/` (see the
     key and a 64-byte signature in canonical base64url and whole numbers;
     it earns a token exactly when its time is within five minutes, its
     text's hash starts with 18 zero bits and its signature verifies.
+- **Key registration and signing headers** (`registrationFailure`,
+  `parseSignedHeaders` and `signedFailure` in `contributor.ts`). They
+  decide which key may contribute and whether a key vouches for a body.
+  - Test and corpus: `contributor.fuzz.test.ts`,
+    `corpus/register_request/`, `corpus/signed_headers/`.
+  - Oracle: `node:crypto` and an independent reading of the headers. A
+    registration passes exactly when its time is within five minutes, its
+    text's hash starts with 24 zero bits and its signature verifies.
+    Headers parse exactly when the key and signature are canonical
+    base64url of 32 and 64 bytes and the time is plain digits up to
+    2^53 - 1; they vouch for a body exactly when the time is within five
+    minutes and the signature over the address, key, time and the body's
+    SHA-256 verifies.
+- **Fingerprint offers** (`parseOfferRequest` in `fingerprint-offer.ts`).
+  It reads what a plugin says it holds, which decides what the catalog asks
+  it to upload and what the print is filed under.
+  - Test and corpus: `fingerprint-offer.fuzz.test.ts`,
+    `corpus/fingerprint_offer/`.
+  - Oracle: an independent reading of every accepted offer. One to eight
+    identifiers, each a fixed point of normalization, sorted and without
+    repeats; a part inside its count; a 32-byte digest in canonical
+    base64url; a hash count within the cap and a duration within ten
+    seconds of what the hashes span; subjects in one spelling. A body
+    yields one entry per offer it lists, a bad offer is refused in its
+    place, and bodies built only from valid values are accepted whole.
+- **Uploaded prints** (`parsePrint` in `prints.ts`). It reads the bytes of
+  a contributed fingerprint.
+  - Test and corpus: `prints.fuzz.test.ts`, `corpus/prints/` (hex).
+  - Oracle: an independent reading accepts exactly the same bodies (the
+    algorithm byte, then one to 3 million whole big-endian hashes) and
+    gives the same hashes, and `printBytes` spells them back to the same
+    bytes. The comparison of two prints matches a bit-by-bit count over
+    the same alignments.
 - **Resumable gzip decoder** (`inflateRange`, `gzipHeader` and
   `checkGzipTrailer` in `inflate.ts`). It decodes the Open Library dumps a
   byte range at a time.

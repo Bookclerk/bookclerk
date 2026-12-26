@@ -42,7 +42,10 @@ test("a product page reads as a full record", () => {
   assert.equal(hit.currency, "USD");
   assert.equal(hit.priceLabel, "$9.90");
   assert.equal(hit.url, "https://www.graphicaudio.net/mistborn-1-the-final-empire-1-of-3.html");
-  assert.ok(hit.coverUrl?.includes("9781648812989"));
+  assert.equal(
+    hit.coverUrl,
+    "https://www.graphicaudio.net/media/catalog/product/9/7/9781648812989_3.jpg",
+  );
   const synopsis = hit.description ?? "";
   assert.ok(synopsis.startsWith("Brandon Sanderson, fantasy's newest master"));
   assert.ok(synopsis.includes("\n\nFor a thousand years the ash fell"));

@@ -80,16 +80,7 @@ pub fn evaluate_install_in(
         }
         Err(err) => Err(err),
         Ok(receipt) => {
-            let plugin_key = receipt.plugin_key()?;
-            require_key_derived_install_path(root, &plugin_key)?;
-            if !receipt.runtime.id.eq_ignore_ascii_case(&manifest.id) {
-                return Err(CatalogError::message(format!(
-                    "install receipt alias `{}` does not match plugin.toml alias `{}` at {}",
-                    receipt.runtime.id,
-                    manifest.id,
-                    root.display()
-                )));
-            }
+            let plugin_key = receipt_plugin_key(root, manifest, &receipt)?;
             let hashes_match = receipt.manifest_sha256.eq_ignore_ascii_case(&manifest_sha)
                 && receipt
                     .payload_root_sha256
@@ -132,6 +123,55 @@ pub fn evaluate_install_in(
             })
         }
     }
+}
+
+/// The key a package's records are stored under, read without hashing it.
+///
+/// Gives the key [`evaluate_install_in`] gives, from the receipt or, without
+/// one, from the folder. It checks neither the payload nor the host ledger,
+/// so it says how to *name* the package and grants nothing: anything that
+/// decides what a plugin may do uses [`evaluate_install_in`].
+///
+/// # Arguments
+///
+/// * `root` - The package's folder.
+/// * `manifest` - Its parsed `plugin.toml`.
+///
+/// # Errors
+///
+/// Returns an error when the folder cannot be resolved, or its receipt is
+/// unreadable, malformed or for another plugin.
+pub fn unverified_plugin_key(root: &Path, manifest: &PluginManifest) -> Result<PluginKey> {
+    let root = root.canonicalize().map_err(|source| {
+        CatalogError::message(format!(
+            "could not canonicalize plugin root {}: {source}",
+            root.display()
+        ))
+    })?;
+    match InstallReceipt::load(&root) {
+        Err(err) if err.is_receipt_not_found() => PluginKey::from_install_path(&root, &manifest.id),
+        Err(err) => Err(err),
+        Ok(receipt) => receipt_plugin_key(&root, manifest, &receipt),
+    }
+}
+
+/// The key a receipt records, once it fits the folder and the manifest.
+fn receipt_plugin_key(
+    root: &Path,
+    manifest: &PluginManifest,
+    receipt: &InstallReceipt,
+) -> Result<PluginKey> {
+    let plugin_key = receipt.plugin_key()?;
+    require_key_derived_install_path(root, &plugin_key)?;
+    if !receipt.runtime.id.eq_ignore_ascii_case(&manifest.id) {
+        return Err(CatalogError::message(format!(
+            "install receipt alias `{}` does not match plugin.toml alias `{}` at {}",
+            receipt.runtime.id,
+            manifest.id,
+            root.display()
+        )));
+    }
+    Ok(plugin_key)
 }
 
 /// For `pk-*` install directories, require `basename == key.fs_id()`.

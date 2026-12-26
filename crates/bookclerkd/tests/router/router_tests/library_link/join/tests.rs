@@ -660,7 +660,9 @@ async fn an_invite_joins_and_starts_at_once_and_a_closed_library_refuses() {
 
 #[tokio::test]
 async fn an_empty_install_joins_as_a_shared_branch_and_takes_the_librarys_bootstrap() {
-    use crate::node_api::branch::shared_branch_tests::{owner_with_totp, totp, POSTGRES_CONFIG};
+    use crate::node_api::branch::shared_branch_tests::{
+        next_code, owner_with_totp, totp, POSTGRES_CONFIG,
+    };
     let _dek = crate::auth::tests::process_dek_lock().await;
     ASSUME_DATABASE_GUESTS.store(true, std::sync::atomic::Ordering::SeqCst);
     let owner_files = tempfile::tempdir().unwrap();
@@ -739,6 +741,7 @@ async fn an_empty_install_joins_as_a_shared_branch_and_takes_the_librarys_bootst
     );
 
     // Approved as a shared branch with a fresh code: the bootstrap is applied.
+    next_code(&owner_state, owner_user).await;
     let (_, _, started) = call(&host, "POST", "/api/config/join/start", Some(start)).await;
     let back = consent_with(
         &owner_state,

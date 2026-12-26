@@ -177,6 +177,9 @@ a later change supersedes one, its **Status** says so.
 - [Sign-in relay](sign-in-relay.md): one registered OAuth redirect at
   `link.<DOMAIN>` relays a provider's callback to the library that started
   the sign-in, by redirect or sealed for an unreachable library to fetch.
+- [What the Linux jail needs from the kernel](linux-jail-kernels.md): an
+  allow-list of socket families, the minimum kernel, and why there is no
+  network namespace.
 
 ## Adding a record
 

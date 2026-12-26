@@ -161,7 +161,8 @@ fn failed(
             | IntegrationError::Library(_)
             | IntegrationError::Config(_)
             | IntegrationError::Other(_)
-            | IntegrationError::Message(_) => None,
+            | IntegrationError::Message(_)
+            | IntegrationError::Unavailable(_) => None,
         },
     });
 }
