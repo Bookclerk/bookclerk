@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Build, check and publish the embedding model packs.
+"""Build, check and publish the model packs.
 
-A model pack is the directory the first-party `embedder` plugin reads
-(`docs/internals/model-packs.md`): `model.json`, the cut ONNX graph, the
-SentencePiece Lite tokenizer and the token rows. This script makes one from a
-published model, proves it gives the published model's token ids and vectors,
-and publishes it to a container registry as an OCI artifact.
+A model pack is the directory a first-party model plugin reads. An embedding
+pack (`docs/internals/model-packs.md`, the `embedder` plugin) is `model.json`,
+the cut ONNX graph, the SentencePiece Lite tokenizer and the token rows. A
+speech pack (`docs/internals/speech-model-packs.md`, the `transcriber`
+plugin) is `model.json` with the vocabulary in it and the published encoder
+and decoder graphs. This script makes one from a published model, proves the
+plugin gives the published model's answers from it, and publishes it to a
+container registry as an OCI artifact.
 
 Everything it reads is pinned in `scripts/model-packs/models.json`: the
 upstream repository, revision, and the size and SHA-256 of each file it
@@ -17,14 +20,15 @@ Commands (each takes `--model <id>`; see `--help`):
 
     fetch    download the pinned upstream files into the work directory
     build    write the pack and its OCI manifest
-    check    compare token ids and vectors with the published model
+    check    compare the plugin's answers with the published model's
     pin      compare the built digests with models.json (or rewrite them)
     publish  push the pack's files and manifest to a registry
 
 `fetch`, `pin` and `publish` use only the standard library. `build` and
 `check` need the packages in `scripts/model-packs/requirements.txt`, the
 upstream `spm_to_fb` tool (`scripts/model-packs/build-spm-to-fb.sh`) and, for
-`check`, the plugin's `embed` and `tokens` examples.
+`check`, the plugin's `embed` and `tokens` examples. A speech pack needs no
+converter, and its `check` runs the plugin's `transcribe` example.
 """
 
 from __future__ import annotations
@@ -38,6 +42,7 @@ import json
 import math
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -46,6 +51,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import wave
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Sequence
 
@@ -63,6 +69,13 @@ ROWS_MAGIC = b"BCROWS2\0"
 BLOCK_BYTES = 4096
 #: Names of the files in a model directory.
 MANIFEST_NAME = "model.json"
+#: `format` of a speech pack's `model.json` (`SPEECH_FORMAT`).
+SPEECH_FORMAT = 1
+#: File names of a speech pack's graphs.
+ENCODER_NAME = "encoder.onnx"
+DECODER_NAME = "decoder.onnx"
+#: Samples per second of the audio a speech model hears.
+SPEECH_RATE = 16000
 GRAPH_NAME = "core.onnx"
 TOKENIZER_NAME = "tokenizer.spm.fb"
 BASE_ROWS_NAME = "base.rows"
@@ -188,6 +201,16 @@ class ModelSpec:
     model_json_sha256: str
     manifest_sha256: str
 
+    @property
+    def kind(self) -> str:
+        """What the model does: `embedding`."""
+        return "embedding"
+
+    @property
+    def upstream(self) -> SourcePin:
+        """The upstream file whose repository the pack is described by."""
+        return self.graph
+
     def sources(self) -> list[SourcePin]:
         """Every upstream file the build reads."""
         return [self.graph, self.tokenizer]
@@ -199,8 +222,83 @@ class ModelSpec:
         revision, path, size or digest), and not when anything else in
         `models.json` does, so CI keys its cache of upstream files on it.
         """
-        listed = [[pin.repository, pin.revision, pin.path, pin.pin.bytes, pin.pin.sha256] for pin in self.sources()]
-        return hashlib.sha256(json.dumps(listed, separators=(",", ":")).encode()).hexdigest()
+        return _sources_digest(self.sources())
+
+
+def _sources_digest(sources: Sequence[SourcePin]) -> str:
+    """A SHA-256 over upstream files' addresses and pins, in order."""
+    listed = [[pin.repository, pin.revision, pin.path, pin.pin.bytes, pin.pin.sha256] for pin in sources]
+    return hashlib.sha256(json.dumps(listed, separators=(",", ":")).encode()).hexdigest()
+
+
+@dataclasses.dataclass(frozen=True)
+class SpeechSpec:
+    """One speech model the packs are built for, as `models.json` describes it.
+
+    The published graphs go into the pack unchanged; the build adds the
+    `model.json` that tells the plugin how to drive them.
+
+    Attributes:
+        model_id: Directory and artifact name; the plugin serves it as
+            `@transcriber/<model_id>`.
+        license: SPDX expression of the published model's license.
+        encoder: The published encoder graph.
+        decoder: The published decoder and joint graph.
+        vocabulary: The published piece list, one `piece id` per line with
+            the blank piece last.
+        features_graph: The published graph that turns samples into
+            features. Not in the pack: `check` compares the plugin's own
+            features with it.
+        recordings: Short WAV recordings `check` transcribes.
+        languages: Language tags the model transcribes, ascending.
+        max_audio_ms: Longest audio one run takes, in milliseconds.
+        word_times: Whether the model gives each word a time.
+        features: The feature extractor's numbers (`FeatureSpec`).
+        encoder_io: The encoder's input and output names, width and stride
+            (`TdtEncoderSpec` without its file).
+        decoder_io: The decoder's names, state shape, durations and symbol
+            limit (`TdtDecoderSpec` without its file).
+        model_json_sha256: Digest the built `model.json` must have.
+        manifest_sha256: Digest the built OCI manifest must have.
+    """
+
+    model_id: str
+    license: str
+    encoder: SourcePin
+    decoder: SourcePin
+    vocabulary: SourcePin
+    features_graph: SourcePin
+    recordings: tuple[SourcePin, ...]
+    languages: tuple[str, ...]
+    max_audio_ms: int
+    word_times: bool
+    features: dict[str, int]
+    encoder_io: dict[str, Any]
+    decoder_io: dict[str, Any]
+    model_json_sha256: str
+    manifest_sha256: str
+
+    @property
+    def kind(self) -> str:
+        """What the model does: `speech`."""
+        return "speech"
+
+    @property
+    def upstream(self) -> SourcePin:
+        """The upstream file whose repository the pack is described by."""
+        return self.encoder
+
+    def sources(self) -> list[SourcePin]:
+        """Every upstream file the build and the check read."""
+        return [self.encoder, self.decoder, self.vocabulary, self.features_graph, *self.recordings]
+
+    def sources_digest(self) -> str:
+        """A SHA-256 over every upstream file's address and pin (see `ModelSpec`)."""
+        return _sources_digest(self.sources())
+
+
+#: Any model `models.json` lists.
+AnySpec = ModelSpec | SpeechSpec
 
 
 @dataclasses.dataclass(frozen=True)
@@ -217,7 +315,7 @@ class Pins:
 
     source: str
     registry: str
-    models: dict[str, ModelSpec]
+    models: dict[str, AnySpec]
 
 
 def _is_hex(value: object, length: int) -> bool:
@@ -257,6 +355,166 @@ def _source(raw: dict[str, Any], where: str) -> SourcePin:
     return SourcePin(repository, revision, path, FilePin(size, digest))
 
 
+def _is_positive(value: object) -> bool:
+    """Whether `value` is an integer above zero (and not a boolean)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _embedding_spec(model_id: str, entry: dict[str, Any], where: str) -> ModelSpec:
+    """Reads one embedding model's entry.
+
+    Args:
+        model_id: The model's id.
+        entry: Its JSON object, with `license` and `pack` already checked.
+        where: Path of the object in the file, for error messages.
+
+    Raises:
+        PackError: A field is missing or malformed.
+    """
+    for key in ("graph", "tokenizer"):
+        if not isinstance(entry.get(key), dict):
+            raise PackError(f"{where}.{key} must be an object")
+    for key in ("output", "query_prefix", "document_prefix"):
+        if not isinstance(entry.get(key), str):
+            raise PackError(f"{where}.{key} must be a string")
+    for key in ("dimensions", "max_tokens"):
+        if not _is_positive(entry.get(key)):
+            raise PackError(f"{where}.{key} must be a positive integer")
+    if entry.get("pooling") not in ("mean", "none"):
+        raise PackError(f"{where}.pooling must be `mean` or `none`")
+    if entry.get("literal_pieces") not in ("added", "none"):
+        raise PackError(f"{where}.literal_pieces must be `added` or `none`")
+    kept = entry.get("full_precision")
+    if not isinstance(kept, list) or not all(isinstance(node, str) and node for node in kept):
+        raise PackError(f"{where}.full_precision must be a list of graph node names")
+    return ModelSpec(
+        model_id=model_id,
+        license=entry["license"],
+        graph=_source(entry["graph"], f"{where}.graph"),
+        tokenizer=_source(entry["tokenizer"], f"{where}.tokenizer"),
+        dimensions=entry["dimensions"],
+        max_tokens=entry["max_tokens"],
+        pooling=entry["pooling"],
+        output=entry["output"],
+        query_prefix=entry["query_prefix"],
+        document_prefix=entry["document_prefix"],
+        literal_pieces=entry["literal_pieces"],
+        full_precision=tuple(kept),
+        model_json_sha256=entry["pack"]["model_json_sha256"],
+        manifest_sha256=entry["pack"]["manifest_sha256"],
+    )
+
+
+#: Integer fields of a speech model's `features` object.
+FEATURE_KEYS = ("mel_bins", "fft_samples", "window_samples", "hop_samples", "preemphasis_milli")
+#: Name fields, then integer fields, of `encoder_io`.
+ENCODER_NAMES, ENCODER_NUMBERS = ("features_input", "length_input", "output"), ("width", "stride")
+#: Name fields, name-pair fields, then integer fields, of `decoder_io`.
+DECODER_NAMES = ("frame_input", "token_input", "token_length_input", "output")
+DECODER_PAIRS = ("state_inputs", "state_outputs")
+DECODER_NUMBERS = ("state_layers", "state_width", "max_symbols_per_frame")
+#: Fields of the encoder and the decoder in the order `model.json` lists them.
+ENCODER_ORDER = ("features_input", "length_input", "output", "width", "stride")
+DECODER_ORDER = (
+    "frame_input",
+    "token_input",
+    "token_length_input",
+    "state_inputs",
+    "output",
+    "state_outputs",
+    "state_layers",
+    "state_width",
+    "durations",
+    "max_symbols_per_frame",
+)
+
+
+def _shape(raw: object, where: str, names: Sequence[str], pairs: Sequence[str], numbers: Sequence[str], lists: Sequence[str]) -> dict[str, Any]:
+    """Reads an object with exactly the listed fields.
+
+    Args:
+        raw: The JSON value.
+        where: Path of the value in the file, for error messages.
+        names: Fields that are non-empty strings.
+        pairs: Fields that are two non-empty strings.
+        numbers: Fields that are positive integers.
+        lists: Fields that are non-empty lists of integers from zero up.
+
+    Returns:
+        The object.
+
+    Raises:
+        PackError: It is not an object, or a field is missing, extra or
+            malformed.
+    """
+    if not isinstance(raw, dict) or sorted(raw) != sorted([*names, *pairs, *numbers, *lists]):
+        raise PackError(f"{where} must be an object with exactly {sorted([*names, *pairs, *numbers, *lists])}")
+    for key in names:
+        if not isinstance(raw[key], str) or not raw[key]:
+            raise PackError(f"{where}.{key} must be a name")
+    for key in pairs:
+        pair = raw[key]
+        if not isinstance(pair, list) or len(pair) != 2 or not all(isinstance(name, str) and name for name in pair):
+            raise PackError(f"{where}.{key} must be two names")
+    for key in numbers:
+        if not _is_positive(raw[key]):
+            raise PackError(f"{where}.{key} must be a positive integer")
+    for key in lists:
+        items = raw[key]
+        if not isinstance(items, list) or not items or not all(isinstance(item, int) and not isinstance(item, bool) and item >= 0 for item in items):
+            raise PackError(f"{where}.{key} must be a list of integers from zero up")
+    return dict(raw)
+
+
+def _speech_spec(model_id: str, entry: dict[str, Any], where: str) -> SpeechSpec:
+    """Reads one speech model's entry.
+
+    The numbers are checked for shape here; the plugin's reader
+    (`SpeechManifest`) holds them to their limits when `check` loads the
+    pack.
+
+    Args:
+        model_id: The model's id.
+        entry: Its JSON object, with `license` and `pack` already checked.
+        where: Path of the object in the file, for error messages.
+
+    Raises:
+        PackError: A field is missing or malformed.
+    """
+    for key in ("encoder", "decoder", "vocabulary", "features_graph"):
+        if not isinstance(entry.get(key), dict):
+            raise PackError(f"{where}.{key} must be an object")
+    recordings = entry.get("recordings")
+    if not isinstance(recordings, list) or not recordings or not all(isinstance(item, dict) for item in recordings):
+        raise PackError(f"{where}.recordings must be a list of upstream files")
+    languages = entry.get("languages")
+    if not isinstance(languages, list) or not languages or not all(isinstance(tag, str) and tag for tag in languages):
+        raise PackError(f"{where}.languages must be a list of language tags")
+    if languages != sorted(set(languages)):
+        raise PackError(f"{where}.languages must be ascending without repeats")
+    if not _is_positive(entry.get("max_audio_ms")):
+        raise PackError(f"{where}.max_audio_ms must be a positive integer")
+    if not isinstance(entry.get("word_times"), bool):
+        raise PackError(f"{where}.word_times must be true or false")
+    return SpeechSpec(
+        model_id=model_id,
+        license=entry["license"],
+        encoder=_source(entry["encoder"], f"{where}.encoder"),
+        decoder=_source(entry["decoder"], f"{where}.decoder"),
+        vocabulary=_source(entry["vocabulary"], f"{where}.vocabulary"),
+        features_graph=_source(entry["features_graph"], f"{where}.features_graph"),
+        recordings=tuple(_source(item, f"{where}.recordings[{index}]") for index, item in enumerate(recordings)),
+        languages=tuple(languages),
+        max_audio_ms=entry["max_audio_ms"],
+        word_times=entry["word_times"],
+        features=_shape(entry.get("features"), f"{where}.features", (), (), FEATURE_KEYS, ()),
+        encoder_io=_shape(entry.get("encoder_io"), f"{where}.encoder_io", ENCODER_NAMES, (), ENCODER_NUMBERS, ()),
+        decoder_io=_shape(entry.get("decoder_io"), f"{where}.decoder_io", DECODER_NAMES, DECODER_PAIRS, DECODER_NUMBERS, ("durations",)),
+        model_json_sha256=entry["pack"]["model_json_sha256"],
+        manifest_sha256=entry["pack"]["manifest_sha256"],
+    )
+
+
 def parse_pins(text: str) -> Pins:
     """Parses and validates `models.json`.
 
@@ -280,51 +538,28 @@ def parse_pins(text: str) -> Pins:
         raise PackError("`source` must be an https address")
     if not isinstance(registry, str) or "/" not in registry or "://" in registry:
         raise PackError("`registry` must be `host/path`")
-    models: dict[str, ModelSpec] = {}
+    models: dict[str, AnySpec] = {}
     for model_id, entry in raw["models"].items():
         where = f"models.{model_id}"
         if not _is_file_name(model_id):
             raise PackError(f"{where}: a model id is lowercase letters, digits, `.`, `_` and `-`")
         if not isinstance(entry, dict):
             raise PackError(f"{where} must be an object")
-        for key in ("graph", "tokenizer"):
-            if not isinstance(entry.get(key), dict):
-                raise PackError(f"{where}.{key} must be an object")
-        for key in ("license", "output", "query_prefix", "document_prefix"):
-            if not isinstance(entry.get(key), str):
-                raise PackError(f"{where}.{key} must be a string")
-        for key in ("dimensions", "max_tokens"):
-            if not isinstance(entry.get(key), int) or isinstance(entry.get(key), bool) or entry[key] <= 0:
-                raise PackError(f"{where}.{key} must be a positive integer")
-        if entry.get("pooling") not in ("mean", "none"):
-            raise PackError(f"{where}.pooling must be `mean` or `none`")
-        if entry.get("literal_pieces") not in ("added", "none"):
-            raise PackError(f"{where}.literal_pieces must be `added` or `none`")
+        if not isinstance(entry.get("license"), str):
+            raise PackError(f"{where}.license must be a string")
         pack = entry.get("pack")
         if not isinstance(pack, dict):
             raise PackError(f"{where}.pack must be an object")
         for key in ("model_json_sha256", "manifest_sha256"):
             if not _is_hex(pack.get(key), 64):
                 raise PackError(f"{where}.pack.{key} must be 64 lowercase hexadecimal characters")
-        kept = entry.get("full_precision")
-        if not isinstance(kept, list) or not all(isinstance(node, str) and node for node in kept):
-            raise PackError(f"{where}.full_precision must be a list of graph node names")
-        models[model_id] = ModelSpec(
-            model_id=model_id,
-            license=entry["license"],
-            graph=_source(entry["graph"], f"{where}.graph"),
-            tokenizer=_source(entry["tokenizer"], f"{where}.tokenizer"),
-            dimensions=entry["dimensions"],
-            max_tokens=entry["max_tokens"],
-            pooling=entry["pooling"],
-            output=entry["output"],
-            query_prefix=entry["query_prefix"],
-            document_prefix=entry["document_prefix"],
-            literal_pieces=entry["literal_pieces"],
-            full_precision=tuple(kept),
-            model_json_sha256=pack["model_json_sha256"],
-            manifest_sha256=pack["manifest_sha256"],
-        )
+        kind = entry.get("kind", "embedding")
+        if kind == "embedding":
+            models[model_id] = _embedding_spec(model_id, entry, where)
+        elif kind == "speech":
+            models[model_id] = _speech_spec(model_id, entry, where)
+        else:
+            raise PackError(f"{where}.kind must be `embedding` or `speech`")
         names = [pin.local_name for pin in models[model_id].sources()]
         if len(set(names)) != len(names):
             raise PackError(f"{where}: two upstream files share a base name")
@@ -343,21 +578,28 @@ def rewrite_pack_pins(text: str, model_id: str, model_json_sha256: str, manifest
         manifest_sha256: The new OCI manifest digest.
 
     Returns:
-        The new contents, formatted as Prettier formats JSON.
+        The new contents; everything but the two digests is left as it is,
+        so a file Prettier has formatted stays formatted.
 
     Raises:
-        PackError: The file does not list the model.
+        PackError: The file does not list the model, or the model's `pack`
+            object does not hold both digests.
     """
     raw = json.loads(text)
     if model_id not in raw.get("models", {}):
         raise PackError(f"models.json does not list `{model_id}`")
-    raw["models"][model_id]["pack"] = {
-        "model_json_sha256": model_json_sha256,
-        "manifest_sha256": manifest_sha256,
-    }
-    # Prettier keeps a list on one line when it fits; the lists here have one
-    # short item.
-    return re.sub(r"\[\n\s+(\"[^\n]*\")\n\s+\]", r"[\1]", json.dumps(raw, indent=2, ensure_ascii=False)) + "\n"
+    # The model's entry starts at its key; no entry has a `pack` key but its
+    # own, and that object holds no other object.
+    entry = re.search(rf'"{re.escape(model_id)}"\s*:\s*\{{', text[text.index('"models"') :])
+    pack = entry and re.compile(r'"pack"\s*:\s*\{[^{}]*\}').search(text, text.index('"models"') + entry.end())
+    if not pack:
+        raise PackError(f"models.json has no `pack` object for `{model_id}`")
+    rewritten = pack.group()
+    for key, digest in (("model_json_sha256", model_json_sha256), ("manifest_sha256", manifest_sha256)):
+        rewritten, count = re.subn(rf'("{key}"\s*:\s*")[^"]*(")', rf"\g<1>{digest}\g<2>", rewritten)
+        if count != 1:
+            raise PackError(f"models.json has no `pack.{key}` for `{model_id}`")
+    return text[: pack.start()] + rewritten + text[pack.end() :]
 
 
 # ---------------------------------------------------------------------------
@@ -622,7 +864,7 @@ def oci_descriptor(media_type: str, pin: FilePin, title: str | None = None) -> d
     return descriptor
 
 
-def oci_manifest(spec: ModelSpec, source: str, files: Sequence[tuple[str, FilePin]]) -> bytes:
+def oci_manifest(spec: AnySpec, source: str, files: Sequence[tuple[str, FilePin]]) -> bytes:
     """Writes the OCI manifest of a pack.
 
     The artifact has one layer per file, named by an
@@ -637,7 +879,7 @@ def oci_manifest(spec: ModelSpec, source: str, files: Sequence[tuple[str, FilePi
     Returns:
         The manifest's bytes.
     """
-    upstream = f"https://huggingface.co/{spec.graph.repository}/tree/{spec.graph.revision}"
+    upstream = f"https://huggingface.co/{spec.upstream.repository}/tree/{spec.upstream.revision}"
     document = {
         "schemaVersion": 2,
         "mediaType": OCI_MANIFEST_TYPE,
@@ -952,7 +1194,7 @@ class Built:
     manifest_bytes: bytes
 
 
-def verify_sources(spec: ModelSpec, work: Path) -> None:
+def verify_sources(spec: AnySpec, work: Path) -> None:
     """Checks every fetched upstream file against its pin, before any is parsed.
 
     Args:
@@ -1016,7 +1258,7 @@ def build(spec: ModelSpec, source: str, work: Path, out: Path, spm_to_fb: Path) 
     return Built(directory, sha256_bytes(model_json), sha256_bytes(manifest), tuple(files), manifest)
 
 
-def read_built(spec: ModelSpec, out: Path) -> Built:
+def read_built(spec: AnySpec, out: Path) -> Built:
     """Measures a pack an earlier `build` wrote.
 
     Args:
@@ -1049,7 +1291,7 @@ def read_built(spec: ModelSpec, out: Path) -> Built:
     return Built(directory, files[0][1], sha256_bytes(manifest), tuple(files), manifest)
 
 
-def pin_report(spec: ModelSpec, built: Built) -> list[str]:
+def pin_report(spec: AnySpec, built: Built) -> list[str]:
     """Compares a build with the model's pins.
 
     Args:
@@ -1272,6 +1514,232 @@ def check(spec: ModelSpec, work: Path, out: Path, examples: Path) -> dict[str, A
 
 
 # ---------------------------------------------------------------------------
+# Speech packs
+# ---------------------------------------------------------------------------
+
+
+def parse_vocabulary(text: str) -> list[str]:
+    """Reads a published piece list.
+
+    Each line is `piece id`, ids count up from zero, and the last piece is
+    the blank one (`<blk>`), which the pack leaves out: a pack's blank
+    token is the id after its last piece.
+
+    Args:
+        text: The file's contents.
+
+    Returns:
+        The pieces by id, without the blank piece.
+
+    Raises:
+        PackError: A line is not `piece id`, an id is out of order, a piece
+            is empty or repeated, or the last piece is not the blank one.
+    """
+    pieces: list[str] = []
+    for line in text.split("\n"):
+        if not line:
+            continue
+        piece, _, number = line.rpartition(" ")
+        if not piece or not number.isascii() or not number.isdigit() or int(number) != len(pieces):
+            raise PackError(f"vocabulary line {len(pieces) + 1} is not `piece {len(pieces)}`")
+        pieces.append(piece)
+    if len(pieces) < 2 or pieces[-1] != "<blk>":
+        raise PackError("the vocabulary's last piece must be `<blk>`")
+    pieces.pop()
+    if len(set(pieces)) != len(pieces):
+        raise PackError("the vocabulary repeats a piece")
+    return pieces
+
+
+def speech_manifest(spec: SpeechSpec, files: dict[str, FilePin], pieces: Sequence[str]) -> bytes:
+    """Writes a speech pack's `model.json` (`SpeechManifest` in bookclerk-model-pack).
+
+    Args:
+        spec: The model.
+        files: Size and digest of the encoder and decoder, by file name.
+        pieces: The vocabulary, by token id.
+
+    Returns:
+        The document's bytes; the same inputs always give the same bytes.
+    """
+    document = {
+        "format": SPEECH_FORMAT,
+        "kind": "speech",
+        "model_id": spec.model_id,
+        "languages": list(spec.languages),
+        "max_audio_ms": spec.max_audio_ms,
+        "word_times": spec.word_times,
+        "features": {key: spec.features[key] for key in FEATURE_KEYS},
+        "architecture": {
+            "type": "tdt",
+            "encoder": {"model": file_entry(ENCODER_NAME, files[ENCODER_NAME]), **{key: spec.encoder_io[key] for key in ENCODER_ORDER}},
+            "decoder": {"model": file_entry(DECODER_NAME, files[DECODER_NAME]), **{key: spec.decoder_io[key] for key in DECODER_ORDER}},
+        },
+        "vocabulary": list(pieces),
+    }
+    return (json.dumps(document, indent=2, ensure_ascii=False) + "\n").encode()
+
+
+def build_speech(spec: SpeechSpec, source: str, work: Path, out: Path) -> Built:
+    """Builds one speech model's pack from the fetched upstream files.
+
+    Args:
+        spec: The model.
+        source: Repository written into the OCI manifest.
+        work: Directory holding the fetched files.
+        out: Directory to write `<model_id>/` and its manifest under.
+
+    Returns:
+        The digests of what was written.
+
+    Raises:
+        PackError: An upstream file is missing or not the pinned one, or
+            the vocabulary is not a piece list.
+    """
+    verify_sources(spec, work)
+    directory = out / spec.model_id
+    directory.mkdir(parents=True, exist_ok=True)
+    pieces = parse_vocabulary((work / spec.vocabulary.local_name).read_text(encoding="utf-8"))
+    measured = {}
+    for name, pin in ((ENCODER_NAME, spec.encoder), (DECODER_NAME, spec.decoder)):
+        shutil.copyfile(work / pin.local_name, directory / name)
+        measured[name] = pin.pin
+    model_json = speech_manifest(spec, measured, pieces)
+    (directory / MANIFEST_NAME).write_bytes(model_json)
+    files = ((MANIFEST_NAME, sha256_bytes(model_json)), *measured.items())
+    manifest = oci_manifest(spec, source, files)
+    (out / f"{spec.model_id}.{OCI_MANIFEST_NAME}").write_bytes(manifest)
+    return Built(directory, sha256_bytes(model_json), sha256_bytes(manifest), tuple(files), manifest)
+
+
+def greedy_tokens(
+    step: Callable[[int, int, Any], tuple[int, int, Any]],
+    frames: int,
+    blank: int,
+    durations: Sequence[int],
+    max_symbols: int,
+    state: Any,
+) -> list[int]:
+    """Decodes a transducer that predicts a token and a duration, greedily.
+
+    This is the published decoding rule, written apart from the plugin's
+    (`tdt.rs`) so `check` compares two implementations.
+
+    Args:
+        step: Runs the decoder for a frame, the last token and the state;
+            returns the most likely token, the index of the most likely
+            duration and the state after it.
+        frames: Encoder frames.
+        blank: The blank token, also the first "last token".
+        durations: Frames each duration index skips.
+        max_symbols: Tokens one frame may emit before decoding moves on.
+        state: The decoder's state before any token.
+
+    Returns:
+        The tokens, in order.
+    """
+    tokens: list[int] = []
+    frame, last, emitted = 0, blank, 0
+    while frame < frames:
+        token, duration_index, after = step(frame, last, state)
+        skip = durations[duration_index]
+        if token != blank:
+            tokens.append(token)
+            last, state, emitted = token, after, emitted + 1
+        if skip > 0:
+            frame, emitted = frame + skip, 0
+        elif token == blank or emitted >= max_symbols:
+            frame, emitted = frame + 1, 0
+    return tokens
+
+
+def pieces_text(pieces: Sequence[str], tokens: Sequence[int]) -> str:
+    """Joins pieces into text: `\u2581` starts a word, `<...>` markers are dropped."""
+    joined = "".join(pieces[token] for token in tokens if not pieces[token].startswith("<"))
+    return " ".join(joined.replace("\u2581", " ").split())
+
+
+def check_speech(spec: SpeechSpec, work: Path, out: Path, examples: Path) -> dict[str, Any]:
+    """Checks a built speech pack against the published model.
+
+    Every pinned recording is resampled to 16 kHz and transcribed twice: by
+    ONNX Runtime with the published feature graph and this script's own
+    decoding loop, and by the plugin's `transcribe` example from the pack.
+    The two texts must be equal, which checks the plugin's features, its
+    runtime and its decoding together.
+
+    Args:
+        spec: The model.
+        work: Directory holding the fetched upstream files.
+        out: Directory `build_speech` wrote under.
+        examples: Directory holding the plugin's `transcribe` example.
+
+    Returns:
+        A summary: recording count and the words transcribed.
+
+    Raises:
+        PackError: An upstream file is not the pinned one, a recording is
+            not 16-bit mono, or a text differs.
+    """
+    # Before the imports, so a missing file is reported even where the
+    # check's packages are not installed.
+    verify_sources(spec, work)
+    import numpy as np
+    import onnxruntime
+
+    directory = out / spec.model_id
+    model_json = json.loads((directory / MANIFEST_NAME).read_text(encoding="utf-8"))
+    pieces = model_json["vocabulary"]
+    decoder_io, encoder_io = spec.decoder_io, spec.encoder_io
+    options = onnxruntime.SessionOptions()
+    options.intra_op_num_threads = 2
+
+    def session(graph: Path) -> Any:
+        return onnxruntime.InferenceSession(str(graph), options, providers=["CPUExecutionProvider"])
+
+    features, encoder, decoder = session(work / spec.features_graph.local_name), session(directory / ENCODER_NAME), session(directory / DECODER_NAME)
+    words = 0
+    with tempfile.TemporaryDirectory() as scratch:
+        for recording in spec.recordings:
+            with wave.open(str(work / recording.local_name), "rb") as audio:
+                if audio.getnchannels() != 1 or audio.getsampwidth() != 2:
+                    raise PackError(f"{recording.local_name} must be 16-bit mono")
+                rate, heard = audio.getframerate(), np.frombuffer(audio.readframes(audio.getnframes()), "<i2").astype(np.float64)
+            count = len(heard) * SPEECH_RATE // rate
+            resampled = np.interp(np.arange(count) * (rate / SPEECH_RATE), np.arange(len(heard)), heard)
+            samples = np.clip(np.rint(resampled), -32768, 32767).astype("<i2")
+            pcm = Path(scratch) / f"{recording.local_name}.pcm"
+            samples.tofile(pcm)
+
+            waveform = (samples.astype(np.float32) / 32768)[None]
+            mel, mel_frames = features.run(None, {"waveforms": waveform, "waveforms_lens": np.array([len(samples)], np.int64)})
+            encoded, lengths = encoder.run(None, {encoder_io["features_input"]: mel, encoder_io["length_input"]: mel_frames})
+
+            def step(frame: int, last: int, state: Any, encoded: Any = encoded) -> tuple[int, int, Any]:
+                feed = {
+                    decoder_io["frame_input"]: encoded[:, :, frame : frame + 1],
+                    decoder_io["token_input"]: np.array([[last]], np.int32),
+                    decoder_io["token_length_input"]: np.array([1], np.int32),
+                    **dict(zip(decoder_io["state_inputs"], state)),
+                }
+                scores, *after = decoder.run([decoder_io["output"], *decoder_io["state_outputs"]], feed)
+                scores = scores.reshape(-1)
+                return int(scores[: len(pieces) + 1].argmax()), int(scores[len(pieces) + 1 :].argmax()), after
+
+            zero = np.zeros((decoder_io["state_layers"], 1, decoder_io["state_width"]), np.float32)
+            tokens = greedy_tokens(step, int(lengths[0]), len(pieces), decoder_io["durations"], decoder_io["max_symbols_per_frame"], [zero, zero])
+            expected = pieces_text(pieces, tokens)
+
+            command = [str(examples / "transcribe"), str(directory), str(pcm), str(spec.max_audio_ms // 1000), "2"]
+            done = subprocess.run(command, capture_output=True, check=True)
+            found = " ".join(json.loads(line)["text"] for line in done.stdout.decode().splitlines()[:-1])
+            if not expected or found != expected:
+                raise PackError(f"{recording.local_name}: the plugin heard {found!r}, the published model {expected!r}")
+            words += len(expected.split())
+    return {"model": spec.model_id, "recordings": len(spec.recordings), "words": words}
+
+
+# ---------------------------------------------------------------------------
 # Registry (OCI distribution API)
 # ---------------------------------------------------------------------------
 
@@ -1477,7 +1945,7 @@ class Registry:
         return digest
 
 
-def publish(spec: ModelSpec, built: Built, registry: Registry) -> dict[str, Any]:
+def publish(spec: AnySpec, built: Built, registry: Registry) -> dict[str, Any]:
     """Pushes a built pack to a registry.
 
     Blobs the repository already holds are not sent again, and the tag is
@@ -1521,7 +1989,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         The process exit status.
     """
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    parser.add_argument("command", choices=["fetch", "sources-digest", "build", "check", "pin", "publish", "list"])
+    parser.add_argument("command", choices=["fetch", "sources-digest", "kind", "build", "check", "pin", "publish", "list"])
     parser.add_argument("--model", help="model id from models.json")
     parser.add_argument("--work", type=Path, default=Path("target/model-packs/work"), help="directory for upstream files")
     parser.add_argument("--out", type=Path, default=Path("target/model-packs/out"), help="directory for built packs")
@@ -1544,17 +2012,25 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"fetched {fetch(pin, work)}")
         elif args.command == "sources-digest":
             _write_output({"sources_digest": spec.sources_digest()})
+        elif args.command == "kind":
+            _write_output({"kind": spec.kind})
         elif args.command == "build":
-            if args.spm_to_fb is None:
+            if isinstance(spec, SpeechSpec):
+                built = build_speech(spec, pins.source, work, args.out)
+            elif args.spm_to_fb is None:
                 raise PackError("build needs --spm-to-fb")
-            built = build(spec, pins.source, work, args.out, args.spm_to_fb)
+            else:
+                built = build(spec, pins.source, work, args.out, args.spm_to_fb)
             for name, pin in built.files:
                 print(f"{name}\t{pin.bytes}\t{pin.sha256}")
             _write_output({"model_json_sha256": built.model_json.sha256, "manifest_sha256": built.manifest.sha256})
         elif args.command == "check":
             if args.examples is None:
                 raise PackError("check needs --examples")
-            print(json.dumps(check(spec, work, args.out, args.examples)))
+            if isinstance(spec, SpeechSpec):
+                print(json.dumps(check_speech(spec, work, args.out, args.examples)))
+            else:
+                print(json.dumps(check(spec, work, args.out, args.examples)))
         elif args.command == "pin":
             built = read_built(spec, args.out)
             problems = pin_report(spec, built)

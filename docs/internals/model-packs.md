@@ -193,6 +193,9 @@ repository and commit, and the size and SHA-256 of each file.
 | --- | --- | --- |
 | `bekko-a8m` | `hotchpotch/bekko-embedding-v1-a8m`, `onnx/model.onnx` | MIT |
 
+The same script builds the [speech packs](speech-model-packs.md#how-packs-are-built)
+of the `transcriber` plugin, from entries with `"kind": "speech"`.
+
 A build has four steps:
 
 1. **`fetch`** downloads the pinned files and refuses any whose size or
@@ -339,9 +342,12 @@ The plugin package carries its own `models.json`
   (`scripts/model-packs/models.json`) and to the values of the plugin's
   `model` setting, so the three cannot drift apart.
 
-Only a platform plugin has models installed this way. The host downloads
-with its own network, so a `models.json` in any other package is ignored
-and logged.
+Only Bookclerk's own model plugins have models installed this way: a
+platform plugin, or the optional `transcriber` when it is the verified
+first-party package and names Bookclerk's registry (see
+[Speech model packs](speech-model-packs.md#how-a-node-gets-a-model)). The
+host downloads with its own network, so a `models.json` in any other
+package is ignored and logged.
 
 ### The download
 

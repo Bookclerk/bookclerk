@@ -1,13 +1,17 @@
-# Builds, checks and publishes the embedding model packs the first-party
-# `embedder` plugin reads (docs/internals/model-packs.md):
+# Builds, checks and publishes the model packs the first-party model plugins
+# read: embedding packs for `embedder` (docs/internals/model-packs.md) and
+# speech packs for `transcriber` (docs/internals/speech-model-packs.md):
 #
 #   ghcr.io/<owner>/models/<model id>   one OCI artifact per model
 #
 # Each model is built from upstream files pinned by revision and SHA-256 in
-# scripts/model-packs/models.json, then every check text is tokenized and
-# embedded by the published tokenizer and ONNX graph and by the plugin's own
-# code from the pack. Token ids must be equal and vectors as close as the
-# pack's 8-bit weights allow. The build must also be the pinned one: the SHA-256 of its
+# scripts/model-packs/models.json, then checked against the published model
+# through the plugin's own code. For an embedding model every check text is
+# tokenized and embedded by the published tokenizer and ONNX graph and by
+# the plugin from the pack: token ids must be equal and vectors as close as
+# the pack's 8-bit weights allow. For a speech model every pinned recording
+# is transcribed by ONNX Runtime with the published feature graph and by the
+# plugin from the pack: the texts must be equal. The build must also be the pinned one: the SHA-256 of its
 # `model.json` and of its OCI manifest are in models.json, so what a node
 # downloads is what this workflow built from the reviewed sources.
 #
@@ -44,6 +48,7 @@ on:
       - "crates/bookclerk-model-pack/**"
       - "crates/bookclerk-sentencepiece/**"
       - "crates/bookclerk-plugins/platform/ai-embedder/**"
+      - "crates/bookclerk-plugins/optional/ai-transcriber/**"
   pull_request:
     # Drafts skip this workflow's jobs; `ready_for_review` runs them
     # (docs/contributing/ci.md#draft-pull-requests).
@@ -55,6 +60,7 @@ on:
       - "crates/bookclerk-model-pack/**"
       - "crates/bookclerk-sentencepiece/**"
       - "crates/bookclerk-plugins/platform/ai-embedder/**"
+      - "crates/bookclerk-plugins/optional/ai-transcriber/**"
   workflow_dispatch:
 
 permissions:
@@ -126,7 +132,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [bekko-a8m]
+        model: [bekko-a8m, parakeet-tdt-v3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -135,7 +141,16 @@ jobs:
       - name: The matrix lists every pinned model
         run: |
           set -euo pipefail
-          test "$(python3 scripts/model_packs.py list)" = '["bekko-a8m"]'
+          test "$(python3 scripts/model_packs.py list)" = '["bekko-a8m", "parakeet-tdt-v3"]'
+
+      # `embedding` or `speech`: an embedding pack needs the tokenizer
+      # converter and the embedder's examples, a speech pack the
+      # transcriber's.
+      - name: Read the model's kind
+        id: kind
+        env:
+          MODEL: ${{ matrix.model }}
+        run: python3 scripts/model_packs.py kind --model "$MODEL" >> "$GITHUB_OUTPUT"
 
       - name: Read tool pins
         id: pins
@@ -197,7 +212,7 @@ jobs:
       # Saved right after its build, not at the job's end: saving the cargo
       # cache prunes `target/` first.
       - name: Restore the tokenizer converter
-        if: steps.pack.outputs.cache-hit != 'true'
+        if: steps.kind.outputs.kind == 'embedding' && steps.pack.outputs.cache-hit != 'true'
         id: converter
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -205,18 +220,23 @@ jobs:
           key: spm-to-fb-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/model-packs/build-spm-to-fb.sh') }}
 
       - name: Build the tokenizer converter
-        if: steps.pack.outputs.cache-hit != 'true' && steps.converter.outputs.cache-hit != 'true'
+        if: steps.kind.outputs.kind == 'embedding' && steps.pack.outputs.cache-hit != 'true' && steps.converter.outputs.cache-hit != 'true'
         run: scripts/model-packs/build-spm-to-fb.sh target/model-packs/tools
 
       - name: Save the tokenizer converter
-        if: steps.pack.outputs.cache-hit != 'true' && steps.converter.outputs.cache-hit != 'true'
+        if: steps.kind.outputs.kind == 'embedding' && steps.pack.outputs.cache-hit != 'true' && steps.converter.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/model-packs/tools
           key: ${{ steps.converter.outputs.cache-primary-key }}
 
-      - name: Build the plugin's examples
+      - name: Build the embedder's examples
+        if: steps.kind.outputs.kind == 'embedding'
         run: python3 scripts/cargo_cache.py run -- cargo build --release --locked -p bookclerk-plugin-ai-embedder --example embed --example tokens
+
+      - name: Build the transcriber's example
+        if: steps.kind.outputs.kind == 'speech'
+        run: python3 scripts/cargo_cache.py run -- cargo build --release --locked -p bookclerk-plugin-ai-transcriber --example transcribe
 
       # The upstream files are pinned by revision, size and SHA-256, so they
       # are cached under a key made of those pins and are downloaded only
@@ -265,7 +285,9 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python" scripts/model_packs.py build --model "$MODEL" \
             --spm-to-fb target/model-packs/tools/spm_to_fb
 
-      - name: Check token ids and vectors against the published model
+      # Token ids and vectors for an embedding pack, transcripts for a
+      # speech pack.
+      - name: Check the plugin's answers against the published model
         env:
           MODEL: ${{ matrix.model }}
         run: |
@@ -329,7 +351,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [bekko-a8m]
+        model: [bekko-a8m, parakeet-tdt-v3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -386,7 +408,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [bekko-a8m]
+        model: [bekko-a8m, parakeet-tdt-v3]
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

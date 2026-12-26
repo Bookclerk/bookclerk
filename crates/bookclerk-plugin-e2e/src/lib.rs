@@ -63,6 +63,7 @@ pub const OPTIONAL_PLUGINS: &[&str] = &[
     "syslog",
     "gelf",
     "store",
+    "transcriber",
 ];
 
 /// Reference Echo guests staged under `$BOOKCLERK_PLUGIN_ARTIFACTS`.

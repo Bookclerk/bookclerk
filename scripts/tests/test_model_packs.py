@@ -88,6 +88,53 @@ def pins_document() -> dict[str, Any]:
     }
 
 
+def speech_entry() -> dict[str, Any]:
+    """A small valid speech model entry of a pins document."""
+    return {
+        "kind": "speech",
+        "license": "CC-BY-4.0",
+        "encoder": source("encoder-model.onnx", 7),
+        "decoder": source("decoder-model.onnx", 7),
+        "vocabulary": source("vocab.txt", 30),
+        "features_graph": source("features.onnx"),
+        "recordings": [source("wavs/en.wav"), source("wavs/de.wav")],
+        "languages": ["de", "en"],
+        "max_audio_ms": 60000,
+        "word_times": True,
+        "features": {"mel_bins": 4, "fft_samples": 256, "window_samples": 200, "hop_samples": 160, "preemphasis_milli": 970},
+        "encoder_io": {"features_input": "audio_signal", "length_input": "length", "output": "outputs", "width": 3, "stride": 2},
+        "decoder_io": {
+            "frame_input": "encoder_outputs",
+            "token_input": "targets",
+            "token_length_input": "target_length",
+            "state_inputs": ["input_states_1", "input_states_2"],
+            "output": "outputs",
+            "state_outputs": ["output_states_1", "output_states_2"],
+            "state_layers": 1,
+            "state_width": 2,
+            "durations": [0, 1, 2],
+            "max_symbols_per_frame": 4,
+        },
+        "pack": {"model_json_sha256": HEX_A, "manifest_sha256": HEX_B},
+    }
+
+
+def speech_document() -> dict[str, Any]:
+    """`pins_document` with a speech model, `heard`, beside `tiny`."""
+    document = pins_document()
+    document["models"]["heard"] = speech_entry()
+    return document
+
+
+def speech_spec() -> Any:
+    """The speech model of `speech_document`."""
+    return mp.parse_pins(json.dumps(speech_document())).models["heard"]
+
+
+#: A piece list as a speech model publishes it, the blank piece last.
+VOCABULARY = "<unk> 0\n\u2581a 1\nb 2\n\u2581c 3\n. 4\n<blk> 5\n"
+
+
 def tiny_spec() -> Any:
     """The model of `pins_document`."""
     return mp.parse_pins(json.dumps(pins_document())).models["tiny"]
@@ -127,25 +174,88 @@ def tokenizer_json(pre_tokenizer: dict[str, Any] | None = None) -> dict[str, Any
 class PinsTest(unittest.TestCase):
     def test_the_committed_pins_parse(self) -> None:
         pins = mp.parse_pins(mp.MODELS_FILE.read_text(encoding="utf-8"))
-        self.assertEqual(sorted(pins.models), ["bekko-a8m"])
+        self.assertEqual(sorted(pins.models), ["bekko-a8m", "parakeet-tdt-v3"])
         self.assertEqual(pins.registry, pins.registry.lower())
+        self.assertEqual({spec.model_id: (spec.kind, spec.license) for spec in pins.models.values()}, {"bekko-a8m": ("embedding", "MIT"), "parakeet-tdt-v3": ("speech", "CC-BY-4.0")})
         for spec in pins.models.values():
-            self.assertEqual(spec.license, "MIT")
             for pin in spec.sources():
                 self.assertTrue(pin.url.startswith(f"https://huggingface.co/{pin.repository}/resolve/{pin.revision}/"))
         self.assertEqual(len(pins.models["bekko-a8m"].sources()), 2)
 
-    def test_the_committed_pins_are_formatted_as_the_writer_formats_them(self) -> None:
+    def test_rewriting_the_committed_pins_with_their_own_digests_changes_nothing(self) -> None:
         text = mp.MODELS_FILE.read_text(encoding="utf-8")
-        spec = mp.parse_pins(text).models["bekko-a8m"]
-        self.assertEqual(mp.rewrite_pack_pins(text, "bekko-a8m", spec.model_json_sha256, spec.manifest_sha256), text)
+        for model_id, spec in mp.parse_pins(text).models.items():
+            with self.subTest(model=model_id):
+                self.assertEqual(mp.rewrite_pack_pins(text, model_id, spec.model_json_sha256, spec.manifest_sha256), text)
 
     def test_rewriting_changes_one_models_digests(self) -> None:
+        for text in (json.dumps(speech_document()), json.dumps(speech_document(), indent=2)):
+            for model_id, other in (("tiny", "heard"), ("heard", "tiny")):
+                with self.subTest(model=model_id, length=len(text)):
+                    rewritten = mp.rewrite_pack_pins(text, model_id, "c" * 64, "d" * 64)
+                    models = mp.parse_pins(rewritten).models
+                    self.assertEqual((models[model_id].model_json_sha256, models[model_id].manifest_sha256), ("c" * 64, "d" * 64))
+                    self.assertEqual((models[other].model_json_sha256, models[other].manifest_sha256), (HEX_A, HEX_B))
+                    # Nothing but the two digests moved.
+                    self.assertEqual(len(rewritten), len(text))
+                    self.assertEqual(sum(a != b for a, b in zip(rewritten, text)), 128)
         text = json.dumps(pins_document())
-        rewritten = mp.parse_pins(mp.rewrite_pack_pins(text, "tiny", HEX_B, HEX_A)).models["tiny"]
-        self.assertEqual((rewritten.model_json_sha256, rewritten.manifest_sha256), (HEX_B, HEX_A))
         with self.assertRaises(mp.PackError):
             mp.rewrite_pack_pins(text, "other", HEX_B, HEX_A)
+        for broken in (text.replace('"pack"', '"pick"'), text.replace("manifest_sha256", "manifest")):
+            with self.subTest(broken=broken[-80:]), self.assertRaises(mp.PackError):
+                mp.rewrite_pack_pins(broken, "tiny", HEX_B, HEX_A)
+
+    def test_a_speech_model_lists_what_it_fetches(self) -> None:
+        spec = speech_spec()
+        self.assertEqual((spec.kind, tiny_spec().kind), ("speech", "embedding"))
+        self.assertEqual([pin.local_name for pin in spec.sources()], ["encoder-model.onnx", "decoder-model.onnx", "vocab.txt", "features.onnx", "en.wav", "de.wav"])
+        self.assertEqual((spec.upstream, tiny_spec().upstream), (spec.encoder, tiny_spec().graph))
+        digest = spec.sources_digest()
+        document = speech_document()
+        document["models"]["heard"]["recordings"][1]["sha256"] = HEX_B
+        self.assertNotEqual(mp.parse_pins(json.dumps(document)).models["heard"].sources_digest(), digest)
+        document = speech_document()
+        document["models"]["heard"]["max_audio_ms"] = 30000
+        self.assertEqual(mp.parse_pins(json.dumps(document)).models["heard"].sources_digest(), digest)
+
+    def test_malformed_speech_pins_are_refused(self) -> None:
+        def broken(change: Any) -> str:
+            document = speech_document()
+            change(document["models"]["heard"])
+            return json.dumps(document)
+
+        cases = [
+            broken(lambda m: m.update(kind="vision")),
+            broken(lambda m: m.update(license=None)),
+            broken(lambda m: m.update(pack=[])),
+            broken(lambda m: m.update(encoder="x")),
+            broken(lambda m: m.update(features_graph=None)),
+            broken(lambda m: m.update(recordings=[])),
+            broken(lambda m: m.update(recordings=["x"])),
+            broken(lambda m: m.update(recordings=[source("a/en.wav"), source("b/en.wav")])),
+            broken(lambda m: m.update(languages=[])),
+            broken(lambda m: m.update(languages=["en", "de"])),
+            broken(lambda m: m.update(languages=["en", "en"])),
+            broken(lambda m: m.update(languages=["en", 1])),
+            broken(lambda m: m.update(max_audio_ms=0)),
+            broken(lambda m: m.update(word_times=1)),
+            broken(lambda m: m.update(features=[])),
+            broken(lambda m: m["features"].update(extra=1)),
+            broken(lambda m: m["features"].update(mel_bins=True)),
+            broken(lambda m: m["encoder_io"].pop("stride")),
+            broken(lambda m: m["encoder_io"].update(output="")),
+            broken(lambda m: m["encoder_io"].update(width=0)),
+            broken(lambda m: m["decoder_io"].update(state_inputs=["a"])),
+            broken(lambda m: m["decoder_io"].update(state_outputs=["a", 1])),
+            broken(lambda m: m["decoder_io"].update(durations=[])),
+            broken(lambda m: m["decoder_io"].update(durations=[0, -1])),
+            broken(lambda m: m["decoder_io"].update(durations=[0, True])),
+            broken(lambda m: m["decoder_io"].update(durations="01")),
+        ]
+        for text in cases:
+            with self.subTest(text=text[-200:]), self.assertRaises(mp.PackError):
+                mp.parse_pins(text)
 
     def test_the_sources_digest_follows_the_upstream_pins_only(self) -> None:
         base = pins_document()
@@ -495,6 +605,111 @@ class TokenizerPlanTest(unittest.TestCase):
         for document in cases:
             with self.subTest(document=str(document)[:60]), self.assertRaises(mp.PackError):
                 mp.tokenizer_plan(document, "added")
+
+
+class SpeechPackTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+
+    def test_a_piece_list_loses_its_blank_piece(self) -> None:
+        self.assertEqual(mp.parse_vocabulary(VOCABULARY), ["<unk>", "\u2581a", "b", "\u2581c", "."])
+        # A piece may hold a space; the id is what follows the last one.
+        self.assertEqual(mp.parse_vocabulary("a b 0\n<blk> 1"), ["a b"])
+
+    def test_malformed_piece_lists_are_refused(self) -> None:
+        for text in ("", "<blk> 0\n", "a 0\nb 1\n", "a 1\n<blk> 2\n", "a\n<blk> 1\n", " 0\n<blk> 1\n", "a x\n<blk> 1\n", "a \u0661\n<blk> 1\n", "a 0\na 1\n<blk> 2\n", "a 0\nb 0\n<blk> 2\n"):
+            with self.subTest(text=text), self.assertRaises(mp.PackError):
+                mp.parse_vocabulary(text)
+
+    def fixture_description(self) -> bytes:
+        """The speech model description the shared fixture holds."""
+        files = {mp.ENCODER_NAME: mp.sha256_bytes(b"encoder"), mp.DECODER_NAME: mp.sha256_bytes(b"decoder")}
+        return mp.speech_manifest(speech_spec(), files, mp.parse_vocabulary(VOCABULARY))
+
+    def test_the_builder_writes_the_shared_speech_fixture(self) -> None:
+        path = FIXTURES / "builder-speech-model.json"
+        if os.environ.get("UPDATE_MODEL_PACK_FIXTURES"):
+            path.write_bytes(self.fixture_description())
+        self.assertEqual(path.read_bytes(), self.fixture_description(), "run with UPDATE_MODEL_PACK_FIXTURES=1")
+
+    def test_the_description_keeps_its_field_order_whatever_the_pins_order(self) -> None:
+        document = speech_document()
+        entry = document["models"]["heard"]
+        for key in ("encoder_io", "decoder_io", "features"):
+            entry[key] = dict(reversed(entry[key].items()))
+        spec = mp.parse_pins(json.dumps(document)).models["heard"]
+        files = {mp.ENCODER_NAME: mp.sha256_bytes(b"encoder"), mp.DECODER_NAME: mp.sha256_bytes(b"decoder")}
+        self.assertEqual(mp.speech_manifest(spec, files, mp.parse_vocabulary(VOCABULARY)), self.fixture_description())
+
+    def fetched(self) -> tuple[Any, Path]:
+        """A speech model whose pins match files written to a work directory."""
+        contents = {"encoder-model.onnx": b"encoder", "decoder-model.onnx": b"decoder", "vocab.txt": VOCABULARY.encode(), "features.onnx": b"graph", "en.wav": b"en", "de.wav": b"de"}
+        work = self.dir / "work"
+        work.mkdir()
+        document = speech_document()
+        entry = document["models"]["heard"]
+        for pin in (entry["encoder"], entry["decoder"], entry["vocabulary"], entry["features_graph"], *entry["recordings"]):
+            data = contents[pin["path"].rsplit("/", 1)[-1]]
+            (work / pin["path"].rsplit("/", 1)[-1]).write_bytes(data)
+            pin.update(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+        return mp.parse_pins(json.dumps(document)).models["heard"], work
+
+    def test_a_speech_pack_is_the_published_graphs_and_a_description(self) -> None:
+        spec, work = self.fetched()
+        out = self.dir / "out"
+        built = mp.build_speech(spec, "https://github.com/example/repo", work, out)
+        self.assertEqual([name for name, _ in built.files], ["model.json", "encoder.onnx", "decoder.onnx"])
+        self.assertEqual((out / "heard" / "encoder.onnx").read_bytes(), b"encoder")
+        self.assertEqual((out / "heard" / "decoder.onnx").read_bytes(), b"decoder")
+        self.assertEqual((out / "heard" / "model.json").read_bytes(), self.fixture_description())
+        document = json.loads((out / "heard" / "model.json").read_bytes())
+        self.assertEqual(document["architecture"]["encoder"]["model"], {"file": "encoder.onnx", "bytes": 7, "sha256": hashlib.sha256(b"encoder").hexdigest()})
+        # What was written is what a later `pin` or `publish` measures.
+        again = mp.read_built(spec, out)
+        self.assertEqual((again.model_json, again.manifest, again.files), (built.model_json, built.manifest, built.files))
+        manifest = json.loads(built.manifest_bytes)
+        self.assertEqual(manifest["annotations"]["org.opencontainers.image.licenses"], "CC-BY-4.0")
+        self.assertIn(f"https://huggingface.co/owner/name/tree/{REVISION}", manifest["annotations"]["org.opencontainers.image.description"])
+
+    def test_a_speech_build_refuses_files_that_are_not_the_pinned_ones(self) -> None:
+        spec, work = self.fetched()
+        (work / "vocab.txt").write_bytes(b"a 0\n<blk> 1\n")
+        with self.assertRaises(mp.PackError):
+            mp.build_speech(spec, "https://github.com/example/repo", work, self.dir / "out")
+
+    def test_greedy_decoding_follows_tokens_and_durations(self) -> None:
+        # Blank is 5; durations skip 0, 1 or 2 frames. The script is what the
+        # decoder answers, in order: (token, duration index).
+        script = [(1, 0), (2, 0), (5, 0), (5, 2), (3, 1), (4, 0), (4, 0)]
+        calls: list[tuple[int, int, int]] = []
+
+        def step(frame: int, last: int, state: int) -> tuple[int, int, int]:
+            calls.append((frame, last, state))
+            token, duration = script[len(calls) - 1]
+            return token, duration, state + 1
+
+        tokens = mp.greedy_tokens(step, 6, 5, [0, 1, 2], 2, 0)
+        self.assertEqual(tokens, [1, 2, 3, 4, 4])
+        self.assertEqual(
+            calls,
+            [
+                (0, 5, 0),  # a token that stays on the frame
+                (0, 1, 1),  # the second: the frame's limit of two is reached
+                (1, 2, 2),  # blank without a duration moves one frame
+                (2, 2, 2),  # blank keeps the state and skips two
+                (4, 2, 2),  # a token that skips one
+                (5, 3, 3),
+                (5, 4, 4),  # the limit again, on the last frame
+            ],
+        )
+        self.assertEqual(mp.greedy_tokens(step, 0, 5, [0], 1, 0), [])
+
+    def test_pieces_join_into_words(self) -> None:
+        pieces = mp.parse_vocabulary(VOCABULARY)
+        self.assertEqual(mp.pieces_text(pieces, [1, 2, 0, 3, 4]), "ab c.")
+        self.assertEqual(mp.pieces_text(pieces, []), "")
 
 
 class BuiltTest(unittest.TestCase):
@@ -911,6 +1126,40 @@ class CommandLineTest(unittest.TestCase):
         status, output = self.run_main("build", "--model", "tiny", "--spm-to-fb", "/nonexistent")
         self.assertEqual(status, 1)
         self.assertIn("run `fetch` first", output)
+
+    def test_kind_prints_a_workflow_output(self) -> None:
+        self.models.write_text(json.dumps(speech_document(), indent=2) + "\n", encoding="utf-8")
+        self.assertEqual(self.run_main("kind", "--model", "tiny"), (0, "kind=embedding\n"))
+        self.assertEqual(self.run_main("kind", "--model", "heard"), (0, "kind=speech\n"))
+
+    def test_a_speech_model_builds_without_the_converter_and_pins(self) -> None:
+        contents = {"encoder-model.onnx": b"encoder", "decoder-model.onnx": b"decoder", "vocab.txt": VOCABULARY.encode(), "features.onnx": b"graph", "en.wav": b"en", "de.wav": b"de"}
+        document = speech_document()
+        entry = document["models"]["heard"]
+        for pin in (entry["encoder"], entry["decoder"], entry["vocabulary"], entry["features_graph"], *entry["recordings"]):
+            data = contents[pin["path"].rsplit("/", 1)[-1]]
+            pin.update(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+        self.models.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+        # Nothing fetched yet: the build says so, and so does the check.
+        for command in ("build", "check"):
+            status, output = self.run_main(command, "--model", "heard", "--examples", str(self.dir))
+            self.assertEqual(status, 1, command)
+            self.assertIn("run `fetch` first", output)
+        work = self.dir / "work" / "heard"
+        work.mkdir(parents=True)
+        for name, data in contents.items():
+            (work / name).write_bytes(data)
+
+        status, output = self.run_main("build", "--model", "heard")
+        self.assertEqual(status, 0, output)
+        self.assertIn("encoder.onnx\t7\t", output)
+        self.assertIn("model_json_sha256=", output)
+        self.assertEqual(self.run_main("pin", "--model", "heard")[0], 1)
+        self.assertEqual(self.run_main("pin", "--model", "heard", "--write"), (0, "rewrote the pins of heard\n"))
+        self.assertEqual(self.run_main("pin", "--model", "heard"), (0, "heard matches its pins\n"))
+        # The other model's pins are as they were.
+        self.assertEqual(mp.parse_pins(self.models.read_text(encoding="utf-8")).models["tiny"].model_json_sha256, HEX_A)
 
 
 class ConverterPinsTest(unittest.TestCase):
