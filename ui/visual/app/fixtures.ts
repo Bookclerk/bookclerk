@@ -3283,6 +3283,7 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
         track: "narration:full:en",
         entries,
         held: held.length,
+        books: entries.length,
         missing: { total_cents: 1299, currency: "USD", source: "libro", priced: 1, unpriced: 0 },
       },
     };

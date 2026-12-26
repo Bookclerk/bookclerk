@@ -568,9 +568,25 @@ fn resolve_with(
         }
     }
     let mut series = Vec::new();
-    if !work_id.is_empty() && !snapshot.works_with_series.contains(&work_id) {
+    // A series belongs to the language whose store gave it, so each language
+    // of a work gets its own. One of no known language stands for all.
+    let language = listing
+        .language
+        .clone()
+        .or_else(|| {
+            snapshot
+                .expression(&expression_id)
+                .and_then(|x| x.language.as_deref())
+                .map(crate::listing::canonical_language)
+        })
+        .unwrap_or_default();
+    let has_series = snapshot.series_languages.iter().any(|(work, known)| {
+        *work == work_id && (language.is_empty() || known.is_empty() || *known == language)
+    });
+    if !work_id.is_empty() && !has_series {
         series.extend(listing.series.iter().map(|entry| SeriesWrite {
             work_id: work_id.clone(),
+            language: language.clone(),
             entry: entry.clone(),
         }));
     }

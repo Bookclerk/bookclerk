@@ -713,6 +713,54 @@ fn empty_row(work_id: &str) -> bookclerk_plugin_abi::TypedDbStatement {
     )
 }
 
+/// The statements that count the join of another work into `survivor` as a
+/// change of `survivor`'s row, for the end of the batch that joins them
+/// (`store::work_join`).
+///
+/// The joined work's row goes with the work, so a read of changed rows
+/// cannot find it. It finds `survivor`'s instead, made here when there is
+/// none, and learns from `entity_merges` which works were joined into it.
+/// The row's title stays as it is until the refresh that follows the join.
+///
+/// # Arguments
+///
+/// * `survivor` - The work that stays.
+/// * `joined` - A SQL condition that holds when the batch joined the works,
+///   binding one text value.
+/// * `join_id` - The value `joined` binds.
+pub(crate) fn taste_row_of_joined(
+    survivor: &str,
+    joined: &str,
+    join_id: &str,
+) -> Vec<bookclerk_plugin_abi::TypedDbStatement> {
+    // The row before the counter, as a refresh takes them.
+    let mut out = vec![
+        empty_row(survivor),
+        batch::exec(
+            "UPDATE taste_work_rows SET parts = parts WHERE work_id = ?",
+            vec![batch::text(survivor)],
+        ),
+    ];
+    out.extend(taste_input_bump_when(
+        TasteInputKey::Held,
+        joined,
+        vec![batch::text(join_id)],
+    ));
+    out.push(batch::exec(
+        &format!(
+            "UPDATE taste_work_rows SET rev = \
+                (SELECT revision FROM discover_input_revisions WHERE fence_key = ?) \
+             WHERE work_id = ? AND {joined}"
+        ),
+        vec![
+            batch::text(TasteInputKey::Held.as_str()),
+            batch::text(survivor),
+            batch::text(join_id),
+        ],
+    ));
+    out
+}
+
 /// The mark of the `*held` counter's value on `work_id`'s row, for a batch
 /// that just counted a change of the row's held title: `rev` becomes what
 /// the counter reads now while the row is stamped no later than

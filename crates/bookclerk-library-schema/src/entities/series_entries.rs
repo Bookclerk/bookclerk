@@ -12,6 +12,10 @@ pub struct Model {
     /// The work in it.
     #[sea_orm(primary_key, auto_increment = false)]
     pub work_id: String,
+    /// The language of the recordings the series belongs to; `""` when no
+    /// store said, which stands for every language.
+    #[sea_orm(primary_key, auto_increment = false)]
+    pub language: String,
     /// Position label as reported (`1`, `2.5`, `1-3`).
     pub position: Option<String>,
     /// The label's leading number, for ordering.

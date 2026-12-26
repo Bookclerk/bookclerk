@@ -383,7 +383,11 @@ impl Listing {
                 }
                 let name = id.name.split_whitespace().collect::<Vec<_>>().join(" ");
                 let id_key = match kind {
-                    StoreEntityKind::Contributor => clean_author(&name),
+                    // The id is filed under the name as the store wrote it,
+                    // role note and all.
+                    StoreEntityKind::Contributor => {
+                        clean_author(crate::names::without_role_note(&name))
+                    }
                     StoreEntityKind::Series => {
                         crate::labels::series_key(&crate::labels::clean_series_name(&name))
                     }
@@ -413,17 +417,31 @@ impl Listing {
             }
         }
 
-        let mut seen_credits = BTreeSet::new();
-        let mut credits = Vec::new();
+        let mut named = Vec::with_capacity(draft.credits.len());
         for (name, role, level) in &draft.credits {
             let name = clean_text(name, "credits")?;
-            if name.is_empty() {
-                continue;
+            if !name.is_empty() {
+                named.push((name, *role, *level));
             }
+        }
+        let given: Vec<(&str, CreditRole)> = named
+            .iter()
+            .map(|(name, role, _)| (name.as_str(), *role))
+            .collect();
+        let read = crate::names::read_role_notes(&given);
+        let mut seen_credits = BTreeSet::new();
+        let mut credits = Vec::new();
+        for ((_, given_role, level), read) in named.iter().zip(read) {
+            let Some((name, role)) = read else {
+                continue;
+            };
             let mut credit = Credit {
-                name,
-                role: *role,
-                level: level.unwrap_or_else(|| role.default_level()),
+                name: name.to_string(),
+                role,
+                // A level the store gave belongs to the role it gave.
+                level: level
+                    .filter(|_| role == *given_role)
+                    .unwrap_or_else(|| role.default_level()),
                 store_id: None,
             };
             if credit.name_key().is_empty() {

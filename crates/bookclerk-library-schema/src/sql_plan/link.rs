@@ -695,7 +695,7 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
 
 /// Which entity table an identity statement addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EntityTable {
+pub enum EntityTable {
     /// `contributors`, found through `credits`.
     Contributor,
     /// `series`, found through `series_entries`.
@@ -704,7 +704,8 @@ enum EntityTable {
 
 impl EntityTable {
     /// The `entity_merges.kind` value.
-    fn kind(self) -> &'static str {
+    #[must_use]
+    pub fn kind(self) -> &'static str {
         match self {
             Self::Contributor => "contributor",
             Self::Series => "series",
@@ -712,7 +713,8 @@ impl EntityTable {
     }
 
     /// The entity table.
-    fn table(self) -> &'static str {
+    #[must_use]
+    pub fn table(self) -> &'static str {
         match self {
             Self::Contributor => "contributors",
             Self::Series => "series",
@@ -735,6 +737,71 @@ impl EntityTable {
             Self::Series => "series_id",
         }
     }
+}
+
+/// The statements that carry out the merge `merge_id` (its
+/// `entity_merges` row, written earlier in the batch): move the loser's
+/// credits (or entries) and store ids to the survivor, re-point earlier
+/// merges into the loser, and delete the loser. Without that row they
+/// change nothing.
+///
+/// # Arguments
+///
+/// * `table` - What was merged, the row's `kind`.
+/// * `merge_id` - The row's id.
+pub(super) fn entity_merge_moves(table: EntityTable, merge_id: &str) -> Vec<SqlStmt> {
+    let column = table.column();
+    let loser = "(SELECT loser_id FROM entity_merges WHERE id = ?)";
+    let survivor = "(SELECT survivor_id FROM entity_merges WHERE id = ?)";
+    let moved = match table {
+        EntityTable::Contributor => sql(
+            "INSERT OR IGNORE INTO credits \
+             (target_kind, target_id, contributor_id, role, position, created_at) \
+             SELECT cr.target_kind, cr.target_id, m.survivor_id, cr.role, cr.position, \
+                    cr.created_at \
+             FROM credits cr JOIN entity_merges m ON m.loser_id = cr.contributor_id \
+             WHERE m.id = ?",
+            vec![j_str(merge_id)],
+        ),
+        EntityTable::Series => sql(
+            "INSERT OR IGNORE INTO series_entries \
+             (series_id, work_id, language, position, sort_position, created_at) \
+             SELECT m.survivor_id, se.work_id, se.language, se.position, se.sort_position, \
+                    se.created_at \
+             FROM series_entries se JOIN entity_merges m ON m.loser_id = se.series_id \
+             WHERE m.id = ?",
+            vec![j_str(merge_id)],
+        ),
+    };
+    let referencing = match table {
+        EntityTable::Contributor => "credits",
+        EntityTable::Series => "series_entries",
+    };
+    vec![
+        moved,
+        sql(
+            &format!("DELETE FROM {referencing} WHERE {column} IN {loser}"),
+            vec![j_str(merge_id)],
+        ),
+        sql(
+            &format!(
+                "UPDATE {ids} SET {column} = {survivor} WHERE {column} IN {loser}",
+                ids = table.identifiers()
+            ),
+            vec![j_str(merge_id), j_str(merge_id)],
+        ),
+        sql(
+            "UPDATE entity_merges SET survivor_id = \
+             (SELECT m.survivor_id FROM entity_merges m WHERE m.id = ?) \
+             WHERE kind = ? AND survivor_id IN \
+             (SELECT m.loser_id FROM entity_merges m WHERE m.id = ?)",
+            vec![j_str(merge_id), j_str(table.kind()), j_str(merge_id)],
+        ),
+        sql(
+            &format!("DELETE FROM {} WHERE id IN {loser}", table.table()),
+            vec![j_str(merge_id)],
+        ),
+    ]
 }
 
 /// The ways one listing's series or contributor can be found, as SQL
@@ -873,68 +940,18 @@ impl EntityLookup {
         binds.extend(id_binds.iter().cloned());
         binds.extend(work_binds.iter().cloned());
         binds.extend(id_binds.iter().cloned());
-        let column = self.table.column();
-        let loser = "(SELECT loser_id FROM entity_merges WHERE id = ?)";
-        let survivor = "(SELECT survivor_id FROM entity_merges WHERE id = ?)";
-        let moved = match self.table {
-            EntityTable::Contributor => sql(
-                "INSERT OR IGNORE INTO credits \
-                 (target_kind, target_id, contributor_id, role, position, created_at) \
-                 SELECT cr.target_kind, cr.target_id, m.survivor_id, cr.role, cr.position, \
-                        cr.created_at \
-                 FROM credits cr JOIN entity_merges m ON m.loser_id = cr.contributor_id \
-                 WHERE m.id = ?",
-                vec![j_str(merge_id)],
+        let mut out = vec![sql(
+            &format!(
+                "INSERT OR IGNORE INTO entity_merges \
+                 (id, kind, loser_id, survivor_id, merged_at) \
+                 SELECT ?, ?, {work_sql}, {id_sql}, ? \
+                 WHERE {work_sql} IS NOT NULL AND {id_sql} IS NOT NULL \
+                   AND {work_sql} <> {id_sql}"
             ),
-            EntityTable::Series => sql(
-                "INSERT OR IGNORE INTO series_entries \
-                 (series_id, work_id, position, sort_position, created_at) \
-                 SELECT m.survivor_id, se.work_id, se.position, se.sort_position, \
-                        se.created_at \
-                 FROM series_entries se JOIN entity_merges m ON m.loser_id = se.series_id \
-                 WHERE m.id = ?",
-                vec![j_str(merge_id)],
-            ),
-        };
-        let referencing = match self.table {
-            EntityTable::Contributor => "credits",
-            EntityTable::Series => "series_entries",
-        };
-        vec![
-            sql(
-                &format!(
-                    "INSERT OR IGNORE INTO entity_merges \
-                     (id, kind, loser_id, survivor_id, merged_at) \
-                     SELECT ?, ?, {work_sql}, {id_sql}, ? \
-                     WHERE {work_sql} IS NOT NULL AND {id_sql} IS NOT NULL \
-                       AND {work_sql} <> {id_sql}"
-                ),
-                binds,
-            ),
-            moved,
-            sql(
-                &format!("DELETE FROM {referencing} WHERE {column} IN {loser}"),
-                vec![j_str(merge_id)],
-            ),
-            sql(
-                &format!(
-                    "UPDATE {ids} SET {column} = {survivor} WHERE {column} IN {loser}",
-                    ids = self.table.identifiers()
-                ),
-                vec![j_str(merge_id), j_str(merge_id)],
-            ),
-            sql(
-                "UPDATE entity_merges SET survivor_id = \
-                 (SELECT m.survivor_id FROM entity_merges m WHERE m.id = ?) \
-                 WHERE kind = ? AND survivor_id IN \
-                 (SELECT m.loser_id FROM entity_merges m WHERE m.id = ?)",
-                vec![j_str(merge_id), j_str(self.table.kind()), j_str(merge_id)],
-            ),
-            sql(
-                &format!("DELETE FROM {} WHERE id IN {loser}", self.table.table()),
-                vec![j_str(merge_id)],
-            ),
-        ]
+            binds,
+        )];
+        out.extend(entity_merge_moves(self.table, merge_id));
+        out
     }
 
     /// The guard that the listing's own row is made: no stored entity is
@@ -1089,6 +1106,7 @@ pub(super) fn plan_write_credits(p: &CreditBatchParams, now: &str) -> Vec<SqlStm
         let mut binds = chosen_binds.clone();
         binds.extend([
             j_str(&e.work_id),
+            j_str(&e.language),
             j_opt_str(e.position.as_deref()),
             j_opt_f64(e.sort_position),
             j_str(now),
@@ -1098,8 +1116,8 @@ pub(super) fn plan_write_credits(p: &CreditBatchParams, now: &str) -> Vec<SqlStm
         out.push(sql(
             &format!(
                 "INSERT OR IGNORE INTO series_entries \
-                 (series_id, work_id, position, sort_position, created_at) \
-                 SELECT {chosen}, ?, ?, ?, ? \
+                 (series_id, work_id, language, position, sort_position, created_at) \
+                 SELECT {chosen}, ?, ?, ?, ?, ? \
                  WHERE {chosen} IS NOT NULL \
                    AND EXISTS (SELECT 1 FROM works WHERE id = ?)"
             ),

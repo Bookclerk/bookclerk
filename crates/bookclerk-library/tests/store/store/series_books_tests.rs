@@ -1,0 +1,232 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use bookclerk_resolve as resolve;
+
+use super::*;
+use crate::store::entity_pages::{EntityRef, SeriesEntryRow};
+use crate::store::recording_tracks::{RecordingKind, RecordingTrack, WorkRecording};
+use crate::test_support::{sqlite::memory, Profile};
+use crate::{series_tracks, NewBook, SeriesBooks, SeriesCount};
+
+/// One book of a series under test: its title, its place, whether it is
+/// held, and when it comes out.
+struct Row(
+    &'static str,
+    Option<&'static str>,
+    bool,
+    Option<&'static str>,
+);
+
+/// The Empyrean with `rows`, all narrated in English.
+fn empyrean(rows: &[Row]) -> SeriesBooks {
+    let mut recordings = BTreeMap::new();
+    let entries: Vec<SeriesEntryRow> = rows
+        .iter()
+        .enumerate()
+        .map(|(n, Row(title, place, held, out))| {
+            let work_id = format!("w{n}");
+            recordings.insert(
+                work_id.clone(),
+                vec![WorkRecording {
+                    expression_id: format!("x{n}"),
+                    track: Some(RecordingTrack {
+                        kind: RecordingKind::Narration,
+                        abridged: false,
+                        language: Some("en".into()),
+                    }),
+                    held: *held,
+                    listing_ids: vec![format!("l{n}")],
+                    title: Some((*title).into()),
+                    published_at: out.map(str::to_string),
+                }],
+            );
+            SeriesEntryRow {
+                work_id,
+                languages: BTreeSet::from(["en".to_string()]),
+                position: place.map(str::to_string),
+                sort_position: None,
+            }
+        })
+        .collect();
+    SeriesBooks {
+        series: EntityRef {
+            id: "s".into(),
+            name: "The Empyrean".into(),
+        },
+        tracks: series_tracks(&entries, &recordings),
+        entries,
+    }
+}
+
+/// `(held, books)` of `rows` on 26 December 2026.
+fn counted(rows: &[Row]) -> (usize, usize) {
+    let series = empyrean(rows);
+    let count = series.count(&series.tracks[0], None, "2026-12-26");
+    (count.held, count.books)
+}
+
+#[test]
+fn copies_box_sets_and_books_to_come_are_no_books_of_their_own() {
+    let first = Row("Fourth Wing", Some("1"), true, Some("2023-05-02"));
+    assert_eq!(counted(&[first]), (1, 1));
+    // Two stores' copies of one book, one of them held.
+    assert_eq!(
+        counted(&[
+            Row("Fourth Wing", Some("1"), true, None),
+            Row("Fourth Wing: The Empyrean, Book 1", Some("1"), false, None),
+            Row("Iron Flame", Some("2"), false, None),
+        ]),
+        (1, 2)
+    );
+    // Another book at the same place is another book.
+    assert_eq!(
+        counted(&[
+            Row("Fourth Wing", Some("1"), true, None),
+            Row("The Companion", Some("1"), false, None),
+        ]),
+        (1, 2)
+    );
+    // An announced book counts once it is held.
+    let announced = |held| {
+        counted(&[
+            Row("Fourth Wing", Some("1"), true, None),
+            Row("Untitled", Some("4"), held, Some("2027-06-01T00:00:00Z")),
+        ])
+    };
+    assert_eq!(announced(false), (1, 1));
+    assert_eq!(announced(true), (2, 2));
+    // A held box set holds the books it names, and is none itself.
+    assert_eq!(
+        counted(&[
+            Row("Fourth Wing", Some("1"), false, None),
+            Row("Iron Flame", Some("2"), false, None),
+            Row("Onyx Storm", Some("3"), false, None),
+            Row("The Empyrean Box Set", Some("1-2"), true, None),
+        ]),
+        (2, 3)
+    );
+    // Sold only as box sets, the sets are what there is to have.
+    assert_eq!(
+        counted(&[
+            Row("The Empyrean Box Set", Some("1-2"), true, None),
+            Row("The Empyrean Box Set 2", Some("3-4"), false, None),
+        ]),
+        (1, 2)
+    );
+    // Books without a number are each their own.
+    assert_eq!(
+        counted(&[
+            Row("Violet", None, true, None),
+            Row("Xaden", None, false, None),
+        ]),
+        (1, 2)
+    );
+}
+
+#[test]
+fn a_reader_is_told_of_the_books_they_may_see() {
+    let series = empyrean(&[
+        Row("Fourth Wing", Some("1"), true, None),
+        Row("Iron Flame", Some("2"), true, None),
+        Row("Onyx Storm", Some("3"), false, None),
+    ]);
+    let seen = BTreeSet::from(["w0".to_string(), "w2".to_string()]);
+    assert_eq!(
+        series.count(&series.tracks[0], Some(&seen), "2026-12-26"),
+        SeriesCount { held: 1, books: 2 }
+    );
+}
+
+/// *James* in English in no series, or in Spanish in the publisher's.
+fn james(product: &str, language: &str, series: Option<&str>) -> resolve::Listing {
+    resolve::Listing::from_draft(&resolve::ListingDraft {
+        plugin_key: "audible".into(),
+        marketplace: Some("us".into()),
+        product_id: product.into(),
+        work_kind: Some(resolve::WorkKind::Book),
+        expression_kind: Some(resolve::ExpressionKind::Narration),
+        media_kind: Some(resolve::MediaKind::Audio),
+        language: Some(language.into()),
+        abridgement: Some(resolve::Abridgement::Unabridged),
+        title: "James".into(),
+        credits: vec![("Percival Everett".into(), resolve::CreditRole::Author, None)],
+        series: series
+            .map(|name| (name.to_string(), None))
+            .into_iter()
+            .collect(),
+        ..resolve::ListingDraft::default()
+    })
+    .unwrap()
+}
+
+/// A series of translations is shown with the translation alone.
+#[tokio::test]
+async fn a_series_belongs_to_the_recordings_in_its_language() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store: LibraryStore = memory(profile).await.into_store();
+        let es = store
+            .record_catalog_listing(&james("B0JAMESES1", "es", Some("Novela")))
+            .await
+            .unwrap();
+        store
+            .record_catalog_listing(&james("B0JAMESEN1", "en", None))
+            .await
+            .unwrap();
+        let work = store
+            .work_of_edition(&es.listing.edition_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let one = [work.clone()];
+        let series = |languages: Option<&'static str>| {
+            let (store, one) = (store.clone(), one.clone());
+            async move {
+                let languages = languages.map(|code| BTreeSet::from([code.to_string()]));
+                store
+                    .series_of_works(&one, languages.as_ref())
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|series| series.entity.name)
+                    .collect::<Vec<_>>()
+            }
+        };
+        // Nobody holds it: a reader of English is not told of the Spanish
+        // edition's series, a reader of Spanish or of anything is.
+        assert!(series(Some("en")).await.is_empty(), "{name}");
+        assert_eq!(series(Some("es")).await, ["Novela"], "{name}");
+        assert_eq!(series(Some("fr")).await, ["Novela"], "{name}");
+        assert_eq!(series(None).await, ["Novela"], "{name}");
+        let id = store.series_of_works(&one, None).await.unwrap()[0]
+            .entity
+            .id
+            .clone();
+
+        // The English recording is held: the library's book is in no series.
+        store
+            .upsert_account("audible", "acct", "us", None, true, "audible")
+            .await
+            .unwrap();
+        let mut book = NewBook::minimal("B0JAMESEN1", "acct", "us", "James");
+        book.authors = Some("Percival Everett".into());
+        let held = store.upsert_book(&book).await.unwrap();
+        assert_eq!(
+            store.work_of_holding(&held.holding_id).await.unwrap(),
+            Some(work.clone()),
+            "{name}"
+        );
+        store.refresh_library_works(&one).await.unwrap();
+        assert!(series(None).await.is_empty(), "{name}");
+        assert!(store.series_begun(None).await.unwrap().is_empty(), "{name}");
+        let row = &store.held_works_among(&one, None).await.unwrap()[0];
+        assert_eq!(row.series, None, "{name}");
+
+        // The series still lists the book, unheld, in Spanish alone.
+        let books = store.series_books(&[id]).await.unwrap().remove(0);
+        assert_eq!(books.entries.len(), 1, "{name}");
+        assert_eq!(books.tracks.len(), 1, "{name}");
+        assert_eq!(books.tracks[0].track.key(), "narration:full:es", "{name}");
+        assert_eq!(books.tracks[0].held(), 0, "{name}");
+    }
+}

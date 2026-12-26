@@ -244,7 +244,6 @@ export function SeriesHead({
   controls: ReactNode;
   labels: ReactNode;
 }) {
-  const shown = series.tracks.find((t) => t.key === series.track);
   // A series already wished for in this track still offers the entries
   // shown without a wish: a wish for the series stopped part way, or
   // past its first 100 entries, or the listener dropped some and wants
@@ -252,12 +251,6 @@ export function SeriesHead({
   const wishing = series.follow?.wish_track === series.track;
   const lacking = series.entries.filter((e) => e.card);
   const unwished = lacking.filter((e) => !e.wished).length;
-  // The store's count is for the series as a whole, so it only stands in
-  // for the total when the series has a single recording.
-  const total =
-    series.tracks.length > 1
-      ? (shown?.entries ?? series.entries.length)
-      : Math.max(series.store.book_count ?? 0, series.entries.length);
   const covers = series.entries.flatMap((e) => e.held?.cover_path ?? e.card?.cover_path ?? []);
   const fan = covers.length > 0 ? covers : series.store.image_path ? [series.store.image_path] : [];
   return (
@@ -275,7 +268,7 @@ export function SeriesHead({
           <NameLine label="Read by" kind="narrators" names={series.narrators} />
         </div>
         <p className="text-lg text-ink/75">
-          {series.held} of {total} in your library.
+          {series.held} of {series.books} in your library.
           {series.missing ? ` ${missingLine(series.missing)}` : null}
         </p>
         <TasteMatch match={series.taste_match} words of="books" className="-mt-2 text-lg" />

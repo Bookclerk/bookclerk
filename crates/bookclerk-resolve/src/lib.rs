@@ -25,6 +25,7 @@ pub mod model;
 pub mod names;
 pub mod normalize;
 mod resolve;
+mod volume;
 
 pub use bookclerk_language::normalize_language;
 pub use identifiers::{
@@ -45,3 +46,4 @@ pub use model::{
     WorkParent, WorkReason, WorkRow,
 };
 pub use resolve::{resolve, resolve_catalog, EntityKind, IdSource};
+pub use volume::{BookTitle, Place};

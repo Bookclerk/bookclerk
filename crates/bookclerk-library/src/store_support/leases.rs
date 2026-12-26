@@ -33,8 +33,8 @@ use crate::store::LibraryStore;
 use bookclerk_library_schema::leases::lease_from_row;
 pub use bookclerk_library_schema::leases::{
     acquire_lease_on, load_lease_on, release_lease_on, renew_lease_on, LibraryLease,
-    EVENT_RETENTION_LEASE, JOB_RETENTION_LEASE, KV_EXPIRY_LEASE, MIGRATION_LEASE,
-    RECORD_RETENTION_LEASE, SESSION_EXPIRY_LEASE,
+    ENTITY_RECONCILE_LEASE, EVENT_RETENTION_LEASE, JOB_RETENTION_LEASE, KV_EXPIRY_LEASE,
+    MIGRATION_LEASE, RECORD_RETENTION_LEASE, SESSION_EXPIRY_LEASE,
 };
 
 /// Acquires or renews `name` for `holder` for `ttl`.

@@ -413,6 +413,10 @@ export function recordOf(book: Book, ask?: Ask): MetadataRecord | undefined {
     if (edition !== undefined) identifiers.push({ scheme: "catalogEdition", value: edition.id });
     const workId = work?.id ?? edition?.work;
     if (workId !== undefined) identifiers.push({ scheme: "catalogWork", value: workId });
+    // The host puts works that share an id under one book, so a translation
+    // names its original's id beside its own.
+    if (work?.original !== undefined)
+      identifiers.push({ scheme: "catalogWork", value: work.original });
   }
   const genres = work !== undefined && work.genres.length > 0 ? work.genres : edition?.genres;
   const series = work !== undefined && work.series.length > 0 ? work.series : edition?.series;

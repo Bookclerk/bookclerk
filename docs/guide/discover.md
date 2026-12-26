@@ -120,6 +120,14 @@ the books you don't have cost together from the cheapest store for each, in
 the currency most of them are sold in (a book with no price in that currency
 is counted apart).
 
+A book two stores sell counts once, and a book that isn't out yet doesn't
+count until you have it. A box set isn't a book of its own: having one counts
+as having the books in it. The book's own page and
+[Stats](stats.md#library) count a series the same way.
+
+A series belongs to the language it is sold in. When a publisher sells only
+the Spanish edition in a series, the English edition's page doesn't show it.
+
 An author's page names the narrators who read them, then shows their series
 as tiles, with how many of each you have. Under those are their books: yours
 first, then the ones the stores sell, newest first. A narrator's page does

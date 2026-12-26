@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use bookclerk_control_plane::{
     current_process_incarnation, load_or_create_node_identity, LeaseFence, SingletonDuty,
-    EVENT_RETENTION_LEASE, JOB_RETENTION_LEASE, KV_EXPIRY_LEASE, RECORD_RETENTION_LEASE,
-    SESSION_EXPIRY_LEASE,
+    ENTITY_RECONCILE_LEASE, EVENT_RETENTION_LEASE, JOB_RETENTION_LEASE, KV_EXPIRY_LEASE,
+    RECORD_RETENTION_LEASE, SESSION_EXPIRY_LEASE,
 };
 use bookclerk_library::{EventPruneStep, LibraryStore, RecordPruneStep};
 use tokio::time::MissedTickBehavior;
@@ -65,16 +65,20 @@ pub enum Duty {
     /// notifications past their windows; then chapter lists nothing names
     /// and expired replay receipts, both in bounded steps.
     RecordRetention,
+    /// People, series and books held in several rows, joined into one
+    /// ([`LibraryStore::reconcile_entities`]).
+    EntityReconcile,
 }
 
 impl Duty {
     /// Every duty, in the order a pass runs them.
-    pub const ALL: [Duty; 5] = [
+    pub const ALL: [Duty; 6] = [
         Duty::JobRetention,
         Duty::EventRetention,
         Duty::KvExpiry,
         Duty::SessionExpiry,
         Duty::RecordRetention,
+        Duty::EntityReconcile,
     ];
 
     /// The library lease this duty runs under.
@@ -86,6 +90,7 @@ impl Duty {
             Duty::KvExpiry => KV_EXPIRY_LEASE,
             Duty::SessionExpiry => SESSION_EXPIRY_LEASE,
             Duty::RecordRetention => RECORD_RETENTION_LEASE,
+            Duty::EntityReconcile => ENTITY_RECONCILE_LEASE,
         }
     }
 }
@@ -217,6 +222,10 @@ async fn run_duty(
             removed += prune_chapter_lists(library, fence).await?;
             removed += prune_receipts(library, fence, now).await?;
             Ok(removed)
+        }
+        Duty::EntityReconcile => {
+            let joined = library.reconcile_entities().await?;
+            Ok(u64::try_from(joined.total()).unwrap_or(u64::MAX))
         }
     }
 }

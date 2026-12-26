@@ -2112,6 +2112,15 @@ impl ShelfLanguages {
             .map(|code| Self::Only(std::collections::BTreeSet::from([code])))
     }
 
+    /// The languages named; `None` when every language will do.
+    #[must_use]
+    pub fn named(&self) -> Option<&std::collections::BTreeSet<String>> {
+        match self {
+            Self::Every => None,
+            Self::Only(codes) => Some(codes).filter(|codes| !codes.is_empty()),
+        }
+    }
+
     /// Whether a title in the language `code` (normalized) may be suggested.
     pub(crate) fn allows(&self, code: &str) -> bool {
         match self {

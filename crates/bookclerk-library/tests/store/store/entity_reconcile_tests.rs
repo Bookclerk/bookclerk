@@ -1,0 +1,323 @@
+use bookclerk_resolve as resolve;
+use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
+
+use super::*;
+use crate::entities::{contributors, entity_merges, series, works};
+use crate::test_support::{sqlite::memory, Profile};
+use crate::EntitiesJoined;
+
+/// A narrated book as `store` sells it.
+struct Sold {
+    /// The store's plugin key.
+    store: &'static str,
+    /// Its product id there.
+    product: &'static str,
+    /// Its title there.
+    title: &'static str,
+    /// Its authors, each with the store's id for them when it has one.
+    authors: &'static [(&'static str, &'static str)],
+    /// Who reads it.
+    narrators: &'static [&'static str],
+    /// Its series and its place there.
+    series: Option<(&'static str, &'static str)>,
+    /// How it is performed.
+    kind: resolve::ExpressionKind,
+}
+
+impl Default for Sold {
+    fn default() -> Self {
+        Self {
+            store: "audible",
+            product: "",
+            title: "",
+            authors: &[],
+            narrators: &[],
+            series: None,
+            kind: resolve::ExpressionKind::Narration,
+        }
+    }
+}
+
+/// Records what a store sells.
+async fn sold(store: &LibraryStore, book: Sold) -> String {
+    let credits = book
+        .authors
+        .iter()
+        .map(|(name, _)| ((*name).to_string(), resolve::CreditRole::Author, None))
+        .chain(
+            book.narrators
+                .iter()
+                .map(|name| ((*name).to_string(), resolve::CreditRole::Narrator, None)),
+        )
+        .collect();
+    let listing = resolve::Listing::from_draft(&resolve::ListingDraft {
+        plugin_key: book.store.into(),
+        marketplace: Some("us".into()),
+        product_id: book.product.into(),
+        work_kind: Some(resolve::WorkKind::Book),
+        expression_kind: Some(book.kind),
+        media_kind: Some(resolve::MediaKind::Audio),
+        language: Some("en".into()),
+        abridgement: Some(resolve::Abridgement::Unabridged),
+        title: book.title.into(),
+        credits,
+        series: book
+            .series
+            .map(|(name, place)| (name.to_string(), Some(place.to_string())))
+            .into_iter()
+            .collect(),
+        store_ids: book
+            .authors
+            .iter()
+            .filter(|(_, id)| !id.is_empty())
+            .map(|(name, id)| resolve::DraftStoreId {
+                kind: Some(resolve::StoreEntityKind::Contributor),
+                name: (*name).into(),
+                value: (*id).into(),
+            })
+            .collect(),
+        ..resolve::ListingDraft::default()
+    })
+    .unwrap();
+    let edition = store
+        .record_catalog_listing(&listing)
+        .await
+        .unwrap()
+        .listing
+        .edition_id;
+    store.work_of_edition(&edition).await.unwrap().unwrap()
+}
+
+/// How many rows people named `name` have.
+async fn people(store: &LibraryStore, name: &str) -> usize {
+    contributors::Entity::find()
+        .filter(contributors::Column::Name.eq(name))
+        .all(store.db())
+        .await
+        .unwrap()
+        .len()
+}
+
+/// Two parts of one GraphicAudio series credit one author, one cast and one
+/// `A Full Cast`, whom the store gives no ids.
+#[tokio::test]
+async fn one_series_at_one_store_has_one_author_and_one_cast() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        for (product, title, place) in [
+            ("GA1", "The Way of Kings (1 of 5)", "1"),
+            ("GA2", "Words of Radiance (2 of 5)", "2"),
+        ] {
+            sold(
+                &store,
+                Sold {
+                    store: "graphicaudio",
+                    product,
+                    title,
+                    authors: &[("Brandon Sanderson", "")],
+                    narrators: &["Danny Gavigan", "A Full Cast"],
+                    series: Some(("The Stormlight Archive", place)),
+                    kind: resolve::ExpressionKind::Dramatisation,
+                },
+            )
+            .await;
+        }
+        // A namesake with nothing in common, and a full cast elsewhere.
+        sold(
+            &store,
+            Sold {
+                store: "chirp",
+                product: "C1",
+                title: "Tax Law for Beginners",
+                authors: &[("Brandon Sanderson", "")],
+                narrators: &["A Full Cast"],
+                ..Sold::default()
+            },
+        )
+        .await;
+        assert_eq!(people(&store, "Brandon Sanderson").await, 3, "{name}");
+        let joined = store.reconcile_entities().await.unwrap();
+        assert_eq!(people(&store, "Brandon Sanderson").await, 2, "{name}");
+        assert_eq!(people(&store, "Danny Gavigan").await, 1, "{name}");
+        assert_eq!(people(&store, "A Full Cast").await, 1, "{name}");
+        assert_eq!(joined.series, 1, "{name}: one series of one author");
+        assert_eq!(joined.works, 0, "{name}");
+        assert_eq!(
+            series::Entity::find().all(store.db()).await.unwrap().len(),
+            1,
+            "{name}"
+        );
+        assert_eq!(
+            entity_merges::Entity::find()
+                .all(store.db())
+                .await
+                .unwrap()
+                .len(),
+            joined.total(),
+            "{name}: every retired id leads on"
+        );
+        assert_eq!(
+            store.reconcile_entities().await.unwrap(),
+            EntitiesJoined::default(),
+            "{name}: nothing is left to join"
+        );
+    }
+}
+
+/// A co-author shows that two rows are one person, unless the store lists
+/// them as two.
+#[tokio::test]
+async fn a_shared_co_author_joins_what_the_store_does_not_tell_apart() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        for (product, title, authors) in [
+            ("B1", "First", &[("Ann Lee", ""), ("Max Roe", "MAX")]),
+            ("B2", "Second", &[("Ann Lee", ""), ("Max Roe", "MAX")]),
+            ("B3", "Third", &[("Jo Fox", "JO1"), ("Max Roe", "MAX")]),
+            ("B4", "Fourth", &[("Jo Fox", "JO2"), ("Max Roe", "MAX")]),
+        ] {
+            sold(
+                &store,
+                Sold {
+                    product,
+                    title,
+                    authors,
+                    narrators: &["Kim Voice"],
+                    ..Sold::default()
+                },
+            )
+            .await;
+        }
+        store.reconcile_entities().await.unwrap();
+        assert_eq!(people(&store, "Ann Lee").await, 1, "{name}");
+        assert_eq!(people(&store, "Jo Fox").await, 2, "{name}");
+        assert_eq!(
+            people(&store, "Kim Voice").await,
+            1,
+            "{name}: one author was read by them all"
+        );
+    }
+}
+
+/// *Children of Ruin* from two stores that title it differently is one
+/// book; a box set, a part, a dramatisation and another book at its place
+/// stay what they are.
+#[tokio::test]
+async fn one_place_in_one_series_is_one_book_from_every_store() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let by = &[("Adrian Tchaikovsky", "")];
+        let at = |place| Some(("Children of Time", place));
+        let audible = sold(
+            &store,
+            Sold {
+                product: "A2",
+                title: "Children of Ruin: Children of Time, Book 2",
+                authors: by,
+                series: at("2"),
+                ..Sold::default()
+            },
+        )
+        .await;
+        // The book both stores title alike makes the author one.
+        for (shop, product) in [("audible", "A1"), ("chirp", "C1")] {
+            sold(
+                &store,
+                Sold {
+                    store: shop,
+                    product,
+                    title: "Children of Time",
+                    authors: by,
+                    series: at("1"),
+                    ..Sold::default()
+                },
+            )
+            .await;
+        }
+        let chirp = sold(
+            &store,
+            Sold {
+                store: "chirp",
+                product: "C2",
+                title: "Children of Ruin",
+                authors: by,
+                series: at("2"),
+                ..Sold::default()
+            },
+        )
+        .await;
+        assert_ne!(audible, chirp, "{name}: two titles, two works");
+        let mut apart = Vec::new();
+        for (product, title, kind) in [
+            (
+                "C3",
+                "Children of Time Box Set",
+                resolve::ExpressionKind::Narration,
+            ),
+            (
+                "C4",
+                "Children of Ruin, Part 1 of 2",
+                resolve::ExpressionKind::Narration,
+            ),
+            (
+                "C5",
+                "Children of Ruin [Dramatized Adaptation]",
+                resolve::ExpressionKind::Dramatisation,
+            ),
+            (
+                "C6",
+                "A Companion to Ruin",
+                resolve::ExpressionKind::Narration,
+            ),
+        ] {
+            apart.push(
+                sold(
+                    &store,
+                    Sold {
+                        store: "chirp",
+                        product,
+                        title,
+                        authors: by,
+                        series: at("2"),
+                        kind,
+                        ..Sold::default()
+                    },
+                )
+                .await,
+            );
+        }
+        let before = works::Entity::find().all(store.db()).await.unwrap().len();
+        let joined = store.reconcile_entities().await.unwrap();
+        assert_eq!(joined.works, 1, "{name}");
+        let after = works::Entity::find().all(store.db()).await.unwrap().len();
+        assert_eq!(after, before - 1, "{name}");
+        let now = store.current_work_id(&audible).await.unwrap().unwrap();
+        assert_eq!(
+            store.current_work_id(&chirp).await.unwrap().as_ref(),
+            Some(&now),
+            "{name}"
+        );
+        assert!(!apart.contains(&chirp), "{name}: four other works");
+        for work in &apart {
+            assert_eq!(
+                store.current_work_id(work).await.unwrap().as_ref(),
+                Some(work),
+                "{name}"
+            );
+        }
+        let recordings = store
+            .work_recordings(std::slice::from_ref(&now))
+            .await
+            .unwrap();
+        let listed: usize = recordings[&now].iter().map(|x| x.listing_ids.len()).sum();
+        assert!(listed >= 2, "{name}: both stores sell it");
+        assert_eq!(
+            store.reconcile_entities().await.unwrap(),
+            EntitiesJoined::default(),
+            "{name}"
+        );
+    }
+}

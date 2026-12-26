@@ -602,7 +602,8 @@ pub struct WorkRecord {
     pub title: String,
     /// The show a podcast episode belongs to.
     pub parent_work_id: Option<String>,
-    /// Names credited on the work itself (authors, …), in billing order.
+    /// Its authors, in billing order. Whoever adapted the work is credited
+    /// on it too and is not named here.
     pub credits: Vec<String>,
     /// Narrators credited on the work's expressions, each named once.
     pub narrators: Vec<String>,

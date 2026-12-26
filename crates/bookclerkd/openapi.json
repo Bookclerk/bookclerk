@@ -88930,15 +88930,13 @@
           },
           "held": {
             "type": "integer",
-            "format": "int64",
-            "description": "How many of its books the library holds.",
+            "description": "How many of its books the library holds, as the series' page counts\nthem.",
             "example": 7,
             "minimum": 0
           },
           "known": {
             "type": "integer",
-            "format": "int64",
-            "description": "How many books it is known to have.",
+            "description": "How many books it is known to have, as the series' page counts them.",
             "example": 9,
             "minimum": 0
           }
@@ -98724,7 +98722,8 @@
           "store",
           "tracks",
           "entries",
-          "held"
+          "held",
+          "books"
         ],
         "properties": {
           "id": {
@@ -98779,8 +98778,14 @@
           },
           "held": {
             "type": "integer",
-            "description": "How many of `entries` the library holds (in the shown track).",
+            "description": "How many of `books` the library holds (in the shown track).",
             "example": 4,
+            "minimum": 0
+          },
+          "books": {
+            "type": "integer",
+            "description": "How many books the series has in the shown track, of those the\ncaller may see. Two entries can be one book, and a box set or a book\nthat is not out yet is none, so it can be less than `entries` lists.\nThe library's statistics count the same way.",
+            "example": 9,
             "minimum": 0
           },
           "missing": {
@@ -98901,7 +98906,7 @@
           },
           "entries": {
             "type": "integer",
-            "description": "Entries with a recording of this kind, before the caller's scope.",
+            "description": "How many books the series has in this kind, before the caller's\nscope, counted as the page's `books`.",
             "example": 9,
             "minimum": 0
           },

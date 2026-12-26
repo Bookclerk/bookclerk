@@ -28,6 +28,8 @@ fn recording(track: RecordingTrack, held: bool, listings: &[&str]) -> WorkRecord
         track: Some(track),
         held,
         listing_ids: listings.iter().map(|l| (*l).to_string()).collect(),
+        title: None,
+        published_at: None,
     }
 }
 

@@ -4,7 +4,10 @@
 //! an ISBN is looked up by ISBN, and one without is searched by title and
 //! author. The answer fills what the edition lacks: its work's description,
 //! subjects and cover, its expression's language and its own cover, plus
-//! the work's Open Library id. Lookups are low-volume: each run asks at most
+//! the ids the record gives its work. An id another work of the library
+//! already has joins the two (see
+//! [`LibraryStore::add_work_identifier`]), which is how a translation comes
+//! to stand under the book it translates. Lookups are low-volume: each run asks at most
 //! [`MetadataEnrichOptions::max_requests`] times and pauses between asks, as
 //! Open Library's API guidelines ask (bulk data comes from their dumps).
 //!
@@ -21,8 +24,7 @@
 use std::time::Duration;
 
 use bookclerk_enrich::{
-    isbn_identifier, normalize_isbn, record_identifier, MetadataAnswer, MetadataProviders,
-    ProvidedRecord,
+    isbn_identifier, normalize_isbn, MetadataAnswer, MetadataProviders, ProvidedRecord,
 };
 use bookclerk_library::{EditionEnrichment, EnrichAttemptOutcome, EnrichCandidate, LibraryStore};
 use bookclerk_plugin_sdk::genre_labels::genre_labels_text;
@@ -357,39 +359,13 @@ async fn apply_record(
         return Ok(None);
     }
 
-    // The work's Open Library, catalog and source ids first: the edition is marked
-    // last, so a failed write leaves it unmarked and the next run asks again
-    // (#640).
-    if let Some(work_id) = &book.work_id {
-        for (scheme, stored) in [
-            (
-                IdentifierScheme::OpenLibraryWork,
-                bookclerk_resolve::IdentifierScheme::OpenLibraryWork,
-            ),
-            (
-                IdentifierScheme::CatalogWork,
-                bookclerk_resolve::IdentifierScheme::CatalogWork,
-            ),
-        ] {
-            if let Some(value) = record_identifier(record, scheme) {
-                library.add_work_identifier(work_id, stored, value).await?;
-            }
-        }
-        // Several sources may each name the work.
-        for id in &record.identifiers {
-            if id.scheme == IdentifierScheme::SourceWork {
-                library
-                    .add_work_identifier(
-                        work_id,
-                        bookclerk_resolve::IdentifierScheme::SourceWork,
-                        &id.value,
-                    )
-                    .await?;
-            }
-        }
-    }
+    // The work's ids and its authors' first: the edition is marked last, so a
+    // failed write leaves it unmarked and the next run asks again (#640).
+    //
     // The catalog's own ids for the work's authors, so the person's works
-    // join across stores by the catalog id as they do by a store's.
+    // join across stores by the catalog id as they do by a store's. They come
+    // before the work's ids: two works join only when they share an author,
+    // whose name a translation may spell another way.
     if let Some(work_id) = &book.work_id {
         let people: Vec<(String, String)> = record
             .credits
@@ -405,6 +381,31 @@ async fn apply_record(
         if !people.is_empty() {
             library
                 .attach_catalog_contributor_ids(work_id, &matched.provider, &people)
+                .await?;
+        }
+    }
+    // The work's Open Library, catalog and source ids. A record may carry
+    // several of one scheme: a translation names its own work and the
+    // original's, and several sources may each name the work.
+    if let Some(work_id) = &book.work_id {
+        let mut work_id = work_id.clone();
+        for id in &record.identifiers {
+            let scheme = match id.scheme {
+                IdentifierScheme::OpenLibraryWork => {
+                    bookclerk_resolve::IdentifierScheme::OpenLibraryWork
+                }
+                IdentifierScheme::CatalogWork => bookclerk_resolve::IdentifierScheme::CatalogWork,
+                IdentifierScheme::SourceWork => bookclerk_resolve::IdentifierScheme::SourceWork,
+                IdentifierScheme::Isbn
+                | IdentifierScheme::Asin
+                | IdentifierScheme::OpenLibraryEdition
+                | IdentifierScheme::HardcoverBook
+                | IdentifierScheme::HardcoverEdition
+                | IdentifierScheme::CatalogEdition
+                | IdentifierScheme::SourceEdition => continue,
+            };
+            work_id = library
+                .add_work_identifier(&work_id, scheme, &id.value)
                 .await?;
         }
     }
@@ -646,6 +647,54 @@ mod tests {
             ]
             .map(|(scheme, value)| (scheme.to_string(), value.to_string()))
         );
+    }
+
+    /// A translation's record names its own work and the original's: the
+    /// two titles become one work with both recordings, and the run goes on
+    /// filling the edition it started with.
+    #[tokio::test]
+    async fn a_translations_record_joins_the_original() {
+        let (store, uuids) = store_with(&[
+            ("p1", "Dune", Some("978-0-441-17271-9")),
+            ("p2", "Der Wüstenplanet", Some("978-3-453-31717-8")),
+        ])
+        .await;
+        let named = |title: &str, ids: &[&str]| MetadataRecord {
+            identifiers: ids
+                .iter()
+                .map(|value| Identifier {
+                    scheme: IdentifierScheme::CatalogWork,
+                    value: (*value).into(),
+                    marketplace: None,
+                })
+                .collect(),
+            ..ol_record(title)
+        };
+        let (original, translation) =
+            ("W06AFKFDX4VVWS5XJ6GN2T8YHQ3", "W06AFKFDX4VVWS5XJ6GN2T8YHQ4");
+        let providers = Fixed {
+            by_isbn: vec![
+                ("9780441172719".into(), named("Dune", &[original])),
+                (
+                    "9783453317178".into(),
+                    named("Der Wüstenplanet", &[translation, original]),
+                ),
+            ],
+            ..Fixed::default()
+        };
+        let n = enrich_books_from_metadata(&store, &providers, &opts(5))
+            .await
+            .unwrap();
+        assert_eq!(n, 2);
+        let (first, second) = (
+            filled(&store, &uuids[0]).await,
+            filled(&store, &uuids[1]).await,
+        );
+        assert_eq!(first.work_id, second.work_id, "one work");
+        assert_ne!(first.edition_id, second.edition_id, "two editions");
+        for book in [first, second] {
+            assert_eq!(book.enrich_source.as_deref(), Some("metadata:openlibrary"));
+        }
     }
 
     #[tokio::test]

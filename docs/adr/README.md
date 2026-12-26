@@ -159,8 +159,8 @@ a later change supersedes one, its **Status** says so.
   read diagnostics through a read-only MCP server, with untrusted report
   text kept apart and cleaned.
 - [Series and contributor identity](entity-identity.md): a series or a
-  person joins another record only through a store id or a work they
-  share, never by name alone, and a store id merges what names made.
+  person joins another record only through a store id, a work, a series or
+  a co-author they share, never by name alone.
 - [Store state syncs both ways](store-personal-state.md): a patron's
   position, finished mark, ratings and review sync with their store
   account through a three-way merge; reviews post only when asked.
