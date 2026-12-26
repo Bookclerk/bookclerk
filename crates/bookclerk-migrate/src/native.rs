@@ -1,7 +1,7 @@
 //! Native Bookclerk portable backup (`.tar.gz` archive).
 
 use std::fs::File;
-use std::io::{BufWriter, Read as _};
+use std::io::{BufWriter, Read as _, Seek as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -211,7 +211,7 @@ fn open_special_file(dest: &Path) -> Result<Option<File>> {
         return Ok(None);
     }
     let fail = |source: std::io::Error| err(format!("open {}: {source}", dest.display()));
-    let file = File::options()
+    let mut file = File::options()
         .write(true)
         .create(true)
         .truncate(false)
@@ -231,6 +231,9 @@ fn open_special_file(dest: &Path) -> Result<Option<File>> {
         ))
     })?;
     file.set_len(0).map_err(fail)?;
+    // On macOS the open file shares its position with the descriptor, which
+    // may have been written to before.
+    file.rewind().map_err(fail)?;
     Ok(Some(file))
 }
 

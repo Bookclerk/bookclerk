@@ -202,6 +202,10 @@ fn redact_basic_credentials(input: &str) -> String {
 /// password in it, everything up to the last `@` goes, since people don't
 /// escape the `/`, `?`, `#` or `@` in one.
 ///
+/// `name:1234/text@` is a password with a `/` in it or a port and a path. On
+/// a web address it is read as the path, where an `@` is common; anywhere
+/// else, such as on a database or a queue, as the password.
+///
 /// # Panics
 ///
 /// If the compiled regex is invalid (static pattern).
@@ -216,7 +220,13 @@ fn redact_url_userinfo(input: &str) -> String {
             .expect("URL password regex")
     });
     let input = with_password.replace_all(input, |caps: &regex::Captures| {
-        if crate::secret_registry::userinfo_password(&caps[2]).is_some() {
+        let is_web = ["http://", "https://", "ws://", "wss://"]
+            .iter()
+            .any(|scheme| caps[1].eq_ignore_ascii_case(scheme));
+        // An `@` after a `?` or a `#` is part of a query, as in
+        // `postgres://host:5432/db?application_name=a@b`.
+        let may_be_path = is_web || caps[2].contains(['?', '#', '[']);
+        if !may_be_path || crate::secret_registry::userinfo_password(&caps[2]).is_some() {
             format!("{}{REDACTED}@", &caps[1])
         } else {
             caps[0].to_owned()
@@ -743,6 +753,8 @@ mod tests {
             // Characters people should have escaped.
             ("amqp://a:p/s?s#x@host/", "amqp://[REDACTED]@host/"),
             ("amqp://a:p@s/s@host/", "amqp://[REDACTED]@host/"),
+            // It starts like a port, which a path would follow.
+            ("amqp://a:1234/secret@host/", "amqp://[REDACTED]@host/"),
         ] {
             assert_eq!(
                 redact_str(&format!("connect {url} failed")),
@@ -753,6 +765,8 @@ mod tests {
         for plain in [
             "GET https://host:8080/a?mail=x@example.com",
             "GET https://[::1]:8080/a?mail=x@example.com",
+            "GET https://registry:4873/@scope/package",
+            "open postgres://host:5432/db?application_name=a@b",
         ] {
             assert_eq!(redact_str(plain), plain);
         }
