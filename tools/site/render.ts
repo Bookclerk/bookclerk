@@ -265,6 +265,8 @@ export const NAV: NavSpec[] = [
       "adr/store-sign-in-from-apps",
       "adr/install-setup",
       "adr/ingress-plugins",
+      "adr/hosted-dashboard",
+      "adr/direct-connections",
       "adr/notifications",
       "adr/one-click-unsubscribe",
       "adr/drop-folders",
