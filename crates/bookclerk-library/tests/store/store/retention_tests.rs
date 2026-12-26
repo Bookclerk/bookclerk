@@ -89,7 +89,7 @@ async fn seed(db: &impl ConnectionTrait) {
                 at(-29)
             ),
             format!(
-                "INSERT INTO node_enrollment_links (link_id, token_hash, for_user_id, created_by, \
+                "INSERT INTO node_enrollment_links (link_id, invite_key, for_user_id, created_by, \
                  created_at, expires_at) VALUES \
                  ('l-old', 'lh-old', 1, 'op', '{t}', '{}'), \
                  ('l-recent', 'lh-recent', 1, 'op', '{t}', '{}')",
