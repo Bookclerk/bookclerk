@@ -17,12 +17,13 @@ CREATE TABLE fingerprint_folded (
 CREATE INDEX fingerprint_folded_digest ON fingerprint_folded (digest);
 
 -- Subjects the fold should examine. The intake queues a subject with each
--- witness it records, due at once (day 0), so the fold reads what changed
+-- witness it records and with each verdict on two of the subject's
+-- prints, due at once (day 0), so the fold reads what changed
 -- and never the whole witness table. The fold takes a subject off once
 -- nothing more can vest there, and sets one whose print waits on its
 -- keys' weights due the next day. `version` rises each time the subject
 -- is queued again: the fold changes a row only at the version it read, so
--- a witness recorded while it worked is not lost. Days are whole days
+-- a witness or verdict recorded while it worked is not lost. Days are whole days
 -- since the Unix epoch.
 CREATE TABLE fold_queue (
   subject TEXT PRIMARY KEY,

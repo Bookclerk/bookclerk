@@ -165,18 +165,25 @@ async function witnessed(db: D1Database, subjects: readonly string[]): Promise<W
  * @param db - The intake database.
  * @param digest - The print's digest.
  * @param subjects - The subjects the print may have joined.
- * @returns Digests of the other prints of those subjects that hold it.
+ * @returns The other prints of those subjects that hold it, by digest,
+ *   each with the subjects it shares with the print.
  */
 async function peers(
   db: D1Database,
   digest: string,
   subjects: readonly string[],
-): Promise<string[]> {
-  const others = new Set<string>();
-  for (const prints of (await witnessed(db, subjects)).values())
-    if (prints.has(digest)) for (const other of prints.keys()) others.add(other);
-  others.delete(digest);
-  return [...others];
+): Promise<Map<string, string[]>> {
+  const others = new Map<string, string[]>();
+  for (const [subject, prints] of await witnessed(db, subjects)) {
+    if (!prints.has(digest)) continue;
+    for (const other of prints.keys()) {
+      if (other === digest) continue;
+      const shared = others.get(other);
+      if (shared === undefined) others.set(other, [subject]);
+      else shared.push(subject);
+    }
+  }
+  return others;
 }
 
 /**
@@ -264,12 +271,13 @@ function witnessStatement(
 
 /**
  * The statement that queues a subject for the fold (fingerprint-fold.ts),
- * batched with each witness: the subject is due at once, and a subject
- * already queued gets a new version, so a fold that examined it before
- * this witness does not take it off the queue.
+ * batched with each witness and with each verdict on two of the subject's
+ * prints: the subject is due at once, and a subject already queued gets a
+ * new version, so a fold that examined it before this change does not take
+ * it off the queue.
  *
  * @param db - The intake database.
- * @param subject - The subject a witness is being recorded for.
+ * @param subject - The subject a witness or a verdict is being recorded for.
  * @param now - Current time, whole seconds since the Unix epoch.
  * @returns The bound statement.
  */
@@ -440,7 +448,7 @@ export async function answerOffers(
     // failed read is tried again when the print is next offered.
     const count = held.get(digest) ?? 0;
     await peers(db, digest, into)
-      .then((others) => compare(db, bucket, digest, count, load, others))
+      .then((others) => compare(db, bucket, digest, count, load, others, now))
       .catch(() => undefined);
   }
   return answers;
@@ -536,7 +544,7 @@ export async function takePrint(
   // The print is taken whether or not its verdicts can be reached now: a
   // failed read is tried again when the print is next offered.
   await peers(db, digest, open)
-    .then((others) => compare(db, bucket, digest, hashes.length, async () => hashes, others))
+    .then((others) => compare(db, bucket, digest, hashes.length, async () => hashes, others, now))
     .catch(() => undefined);
   return true;
 }
@@ -553,7 +561,12 @@ function ordered(a: string, b: string): [string, string] {
 }
 
 /**
- * Compares a print with others and records each verdict once.
+ * Compares a print with others and records each verdict once. A verdict
+ * can change which prints of a subject vest together, and it may be
+ * reached long after the witnesses it is about (a read that failed is
+ * tried again whenever the print is next offered), so each new verdict
+ * queues the subjects the two prints share for the fold, in one batch
+ * with it.
  *
  * @param db - The intake database.
  * @param bucket - The catalog bucket, holding the other prints.
@@ -561,7 +574,9 @@ function ordered(a: string, b: string): [string, string] {
  * @param count - Hashes in the print.
  * @param load - Reads the print's hashes, called at most once and only
  *   when a verdict needs them; undefined when they cannot be read.
- * @param others - Digests of the prints to compare it with.
+ * @param others - The prints to compare it with, by digest, each with the
+ *   subjects it shares with the print.
+ * @param now - Current time, whole seconds since the Unix epoch.
  */
 async function compare(
   db: D1Database,
@@ -569,9 +584,10 @@ async function compare(
   digest: string,
   count: number,
   load: () => Promise<Uint32Array | undefined>,
-  others: readonly string[],
+  others: ReadonlyMap<string, readonly string[]>,
+  now: number,
 ): Promise<void> {
-  if (others.length === 0) return;
+  if (others.size === 0) return;
   const done = new Set(
     (
       await db
@@ -583,7 +599,8 @@ async function compare(
   const writes: D1PreparedStatement[] = [];
   let hashes: Uint32Array | undefined;
   let loaded = false;
-  for (const other of others) {
+  const changed = new Set<string>();
+  for (const [other, shared] of others) {
     if (done.has(other)) continue;
     const row = await db
       .prepare("SELECT hashes FROM fingerprint_prints WHERE digest = ?")
@@ -610,7 +627,9 @@ async function compare(
         .prepare("INSERT OR IGNORE INTO fingerprint_comparisons (low, high, same) VALUES (?, ?, ?)")
         .bind(low, high, same ? 1 : 0),
     );
+    for (const subject of shared) changed.add(subject);
   }
+  for (const subject of changed) writes.push(queueStatement(db, subject, now));
   if (writes.length > 0) await db.batch(writes);
 }
 

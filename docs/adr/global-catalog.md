@@ -989,8 +989,8 @@ books and says nothing about which book a clip is from.
 2. Removes asks that lapsed more than an hour ago.
 3. Reads the queue of subjects that are due, 900 at a time, and applies
    the vesting rule to each. The intake queues a subject in the same
-   write as each witness, so a run reads what changed and never the whole
-   witness table.
+   write as each witness, and as each verdict on two of its prints, so a
+   run reads what changed and never the whole witness table.
 4. Reads each newly vested print from the inbox, checks its digest and
    copies it to `fingerprints/prints/`. A print it cannot read is left
    for a later run.
@@ -1006,12 +1006,13 @@ The pairs are recorded last, so a run that dies after the manifest is
 written publishes them again in the next layer rather than losing them. A
 print listed twice is one print to a reader.
 
-A queued subject carries a version that rises with each witness, and a
-run changes a subject's place only at the version it read, so a witness
-recorded while a run worked keeps the subject due. A subject with a print
-that has not vested 60 days after its last witness leaves the queue, so
-prints that will never be corroborated are not examined for ever; another
-witness queues it again.
+A queued subject carries a version that rises each time it is queued, and
+a run changes a subject's place only at the version it read, so a witness
+or a verdict recorded while a run worked keeps the subject due. A subject
+with a print that has not vested 60 days after it was last queued leaves
+the queue, so prints that will never be corroborated are not examined for
+ever; another witness queues it again, and so does a verdict reached late
+because a print could not be read when its witness was recorded.
 
 A print that vests for a second subject after it was indexed gets a row
 in a later layer with the new subject and no postings. Readers join a

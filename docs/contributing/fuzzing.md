@@ -3022,6 +3022,19 @@ The tests and corpora live in `tools/catalog/` (see the
     the same documents and yields the same sequence and layers, and
     `fingerprintManifestBytes` spells an accepted manifest so that it reads
     back the same.
+- **Published fingerprint files** (`readPrintPrefix`, `readPrintRow` and
+  `readPostings` in `fingerprint-files.ts`). They read a layer's prints
+  file and its postings files, Parquet files the fold wrote, back from the
+  bucket for every lookup and match.
+  - Test and corpus: `fingerprint-layer-files.fuzz.test.ts`,
+    `corpus/fingerprint_files/` (hex; two small files from the Worker's own
+    writers).
+  - Oracle: read whole, the seeds give exactly the rows they were written
+    from, which the test computes again by formula. With bytes changed, cut
+    or added, a reader may refuse the file by throwing, and whatever it
+    returns is still usable: digests of 32 bytes under the prefix asked
+    for, counts and positions in range, lists of subject strings, no more
+    postings than the limit and no more row groups than the budget.
 - **Clips to match** (`parseClip` in `prints.ts`). It reads the bytes of
   the clip a match request sends.
   - Test and corpus: `clips.fuzz.test.ts`, `corpus/clips/` (hex).
