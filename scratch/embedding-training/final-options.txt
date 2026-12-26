@@ -1,1 +1,1 @@
---wx 1 --drop data/drop-authors.json
+--wx 1 --wa 3 --wself 1 --drop data/drop-authors.json

@@ -111,7 +111,7 @@ for ep in range(a.epochs):
         idx = perm[i:i + a.bs]
         if a.group: idx = np.unique(idx)
         E = enc_batch([tr[j][0] for j in idx], a.maxlen); loss = a.wt * distil(E, target(TT, idx), a.tt)
-        if a.wself: loss = loss + a.wself * (1 - (E * V0[torch.from_numpy(idx).cuda()].float()).sum(1)).mean()
+        if a.wself: loss = loss + a.wself * (1 - (E * V0[torch.from_numpy(idx)].cuda().float()).sum(1)).mean()
         if a.wp:
             L = enc([tr[j][1] for j in idx], 64) @ E.T / 0.05; y = torch.arange(len(idx), device="cuda"); loss = loss + a.wp * (F.cross_entropy(L, y) + F.cross_entropy(L.T, y)) / 2
         opt.zero_grad(); loss.backward()

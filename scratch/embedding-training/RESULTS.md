@@ -332,6 +332,21 @@ series that no run trained on (nearest book of the same series):
 | pairs 1 | 60.4 | 63.0 |
 | and half of each batch in groups of four books by one author | 65.1 | 62.0 |
 | and an anchor (1) to stock Bekko on the book texts | 72.5 | 62.9 |
+| and both | 74.4 | 61.8 |
+
+The anchor on the book texts at three weights, with pairs 1 and anchor 3 on
+general text, 100,000 books (`screen3.sh`). The library columns are as above:
+
+| Weight | series | test, five-book | titles en→de, es, fr | same work en→es | Wikipedia en | library genre | library series | own book |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| stock Bekko | 79.8 | 43.1 | 77.6, 82.6, 78.5 | 98.4 | 30.2 | 28.4 | 95.4 | 49.2 |
+| 1 | 73.3 | 56.5 | 78.5, 84.9, 79.2 | 97.4 | 51.3 | 35.8 (33.2 to 38.5) | 93.1 (90.5 to 95.6) | 38.2 |
+| 3 | 77.8 | 55.5 | 78.8, 84.9, 79.9 | 98.3 | 49.1 | 34.3 (31.7 to 36.9) | 96.2 (94.1 to 98.2) | 42.0 |
+| 10 | 80.2 | 53.3 | 78.8, 84.7, 80.1 | 98.4 | 43.7 | 32.5 (29.9 to 35.1) | 95.9 (93.8 to 97.7) | 46.1 |
+
+**Weight 1 is chosen** for the last runs. Both cross-language measures are then
+within one point of stock or above it, with no loss on the five-book test and
+about two points lost on the Wikipedia genre test.
 
 Teachers with and without eight passages of 500 characters:
 
