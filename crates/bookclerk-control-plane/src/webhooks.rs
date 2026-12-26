@@ -26,6 +26,7 @@ use super::batch;
 use super::instances::PluginInstanceId;
 use crate::error::{LibraryError, Result};
 use crate::master_key::{require_master_key, seal_with_dek, unseal_with_dek};
+use crate::sealed_for::SealedFor;
 use crate::store::LibraryStore;
 
 /// Most requests one plugin instance may have waiting, across its webhooks.
@@ -216,12 +217,16 @@ pub async fn webhook_url_token(
         )
     };
     let dek = require_master_key(None)?;
+    let sealed_for = SealedFor::WebhookToken {
+        instance_id: instance_id.as_str(),
+        name,
+    };
     let reply = run(store, vec![select()], 1).await?;
     let row = if let Some(row) = batch::rows(&reply, 0).first() {
         row.clone()
     } else {
         let token = WebhookUrlToken::mint();
-        let (sealed, nonce) = seal_with_dek(token.as_str().as_bytes(), &dek)?;
+        let (sealed, nonce) = seal_with_dek(token.as_str().as_bytes(), &dek, &sealed_for)?;
         // Two nodes minting at once both insert-or-ignore; the select in
         // the same batch returns whichever token won.
         let reply = run(
@@ -252,7 +257,7 @@ pub async fn webhook_url_token(
     };
     let sealed = unb64(text_cell(&row, 0)?, "token")?;
     let nonce = unb64(text_cell(&row, 1)?, "token nonce")?;
-    let plain = unseal_with_dek(&sealed, &nonce, &dek)?;
+    let plain = unseal_with_dek(&sealed, &nonce, &dek, &sealed_for)?;
     bookclerk_config::register_sealed_secret(
         &format!("webhook\u{1f}{}\u{1f}{name}", instance_id.as_str()),
         bookclerk_config::SealedContent::Setting,

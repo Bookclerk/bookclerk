@@ -23,7 +23,7 @@ use crate::error::Result;
 /// The names a list shows for one work beside its page-index row.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkRowNames {
-    /// Narrators of the work's editions, by name.
+    /// Narrators of the recordings the library holds, by name.
     pub narrators: Vec<String>,
     /// Plugin keys of the storefronts the work is held through.
     pub sources: Vec<String>,

@@ -1138,7 +1138,7 @@ strings:
 
 | Binding | Wire field | Keys | Values |
 | --- | --- | --- | --- |
-| `HOST_ENV` | `Bindings.hostEnv` | The `[capabilities.host_env]` names | The value of `BOOKCLERK_PLUGIN_<ID>_<NAME>` on the host |
+| `HOST_ENV` | `Bindings.hostEnv` | The `[capabilities.host_env]` names | The value of `BOOKCLERK_PLUGIN_<ID>__<NAME>` on the host |
 | `HOST_FILES` | `Bindings.hostFiles` | The path as the manifest writes it, even when the operator points it elsewhere (a folder's files as `<folder>/<file>`) | The file's UTF-8 contents |
 
 ```ts
@@ -4168,7 +4168,10 @@ Workers database binding):
 - **PostgreSQL:** one database per binding (`pb_` plus 32 hex of the
   `(plugin, binding)` digest; 35 ≤ 63 characters), created on first use
   (`CREATEDB` required). This is a separate database, not a schema on the
-  library database, so plugin SQL can't see host tables.
+  library database, so plugin SQL can't see host tables. Every binding
+  opens with the library's own role; there is no role per plugin, so
+  operators should give Bookclerk
+  [a role without superuser rights](../server/database.md#the-postgresql-role).
 - **Third-party adapters:** advertise `DbCapabilities.pluginDatabases` and
   the backup flags they can actually provide (`consistentBackupRead`,
   `atomicUnitRestore`). The host opens plugin bindings through the active

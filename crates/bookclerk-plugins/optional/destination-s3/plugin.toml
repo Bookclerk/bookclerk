@@ -43,7 +43,7 @@ address_cidrs = ["169.254.169.254/32", "169.254.170.2/32"]
 
 # The AWS default credentials, read by the host and handed over read-only
 # once the operator approves them. Each variable comes from
-# BOOKCLERK_PLUGIN_S3_<NAME> on the host (never from <NAME> itself).
+# BOOKCLERK_PLUGIN_S3__<NAME> on the host (never from <NAME> itself).
 [capabilities.host_env]
 names = [
     "AWS_ACCESS_KEY_ID",

@@ -757,7 +757,7 @@ const STALE_WRITE: std::time::Duration = std::time::Duration::from_secs(24 * 60 
 
 /// The `written_at` before which an unfinished write is over
 /// ([`STALE_WRITE`]).
-fn stale_write_before() -> String {
+pub(super) fn stale_write_before() -> String {
     chrono::Duration::from_std(STALE_WRITE)
         .ok()
         .and_then(|age| chrono::Utc::now().checked_sub_signed(age))

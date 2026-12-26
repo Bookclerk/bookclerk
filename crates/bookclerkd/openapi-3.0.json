@@ -32993,8 +32993,8 @@
         "tags": [
           "Library"
         ],
-        "summary": "`POST /api/config/node-invites`: mint an enrollment link. Any user may\nmint one for themselves while branch enrollment is on; the operator or an\nOwner may mint for any active user.",
-        "description": "# Arguments\n\n* `caller` - Who is asking; decides whose links they may mint.\n* `body` - Owner, lifetime, and label of the new link.\n\n# Returns\n\n`{link, url}`; the secret appears once, in `url`.\n\n# Errors\n\nReturns 503 `node_api_pin_unavailable` in `self_signed` mode while the\ncertificate's SPKI pin cannot be read (nothing is minted), and an error\nresponse when the library refuses the mint.",
+        "summary": "`POST /api/config/node-invites`: mint an enrollment link. Any user may\nmint one for themselves while branch enrollment is on; the operator or an\nOwner may mint for any active user. A signed-in Owner or Administrator\nconfirms with a fresh second factor (`step_up`), as approving a branch\ndoes.",
+        "description": "# Arguments\n\n* `caller` - Who is asking; decides whose links they may mint.\n* `headers` - The request's headers, for the passkey check's origin.\n* `body` - Owner, lifetime, and label of the new link, and the\n  confirmation.\n\n# Returns\n\n`{link, url}`; the secret appears once, in `url`.\n\n# Errors\n\nReturns 503 `node_api_pin_unavailable` in `self_signed` mode while the\ncertificate's SPKI pin cannot be read (nothing is minted), 403 or 429\nwhen an Owner or Administrator is not confirmed, and an error response\nwhen the library refuses the mint.",
         "operationId": "post_node_invite",
         "requestBody": {
           "content": {
@@ -33075,7 +33075,7 @@
             }
           },
           "403": {
-            "description": "The user may not mint a link for that user, branch enrollment is off, the session has no user account (the standard error body), or the user must enroll a second factor first (`mfa_enrollment_required`). A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "description": "The user may not mint a link for that user, branch enrollment is off, an Owner or Administrator is not confirmed (`step_up_required`, `step_up_failed`, or `step_up_unavailable` with no second factor set up), the session has no user account (the standard error body), or the user must enroll a second factor first (`mfa_enrollment_required`). A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
             "content": {
               "application/json": {
                 "schema": {
@@ -33108,6 +33108,13 @@
                     "summary": "A member asked for another user's link.",
                     "value": {
                       "error": "only the operator or an Owner may mint an enrollment link for another user"
+                    }
+                  },
+                  "step_up_required": {
+                    "summary": "An Owner or Administrator sent no second factor.",
+                    "value": {
+                      "detail": "confirm with your authenticator app or a passkey to let this branch join",
+                      "error": "step_up_required"
                     }
                   }
                 }
@@ -33157,6 +33164,20 @@
                   "type": "string"
                 },
                 "example": "Failed to deserialize the JSON body into the target type: label: invalid type: integer `1`, expected a string at line 1 column 10"
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong second factors; wait a few minutes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                },
+                "example": {
+                  "detail": "too many wrong tries; wait a few minutes",
+                  "error": "step_up_locked"
+                }
               }
             }
           },
@@ -33683,7 +33704,7 @@
         "tags": [
           "Auth"
         ],
-        "summary": "`POST /api/auth/branch-consent`: approve or deny. Answers `{redirect}`,\nthe URL to send the browser to: the branch's callback with a code (or\n`error=access_denied`). Approving needs an active signed-in user, host\nenrollment on, and a connection the transport policy allows.",
+        "summary": "`POST /api/auth/branch-consent`: approve or deny. Answers `{redirect}`,\nthe URL to send the browser to: the branch's callback with a code (or\n`error=access_denied`). Approving needs an active signed-in user, host\nenrollment on, a connection the transport policy allows, and, for a shared\nbranch or any branch of an Owner or Administrator, a fresh confirmation.",
         "operationId": "post_branch_consent",
         "requestBody": {
           "content": {
@@ -33769,7 +33790,7 @@
             }
           },
           "403": {
-            "description": "The caller is not an active library user (`user_required`, `user_inactive`), this library is not accepting branches (`enrollment_disabled`), a shared branch join needs an Owner (`owner_required`) with a second factor (`step_up_unavailable`) that was confirmed (`step_up_required`) and passed (`step_up_failed`), the connection failed the transport policy (`transport_insecure`), the session has no user account (the standard error body), or the user must enroll a second factor first (`mfa_enrollment_required`). A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "description": "The caller is not an active library user (`user_required`, `user_inactive`), this library is not accepting branches (`enrollment_disabled`), a shared branch join needs an Owner (`owner_required`), and that join or any branch of an Owner or Administrator needs a way to confirm (`step_up_unavailable`) that was sent (`step_up_required`) and passed (`step_up_failed`), the connection failed the transport policy (`transport_insecure`), the session has no user account (the standard error body), or the user must enroll a second factor first (`mfa_enrollment_required`). A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
             "content": {
               "application/json": {
                 "schema": {
@@ -33807,9 +33828,9 @@
                     }
                   },
                   "step_up_required": {
-                    "summary": "The shared branch join was not confirmed with a second factor.",
+                    "summary": "The join was not confirmed.",
                     "value": {
-                      "detail": "confirm with your authenticator app or a passkey to let a shared branch join",
+                      "detail": "confirm with your authenticator app or a passkey to let this branch join",
                       "error": "step_up_required"
                     }
                   },
@@ -33899,14 +33920,14 @@
             }
           },
           "429": {
-            "description": "Too many wrong step-up codes; wait a few minutes (`step_up_locked`).",
+            "description": "Too many wrong step-up tries; wait a few minutes (`step_up_locked`).",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorDetail"
                 },
                 "example": {
-                  "detail": "too many wrong codes; wait a few minutes",
+                  "detail": "too many wrong tries; wait a few minutes",
                   "error": "step_up_locked"
                 }
               }
@@ -33990,7 +34011,7 @@
         "tags": [
           "Auth"
         ],
-        "summary": "`POST /api/auth/branch-consent/step-up`: starts a passkey step-up for a\nshared branch consent (an Owner with a passkey). Answers the WebAuthn request\noptions with a `challenge_id` to send back in the consent's `step_up`.",
+        "summary": "`POST /api/auth/branch-consent/step-up`: starts a passkey step-up for a\nbranch or shared branch consent, or for making a branch invite (an Owner\nor Administrator with a passkey). Answers the WebAuthn request options\nwith a `challenge_id` to send back in the request's `step_up`.",
         "operationId": "post_branch_consent_step_up",
         "responses": {
           "200": {
@@ -34033,7 +34054,7 @@
             }
           },
           "403": {
-            "description": "The caller is not an active library user (`user_required`, `user_inactive`), not an Owner (`owner_required`), the session has no user account (the standard error body), or the user must enroll a second factor first (`mfa_enrollment_required`). A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "description": "The caller is not an active library user (`user_required`, `user_inactive`), neither an Owner nor an Administrator, whose branch needs no confirmation (`step_up_not_needed`), the session has no user account (the standard error body), or the user must enroll a second factor first (`mfa_enrollment_required`). A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
             "content": {
               "application/json": {
                 "schema": {
@@ -34056,11 +34077,11 @@
                       "status": 403
                     }
                   },
-                  "owner_required": {
-                    "summary": "Only an Owner can let a shared branch join.",
+                  "step_up_not_needed": {
+                    "summary": "The user's branch needs no confirmation.",
                     "value": {
-                      "detail": "only an Owner of this library can let a shared branch join",
-                      "error": "owner_required"
+                      "detail": "only an Owner's or Administrator's branch needs this confirmation",
+                      "error": "step_up_not_needed"
                     }
                   },
                   "user_inactive": {
@@ -69420,6 +69441,29 @@
               }
             }
           },
+          "429": {
+            "description": "The card already holds 8 clerk sockets, or its person's cards 32 together (`too_many_clerk_sockets`); retry after `Retry-After` seconds, once one has closed.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "too_many_clerk_sockets"
+                }
+              }
+            }
+          },
           "503": {
             "description": "The card could not be checked yet (`session_check_unavailable`), or too many clerk sockets are open (`clerk_sockets_busy`); retry after `Retry-After` seconds.",
             "headers": {
@@ -75403,7 +75447,7 @@
                 "nullable": true
               },
               "step_up": {
-                "description": "The fresh second factor a shared branch needs.",
+                "description": "The fresh confirmation that a shared branch, and any branch of an\nOwner or Administrator, needs.",
                 "oneOf": [
                   {
                     "type": "object",
@@ -75481,6 +75525,7 @@
           "library_name",
           "branch_name",
           "redirect_origin",
+          "redirect_loopback",
           "enrollment",
           "user",
           "connection",
@@ -75502,6 +75547,11 @@
             "description": "Origin of the branch's redirect URI, for the page to name.",
             "example": "http://127.0.0.1:8787"
           },
+          "redirect_loopback": {
+            "type": "boolean",
+            "description": "True when that origin is the person's own computer (a loopback\naddress). Any other origin receives the approval over the network,\nso the page asks the person to check it.",
+            "example": true
+          },
           "enrollment": {
             "type": "boolean",
             "description": "Whether this library lets new branches join right now.",
@@ -75514,6 +75564,17 @@
               }
             ],
             "description": "The signed-in user the branch would belong to."
+          },
+          "branch_step_up": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StepUpMethod"
+            },
+            "description": "What approving it as a branch must be confirmed with. `null` when\nthe branch may run only the user's own work, which needs no\nconfirmation. An Owner's or Administrator's branch is trusted with\nevery patron's work, so it lists the second factors the user can\nconfirm with. Empty when they have none and must set one up first.",
+            "example": [
+              "totp"
+            ],
+            "nullable": true
           },
           "connection": {
             "allOf": [
@@ -83399,6 +83460,7 @@
           "notify_send",
           "chapter_align",
           "file_probe",
+          "file_fingerprint",
           "edition_lookup",
           "passage_lookup",
           "person_lookup",
@@ -87199,6 +87261,18 @@
               "$ref": "#/components/schemas/EnrollmentLinkView"
             },
             "description": "The links the caller may see, newest first."
+          },
+          "step_up": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StepUpMethod"
+            },
+            "description": "How the caller can confirm making a link: empty for an Owner or\nAdministrator who must set up a second factor first, `null` when\nnothing is asked.",
+            "example": [
+              "totp",
+              "passkey"
+            ],
+            "nullable": true
           }
         }
       },
@@ -89914,7 +89988,7 @@
           "step_up": {
             "type": "array",
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/StepUpMethod"
             },
             "description": "The second factors the Owner can step up with (`totp`, `passkey`).",
             "example": [
@@ -96409,6 +96483,68 @@
             "type": "string",
             "description": "Label shown in listings.",
             "example": "Study Mac mini"
+          },
+          "step_up": {
+            "description": "The fresh second factor an Owner or Administrator confirms with.",
+            "oneOf": [
+              {
+                "type": "object",
+                "description": "A current authenticator code.",
+                "required": [
+                  "code",
+                  "method"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "description": "Six digits.",
+                    "example": "492817"
+                  },
+                  "method": {
+                    "type": "string",
+                    "enum": [
+                      "totp"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "description": "A user-verified passkey assertion for a challenge from\n`POST /api/auth/branch-consent/step-up`.",
+                "required": [
+                  "challenge_id",
+                  "credential",
+                  "method"
+                ],
+                "properties": {
+                  "challenge_id": {
+                    "type": "string",
+                    "description": "The challenge id.",
+                    "example": "6d2f0c1e-8a4b-4f3d-9e7c-5b1a2c3d4e5f"
+                  },
+                  "credential": {
+                    "description": "W3C PublicKeyCredential as the browser serializes it: a registration attestation (`response.attestationObject`) or an authentication assertion (`response.authenticatorData`, `signature`, `userHandle`), binary fields base64url-encoded.",
+                    "example": {
+                      "extensions": {},
+                      "id": "pQECAyYgASFYIE",
+                      "rawId": "pQECAyYgASFYIE",
+                      "response": {
+                        "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YViU",
+                        "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiazl1MlhvM2NaMVFwN21UNHZXOHlBMmJDNWRFNmZHN2hJOGpLOWxNMG5PMSIsIm9yaWdpbiI6Imh0dHBzOi8vYm9va3MuZXhhbXBsZS5jb20ifQ"
+                      },
+                      "type": "public-key"
+                    }
+                  },
+                  "method": {
+                    "type": "string",
+                    "enum": [
+                      "passkey"
+                    ]
+                  }
+                }
+              }
+            ],
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -100180,7 +100316,7 @@
                 "items": {
                   "type": "string"
                 },
-                "description": "Narrators of the work's editions, by name.",
+                "description": "Narrators of the recordings the library holds, by name.",
                 "example": [
                   "George Guidall"
                 ]
@@ -102825,7 +102961,15 @@
             }
           }
         ],
-        "description": "A fresh second factor for a shared branch consent. `Debug` prints no code."
+        "description": "The fresh proof that confirms a branch. `Debug` prints no code."
+      },
+      "StepUpMethod": {
+        "type": "string",
+        "description": "A way to confirm a branch consent is really the signed-in user's.",
+        "enum": [
+          "totp",
+          "passkey"
+        ]
       },
       "StorageFeedState": {
         "type": "string",
@@ -107055,7 +107199,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Narrators of the work's editions, by name.",
+            "description": "Narrators of the recordings the library holds, by name.",
             "example": [
               "George Guidall"
             ]
