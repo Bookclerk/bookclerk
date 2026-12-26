@@ -30,7 +30,7 @@ fn upload(status: &str, body: &str) -> (Output, usize) {
         body.len()
     );
     // Counts reports until a request for `/stop`.
-    let collector = std::thread::spawn(move || {
+    let collector = bookclerk_config::task::thread(move || {
         let mut reports = 0;
         loop {
             let (stream, _) = listener.accept().unwrap();
