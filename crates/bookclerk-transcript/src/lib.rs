@@ -15,7 +15,7 @@
 //!   carry;
 //! - [`check`] says when a stretch's text looks wrong and should be made
 //!   again;
-//! - [`file`] is the transcript as it is stored beside the audio.
+//! - [`mod@file`] is the transcript as it is stored beside the audio.
 //!
 //! Nothing here parses audio: the samples come from the confined media
 //! worker.

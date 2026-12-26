@@ -132,7 +132,7 @@ pub fn frame_levels(samples: &[i16]) -> Vec<u32> {
 /// The loudness at or below which a frame counts as a pause, judged from
 /// the frames themselves: a little above the quiet tenth of them, on the
 /// way to the loud tenth, at most half the loud tenth and never under the
-/// [`SILENCE_FLOOR`].
+/// `SILENCE_FLOOR`.
 #[must_use]
 pub fn pause_level(levels: &[u32]) -> u32 {
     if levels.is_empty() {
