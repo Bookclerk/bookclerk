@@ -12,7 +12,9 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use bookclerk_discover::{Recommendation, TitleMetaQuery, TitleRatings};
-use bookclerk_library::ListedProduct;
+use bookclerk_library::{
+    CatalogListing, CatalogListingRecord, LibraryStore, ListedProduct, WorkScope,
+};
 use serde::Serialize;
 
 use crate::api::AppState;
@@ -90,7 +92,7 @@ async fn answer(
 ///
 /// The 500 answer when the library cannot be read.
 async fn is_recording_held(
-    library: &bookclerk_library::LibraryStore,
+    library: &LibraryStore,
     work: &str,
     listing: &str,
     route: &str,
@@ -120,11 +122,7 @@ async fn is_recording_held(
 /// # Errors
 ///
 /// The 500 answer when the library cannot be read.
-async fn is_held(
-    library: &bookclerk_library::LibraryStore,
-    work: &str,
-    route: &str,
-) -> Result<bool, WorksError> {
+async fn is_held(library: &LibraryStore, work: &str, route: &str) -> Result<bool, WorksError> {
     Ok(!library
         .held_works_among(&[work.to_string()], None)
         .await
@@ -175,7 +173,9 @@ pub(crate) async fn get_work_card(
 
 /// Reads one store's product as a book: from the shared listing pool, with
 /// the other stores' prices for the same recording, or, for a product the
-/// pool does not have, from the store itself.
+/// pool does not have, from the store itself. The store's answer then joins
+/// the pool, so the card names a work whose authors, narrators and series
+/// have pages.
 #[utoipa::path(
     get,
     path = "/api/store-books/{store}/{product_id}",
@@ -220,41 +220,102 @@ pub(crate) async fn get_store_book(
         .map_err(|e| read_failed(ROUTE, &e))?
         .remove(&product);
     if let Some(listing) = pooled {
-        let card = bookclerk_discover::recording_card(
-            &library,
-            &listing,
-            &storefront_ids(&state).await,
-            chrono::Utc::now(),
-        )
-        .await
-        .map_err(|e| cards_failed(ROUTE, &e))?;
-        if let Some((card, work)) = card.and_then(|c| c.work_id.clone().map(|w| (c, w))) {
-            let held = is_held(&library, &work, ROUTE).await?;
-            let recording_held =
-                held && is_recording_held(&library, &work, &listing.id, ROUTE).await?;
-            if let Some(scope) = scope.as_ref() {
-                let visible = if held {
-                    work_visible(&state, &library, &[work], scope, ROUTE).await?
-                } else {
-                    scope.admits_unheld(&card.unheld_item())
-                };
-                if !visible {
-                    return Err(not_found());
-                }
-            }
-            return Ok(answer(&state, &headers, (held, recording_held), card).await);
+        let stored = stored_book(&state, &library, &headers, scope.as_ref(), &listing, ROUTE);
+        if let Some(book) = stored.await? {
+            return Ok(book);
         }
     }
     let deployed = deployed.ok_or_else(not_found)?;
-    let card = bookclerk_discover::store_product_card(&*deployed, product_id, DEFAULT_REGION)
+    let found = bookclerk_discover::store_product_card(&*deployed, product_id, DEFAULT_REGION)
         .await
-        .filter(|card| {
+        .filter(|found| {
             scope
                 .as_ref()
-                .is_none_or(|s| s.admits_unheld(&card.unheld_item()))
+                .is_none_or(|s| s.admits_unheld(&found.card.unheld_item()))
         })
         .ok_or_else(not_found)?;
-    Ok(answer(&state, &headers, (false, false), card).await)
+    // Kept, the book has a work, whose authors, narrators and series have
+    // pages for the book's page to link.
+    if let Some(listing) = pool_product(&library, &found.listing).await {
+        let stored = stored_book(&state, &library, &headers, scope.as_ref(), &listing, ROUTE);
+        if let Some(book) = stored.await? {
+            return Ok(book);
+        }
+    }
+    Ok(answer(&state, &headers, (false, false), found.card).await)
+}
+
+/// The answer for a listing the shared pool holds: its recording's card,
+/// with every store's price for it.
+///
+/// # Returns
+///
+/// `None` when the listing belongs to no work.
+///
+/// # Errors
+///
+/// The 404 answer when the caller's `scope` hides the book, the 500 answer
+/// when the library cannot be read.
+async fn stored_book(
+    state: &AppState,
+    library: &LibraryStore,
+    headers: &HeaderMap,
+    scope: Option<&WorkScope>,
+    listing: &CatalogListingRecord,
+    route: &str,
+) -> Result<Option<Json<StoreBookJson>>, WorksError> {
+    let card = bookclerk_discover::recording_card(
+        library,
+        listing,
+        &storefront_ids(state).await,
+        chrono::Utc::now(),
+    )
+    .await
+    .map_err(|e| cards_failed(route, &e))?;
+    let Some((card, work)) = card.and_then(|c| c.work_id.clone().map(|w| (c, w))) else {
+        return Ok(None);
+    };
+    let held = is_held(library, &work, route).await?;
+    let recording_held = held && is_recording_held(library, &work, &listing.id, route).await?;
+    if let Some(scope) = scope {
+        let visible = if held {
+            work_visible(state, library, &[work], scope, route).await?
+        } else {
+            scope.admits_unheld(&card.unheld_item())
+        };
+        if !visible {
+            return Err(not_found());
+        }
+    }
+    Ok(Some(
+        answer(state, headers, (held, recording_held), card).await,
+    ))
+}
+
+/// Records what a store said about one product in the shared listing pool.
+///
+/// # Returns
+///
+/// The stored listing, or `None` when it could not be stored (logged): the
+/// page then shows the store's answer alone.
+async fn pool_product(
+    library: &LibraryStore,
+    listing: &CatalogListing,
+) -> Option<CatalogListingRecord> {
+    let stored = async {
+        let recorded = library
+            .record_catalog_listings(std::slice::from_ref(listing))
+            .await?;
+        let ids: Vec<String> = recorded.ids.into_iter().flatten().collect();
+        library.catalog_listings(&ids).await
+    };
+    match stored.await {
+        Ok(records) => records.into_iter().next(),
+        Err(err) => {
+            tracing::warn!(error = %err, "could not store a book page's store product");
+            None
+        }
+    }
 }
 
 /// Reads how each store and book site rates a title.

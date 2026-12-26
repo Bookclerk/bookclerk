@@ -88,6 +88,7 @@ pub use embed::{
 };
 pub use entity_pages::{
     listing_cards, missing_price, recording_card, store_product_card, work_cards, MissingPrice,
+    StoreProduct,
 };
 pub use error::DiscoverError;
 pub use genre_concepts::{genre_concepts_json, genre_concepts_of_text, GenreConcept, GenreFacet};

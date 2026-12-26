@@ -267,6 +267,22 @@ export function storeSearchFromHandoff(handoff: DiscoverSearchHandoff): StoreSea
 }
 
 /**
+ * A search of the stores for one person's books. Their page lists only the
+ * books already known here, and few stores list a person's books whole.
+ *
+ * @param kind - Whether they are looked for as an author or a narrator.
+ * @param name - Their name.
+ * @returns The search, kept to the books that credit them.
+ */
+export function personSearch(kind: "authors" | "narrators", name: string): StoreSearchAddress {
+  return {
+    ...newStoreSearch(name),
+    field: kind === "authors" ? "author" : "narrator",
+    [kind]: [name],
+  };
+}
+
+/**
  * The same search for other text: the order, language, stores and other
  * general filters stay, and the names picked from the last results go.
  *

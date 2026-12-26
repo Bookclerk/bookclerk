@@ -5,7 +5,7 @@
  * @module
  */
 import { createContext, useContext, useEffect } from "react";
-import type { WorkSummary } from "@/lib/api";
+import type { TasteRadarExample, WorkSummary } from "@/lib/api";
 import { pathForBook, type BookRoute, type BookSeed } from "@/lib/bookRoute";
 import type { CatalogTitle } from "@/lib/catalogTitle";
 import { useLatest } from "@/lib/hooks";
@@ -61,6 +61,25 @@ export function titleFromWork(
     length_minutes: work.length_minutes ?? null,
     library_work_id: work.id,
   };
+}
+
+/**
+ * One of a taste radar's nearest books as the title its book page starts
+ * from. Only a held one names a library work: a wish is for a book the
+ * library does not have.
+ *
+ * @param example - The book, as the radar lists it.
+ * @returns The title.
+ */
+export function titleFromExample(example: TasteRadarExample): CatalogTitle {
+  const title = titleFromWork({
+    id: example.work_id,
+    title: example.title,
+    cover_path: example.cover_path ?? null,
+  });
+  return example.held
+    ? title
+    : { ...title, library_work_id: undefined, catalog_work_id: example.work_id };
 }
 
 /** What a book page can change that other pages show. */

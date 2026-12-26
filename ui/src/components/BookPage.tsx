@@ -30,7 +30,7 @@ import {
   type WorkEntities,
 } from "@/lib/api";
 import { storeLinksOf, storeOffers } from "@/lib/bookDetail";
-import { titleFromWork, useOpenBook } from "@/lib/bookNav";
+import { titleFromExample, titleFromWork, useOpenBook } from "@/lib/bookNav";
 import type { SourceRating } from "@/lib/bookPage";
 import { combineRatings, ratersOf } from "@/lib/bookRatings";
 import type { BookRoute, BookSeed } from "@/lib/bookRoute";
@@ -146,6 +146,7 @@ function BookBody({
 } & Pick<BookPageProps, "role" | "library" | "onSearch">) {
   const openBook = useOpenBook();
   const { work, names } = data;
+  const link = { names, namesBusy: data.namesBusy, onSearch };
   const state = useOwnState(work?.id ?? "", work?.state ?? null, data.setOwnState);
   const own = work && detail.can_edit_state ? state : null;
   const manifest = useBookListening(work, library.canListen);
@@ -175,7 +176,7 @@ function BookBody({
       <BookHero
         detail={detail}
         work={work}
-        names={names}
+        {...link}
         rating={combineRatings(raters)}
         own={own}
         manifest={manifest}
@@ -196,7 +197,6 @@ function BookBody({
         busy={data.busy}
         problem={data.problem ?? own?.failed ?? null}
         onProblem={data.setProblem}
-        onSearch={onSearch}
         back={back}
       />
       <div className="space-y-10 px-4 pb-12 pt-2 sm:px-5 lg:px-8">
@@ -235,16 +235,7 @@ function BookBody({
               genres={detail.categories}
               description={detail.description}
               onOpenWork={(near) =>
-                openBook(
-                  { work: near.work_id },
-                  {
-                    title: titleFromWork({
-                      id: near.work_id,
-                      title: near.title,
-                      cover_path: near.cover_path ?? null,
-                    }),
-                  },
-                )
+                openBook({ work: near.work_id }, { title: titleFromExample(near) })
               }
             />
             {own ? <BookTags own={own} /> : null}
@@ -255,7 +246,7 @@ function BookBody({
               <h2 id="book-details" className="font-display text-2xl font-semibold">
                 Details
               </h2>
-              <BookFacts detail={detail} names={names} onSearch={onSearch} />
+              <BookFacts detail={detail} {...link} />
             </section>
             {keeper && work ? (
               <LibrarianTools work={work} onChanged={() => void data.reload()} />

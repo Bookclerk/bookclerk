@@ -1,9 +1,11 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { GenreFacet, StoreGenres, WorkEntities, WorkGenre } from "@/lib/api";
 import { splitGenres, splitMetaList, storeLabel } from "@/lib/catalogTitle";
 import { useOpenEntity } from "@/lib/entityNav";
 import { formatDate, formatDuration } from "@/lib/libraryFilters";
+import { useLatest } from "@/lib/hooks";
 import { inAppClick } from "@/lib/links";
+import { namedEntity } from "@/lib/entityNames";
 import { languageName } from "@/lib/recording";
 import { pathForEntity, type EntityRoute } from "@/lib/routes";
 import type { TitleDetail } from "@/lib/titleDetail";
@@ -28,31 +30,48 @@ function entityRouteFor(
   value: string,
 ): EntityRoute | null {
   if (!names || kind === "genres") return null;
-  const key = value.trim().toLowerCase();
-  const found = names[kind].find((e) => e.name.trim().toLowerCase() === key);
+  const found = namedEntity(names[kind], value);
   return found ? { kind, id: found.id } : null;
+}
+
+/** How the names of a book open their pages. */
+export interface NameLinks {
+  /** The names the library has pages for, once read. */
+  names: WorkEntities | null;
+  /** Whether they are still being read. */
+  namesBusy: boolean;
+  /** Opens a search for a name without a page. */
+  onSearch: MetaSearch;
 }
 
 /**
  * One author, narrator or series name: a link to its page when the library
- * has one, else a search for it.
+ * has one, else a search for it. Pressed while the names are still being
+ * read, it opens whichever it turns out to be.
  *
- * @param props - What the name is, the names the library has pages for, and
- *   the search.
+ * @param props - What the name is, and how names open.
  */
 export function NameLink({
   kind,
   value,
   names,
+  namesBusy,
   onSearch,
-}: {
+}: NameLinks & {
   kind: MetaSearchKind;
   value: string;
-  names: WorkEntities | null;
-  onSearch: MetaSearch;
 }) {
   const open = useOpenEntity();
   const route = entityRouteFor(names, kind, value);
+  const [pressed, setPressed] = useState(false);
+  const follow = useLatest(() => {
+    setPressed(false);
+    if (route) open(route);
+    else onSearch(kind, value);
+  });
+  useEffect(() => {
+    if (pressed && !namesBusy) follow.current();
+  }, [pressed, namesBusy, follow]);
   const look =
     "rounded-sm text-left font-semibold text-teal-text hover:underline focus-visible:outline-2 focus-visible:outline-teal";
   return route ? (
@@ -60,7 +79,12 @@ export function NameLink({
       {value}
     </a>
   ) : (
-    <button type="button" className={look} onClick={() => onSearch(kind, value)}>
+    <button
+      type="button"
+      className={look}
+      aria-busy={pressed || undefined}
+      onClick={() => setPressed(true)}
+    >
       {value}
     </button>
   );
@@ -74,11 +98,9 @@ export function NameLink({
 export function NameList({
   raw,
   ...link
-}: {
+}: NameLinks & {
   raw: string | null | undefined;
   kind: MetaSearchKind;
-  names: WorkEntities | null;
-  onSearch: MetaSearch;
 }) {
   return splitMetaList(raw).map((name, i) => (
     <span key={name}>
@@ -233,14 +255,10 @@ function GenreTagsRow({
  */
 export function BookFacts({
   detail,
-  names,
-  onSearch,
-}: {
+  ...link
+}: NameLinks & {
   detail: TitleDetail;
-  names: WorkEntities | null;
-  onSearch: MetaSearch;
 }) {
-  const link = { names, onSearch };
   const series = detail.series?.trim();
   const index = detail.series_index?.trim();
   const has = (raw: string | null | undefined) => splitMetaList(raw).length > 0;
@@ -273,7 +291,7 @@ export function BookFacts({
         concepts={detail.genre_concepts}
         stores={detail.store_genres}
         rawSource={detail.source ?? detail.sources?.[0] ?? null}
-        onSearch={onSearch}
+        onSearch={link.onSearch}
       />
       <Fact label={(detail.languages?.length ?? 0) > 1 ? "Languages" : "Language"}>
         {detail.languages?.length

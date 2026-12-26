@@ -4096,6 +4096,90 @@ test("a search result beside another held edition opens its own recording", asyn
   await expect(main.getByRole("button", { name: "Add to shelf" })).toBeVisible();
 });
 
+test("a store search's names open their pages once the store's record is read", async ({
+  page,
+}) => {
+  await serveSamples(page, "owner");
+  const found = answer("owner", "GET", "/api/discover/search")!.json as { items: object[] };
+  const sample = answer("owner", "GET", "/api/store-books/echo/p-sign")!.json as { card: object };
+  const hit = {
+    ...found.items[0],
+    title: "A new voyage",
+    authors: "A.B. Newcomer",
+    narrators: "Theo Marsh",
+    in_library: null,
+    library_work_id: null,
+    work_id: null,
+    store_editions: [{ source: "echo", product_id: "p-new" }],
+  };
+  await page.route(/\/api\/discover\/search\?/, (route) =>
+    route.fulfill({ json: { ...found, items: [hit] } }),
+  );
+  let answerStore = () => {};
+  const asked = new Promise<void>((resolve) => (answerStore = resolve));
+  await page.route("**/api/store-books/echo/p-new", async (route) => {
+    await asked;
+    const card = { ...sample.card, ...hit, work_id: "w-new" };
+    await route.fulfill({ json: { held: false, recording_held: false, card } });
+  });
+  await page.route("**/api/works/w-new/entities", (route) =>
+    route.fulfill({
+      json: {
+        series: [],
+        authors: [{ id: "ctb-new", name: "A. B. Newcomer" }],
+        narrators: [{ id: "ctb-theo-marsh", name: "Theo Marsh" }],
+      },
+    }),
+  );
+  await page.goto(APP_ORIGIN + "/discover");
+  const search = page.getByRole("combobox", { name: "Search store catalogs" });
+  await search.fill("voyage");
+  await search.press("Enter");
+  await page.getByText("A new voyage").first().click();
+  const main = page.getByRole("main", { name: "A new voyage" });
+  // Pressed before the store answered, the name waits for its page.
+  await main.getByRole("button", { name: "Theo Marsh" }).first().click();
+  await expect(page).toHaveURL(/\/books\/echo\/p-new$/);
+  answerStore();
+  await expect(page).toHaveURL(/\/narrators\/ctb-theo-marsh$/);
+  // The page still leads to everything the stores have.
+  await page.getByRole("link", { name: "Search the stores for more read by Theo Marsh" }).click();
+  await expect(page).toHaveURL(/\/discover\?q=Theo\+Marsh&field=narrator&narrator=Theo\+Marsh$/);
+  await page.goBack();
+  await page.goBack();
+  await expect(main.getByRole("link", { name: "A.B. Newcomer" }).first()).toHaveAttribute(
+    "href",
+    "/authors/ctb-new",
+  );
+});
+
+test("a wish on the taste radar shows its cover and opens its page", async ({ page }) => {
+  await serveSamples(page, "owner");
+  type Radar = { axes: { examples: object[] }[] };
+  const radar = answer("owner", "POST", "/api/discover/taste/radar")!.json as Radar;
+  const card = answer("owner", "GET", "/api/works/w-s0/card")!.json as {
+    card: { cover_path: string };
+  };
+  const wish = {
+    work_id: "w-s0",
+    title: "Middlemarch",
+    cover_path: card.card.cover_path,
+    held: false,
+    evidence: ["wished"],
+  };
+  const axes = radar.axes.map((axis) => ({ ...axis, examples: [wish] }));
+  await page.route("**/api/discover/taste/radar", (route) =>
+    route.fulfill({ json: { ...radar, axes } }),
+  );
+  await page.goto(APP_ORIGIN + "/books/w-hound");
+  const taste = page.getByRole("region", { name: "How it fits your taste" });
+  const book = taste.getByRole("button", { name: "Middlemarch", exact: true });
+  await expect(book.locator("img")).toHaveAttribute("src", new RegExp("^/"));
+  await book.click();
+  await expect(page).toHaveURL(/\/books\/w-s0$/);
+  await expect(page.getByRole("heading", { name: "Middlemarch", level: 1 })).toBeVisible();
+});
+
 test("a book's chapters are those of the edition that plays", async ({ page }) => {
   await serveSamples(page, "owner");
   type Detail = { editions: { id: string }[] };
