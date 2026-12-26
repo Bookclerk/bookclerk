@@ -2990,6 +2990,39 @@ The tests and corpora live in `tools/catalog/` (see the
     key and a 64-byte signature in canonical base64url and whole numbers;
     it earns a token exactly when its time is within five minutes, its
     text's hash starts with 18 zero bits and its signature verifies.
+- **Key registration and signing headers** (`registrationFailure`,
+  `parseSignedHeaders` and `signedFailure` in `contributor.ts`). They
+  decide which key may contribute and whether a key vouches for a body.
+  - Test and corpus: `contributor.fuzz.test.ts`,
+    `corpus/register_request/`, `corpus/signed_headers/`.
+  - Oracle: `node:crypto` and an independent reading of the headers. A
+    registration passes exactly when its time is within five minutes, its
+    text's hash starts with 24 zero bits and its signature verifies.
+    Headers parse exactly when the key and signature are canonical
+    base64url of 32 and 64 bytes and the time is plain digits up to
+    2^53 - 1; they vouch for a body exactly when the time is within five
+    minutes and the signature over the address, key, time and the body's
+    SHA-256 verifies.
+- **Fingerprint offers** (`parseOfferRequest` in `fingerprint-offer.ts`).
+  It reads what a plugin says it holds, which decides what the catalog asks
+  it to upload and what the print is filed under.
+  - Test and corpus: `fingerprint-offer.fuzz.test.ts`,
+    `corpus/fingerprint_offer/`.
+  - Oracle: an independent reading of every accepted offer. One to eight
+    identifiers, each a fixed point of normalization, sorted and without
+    repeats; a part inside its count; a 32-byte digest in canonical
+    base64url; a hash count within the cap and a duration within ten
+    seconds of what the hashes span; subjects in one spelling. A body
+    yields one entry per offer it lists, a bad offer is refused in its
+    place, and bodies built only from valid values are accepted whole.
+- **Uploaded prints** (`parsePrint` in `prints.ts`). It reads the bytes of
+  a contributed fingerprint.
+  - Test and corpus: `prints.fuzz.test.ts`, `corpus/prints/` (hex).
+  - Oracle: an independent reading accepts exactly the same bodies (the
+    algorithm byte, then one to 3 million whole big-endian hashes) and
+    gives the same hashes, and `printBytes` spells them back to the same
+    bytes. The comparison of two prints matches a bit-by-bit count over
+    the same alignments.
 - **Resumable gzip decoder** (`inflateRange`, `gzipHeader` and
   `checkGzipTrailer` in `inflate.ts`). It decodes the Open Library dumps a
   byte range at a time.

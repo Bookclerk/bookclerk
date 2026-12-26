@@ -16,9 +16,14 @@ plugin. The design is in the
 
 | File                         | What it does                                                                                              |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `worker.ts`                  | The Worker: health check, `robots.txt`, sign-in, the batched lookup, autocomplete, records, vectors, facts and MCP |
+| `worker.ts`                  | The Worker: health check, `robots.txt`, sign-in, the batched lookup, autocomplete, records, vectors, facts, MCP and fingerprint intake |
 | `access.ts`                  | Signed access tokens and their tiers                                                                      |
 | `session.ts`                 | Sign-in: sans-IO parser, proof of work and signature check behind the tokens the `catalog` plugin gets             |
+| `contributor.ts` | Contributor keys: registration with a minute of work, and the signing headers every contribution carries |
+| `fingerprint-offer.ts` | Sans-IO parser for fingerprint offers: which prints a plugin holds, by edition identifier and file |
+| `prints.ts` | Sans-IO parser for uploaded prints, and the comparison that says two prints are one recording |
+| `intake.ts` | The intake database: registered keys, asks, witnesses, comparison verdicts and the vesting rule |
+| `migrations/` | The intake database's schema (D1) |
 | `plugin-contract.test.ts`    | The `catalog` plugin's client against this Worker, and the answers its unit tests replay                           |
 | `lookup-request.ts`          | Sans-IO parser for lookup request bodies                                                                  |
 | `storage.ts`                 | The manifest and index files in the private bucket, read in cached blocks                                 |

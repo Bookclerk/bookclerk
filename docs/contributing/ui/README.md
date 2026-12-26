@@ -61,6 +61,24 @@ Refresh button calls a wrapper that shows the read in progress, then reads.
 For a value React does not own, such as the OS color scheme or the live
 socket's state, use `useSyncExternalStore`.
 
+## Plugin names
+
+A plugin key is an identity, not a name: for a plugin loaded from a folder
+it is the path to that folder. No page shows one.
+
+- A store goes through `storeLabel` (`ui/src/lib/catalogTitle.ts`).
+- Any other plugin goes through `pluginLabel`, and a longer text that may
+  hold a key, such as an error or a log line, through `namePluginKeys`
+  (`ui/src/lib/pluginNames.ts`). `useReadPluginNames` reads the names from
+  `GET /api/plugins/names`; without them a plugin goes by its package or
+  its folder's own name.
+- Where a plugin came from is said in words with `pluginOrigin`.
+- On the server, `bookclerkd_core::plugin_names` does the same for answers
+  that already carry a name.
+
+The sample data of the [visual checks](visual-testing.md) loads plugins from
+a folder, and every page is checked for keys.
+
 ## Window sizes
 
 Every page uses the whole window, from 320 to 3440 px and beyond. No page
