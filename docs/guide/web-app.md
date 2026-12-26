@@ -203,6 +203,11 @@ the 200 newest that stopped.
 **Details** on any row has what a report about it needs. **Scan stores** and
 **Acquire** are here as well as in the Library.
 
+**Fill destinations** copies stored books to every place that lacks them,
+such as a bucket added after the books were downloaded. It asks first,
+downloads nothing, and shows what it copies under **Running**. See
+[A place you add later](where-books-go.md#a-place-you-add-later).
+
 ## Settings
 
 Settings is a list of pages in four groups. You see the ones you can use:

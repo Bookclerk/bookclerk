@@ -4452,6 +4452,163 @@ test("a book nobody knows, and one that did not load, say so", async ({ page }) 
   await expect(page.getByRole("heading", { name: /Baskervilles/, level: 1 })).toBeVisible();
 });
 
+test("a fill starts from Activity or a storage plugin's page, once confirmed", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  const { problems } = await serveSamples(page, "operator");
+  const sent: unknown[] = [];
+  let underWay = false;
+  await page.route("**/api/library/fill", async (route) => {
+    sent.push(route.request().postDataJSON());
+    await route.fulfill({
+      status: underWay ? 409 : 200,
+      json: {
+        ok: !underWay,
+        message: "fill",
+        job_id: "job-9",
+        ...(underWay ? { error: "conflict" } : {}),
+      },
+    });
+  });
+  const questions: string[] = [];
+  let agree = false;
+  page.on("dialog", async (dialog) => {
+    questions.push(dialog.message());
+    await (agree ? dialog.accept() : dialog.dismiss());
+  });
+
+  // A bookstore has nothing to fill, and neither has the way to it.
+  await page.goto(APP_ORIGIN + "/settings/plugins/libro");
+  await expect(page.getByRole("switch", { name: "On", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Copy them" })).toHaveCount(0);
+
+  // Neither has a drop folder, which no book is written to.
+  const dropFolder = "**/api/config/plugin-instances/local-default/intake";
+  await page.route(dropFolder, (route) =>
+    route.fulfill({
+      json: {
+        plugin_instance_id: "local-default",
+        revision: 1,
+        intake: {
+          settle_seconds: 60,
+          scan_interval_seconds: 300,
+          after_ingest: "move",
+          attribute_to: "subfolder",
+          ignore: [],
+        },
+      },
+    }),
+  );
+  const role = page.waitForResponse(dropFolder);
+  await page.goto(APP_ORIGIN + "/settings/plugins/local");
+  await role;
+  await expect(page.getByText("Changes made outside Bookclerk")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Copy them" })).toHaveCount(0);
+  await page.unroute(dropFolder);
+
+  // One that is still starting can be filled once it runs, without a reload.
+  let starting = true;
+  await page.route("**/api/settings", async (route) => {
+    const sample = answer("operator", "GET", "/api/settings")!.json as {
+      plugins: { id: string; deployment?: { status: string } | null }[];
+    };
+    const plugins = sample.plugins.map((one) =>
+      one.id === "local" && one.deployment && starting
+        ? { ...one, deployment: { ...one.deployment, status: "materialized" } }
+        : one,
+    );
+    await route.fulfill({ json: { ...sample, plugins } });
+  });
+  await page.goto(APP_ORIGIN + "/settings/plugins/local");
+  const copy = page.getByRole("button", { name: "Copy them" });
+  await expect(page.getByText("They can be copied here once it runs")).toBeVisible();
+  await expect(copy).toBeDisabled();
+  starting = false;
+  await copy.click();
+  await expect(copy).toBeEnabled();
+  expect(questions).toHaveLength(1);
+  expect(questions[0]).toContain("Nothing is downloaded from a store");
+  expect(sent).toEqual([]);
+
+  agree = true;
+  await copy.click();
+  await expect(
+    page.getByText("Copying stored books to the destinations missing them."),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "See it in Activity" }).click();
+  await expect(page).toHaveURL(/\/activity$/);
+
+  underWay = true;
+  await page.getByRole("button", { name: "Fill destinations" }).click();
+  await expect(page.getByText("Stored books are already being copied")).toBeAttached();
+  expect(sent).toEqual([{}, {}]);
+  expect(problems.filter((one) => !one.includes("409"))).toEqual([]);
+});
+
+test("a setting saved while a storage plugin starts is not undone by a late read", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  await serveSamples(page, "operator");
+  let folder = "/srv/audiobooks";
+  /** Resolves when its `open` is called. */
+  const gate = () => {
+    let open = () => {};
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    return { open, opened };
+  };
+  const saving = gate();
+  const saved = gate();
+  const late = gate();
+  let during = false;
+  await page.route("**/api/settings", async (route) => {
+    const sample = answer("operator", "GET", "/api/settings")!.json as {
+      plugins: { id: string; deployment?: object | null; settings: object[] }[];
+    };
+    const plugins = sample.plugins.map((one) =>
+      one.id === "local"
+        ? {
+            ...one,
+            deployment: { ...one.deployment, status: "materialized" },
+            settings: one.settings.map((option) => ({ ...option, value: folder })),
+          }
+        : one,
+    );
+    // The first read during the save answers last, with the old folder.
+    if (during) {
+      during = false;
+      saving.open();
+      await late.opened;
+    }
+    await route.fulfill({ json: { ...sample, plugins } });
+  });
+  await page.route("**/api/config/plugin-instances/local-default/config", async (route) => {
+    if (route.request().method() === "PUT") {
+      during = true;
+      await saved.opened;
+      folder = "/srv/books";
+    }
+    await route.fulfill({
+      json: { plugin_instance_id: "local-default", revision: 1, settings: {}, secrets: {} },
+    });
+  });
+  await page.goto(APP_ORIGIN + "/settings/plugins/local");
+  await expect(page.getByText("They can be copied here once it runs")).toBeVisible();
+  const row = page.locator("details").filter({ hasText: "Folder" });
+  await row.locator("summary").click();
+  await row.getByLabel("Folder", { exact: true }).fill("/srv/books");
+  await row.getByRole("button", { name: "Save" }).click();
+  await saving.opened;
+  saved.open();
+  await expect(row.locator("summary")).toContainText("/srv/books");
+  const answered = page.waitForResponse("**/api/settings");
+  late.open();
+  await answered;
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+  await expect(row.locator("summary")).toContainText("/srv/books", { timeout: 1 });
+});
+
 test("Activity repeats a failed download, answers a delivery and opens what failed", async ({
   page,
 }, testInfo) => {

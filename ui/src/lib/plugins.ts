@@ -201,6 +201,21 @@ export function pluginLoaded(
   return effective?.[`runtime.${plugin.family}s.${id}.loaded`] === "true";
 }
 
+/**
+ * Whether a plugin runs somewhere, as far as its deployment tells. One that
+ * is on may still be starting, or may have failed to.
+ *
+ * @param plugin - The plugin.
+ * @returns True when this branch runs it, or a branch it was placed on.
+ */
+export function pluginRuns(plugin: PluginSettingsGroup): boolean {
+  // Only this branch's own copy says how it does; of one placed elsewhere,
+  // the settings tell no more than that it was placed.
+  if (plugin.placement && !pluginOn(plugin)) return plugin.placement.placed > 0;
+  const status = plugin.deployment?.status;
+  return status === "running" || status === "healthy";
+}
+
 /** What a plugin's row says at its end, and whether it needs the reader. */
 export interface PluginState {
   /** A few words, such as `Running`. */
