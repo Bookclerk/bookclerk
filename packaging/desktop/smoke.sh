@@ -6,8 +6,11 @@
 #
 # The command starts the way the docs say, finds its helpers where the
 # package keeps them, and opens a new library through the packaged, jailed
-# database plugin. The window itself needs a screen and is not opened. The
-# license files are in the package too.
+# database plugin. The window itself needs a screen and is not opened; the
+# platform archive built from the same programs is what proves a library can be
+# used (packaging/platform/smoke.py). The license files and the bill of
+# materials are in the package too, and on macOS every program is signed
+# (packaging/sign/verify.sh).
 set -euo pipefail
 
 package=${1:?usage: smoke.sh <package>}
@@ -33,9 +36,9 @@ check() {
   fi
 }
 
-# licensed <runtime folder>: the license files are in the installed package.
+# licensed <runtime folder>: the license files and the bill of materials are in the installed package.
 licensed() {
-  for file in LICENSE TRADEMARK.md THIRD-PARTY-NOTICES.txt; do
+  for file in LICENSE TRADEMARK.md THIRD-PARTY-NOTICES.txt SBOM.cdx.json; do
     if [[ ! -s "$1/$file" ]]; then
       echo "::error::the package has no $file in $1" >&2
       exit 1
@@ -72,6 +75,7 @@ case "$package" in
     cp -R "$mounted/Bookclerk.app" "$work/"
     contents="$work/Bookclerk.app/Contents"
     licensed "$contents/Resources/runtime"
+    bash "$(dirname "$0")/../sign/verify.sh" "$work/Bookclerk.app"
     check "$contents/MacOS/bookclerk-desktop" cli
     # Through a link, as the docs put it on the PATH.
     mkdir "$work/bin"

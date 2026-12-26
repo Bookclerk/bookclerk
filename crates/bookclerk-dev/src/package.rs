@@ -17,6 +17,7 @@ use crate::notices::{
     require_license_files, write_license_files, write_plugin_license_files, Contents,
 };
 use crate::plugins::{self, BuildSelection};
+use crate::signing::{sign_programs, windows_bundle_config};
 
 /// `(cargo package, on-disk binary name)` for host + helper archives from default-members.
 fn host_binaries(root: &Path) -> Result<Vec<(String, String)>> {
@@ -149,6 +150,7 @@ pub fn package_plugins(root: &Path, out_dir: &Path, version: &str) -> Result<()>
             .clone()
             .unwrap_or_else(|| format!("bookclerk-plugin-{}", guest.id));
         let archive = archive_path(out_dir, &crate_name, version, target);
+        sign_programs(root, &plugin_dir)?;
         write_plugin_license_files(root, &plugin_dir, &guest, version)?;
         write_plugin_archive(&plugin_dir, &archive)?;
         let digest = sha256_file(&archive)?;
@@ -205,6 +207,7 @@ pub fn package_hosts(root: &Path, out_dir: &Path, version: &str) -> Result<()> {
         eprintln!("copied {} -> {}", src.display(), dest.display());
     }
     copy_pinned_workerd(root, &bundle)?;
+    sign_programs(root, &bundle)?;
     write_license_files(root, &bundle, &Contents::platform(root, &[])?, version)?;
 
     let archive = archive_path(out_dir, "bookclerk", version, bookclerk_target());
@@ -277,7 +280,12 @@ pub fn package_platform(root: &Path, out_dir: &Path, version: &str) -> Result<()
         set_executable(&dest)?;
     }
     copy_pinned_workerd(root, &bundle)?;
+    sign_programs(root, &bundle)?;
     write_license_files(root, &bundle, &Contents::platform(root, &[])?, version)?;
+    copy_dir_all(
+        &root.join("ui").join("dist"),
+        &bundle.join("ui").join("dist"),
+    )?;
 
     let plugins_root = bundle.join("plugins");
     fs::create_dir_all(&plugins_root)
@@ -286,6 +294,8 @@ pub fn package_platform(root: &Path, out_dir: &Path, version: &str) -> Result<()
         let leaf = plugins::guest_install_leaf(&guest)?;
         let dest = plugins_root.join(&leaf);
         copy_dir_all(&staged.join(&leaf), &dest)?;
+        // Before the receipt records its digest.
+        sign_programs(root, &dest)?;
         if let Some(package) = guest.package.as_deref() {
             if bookclerk_plugin_catalog::platform_artifact(package, &guest.id).is_some() {
                 let text = fs::read_to_string(dest.join("plugin.toml"))
@@ -304,6 +314,7 @@ pub fn package_platform(root: &Path, out_dir: &Path, version: &str) -> Result<()
         }
         eprintln!("bundled platform plugin `{}` ({leaf})", guest.id);
     }
+    check_runtime(&bundle)?;
 
     let archive = archive_path(out_dir, "bookclerk-platform", version, bookclerk_target());
     write_dir_archive(&bundle, &archive)?;
@@ -336,15 +347,14 @@ pub const DESKTOP_RUNTIME_STAGE: &str = "desktop-runtime";
 /// Stages the host runtime the desktop app's packages carry.
 ///
 /// Builds the platform bundle ([`package_platform`]: release helpers,
-/// `workerd` and the platform plugins), adds the web app (`ui/dist`), and
-/// leaves the result in `target/desktop-runtime/`, where the packaging
-/// config picks it up. The bundle's install ledger and lock are dropped, as
-/// the container image does: the app's files directory keeps its own. So
-/// is `bookclerkd`, since the app runs the host in-process. The `bookclerk`
-/// command stays, beside the helpers it needs; each package puts it on the
-/// `PATH` where it can. The license files name the window's own crates too.
-/// On Windows the script that does so
-/// (`packaging/desktop/path.ps1`) goes in too.
+/// `workerd`, the platform plugins and the web app) and leaves the result in
+/// `target/desktop-runtime/`, where the packaging config picks it up. The
+/// bundle's install ledger and lock are dropped, as the container image
+/// does: the app's files directory keeps its own. So is `bookclerkd`, since
+/// the app runs the host in-process. The `bookclerk` command stays, beside
+/// the helpers it needs; each package puts it on the `PATH` where it can. On
+/// Windows the script that does so (`packaging/desktop/path.ps1`) goes in too.
+/// The license files name the window's own crates as well.
 ///
 /// # Arguments
 ///
@@ -365,7 +375,6 @@ pub fn stage_desktop_runtime(root: &Path, version: &str) -> Result<PathBuf> {
     let runtime = finish_runtime(
         &out.join(bundle_dir_name(version)),
         &root.join("target").join(DESKTOP_RUNTIME_STAGE),
-        &root.join("ui").join("dist"),
     )?;
     let daemon = runtime.join(exe_name("bookclerkd"));
     fs::remove_file(&daemon).with_context(|| format!("remove {}", daemon.display()))?;
@@ -384,14 +393,12 @@ pub fn stage_desktop_runtime(root: &Path, version: &str) -> Result<PathBuf> {
 /// carries.
 ///
 /// Moves `bundle` to `runtime` (replacing an earlier one), drops the
-/// bundle's own install ledger and lock, copies the web app in as `ui/dist`,
-/// and checks the result.
+/// bundle's own install ledger and lock, and checks the result.
 ///
 /// # Arguments
 ///
 /// * `bundle` - A `package-platform` bundle directory; it is moved.
 /// * `runtime` - Where the runtime folder goes.
-/// * `ui_dist` - The built web app.
 ///
 /// # Returns
 ///
@@ -399,10 +406,10 @@ pub fn stage_desktop_runtime(root: &Path, version: &str) -> Result<PathBuf> {
 ///
 /// # Errors
 ///
-/// Returns an error when a move, removal or copy fails, or the result lacks
+/// Returns an error when a move or removal fails, or the result lacks
 /// the `bookclerk` command, a helper, `plugins/`, the web app or the license
 /// files.
-pub(crate) fn finish_runtime(bundle: &Path, runtime: &Path, ui_dist: &Path) -> Result<PathBuf> {
+pub(crate) fn finish_runtime(bundle: &Path, runtime: &Path) -> Result<PathBuf> {
     if runtime.exists() {
         fs::remove_dir_all(runtime).with_context(|| format!("remove {}", runtime.display()))?;
     }
@@ -414,13 +421,12 @@ pub(crate) fn finish_runtime(bundle: &Path, runtime: &Path, ui_dist: &Path) -> R
             fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))?;
         }
     }
-    copy_dir_all(ui_dist, &runtime.join("ui").join("dist"))?;
     check_runtime(runtime)?;
     Ok(runtime.to_path_buf())
 }
 
 /// The desktop app's package formats on this platform, as `cargo tauri
-/// build --bundles` names them: unsigned `.deb` and AppImage on Linux, an
+/// build --bundles` names them: `.deb` and AppImage on Linux, an
 /// NSIS installer on Windows, an app and `.dmg` on macOS.
 fn desktop_bundles() -> &'static str {
     if cfg!(target_os = "windows") {
@@ -433,7 +439,8 @@ fn desktop_bundles() -> &'static str {
 }
 
 /// The packaging configs `cargo tauri build` merges, in order, on this
-/// platform. On macOS an overlay lists the 16 to 512 px icons only: every
+/// platform. On macOS an overlay signs the app without a certificate, unless
+/// `APPLE_SIGNING_IDENTITY` names one, and lists the 16 to 512 px icons only: every
 /// icon goes into the app's `.icns`, which has no 1x slot for a 1024 px
 /// image (that size only exists as 512 px @2x).
 fn desktop_configs() -> &'static [&'static str] {
@@ -462,6 +469,11 @@ pub fn tauri_build_command(root: &Path) -> std::process::Command {
     for config in desktop_configs() {
         cmd.args(["--config", config]);
     }
+    if cfg!(target_os = "windows") {
+        if let Some(signing) = windows_bundle_config() {
+            cmd.args(["--config", &signing]);
+        }
+    }
     cmd.args(["--bundles", desktop_bundles()]);
     cmd
 }
@@ -471,7 +483,7 @@ pub fn tauri_build_command(root: &Path) -> std::process::Command {
 /// # Errors
 ///
 /// Returns an error naming the first missing command or helper, `plugins/`,
-/// the web app or a license file.
+/// the web app, a license file or the bill of materials.
 fn check_runtime(runtime: &Path) -> Result<()> {
     for helper in [
         "bookclerk",
@@ -720,6 +732,7 @@ pub(crate) fn set_mode(_path: &Path, _mode: u32) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sbom::{self, SBOM_FILE};
 
     #[test]
     fn archive_names_prefer_bookclerk_target() {
@@ -800,6 +813,13 @@ mod tests {
             assert!(err.to_string().contains(file), "{err}");
             fs::write(root.join(file), b"THIRD-PARTY NOTICES").unwrap();
         }
+        let err = check_runtime(root).unwrap_err();
+        assert!(err.to_string().contains(SBOM_FILE), "{err}");
+        fs::write(
+            root.join(SBOM_FILE),
+            sbom::render("bookclerk", &[], "1.0.0").unwrap(),
+        )
+        .unwrap();
         check_runtime(root).unwrap();
     }
 
@@ -808,7 +828,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bundle = dir.path().join("bundle");
         let runtime = dir.path().join("desktop-runtime");
-        let ui = dir.path().join("dist");
         fs::create_dir_all(bundle.join("plugins")).unwrap();
         for file in [
             exe_name("bookclerk-jail"),
@@ -824,12 +843,18 @@ mod tests {
         for file in ["LICENSE", "TRADEMARK.md", "THIRD-PARTY-NOTICES.txt"] {
             fs::write(bundle.join(file), b"THIRD-PARTY NOTICES").unwrap();
         }
+        fs::write(
+            bundle.join(SBOM_FILE),
+            sbom::render("bookclerk", &[], "1.0.0").unwrap(),
+        )
+        .unwrap();
+        let ui = bundle.join("ui/dist");
         fs::create_dir_all(&ui).unwrap();
         fs::write(ui.join("index.html"), b"<!doctype html>").unwrap();
         // An earlier runtime is replaced.
         fs::create_dir_all(runtime.join("stale")).unwrap();
 
-        let staged = finish_runtime(&bundle, &runtime, &ui).unwrap();
+        let staged = finish_runtime(&bundle, &runtime).unwrap();
         assert_eq!(staged, runtime);
         assert!(!bundle.exists());
         assert!(!runtime.join("stale").exists());
@@ -844,9 +869,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bundle = dir.path().join("bundle");
         fs::create_dir_all(bundle.join("plugins")).unwrap();
-        let ui = dir.path().join("dist");
-        fs::create_dir_all(&ui).unwrap();
-        let err = finish_runtime(&bundle, &dir.path().join("runtime"), &ui).unwrap_err();
+        let err = finish_runtime(&bundle, &dir.path().join("runtime")).unwrap_err();
         assert!(err.to_string().contains("missing"), "{err}");
     }
 

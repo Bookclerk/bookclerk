@@ -1,6 +1,7 @@
 //! The license files every Bookclerk package carries (`cargo package-notices`):
 //! the project's `LICENSE` and `TRADEMARK.md`, and `THIRD-PARTY-NOTICES.txt`,
 //! which names the third-party software in the package with its license texts.
+//! The same list goes into [`crate::sbom`]'s `SBOM.cdx.json`, for programs.
 //!
 //! The crates come from Cargo's own dependency graph, for the packages and
 //! features the build used, and their texts from the crates' sources. The npm
@@ -21,6 +22,7 @@ use walkdir::WalkDir;
 
 use crate::package::{host_target_triple, set_mode};
 use crate::plugins::{self, BuildSelection, DiscoveredGuest};
+use crate::sbom::{self, SBOM_FILE};
 
 /// The project's own license, at the workspace root and in every package.
 const LICENSE_FILE: &str = "LICENSE";
@@ -164,7 +166,7 @@ pub fn write_license_files(
     version: &str,
 ) -> Result<()> {
     let items = third_party(root, contents, host_target_triple(), &read_metadata(root)?)?;
-    write_files(root, dir, &items, version)
+    write_files(root, dir, "bookclerk", &items, version)
 }
 
 /// Writes the license files of one plugin's archive into `dir`, replacing
@@ -190,16 +192,16 @@ pub fn write_plugin_license_files(
 ) -> Result<()> {
     let mut items = plugin_items(root, guest, host_target_triple(), &read_metadata(root)?)?;
     sort_items(&mut items);
-    write_files(root, dir, &items, version)
+    write_files(root, dir, &guest.id, &items, version)
 }
 
-/// Writes the project's license files and the notices for `items` into
-/// `dir`.
+/// Writes the project's license files, and the notices and bill of materials
+/// for `items`, into `dir`. `name` is what the package holds.
 ///
 /// # Errors
 ///
 /// Returns an error when `dir` is `root` itself or a file can't be written.
-fn write_files(root: &Path, dir: &Path, items: &[Item], version: &str) -> Result<()> {
+fn write_files(root: &Path, dir: &Path, name: &str, items: &[Item], version: &str) -> Result<()> {
     let notices = render(items, version, build_commit(root).as_deref());
     fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     // Copying a file onto itself would empty it.
@@ -215,6 +217,10 @@ fn write_files(root: &Path, dir: &Path, items: &[Item], version: &str) -> Result
     }
     let path = dir.join(NOTICES_FILE);
     fs::write(&path, notices).with_context(|| format!("write {}", path.display()))?;
+    set_mode(&path, 0o644)?;
+    let path = dir.join(SBOM_FILE);
+    fs::write(&path, sbom::render(name, items, version)?)
+        .with_context(|| format!("write {}", path.display()))?;
     set_mode(&path, 0o644)?;
     require_license_files(dir)
 }
@@ -234,7 +240,8 @@ fn build_commit(root: &Path) -> Option<String> {
     })
 }
 
-/// Checks that `dir` holds the license files every package carries.
+/// Checks that `dir` holds the license files every package carries, and its
+/// software bill of materials.
 ///
 /// # Arguments
 ///
@@ -243,7 +250,7 @@ fn build_commit(root: &Path) -> Option<String> {
 /// # Errors
 ///
 /// Returns an error naming the first file that is missing or empty, or
-/// notices this tool didn't write.
+/// notices or a bill of materials this tool didn't write.
 pub fn require_license_files(dir: &Path) -> Result<()> {
     for file in [LICENSE_FILE, TRADEMARK_FILE, NOTICES_FILE] {
         let path = dir.join(file);
@@ -256,7 +263,7 @@ pub fn require_license_files(dir: &Path) -> Result<()> {
             bail!("{} is not the generated notices", path.display());
         }
     }
-    Ok(())
+    sbom::require(dir)
 }
 
 /// Checks, without building anything, that the notices of every package can
@@ -410,19 +417,22 @@ fn cargo_packages(metadata: &Metadata, wanted: Vec<String>) -> Vec<String> {
 
 /// One piece of third-party software and its license texts.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Item {
+pub(crate) struct Item {
     /// Its name, as its own project spells it.
-    name: String,
+    pub(crate) name: String,
     /// Its version; empty when the source names it instead.
-    version: String,
+    pub(crate) version: String,
     /// Its license, as an SPDX expression where it has one.
-    license: String,
+    pub(crate) license: String,
     /// Where its source is.
-    url: String,
+    pub(crate) url: String,
+    /// Its package URL, which vulnerability databases look it up by; `None`
+    /// for what no registry or release names.
+    pub(crate) purl: Option<String>,
     /// A copyright line that is not in its texts; empty when they have it.
-    copyright: String,
+    pub(crate) copyright: String,
     /// The full license texts it came with, or the standard ones.
-    texts: Vec<String>,
+    pub(crate) texts: Vec<String>,
 }
 
 /// Everything third-party in a package, sorted by name.
@@ -770,6 +780,11 @@ fn crate_item(root: &Path, krate: &CratePackage) -> Result<Item> {
         (Some(source), None) => source.clone(),
         (None, None) => bail!("{} names no repository", krate.name),
     };
+    // A crate from a repository instead of crates.io may differ from the
+    // registry's crate of that name and version.
+    let purl = url
+        .starts_with("https://crates.io/")
+        .then(|| sbom::cargo_purl(&krate.name, &krate.version));
     Ok(Item {
         name: krate.name.clone(),
         version: krate.version.clone(),
@@ -779,6 +794,7 @@ fn crate_item(root: &Path, krate: &CratePackage) -> Result<Item> {
             license
         },
         url,
+        purl,
         copyright,
         texts,
     })
@@ -1008,6 +1024,7 @@ impl Component {
             .map(|path| read_text(root, path))
             .collect::<Result<_>>()?;
         Ok(Item {
+            purl: sbom::github_purl(&self.url, &version),
             name: self.name,
             version,
             license: self.license,
@@ -1094,6 +1111,7 @@ fn web_item(root: &Path, package: WebPackage) -> Result<Item> {
             "https://www.npmjs.com/package/{}/v/{}",
             package.name, package.version
         ),
+        purl: Some(sbom::npm_purl(&package.name, &package.version)),
         name: package.name,
         version: package.version,
         license: if license.is_empty() {

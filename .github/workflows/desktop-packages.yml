@@ -1,14 +1,17 @@
-# Builds the desktop app's unsigned packages on Linux, Windows and macOS
+# Builds the desktop app's packages on Linux, Windows and macOS
 # (`cargo package-desktop`, see docs/contributing/ui/README.md#packages):
 # a .deb and an AppImage, an NSIS installer, and an app plus .dmg. The Linux
-# job also builds the server's .deb (`cargo package-server`). Each job
-# installs its packages, checks the `bookclerk` command from them, and
-# uploads them as a workflow artifact (kept 14 days).
+# job also builds the server's .deb (`cargo package-server`), and every job
+# keeps the platform archive its packages were made from. Each job installs its
+# packages, checks the `bookclerk` command from them, uses the platform
+# archive the way a new library's owner does, and uploads the lot as a workflow
+# artifact (kept 14 days).
 #
 # A full release build on three runners, so it runs with the images, not on
 # every pull request: `images-publish.yml` calls it nightly for missing
-# platform archives, by hand, and for a published release, where the `publish` job
-# attaches the packages to the release with build provenance. A pull request
+# platform archives and by hand, and `release-prepare.yml` calls it for the
+# commit a release is being made from. It holds no right to write anything:
+# attaching packages to a release is that workflow's own job. A pull request
 # runs it only when it changes the packaging itself; CI's `desktop` job
 # covers the window's code on every pull request
 # (docs/contributing/packaging.md#desktop-packages).
@@ -21,12 +24,6 @@ on:
         description: JSON array of runner labels missing the installer for this SHA.
         type: string
         default: '["ubuntu-latest","windows-latest","macos-latest"]'
-      release-tag:
-        description: >-
-          The published release to attach the packages to, already checked
-          to be v<major>.<minor>.<patch> on main; empty builds only.
-        type: string
-        default: ""
   pull_request:
     # Drafts skip this workflow's jobs; `ready_for_review` runs them
     # (docs/contributing/ci.md#draft-pull-requests).
@@ -39,12 +36,22 @@ on:
       - "crates/bookclerk-desktop/tauri.packaging.macos.json"
       - "crates/bookclerk-dev/src/notices.rs"
       - "crates/bookclerk-dev/src/package.rs"
+      - "crates/bookclerk-dev/src/sbom.rs"
       - "crates/bookclerk-dev/src/server_package.rs"
+      - "crates/bookclerk-dev/src/signing.rs"
       - "packaging/desktop/**"
       - "packaging/notices/**"
+      - "packaging/platform/**"
       - "packaging/server/**"
+      - "packaging/sign/**"
+      - "packaging/smoke/**"
       - "packaging/systemd/**"
   workflow_dispatch:
+    inputs:
+      test-signing:
+        description: Sign the Windows packages with a certificate made for this run.
+        type: boolean
+        default: true
 
 # Least privilege: checkout and artifact upload only. Nothing is pushed.
 permissions:
@@ -144,6 +151,22 @@ jobs:
         shell: bash
         run: cargo install tauri-cli --version "=$TAURI_CLI_VERSION" --locked
 
+      # Proves that signing works before there is a certificate to do it with:
+      # this one is made here, trusted by this computer only, and gone with it.
+      # Only for tests; a call from another workflow never gets it.
+      - name: Make a certificate for this run (Windows)
+        if: runner.os == 'Windows' && (github.event_name == 'pull_request' || inputs.test-signing)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $certificate = New-SelfSignedCertificate -Type CodeSigningCert `
+            -Subject 'CN=Bookclerk test signing' -CertStoreLocation Cert:\CurrentUser\My `
+            -NotAfter (Get-Date).AddDays(1)
+          $file = Join-Path $env:RUNNER_TEMP 'test-signing.cer'
+          Export-Certificate -Cert $certificate -FilePath $file | Out-Null
+          Import-Certificate -FilePath $file -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          "BOOKCLERK_WINDOWS_SIGN_THUMBPRINT=$($certificate.Thumbprint)" >> $env:GITHUB_ENV
+
       - name: Build the packages
         shell: bash
         run: |
@@ -174,15 +197,24 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo package-server
 
+      # Both package builds start from the platform bundle and archive it; the
+      # archive is what someone without an installer for their system runs.
+      - name: Keep the platform archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/release/bundle/platform
+          cp target/desktop-stage/bookclerk-platform-* target/release/bundle/platform/
+
       - name: Check each installer format
         shell: bash
         run: |
           set -euo pipefail
           cd target/release/bundle
           case "$RUNNER_OS" in
-            Linux)   formats=('deb/*.deb' 'appimage/*.AppImage' 'server/*.deb') ;;
-            Windows) formats=('nsis/*.exe') ;;
-            macOS)   formats=('dmg/*.dmg') ;;
+            Linux)   formats=('deb/*.deb' 'appimage/*.AppImage' 'server/*.deb' 'platform/*.tar.gz') ;;
+            Windows) formats=('nsis/*.exe' 'platform/*.zip') ;;
+            macOS)   formats=('dmg/*.dmg' 'platform/*.tar.gz') ;;
             *) exit 1 ;;
           esac
           for pattern in "${formats[@]}"; do
@@ -192,6 +224,27 @@ jobs:
             done
             "$found" || { echo "::error::Missing installer: $pattern"; exit 1; }
           done
+
+      - name: Check the platform archive's signatures (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/platform"
+          tar -xzf target/release/bundle/platform/*.tar.gz -C "$RUNNER_TEMP/platform"
+          bash packaging/sign/verify.sh "$RUNNER_TEMP/platform"
+
+      - name: Check the platform archive's signatures (Windows)
+        if: runner.os == 'Windows' && env.BOOKCLERK_WINDOWS_SIGN_THUMBPRINT != ''
+        shell: pwsh
+        run: |
+          $archive = (Get-Item target/release/bundle/platform/*.zip).FullName
+          Expand-Archive -Path $archive -DestinationPath "$env:RUNNER_TEMP/platform"
+          & packaging/sign/verify.ps1 -Path "$env:RUNNER_TEMP/platform" -Thumbprint $env:BOOKCLERK_WINDOWS_SIGN_THUMBPRINT
+
+      # Sign in, add an audiobook, find it stored, restart, find it again.
+      - name: Use a new library from the platform archive
+        shell: bash
+        run: python packaging/platform/smoke.py target/release/bundle/platform/bookclerk-platform-*
 
       # The server's package replaces the desktop app's, so it comes last.
       - name: Install each package and run it (Linux)
@@ -211,7 +264,7 @@ jobs:
         shell: pwsh
         run: |
           $installer = (Get-Item target/release/bundle/nsis/*.exe).FullName
-          & packaging/desktop/smoke.ps1 -Installer $installer
+          & packaging/desktop/smoke.ps1 -Installer $installer -Thumbprint "$env:BOOKCLERK_WINDOWS_SIGN_THUMBPRINT"
 
       - name: Upload the packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -223,58 +276,6 @@ jobs:
             target/release/bundle/server/*.deb
             target/release/bundle/nsis/*.exe
             target/release/bundle/dmg/*.dmg
+            target/release/bundle/platform/*
           if-no-files-found: error
           retention-days: 14
-
-  # Attaches the packages to the release the caller names, each with a
-  # build-provenance attestation (`gh attestation verify <file> --owner
-  # <owner>`). Only this job can write to the release.
-  publish:
-    name: attach to the release
-    needs: package
-    if: inputs.release-tag != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: bookclerk-desktop-*
-          path: ${{ runner.temp }}/packages
-          merge-multiple: true
-
-      # Each artifact keeps its `deb/`, `appimage/`, `server/`, `nsis/` or
-      # `dmg/` folder (the upload's common root is `target/release/bundle`), so
-      # gather the installers into one flat folder before attesting.
-      - name: Collect the installers
-        env:
-          SRC: ${{ runner.temp }}/packages
-          DIR: ${{ runner.temp }}/release-assets
-        run: |
-          set -euo pipefail
-          mkdir -p "$DIR"
-          find "$SRC" -type f \( -name '*.deb' -o -name '*.AppImage' \
-            -o -name '*.exe' -o -name '*.dmg' \) -exec mv -n -t "$DIR" {} +
-
-      - name: Attest build provenance
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: ${{ runner.temp }}/release-assets/*
-
-      - name: Attach the packages
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ inputs.release-tag }}
-          DIR: ${{ runner.temp }}/release-assets
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          files=("$DIR"/*)
-          [[ ${#files[@]} -gt 0 ]]
-          # --clobber: a re-run replaces what an earlier attempt attached.
-          gh release upload "$TAG" "${files[@]}" --clobber
-          printf '%s\n' "${files[@]##*/}" >> "$GITHUB_STEP_SUMMARY"

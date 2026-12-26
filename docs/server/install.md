@@ -1,0 +1,331 @@
+# Install, update and remove
+
+This page shows how to put Bookclerk on each system, keep it running, move to
+a newer version, go back to the earlier one, and take it off again. Your
+library stays through all of them unless you delete it yourself.
+
+> [!NOTE]
+> Bookclerk has no release yet, so there is no installer to download. Build
+> the packages yourself (see
+> [Local packaging](../contributing/packaging.md#local-packaging-current-osarch)),
+> or use the `edge` [Docker image](#docker). Packages are not signed yet, so
+> Windows and macOS warn before the first start.
+
+## Choose a package
+
+| You have | Use | What runs |
+| --- | --- | --- |
+| Windows, macOS or a Linux desktop | The [desktop app](#desktop-app) | A window, and a tray icon once it is a branch |
+| A Debian or Ubuntu computer without a screen | The [server package](#server-package) | A systemd service |
+| Docker, Podman or Kubernetes | The [image](#docker) | A container |
+| Any other system the [archive](#platform-archive) is built for | The platform archive | `bookclerkd`, started by you |
+
+A computer holds one install: the server package and the desktop app's `.deb`
+replace each other.
+
+### Check what you downloaded
+
+A release lists the digest of each of its files in `SHA256SUMS`, and each file
+has a provenance attestation that says which commit it was built from.
+
+1. Put `SHA256SUMS` beside the file, and compare them:
+
+   ```sh
+   sha256sum --check --ignore-missing SHA256SUMS
+   ```
+
+2. Check where it was built, with the [GitHub CLI](https://cli.github.com/):
+
+   ```sh
+   gh attestation verify <file> --repo Bookclerk/bookclerk
+   ```
+
+Each `.cdx.json` file of a release is a bill of materials: the software in the
+packages for that system, for tools that look for known vulnerabilities. The
+same file is `SBOM.cdx.json` in every install, beside `LICENSE`.
+
+## Before you update
+
+An update keeps your library where it is. Make a way back first, with the
+version you run now:
+
+1. Make a recovery point of the database:
+
+   ```sh
+   bookclerk db backup create --path ./before-update.tar.gz
+   ```
+
+2. Keep a copy of the library's key. See
+   [Before you update](backups.md#before-you-update) for the one your install
+   uses.
+
+The server package needs `sudo bookclerk` and a path the `bookclerk` user can
+write, such as `/var/lib/bookclerk/before-update.tar.gz`. In Docker, run the
+command in the container and write to `/config`:
+`docker exec bookclerk bookclerk db backup create --path /config/before-update.tar.gz`.
+
+> [!WARNING]
+> Before the first release, two builds can lay out the database differently.
+> The newer one then refuses to open the library and changes nothing in it.
+> See [Updating Bookclerk](backups.md#updating-bookclerk).
+
+## Going back to an earlier version
+
+Each system's section below says how to put the earlier version back. What
+happens to the library depends on what the newer version did to it:
+
+- **The database layout did not change.** The earlier version opens the
+  library as the newer one left it.
+- **It changed.** The earlier version refuses to open the library. Restore the
+  recovery point you made before the update, with the earlier version:
+
+  ```sh
+  bookclerk db restore --from ./before-update.tar.gz
+  ```
+
+A restore replaces the database, so what happened since the update is gone from
+it. Your book files stay. An earlier version leaves out a plugin that only the
+newer one understands, and says so in its log.
+
+## Desktop app
+
+### Install the desktop app
+
+1. Install the package for your system:
+
+   - **Windows:** run `Bookclerk_<version>_x64-setup.exe`. It installs for you
+     alone and needs no administrator.
+   - **macOS:** open `Bookclerk_<version>_aarch64.dmg` and drag **Bookclerk**
+     to **Applications**.
+   - **Debian or Ubuntu:** run
+     `sudo apt install ./Bookclerk_<version>_amd64.deb`.
+   - **Another Linux desktop:** make the AppImage executable with
+     `chmod +x Bookclerk_<version>_amd64.AppImage`. It needs FUSE 2
+     (`libfuse2`).
+
+2. Open **Bookclerk**. While packages are unsigned, Windows asks you to confirm
+   an unknown publisher. On macOS, choose **Open Anyway** under **System
+   Settings → Privacy & Security** after the first try.
+3. Choose **Start a new library** or **Join a library**.
+
+A computer with a library of its own, or one that joins as a branch, keeps
+running in the tray and starts when you sign in. To stop that, turn off **Start
+at sign-in** in the tray.
+
+The library is in your own files folder, not in the app:
+
+| System | Files folder |
+| --- | --- |
+| Windows | `%APPDATA%\Bookclerk\bookclerk\data` |
+| macOS | `~/Library/Application Support/app.Bookclerk.bookclerk` |
+| Linux | `~/.local/share/bookclerk` |
+
+### Update the desktop app
+
+1. [Prepare](#before-you-update), then quit Bookclerk from its tray icon.
+2. Install the newer package the same way. On macOS, replace the app in
+   **Applications**. For an AppImage, replace the file.
+3. Open **Bookclerk** and check that your books are there.
+
+### Put an earlier app back
+
+Quit Bookclerk and install the earlier package over the newer one. On Debian
+and Ubuntu, `apt` needs to be told that you mean it:
+
+```sh
+sudo apt install --allow-downgrades ./Bookclerk_<version>_amd64.deb
+```
+
+Then see [Going back to an earlier version](#going-back-to-an-earlier-version).
+
+### Remove the desktop app
+
+1. If Bookclerk has a tray icon, turn off **Start at sign-in** there, then quit
+   it.
+2. Remove the app:
+
+   - **Windows:** **Settings → Apps → Installed apps → Bookclerk →
+     Uninstall**.
+   - **macOS:** move **Bookclerk** from **Applications** to the Trash.
+   - **Debian or Ubuntu:** `sudo apt remove bookclerk`.
+   - **AppImage:** delete the file.
+
+3. The files folder stays. Delete it only if you want the library gone for
+   good.
+
+> [!CAUTION]
+> The files folder holds the library's key, and the books too unless you chose
+> another folder for them. Nothing can bring the key back.
+
+## Server package
+
+### Install the server package
+
+```sh
+sudo apt install ./bookclerk-server_<version>_amd64.deb
+sudo bookclerk login
+```
+
+The service starts at once, and again with the computer. The second command
+prints the link that finishes the setup. See
+[Install the server package](operations.md#install-the-server-package) for the
+steps on a server you reach over SSH.
+
+### Run the service
+
+| To | Run |
+| --- | --- |
+| See whether it runs | `systemctl status bookclerkd` |
+| Ask whether the library answers | `bookclerk daemon health` |
+| Read its log | `sudo journalctl -u bookclerkd` |
+| Restart it | `sudo systemctl restart bookclerkd` |
+| Stop it, also after a restart of the computer | `sudo systemctl disable --now bookclerkd` |
+
+### Update the server package
+
+1. [Prepare](#before-you-update).
+2. Install the newer package. It restarts the service:
+
+   ```sh
+   sudo apt install ./bookclerk-server_<version>_amd64.deb
+   ```
+
+3. Check that it answers with `bookclerk daemon health`.
+
+### Put an earlier server package back
+
+1. Install the earlier package:
+
+   ```sh
+   sudo apt install --allow-downgrades ./bookclerk-server_<version>_amd64.deb
+   ```
+
+2. If the service does not come up, stop it, restore the recovery point, and
+   start it:
+
+   ```sh
+   sudo systemctl stop bookclerkd
+   sudo bookclerk db restore --from /var/lib/bookclerk/before-update.tar.gz
+   sudo systemctl start bookclerkd
+   ```
+
+### Remove the server package
+
+```sh
+sudo apt remove bookclerk-server
+```
+
+The service stops. `/var/lib/bookclerk` stays, even after `apt purge`: it holds
+the library, its key and maybe the books. Delete that folder yourself if you
+want them gone for good.
+
+## Docker
+
+### Install the container
+
+```sh
+docker run -d --name bookclerk --restart unless-stopped \
+  -v bookclerk-config:/config -v bookclerk-data:/data \
+  -e BOOKCLERK_DAEMON_LISTEN=0.0.0.0:8787 -p 127.0.0.1:8787:8787 \
+  ghcr.io/bookclerk/bookclerk:edge
+docker exec bookclerk bookclerk daemon token
+```
+
+The second command prints the token that unlocks the new library at
+<http://localhost:8787>. Give the library's key a password as well: see
+[Run it](operations.md#run-it).
+
+### Health check
+
+The image checks itself: `docker ps` says `healthy` once the library answers,
+and `unhealthy` when it stops answering. Docker only reports it; use it from
+Compose to start another service after Bookclerk:
+
+```yaml
+depends_on:
+  bookclerk:
+    condition: service_healthy
+```
+
+Kubernetes ignores an image's health check. Give it the same command:
+
+```yaml
+readinessProbe:
+  exec:
+    command: ["bookclerk", "daemon", "health"]
+  periodSeconds: 30
+  timeoutSeconds: 10
+```
+
+### Update the container
+
+1. [Prepare](#before-you-update), and note the image you run now:
+
+   ```sh
+   docker inspect --format '{{index .RepoDigests 0}}' ghcr.io/bookclerk/bookclerk:edge
+   ```
+
+2. Pull the newer image and replace the container. The volumes stay:
+
+   ```sh
+   docker pull ghcr.io/bookclerk/bookclerk:edge
+   docker stop bookclerk && docker rm bookclerk
+   ```
+
+3. Run the `docker run` command from [Install the container](#install-the-container) again, with the same
+   volumes.
+
+### Put an earlier image back
+
+Replace the container the same way, with the digest you noted in place of the
+tag. If the earlier image stops at once, restore the recovery point with it
+first:
+
+```sh
+docker run --rm -v bookclerk-config:/config --entrypoint bookclerk \
+  <earlier image> db restore --from /config/before-update.tar.gz
+```
+
+### Remove the container
+
+```sh
+docker stop bookclerk && docker rm bookclerk
+```
+
+The volumes stay. `docker volume rm bookclerk-config bookclerk-data` deletes
+the library, its key and the books for good.
+
+## Platform archive
+
+`bookclerk-platform-<version>-<target>` holds the same programs for any use:
+`tar.gz` for Linux and macOS, `zip` for Windows. It installs nothing.
+
+1. Unpack it into a folder of its own. Keep the files together: `bookclerkd`
+   looks for its helpers and plugins beside itself.
+2. Choose where the library lives and start it:
+
+   ```sh
+   BOOKCLERK_FILES_DIR=/srv/bookclerk ./bookclerkd
+   ```
+
+3. In another terminal, print the sign-in link:
+
+   ```sh
+   BOOKCLERK_FILES_DIR=/srv/bookclerk ./bookclerk login
+   ```
+
+To run it as a service on Linux, see
+[Set up the service by hand](operations.md#set-up-the-service-by-hand).
+
+To update, stop `bookclerkd`, unpack the newer archive into a new folder, and
+start it from there with the same files folder. To go back, start the earlier
+one again. To remove it, delete the folder you unpacked.
+
+## Next steps
+
+- [Running Bookclerk](operations.md): addresses, sign-in, TLS and logs.
+- [Security checklist](security.md): before others can reach the server.
+- [Backups, updates, import and export](backups.md): what a recovery point
+  holds.
+- [Release packaging](../contributing/packaging.md): how the packages are
+  built and tested.

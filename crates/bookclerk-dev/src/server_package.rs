@@ -27,7 +27,7 @@ const INSTALL_DIR: &str = "usr/lib/bookclerk";
 /// Packages the server as a Debian package.
 ///
 /// Builds the platform bundle ([`package::package_platform`]: the hosts, the
-/// helpers, `workerd` and the platform plugins), adds the web app, the
+/// helpers, `workerd`, the platform plugins and the web app), adds the
 /// systemd unit, the `bookclerk` command and the maintainer scripts from
 /// `packaging/server/`, and runs `dpkg-deb`. The package needs no webview,
 /// so it installs on a computer without a screen.
@@ -56,8 +56,7 @@ pub fn package_server(root: &Path, version: &str) -> Result<PathBuf> {
         .join("bundle")
         .join("server");
     let bundle = out.join(bundle_dir_name(version));
-    let ui_dist = root.join("ui").join("dist");
-    let package = build_package(root, &bundle, &ui_dist, &out, &packages, version, arch)?;
+    let package = build_package(root, &bundle, &out, &packages, version, arch)?;
     eprintln!("server package -> {}", package.display());
     Ok(package)
 }
@@ -68,7 +67,6 @@ pub fn package_server(root: &Path, version: &str) -> Result<PathBuf> {
 ///
 /// * `root` - Cargo workspace root, for the files under `packaging/`.
 /// * `bundle` - The platform bundle; it is moved into the package's tree.
-/// * `ui_dist` - The built web app.
 /// * `work` - Folder for the package's tree; an earlier tree is replaced.
 /// * `packages` - Folder the package goes to.
 /// * `version` - Bookclerk's version, not yet in Debian's form.
@@ -85,7 +83,6 @@ pub fn package_server(root: &Path, version: &str) -> Result<PathBuf> {
 fn build_package(
     root: &Path,
     bundle: &Path,
-    ui_dist: &Path,
     work: &Path,
     packages: &Path,
     version: &str,
@@ -97,7 +94,7 @@ fn build_package(
     }
     let install = tree.join(INSTALL_DIR);
     create_parent(&install)?;
-    finish_runtime(bundle, &install, ui_dist)?;
+    finish_runtime(bundle, &install)?;
     add_package_files(root, &tree)?;
 
     let depends = shared_library_depends(work, &install)?;
@@ -488,7 +485,12 @@ mod tests {
             fs::write(bundle.join(file), b"THIRD-PARTY NOTICES").unwrap();
         }
         fs::copy(std::env::current_exe().unwrap(), bundle.join("bookclerkd")).unwrap();
-        let ui = dir.path().join("dist");
+        fs::write(
+            bundle.join(crate::sbom::SBOM_FILE),
+            crate::sbom::render("bookclerk", &[], "0.1.0").unwrap(),
+        )
+        .unwrap();
+        let ui = bundle.join("ui/dist");
         fs::create_dir_all(&ui).unwrap();
         fs::write(ui.join("index.html"), b"<!doctype html>").unwrap();
         let work = dir.path().join("work");
@@ -498,8 +500,7 @@ mod tests {
         let arch = debian_arch(package::bookclerk_target()).unwrap();
         let packages = dir.path().join("packages");
         let version = "0.1.0-rc.1";
-        let built =
-            build_package(&workspace(), &bundle, &ui, &work, &packages, version, arch).unwrap();
+        let built = build_package(&workspace(), &bundle, &work, &packages, version, arch).unwrap();
 
         assert_eq!(
             built,
@@ -516,6 +517,7 @@ mod tests {
             "./usr/bin/bookclerk",
             "./usr/lib/bookclerk/bookclerkd",
             "./usr/lib/bookclerk/THIRD-PARTY-NOTICES.txt",
+            "./usr/lib/bookclerk/SBOM.cdx.json",
             "./usr/lib/bookclerk/ui/dist/index.html",
             "./usr/lib/systemd/system/bookclerkd.service",
         ] {

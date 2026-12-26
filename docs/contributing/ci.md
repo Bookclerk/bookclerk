@@ -1479,12 +1479,16 @@ These run outside `CI Gate`:
 - **Docker image** (`.github/workflows/docker-image.yml`) builds and
   smoke-tests the release image (see below).
 - **Desktop packages** (`.github/workflows/desktop-packages.yml`) builds
-  the desktop app's unsigned packages on Linux, Windows and macOS with
+  the desktop app's packages on Linux, Windows and macOS with
   `cargo package-desktop`, and the Linux server's with `cargo package-server`,
   then installs each and runs its `bookclerk` command. The images workflow retries missing installers for each
-  main SHA nightly and by hand. Releases build every platform (see
+  main SHA nightly and by hand. A release builds every platform (see
   [Desktop packages](packaging.md#desktop-packages)). A pull request runs it
   only when it changes the packaging, and skips drafts.
+- **Prepare release** (`.github/workflows/release-prepare.yml`) builds, tests
+  and gathers what a release ships from one commit of `main`, by hand only. It
+  can create a draft release and never publishes one (see
+  [Preparing a release](packaging.md#preparing-a-release)).
 - **Dev Container image** (`.github/workflows/devcontainer-image.yml`)
   builds and checks the contributor image (see below).
 - **ABS Integration** (`.github/workflows/abs-integration.yml`) tests the
@@ -1582,10 +1586,16 @@ The Docker image job builds `packaging/docker/Dockerfile` and runs
 2. The second must reinstall nothing.
 3. The image must not override `BOOKCLERK_PLUGIN_ISOLATION` or
    `BOOKCLERK_MEDIA_ISOLATION`.
+4. The image's health check must call both boots healthy, and its owner must be
+   able to use the library (see
+   [Using a new library](packaging.md#using-a-new-library)).
+
+It then starts the image on a library that the published image made
+(`packaging/docker/upgrade-published.sh`).
 
 It is a full release build, so it runs weekly, on demand, and on pull
 requests that touch the image or its startup install path:
-`packaging/docker/**`, `.dockerignore`, the workflow, `bookclerk-dev`, the
+`packaging/docker/**`, `packaging/smoke/**`, `.dockerignore`, the workflow, `bookclerk-dev`, the
 platform plugin sources, the bundled-install, trust and ledger modules, the
 database loader and the workerd pin.
 

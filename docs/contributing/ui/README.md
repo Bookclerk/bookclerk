@@ -365,7 +365,8 @@ development files. Without it the binary only says how to build it. CI's
 #### Packages
 
 `cargo package-desktop` builds the desktop app's packages for the platform
-it runs on. They are **unsigned**, so the system warns before the first
+it runs on. They are **not signed with a certificate**
+([Signing](../packaging.md#signing)), so the system warns before the first
 start:
 
 | Platform | Packages                          | Before the first start                                                                                                         |
@@ -443,8 +444,9 @@ A command started through a link looks for its helpers beside the real file
 (`bookclerk_sandbox::current_host_exe`).
 
 The [Desktop packages](../packaging.md#desktop-packages) workflow builds
-missing platform archives nightly on `main`, and builds on demand. A published
-release builds all three platforms and attaches the packages. A Linux
+missing platform archives nightly on `main`, and builds on demand. A release
+builds all three platforms (see
+[Preparing a release](../packaging.md#preparing-a-release)). A Linux
 computer without a screen gets the [server package](../packaging.md#server-package)
 instead. Nothing is signed yet.
 

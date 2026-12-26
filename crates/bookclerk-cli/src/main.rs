@@ -341,6 +341,14 @@ async fn cli_main() -> ExitCode {
             }
         };
 
+        // A container asks every few seconds, also while the daemon still
+        // starts: "not healthy yet" is an answer, not a fault to report.
+        let probe = matches!(
+            cli.command,
+            Commands::Daemon {
+                command: commands::daemon_cmd::DaemonCommand::Health
+            }
+        );
         let outcome = run(cli, config).await;
         // A command that failed part-way may still have committed rows.
         daemon_wake::flush().await;
@@ -349,7 +357,7 @@ async fn cli_main() -> ExitCode {
             Err(err) => {
                 tracing::error!("{err:#}");
                 eprintln!("error: {err:#}");
-                if let Some(diag) = bookclerk_config::diagnostics_global() {
+                if let Some(diag) = bookclerk_config::diagnostics_global().filter(|_| !probe) {
                     diag.upload_blocking("cli_error");
                 }
                 ExitCode::FAILURE

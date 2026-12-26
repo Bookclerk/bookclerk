@@ -26,7 +26,7 @@ that terminal, and your library is at <http://localhost:8787>.
 
 Your library, settings and downloads live in the `BookclerkFiles` folder
 inside the checkout. To run Bookclerk as a service, with Docker or on
-another machine, see [Running Bookclerk](../server/operations.md).
+another machine, see [Install, update and remove](../server/install.md).
 
 ## 2. Unlock the server
 

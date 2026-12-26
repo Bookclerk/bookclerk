@@ -76,7 +76,7 @@ plugin-facing, and third-party plugins link only the SDK crates above.
 
 ## License files in packages
 
-Every package holds three files at the top of its bundle: the desktop
+Every package holds four files at the top of its bundle: the desktop
 installers, the server package, the release archives and the `bookclerk` and
 `bookclerk-demo` images. The `bookclerk-dev` image holds only build tools, not
 Bookclerk, so it has none.
@@ -86,9 +86,11 @@ Bookclerk, so it has none.
 | `LICENSE` | The project's license |
 | `TRADEMARK.md` | The trademark policy |
 | `THIRD-PARTY-NOTICES.txt` | The FDK AAC exception, then each third-party component in the package, its license and copyright, and the license texts |
+| `SBOM.cdx.json` | A bill of materials in CycloneDX form: the same components with their versions, licenses and package URLs |
 
 `crates/bookclerk-dev/src/notices.rs` writes the notices while a package is
-built, from what that package contains:
+built, from what that package contains, and `sbom.rs` beside it writes the bill
+of materials from the same list:
 
 - **Rust crates** linked for the package's target and features, from
   `cargo tree`, with every license file in the crate's source. That includes
@@ -102,11 +104,16 @@ built, from what that package contains:
   Each entry names the workspace crates, or the npm package of a `workerd`
   plugin, that bring the component into a package.
 
-Each archive of `cargo package-plugins` has the same three files, and its
+Each archive of `cargo package-plugins` has the same four files, and its
 notices list only what that plugin contains. A plugin that bundles npm
 packages commits `third-party-licenses.json`, which its build writes beside
-the bundle (`scripts/licenses.ts` of `notifier-email`). CI rebuilds it with
+the bundle (`licenses.ts` in the `scripts/` folder of `notifier-email`). CI rebuilds it with
 the bundle and compares.
+
+The bill of materials holds no date and no random id, so the same source makes
+the same file. The `bookclerk` image has a second one,
+`SBOM-system.cdx.json`, for its Debian packages
+(`packaging/docker/system-sbom.sh`).
 
 Packaging fails when a component has no license text or a bundle lacks one of
 the files. The checks of the finished packages and images look for the files

@@ -4,19 +4,27 @@
 #
 #   packaging/server/smoke.sh <bookclerk-server.deb>
 #
-# The service runs at once and answers on loopback only, the `bookclerk`
-# command reaches its library through sudo and refuses without it, a
-# reinstall or a removal keeps the library, and the command still opens it
+# The service runs at once and answers on loopback only. Its Owner signs in,
+# adds an audiobook and finds it stored (packaging/smoke/library.py). The
+# `bookclerk` command reaches the library through sudo and refuses without it.
+# A newer package restarts the service on the same library, a removal keeps
+# it, installing again finds the book in it, and the command still opens it
 # when a systemd credential protects its key.
-# Needs sudo, curl and ss.
+# Needs sudo, curl, ss, dpkg-deb and python3.
 set -euo pipefail
 
 package=$(realpath "${1:?usage: smoke.sh <bookclerk-server.deb>}")
 url=http://127.0.0.1:8787
+library="$(cd "$(dirname "$0")/.." && pwd)/smoke/library.py"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
 
 fail() {
   echo "::error::$1" >&2
-  sudo journalctl -u bookclerkd --no-pager -n 40 >&2 || true
+  # Without the lines for each database request, which bury the reason.
+  sudo journalctl -u bookclerkd --no-pager -o cat \
+    | grep -v '"level":"DEBUG"\|^database request$' | tail -n 60 >&2 || true
+  sudo bookclerk plugins list >&2 || true
   exit 1
 }
 
@@ -32,7 +40,7 @@ healthy() {
 sudo apt-get install -y "$package"
 systemctl is-enabled --quiet bookclerkd || fail "the service is not enabled"
 healthy "install"
-for file in /usr/lib/bookclerk/{LICENSE,TRADEMARK.md,THIRD-PARTY-NOTICES.txt} \
+for file in /usr/lib/bookclerk/{LICENSE,TRADEMARK.md,THIRD-PARTY-NOTICES.txt,SBOM.cdx.json} \
   /usr/share/doc/bookclerk-server/copyright; do
   [[ -s "$file" ]] || fail "the package has no $file"
 done
@@ -76,15 +84,48 @@ sudo sh -c "umask 077
 owner=$(sudo stat -c %U /var/lib/bookclerk/config.toml)
 [[ "$owner" == bookclerk ]] || fail "config.toml belongs to $owner"
 
+# stored: the path and digest of every audio file in the service's library.
+stored() {
+  sudo find /var/lib/bookclerk/Audiobooks -type f -name '*.mp3' -exec sha256sum {} +
+}
+
+# again <label>: the Owner signs in and finds the book as it was stored.
+again() {
+  python3 "$library" again --url "$url" --state "$work/library.json" \
+    || fail "$1: the library was not kept"
+  [[ "$(stored)" == "$book" ]] || fail "$1: the stored book changed"
+}
+
+BOOKCLERK_SMOKE_TOKEN=$(sudo bookclerk daemon token) python3 "$library" first \
+  --url "$url" --state "$work/library.json" || fail "the library could not be used"
+book=$(stored)
+[[ -n "$book" ]] || fail "no book was stored"
+
+# The same programs under a higher version: what dpkg does with an update.
+# Uncompressed, since packing them well takes minutes.
 key=$(sudo sha256sum /var/lib/bookclerk/master.key)
-sudo apt-get install -y --reinstall "$package"
-healthy "reinstall"
+dpkg-deb -R "$package" "$work/newer"
+sed -i -E 's/^(Version: .*)$/\1+smoke/' "$work/newer/DEBIAN/control"
+dpkg-deb --root-owner-group -Znone --build "$work/newer" "$work/newer.deb" >/dev/null
+chmod 755 "$work"
+sudo apt-get install -y "$work/newer.deb"
+[[ "$(dpkg-query -W -f '${Version}' bookclerk-server)" == *+smoke ]] || fail "the update was not installed"
+[[ "$(systemctl show --property MainPID --value bookclerkd)" != "$pid" ]] \
+  || fail "the update did not restart the service"
+healthy "update"
+again "update"
+
+# And back, which is how docs/server/install.md undoes an update.
+sudo apt-get install -y --allow-downgrades "$package"
+healthy "return to the earlier version"
+again "return to the earlier version"
 sudo apt-get remove -y bookclerk-server
 if systemctl is-active --quiet bookclerkd; then fail "the service still runs"; fi
 sudo apt-get install -y "$package"
 healthy "install after removal"
 [[ "$(sudo sha256sum /var/lib/bookclerk/master.key)" == "$key" ]] \
   || fail "installing again changed the library's key"
+again "install after removal"
 
 # The command opens a key that the unit's own credential protects.
 sudo install -m 0600 /dev/stdin /etc/bookclerk-smoke-password <<<"smoke-$RANDOM$RANDOM$RANDOM"

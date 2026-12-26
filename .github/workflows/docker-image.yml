@@ -1,7 +1,9 @@
 # Builds the production image (packaging/docker/Dockerfile) and boots it twice
 # on a fresh volume (packaging/docker/smoke.sh): the bundled sqlite, local, embedder, media_download and metadata_files
 # platform plugins must install, be trusted, and run under the default
-# ("required") isolation.
+# ("required") isolation, and its owner must be able to sign in, add an
+# audiobook and find it again. Then the image starts on a library that the
+# published one made, as an update does (packaging/docker/upgrade.sh).
 #
 # A full release build, so it runs only when the image or its startup install
 # path changes, plus weekly to catch drift from the rest of the workspace.
@@ -15,6 +17,7 @@ on:
     paths:
       - "packaging/docker/**"
       - "packaging/notices/**"
+      - "packaging/smoke/**"
       - ".dockerignore"
       - ".github/workflows/docker-image.yml"
       - "crates/bookclerk-dev/src/**"
@@ -98,3 +101,9 @@ jobs:
 
       - name: Boot twice on a fresh volume
         run: bash packaging/docker/smoke.sh bookclerkd:ci
+
+      # Reads the public package without signing in.
+      - name: Start on the published image's library
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: bash packaging/docker/upgrade-published.sh "ghcr.io/${OWNER,,}/bookclerk" bookclerkd:ci
