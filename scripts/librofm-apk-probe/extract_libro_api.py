@@ -46,6 +46,15 @@ PACKAGE_NAME = "fm.libro.librofm"
 DEFAULT_APKEEP_VERSION = "0.17.0"
 DEFAULT_JADX_VERSION = "1.5.1"
 
+# SHA-256 of each tool's release download, by version. The tools run next to
+# the store test accounts, and a release's files can be replaced after it is
+# published, so a version without a digest here is refused: download the new
+# release, check it, and add its digest with the version bump.
+TOOL_SHA256 = {
+    ("apkeep", "0.17.0"): "61f6b4138e381f4fd8e05e386db13760c7fbcc8ceaa2c366c1ad9c6de4e6b6ab",
+    ("jadx", "1.5.1"): "12fd966431903b8e15c36e5007f19343475be7d8f2a55f082e7a929eeabc937e",
+}
+
 # Paths / headers we actively use in bookclerk-libro and want to keep in sync.
 TRACKED_RELATIVE_PATHS = {
     "library",
@@ -151,6 +160,24 @@ def download(url: str, dest: Path) -> None:
         shutil.copyfileobj(resp, out)
 
 
+def download_tool(name: str, version: str, url: str, dest: Path) -> None:
+    """Downloads a tool's release file and keeps it only when its digest is the pinned one.
+
+    # Errors
+    `RuntimeError` when the version has no pinned digest (nothing is
+    downloaded) or the file does not match it (the file is deleted).
+    """
+    expected = TOOL_SHA256.get((name, version))
+    if expected is None:
+        raise RuntimeError(f"{name} {version} has no pinned SHA-256; add it to TOOL_SHA256")
+    download(url, dest)
+    with dest.open("rb") as fh:
+        actual = hashlib.file_digest(fh, "sha256").hexdigest()
+    if actual != expected:
+        dest.unlink()
+        raise RuntimeError(f"{name} {version}: SHA-256 is {actual}, expected {expected}")
+
+
 def ensure_apkeep(tools: Path, version: str) -> Path:
     binary = tools / "apkeep"
     if binary.exists():
@@ -159,7 +186,7 @@ def ensure_apkeep(tools: Path, version: str) -> Path:
         "https://github.com/EFForg/apkeep/releases/download/"
         f"{version}/apkeep-x86_64-unknown-linux-gnu"
     )
-    download(url, binary)
+    download_tool("apkeep", version, url, binary)
     binary.chmod(0o755)
     return binary
 
@@ -190,7 +217,7 @@ def ensure_jadx(tools: Path, version: str) -> Path:
         return existing
     archive = tools / f"jadx-{version}.zip"
     url = f"https://github.com/skylot/jadx/releases/download/v{version}/jadx-{version}.zip"
-    download(url, archive)
+    download_tool("jadx", version, url, archive)
     if extract_dir.exists():
         shutil.rmtree(extract_dir)
     extract_dir.mkdir(parents=True)

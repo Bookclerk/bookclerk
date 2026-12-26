@@ -380,7 +380,7 @@ class ProvisionScriptTests(unittest.TestCase):
         workflow = yaml.safe_load(
             (ROOT / ".github" / "workflows" / "tool-versions-bump.yml").read_text(encoding="utf-8")
         )
-        steps = workflow["jobs"]["bump"]["steps"]
+        steps = workflow["jobs"]["publish"]["steps"]
         create = next(s for s in steps if str(s.get("uses", "")).startswith("peter-evans/create-pull-request@"))
         paths = set(create["with"]["add-paths"].split())
         self.assertLessEqual({".tool-versions", "rust-toolchain.toml", "*Dockerfile", ".github/workflows/*.yml"}, paths)
@@ -625,7 +625,8 @@ class ImagePublishWorkflowTests(unittest.TestCase):
                     self.assertEqual(perms.get("attestations"), "write")
                 else:
                     self.assertNotIn("id-token", perms)
-                    self.assertNotIn("attestations", perms)
+                    # `plan` verifies the provenance of published images.
+                    self.assertEqual(perms.get("attestations"), "read" if name == "plan" else None)
 
     def test_desktop_packages_narrow_the_grant(self) -> None:
         """The desktop call grants release rights that only the called publish job uses."""
@@ -715,11 +716,44 @@ class ImagePublishWorkflowTests(unittest.TestCase):
             self.jobs["build"]["strategy"]["matrix"],
         )
 
-    def test_rerun_repairs_missing_attestation(self) -> None:
-        """A re-run attests an index an earlier run published but failed to attest."""
-        digest = self.jobs["attest"]["steps"][0]["run"]
-        self.assertIn('gh api "repos/$GH_REPO/attestations/$digest"', digest)
-        self.assertIn("has no attestation, attesting it", digest)
+    def test_only_what_the_run_built_is_attested(self) -> None:
+        """Digests travel between the jobs as artifacts; no job signs or joins what a tag points at."""
+        attest = self.jobs["attest"]
+        self.assertEqual(attest["strategy"]["matrix"]["image"], "${{ fromJSON(needs.plan.outputs.build) }}")
+        self.assertEqual(attest["steps"][0]["with"]["name"], "index-digest-${{ matrix.image }}")
+        self.assertNotIn("imagetools inspect", json.dumps(attest))
+        self.assertNotIn("sha_tag", json.dumps(attest))
+        join = next(s for s in self.jobs["publish"]["steps"] if s.get("id") == "join")["run"]
+        self.assertIn('sources+=("$repo@$1")', join)
+        self.assertIn("--metadata-file", join)
+
+    def test_an_unverified_published_image_is_built_again(self) -> None:
+        """An image under the commit's tag counts only with this workflow's provenance."""
+        step = next(step for step in self.jobs["plan"]["steps"] if step.get("id") == "plan")
+        digest = "sha256:" + "b" * 64
+        stub = (
+            'docker() { if [[ "$1" == login ]]; then cat >/dev/null; else '
+            f"""echo '{{"digest": "{digest}"}}'; fi; }}\n"""
+            'gh() { [[ "$*" == *"--source-digest $SHA"* && "$*" == *images-publish.yml* ]] || return 9; return "$VERIFIED"; }\n'
+            'python3() { if [[ "$1" == */demo_image.py ]]; then command python3 "$@"; else echo "[]"; fi; }\n'
+        )
+        for verified, event in (("0", "schedule"), ("1", "schedule"), ("0", "release"), ("1", "release")):
+            with self.subTest(verified=verified, event=event), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "outputs"
+                env = dict(os.environ, EVENT=event, OWNER="Bookclerk", SHA="a" * 40, REF="refs/heads/main",
+                           RELEASE_TAG="v1.2.3", PRERELEASE="false", GH_TOKEN="fixture", ACTOR="fixture",
+                           GITHUB_REPOSITORY="Bookclerk/bookclerk", GITHUB_OUTPUT=str(output), VERIFIED=verified)
+                result = subprocess.run(["bash", "-c", stub + step["run"]], env=env, cwd=ROOT,
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                if verified == "1":
+                    self.assertIn("bookclerk", json.loads(values["build"]))
+                    self.assertEqual(json.loads(values["retag"]), {})
+                else:
+                    self.assertEqual(json.loads(values["build"]), [])
+                    retagged = json.loads(values["retag"])
+                    self.assertEqual(set(retagged.values()), {digest} if event == "release" else set())
 
     def test_architectures(self) -> None:
         """Production and the Dev Container ship arm64 as well as amd64, each built natively."""

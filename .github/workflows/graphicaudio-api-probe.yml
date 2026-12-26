@@ -16,6 +16,7 @@ on:
     - cron: "0 14 * * 2"
   workflow_dispatch: {}
   push:
+    branches: [main]
     paths:
       - "scripts/source-probes/**"
       - "scripts/librofm-apk-probe/extract_libro_api.py"
@@ -37,12 +38,28 @@ on:
 permissions:
   contents: read
 
+# No job here may restore or save a cache
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: none
+
 jobs:
   probe:
-    name: contract / live smoke / APK / PR
+    name: contract / live smoke / APK
     runs-on: ubuntu-latest
+    outputs:
+      failed: ${{ steps.smoke.outputs.failed }}
+      auth_failed: ${{ steps.smoke.outputs.auth_failed }}
+      drift: ${{ steps.apk.outputs.drift }}
+      fixable: ${{ steps.apk.outputs.fixable }}
+      apk_exit: ${{ steps.apk.outputs.exit_code }}
+      changed: ${{ steps.fix.outputs.changed }}
+      post_failed: ${{ steps.fix.outputs.post_failed }}
+      post_auth_failed: ${{ steps.fix.outputs.post_auth_failed }}
+      post_auth_ran: ${{ steps.fix.outputs.post_auth_ran }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Check client constants
         run: python3 scripts/source-probes/check_client_constants.py --sources graphicaudio
@@ -147,38 +164,75 @@ jobs:
             cat artifacts/graphicaudio-apk-probe/report.md 2>/dev/null || echo "(no APK report)"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Mint automation App token
-        id: app
+      - name: Fail on hard APK probe error
+        if: always() && steps.apk.outputs.exit_code == '2'
+        run: |
+          echo "GraphicAudio APK probe failed hard (download/decompile/parse)."
+          exit 1
+
+      - name: Fail job when public (or auth, if secrets set) probe failed
         if: >
           always()
-          && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
           && (steps.smoke.outputs.failed == 'true'
-              || steps.smoke.outputs.auth_failed == 'true'
-              || steps.apk.outputs.drift == 'true'
-              || steps.apk.outputs.exit_code == '2')
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
-          private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
-          permission-issues: write
-
-      - name: Describe drift outcome
-        id: outcome
-        if: always() && steps.app.outcome == 'success'
+              || steps.smoke.outputs.auth_failed == 'true')
         env:
           FAILED: ${{ steps.smoke.outputs.failed }}
           AUTH_FAILED: ${{ steps.smoke.outputs.auth_failed }}
-          DRIFT: ${{ steps.apk.outputs.drift }}
-          FIXABLE: ${{ steps.apk.outputs.fixable }}
-          APK_EXIT: ${{ steps.apk.outputs.exit_code }}
-          CHANGED: ${{ steps.fix.outputs.changed }}
-          POST_FAILED: ${{ steps.fix.outputs.post_failed }}
-          POST_AUTH_FAILED: ${{ steps.fix.outputs.post_auth_failed }}
-          POST_AUTH_RAN: ${{ steps.fix.outputs.post_auth_ran }}
+        run: |
+          if [[ "$FAILED" == "true" ]]; then
+            echo "GraphicAudio public API probe failed."
+          fi
+          if [[ "$AUTH_FAILED" == "true" ]]; then
+            echo "GraphicAudio auth API probe failed (secrets were set)."
+          fi
+          exit 1
+
+  # Writes the issue and the fix pull request. It holds the App key, so it
+  # runs only this repository's own scripts and takes the probe job, which
+  # runs downloaded tools over a third-party APK, as data: the constants are
+  # applied again here from its report, each one checked first
+  # (docs/contributing/automation.md#where-the-app-key-may-be-used).
+  report:
+    name: file issue / open PR
+    needs: probe
+    if: >-
+      !cancelled()
+      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      && (needs.probe.outputs.failed == 'true'
+          || needs.probe.outputs.auth_failed == 'true'
+          || needs.probe.outputs.drift == 'true'
+          || needs.probe.outputs.apk_exit == '2')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Outside the checkout, so nothing in it can stand in for a script.
+      # A probe that failed early left none, which the issue then says.
+      - name: Fetch the probe reports
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: graphicaudio-api-probe
+          path: ${{ runner.temp }}/probe
+
+      - name: Describe drift outcome and apply the constants
+        id: outcome
+        env:
+          FAILED: ${{ needs.probe.outputs.failed }}
+          AUTH_FAILED: ${{ needs.probe.outputs.auth_failed }}
+          DRIFT: ${{ needs.probe.outputs.drift }}
+          FIXABLE: ${{ needs.probe.outputs.fixable }}
+          APK_EXIT: ${{ needs.probe.outputs.apk_exit }}
+          CHANGED: ${{ needs.probe.outputs.changed }}
+          POST_FAILED: ${{ needs.probe.outputs.post_failed }}
+          POST_AUTH_FAILED: ${{ needs.probe.outputs.post_auth_failed }}
+          POST_AUTH_RAN: ${{ needs.probe.outputs.post_auth_ran }}
         run: |
           set -euo pipefail
+          reports="$RUNNER_TEMP/probe"
           found="The scheduled GraphicAudio probe found:"
           if [[ "$FAILED" == "true" ]]; then
             found="$found public API checks failed;"
@@ -194,6 +248,7 @@ jobs:
           fi
           fix_paths=""
           if [[ "$CHANGED" == "true" && "$POST_FAILED" == "false" && "$POST_AUTH_FAILED" == "false" && "$POST_AUTH_RAN" == "true" ]]; then
+            python3 scripts/source-probes/apply_apk_updates.py --source graphicaudio --report "$reports/graphicaudio-apk-probe/report.json"
             outcome="The APK constants were applied and the live probe, including auth, passed against them, so a fix pull request was opened."
             fix_paths="crates/bookclerk-plugins/optional/source-graphicaudio/src/client.ts\ncrates/bookclerk-plugins/optional/source-graphicaudio/modules/client.js\nscripts/source-probes/check_client_constants.py"
           elif [[ "$CHANGED" == "true" && ( "$POST_FAILED" != "false" || "$POST_AUTH_FAILED" != "false" ) ]]; then
@@ -218,13 +273,22 @@ jobs:
             echo "PATHS_EOF"
           } >> "$GITHUB_OUTPUT"
           {
-            cat artifacts/graphicaudio-api-probe/report.md 2>/dev/null || echo "(no probe report)"
+            cat "$reports/graphicaudio-api-probe/report.md" 2>/dev/null || echo "(no probe report)"
             echo ""
-            cat artifacts/graphicaudio-apk-probe/report.md 2>/dev/null || echo "(no APK report)"
+            cat "$reports/graphicaudio-apk-probe/report.md" 2>/dev/null || echo "(no APK report)"
           } > "$RUNNER_TEMP/graphicaudio-drift-report.md"
 
+      - name: Mint automation App token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+
       - name: File drift issue and open fix PR
-        if: always() && steps.outcome.outcome == 'success'
         uses: ./.github/actions/api-drift-report
         with:
           token: ${{ steps.app.outputs.token }}
@@ -245,26 +309,3 @@ jobs:
             (`scripts/source-probes/apply_apk_updates.py`); the probe contract in
             `check_client_constants.py` follows. GraphQL documents, request
             fields and response structs are **not** auto-applied.
-
-      - name: Fail on hard APK probe error
-        if: always() && steps.apk.outputs.exit_code == '2'
-        run: |
-          echo "GraphicAudio APK probe failed hard (download/decompile/parse)."
-          exit 1
-
-      - name: Fail job when public (or auth, if secrets set) probe failed
-        if: >
-          always()
-          && (steps.smoke.outputs.failed == 'true'
-              || steps.smoke.outputs.auth_failed == 'true')
-        env:
-          FAILED: ${{ steps.smoke.outputs.failed }}
-          AUTH_FAILED: ${{ steps.smoke.outputs.auth_failed }}
-        run: |
-          if [[ "$FAILED" == "true" ]]; then
-            echo "GraphicAudio public API probe failed."
-          fi
-          if [[ "$AUTH_FAILED" == "true" ]]; then
-            echo "GraphicAudio auth API probe failed (secrets were set)."
-          fi
-          exit 1

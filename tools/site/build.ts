@@ -32,6 +32,12 @@
 //                      pages by its commit; a version left out (a fork with
 //                      no docs repository, a local build) is read by its ref
 //                      and cached only briefly
+//   SITE_DOCS_HISTORY_FILE
+//                      a file with the full id of every commit bookclerk-docs
+//                      published (reachable from main or a release tag), one a
+//                      line. The Worker serves a snapshot
+//                      (/docs/v/<commit>/) only at a commit listed here;
+//                      empty or unset means no snapshots
 //   SITE_COMMIT        commit the site is built from (7-40 hex digits)
 //   SITE_BUILT_ON      build date, YYYY-MM-DD (defaults to today, UTC)
 //   SITE_ORIGIN        origin the site is served from, for canonical and
@@ -394,6 +400,9 @@ const COMMIT_RE = /^[0-9a-f]{7,40}$/;
 /** Most release tags the docs version picker lists. */
 const MAX_DOCS_VERSIONS = 100;
 
+/** The published docs commits' file in dist/, which the Worker reads (worker.ts PUBLISHED_COMMITS_PATH). */
+const PUBLISHED_COMMITS_FILE = "docs-commits.txt";
+
 /** Where the build writes the docs shell the Worker imports (see top). */
 export const DOCS_SHELL_FILE = join(HERE, "generated", "docs-shell.json");
 
@@ -442,6 +451,25 @@ export function parseDocsCommits(text: string): [ref: string, commit: string][] 
     pairs.push([ref, commit]);
   }
   return pairs;
+}
+
+/**
+ * Parses the file SITE_DOCS_HISTORY_FILE names: every commit the docs
+ * repository published, which are the commits the site serves snapshots of.
+ *
+ * @param text - Full commit ids, one a line, as `git rev-list` prints them.
+ * @returns The ids, in order.
+ * @throws {Error} When a line is not 40 lowercase hex digits.
+ */
+export function parseDocsHistory(text: string): string[] {
+  const commits = text.split("\n").filter((line) => line !== "");
+  for (const commit of commits) {
+    if (!FULL_COMMIT_RE.test(commit))
+      throw new Error(
+        `SITE_DOCS_HISTORY_FILE must hold full commit ids, got ${JSON.stringify(commit)}`,
+      );
+  }
+  return commits;
 }
 
 /**
@@ -1226,6 +1254,13 @@ export function build(
   }
   for (const [from, to] of BRAND_FILES)
     cpSync(join(REPO_ROOT, "assets/brand", from), join(outDir, to));
+  // The Worker renders a docs snapshot only at a commit listed here.
+  const historyFile = (env["SITE_DOCS_HISTORY_FILE"] ?? "").trim();
+  const history = historyFile === "" ? [] : parseDocsHistory(readFileSync(historyFile, "utf8"));
+  writeFileSync(
+    join(outDir, PUBLISHED_COMMITS_FILE),
+    history.map((commit) => `${commit}\n`).join(""),
+  );
   if (state.indexNowKey !== null) writeIndexNowKey(state.indexNowKey, outDir);
   return readdirSync(outDir).sort();
 }

@@ -13,13 +13,14 @@
 #   (docs/adr/sealed-ci-reports.md): the job authenticates with its GitHub
 #   Actions identity token, the collector encrypts the report at rest, and
 #   only repository maintainers can download it from the dashboard.
-# - `triage` rebuilds the fuzzers, re-runs and minimizes each crash, dedupes
-#   by stack and files each new one with the automation App token: a private
-#   draft security advisory (before the first release too, with no proposed
-#   range), or for a failed test oracle an issue naming the target. It reads
-#   the crashes back from the collector (allowed only within the same run)
-#   and sends its own output as another sealed report, which issues and
-#   advisories link to. Logs print counts only.
+# - `triage` rebuilds the fuzzers, re-runs and minimizes each crash and
+#   dedupes by stack. It reads the crashes back from the collector (allowed
+#   only within the same run) and hands its own output on the same way.
+# - `file` stores that output as the sealed triage report advisories link to
+#   and files each new crash with the automation App token as a private draft
+#   security advisory (before the first release too, with no proposed range).
+#   It alone holds the App key, and builds and runs no fuzzer. Logs never say
+#   what reproduced.
 # - `prune` and `coverage` replay the corpus, which can start crashing after a
 #   regression lands on main, so they run through the same private action;
 #   `batch` reports such a crash, because libFuzzer replays the corpus first.
@@ -39,6 +40,10 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
+
+# No job here may restore or save a cache
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: none
 
 jobs:
   batch:
@@ -112,6 +117,9 @@ jobs:
       actions: read
       # Reads the batch job's crashes back and sends the triage output.
       id-token: write
+    # One sanitizer, so one value; a second sanitizer needs an output each.
+    outputs:
+      report-id: ${{ steps.seal.outputs.id }}
     strategy:
       fail-fast: false
       matrix:
@@ -184,16 +192,53 @@ jobs:
             2> "$triage/reproduce.stderr"
           cp "$crashes/batch.log" "$triage/batch.log"
 
-      # Also after a failed reproduce step, so its logs are kept. The
-      # collector keeps it while a draft advisory it backs is open (90 days
-      # at most), drops it when nothing reproduced, and takes this run's
-      # crashes report off the list; that one stays readable to the run for
-      # a re-run and is deleted after 7 days
+      # The filing job holds the App key, and this one ran the fuzzers and
+      # their image, so the output crosses between them sealed. It is a
+      # `fuzz-crashes` report like the batch job's: always kept, so its ID
+      # says nothing about what reproduced, off the maintainers' list once
+      # the filing job stores the triage report, and deleted after 7 days.
+      # Also after a failed reproduce step, so its logs are kept.
+      - name: Hand the output to the filing job
+        id: seal
+        if: ${{ !cancelled() && steps.find.outputs.found == 'true' && steps.reproduce.outcome != 'skipped' }}
+        env:
+          DOMAIN: ${{ vars.DOMAIN }}
+          DIAGNOSTICS_COLLECTOR_BASE_URL: ${{ vars.DIAGNOSTICS_COLLECTOR_BASE_URL }}
+        run: python3 scripts/sealed_report.py upload --kind fuzz-crashes --dir "$RUNNER_TEMP/fuzz-triage"
+
+  # Stores the triage report and files the drafts. It holds the App key, so it
+  # runs only this repository's own scripts and reads the triage output as
+  # data (docs/contributing/automation.md#where-the-app-key-may-be-used).
+  file:
+    name: file crashes
+    needs: triage
+    # Also after a failed triage job, whose logs are still worth keeping.
+    if: ${{ !cancelled() && needs.triage.outputs.report-id != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # Reads the triage job's output back and stores the triage report.
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read back the triage output
+        env:
+          REPORT_ID: ${{ needs.triage.outputs.report-id }}
+          DOMAIN: ${{ vars.DOMAIN }}
+          DIAGNOSTICS_COLLECTOR_BASE_URL: ${{ vars.DIAGNOSTICS_COLLECTOR_BASE_URL }}
+        run: python3 scripts/sealed_report.py download --id "$REPORT_ID" --out "$RUNNER_TEMP/fuzz-triage"
+
+      # The collector keeps it while a draft advisory it backs is open (90
+      # days at most), drops it when nothing reproduced, and takes this run's
+      # crashes reports off the list; those stay readable to the run for
+      # a re-run and are deleted after 7 days
       # (docs/adr/sealed-report-lifetimes.md). Advisories link
       # to it for the stack, logs and reproducer.
       - name: Seal triage output
-        id: seal
-        if: ${{ !cancelled() && steps.find.outputs.found == 'true' && steps.reproduce.outcome != 'skipped' }}
         env:
           DOMAIN: ${{ vars.DOMAIN }}
           DIAGNOSTICS_COLLECTOR_BASE_URL: ${{ vars.DIAGNOSTICS_COLLECTOR_BASE_URL }}
@@ -208,10 +253,11 @@ jobs:
             --meta "$meta" --private-out "$RUNNER_TEMP/fuzz-triage-report.txt"
 
       # Filing only from main: a manual run on another branch still
-      # reproduces and seals, which is how a change here is tried out.
+      # reproduces and seals, which is how a change here is tried out. A failed
+      # reproduce step has nothing to file.
       - name: Mint filing token
         id: app
-        if: steps.find.outputs.found == 'true' && github.ref == 'refs/heads/main'
+        if: needs.triage.result == 'success' && github.ref == 'refs/heads/main'
         # The pinned action does not declare a repository-advisories input
         # (it would warn "Unexpected input"), but it reads every
         # INPUT_PERMISSION-* variable, so the permission goes in as one.
@@ -228,7 +274,7 @@ jobs:
       # publishes); nothing about it goes in a public issue. Already-recorded
       # signatures are skipped.
       - name: File new crashes
-        if: steps.find.outputs.found == 'true' && github.ref == 'refs/heads/main'
+        if: needs.triage.result == 'success' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |

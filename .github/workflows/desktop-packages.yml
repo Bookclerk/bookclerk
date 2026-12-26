@@ -62,6 +62,10 @@ env:
   # 2.12 line (crates/bookclerk-desktop/Cargo.toml).
   TAURI_CLI_VERSION: 2.12.4
 
+# Release installers come from here, so nothing a cache holds goes into them
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: none
+
 jobs:
   package:
     name: package (${{ matrix.os }})
@@ -101,16 +105,15 @@ jobs:
           toolchain: ${{ steps.pins.outputs.rust }}
           components: rustfmt, clippy
 
-      # From main's cached packages when Ubuntu's archive is down
-      # (docs/contributing/ci.md#apt-packages-in-ci).
+      # Always from Ubuntu's archive: this workflow reads no cache.
       - name: Install capnproto and the webview's development files (Linux)
         if: runner.os == 'Linux'
         uses: ./.github/actions/apt-debs
         with:
-          # The same set as the desktop job in ci.yml, which shares this
-          # cache: this nightly build on main is what seeds it.
+          # The same set as the desktop job in ci.yml.
           name: desktop
           packages: capnproto libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev libasound2-dev libfuse2
+          cache: "false"
 
       - name: Install capnproto (macOS)
         if: runner.os == 'macOS'
