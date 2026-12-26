@@ -141,6 +141,8 @@ export type IssueRow = {
   fixed_in_label: string | null;
   /** The closed issue a regression issue goes back to, or null. */
   regression_of: number | null;
+  /** The issue this one was closed as a duplicate of, or null. */
+  duplicate_of: number | null;
   /** Fingerprint of the summary comment last written, or null. */
   summary_sent: string | null;
   /** When the summary comment was last written, Unix ms. */
@@ -769,6 +771,41 @@ function signatureHits(count: number): string {
      WHERE ${open})`;
 }
 
+/** Steps from one duplicate to the next at which the issues count as a loop. */
+const MAX_DUPLICATE_STEPS = 8;
+
+/**
+ * Common table expressions over {@link signatureHits}, ending in `tracked`:
+ * the same columns, with an issue closed as a duplicate replaced by the
+ * issue it duplicates (`issues.duplicate_of`), and that one's in turn. An
+ * issue stands for itself when the one it duplicates is not a stored
+ * diagnostics issue or is the holding issue, and when following it takes
+ * `MAX_DUPLICATE_STEPS`, as any loop does.
+ * Reports a member excluded from the issue reached are left out. Needs
+ * `WITH RECURSIVE`.
+ *
+ * @param count - Reports looked up, bound as the first parameters.
+ * @returns The expressions, without `WITH`.
+ */
+function trackedHits(count: number): string {
+  return `${signatureHits(count)},
+     follow (issue_number, target, steps) AS (
+       SELECT number, number, 0 FROM issues WHERE state = 'closed' AND duplicate_of IS NOT NULL
+       UNION ALL
+       SELECT f.issue_number, n.number, f.steps + 1 FROM follow f
+         JOIN issues d ON d.number = f.target AND d.state = 'closed'
+         JOIN issues n ON n.number = d.duplicate_of AND n.kind <> 'fallback'
+       WHERE f.steps < ${MAX_DUPLICATE_STEPS}),
+     -- With one MAX(), SQLite reads target from the row that has the maximum.
+     final AS (SELECT issue_number, target, MAX(steps) AS steps FROM follow
+       GROUP BY issue_number HAVING MAX(steps) < ${MAX_DUPLICATE_STEPS}),
+     tracked AS (
+       SELECT h.report_id, h.version, h.tracked_version, COALESCE(f.target, h.issue_number) AS issue_number
+       FROM hits h LEFT JOIN final f ON f.issue_number = h.issue_number
+       WHERE NOT EXISTS (SELECT 1 FROM report_issue x WHERE x.report_id = h.report_id
+         AND x.issue_number = COALESCE(f.target, h.issue_number) AND x.source = 'excluded'))`;
+}
+
 /**
  * Issues tracking the signature bound as `?1` (`issue_number`), by the same
  * rule as {@link signatureHits}.
@@ -787,7 +824,9 @@ const ISSUES_OF_SIGNATURE = `SELECT ri.issue_number AS issue_number FROM reports
  * the holding issue for untriaged reports) tracks a report with the same
  * signature on the same `major.minor` version line, and a member has not
  * excluded the report from that issue; with several such issues the oldest
- * wins. Writes nothing for reports that do not qualify.
+ * wins. What an issue closed as a duplicate tracks counts as tracked by the
+ * issue it duplicates (`trackedHits`). Writes nothing for reports that do
+ * not qualify.
  *
  * @param db - Database.
  * @param reportIds - Lowercase report UUIDs pulled by ingest.
@@ -806,10 +845,10 @@ export async function linkBySignature(
     // share the signature; the version-line rule needs each version once.
     const rows = await all(
       db,
-      `WITH ${signatureHits(chunk.length)}
+      `WITH RECURSIVE ${trackedHits(chunk.length)}
        SELECT h.report_id AS report_id, h.version AS version, h.tracked_version AS tracked_version,
          h.issue_number AS issue
-       FROM hits h
+       FROM tracked h
        JOIN issues i ON i.number = h.issue_number AND i.state = 'open' AND i.kind <> 'fallback'`,
       ...chunk,
     );
@@ -847,8 +886,10 @@ export async function linkBySignature(
  * issue without a fixed-in version (no fix, or one not released yet) can
  * only take the quiet link. With several closed issues the regression goes
  * back to the one with the newest fixed-in version, the quiet link to the
- * oldest issue; a member's exclusion of the pair is honored. Writes nothing
- * for reports that match neither way.
+ * oldest issue; a member's exclusion of the pair is honored. An issue closed
+ * as a duplicate stands for the issue it duplicates (`trackedHits`), so its
+ * reports regress, or join, that one. Writes nothing for reports that match
+ * neither way.
  *
  * @param db - Database.
  * @param reportIds - Lowercase report UUIDs pulled by ingest and
@@ -882,10 +923,10 @@ export async function matchClosedBySignature(
     const chunk = reportIds.slice(i, i + LINK_LOOKUP_CHUNK);
     const rows = await all(
       db,
-      `WITH ${LATEST_FIX}, ${signatureHits(chunk.length)}
+      `WITH RECURSIVE ${LATEST_FIX}, ${trackedHits(chunk.length)}
        SELECT h.report_id AS report_id, h.version AS version, h.tracked_version AS tracked_version,
          h.issue_number AS issue, i.title AS title, l.fixed_in AS fixed_in, l.pr_number AS pr_number
-       FROM hits h
+       FROM tracked h
        JOIN issues i ON i.number = h.issue_number AND i.state = 'closed' AND i.kind <> 'fallback'
        LEFT JOIN latest l ON l.issue_number = i.number`,
       ...chunk,
