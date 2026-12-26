@@ -2039,7 +2039,8 @@ Daggers: Book Eight of The Wheel of Time" is listed as "Path of
 Daggers". An example the library holds where the caller may see it is
 `held`; a wish for a book the library does not have is not. Both carry a
 `cover_path` when there is a cover: a held one its Library cover, a wish the
-one on the Wishlist, else its store listings'. The tile lists each with a
+one on the Wishlist, else its store listings' (in a language the viewer reads,
+where it is sold in one). The tile lists each with a
 small cover to the left of its title, which opens that book's page. Every
 axis's tile is laid out in one cell with only the shown one visible, so
 the tile is as tall as the longest of them and nothing under the chart

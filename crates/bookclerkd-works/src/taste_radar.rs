@@ -166,6 +166,7 @@ fn title_proper<'a>(title: &'a str, subtitle: &str) -> Option<&'a str> {
 ///
 /// * `state` - Where cover paths are made.
 /// * `library` - The library store.
+/// * `headers` - The request, whose caller's languages choose a store's cover.
 /// * `scope` - The works the caller may see.
 /// * `axes` - The radar's axes, their examples filled in place.
 ///
@@ -175,6 +176,7 @@ fn title_proper<'a>(title: &'a str, subtitle: &str) -> Option<&'a str> {
 async fn decorate_examples(
     state: &AppState,
     library: &LibraryStore,
+    headers: &HeaderMap,
     scope: Option<&WorkScope>,
     axes: &mut [RadarAxis],
 ) -> Result<(), Response> {
@@ -211,7 +213,7 @@ async fn decorate_examples(
         .into_iter()
         .filter(|id| !covers.contains_key(id))
         .collect();
-    let wished = unheld_covers(state, library, unlisted).await?;
+    let wished = unheld_covers(state, library, headers, unlisted).await?;
     for example in axes.iter_mut().flat_map(|axis| axis.examples.iter_mut()) {
         example.held = covers.contains_key(&example.work_id);
         example.cover_path = covers
@@ -239,6 +241,9 @@ async fn decorate_examples(
 ///
 /// * `state` - Where cover paths are made.
 /// * `library` - The library store.
+/// * `headers` - The request: a store's cover is of a recording in a
+///   language its caller reads, where the work is sold in one, as on the
+///   page the book opens.
 /// * `ids` - The works a caller's own read of the library left out. One
 ///   the library holds after all is one their scope hides, and is skipped.
 ///
@@ -252,6 +257,7 @@ async fn decorate_examples(
 async fn unheld_covers(
     state: &AppState,
     library: &LibraryStore,
+    headers: &HeaderMap,
     mut ids: Vec<String>,
 ) -> Result<HashMap<String, String>, Response> {
     let failed = |err| read_failed(ROUTE, &err).into_response();
@@ -272,11 +278,13 @@ async fn unheld_covers(
     }
     ids.retain(|id| !urls.contains_key(id));
     if !ids.is_empty() {
+        let languages = crate::entity_pages::caller_languages(state, library, headers, ROUTE).await;
         let cards = bookclerk_discover::work_cards(
             library,
             &ids,
             &crate::entity_pages::storefront_ids(state).await,
             chrono::Utc::now(),
+            Some(&languages),
         )
         .await
         .map_err(|err| {
@@ -2188,7 +2196,7 @@ pub(crate) async fn taste_radar(
     if axes.is_empty() {
         return Ok(TasteRadar::empty(RadarState::NoTaste));
     }
-    decorate_examples(&state, &library, scope.as_ref(), &mut axes).await?;
+    decorate_examples(&state, &library, &headers, scope.as_ref(), &mut axes).await?;
     Ok(Json(TasteRadar {
         state: RadarState::Ready,
         profile_revision: Some(kept.profile.revision.clone()),
@@ -3313,7 +3321,7 @@ pub(crate) mod tests {
             .expect("a work");
         let held = work(&library, "Dragon Song").await.work_id.unwrap();
         let asked = vec![rider.clone(), held.clone()];
-        let covers = unheld_covers(&state, &library, asked.clone())
+        let covers = unheld_covers(&state, &library, &HeaderMap::new(), asked.clone())
             .await
             .unwrap();
         assert_eq!(covers.get(&rider), state.covers.path_for(store).as_ref());
@@ -3343,7 +3351,9 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(wish.work_id, rider);
-        let covers = unheld_covers(&state, &library, asked).await.unwrap();
+        let covers = unheld_covers(&state, &library, &HeaderMap::new(), asked)
+            .await
+            .unwrap();
         assert_eq!(covers.get(&rider), state.covers.path_for(own).as_ref());
     }
 
