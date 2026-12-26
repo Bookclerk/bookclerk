@@ -3867,7 +3867,7 @@ test("a series page's store book takes the lower price of a store that was late"
   const book = page.getByRole("listitem").filter({ hasText: "The Sign of the Four" });
   await expect(book.getByText(/\$12\.99 on Libro\.fm/)).toBeVisible();
   await expect.poll(() => rounds).toBe(1);
-  await page.clock.fastForward(4_001);
+  await page.clock.fastForward(2_001);
   await expect(book.getByText(/\$8\.99 on Chirp/)).toBeVisible();
   expect(problems).toEqual([]);
 });
@@ -4689,7 +4689,7 @@ test("the Wishlist asks again for a price whose store had not answered", async (
   const jane = mine.getByRole("listitem").filter({ hasText: "Jane Eyre" });
   await expect(mine.getByText(/\$\d/).first()).toBeVisible();
   await expect(jane.getByText(/\$\d/)).toHaveCount(0);
-  await page.clock.fastForward(4_001);
+  await page.clock.fastForward(2_001);
   await expect(jane.getByText(/\$\d/)).toBeVisible();
   await page.clock.fastForward(30_000);
   // Only the unfinished title is asked for again, and only until answered.

@@ -354,6 +354,7 @@ fn store_answer_key(store: &str, query: &PurchaseHintsQuery, region: &str) -> St
 /// * `library` - The library whose listing pool places title-search
 ///   records; `None` keeps only records that carry the card's ISBN or ASIN.
 /// * `query` - The card to price.
+/// * `wait` - How long to wait for the slower stores.
 ///
 /// # Returns
 ///
@@ -366,8 +367,9 @@ pub async fn resolve_purchase_hints(
     registry: &SourceRegistry,
     library: Option<&bookclerk_library::LibraryStore>,
     query: &PurchaseHintsQuery,
+    wait: StoreWait,
 ) -> Result<PurchaseHintsResponse> {
-    resolve_purchase_hints_batch(registry, library, std::slice::from_ref(query), 1)
+    resolve_purchase_hints_batch(registry, library, std::slice::from_ref(query), wait)
         .await
         .into_iter()
         .next()
@@ -700,14 +702,112 @@ fn best_hint_for_caller(
 /// turns a page of cards into one failed request.
 pub const BATCH_DEADLINE: Duration = Duration::from_secs(10);
 
+/// How long a batch waits for every store once it has a price to show. Long
+/// enough for a store that is merely not the first, short enough that a page
+/// does not wait for the slowest one.
+pub const FIRST_PRICES_WAIT: Duration = Duration::from_millis(2_500);
+
+/// How long a price lookup waits for the slower stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreWait {
+    /// Answer [`FIRST_PRICES_WAIT`] in when some store has answered, else
+    /// as soon as one does. The others go on in the background, and what
+    /// they say is kept for the next ask. For a page someone looks at,
+    /// which asks again.
+    FirstPrices,
+    /// Wait for every store, up to [`BATCH_DEADLINE`]. For a caller that
+    /// asks once.
+    AllStores,
+}
+
+/// The lookups of [`store_answer_key`]s a store is working on now, each with
+/// a channel that says `true` when the lookup is over, and closes without
+/// it when the lookup was cancelled.
+type LookupsUnderWay = std::sync::Mutex<HashMap<String, tokio::sync::watch::Receiver<bool>>>;
+
+/// The process-wide [`LookupsUnderWay`], so a card asked about again while a
+/// store is still on it waits for that answer instead of asking twice.
+fn lookups_under_way() -> &'static LookupsUnderWay {
+    static UNDER_WAY: std::sync::OnceLock<LookupsUnderWay> = std::sync::OnceLock::new();
+    UNDER_WAY.get_or_init(LookupsUnderWay::default)
+}
+
+/// A card another lookup is already on, by index, with that lookup's channel.
+type JoinedCard = (usize, tokio::sync::watch::Receiver<bool>);
+
+/// Marks lookups as under way while it lives. Dropping it, also when the
+/// lookup is cancelled or panics, ends the mark and wakes who waits.
+struct UnderWay {
+    /// The keys marked.
+    keys: Vec<String>,
+    /// Tells who waits that the lookup is over.
+    done: tokio::sync::watch::Sender<bool>,
+}
+
+impl UnderWay {
+    /// Splits a store's cards into the ones to ask about, now marked, and
+    /// the ones another lookup is already on, with its channel.
+    fn claim(cards: Vec<(usize, String)>) -> (Self, Vec<usize>, Vec<JoinedCard>) {
+        let (done, waiting) = tokio::sync::watch::channel(false);
+        let mut under_way = lookups_under_way()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut keys, mut asked, mut joined) = (Vec::new(), Vec::new(), Vec::new());
+        for (i, key) in cards {
+            match under_way.get(&key) {
+                // A card listed twice in this batch joins its own lookup.
+                Some(lookup) => joined.push((i, lookup.clone())),
+                None => {
+                    under_way.insert(key.clone(), waiting.clone());
+                    keys.push(key);
+                    asked.push(i);
+                }
+            }
+        }
+        drop(under_way);
+        (Self { keys, done }, asked, joined)
+    }
+
+    /// Ends the mark of a lookup that ran to its end, whatever it found.
+    fn finish(self) {
+        self.done.send_replace(true);
+    }
+}
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        let mut under_way = lookups_under_way()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for key in &self.keys {
+            under_way.remove(key);
+        }
+    }
+}
+
+/// What a lookup found for one card.
+struct CardAnswer {
+    /// The store's id.
+    store: String,
+    /// The card's index in the batch.
+    card: usize,
+    /// The hints to show.
+    hints: Vec<PurchaseHint>,
+    /// Whether the store finished, so it need not be asked again.
+    finished: bool,
+}
+
 /// Resolve many purchase-hint queries at once (order preserved).
 ///
 /// What a store answered about a card is kept for a while, so each store is
 /// asked only about the cards it has not answered yet, **once**, through
 /// [`bookclerk_source::ContentSource::purchase_hint_answers`], for all of
 /// them together: a store whose catalog prices many products per request
-/// makes one request for a page of cards. The whole batch answers within
-/// [`BATCH_DEADLINE`]: a store still working then counts as timed out.
+/// makes one request for a page of cards. A store gets [`BATCH_DEADLINE`]:
+/// one still working then counts as timed out. `wait` says whether the
+/// batch waits that long for it, or answers with the first prices and lets
+/// it go on. A card a store is still working on is not asked about twice.
+/// When the caller stops waiting for the batch, its lookups are cancelled.
 ///
 /// A card some store has not answered (timed out, failed, paused, or not
 /// looked up within the guest's own budget) carries what the other stores
@@ -729,8 +829,7 @@ pub const BATCH_DEADLINE: Duration = Duration::from_secs(10);
 ///   records, keeping those of the card's recording; `None` keeps only
 ///   records that carry the card's ISBN or ASIN.
 /// * `queries` - Batch of purchase-hint queries.
-/// * `max_concurrent` - Unused since each store is asked once; kept for
-///   the route's call shape.
+/// * `wait` - How long to wait for the slower stores.
 ///
 /// # Returns
 ///
@@ -739,10 +838,10 @@ pub async fn resolve_purchase_hints_batch(
     registry: &SourceRegistry,
     library: Option<&bookclerk_library::LibraryStore>,
     queries: &[PurchaseHintsQuery],
-    max_concurrent: usize,
+    wait: StoreWait,
 ) -> Vec<Result<PurchaseHintsResponse>> {
-    let _ = max_concurrent;
-    let deadline = tokio::time::Instant::now() + BATCH_DEADLINE;
+    let started = tokio::time::Instant::now();
+    let deadline = started + BATCH_DEADLINE;
     let regions: Vec<String> = queries.iter().map(query_region).collect();
     // Each query starts from its trusted seeds, then what each store
     // answered a moment ago.
@@ -753,109 +852,83 @@ pub async fn resolve_purchase_hints_batch(
         .collect();
     // The stores that have not answered each query yet.
     let mut unanswered: Vec<BTreeSet<String>> = vec![BTreeSet::new(); queries.len()];
+    // Whether there is a price to show without waiting on.
+    let mut has_answer = false;
 
-    let now = std::time::Instant::now();
-    let mut set = tokio::task::JoinSet::new();
+    let batch = std::sync::Arc::new(Batch {
+        registry: registry.clone(),
+        library: library.cloned(),
+        queries: queries.to_vec(),
+        regions,
+        deadline,
+    });
+    let mut set: tokio::task::JoinSet<Vec<CardAnswer>> = tokio::task::JoinSet::new();
     for source in registry.all() {
         let id = source.id().to_string();
-        let mut asked: Vec<usize> = Vec::new();
-        for (i, (query, region)) in queries.iter().zip(&regions).enumerate() {
-            match store_answer_cache().get(&store_answer_key(&id, query, region)) {
+        let mut missing: Vec<(usize, String)> = Vec::new();
+        for (i, (query, region)) in queries.iter().zip(&batch.regions).enumerate() {
+            let key = store_answer_key(&id, query, region);
+            match store_answer_cache().get(&key) {
                 Some(kept) => {
+                    has_answer |= !kept.is_empty();
                     for hint in kept {
                         merge_or_push(&mut hints[i], hint);
                     }
                 }
                 None => {
                     unanswered[i].insert(id.clone());
-                    asked.push(i);
+                    missing.push((i, key));
                 }
             }
         }
-        if asked.is_empty() {
+        if missing.is_empty() {
             continue;
         }
-        if store_breaker_open(&id, now) {
+        if store_breaker_open(&id, std::time::Instant::now()) {
             tracing::debug!(source = %id, "purchase_hints skipped: store paused");
             continue;
         }
-        let opts: Vec<PurchaseHintOpts> = asked
-            .iter()
-            .map(|&i| store_query_opts(&queries[i], &regions[i], source.as_ref()))
-            .collect();
-        set.spawn_traced(async move {
-            let outcome =
-                tokio::time::timeout_at(deadline, source.purchase_hint_answers(&opts)).await;
-            (id, source.plugin_key().to_string(), asked, opts, outcome)
-        });
+        let (under_way, asked, joined) = UnderWay::claim(missing);
+        if !joined.is_empty() {
+            set.spawn_traced(join_lookups(source.clone(), batch.clone(), joined));
+        }
+        if !asked.is_empty() {
+            set.spawn_traced(ask_store(source.clone(), batch.clone(), asked, under_way));
+        }
     }
-    let mut stores: Vec<StoreAnswers> = Vec::new();
-    while let Some(joined) = set.join_next().await {
-        let (id, plugin_key, asked, opts, outcome) = match joined {
-            Ok(v) => v,
-            Err(err) => {
+
+    let first_prices = started + FIRST_PRICES_WAIT;
+    loop {
+        let next = match wait {
+            StoreWait::FirstPrices if has_answer => {
+                match tokio::time::timeout_at(first_prices, set.join_next()).await {
+                    Ok(next) => next,
+                    Err(_) => {
+                        // What the slower stores say is kept for the next ask.
+                        set.detach_all();
+                        break;
+                    }
+                }
+            }
+            StoreWait::FirstPrices | StoreWait::AllStores => set.join_next().await,
+        };
+        match next {
+            Some(Ok(answers)) => {
+                for answer in answers {
+                    has_answer |= !answer.hints.is_empty();
+                    if answer.finished {
+                        unanswered[answer.card].remove(&answer.store);
+                    }
+                    for hint in answer.hints {
+                        merge_or_push(&mut hints[answer.card], hint);
+                    }
+                }
+            }
+            Some(Err(err)) => {
                 tracing::debug!(error = %err, "purchase_hints task join failed");
-                continue;
             }
-        };
-        let now = std::time::Instant::now();
-        let answers = match outcome {
-            Ok(Ok(answers)) => {
-                note_store_outcome(&id, false, now);
-                answers
-            }
-            Ok(Err(bookclerk_source::SourceError::RateLimited(wait))) => {
-                note_store_rate_limit(&id, wait, now);
-                continue;
-            }
-            Ok(Err(err)) => {
-                note_store_outcome(&id, false, now);
-                tracing::debug!(source = %id, error = %err, "purchase_hints failed");
-                continue;
-            }
-            Err(_) => {
-                note_store_outcome(&id, true, now);
-                tracing::debug!(source = %id, "purchase_hints timed out");
-                continue;
-            }
-        };
-        stores.push(StoreAnswers {
-            id,
-            plugin_key,
-            asked,
-            opts,
-            answers,
-        });
-    }
-
-    let placed = match library {
-        Some(library) if stores.iter().any(StoreAnswers::has_records) => {
-            place_records(library, registry, queries, &regions, &stores, deadline).await
+            None => break,
         }
-        Some(_) | None => None,
-    };
-
-    for store in &stores {
-        let mut tally = DropTally::default();
-        for ((&i, query_opts), answer) in store.asked.iter().zip(&store.opts).zip(&store.answers) {
-            let pool = placed.as_ref().map(|p| p.view(i, &store.plugin_key));
-            let found =
-                evaluate_answer(&store.id, &queries[i], query_opts, answer, pool, &mut tally);
-            // Records the pool could not place this time may hide the
-            // card's price, so the store is asked again.
-            let unplaced = library.is_some() && placed.is_none() && !answer.records.is_empty();
-            if !answer.incomplete && !unplaced {
-                unanswered[i].remove(&store.id);
-                store_answer_cache().insert(
-                    store_answer_key(&store.id, &queries[i], &regions[i]),
-                    found.clone(),
-                );
-            }
-            for hint in found {
-                merge_or_push(&mut hints[i], hint);
-            }
-        }
-        tally.log(&store.id);
     }
 
     let mut out = Vec::with_capacity(queries.len());
@@ -888,7 +961,165 @@ pub async fn resolve_purchase_hints_batch(
     out
 }
 
-/// Stores a batch's title-search records in the listing pool, which says
+/// What the lookups of one batch share. They own it, so they can outlive
+/// the request.
+struct Batch {
+    /// The stores.
+    registry: SourceRegistry,
+    /// The library whose pool places title-search records, if any.
+    library: Option<bookclerk_library::LibraryStore>,
+    /// The cards.
+    queries: Vec<PurchaseHintsQuery>,
+    /// Each card's marketplace, by index.
+    regions: Vec<String>,
+    /// When a store still working counts as timed out.
+    deadline: tokio::time::Instant,
+}
+
+/// Waits for lookups another batch started, then reads what they kept. A
+/// lookup cancelled before its end, because its page was left, is made here
+/// instead.
+///
+/// # Arguments
+///
+/// * `source` - The store.
+/// * `batch` - The batch that waits.
+/// * `joined` - Its cards, each with the channel of the lookup it waits for.
+///
+/// # Returns
+///
+/// The cards the store answered.
+async fn join_lookups(
+    source: std::sync::Arc<dyn bookclerk_source::ContentSource>,
+    batch: std::sync::Arc<Batch>,
+    joined: Vec<JoinedCard>,
+) -> Vec<CardAnswer> {
+    let mut out = Vec::new();
+    let mut cancelled = Vec::new();
+    for (card, mut lookup) in joined {
+        let ended = tokio::time::timeout_at(batch.deadline, lookup.wait_for(|over| *over)).await;
+        let Ok(ended) = ended.map(|ended| ended.is_ok()) else {
+            break;
+        };
+        let key = store_answer_key(source.id(), &batch.queries[card], &batch.regions[card]);
+        if let Some(hints) = store_answer_cache().get(&key) {
+            out.push(CardAnswer {
+                store: source.id().to_string(),
+                card,
+                hints,
+                finished: true,
+            });
+        } else if !ended {
+            cancelled.push((card, key));
+        }
+    }
+    if !cancelled.is_empty() {
+        let (under_way, asked, _) = UnderWay::claim(cancelled);
+        if !asked.is_empty() {
+            out.extend(ask_store(source, batch, asked, under_way).await);
+        }
+    }
+    out
+}
+
+/// Asks one store about a batch's cards, places the records it returned,
+/// and keeps each finished answer for [`STORE_ANSWER_TTL`].
+///
+/// # Arguments
+///
+/// * `source` - The store.
+/// * `batch` - The batch.
+/// * `asked` - The indexes of the cards to ask about.
+/// * `under_way` - Their mark, held until the answers are kept.
+///
+/// # Returns
+///
+/// One answer per card, or none when the store failed or ran out of time.
+async fn ask_store(
+    source: std::sync::Arc<dyn bookclerk_source::ContentSource>,
+    batch: std::sync::Arc<Batch>,
+    asked: Vec<usize>,
+    under_way: UnderWay,
+) -> Vec<CardAnswer> {
+    let out = ask_store_now(source.as_ref(), &batch, asked).await;
+    // Only now, so a batch that waited for these lookups finds them kept.
+    under_way.finish();
+    out
+}
+
+/// [`ask_store`] without the mark.
+async fn ask_store_now(
+    source: &dyn bookclerk_source::ContentSource,
+    batch: &Batch,
+    asked: Vec<usize>,
+) -> Vec<CardAnswer> {
+    let id = source.id().to_string();
+    let opts: Vec<PurchaseHintOpts> = asked
+        .iter()
+        .map(|&i| store_query_opts(&batch.queries[i], &batch.regions[i], source))
+        .collect();
+    let outcome =
+        tokio::time::timeout_at(batch.deadline, source.purchase_hint_answers(&opts)).await;
+    let now = std::time::Instant::now();
+    let answers = match outcome {
+        Ok(Ok(answers)) => {
+            note_store_outcome(&id, false, now);
+            answers
+        }
+        Ok(Err(bookclerk_source::SourceError::RateLimited(wait))) => {
+            note_store_rate_limit(&id, wait, now);
+            return Vec::new();
+        }
+        Ok(Err(err)) => {
+            note_store_outcome(&id, false, now);
+            tracing::debug!(source = %id, error = %err, "purchase_hints failed");
+            return Vec::new();
+        }
+        Err(_) => {
+            note_store_outcome(&id, true, now);
+            tracing::debug!(source = %id, "purchase_hints timed out");
+            return Vec::new();
+        }
+    };
+    let store = StoreAnswers {
+        plugin_key: source.plugin_key().to_string(),
+        asked,
+        answers,
+    };
+    let placed = if batch.library.is_some() && store.has_records() {
+        place_records(batch, &store).await
+    } else {
+        None
+    };
+
+    let mut tally = DropTally::default();
+    let mut out = Vec::with_capacity(store.asked.len());
+    for ((&card, query_opts), answer) in store.asked.iter().zip(&opts).zip(&store.answers) {
+        let query = &batch.queries[card];
+        let pool = placed.as_ref().map(|p| p.view(card, &store.plugin_key));
+        let hints = evaluate_answer(&id, query, query_opts, answer, pool, &mut tally);
+        // Records the pool could not place this time may hide the card's
+        // price, so the store is asked again.
+        let unplaced = batch.library.is_some() && placed.is_none() && !answer.records.is_empty();
+        let finished = !answer.incomplete && !unplaced;
+        if finished {
+            store_answer_cache().insert(
+                store_answer_key(&id, query, &batch.regions[card]),
+                hints.clone(),
+            );
+        }
+        out.push(CardAnswer {
+            store: id.clone(),
+            card,
+            hints,
+            finished,
+        });
+    }
+    tally.log(&id);
+    out
+}
+
+/// Stores one store's title-search records in the listing pool, which says
 /// which recording each one is, within what is left of the batch's time.
 ///
 /// The placement runs as its own task ([`spawn_placement`]): when the
@@ -900,20 +1131,13 @@ pub async fn resolve_purchase_hints_batch(
 ///
 /// Where the pool placed the records, or `None` when it could not say in
 /// time.
-async fn place_records(
-    library: &bookclerk_library::LibraryStore,
-    registry: &SourceRegistry,
-    queries: &[PurchaseHintsQuery],
-    regions: &[String],
-    stores: &[StoreAnswers],
-    deadline: tokio::time::Instant,
-) -> Option<Placement> {
-    let place = spawn_placement(library, registry, queries, regions, stores);
-    match tokio::time::timeout_at(deadline, place).await {
+async fn place_records(batch: &Batch, store: &StoreAnswers) -> Option<Placement> {
+    let place = spawn_placement(batch, store)?;
+    match tokio::time::timeout_at(batch.deadline, place).await {
         Ok(Ok(Ok(placed))) => Some(placed),
         Ok(Ok(Err(err))) => {
             tracing::debug!(
-                cards = queries.len(),
+                cards = store.asked.len(),
                 error = %err,
                 "purchase-hint records not placed"
             );
@@ -921,7 +1145,7 @@ async fn place_records(
         }
         Ok(Err(err)) => {
             tracing::debug!(
-                cards = queries.len(),
+                cards = store.asked.len(),
                 error = %err,
                 "purchase-hint placement task failed"
             );
@@ -929,7 +1153,7 @@ async fn place_records(
         }
         Err(_) => {
             tracing::debug!(
-                cards = queries.len(),
+                cards = store.asked.len(),
                 "purchase-hint records not placed before the deadline; placement continues in the background"
             );
             None
@@ -1013,16 +1237,12 @@ async fn linked_hint(
     Ok(Some(hint))
 }
 
-/// What one store answered for a batch: its queries and answers, in order.
+/// What one store answered for a batch: the cards and answers, in order.
 struct StoreAnswers {
-    /// Store (plugin) id the hints are shown under.
-    id: String,
     /// The store's PluginKey, which names its listings in the pool.
     plugin_key: String,
     /// The indexes of the batch's queries it was asked about.
     asked: Vec<usize>,
-    /// What it was asked about each of them, in the same order.
-    opts: Vec<PurchaseHintOpts>,
     /// Its answers, in the same order.
     answers: Vec<PricedAnswer>,
 }
@@ -1165,63 +1385,58 @@ fn placement_slots() -> &'static tokio::sync::Semaphore {
     SLOTS.get_or_init(|| tokio::sync::Semaphore::new(MAX_PLACEMENTS))
 }
 
-/// Stores every title-search record of a batch in the listing pool and
-/// reads which recording each record and each card's own editions are, as
-/// a task of its own.
+/// Stores every title-search record of a store's answers in the listing pool
+/// and reads which recording each record and each card's own editions are,
+/// as a task of its own.
 ///
 /// Everything the task needs is copied out first, so it outlives the
-/// request: when the caller stops waiting at its deadline, the writes still
+/// lookup: when that stops waiting at its deadline, the writes still
 /// finish and the next batch for the same cards finds them pooled.
 ///
 /// # Arguments
 ///
-/// * `library` - The library holding the pool.
-/// * `registry` - Maps each card edition's store to its PluginKey.
-/// * `queries` - The batch's queries.
-/// * `regions` - Each query's marketplace, by index.
-/// * `stores` - What each store answered.
+/// * `batch` - The cards, and the library holding the pool.
+/// * `store` - What the store answered.
 ///
 /// # Returns
 ///
 /// The task; it answers the library error from storing the records or
-/// reading the pool.
+/// reading the pool. `None` without a library.
 fn spawn_placement(
-    library: &bookclerk_library::LibraryStore,
-    registry: &SourceRegistry,
-    queries: &[PurchaseHintsQuery],
-    regions: &[String],
-    stores: &[StoreAnswers],
-) -> tokio::task::JoinHandle<Result<Placement>> {
+    batch: &Batch,
+    store: &StoreAnswers,
+) -> Option<tokio::task::JoinHandle<Result<Placement>>> {
+    let library = batch.library.clone()?;
     let now = chrono::Utc::now();
     let mut listings = Vec::new();
     let mut pairs: Vec<ListedProduct> = Vec::new();
-    let region_of = |i: usize| regions.get(i).map_or("us", String::as_str);
-    for store in stores {
-        for (&i, answer) in store.asked.iter().zip(&store.answers) {
-            for priced in &answer.records {
-                let region = region_of(i);
-                listings.push(crate::pool::catalog_listing(
-                    &store.plugin_key,
-                    region,
-                    &priced.record,
-                    now,
-                ));
-                pairs.push(ListedProduct::new(
-                    store.plugin_key.clone(),
-                    region,
-                    priced.record.product_id.clone(),
-                ));
-            }
+    let region_of = |i: usize| batch.regions.get(i).map_or("us", String::as_str);
+    for (&i, answer) in store.asked.iter().zip(&store.answers) {
+        let region = region_of(i);
+        for priced in &answer.records {
+            listings.push(crate::pool::catalog_listing(
+                &store.plugin_key,
+                region,
+                &priced.record,
+                now,
+            ));
+            pairs.push(ListedProduct::new(
+                store.plugin_key.clone(),
+                region,
+                priced.record.product_id.clone(),
+            ));
         }
     }
-    let key_of = |source: &str| registry.get(source).map(|s| s.plugin_key().to_string());
-    let asked: BTreeSet<usize> = stores
+    let key_of = |source: &str| {
+        batch
+            .registry
+            .get(source)
+            .map(|s| s.plugin_key().to_string())
+    };
+    let card_pairs: Vec<(usize, Vec<ListedProduct>)> = store
+        .asked
         .iter()
-        .flat_map(|store| store.asked.iter().copied())
-        .collect();
-    let card_pairs: Vec<(usize, Vec<ListedProduct>)> = asked
-        .into_iter()
-        .filter_map(|i| queries.get(i).map(|q| (i, q)))
+        .filter_map(|&i| batch.queries.get(i).map(|q| (i, q)))
         .map(|(i, query)| {
             let own = card_editions(query)
                 .into_iter()
@@ -1232,9 +1447,8 @@ fn spawn_placement(
             (i, own)
         })
         .collect();
-    let library = library.clone();
-    let regions = regions.to_vec();
-    bookclerk_config::task::spawn(async move {
+    let regions = batch.regions.clone();
+    Some(bookclerk_config::task::spawn(async move {
         if listings.is_empty() {
             return Ok(Placement::default());
         }
@@ -1263,7 +1477,7 @@ fn spawn_placement(
             expressions,
             regions,
         })
-    })
+    }))
 }
 
 /// Whether a record carries the card's own ISBN or ASIN.
@@ -2044,6 +2258,8 @@ mod tests {
         by_asin: bool,
         /// What a title search returns as records (none: a bare hint).
         records: Vec<bookclerk_source::PricedListing>,
+        /// How long a batch takes to answer.
+        delay: Duration,
     }
 
     impl BatchStore {
@@ -2061,6 +2277,7 @@ mod tests {
                 batches,
                 by_asin: false,
                 records: Vec::new(),
+                delay: Duration::ZERO,
             }
         }
     }
@@ -2079,6 +2296,7 @@ mod tests {
             &self,
             opts: &[PurchaseHintOpts],
         ) -> bookclerk_source::Result<Vec<PricedAnswer>> {
+            tokio::time::sleep(self.delay).await;
             if matches!(self.answer, Answer::Untried) {
                 self.batches
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -2583,7 +2801,8 @@ mod tests {
             isbn: Some("978-1-250-89000-9".into()),
             ..PurchaseHintsQuery::default()
         };
-        let results = resolve_purchase_hints_batch(&registry, None, &[by_isbn], 4).await;
+        let results =
+            resolve_purchase_hints_batch(&registry, None, &[by_isbn], StoreWait::AllStores).await;
         let response = results[0].as_ref().unwrap();
         let kept: Vec<&str> = response
             .hints
@@ -2629,8 +2848,13 @@ mod tests {
             candidate_product_id: Some("L1".into()),
             ..PurchaseHintsQuery::default()
         };
-        let without_pool =
-            resolve_purchase_hints_batch(&registry, None, std::slice::from_ref(&by_pool), 4).await;
+        let without_pool = resolve_purchase_hints_batch(
+            &registry,
+            None,
+            std::slice::from_ref(&by_pool),
+            StoreWait::AllStores,
+        )
+        .await;
         assert!(
             without_pool[0].as_ref().unwrap().hints.is_empty(),
             "no pool and no shared identifier keeps no record"
@@ -2640,7 +2864,13 @@ mod tests {
             title: "Records by pool, placed".into(),
             ..by_pool
         };
-        let results = resolve_purchase_hints_batch(&registry, Some(&library), &[by_pool], 4).await;
+        let results = resolve_purchase_hints_batch(
+            &registry,
+            Some(&library),
+            &[by_pool],
+            StoreWait::AllStores,
+        )
+        .await;
         let kept: Vec<&str> = results[0]
             .as_ref()
             .unwrap()
@@ -2660,7 +2890,8 @@ mod tests {
             batch_query("member", &["batch-priced"]),
             batch_query("stranger", &[]),
         ];
-        let results = resolve_purchase_hints_batch(&registry, None, &queries, 4).await;
+        let results =
+            resolve_purchase_hints_batch(&registry, None, &queries, StoreWait::AllStores).await;
         assert_eq!(batches.load(std::sync::atomic::Ordering::SeqCst), 1);
         let member = results[0].as_ref().unwrap().best.clone().unwrap();
         assert_eq!(member.price_cents, Some(500));
@@ -2668,7 +2899,8 @@ mod tests {
         assert_eq!(stranger.price_cents, Some(1_000));
         assert!(stranger.member_price_cents.is_none());
 
-        let again = resolve_purchase_hints_batch(&registry, None, &queries, 4).await;
+        let again =
+            resolve_purchase_hints_batch(&registry, None, &queries, StoreWait::AllStores).await;
         assert_eq!(batches.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(again[0].as_ref().unwrap().best.is_some());
     }
@@ -2679,14 +2911,15 @@ mod tests {
     async fn a_rate_limited_store_is_paused_for_the_next_batch() {
         let (registry, batches) = one_store("batch-limited", Answer::Limited);
         let first = vec![batch_query("limited-1", &[])];
-        let results = resolve_purchase_hints_batch(&registry, None, &first, 4).await;
+        let results =
+            resolve_purchase_hints_batch(&registry, None, &first, StoreWait::AllStores).await;
         assert!(results[0].as_ref().unwrap().hints.is_empty());
         assert!(store_breaker_open(
             "batch-limited",
             std::time::Instant::now()
         ));
         let second = vec![batch_query("limited-2", &[])];
-        resolve_purchase_hints_batch(&registry, None, &second, 4).await;
+        resolve_purchase_hints_batch(&registry, None, &second, StoreWait::AllStores).await;
         assert_eq!(batches.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
@@ -2696,7 +2929,9 @@ mod tests {
         let (registry, batches) = one_store("batch-broken", Answer::Broken);
         let mut query = batch_query("broken", &[]);
         query.asin = Some("B000000009".into());
-        let results = resolve_purchase_hints_batch(&registry, None, &[query.clone()], 4).await;
+        let results =
+            resolve_purchase_hints_batch(&registry, None, &[query.clone()], StoreWait::AllStores)
+                .await;
         assert_eq!(batches.load(std::sync::atomic::Ordering::SeqCst), 1);
         let response = results[0].as_ref().unwrap();
         assert_eq!(response.hints[0].source, "audible");
@@ -2714,10 +2949,12 @@ mod tests {
     async fn an_untried_query_is_incomplete_and_asked_again() {
         let (registry, batches) = one_store("batch-untried", Answer::Untried);
         let queries = vec![batch_query("untried", &[])];
-        let first = resolve_purchase_hints_batch(&registry, None, &queries, 4).await;
+        let first =
+            resolve_purchase_hints_batch(&registry, None, &queries, StoreWait::AllStores).await;
         assert!(first[0].as_ref().unwrap().incomplete);
         assert_eq!(first[0].as_ref().unwrap().unanswered, ["batch-untried"]);
-        let again = resolve_purchase_hints_batch(&registry, None, &queries, 4).await;
+        let again =
+            resolve_purchase_hints_batch(&registry, None, &queries, StoreWait::AllStores).await;
         assert!(again[0].as_ref().unwrap().incomplete);
         assert_eq!(batches.load(std::sync::atomic::Ordering::SeqCst), 2);
 
@@ -2728,12 +2965,66 @@ mod tests {
             let (registry, batches) = one_store(id, answer);
             let queries = [batch_query(id, &[])];
             for _ in 0..2 {
-                let answered = resolve_purchase_hints_batch(&registry, None, &queries, 4).await;
+                let answered =
+                    resolve_purchase_hints_batch(&registry, None, &queries, StoreWait::AllStores)
+                        .await;
                 assert!(!answered[0].as_ref().unwrap().incomplete, "{id}");
                 assert!(answered[0].as_ref().unwrap().unanswered.is_empty(), "{id}");
             }
             assert_eq!(batches.load(std::sync::atomic::Ordering::SeqCst), 1, "{id}");
         }
+    }
+
+    /// A page gets the first prices without waiting for a slow store, whose
+    /// lookup goes on: the next ask waits for it rather than asking twice,
+    /// and a caller that asks once waits for every store.
+    #[tokio::test(start_paused = true)]
+    async fn the_first_prices_do_not_wait_for_a_slow_store() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let calls = std::sync::Arc::<std::sync::atomic::AtomicUsize>::default();
+        let mut registry = SourceRegistry::new();
+        registry.register(std::sync::Arc::new(BatchStore::new(
+            "early-quick",
+            Answer::Priced,
+            std::sync::Arc::default(),
+        )));
+        registry.register(std::sync::Arc::new(BatchStore {
+            delay: Duration::from_secs(6),
+            ..BatchStore::new("early-slow", Answer::Priced, calls.clone())
+        }));
+        let ask = |title: &str, wait: StoreWait| {
+            let (registry, query) = (registry.clone(), batch_query(title, &[]));
+            async move {
+                let started = tokio::time::Instant::now();
+                let answer = resolve_purchase_hints(&registry, None, &query, wait)
+                    .await
+                    .unwrap();
+                (answer, started.elapsed())
+            }
+        };
+
+        let (first, took) = ask("early", StoreWait::FirstPrices).await;
+        assert_eq!(took, FIRST_PRICES_WAIT);
+        assert_eq!(first.unanswered, ["early-slow"]);
+        assert_eq!(first.hints.len(), 1);
+
+        let (second, took) = ask("early", StoreWait::AllStores).await;
+        assert!(took < Duration::from_secs(6), "it joined the lookup");
+        assert!(!second.incomplete);
+        assert_eq!(second.hints.len(), 2);
+        assert_eq!(calls.load(SeqCst), 1);
+
+        let (whole, took) = ask("early-whole", StoreWait::AllStores).await;
+        assert_eq!(took, Duration::from_secs(6));
+        assert!(!whole.incomplete);
+
+        // A page that is left cancels its lookups, and their mark goes too.
+        let left = ask("early-left", StoreWait::FirstPrices);
+        assert!(tokio::time::timeout(Duration::from_secs(1), left)
+            .await
+            .is_err());
+        let (again, _) = ask("early-left", StoreWait::AllStores).await;
+        assert!(!again.incomplete);
     }
 
     /// A card one store priced and another has not looked up yet shows the
@@ -2764,7 +3055,7 @@ mod tests {
         let ask = |registry: SourceRegistry| {
             let query = query.clone();
             async move {
-                resolve_purchase_hints_batch(&registry, None, &[query], 4)
+                resolve_purchase_hints_batch(&registry, None, &[query], StoreWait::AllStores)
                     .await
                     .remove(0)
                     .unwrap()
@@ -2800,7 +3091,7 @@ mod tests {
             ..query.clone()
         };
         let stores = registry(Answer::Broken, Vec::new());
-        let theirs = resolve_purchase_hints_batch(&stores, None, &[member], 4)
+        let theirs = resolve_purchase_hints_batch(&stores, None, &[member], StoreWait::AllStores)
             .await
             .remove(0)
             .unwrap();

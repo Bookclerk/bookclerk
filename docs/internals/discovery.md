@@ -3877,10 +3877,17 @@ do not wait for each other; a batch the page stopped waiting for is
 cancelled at the store's plugin. Audible and Chirp resolve
 the titles whose product id they already know first, then look the rest up
 by title for at most five seconds, so a slow search never costs a known
-title its price; Audible prices each query in its own marketplace. The batch answers within
-**10 seconds** with what has resolved: a store still working then counts as
-timed out, so one slow store never turns a page of cards into a failed
-request.
+title its price; Audible prices each query in its own marketplace. A store gets
+**10 seconds**; one still working then counts as timed out.
+
+A page does not wait for the slowest store. Once some store has given a
+price, the reply goes out after at most 2.5 seconds
+(`StoreWait::FirstPrices`). The slower stores' lookups go on, and their
+answers are kept for the next ask. A card asked about again while a store
+is still on it waits for that lookup and does not start a second one. When
+the page is left before the reply, its lookups are cancelled. A new wish's
+prices, which are asked for once, wait for every store
+(`StoreWait::AllStores`).
 
 Each store's answer about each card is kept on its own for 10 minutes. That
 includes an answer that the store does not sell the title. A store that
@@ -3889,7 +3896,7 @@ of its own time budget does so for titles it never tried) has not answered,
 and nothing is kept for it. The reply then carries the prices of the other
 stores, `incomplete: true` and the missing stores' ids in `unanswered`.
 
-The page shows what it has and asks again after 4, 10 and 20 seconds, which
+The page shows what it has and asks again after 2, 5, 10 and 20 seconds, which
 asks only the stores still missing. It joins each reply store by store: a
 store that answered replaces what the card knew of it, and one that has not
 keeps the price it had. The card names the lowest price of them, so a cheaper

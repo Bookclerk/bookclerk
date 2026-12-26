@@ -936,7 +936,7 @@ fn asins_by_region(
 /// search's records.
 ///
 /// Titles whose ASIN is known need no search. The rest are searched (as
-/// [`purchase_answer`] does), [`SEARCH_CONCURRENCY`] at a time, until
+/// [`purchase_answer`] does), four at a time, until
 /// [`RESOLVE_BUDGET`] runs out; a title whose search did not finish by then
 /// is answered as `incomplete`, so the host asks for it again. Then every ASIN
 /// found (picks and records) is priced per marketplace, each query in its
