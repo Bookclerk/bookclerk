@@ -122,7 +122,7 @@ Open any book, in **Library**, **Discover** or **Wishlist**, and press
 minutes from near its start (after a short opening chapter, when it has
 one). Otherwise Bookclerk plays the public sample a store that sells the
 book offers: Audible, Libro.fm, Chirp and GraphicAudio publish one for
-most of their books. A book with no sample to play shows no **Sample**
+most of their books, and LibriVox plays a book's first section. A book with no sample to play shows no **Sample**
 button.
 
 The sample plays in the small player, marked **Sample**, so it keeps

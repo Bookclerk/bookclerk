@@ -374,6 +374,8 @@ paths = [
     "fuzz/oracles/job_cap_request.rs",
     "fuzz/corpus/branch_request/**",
     "fuzz/oracles/branch_request.rs",
+    "fuzz/corpus/take_title_request/**",
+    "fuzz/oracles/take_title_request.rs",
     "fuzz/corpus/members_books_request/**",
     "fuzz/oracles/members_books_request.rs",
     "fuzz/corpus/member_controls_request/**",

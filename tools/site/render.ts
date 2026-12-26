@@ -273,6 +273,7 @@ export const NAV: NavSpec[] = [
       "adr/rust-embedder",
       "adr/transcripts",
       "adr/genre-vocabulary",
+      "adr/open-stores",
       "adr/sealed-values",
       "adr/plugin-host-values",
       "adr/plugin-consent-scopes",

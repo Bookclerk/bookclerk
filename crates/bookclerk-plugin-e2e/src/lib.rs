@@ -37,6 +37,7 @@ pub const OPTIONAL_PLUGINS: &[&str] = &[
     "libro",
     "chirp",
     "graphicaudio",
+    "librivox",
     "audiobookshelf",
     "s3",
     "r2",

@@ -1,7 +1,8 @@
 # Stores
 
-Bookclerk works with four audiobook stores today. Each store you connect
-adds the books you bought there to your one library.
+Bookclerk works with four audiobook stores today, and with LibriVox, whose
+books are free. Each store you connect adds the books you bought there to
+your one library.
 
 | Store | How you sign in | What you get |
 | --- | --- | --- |
@@ -9,6 +10,7 @@ adds the books you bought there to your one library.
 | Libro.fm | Your Libro.fm email and password | Your Libro.fm library, as M4B files or the store's ZIP |
 | Chirp | Your Chirp email and password | Your Chirp purchases |
 | GraphicAudio | Your GraphicAudio email and password | Your GraphicAudio purchases |
+| LibriVox | No sign-in | Free public domain books, one at a time, as you add them |
 
 ## Connect a store
 
@@ -170,6 +172,26 @@ GraphicAudio keeps only your place, and only for an account connected with
 the app's streams, since that sign-in is what GraphicAudio keeps it for.
 Its app works out finished books on your phone, and it has no ratings or
 reviews, so those stay in Bookclerk.
+
+### LibriVox
+
+[LibriVox](https://librivox.org) volunteers read books that are in the
+public domain, and everything they record is free. There is nothing to
+connect, so LibriVox is not on the **Accounts** page.
+
+1. Search in **Discover** for a book, for example *Emma*.
+2. Open the result from LibriVox. Its price says **Free**.
+3. Choose **Add to library**. The download starts by itself, and the book
+   plays from the library once it is done.
+
+If you see no LibriVox results, the operator has not turned LibriVox on
+yet. If **Add to library** says you aren't allowed to, ask an administrator
+to let you connect store accounts.
+
+> [!NOTE]
+> LibriVox makes sure a book is in the public domain in the United States.
+> In other countries a book can still be under copyright, so check the law
+> where you live.
 
 ## More stores
 
