@@ -262,7 +262,10 @@ function SignInSettings({ canChange }: { canChange: boolean }) {
           onSave={(text) => void saveConfig({ domains: splitList(text) }, "Saved.")}
         />
         <Row label="Address to give the provider">
-          <CopyBox label="Return address" value={`${issuer}/api/auth/oidc/callback`} />
+          <CopyBox
+            label="Return address"
+            value={config.callback_url ?? `${issuer}/api/auth/oidc/callback`}
+          />
         </Row>
       </Group>
 

@@ -16,20 +16,23 @@ plugin. The design is in the
 
 | File                         | What it does                                                                                              |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `worker.ts`                  | The Worker: health check, `robots.txt`, sign-in, the batched lookup, autocomplete, records, vectors, facts, MCP and fingerprint intake |
+| `worker.ts`                  | The Worker: health check, `robots.txt`, sign-in, the batched lookup, autocomplete, records, vectors, facts, MCP, fingerprint intake, the fingerprint lookup and match, and the hourly fold |
 | `access.ts`                  | Signed access tokens and their tiers                                                                      |
 | `session.ts`                 | Sign-in: sans-IO parser, proof of work and signature check behind the tokens the `catalog` plugin gets             |
 | `contributor.ts` | Contributor keys: registration with a minute of work, and the signing headers every contribution carries |
 | `fingerprint-offer.ts` | Sans-IO parser for fingerprint offers: which prints a plugin holds, by edition identifier and file |
-| `prints.ts` | Sans-IO parser for uploaded prints, and the comparison that says two prints are one recording |
+| `prints.ts` | Sans-IO parsers for uploaded prints and clips to match, and the comparisons that say two prints, or a clip and a stretch of one, are one recording |
 | `intake.ts` | The intake database: registered keys, asks, witnesses, comparison verdicts and the vesting rule |
-| `migrations/` | The intake database's schema (D1) |
+| `migrations/` | The intake database's schema (D1), and the fold's bookkeeping |
+| `fingerprint-files.ts` | The published fingerprint set: prints files, postings files and the manifest that names their layers |
+| `fingerprint-fold.ts` | The fold: publishes newly vested prints from the intake as one layer, under a lease |
+| `fingerprint-match.ts` | Reads of the fingerprint set: prints by digest prefix, and the print a clip of audio is from |
 | `plugin-contract.test.ts`    | The `catalog` plugin's client against this Worker, and the answers its unit tests replay                           |
 | `lookup-request.ts`          | Sans-IO parser for lookup request bodies                                                                  |
 | `storage.ts`                 | The manifest and index files in the private bucket, read in cached blocks                                 |
 | `bucket.ts` | The private Backblaze B2 bucket over B2's native API (Backblaze's SDK): sign-in, reads, range reads, writes, listings, deletes |
 | `b2-replies.ts` | Sans-IO checks of the B2 replies the bucket uses: session hosts and bucket id, listings, upload URLs |
-| `claims.ts` | Durable Object that records generation claims once (B2 has no conditional writes) |
+| `claims.ts` | Durable Object that records generation claims once (B2 has no conditional writes) and keeps the fold's lease |
 | `ids.ts`                     | Catalog ids: minting, text form, buckets                                                                  |
 | `identifiers.ts`             | Identifier normalization (ISBN, OCLC, LCCN, Open Library, ASIN, LibriVox) and index keys                            |
 | `names.ts`                   | Name normalization and the exact and phonetic keys of the name index                                      |
@@ -43,7 +46,7 @@ plugin. The design is in the
 | `vector-pack.ts`             | Packs an embedding job's output lines into vector files                                                   |
 | `work-texts.ts`              | The text each work is embedded from                                                                       |
 | `mcp-request.ts`             | Sans-IO checks of an MCP POST: JSON-RPC body and transport headers                                        |
-| `mcp-tools.ts`               | The MCP tools' descriptions and argument checks                                                           |
+| `mcp-tools.ts`               | The MCP tools' descriptions and argument checks (identifiers, names, records and `identify_audio`)        |
 | `mcp-server.ts`              | Answers MCP discovery, the tool list and tool calls over the catalog files                                |
 | `ol-dump.ts`                 | Sans-IO parser for Open Library dump lines                                                                |
 | `wikidata-dump.ts`           | Sans-IO parser and text filters for Wikidata dump lines                                                   |

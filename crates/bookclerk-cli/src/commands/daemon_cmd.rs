@@ -6,6 +6,7 @@ use bookclerk_tls::ureq;
 use clap::Subcommand;
 use serde_json::Value;
 
+use crate::daemon_identity::{with_operator_token, IdentityError};
 use crate::format_out::{emit, OutputFormat};
 
 #[derive(Debug, Subcommand)]
@@ -179,18 +180,19 @@ async fn run_token(
             )
         }
         TokenCommand::Rotate => {
-            // Rotating is the way out of a token this build can't read, so
-            // an unreadable one only costs the reload.
+            let mut reload_error: Option<String> = None;
+            // Rotating is the way out of a stored token this build refuses
+            // (too short, or sealed so it can't be read), so one only costs
+            // the reload.
             let old_bearer = match resolve_operator_token(config, store.db(), false).await {
-                Ok(current) => current.map(|(token, _)| token),
+                Ok(old) => old.map(|(token, _)| token),
                 Err(err) => {
-                    eprintln!("bookclerk: replacing an operator token that can't be read ({err})");
+                    reload_error = Some(err.to_string());
                     None
                 }
             };
             let token = rotate_operator_token(store.db()).await?;
             let mut reloaded = false;
-            let mut reload_error: Option<String> = None;
             if let Some(old) = old_bearer.as_deref() {
                 // The token is already rotated: a daemon the CLI may not
                 // call is a reload error to report, not a reason to lose it.
@@ -245,7 +247,8 @@ async fn run_token(
 /// to the daemon's loopback bind ([`ListenAddrs::loopback_addr`]): `http://`
 /// `127.0.0.1` or `[::1]`, with that bind's own port, straight to the socket
 /// (see [`daemon_agent`]). A daemon that listens only on other addresses is
-/// refused rather than sent the token over plain HTTP. A call without a
+/// refused rather than sent the token over plain HTTP, and the daemon there
+/// proves itself first ([`with_operator_token`]). A call without a
 /// token (`daemon health`, or operator auth off) uses the same loopback
 /// address when there is one, and otherwise the first concrete bind.
 ///
@@ -312,11 +315,13 @@ pub async fn run_login(config: &Config, format: OutputFormat) -> anyhow::Result<
     let prepare_url = format!("{base}/api/auth/tray-handoff/prepare");
     let body = post_prepare_async(&prepare_url, token.as_deref()).await?;
     let (code, expires_in_secs) = parse_prepare_response(&body)?;
-    // The browser opens the link on `localhost`, at the port of the
-    // loopback bind the prepare call reached: the origin the tray's link
-    // uses, and the one passkeys need (a WebAuthn relying party cannot be
-    // a raw IP address). Browsers try both loopback families for it.
-    let url = sign_in_url(&config.daemon.listen.tray_base_url(), &code);
+    // The daemon says where: `localhost` only while nobody else can listen
+    // on one of its addresses.
+    let origin = body
+        .get("origin")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("bookclerkd listens on no loopback address"))?;
+    let url = sign_in_url(origin, &code);
     emit(
         format,
         &serde_json::json!({ "url": url, "expires_in_secs": expires_in_secs }),
@@ -364,7 +369,10 @@ fn post_prepare(url: &str, bearer: Option<&str>) -> anyhow::Result<Value> {
     let mut req = crate::cli_trace::traced(daemon_agent().post(url))
         .header("Content-Type", "application/json");
     if let Some(token) = bearer {
-        req = req.header("Authorization", format!("Bearer {token}"));
+        req = with_operator_token(req, token).map_err(|err| match err {
+            IdentityError::Unreachable(err) => map_prepare_error(err, url),
+            other => other.into(),
+        })?;
     }
     let mut response = req
         .send_json(serde_json::json!({}))
@@ -432,7 +440,7 @@ pub(crate) async fn post_json_async(
 fn get_json(url: &str, bearer: Option<&str>) -> anyhow::Result<Value> {
     let mut req = crate::cli_trace::traced(daemon_agent().get(url));
     if let Some(token) = bearer {
-        req = req.header("Authorization", format!("Bearer {token}"));
+        req = with_operator_token(req, token)?;
     }
     let mut response = req
         .call()
@@ -448,7 +456,7 @@ fn post_json(url: &str, body: Value, bearer: Option<&str>) -> anyhow::Result<Val
     let mut req = crate::cli_trace::traced(daemon_agent().post(url))
         .header("Content-Type", "application/json");
     if let Some(token) = bearer {
-        req = req.header("Authorization", format!("Bearer {token}"));
+        req = with_operator_token(req, token)?;
     }
     let mut response = req
         .send_json(&body)
@@ -471,41 +479,103 @@ pub(crate) mod test_daemon {
     pub(crate) fn serve_once(body: &'static str) -> (SocketAddr, std::thread::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        let handle = bookclerk_config::task::thread(move || answer(&listener, |_| body.to_owned()));
+        (addr, handle)
+    }
+
+    /// Like [`serve_once`], after first proving itself as this library's
+    /// daemon, as a call that carries the operator token asks.
+    pub(crate) fn serve_once_proven(
+        body: &'static str,
+    ) -> (SocketAddr, std::thread::JoinHandle<String>) {
+        know_this_library();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
         let handle = bookclerk_config::task::thread(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut request = Vec::new();
-            let mut buf = [0u8; 4096];
-            // Read the head, then any body its Content-Length announces.
-            loop {
-                let n = stream.read(&mut buf).unwrap();
-                request.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&request).to_string();
-                if let Some(head_end) = text.find("\r\n\r\n") {
-                    let length = text[..head_end]
-                        .lines()
-                        .find_map(|l| {
-                            l.to_ascii_lowercase()
-                                .strip_prefix("content-length:")
-                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                        })
-                        .unwrap_or(0);
-                    if request.len() >= head_end + 4 + length || n == 0 {
-                        break;
-                    }
-                }
-                if n == 0 {
+            answer(&listener, |request| {
+                assert!(request.starts_with("POST /api/local/identity "));
+                assert!(!request.to_ascii_lowercase().contains("authorization:"));
+                proof(request, addr)
+            });
+            answer(&listener, |_| body.to_owned())
+        });
+        (addr, handle)
+    }
+
+    /// Gives this process a library key and a node id, as opening a library
+    /// does.
+    pub(crate) fn know_this_library() {
+        bookclerk_library::master_key::ensure_shared_test_dek();
+        node_id();
+    }
+
+    /// The test node's id, in a files directory that lives as long as the
+    /// process.
+    fn node_id() -> &'static str {
+        static NODE: std::sync::OnceLock<(tempfile::TempDir, String)> = std::sync::OnceLock::new();
+        let (_, id) = NODE.get_or_init(|| {
+            let files = tempfile::tempdir().unwrap();
+            let node = bookclerk_control_plane::load_or_create_node_identity(files.path()).unwrap();
+            crate::daemon_identity::trust_daemon_of(files.path().to_path_buf());
+            (files, node.node_id)
+        });
+        id
+    }
+
+    /// The daemon's answer to the challenge in `request`, for a daemon
+    /// reached at `at`.
+    pub(crate) fn proof(request: &str, at: SocketAddr) -> String {
+        use bookclerk_library::local_identity::{prove_local_identity, IdentityChallenge};
+
+        let (_, body) = request.split_once("\r\n\r\n").unwrap();
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        let challenge = IdentityChallenge::parse(body["challenge"].as_str().unwrap()).unwrap();
+        let key = bookclerk_library::require_master_key(None).unwrap();
+        serde_json::json!({ "proof": prove_local_identity(&key, node_id(), &challenge, at) })
+            .to_string()
+    }
+
+    /// Answers one connection's request with `200` and the JSON `reply`
+    /// makes of it.
+    ///
+    /// # Returns
+    ///
+    /// The raw request.
+    pub(crate) fn answer(listener: &TcpListener, reply: impl FnOnce(&str) -> String) -> String {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        let mut buf = [0u8; 4096];
+        // Read the head, then any body its Content-Length announces.
+        loop {
+            let n = stream.read(&mut buf).unwrap();
+            request.extend_from_slice(&buf[..n]);
+            let text = String::from_utf8_lossy(&request).to_string();
+            if let Some(head_end) = text.find("\r\n\r\n") {
+                let length = text[..head_end]
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                    })
+                    .unwrap_or(0);
+                if request.len() >= head_end + 4 + length {
                     break;
                 }
             }
-            let reply = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
-                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            stream.write_all(reply.as_bytes()).unwrap();
-            String::from_utf8_lossy(&request).to_string()
-        });
-        (addr, handle)
+            if n == 0 {
+                break;
+            }
+        }
+        let request = String::from_utf8_lossy(&request).to_string();
+        let body = reply(&request);
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(reply.as_bytes()).unwrap();
+        request
     }
 
     /// A configuration with operator auth off whose daemon listens on `addr`.
@@ -548,7 +618,7 @@ mod tests {
 
     #[test]
     fn the_prepare_call_carries_the_token_to_loopback() {
-        let (addr, server) = test_daemon::serve_once(r#"{"code":"abc"}"#);
+        let (addr, server) = test_daemon::serve_once_proven(r#"{"code":"abc"}"#);
         let body = post_prepare(
             &format!("http://{addr}/api/auth/tray-handoff/prepare"),
             Some("secret-operator-token"),
@@ -621,10 +691,7 @@ mod tests {
             );
             stream.write_all(reply.as_bytes()).unwrap();
         });
-        let result = get_json(
-            &format!("http://{daemon_addr}/api/status"),
-            Some("secret-operator-token"),
-        );
+        let result = get_json(&format!("http://{daemon_addr}/api/status"), None);
         server.join().unwrap();
         assert!(result.is_err(), "a redirect is not a JSON answer");
         assert!(

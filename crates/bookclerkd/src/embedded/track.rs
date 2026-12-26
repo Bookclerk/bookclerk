@@ -73,7 +73,14 @@ impl HostRoute {
         let Ok(request) = request else {
             return (StatusCode::BAD_REQUEST, None, Vec::new());
         };
-        let (response, _) = super::serve(self.app.clone(), self.credential.borrow(), request).await;
+        // The host's own player asks, whatever page the window shows.
+        let (response, _) = super::serve(
+            self.app.clone(),
+            self.credential.borrow(),
+            super::ShownPage::App,
+            request,
+        )
+        .await;
         let content_range = response
             .headers()
             .get(header::CONTENT_RANGE)

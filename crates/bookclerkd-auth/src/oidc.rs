@@ -35,6 +35,7 @@ use url::{Position, Url};
 
 use crate::api::AppState;
 use crate::auth::{constant_time_eq, PORTAL_SESSION_COOKIE};
+use crate::oidc_signing::signing_key;
 
 /// Access-token and ID-token lifetime in seconds (1 hour).
 #[doc(hidden)]
@@ -57,6 +58,7 @@ pub const CODE_TTL_SECS: i64 = 300;
 pub fn route_groups() -> Vec<RouteGroup> {
     let protocol = OpenApiRouter::new()
         .routes(routes!(openid_configuration))
+        .routes(routes!(crate::oidc_signing::jwks))
         .routes(routes!(authorize, authorize_consent))
         .routes(routes!(token))
         .routes(routes!(userinfo))
@@ -94,6 +96,9 @@ pub struct DiscoveryDocument {
     /// Absolute URL of the refresh-token revocation endpoint (`/oidc/revoke`).
     #[schema(example = "https://books.example.com/oidc/revoke")]
     revocation_endpoint: String,
+    /// Absolute URL of the public keys that check a token (`/oidc/jwks`).
+    #[schema(example = "https://books.example.com/oidc/jwks")]
+    jwks_uri: String,
     /// Supported `response_type` values; this server only issues `code`.
     #[schema(example = json!(["code"]))]
     response_types_supported: &'static [&'static str],
@@ -109,12 +114,35 @@ pub struct DiscoveryDocument {
     /// Subject identifier types; only public (stable user id) is used.
     #[schema(example = json!(["public"]))]
     subject_types_supported: &'static [&'static str],
-    /// ID-token signing algorithms; tokens are HS256 with a derived key.
-    #[schema(example = json!(["HS256"]))]
+    /// ID-token signing algorithms; tokens are signed with the library's own
+    /// RSA key.
+    #[schema(example = json!(["RS256"]))]
     id_token_signing_alg_values_supported: &'static [&'static str],
     /// Client auth methods: public PKCE (`none`) or `client_secret_post`.
     #[schema(example = json!(["none", "client_secret_post"]))]
     token_endpoint_auth_methods_supported: &'static [&'static str],
+}
+
+/// Whether this library signs people in to other apps: only while operator
+/// authentication is on.
+///
+/// With it off, anyone who reaches the daemon may do anything, so a token
+/// from it would vouch for nobody.
+///
+/// # Arguments
+///
+/// * `state` - The daemon.
+///
+/// # Errors
+///
+/// 404 when operator authentication is off.
+#[doc(hidden)]
+pub async fn provider_is_on(state: &AppState) -> Result<(), StatusCode> {
+    if state.auth_snapshot().await.enabled {
+        Ok(())
+    } else {
+        Err(StatusCode::NOT_FOUND)
+    }
 }
 
 /// Serves the OIDC discovery document for registered clients.
@@ -123,28 +151,32 @@ pub struct DiscoveryDocument {
     path = "/.well-known/openid-configuration",
     responses(
         (status = 200, description = "The OIDC discovery document.", body = DiscoveryDocument),
+        (status = 404, description = "Operator authentication is off, so this library signs nobody in elsewhere."),
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn openid_configuration(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> Json<DiscoveryDocument> {
+) -> Result<Json<DiscoveryDocument>, StatusCode> {
+    provider_is_on(&state).await?;
     let issuer = issuer_base(&state, Some(&headers)).await;
-    Json(DiscoveryDocument {
+    Ok(Json(DiscoveryDocument {
         issuer: issuer.clone(),
         authorization_endpoint: format!("{issuer}/oidc/authorize"),
         token_endpoint: format!("{issuer}/oidc/token"),
         userinfo_endpoint: format!("{issuer}/oidc/userinfo"),
         revocation_endpoint: format!("{issuer}/oidc/revoke"),
+        jwks_uri: format!("{issuer}/oidc/jwks"),
         response_types_supported: &["code"],
         grant_types_supported: &["authorization_code", "refresh_token"],
         code_challenge_methods_supported: &["S256"],
         scopes_supported: &["openid", "profile", "email"],
         subject_types_supported: &["public"],
-        id_token_signing_alg_values_supported: &["HS256"],
+        id_token_signing_alg_values_supported: &["RS256"],
         token_endpoint_auth_methods_supported: &["none", "client_secret_post"],
-    })
+    }))
 }
 
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
@@ -181,6 +213,10 @@ pub struct AuthorizeQuery {
             (String = "text/plain", example = json!("Failed to deserialize query string: missing field `client_id`")),
         )),
         (status = 403, description = "An operator token was sent, or the user is disabled. Browsers get an HTML page; a request that asks for JSON (`Accept` or `Content-Type`) gets the standard error body.", content(
+            (crate::http_error::ErrorJson = "application/json"),
+            (String = "text/html"),
+        )),
+        (status = 404, description = "Operator authentication is off, so this library signs nobody in elsewhere. Browsers get an HTML page; a request that asks for JSON (`Accept` or `Content-Type`) gets the standard error body.", content(
             (crate::http_error::ErrorJson = "application/json"),
             (String = "text/html"),
         )),
@@ -299,6 +335,10 @@ pub struct ConsentBody {
             (crate::http_error::ErrorJson = "application/json"),
             (String = "text/html"),
         )),
+        (status = 404, description = "Operator authentication is off, so this library signs nobody in elsewhere. Browsers get an HTML page; a request that asks for JSON (`Accept` or `Content-Type`) gets the standard error body.", content(
+            (crate::http_error::ErrorJson = "application/json"),
+            (String = "text/html"),
+        )),
         (status = 500, description = "The client or the session could not be read, or the code could not be stored. Browsers get an HTML page; a request that asks for JSON (`Accept` or `Content-Type`) gets the standard error body.", content(
             (crate::http_error::ErrorJson = "application/json"),
             (String = "text/html"),
@@ -335,7 +375,8 @@ pub async fn authorize_consent(
     issue_code_redirect(&state, user_id, &q).await
 }
 
-/// Rejects non-`code` responses, non-S256 PKCE, unknown clients, or unregistered redirects.
+/// Rejects non-`code` responses, non-S256 PKCE, unknown clients, or unregistered redirects,
+/// and every request while operator authentication is off.
 ///
 /// # Errors
 ///
@@ -345,6 +386,7 @@ pub async fn validate_authorize_request(
     state: &AppState,
     q: &AuthorizeQuery,
 ) -> Result<(), StatusCode> {
+    provider_is_on(state).await?;
     if q.response_type != "code" {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -495,9 +537,9 @@ pub struct TokenForm {
 /// Successful token-endpoint JSON (access, optional refresh, and ID tokens).
 #[doc(hidden)]
 pub struct TokenResponse {
-    /// HS256 JWT access token bound to the User (`token_use=access`).
+    /// RS256 JWT access token bound to the User (`token_use=access`).
     #[schema(
-        example = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI3IiwidG9rZW5fdXNlIjoiYWNjZXNzIn0.3x9Y…"
+        example = "eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9.eyJzdWIiOiI3IiwidG9rZW5fdXNlIjoiYWNjZXNzIn0.3x9Y…"
     )]
     access_token: String,
     /// Always `Bearer` for this server.
@@ -510,9 +552,9 @@ pub struct TokenResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d")]
     refresh_token: Option<String>,
-    /// HS256 ID token; profile/email claims follow the granted scope.
+    /// RS256 ID token; profile/email claims follow the granted scope.
     #[schema(
-        example = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI3IiwibmFtZSI6IkRhbmEgUmVhZGVyIn0.Q2r8…"
+        example = "eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9.eyJzdWIiOiI3IiwibmFtZSI6IkRhbmEgUmVhZGVyIn0.Q2r8…"
     )]
     id_token: String,
     /// Space-separated scopes granted to this token pair.
@@ -534,7 +576,7 @@ pub struct TokenResponse {
             ("invalid_grant" = (summary = "The code was already used or has expired.", value = json!({"error": "invalid_grant", "error_description": "The authorization code is invalid, expired or already used."}))),
             ("unsupported_grant_type" = (summary = "The grant type is not supported.", value = json!({"error": "unsupported_grant_type", "error_description": "Only authorization_code and refresh_token are supported."}))),
         )),
-        (status = 401, description = "The client is unknown or disabled, or its secret is wrong (`invalid_client`).", body = TokenError, example = json!({"error": "invalid_client", "error_description": "The client could not be authenticated."})),
+        (status = 401, description = "The client is unknown or disabled, or its secret is wrong, or operator authentication is off (`invalid_client`).", body = TokenError, example = json!({"error": "invalid_client", "error_description": "The client could not be authenticated."})),
         (status = 500, description = "The code, the token or the user could not be read or stored (`server_error`).", body = TokenError, example = json!({"error": "server_error", "error_description": "The token could not be issued. Try again."})),
     ),
 )]
@@ -550,6 +592,9 @@ pub async fn token(
             "The body must be an application/x-www-form-urlencoded form with a grant_type.",
         ));
     };
+    if provider_is_on(&state).await.is_err() {
+        return Err(TokenError::invalid_client());
+    }
     match form.grant_type.as_str() {
         "authorization_code" => token_authorization_code(&state, &headers, &form).await,
         "refresh_token" => token_refresh(&state, &headers, &form).await,
@@ -729,11 +774,13 @@ pub async fn mint_tokens(
             )
         })?;
     let issuer = issuer_base(state, Some(headers)).await;
-    let hmac_key = signing_key(state).await;
+    let key = signing_key(&library).await.map_err(|err| {
+        tracing::error!(error = %err, "OIDC signing key not available");
+        TokenError::server_error()
+    })?;
     let now = Utc::now().timestamp();
-    let access = sign_jwt(
-        &hmac_key,
-        &serde_json::json!({
+    let access = key
+        .sign(&serde_json::json!({
             "iss": issuer,
             "sub": user_id.to_string(),
             "aud": client_id,
@@ -741,9 +788,8 @@ pub async fn mint_tokens(
             "exp": now + ACCESS_TTL_SECS,
             "scope": scope,
             "token_use": "access",
-        }),
-    )
-    .map_err(|_| TokenError::server_error())?;
+        }))
+        .map_err(|_| TokenError::server_error())?;
     let mut id_claims = serde_json::json!({
         "iss": issuer,
         "sub": user_id.to_string(),
@@ -757,7 +803,9 @@ pub async fn mint_tokens(
     {
         claims.extend(profile);
     }
-    let id_token = sign_jwt(&hmac_key, &id_claims).map_err(|_| TokenError::server_error())?;
+    let id_token = key
+        .sign(&id_claims)
+        .map_err(|_| TokenError::server_error())?;
     let refresh_token = if client.issue_refresh_token {
         let refresh_raw = Uuid::new_v4().to_string();
         library
@@ -917,7 +965,8 @@ impl IntoResponse for TokenError {
         (status = 200, description = "Claims for the token's user.", body = UserinfoResponse),
         (status = 401, description = "The access token is missing or invalid."),
         (status = 403, description = "The token's user is disabled."),
-        (status = 500, description = "The user could not be read."),
+        (status = 404, description = "Operator authentication is off, so this library signs nobody in elsewhere."),
+        (status = 500, description = "The user or the signing key could not be read."),
     ),
 )]
 #[doc(hidden)]
@@ -926,34 +975,26 @@ pub async fn userinfo(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<UserinfoResponse>, StatusCode> {
+    provider_is_on(&state).await?;
     let token = bearer_token(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
-    let hmac_key = signing_key(&state).await;
-    let claims = verify_jwt(&hmac_key, token).ok_or(StatusCode::UNAUTHORIZED)?;
-    if claims.get("token_use").and_then(|v| v.as_str()) != Some("access") {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-    let sub = claims
-        .get("sub")
-        .and_then(|v| v.as_str())
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-    let user_id: i64 = sub.parse().map_err(|_| StatusCode::UNAUTHORIZED)?;
     let library = state.library_snapshot().await;
+    let key = signing_key(&library).await.map_err(|err| {
+        tracing::error!(error = %err, "OIDC signing key not available");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let access = key.verify(token).ok_or(StatusCode::UNAUTHORIZED)?;
     let user = library
-        .get_user(user_id)
+        .get_user(access.user_id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
     if matches!(user.status, bookclerk_library::UserStatus::Disabled) {
         return Err(StatusCode::FORBIDDEN);
     }
-    let scope = claims
-        .get("scope")
-        .and_then(|v| v.as_str())
-        .unwrap_or("openid profile");
     Ok(Json(UserinfoResponse::for_user(
-        sub.to_owned(),
+        access.user_id.to_string(),
         &user,
-        scope,
+        &access.scope,
     )))
 }
 
@@ -1057,85 +1098,6 @@ pub async fn revoke(
 pub async fn issuer_base(state: &AppState, headers: Option<&HeaderMap>) -> String {
     let cfg = state.config.read().await;
     crate::origin::effective_origin_from_config(&cfg, headers)
-}
-
-/// Derives the HS256 key from the operator token (not the User session).
-#[doc(hidden)]
-pub async fn signing_key(state: &AppState) -> [u8; 32] {
-    let auth = state.auth_snapshot().await;
-    let mut hasher = Sha256::new();
-    hasher.update(b"bookclerk-oidc-hs256-v1:");
-    hasher.update(auth.token.as_bytes());
-    hasher.finalize().into()
-}
-
-/// Encodes an HS256 JWT; fails with 500 if claims cannot be serialized.
-///
-/// # Errors
-///
-/// Returns the HTTP status the route answers with when the caller is not allowed, the request is malformed or the store fails.
-#[doc(hidden)]
-pub fn sign_jwt(key: &[u8; 32], claims: &serde_json::Value) -> Result<String, StatusCode> {
-    let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
-    let payload = URL_SAFE_NO_PAD
-        .encode(serde_json::to_vec(claims).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?);
-    let signing_input = format!("{header}.{payload}");
-    let sig = URL_SAFE_NO_PAD.encode(hmac_sha256(key, signing_input.as_bytes()));
-    Ok(format!("{signing_input}.{sig}"))
-}
-
-/// Verifies HS256 signature and `exp`; returns `None` on any failure.
-#[doc(hidden)]
-pub fn verify_jwt(key: &[u8; 32], token: &str) -> Option<serde_json::Value> {
-    let mut parts = token.split('.');
-    let header = parts.next()?;
-    let payload = parts.next()?;
-    let sig = parts.next()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    let signing_input = format!("{header}.{payload}");
-    let expected = hmac_sha256(key, signing_input.as_bytes());
-    let got = URL_SAFE_NO_PAD.decode(sig).ok()?;
-    if !constant_time_eq(expected.as_slice(), got.as_slice()) {
-        return None;
-    }
-    let json = URL_SAFE_NO_PAD.decode(payload).ok()?;
-    let claims: serde_json::Value = serde_json::from_slice(&json).ok()?;
-    let now = Utc::now().timestamp();
-    if let Some(exp) = claims.get("exp").and_then(|v| v.as_i64()) {
-        if now >= exp {
-            return None;
-        }
-    }
-    Some(claims)
-}
-
-/// HMAC-SHA256 (RFC 2104) without pulling `hmac` (digest 0.10 vs sha2 0.11).
-#[doc(hidden)]
-pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    const BLOCK: usize = 64;
-    let mut key_block = [0u8; BLOCK];
-    if key.len() > BLOCK {
-        let hashed = Sha256::digest(key);
-        key_block[..hashed.len()].copy_from_slice(&hashed);
-    } else {
-        key_block[..key.len()].copy_from_slice(key);
-    }
-    let mut ipad = [0x36u8; BLOCK];
-    let mut opad = [0x5cu8; BLOCK];
-    for i in 0..BLOCK {
-        ipad[i] ^= key_block[i];
-        opad[i] ^= key_block[i];
-    }
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(data);
-    let inner_hash = inner.finalize();
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_hash);
-    outer.finalize().into()
 }
 
 /// Computes the RFC 7636 S256 challenge (base64url SHA-256 of the verifier).
@@ -1980,18 +1942,6 @@ mod tests {
         let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
         let challenge = pkce_s256_challenge(verifier);
         assert_eq!(challenge, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
-    }
-
-    #[test]
-    fn jwt_round_trip() {
-        let key = [7u8; 32];
-        let token = sign_jwt(
-            &key,
-            &serde_json::json!({"sub":"1","exp": Utc::now().timestamp() + 60, "token_use":"access"}),
-        )
-        .unwrap();
-        let claims = verify_jwt(&key, &token).unwrap();
-        assert_eq!(claims["sub"], "1");
     }
 
     #[test]

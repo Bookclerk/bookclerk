@@ -38,7 +38,20 @@ import {
 } from "./contributor.ts";
 import { MAX_OFFER_BODY, parseOfferRequest, type Offer } from "./fingerprint-offer.ts";
 import { answerOffers, registerKey, registeredDay, takePrint } from "./intake.ts";
-import { MAX_PRINT_BODY, parsePrint } from "./prints.ts";
+import { HASH_MICROS, MAX_CLIP_BODY, MAX_PRINT_BODY, parseClip, parsePrint } from "./prints.ts";
+import type { CatalogClaims } from "./claims.ts";
+import {
+  FINGERPRINT_MANIFEST_KEY,
+  parseFingerprintManifest,
+  type FingerprintManifest,
+} from "./fingerprint-files.ts";
+import {
+  FOLD_LEASE,
+  FOLD_LEASE_SECONDS,
+  foldFingerprints,
+  type FoldResult,
+} from "./fingerprint-fold.ts";
+import { lookupPrints, matchClip } from "./fingerprint-match.ts";
 import { MAX_MCP_BODY, parseMcpRequest } from "./mcp-request.ts";
 import { answerMcp } from "./mcp-server.ts";
 import type { WikidataImport } from "./wikidata-import.ts";
@@ -89,6 +102,15 @@ export const OFFER_PATH = `${BASE_PATH}/v1/fingerprints/offer`;
 /** Path of fingerprint uploads, signed by a registered key. */
 export const PRINTS_PATH = `${BASE_PATH}/v1/fingerprints`;
 
+/** Path of the lookup of published prints by digest prefix. */
+export const PRINT_LOOKUP_PATH = `${BASE_PATH}/v1/fingerprints/lookup`;
+
+/** Path of the match of a clip of audio against the published prints. */
+export const MATCH_PATH = `${BASE_PATH}/v1/fingerprints/match`;
+
+/** The cron in wrangler.toml that runs the fingerprint fold, every hour. */
+export const FOLD_CRON = "17 * * * *";
+
 /** Seconds a manifest is trusted before it is read again. */
 const MANIFEST_TTL = 300;
 
@@ -115,6 +137,8 @@ export interface Env extends BucketEnv {
    * taken. Without it the contribution routes answer 503.
    */
   readonly INTAKE?: D1Database;
+  /** The claims object, which also keeps the fold's lease; bound where imports or the fold run. */
+  readonly CLAIMS?: DurableObjectNamespace<CatalogClaims>;
 }
 
 /** The Wikidata dump each scheduled run reads. */
@@ -295,6 +319,35 @@ async function liveFactManifest(
   return manifest;
 }
 
+/** The fingerprint manifest last read, and when. */
+let fingerprintCache: { manifest: FingerprintManifest | undefined; at: number } | undefined;
+
+/**
+ * The live fingerprint manifest, read again after MANIFEST_TTL seconds.
+ *
+ * @param bucket - The catalog bucket.
+ * @param now - Current time in seconds.
+ * @returns The manifest, or undefined when there is none or it is malformed.
+ */
+async function liveFingerprintManifest(
+  bucket: CatalogBucket,
+  now: number,
+): Promise<FingerprintManifest | undefined> {
+  if (fingerprintCache !== undefined && now - fingerprintCache.at < MANIFEST_TTL)
+    return fingerprintCache.manifest;
+  let manifest: FingerprintManifest | undefined;
+  const bytes = await bucket.get(FINGERPRINT_MANIFEST_KEY);
+  if (bytes !== undefined) {
+    try {
+      manifest = parseFingerprintManifest(JSON.parse(new TextDecoder().decode(bytes)));
+    } catch {
+      manifest = undefined;
+    }
+  }
+  fingerprintCache = { manifest, at: now };
+  return manifest;
+}
+
 /**
  * Bytes as base64.
  *
@@ -465,6 +518,23 @@ async function vectors(request: Request, env: Env, deps: Deps): Promise<Response
 }
 
 /**
+ * Checks a POST's token and counts it against the token's rate limit.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param now - Current time in seconds.
+ * @returns The refusal to send, or undefined when the request may go on.
+ */
+async function refusal(request: Request, env: Env, now: number): Promise<Response | undefined> {
+  const token = await verifyToken(await signingKey(env), request.headers.get("authorization"), now);
+  if (token === undefined)
+    return reply("missing or invalid token\n", 401, { "www-authenticate": "Bearer" });
+  const { success } = await LIMITS[token.tier](env).limit({ key: token.key });
+  if (!success) return reply("rate limit reached\n", 429, { "retry-after": "60" });
+  return undefined;
+}
+
+/**
  * Checks a POST's token, rate limit and content type, then reads its body.
  *
  * @param request - The POST request.
@@ -479,12 +549,7 @@ async function authorizedBody(
   now: number,
   cap: number,
 ): Promise<string | Response> {
-  const token = await verifyToken(await signingKey(env), request.headers.get("authorization"), now);
-  if (token === undefined)
-    return reply("missing or invalid token\n", 401, { "www-authenticate": "Bearer" });
-  const { success } = await LIMITS[token.tier](env).limit({ key: token.key });
-  if (!success) return reply("rate limit reached\n", 429, { "retry-after": "60" });
-  return jsonBody(request, cap);
+  return (await refusal(request, env, now)) ?? jsonBody(request, cap);
 }
 
 /**
@@ -561,6 +626,7 @@ async function mcp(request: Request, env: Env, deps: Deps): Promise<Response> {
       const wikidata = await liveFactManifest(deps.bucket, now);
       const answer = await answerMcp(parsed.id, parsed.method, parsed.tool, parsed.arguments, {
         manifest,
+        fingerprints: await liveFingerprintManifest(deps.bucket, now),
         layers: wikidata === undefined ? [] : [wikidata.records],
         readBlock: deps.readBlock,
         footers,
@@ -733,6 +799,107 @@ async function uploadFingerprint(request: Request, env: Env, deps: Deps): Promis
   return taken ? json({ accepted: true }, 200) : json({ error: "not_asked" }, 409);
 }
 
+/**
+ * Answers which published prints start with some digest prefixes. A node
+ * sends the first 20 bits of the digests of files it holds and keeps the
+ * rows that are its own, so the Worker learns a group of prints, not the
+ * file.
+ *
+ * @param request - The POST request, its body a lookup's (lookup-request.ts).
+ * @param env - Bindings.
+ * @param deps - Block reader and clock.
+ * @returns The response: under each prefix, each print as [digest, hashes,
+ *   subjects, whether it has more subjects than listed].
+ */
+async function lookupFingerprints(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const now = deps.now();
+  const body = await authorizedBody(request, env, now, MAX_BODY);
+  if (body instanceof Response) return body;
+  const parsed = parseLookupRequest(body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const manifest = await liveFingerprintManifest(deps.bucket, now);
+  if (manifest === undefined) return reply("fingerprints not loaded\n", 503);
+  const results = await lookupPrints(parsed.request.prefixes, manifest, deps.readBlock, footers);
+  const prints: Record<string, [string, number, readonly string[], boolean][]> = {};
+  const truncated: string[] = [];
+  for (const [prefix, found] of results) {
+    prints[formatPrefix(prefix)] = found.prints.map((p) => [
+      p.digest,
+      p.hashes,
+      p.subjects,
+      p.more,
+    ]);
+    if (found.truncated) truncated.push(formatPrefix(prefix));
+  }
+  return json({ sequence: manifest.sequence, prints, truncated }, 200);
+}
+
+/**
+ * Answers which published prints a clip of audio is from. The clip is
+ * used for the one request and never logged or stored.
+ *
+ * @param request - The POST request, its body the clip's print (prints.ts parseClip).
+ * @param env - Bindings.
+ * @param deps - Block reader and clock.
+ * @returns The response: each match's digest, where in it the clip starts,
+ *   how closely it agrees and the subjects the print is vested for.
+ */
+async function matchFingerprint(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const now = deps.now();
+  const refused = await refusal(request, env, now);
+  if (refused !== undefined) return refused;
+  if (!(request.headers.get("content-type") ?? "").startsWith("application/octet-stream"))
+    return reply("expected application/octet-stream\n", 415);
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (declared > MAX_CLIP_BODY) return reply("body too large\n", 413);
+  const body = await readCappedBytes(request, MAX_CLIP_BODY);
+  if (body === undefined) return reply("body too large\n", 413);
+  const parsed = parseClip(body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const manifest = await liveFingerprintManifest(deps.bucket, now);
+  if (manifest === undefined) return reply("fingerprints not loaded\n", 503);
+  const found = await matchClip(parsed.hashes, manifest, deps.readBlock, footers);
+  return json(
+    {
+      sequence: manifest.sequence,
+      matches: found.matches.map((m) => ({
+        digest: m.digest,
+        hashes: m.hashes,
+        offset_ms: Math.round((m.offset * HASH_MICROS) / 1000),
+        error: Math.round(m.error * 1000) / 1000,
+        subjects: m.subjects,
+        more: m.more,
+      })),
+      truncated: found.truncated,
+    },
+    200,
+  );
+}
+
+/**
+ * Runs the fingerprint fold once, under its lease.
+ *
+ * @param env - Bindings; the intake database and the claims object must be bound.
+ * @param deps - The bucket and the clock.
+ * @param holder - A name for this run, which no other run uses.
+ * @returns What the run did, or undefined when a binding is missing.
+ */
+export async function runFold(
+  env: Env,
+  deps: Pick<Deps, "bucket" | "now">,
+  holder: string,
+): Promise<FoldResult | undefined> {
+  if (env.INTAKE === undefined || env.CLAIMS === undefined) return undefined;
+  const claims = env.CLAIMS.getByName("claims");
+  const now = deps.now();
+  return foldFingerprints({
+    db: env.INTAKE,
+    bucket: deps.bucket,
+    now,
+    lease: () => claims.lease(FOLD_LEASE, holder, deps.now(), FOLD_LEASE_SECONDS),
+  });
+}
+
 /** The POST routes, by path. */
 const POST_ROUTES: ReadonlyMap<
   string,
@@ -742,6 +909,8 @@ const POST_ROUTES: ReadonlyMap<
   [KEYS_PATH, registerContributor],
   [OFFER_PATH, offerFingerprints],
   [PRINTS_PATH, uploadFingerprint],
+  [PRINT_LOOKUP_PATH, lookupFingerprints],
+  [MATCH_PATH, matchFingerprint],
   [LOOKUP_PATH, lookup],
   [NAMES_PATH, names],
   [RECORDS_PATH, records],
@@ -862,6 +1031,11 @@ export default {
   // a start while a run is going, apart from giving a run whose ticks
   // stopped a new one.
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    // The hourly cron folds vested fingerprints into the published set.
+    if (controller.cron === FOLD_CRON) {
+      await runFold(env, deployedDeps(env), crypto.randomUUID());
+      return;
+    }
     if (env.WIKIDATA_IMPORT === undefined) return;
     await env.WIKIDATA_IMPORT.getByName("wikidata").begin(
       WIKIDATA_DUMP_URL,

@@ -93,8 +93,11 @@ pub async fn load_operator_token(db: &DatabaseConnection) -> Result<Option<Strin
     })?;
     let raw = std::str::from_utf8(&bytes)
         .map_err(|e| err(format!("operator token is not valid UTF-8: {e}")))?;
-    let token = validate_operator_token(raw.trim(), "encrypted_secrets operator_token")
-        .map_err(|e| err(e.to_string()))?;
+    let token = validate_operator_token(raw.trim(), "the stored operator token").map_err(|e| {
+        err(format!(
+            "{e}; replace it with `bookclerk daemon token rotate`"
+        ))
+    })?;
     register_secret(&token);
     Ok(Some(token))
 }
@@ -307,7 +310,7 @@ mod tests {
         };
         let (db_token, _) = read_or_create_operator_token(&cfg, &db).await.unwrap();
 
-        let env_token = ["env-override-", "token-value-001"].concat();
+        let env_token = ["env-override-", "token-value-000000001"].concat();
         std::env::set_var("BOOKCLERK_OPERATOR_TOKEN", &env_token);
         let (token, how) = read_or_create_operator_token(&cfg, &db).await.unwrap();
         assert_eq!(how, ResolveOperatorToken::Env);
@@ -329,7 +332,7 @@ mod tests {
         let prev = std::env::var_os("BOOKCLERK_OPERATOR_TOKEN");
         std::env::set_var(
             "BOOKCLERK_OPERATOR_TOKEN",
-            ["env-override-", "token-value-002"].concat(),
+            ["env-override-", "token-value-000000002"].concat(),
         );
 
         let db = test_db().await;
@@ -339,6 +342,34 @@ mod tests {
         match prev {
             Some(v) => std::env::set_var("BOOKCLERK_OPERATOR_TOKEN", v),
             None => std::env::remove_var("BOOKCLERK_OPERATOR_TOKEN"),
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_stored_token_too_short_to_use_can_be_replaced() {
+        let _registry = secrets_registry_test_lock();
+        let _env = ENV_LOCK.lock().await;
+        let _dek = setup_dek().await;
+        let prev = std::env::var_os("BOOKCLERK_OPERATOR_TOKEN");
+        std::env::remove_var("BOOKCLERK_OPERATOR_TOKEN");
+        let db = test_db().await;
+        let record = build_sealed_record(
+            b"short",
+            secret_kind::OPERATOR_TOKEN,
+            "daemon",
+            secret_account_type::OPERATOR,
+            OPERATOR_TOKEN_ACCOUNT_ID,
+            OPERATOR_TOKEN_SECRET_NAME,
+        )
+        .unwrap();
+        upsert_secret(&db, &record).await.unwrap();
+        let refused = load_operator_token(&db).await.unwrap_err().to_string();
+        assert!(refused.contains("daemon token rotate"), "{refused}");
+        let token = rotate_operator_token(&db).await.unwrap();
+        assert_eq!(load_operator_token(&db).await.unwrap(), Some(token));
+        if let Some(v) = prev {
+            std::env::set_var("BOOKCLERK_OPERATOR_TOKEN", v);
         }
     }
 
