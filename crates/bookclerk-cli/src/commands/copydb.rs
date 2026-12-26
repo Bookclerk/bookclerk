@@ -84,7 +84,8 @@ pub async fn run(args: CopyDbArgs, config: &Config) -> anyhow::Result<()> {
 ///
 /// # Errors
 ///
-/// Returns when nothing can be read or the certificate file is unusable.
+/// Returns when nothing can be read, the URL names no database, or the
+/// certificate file is unusable.
 /// The message never holds the URL.
 fn read_url(file: Option<&std::path::Path>) -> anyhow::Result<Zeroizing<String>> {
     let text = match file {
@@ -99,6 +100,18 @@ fn read_url(file: Option<&std::path::Path>) -> anyhow::Result<Zeroizing<String>>
         anyhow::bail!("no PostgreSQL URL given (use --url-file, or write it to stdin)");
     }
     bookclerk_config::register_secret(url);
+    // The driver would take the database from `PGDATABASE`, and the export
+    // empties the tables it writes.
+    if url::Url::parse(url).is_ok_and(|url| {
+        url.path().trim_matches('/').is_empty()
+            && !url
+                .query_pairs()
+                .any(|(key, value)| key == "dbname" && !value.is_empty())
+    }) {
+        anyhow::bail!(
+            "the PostgreSQL URL names no database (postgres://user:password@host:5432/dbname)"
+        );
+    }
     let url = Zeroizing::new(bookclerk_config::inline_postgres_root_cert(url, None)?);
     bookclerk_config::register_secret(url.as_str());
     Ok(url)

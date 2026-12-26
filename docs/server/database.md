@@ -300,6 +300,11 @@ stronger. An existing URL now behaves like this:
 - **`verify-full`**: still works, and `sslrootcert` now works with it.
 - **`verify-ca`**: now also needs a certificate that names the server.
 
+A [shared branch](branches.md) keeps its own copy of the URL, from when it
+joined, so changing the library's URL doesn't change the branch's. If its
+library no longer opens, put the new URL in a file on the branch and set
+`[database.postgres].url_file` there, or join again.
+
 ### String literals
 
 Every connection turns on PostgreSQL's `standard_conforming_strings`,

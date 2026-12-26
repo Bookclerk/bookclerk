@@ -50,6 +50,9 @@ means one thing everywhere. The rule itself is under
   which is spliced to the server through the socket gateway. TLS runs from
   sqlx to the server through that splice, and the certificate is checked
   against the server's own name, not the socket's.
+- The gateway refuses addresses on a local network unless the grant holds
+  them. The host adds the address the URL names or, when it names a host
+  such as a container, lets that one name resolve to a private address.
 - The guest cannot read the operator's `sslrootcert` file either. The host
   reads it and puts the certificates (never a private key) in the URL it
   hands over.

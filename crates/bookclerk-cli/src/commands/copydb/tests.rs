@@ -23,9 +23,12 @@ fn the_url_comes_from_a_file_and_errors_never_repeat_it() {
         read(" postgres://u:hunter2-a@db/lib \nnotes\n").unwrap(),
         "postgres://u:hunter2-a@db/lib"
     );
+    assert!(read("postgres://u:hunter2-a@db?dbname=lib").is_ok());
     let missing = dir.path().join("ca.pem");
     for text in [
         String::new(),
+        "postgres://u:hunter2-d@db".into(),
+        "postgres://u:hunter2-d@db/?dbname=".into(),
         format!(
             "postgres://u:hunter2-b@db/lib?sslrootcert={}",
             missing.display()

@@ -3693,11 +3693,17 @@ fn overlay_database_slot_matches(
     overlay_unique_occupant(plugin, kind_id.unwrap_or(spec), discovered)
 }
 
-/// Grants TCP for `host:port` plus loopback/private CIDRs when `host` is not public.
+/// Grants TCP for `host:port`, plus the loopback or private address `host`
+/// is or, for this name only, resolves to.
 fn overlay_tcp_host(grant: &mut PluginGrant, host: &str, port: u16) {
     add_tcp_grant(grant, host, port);
     for cidr in implied_cidrs_for_host(host) {
         grant.address_cidrs.insert(cidr);
+    }
+    // A container or LAN server is usually named, and its name resolves to a
+    // private address. The operator wrote the name, so it alone may.
+    if let Some(name) = bookclerk_plugin_manifest::normalize_local_name(host) {
+        grant.setting_network.local_names.insert(name);
     }
 }
 
@@ -3725,7 +3731,12 @@ fn implied_cidrs_for_host(host: &str) -> Vec<String> {
     if is_restricted_hostname(host) {
         return vec!["127.0.0.1/32".into(), "::1/128".into()];
     }
-    let Ok(ip) = host.parse::<IpAddr>() else {
+    // A URL writes an IPv6 address in brackets.
+    let literal = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    let Ok(ip) = literal.parse::<IpAddr>() else {
         return Vec::new();
     };
     if is_public_internet(ip) {
@@ -5083,6 +5094,39 @@ mode = "outbound"
             crate::authority::authority_revision(&moved),
             "destination change must invalidate effective runtime authority"
         );
+
+        // A container or LAN server named in the URL, and only that name, may
+        // resolve to a private address.
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        for host in ["postgres", "db.lan"] {
+            config.database.postgres.url = Some(format!("postgres://u:p@{host}:5432/library"));
+            let mut named = persisted.clone();
+            overlay_host_implied_network(
+                &mut named,
+                &plugin,
+                &config,
+                std::slice::from_ref(&plugin),
+            );
+            let policy = named.egress_policy();
+            assert!(policy.allows_tcp(host, 5432), "{host}");
+            assert!(policy.allows_ip_for(host, ip("172.18.0.2")), "{host}");
+            assert!(!policy.allows_ip_for(host, ip("127.0.0.1")), "{host}");
+            assert!(!policy.allows_ip_for(host, ip("169.254.169.254")), "{host}");
+            assert!(!policy.allows_ip_for("other", ip("172.18.0.2")), "{host}");
+        }
+        for (host, address) in [("[::1]", "::1"), ("[fd00::5]", "fd00::5")] {
+            config.database.postgres.url = Some(format!("postgres://u:p@{host}:5432/library"));
+            let mut literal = persisted.clone();
+            overlay_host_implied_network(
+                &mut literal,
+                &plugin,
+                &config,
+                std::slice::from_ref(&plugin),
+            );
+            let policy = literal.egress_policy();
+            assert!(policy.allows_tcp(address, 5432), "{host}");
+            assert!(policy.allows_ip_for(address, ip(address)), "{host}");
+        }
     }
 
     #[test]
