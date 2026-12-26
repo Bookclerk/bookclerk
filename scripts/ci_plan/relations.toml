@@ -562,6 +562,14 @@ paths = [
 ]
 
 [[test_input]]
+package = "bookclerk-transcript"
+# The transcript file oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/transcript_file/**",
+    "fuzz/oracles/transcript_file.rs",
+]
+
+[[test_input]]
 package = "bookclerk-fingerprint"
 # The segment oracle is shared with the replay test through `#[path]`.
 paths = [

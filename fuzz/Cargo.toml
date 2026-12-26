@@ -49,6 +49,7 @@ bookclerk-resolve = { path = "../crates/bookclerk-resolve" }
 bookclerk-node-proto = { path = "../crates/bookclerk-node-proto" }
 bookclerk-cover = { path = "../crates/bookclerk-cover" }
 bookclerk-fingerprint = { path = "../crates/bookclerk-fingerprint" }
+bookclerk-transcript = { path = "../crates/bookclerk-transcript" }
 bookclerk-tags = { path = "../crates/bookclerk-tags" }
 bookclerk-genres = { path = "../crates/bookclerk-genres" }
 bookclerk-model-pack = { path = "../crates/bookclerk-model-pack" }
@@ -1322,6 +1323,13 @@ bench = false
 [[bin]]
 name = "fingerprint_segment"
 path = "fuzz_targets/fingerprint_segment.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "transcript_file"
+path = "fuzz_targets/transcript_file.rs"
 test = false
 doc = false
 bench = false

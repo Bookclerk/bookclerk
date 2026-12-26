@@ -300,6 +300,7 @@ pub async fn run(
                 helper_bin(&config.media.worker_bin)
             );
             println!("media.fingerprints = {}", config.media.fingerprints);
+            println!("media.transcripts = {}", config.media.transcripts.as_str());
             println!("plugins.isolation = {}", config.plugins.isolation.as_str());
             println!(
                 "plugins.jail_bin = {}",
@@ -1320,6 +1321,7 @@ fn lookup(config: &Config, key: &str) -> Option<String> {
         "media.isolation" => config.media.isolation.as_str().to_string(),
         "media.worker_bin" => helper_bin(&config.media.worker_bin),
         "media.fingerprints" => config.media.fingerprints.to_string(),
+        "media.transcripts" => config.media.transcripts.as_str().to_string(),
         "plugins.isolation" => config.plugins.isolation.as_str().to_string(),
         "plugins.webhooks" => config.plugins.webhooks.as_str().to_string(),
         "plugins.jail_bin" => helper_bin(&config.plugins.jail_bin),
@@ -1726,6 +1728,20 @@ mod tests {
             let written = config.to_toml_string().expect("serialize");
             let read: Config = toml::from_str(&written).expect("parse");
             assert_eq!(lookup(&read, "media.fingerprints").as_deref(), Some(value));
+        }
+    }
+
+    /// `config set media.transcripts` changes what `config get` then
+    /// reads, also after the file is written and read back.
+    #[test]
+    fn media_transcripts_is_set_and_read_back() {
+        let mut config = Config::default();
+        for value in ["off", "always", "idle"] {
+            apply_setting_overrides(&mut config, &[("media.transcripts", value)]);
+            assert_eq!(lookup(&config, "media.transcripts").as_deref(), Some(value));
+            let written = config.to_toml_string().expect("serialize");
+            let read: Config = toml::from_str(&written).expect("parse");
+            assert_eq!(lookup(&read, "media.transcripts").as_deref(), Some(value));
         }
     }
 }

@@ -21,6 +21,7 @@ mod library_chapters;
 mod library_evidence;
 pub(crate) mod library_link;
 mod library_overrides;
+mod library_transcripts;
 mod library_works;
 mod live;
 pub(crate) mod local_wake;

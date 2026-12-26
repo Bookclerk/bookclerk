@@ -254,6 +254,7 @@ stateDiagram-v2
 | `personal_sync` | `personal_sync:work={id}:store={plugin key}:account={id}` | `network` | `run_personal_sync` on a node that runs the account's storefront: syncs one patron's place, ratings, review, shelf and wish of one work with the store (see [Store sync](../server/stores.md#store-sync)); parks itself with `defer_job` while the store asks to be left alone or a branch refreshes the account's sign-in |
 | `file_probe` | `file_probe:node={id}` | `network` | `run_file_probe` on the node it is pinned to (no network; probes the audio files on its destinations that have no probe, see [What a stored file's row says](../server/media.md#what-a-stored-files-row-says)) |
 | `file_fingerprint` | `file_fingerprint:node={id}` | `network` | `run_file_fingerprint` on the node it is pinned to (reads from its destinations only; fingerprints the probed audio files on them that have no current print, see [Audio fingerprints](../server/media.md#audio-fingerprints)); queued at priority -10, so every other waiting job is claimed first |
+| `transcribe` | `transcribe:node={id}:edition={id}` (the edition part is empty for the walk) | `network` | `run_transcribe` on the node it is pinned to, never a branch (reads from its destinations only and calls the node's speech-to-text model; writes a transcript file beside each audio file of a copy, see [Transcripts](../server/media.md#transcripts)); the walk is queued at priority -10, a job someone asked for at 0 |
 | `chapter_align` | `chapter_align:edition={id}` | `network` | `run_chapter_align` on a node that holds the library database; the edition is `payload.title` (see [Aligning chapters to a copy](../server/playback.md#aligning-chapters-to-a-copy)) |
 
 `plugin_scheduled` jobs aren't enqueued through the API. Each daemon's cron
@@ -352,6 +353,21 @@ continues after the last file the one before handled. After a whole pass
 that fingerprinted nothing (a destination that did not answer), or a job
 that found no media worker, the node waits a day before it queues
 another.
+
+A `transcribe` job is pinned to one node too. Unless `media.transcripts`
+is `off`, the heartbeat queues a walk every other beat while a plugin on
+the node serves the library's speech-to-text model and a destination
+deployed on it holds a book with no transcript; with the default `idle`
+it does so only while other work uses under 35 % of the node's
+processors. The walk starts no further book after two minutes of work,
+and with `idle` it measures the processors every 20 seconds and stops in
+the middle of a book when they are busy. What it heard of that book is
+kept in a checkpoint file under the cache folder (`cache/transcribe/`,
+dropped after 30 days), and the next walk continues from it. After a
+walk that transcribed nothing, the node waits a day. A job for one
+edition, queued by `POST /api/library/editions/{id}/transcript` or
+`bookclerk library transcribe`, has `payload.title` set to the edition
+and runs to its end whatever else the node is doing.
 
 Reserved classes (no worker in this release): `media`, `transcription`,
 `indexing`.

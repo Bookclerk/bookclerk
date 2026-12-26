@@ -317,6 +317,27 @@ pub enum LibraryCommand {
         /// stored book when none is named.
         asins: Vec<String>,
     },
+    /// Write transcripts of stored books with the library's speech-to-text
+    /// model (queued for the daemon on the node that holds the audio). It
+    /// runs now, whatever `media.transcripts` says and however busy the
+    /// node is.
+    Transcribe {
+        #[arg(long)]
+        /// Listen to the whole of each book named instead of sixteen
+        /// two-minute samples, and keep asking that of later copies.
+        full: bool,
+        #[arg(long, value_name = "NODE")]
+        /// The node that holds the audio. This install when not given.
+        node: Option<String>,
+        #[arg(long)]
+        /// Queue the jobs and print their ids without waiting.
+        no_wait: bool,
+        #[arg(value_name = "ID")]
+        /// Edition or title ids (uuid, ASIN, ISBN, product id) of stored
+        /// books. Every stored book that has no transcript when none is
+        /// named.
+        ids: Vec<String>,
+    },
     /// Manage saved quick filters.
     Filters {
         #[command(subcommand)]
@@ -857,6 +878,25 @@ pub async fn run(command: LibraryCommand, config: &Config) -> anyhow::Result<()>
                 queued::FillArgs {
                     titles: &asins,
                     account: account.as_deref(),
+                    wait: !no_wait,
+                },
+            )
+            .await?;
+            Ok(())
+        }
+        LibraryCommand::Transcribe {
+            full,
+            node,
+            no_wait,
+            ids,
+        } => {
+            queued::transcribe(
+                &store,
+                config,
+                queued::TranscribeArgs {
+                    titles: &ids,
+                    full,
+                    node: node.as_deref(),
                     wait: !no_wait,
                 },
             )

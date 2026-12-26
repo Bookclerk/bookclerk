@@ -8,9 +8,8 @@ serves, `speechToText`, is described in the
 [plugin ABI](../plugins/abi.md).
 
 > [!NOTE]
-> The plugin answers a `speechToText` call today. Nothing in the host
-> calls it yet: the background job that transcribes a library's books is
-> the next step.
+> The host's `transcribe` job calls the model for the books a node
+> stores: see [Transcripts](../server/media.md#transcripts).
 
 ## A model directory
 
@@ -227,7 +226,5 @@ hints to models that take them.
 
 ## Next steps
 
-- The background job that transcribes a library: sampled by default,
-  whole books on request, paused when the machine is in use.
 - A Whisper pack for languages Parakeet does not read.
 - Running on a GPU where a node has one.

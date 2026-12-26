@@ -110,7 +110,7 @@ pub use logging::{
     StatementTraceMode, TracingOptions, RING_DEPENDENCY_LEVEL, RING_TRACE_TARGETS,
     STATEMENT_TRACE_TARGET,
 };
-pub use media::MediaConfig;
+pub use media::{MediaConfig, Transcripts};
 pub use naming_profile::{NamingProfile, NamingProfileTemplates, ResolvedNamingTemplates};
 pub use oidc_broker::{
     allowlist_permits, email_domain_allowed, oidc_apple_private_key_env_key,

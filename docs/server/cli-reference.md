@@ -73,6 +73,7 @@ Commands:
 - [`bookclerk library list`](#bookclerk-library-list): List books in the local library DB
 - [`bookclerk library convert`](#bookclerk-library-convert): Add another copy of stored books, made from the copy the library holds and kept beside it (queued for the daemon, like acquire)
 - [`bookclerk library fill`](#bookclerk-library-fill): Give each destination the stored books it lacks, copied from another destination and never downloaded: after adding a destination, or widening its filter (queued for the daemon, like acquire)
+- [`bookclerk library transcribe`](#bookclerk-library-transcribe): Write transcripts of stored books with the library's speech-to-text model (queued for the daemon on the node that holds the audio). It runs now, whatever `media.transcripts` says and however busy the node is
 - [`bookclerk library filters`](#bookclerk-library-filters): Manage saved quick filters
 - [`bookclerk library tags`](#bookclerk-library-tags): Read or set a work's library tags, which everyone sees, the Library filters by, and a patron scope can include or exclude
 - [`bookclerk library collections`](#bookclerk-library-collections): Read or set the library's collections: named parts of the library, each defined by storage key prefixes, which the Library filters by and a patron scope can include or exclude
@@ -364,6 +365,24 @@ Arguments:
 Options:
 
 - `--account <ACCOUNT>`: Only the books of this account id, stem, or nickname, which leaves out the ones only a branch shares
+- `--no-wait`: Queue the jobs and print their ids without waiting
+
+### `bookclerk library transcribe`
+
+Write transcripts of stored books with the library's speech-to-text model (queued for the daemon on the node that holds the audio). It runs now, whatever `media.transcripts` says and however busy the node is
+
+```text
+bookclerk library transcribe [OPTIONS] [ID]...
+```
+
+Arguments:
+
+- `[ID]...`: Edition or title ids (uuid, ASIN, ISBN, product id) of stored books. Every stored book that has no transcript when none is named
+
+Options:
+
+- `--full`: Listen to the whole of each book named instead of sixteen two-minute samples, and keep asking that of later copies
+- `--node <NODE>`: The node that holds the audio. This install when not given
 - `--no-wait`: Queue the jobs and print their ids without waiting
 
 ### `bookclerk library filters`

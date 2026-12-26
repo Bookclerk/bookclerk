@@ -946,6 +946,15 @@ async fn acquires_are_trusted_and_planned_per_item(owner_db: LibraryStore, host_
     );
     assert!(!claimant_may_run(Claimant::Remote, &print));
     assert!(claimant_may_run(Claimant::Local, &print));
+    let transcribe = record(
+        JobKind::Transcribe,
+        JobPayload {
+            node_id: Some("node".into()),
+            ..JobPayload::default()
+        },
+    );
+    assert!(!claimant_may_run(Claimant::Remote, &transcribe));
+    assert!(claimant_may_run(Claimant::Local, &transcribe));
     assert!(job_trusted(&host_db, &trust, &forced).await.unwrap());
     assert!(
         !node_may_claim_job(&host_db, HOST, Claimant::Remote, &forced)

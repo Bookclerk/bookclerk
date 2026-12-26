@@ -75,6 +75,8 @@ pub mod store_personal;
 pub mod taste_choices;
 /// The library's `taste_rows` module, re-exported with its tests beside it.
 pub mod taste_rows;
+/// The library's `transcripts` module, re-exported with its tests beside it.
+pub mod transcripts;
 /// The library's `work_search` module, re-exported with its tests beside it.
 pub mod work_search;
 /// The library's `work_tags` module, re-exported with its tests beside it.

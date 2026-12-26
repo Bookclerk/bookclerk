@@ -1,0 +1,18 @@
+[package]
+name = "bookclerk-transcript"
+description = "Transcripts of audiobook audio: preparing decoded audio for a speech model, cutting it at pauses, checking what the model wrote, and the stored transcript file"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+bookclerk-plugin-abi.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

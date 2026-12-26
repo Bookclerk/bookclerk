@@ -511,6 +511,11 @@ fn apply_dotted_override(config: &mut Config, key: &str, value: &str) {
                 config.media.fingerprints = on;
             }
         }
+        "media.transcripts" => {
+            if let Some(when) = crate::Transcripts::parse(v) {
+                config.media.transcripts = when;
+            }
+        }
         "plugins.jail.memory_mib" => {
             if v.is_empty() {
                 config.plugins.jail.memory_mib = None;
@@ -658,6 +663,7 @@ mod tests {
         ("plugins.webhooks", "off"),
         ("media.isolation", "off"),
         ("media.fingerprints", "false"),
+        ("media.transcripts", "always"),
         ("plugins.jail.memory_mib", "777"),
         ("plugins.jail.cpu_rate_percent", "7"),
         ("plugins.jail.extra_processes", "7"),

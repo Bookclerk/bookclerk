@@ -102,7 +102,8 @@ pub(crate) use bookclerkd_core::{
 // Modules that moved to `bookclerkd-media`, under the paths the daemon's
 // files name them by.
 pub(crate) use bookclerkd_media::{
-    chapter_align, file_fingerprints, file_probes, intake, playback, player, samples, uploads,
+    chapter_align, file_fingerprints, file_probes, intake, playback, player, samples, transcribe,
+    uploads,
 };
 
 // Modules that moved to `bookclerkd-works`, under the paths the daemon's
