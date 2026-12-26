@@ -289,6 +289,8 @@ base64 = "0.23"
 reqwest = { version = "0.13", default-features = true, features = ["json", "form"] }
 url = "2"
 webauthn-rs = { version = "0.6.2", features = ["conditional-ui", "danger-allow-state-serialisation"] }
+# The wire types of webauthn-rs (same release).
+webauthn-rs-proto = "0.6.2"
 totp-rs = { version = "6", default-features = false, features = ["std", "otpauth", "gen_secret"] }
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 jsonwebtoken = { version = "12.0", features = ["aws_lc_rs"] }
@@ -337,6 +339,13 @@ html-escape = "0.3"
 infer = "0.22"
 mime_guess = "2"
 svg-hush = "0.9.7"
+
+# openidconnect 4.1.0, the latest release, still needs rsa 0.9
+# (RUSTSEC-2023-0071). This upstream commit is 4.1.0 plus two merged fixes:
+# rsa 0.10, and no panic on an HMAC signature of an unexpected length.
+# Remove at the first release after 4.1.0.
+[patch.crates-io]
+openidconnect = { git = "https://github.com/ramosbugs/openidconnect-rs", rev = "9edc936b331641cf3e4841bd192c9268ad70e004" }
 
 # Dependencies are built with light optimization in dev and test builds;
 # workspace crates stay unoptimized, so they keep fast rebuilds, full

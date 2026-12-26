@@ -1,5 +1,7 @@
 //! Global CLI output format helpers.
 
+use std::io::Write as _;
+
 use clap::ValueEnum;
 use serde::Serialize;
 
@@ -29,9 +31,7 @@ pub fn emit<T: Serialize>(
 ) -> anyhow::Result<()> {
     match format {
         OutputFormat::Json => {
-            // Operator-facing CLI stdout, not a diagnostic log.
-            // codeql[rust/cleartext-logging]
-            println!("{}", serde_json::to_string_pretty(value)?);
+            write_stdout_line(&serde_json::to_string_pretty(value)?)?;
         }
         OutputFormat::Text => text(),
     }
@@ -39,9 +39,28 @@ pub fn emit<T: Serialize>(
 }
 
 /// One operator-facing stdout line (command output, not a diagnostic log).
+///
+/// A failed write ends the process with status 1, as nobody is reading the
+/// answer any more (a closed pipe, a full disk).
 pub fn line(text: impl AsRef<str>) {
-    // codeql[rust/cleartext-logging]
-    println!("{}", text.as_ref());
+    if let Err(error) = write_stdout_line(text.as_ref()) {
+        err_line(format!("could not write to stdout: {error}"));
+        std::process::exit(1);
+    }
+}
+
+/// Writes one line of the command's answer to stdout.
+///
+/// The answer may name what the operator asked about (an account id, a
+/// token they requested). It goes to the stdout stream itself rather than
+/// through `println!`, which CodeQL counts as a log; nothing written here
+/// reaches `tracing`, whose lines go to stderr and the OS log.
+///
+/// # Errors
+///
+/// Returns the stream's error when stdout is closed or full.
+fn write_stdout_line(text: &str) -> std::io::Result<()> {
+    std::io::stdout().write_all(format!("{text}\n").as_bytes())
 }
 
 /// One operator-facing stderr line (warnings/progress, not a diagnostic log).

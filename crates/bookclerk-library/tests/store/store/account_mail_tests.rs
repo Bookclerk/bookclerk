@@ -1014,9 +1014,10 @@ fn the_reset_bodies_follow_their_rules() {
     )
     .unwrap();
     assert!(matches!(finish.second_factor, ResetSecondFactor::Totp(ref c) if c == "123456"));
+    let assertion = r#"{"id":"pQEC","rawId":"pQEC","type":"public-key","response":{"authenticatorData":"AQ","clientDataJSON":"Ag","signature":"Aw"}}"#;
     let finish = parse_password_reset_finish(
         format!(
-            r#"{{"token":"{hex}","password":"pw","passkey":{{"challenge_id":"c-1","credential":{{}}}}}}"#
+            r#"{{"token":"{hex}","password":"pw","passkey":{{"challenge_id":"c-1","credential":{assertion}}}}}"#
         )
         .as_bytes(),
     )
@@ -1043,13 +1044,16 @@ fn the_reset_bodies_follow_their_rules() {
         format!(r#"{{"token":"{hex}","password":"pw","totp_code":"12345"}}"#),
         format!(r#"{{"token":"{hex}","password":"pw","totp_code":"12a456"}}"#),
         format!(
-            r#"{{"token":"{hex}","password":"pw","passkey":{{"challenge_id":"","credential":{{}}}}}}"#
+            r#"{{"token":"{hex}","password":"pw","passkey":{{"challenge_id":"","credential":{assertion}}}}}"#
         ),
         format!(
             r#"{{"token":"{hex}","password":"pw","passkey":{{"challenge_id":"c","credential":[]}}}}"#
         ),
         format!(
-            r#"{{"token":"{hex}","password":"pw","totp_code":"123456","passkey":{{"challenge_id":"c","credential":{{}}}}}}"#
+            r#"{{"token":"{hex}","password":"pw","passkey":{{"challenge_id":"c","credential":{{"id":"x"}}}}}}"#
+        ),
+        format!(
+            r#"{{"token":"{hex}","password":"pw","totp_code":"123456","passkey":{{"challenge_id":"c","credential":{assertion}}}}}"#
         ),
         format!(r#"{{"token":"{hex}","password":"pw","recovery_code":"7K3M-Q9TB-2XWD"}}"#),
         format!(r#"{{"token":"{hex}","password":"pw","recovery_code":"7K3M-Q9TB-2XWD-HF6U"}}"#),

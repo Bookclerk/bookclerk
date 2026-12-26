@@ -1,1 +1,1 @@
-s{"method":"passkey","challenge_id":"c","credential":{"id":"a","extensions":{}}}
+s{"method":"passkey","challenge_id":"c","credential":{"id":"pQEC","rawId":"pQEC","type":"public-key","response":{"authenticatorData":"AQ","clientDataJSON":"Ag","signature":"Aw","userHandle":"AA"},"extensions":{}}}

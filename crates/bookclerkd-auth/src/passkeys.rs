@@ -1159,7 +1159,9 @@ pub async fn begin_step_up(
 
 /// Completes a step-up begun with [`begin_step_up`]: the challenge is
 /// consumed once, must be `user_id`'s, and the assertion must be
-/// user-verified and from one of that user's passkeys.
+/// user-verified and from one of that user's passkeys. The caller's body
+/// was already read into WebAuthn's typed `credential`, so no caller JSON is
+/// decoded here.
 ///
 /// # Errors
 ///
@@ -1173,7 +1175,7 @@ pub async fn finish_step_up(
     user_id: i64,
     kind: &str,
     challenge_id: &str,
-    credential: Value,
+    credential: &PublicKeyCredential,
 ) -> Result<(), StatusCode> {
     let webauthn = origin_webauthn(state, headers).await?;
     let library = state.library_snapshot().await;
@@ -1189,10 +1191,8 @@ pub async fn finish_step_up(
     }
     let auth_state: PasskeyAuthentication =
         serde_json::from_str(&state_json).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let cred: PublicKeyCredential =
-        serde_json::from_value(credential).map_err(|_| StatusCode::BAD_REQUEST)?;
     let result = webauthn
-        .finish_passkey_authentication(&cred, &auth_state)
+        .finish_passkey_authentication(credential, &auth_state)
         .map_err(|_| StatusCode::UNAUTHORIZED)?;
     if !result.user_verified() {
         return Err(StatusCode::UNAUTHORIZED);

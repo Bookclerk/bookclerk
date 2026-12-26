@@ -847,6 +847,11 @@ fn pages(embedded: bool) -> Pages {
     }
 }
 
+/// The `checked` attribute of a form checkbox that starts `on`, or nothing.
+fn checked_attr(on: bool) -> &'static str {
+    if on { " checked" } else { "" }
+}
+
 fn landing_html(
     state: &ProxyState,
     error: Option<&str>,
@@ -883,8 +888,8 @@ fn landing_html(
     } else {
         ""
     };
-    let checked = if defaults.username { " checked" } else { "" };
-    let plain_checked = if defaults.plain { " checked" } else { "" };
+    let checked = checked_attr(defaults.username);
+    let plain_checked = checked_attr(defaults.plain);
     let marketplaces = html_escape(defaults.marketplaces.as_deref().unwrap_or(""));
     let default_marketplaces = html_escape(defaults.default_marketplaces.as_deref().unwrap_or(""));
     let error_block = match error {
