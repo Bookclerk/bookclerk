@@ -1,0 +1,2 @@
+{"typ":"JWT","alg":"RS256","kid":"NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"}
+{"iss":"http://localhost:8787","sub":"7","aud":"app","exp":-1,"iat":1766700000,"token_use":"access","scope":"openid profile email"}

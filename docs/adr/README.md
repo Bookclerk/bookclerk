@@ -99,6 +99,9 @@ a later change supersedes one, its **Status** says so.
 - [Master key store](master-key-store.md): the library key can live in
   the OS keychain, `master.key` then only points at it, and recovery
   copies replace copying the file.
+- [Local operator access](local-operator-access.md): one key per purpose,
+  and what a program on the same computer must prove before it gets or uses
+  operator access.
 - [Ingress plugins](ingress-plugins.md): one action gives an install a
   stable public address, through relay or dynamic DNS plugins.
 - [Notifications](notifications.md): the host routes events into send

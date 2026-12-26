@@ -39,7 +39,7 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::artifacts::{
-    download_cover_jpeg, fetch_chapter_info, save_annotations, save_catalog_record,
+    companion_pdf, download_cover_jpeg, fetch_chapter_info, save_annotations, save_catalog_record,
 };
 use crate::auth::{export_authfile_plain_bytes, login_defaults, session_from_authenticator};
 use crate::cdm::{AccountCdm, Wvd, WIDEVINE_FIELD};
@@ -797,6 +797,10 @@ pub async fn guest_fetch_title(
         files.push(stream(scratch, "cover", FetchedFileRole::Cover, &cover)?);
     }
     files.extend(fetch_store_records(&account, title_id, &options, &work_dir, scratch).await?);
+    if let Some(url) = downloaded.pdf_url.filter(|_| options.download_pdf) {
+        // Last in the list: the host opens it once it has the audio.
+        files.push(companion_pdf(url));
+    }
     Ok(PlainFetch {
         media_kind: bookclerk_plugin_sdk::MediaKind::Audio,
         files,
@@ -805,7 +809,7 @@ pub async fn guest_fetch_title(
             .map(|(title, start_ms)| bookclerk_plugin_sdk::ChapterMarker { title, start_ms })
             .collect(),
         chapter_kind: bookclerk_plugin_sdk::ChapterKind::Chapters,
-        pdf_url: downloaded.pdf_url,
+        pdf_url: None,
         refreshed_credentials: hand_back_with_cdm(
             &refreshed,
             credentials,

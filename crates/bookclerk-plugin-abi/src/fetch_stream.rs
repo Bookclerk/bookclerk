@@ -282,8 +282,8 @@ pub struct PlainFetch {
     pub files: Vec<FetchedStream>,
     /// Chapter markers; empty when unknown.
     pub chapters: Vec<ChapterMarker>,
-    /// Companion PDF download URL when the store exposes one; the host
-    /// downloads it itself.
+    /// Retired: hosts ignore it. A companion PDF travels as a file of the
+    /// `companionPdf` role.
     pub pdf_url: Option<String>,
     /// The account's credentials as the guest holds them after refreshing
     /// them during the fetch; `None` when nothing changed.
