@@ -206,7 +206,10 @@ function openSubjects(
 }
 
 /**
- * A statement recording one witness.
+ * A statement recording one witness, unless the subject or the key has
+ * reached its number of different prints by the time it runs. The caps are
+ * checked again here, inside the write, because two uploads that each read
+ * a free place before either wrote would otherwise both take it.
  *
  * @param db - The intake database.
  * @param subject - What the print is a print of.
@@ -226,17 +229,23 @@ function witnessStatement(
 ): D1PreparedStatement {
   return db
     .prepare(
-      "INSERT OR IGNORE INTO fingerprint_witnesses (subject, digest, key_id, duration_ms, witnessed_day) VALUES (?, ?, ?, ?, ?)",
+      `INSERT OR IGNORE INTO fingerprint_witnesses (subject, digest, key_id, duration_ms, witnessed_day)
+       SELECT ?1, ?2, ?3, ?4, ?5
+       WHERE (EXISTS (SELECT 1 FROM fingerprint_witnesses WHERE subject = ?1 AND digest = ?2)
+              OR (SELECT COUNT(DISTINCT digest) FROM fingerprint_witnesses WHERE subject = ?1) < ?6)
+         AND (SELECT COUNT(DISTINCT digest) FROM fingerprint_witnesses
+              WHERE subject = ?1 AND key_id = ?3 AND digest <> ?2) < ?7`,
     )
-    .bind(subject, digest, keyId, durationMs, dayOf(now));
+    .bind(subject, digest, keyId, durationMs, dayOf(now), MAX_SUBJECT_PRINTS, MAX_KEY_PRINTS);
 }
 
 /**
  * Answers a key's offers and records what follows from them: a witness
- * for each print the catalog already holds, and an ask for each print it
- * wants sent.
+ * for each print the catalog already holds, compared with the other prints
+ * of the subjects it joins, and an ask for each print it wants sent.
  *
  * @param db - The intake database.
+ * @param bucket - The catalog bucket, holding the prints.
  * @param keyId - The registered key that signed the offers.
  * @param offers - The validated offers.
  * @param now - Current time, whole seconds since the Unix epoch.
@@ -244,6 +253,7 @@ function witnessStatement(
  */
 export async function answerOffers(
   db: D1Database,
+  bucket: CatalogBucket,
   keyId: string,
   offers: readonly Offer[],
   now: number,
@@ -252,38 +262,59 @@ export async function answerOffers(
     .prepare("DELETE FROM fingerprint_asks WHERE key_id = ? AND expires_at <= ?")
     .bind(keyId, now)
     .run();
-  const asked = new Set(
+  // What each open ask of this key was offered for, by digest.
+  const asked = new Map(
     (
       await db
-        .prepare("SELECT digest FROM fingerprint_asks WHERE key_id = ?")
+        .prepare("SELECT digest, subjects FROM fingerprint_asks WHERE key_id = ?")
         .bind(keyId)
-        .all<{ digest: string }>()
-    ).results.map((row) => row.digest),
+        .all<{ digest: string; subjects: string }>()
+    ).results.map((row) => [row.digest, new Set(JSON.parse(row.subjects) as string[])]),
   );
-  const held = new Set<string>();
+  // Hash counts of the offered prints the catalog holds, by digest.
+  const held = new Map<string, number>();
   for (const run of runs([...new Set(offers.map((offer) => offer.digest))])) {
     const { results } = await db
-      .prepare(`SELECT digest FROM fingerprint_prints WHERE digest IN (${marks(run.length)})`)
+      .prepare(
+        `SELECT digest, hashes FROM fingerprint_prints WHERE digest IN (${marks(run.length)})`,
+      )
       .bind(...run)
-      .all<{ digest: string }>();
-    for (const row of results) held.add(row.digest);
+      .all<{ digest: string; hashes: number }>();
+    for (const row of results) held.set(row.digest, row.hashes);
   }
   const known = await witnessed(db, offers.flatMap(offerSubjects));
 
   const writes: D1PreparedStatement[] = [];
+  // Held prints that joined a subject, each with that subject's other prints.
+  const joined = new Map<string, Set<string>>();
+  // The asks to write, one per digest however many offers name it.
+  const asks = new Map<string, Offer>();
   const answers = offers.map((offer): OfferAnswer => {
     const subjects = offerSubjects(offer);
     const { open, mine } = openSubjects(known, keyId, offer.digest, subjects);
     if (open.length === 0) return mine > 0 ? "counted" : "full";
     if (held.has(offer.digest)) {
+      let others = joined.get(offer.digest);
+      if (others === undefined) joined.set(offer.digest, (others = new Set()));
       for (const subject of open) {
+        for (const other of known.get(subject)?.keys() ?? [])
+          if (other !== offer.digest) others.add(other);
         note(known, subject, offer.digest, keyId);
         writes.push(witnessStatement(db, subject, offer.digest, keyId, offer.durationMs, now));
       }
       return "counted";
     }
-    if (!asked.has(offer.digest) && asked.size >= MAX_OPEN_ASKS) return "later";
-    asked.add(offer.digest);
+    let pending = asked.get(offer.digest);
+    if (pending === undefined) {
+      if (asked.size >= MAX_OPEN_ASKS) return "later";
+      asked.set(offer.digest, (pending = new Set()));
+    }
+    // A print offered for two editions before its upload is asked for both.
+    for (const subject of open) pending.add(subject);
+    asks.set(offer.digest, offer);
+    return "send";
+  });
+  for (const [digest, offer] of asks)
     writes.push(
       db
         .prepare(
@@ -291,16 +322,22 @@ export async function answerOffers(
         )
         .bind(
           keyId,
-          offer.digest,
+          digest,
           offer.hashes,
           offer.durationMs,
-          JSON.stringify(open),
+          JSON.stringify([...(asked.get(digest) ?? [])]),
           now + ASK_SECONDS,
         ),
     );
-    return "send";
-  });
   if (writes.length > 0) await db.batch(writes);
+  for (const [digest, others] of joined) {
+    const load = async (): Promise<Uint32Array | undefined> => {
+      const bytes = await bucket.get(inboxKey(digest));
+      const parsed = bytes === undefined ? undefined : parsePrint(bytes);
+      return parsed?.ok === true ? parsed.hashes : undefined;
+    };
+    await compare(db, bucket, digest, held.get(digest) ?? 0, load, [...others]);
+  }
   return answers;
 }
 
@@ -372,7 +409,7 @@ export async function takePrint(
       ...open.map((subject) => witnessStatement(db, subject, digest, keyId, ask.duration_ms, now)),
     );
   await db.batch(writes);
-  await compare(db, bucket, digest, hashes, [...others]);
+  await compare(db, bucket, digest, hashes.length, async () => hashes, [...others]);
   return true;
 }
 
@@ -388,19 +425,22 @@ function ordered(a: string, b: string): [string, string] {
 }
 
 /**
- * Compares a new print with others and records each verdict once.
+ * Compares a print with others and records each verdict once.
  *
  * @param db - The intake database.
  * @param bucket - The catalog bucket, holding the other prints.
- * @param digest - The new print's digest.
- * @param hashes - The new print's hashes.
+ * @param digest - The print's digest.
+ * @param count - Hashes in the print.
+ * @param load - Reads the print's hashes, called at most once and only
+ *   when a verdict needs them; undefined when they cannot be read.
  * @param others - Digests of the prints to compare it with.
  */
 async function compare(
   db: D1Database,
   bucket: CatalogBucket,
   digest: string,
-  hashes: Uint32Array,
+  count: number,
+  load: () => Promise<Uint32Array | undefined>,
   others: readonly string[],
 ): Promise<void> {
   if (others.length === 0) return;
@@ -413,6 +453,8 @@ async function compare(
     ).results.map((row) => (row.low === digest ? row.high : row.low)),
   );
   const writes: D1PreparedStatement[] = [];
+  let hashes: Uint32Array | undefined;
+  let loaded = false;
   for (const other of others) {
     if (done.has(other)) continue;
     const row = await db
@@ -421,7 +463,13 @@ async function compare(
       .first<{ hashes: number }>();
     if (row === null) continue;
     let same = false;
-    if (comparableLengths(hashes.length, row.hashes)) {
+    if (comparableLengths(count, row.hashes)) {
+      if (!loaded) {
+        hashes = await load();
+        loaded = true;
+      }
+      // Without this print's own hashes no verdict can be reached now.
+      if (hashes === undefined) break;
       const bytes = await bucket.get(inboxKey(other));
       const parsed = bytes === undefined ? undefined : parsePrint(bytes);
       // A print missing from the inbox is left for a later upload to compare.

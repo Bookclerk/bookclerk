@@ -893,16 +893,21 @@ hours). Those are the bytes a node hashes into the print's digest, so the
 SHA-256 the signature already covers is the digest the offer named. The
 Worker accepts the upload only against an open ask of the same key with
 that digest and hash count, and answers 409 otherwise: the catalog never
-stores a print it did not ask for. The bytes go to
+stores a print it did not ask for. A key has one ask for a print however
+many offers name it, and the ask collects every subject the print was
+offered for, so one upload witnesses them all. The bytes go to
 `inbox/fingerprints/<digest>` in the bucket.
 
 **Bounds.** A subject keeps at most four different prints over all keys,
 and one key may witness two of them, so junk prints for one book fill four
-slots and stop. A print is one object however many keys or subjects name
-it.
+slots and stop. Both bounds are conditions of the statement that records
+a witness, not only of the answer to the offer, so two uploads that arrive
+together cannot both take the last place. A print is one object however
+many keys or subjects name it.
 
-**Same recording.** When a print arrives, the Worker compares it with the
-other prints of its subjects and records each verdict once. Two prints are
+**Same recording.** When a print arrives, or a print the catalog holds is
+offered for a subject it was not filed under, the Worker compares it with
+the other prints of its subjects and records each verdict once. Two prints are
 the same recording when their lengths agree within one percent and fewer
 than 20 percent of their bits differ at the best of nine alignments (up to
 four hashes either way). Measured over 993 books, re-encoded copies differ

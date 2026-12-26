@@ -155,9 +155,9 @@ describe("intake store", () => {
     const bucket = memoryBucket();
     const print = await randomPrint(1);
     const offer = offerOf(print);
-    assert.deepEqual(await answerOffers(db, "a", [offer], NOW), ["send"]);
+    assert.deepEqual(await answerOffers(db, bucket, "a", [offer], NOW), ["send"]);
     // Asked again before the upload: the same ask.
-    assert.deepEqual(await answerOffers(db, "a", [offer], NOW + 1), ["send"]);
+    assert.deepEqual(await answerOffers(db, bucket, "a", [offer], NOW + 1), ["send"]);
     assert.equal((await rows(db, "SELECT * FROM fingerprint_asks")).length, 1);
 
     // Another key's upload of the same bytes was not asked for.
@@ -191,16 +191,16 @@ describe("intake store", () => {
       false,
     );
 
-    assert.deepEqual(await answerOffers(db, "a", [offer], NOW), ["counted"]);
-    assert.deepEqual(await answerOffers(db, "b", [offer], NOW), ["counted"]);
-    assert.deepEqual(await answerOffers(db, "b", [offer], NOW), ["counted"]);
+    assert.deepEqual(await answerOffers(db, bucket, "a", [offer], NOW), ["counted"]);
+    assert.deepEqual(await answerOffers(db, bucket, "b", [offer], NOW), ["counted"]);
+    assert.deepEqual(await answerOffers(db, bucket, "b", [offer], NOW), ["counted"]);
     assert.equal((await rows(db, "SELECT * FROM fingerprint_witnesses")).length, 2);
   });
 
   it("lets an ask lapse", async () => {
     const bucket = memoryBucket();
     const print = await randomPrint(2);
-    await answerOffers(db, "a", [offerOf(print)], NOW);
+    await answerOffers(db, bucket, "a", [offerOf(print)], NOW);
     const late = NOW + ASK_SECONDS;
     assert.equal(
       await takePrint(db, bucket, "a", print.digest, print.body, print.hashes, late),
@@ -212,9 +212,9 @@ describe("intake store", () => {
     );
     // A lapsed ask is swept when its key next offers.
     const other = await randomPrint(3);
-    await answerOffers(db, "a", [offerOf(other, "9")], NOW);
+    await answerOffers(db, bucket, "a", [offerOf(other, "9")], NOW);
     const third = await randomPrint(7);
-    await answerOffers(db, "a", [offerOf(third, "10")], NOW + ASK_SECONDS);
+    await answerOffers(db, bucket, "a", [offerOf(third, "10")], NOW + ASK_SECONDS);
     assert.deepEqual(
       (await rows(db, "SELECT digest FROM fingerprint_asks")).map((row) => row["digest"]),
       [third.digest],
@@ -234,7 +234,7 @@ describe("intake store", () => {
       ["c", other],
       ["d", half],
     ] as const) {
-      assert.deepEqual(await answerOffers(db, key, [offerOf(print)], NOW), ["send"]);
+      assert.deepEqual(await answerOffers(db, bucket, key, [offerOf(print)], NOW), ["send"]);
       assert.equal(
         await takePrint(db, bucket, key, print.digest, print.body, print.hashes, NOW),
         true,
@@ -260,7 +260,7 @@ describe("intake store", () => {
     await bucket.delete([inboxKey(other.digest)]);
     await bucket.put(inboxKey(twin.digest), Uint8Array.of(7));
     await db.prepare("DELETE FROM fingerprint_witnesses WHERE key_id IN ('a', 'd')").run();
-    await answerOffers(db, "e", [offerOf(late)], NOW);
+    await answerOffers(db, bucket, "e", [offerOf(late)], NOW);
     assert.equal(await takePrint(db, bucket, "e", late.digest, late.body, late.hashes, NOW), true);
     assert.equal((await rows(db, "SELECT * FROM fingerprint_comparisons")).length, 6);
   });
@@ -270,7 +270,7 @@ describe("intake store", () => {
     const prints = await Promise.all([10, 11, 12, 13, 14].map((s) => randomPrint(s)));
     // One key may hold MAX_KEY_PRINTS different prints of a file.
     for (const [i, print] of prints.entries()) {
-      const answer = await answerOffers(db, "a", [offerOf(print)], NOW);
+      const answer = await answerOffers(db, bucket, "a", [offerOf(print)], NOW);
       assert.deepEqual(answer, [i < MAX_KEY_PRINTS ? "send" : "full"], `print ${i}`);
       if (i < MAX_KEY_PRINTS)
         await takePrint(db, bucket, "a", print.digest, print.body, print.hashes, NOW);
@@ -279,7 +279,7 @@ describe("intake store", () => {
     for (const [i, print] of prints.entries()) {
       if (i < MAX_KEY_PRINTS) continue;
       const key = `k${i}`;
-      const answer = await answerOffers(db, key, [offerOf(print)], NOW);
+      const answer = await answerOffers(db, bucket, key, [offerOf(print)], NOW);
       assert.deepEqual(answer, [i < MAX_SUBJECT_PRINTS ? "send" : "full"], `print ${i}`);
       if (i < MAX_SUBJECT_PRINTS)
         await takePrint(db, bucket, key, print.digest, print.body, print.hashes, NOW);
@@ -287,10 +287,10 @@ describe("intake store", () => {
     // A print that filled up while its ask was open is taken and dropped.
     const racer = await randomPrint(20);
     const winner = await randomPrint(21);
-    await answerOffers(db, "r", [offerOf(racer, "77")], NOW);
+    await answerOffers(db, bucket, "r", [offerOf(racer, "77")], NOW);
     for (const s of [22, 23, 24, 25]) {
       const print = s === 22 ? winner : await randomPrint(s);
-      await answerOffers(db, `w${s}`, [offerOf(print, "77")], NOW);
+      await answerOffers(db, bucket, `w${s}`, [offerOf(print, "77")], NOW);
       await takePrint(db, bucket, `w${s}`, print.digest, print.body, print.hashes, NOW);
     }
     assert.equal(
@@ -311,6 +311,7 @@ describe("intake store", () => {
         (
           await answerOffers(
             db,
+            bucket,
             "z",
             many.map((offer, i) => ({
               ...offer,
@@ -324,17 +325,105 @@ describe("intake store", () => {
       ...(many[0] as Offer),
       digest: base64Url(new Uint8Array(32).fill(0).fill(100, 16)),
     };
-    assert.deepEqual(await answerOffers(db, "z", [many[1] as Offer, again], NOW), [
+    assert.deepEqual(await answerOffers(db, bucket, "z", [many[1] as Offer, again], NOW), [
       "later",
       "send",
     ]);
+  });
+
+  it("compares a held print with the prints of a subject it joins later", async () => {
+    const bucket = memoryBucket();
+    const first = await randomPrint(40);
+    const twin = await twinOf(first);
+    const lost = await randomPrint(41);
+    // Two libraries send the same recording under different editions.
+    for (const [key, print, book] of [
+      ["a", first, "500"],
+      ["b", twin, "501"],
+      ["c", lost, "502"],
+    ] as const) {
+      await answerOffers(db, bucket, key, [offerOf(print, book)], NOW);
+      await takePrint(db, bucket, key, print.digest, print.body, print.hashes, NOW);
+    }
+    assert.deepEqual(await rows(db, "SELECT * FROM fingerprint_comparisons"), []);
+    // The first names the second's edition too: no upload, but a verdict.
+    assert.deepEqual(await answerOffers(db, bucket, "a", [offerOf(first, "501")], NOW), [
+      "counted",
+    ]);
+    const [low, high] = first.digest < twin.digest ? [first, twin] : [twin, first];
+    assert.deepEqual(await rows(db, "SELECT low, high, same FROM fingerprint_comparisons"), [
+      { low: low.digest, high: high.digest, same: 1 },
+    ]);
+
+    // A held print gone from the inbox joins a subject without a verdict.
+    await bucket.delete([inboxKey(lost.digest)]);
+    assert.deepEqual(await answerOffers(db, bucket, "c", [offerOf(lost, "500")], NOW), ["counted"]);
+    assert.equal((await rows(db, "SELECT * FROM fingerprint_comparisons")).length, 1);
+  });
+
+  it("asks once for a print offered for two editions and witnesses both", async () => {
+    const bucket = memoryBucket();
+    const print = await randomPrint(42);
+    assert.deepEqual(
+      await answerOffers(db, bucket, "a", [offerOf(print, "600"), offerOf(print, "601")], NOW),
+      ["send", "send"],
+    );
+    assert.deepEqual(await answerOffers(db, bucket, "a", [offerOf(print, "602")], NOW + 1), [
+      "send",
+    ]);
+    assert.equal((await rows(db, "SELECT * FROM fingerprint_asks")).length, 1);
+    assert.equal(
+      await takePrint(db, bucket, "a", print.digest, print.body, print.hashes, NOW + 2),
+      true,
+    );
+    assert.deepEqual(
+      (await rows(db, "SELECT subject FROM fingerprint_witnesses ORDER BY subject")).map(
+        (row) => row["subject"],
+      ),
+      ["librivox:600#0/1", "librivox:601#0/1", "librivox:602#0/1"],
+    );
+  });
+
+  it("holds the caps when two uploads race for the last place", async () => {
+    const inner = memoryBucket();
+    const prints = await Promise.all([50, 51, 52, 53, 54].map((s) => randomPrint(s)));
+    const keys = ["a", "b", "c", "d", "e"];
+    for (let i = 0; i < 3; i++) {
+      const print = prints[i] as TestPrint;
+      await answerOffers(db, inner, keys[i] as string, [offerOf(print, "700")], NOW);
+      await takePrint(db, inner, keys[i] as string, print.digest, print.body, print.hashes, NOW);
+    }
+    const [fourth, fifth] = [prints[3] as TestPrint, prints[4] as TestPrint];
+    await answerOffers(db, inner, "d", [offerOf(fourth, "700")], NOW);
+    await answerOffers(db, inner, "e", [offerOf(fifth, "700")], NOW);
+    // The other upload lands whole while this one is storing its print,
+    // after this one has read a free place.
+    let raced = false;
+    const racing: typeof inner = {
+      ...inner,
+      put: async (key, bytes) => {
+        if (!raced) {
+          raced = true;
+          await takePrint(db, inner, "e", fifth.digest, fifth.body, fifth.hashes, NOW);
+        }
+        await inner.put(key, bytes);
+      },
+    };
+    await takePrint(db, racing, "d", fourth.digest, fourth.body, fourth.hashes, NOW);
+    assert.equal(raced, true);
+    const kept = await rows(
+      db,
+      "SELECT DISTINCT digest FROM fingerprint_witnesses WHERE subject = 'librivox:700#0/1'",
+    );
+    assert.equal(kept.length, MAX_SUBJECT_PRINTS);
+    assert.ok(!kept.some((row) => row["digest"] === fourth.digest));
   });
 
   it("answers each offer of a batch, also when they repeat", async () => {
     const bucket = memoryBucket();
     const held = await randomPrint(30);
     const fresh = await randomPrint(31);
-    await answerOffers(db, "a", [offerOf(held)], NOW);
+    await answerOffers(db, bucket, "a", [offerOf(held)], NOW);
     await takePrint(db, bucket, "a", held.digest, held.body, held.hashes, NOW);
     const both: Offer = {
       ...offerOf(held),
@@ -346,6 +435,7 @@ describe("intake store", () => {
     assert.deepEqual(
       await answerOffers(
         db,
+        bucket,
         "b",
         [both, both, offerOf(fresh, "2315"), offerOf(fresh, "2315")],
         NOW,

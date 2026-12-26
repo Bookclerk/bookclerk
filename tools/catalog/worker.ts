@@ -688,7 +688,7 @@ async function contribution(
  *
  * @param request - The POST request.
  * @param env - Bindings.
- * @param deps - The clock.
+ * @param deps - The clock and the bucket.
  * @returns The response: one answer per offer, in order; `refused` for an
  *   offer that is not valid by itself.
  */
@@ -699,7 +699,7 @@ async function offerFingerprints(request: Request, env: Env, deps: Deps): Promis
   const parsed = parseOfferRequest(new TextDecoder().decode(sent.body));
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
   const good = parsed.offers.filter((offer): offer is Offer => !("fault" in offer));
-  const answered = await answerOffers(sent.db, sent.key, good, now);
+  const answered = await answerOffers(sent.db, deps.bucket, sent.key, good, now);
   // An offer refused by itself is answered in its place among the rest.
   let next = 0;
   const answers = parsed.offers.map((offer) => ("fault" in offer ? "refused" : answered[next++]));
