@@ -22,6 +22,7 @@ async-trait.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 bookclerk-config.workspace = true
+bookclerk-db-exec.workspace = true
 bookclerk-enrich.workspace = true
 bookclerk-acquire.workspace = true
 bookclerk-library.workspace = true
@@ -41,9 +42,10 @@ bookclerk-plugin-host.workspace = true
 bookclerk-plugin-abi.workspace = true
 bookclerk-plugin-catalog.workspace = true
 sea-orm.workspace = true
-rusqlite.workspace = true
 chrono.workspace = true
-tokio-postgres = { version = "0.7", features = ["with-chrono-0_4"] }
+# `export postgres` connects itself; this brings the TLS the workspace uses
+# (docs/internals/tls.md).
+sqlx.workspace = true
 csv.workspace = true
 rust_xlsxwriter.workspace = true
 serde.workspace = true
@@ -75,6 +77,7 @@ bookclerk-db-testkit-store.workspace = true
 bookclerk-keystore.workspace = true
 bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"] }
 bookclerk-plugin-manifest.workspace = true
+rusqlite.workspace = true
 tempfile.workspace = true
 
 [lints]

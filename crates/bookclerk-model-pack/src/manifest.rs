@@ -476,8 +476,20 @@ struct FormatProbe {
 
 /// Whether `name` can name a graph input or output, a piece or a prefix:
 /// 1 to [`MAX_NAME_BYTES`] bytes with no NUL.
-fn is_name(name: &str) -> bool {
+pub(crate) fn is_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= MAX_NAME_BYTES && !name.contains('\0')
+}
+
+/// Whether `id` can name a model: 1 to [`MAX_MODEL_ID_BYTES`] lowercase
+/// letters, digits, `.`, `_` and `-`, starting with a letter or digit.
+pub(crate) fn is_model_id(id: &str) -> bool {
+    let id = id.as_bytes();
+    let plain = |b: &u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    (1..=MAX_MODEL_ID_BYTES).contains(&id.len())
+        && id.first().is_some_and(plain)
+        && id
+            .iter()
+            .all(|b| plain(b) || matches!(b, b'.' | b'_' | b'-'))
 }
 
 impl PackManifest {
@@ -556,14 +568,7 @@ impl PackManifest {
         if self.format != PACK_FORMAT {
             return Err(PackError::UnsupportedFormat(self.format));
         }
-        let id = self.model_id.as_bytes();
-        let plain = |b: &u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-        if !((1..=MAX_MODEL_ID_BYTES).contains(&id.len())
-            && id.first().is_some_and(plain)
-            && id
-                .iter()
-                .all(|b| plain(b) || matches!(b, b'.' | b'_' | b'-')))
-        {
+        if !is_model_id(&self.model_id) {
             return Err(field("model_id", "not a model id"));
         }
         if !(1..=MAX_DIMENSIONS).contains(&self.dimensions) {
