@@ -806,6 +806,19 @@ describe("clip matching", () => {
     assert.equal(deep.matches[0]?.digest, late.digest);
     assert.equal(deep.matches[0]?.offset, 100);
 
+    // The first round's hashes point at the wrong place in the right
+    // print; the second round's move the start, and it is compared again.
+    const moved = clipOf(late, 1000, 600);
+    const early = lookupOrder(moved).slice(0, FIRST_LOOKUPS);
+    for (const [n, at] of early.entries()) {
+      // Half of them occur 700 hashes earlier too, in order; the rest miss.
+      if (n % 2 === 0) moved[at] = late.hashes[300 + at] ?? 0;
+      else moved[at] = ((moved[at] ?? 0) ^ 0x10) >>> 0;
+    }
+    const again = await matchClip(moved, published, readBlock, footers);
+    assert.equal(again.matches[0]?.digest, late.digest);
+    assert.equal(again.matches[0]?.offset, 1000);
+
     // The end of a file: the clip runs past the print.
     const tail = new Uint32Array(162);
     tail.set(second.hashes.slice(1900), 0);

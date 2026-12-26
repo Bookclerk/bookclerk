@@ -254,7 +254,9 @@ export async function matchClip(
 ): Promise<ClipMatches> {
   const budget: ReadBudget = { groups: MAX_MATCH_GROUPS };
   const votes = new Map<string, number[]>();
-  const tried = new Set<string>();
+  // Where each print was already compared: a print is compared again when
+  // more votes move its best-supported start.
+  const tried = new Map<string, number[]>();
   const matches = new Map<string, { row: PrintRow; offset: number; error: number }>();
   const order = lookupOrder(clip);
 
@@ -316,8 +318,9 @@ export async function matchClip(
     for (const candidate of candidates(votes)) {
       if (compared >= MAX_CANDIDATES) break;
       const key = `${candidate.layer}:${candidate.print}`;
-      if (tried.has(key)) continue;
-      tried.add(key);
+      const starts = tried.get(key) ?? [];
+      if (starts.some((start) => Math.abs(start - candidate.offset) <= COMPARE_SHIFT)) continue;
+      tried.set(key, [...starts, candidate.offset]);
       compared++;
       const layer = manifest.layers[candidate.layer];
       if (layer === undefined) continue;
