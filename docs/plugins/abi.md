@@ -2469,6 +2469,11 @@ error from its body still pauses the account. When the PDF cannot be
 fetched, give the file a body that throws the reason rather than leave
 the file out: a reply without one says the title has no PDF.
 
+Start the download when the host opens the body, not before you return the
+reply. The host opens it after it has the audio. While `fetchTitle` still
+runs, everything in the plugin's own temporary folder counts toward the
+cache budget, so a PDF saved there first can end the whole fetch.
+
 The test kits drain a reply like the host and can cut one file mid-way to
 exercise a resume: `drainTestFetch` (TypeScript), `drain_fetch` (Python)
 and `bookclerk_plugin_sdk::fetch::drain_fetch` (Rust).

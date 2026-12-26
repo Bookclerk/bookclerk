@@ -194,7 +194,7 @@ pub fn into_wire_fetch<E>(
 /// # Errors
 ///
 /// Returns the error `file` returns.
-pub fn companion_pdf_file<E>(
+fn companion_pdf_file<E>(
     pdf: FetchedPdf,
     file: impl FnOnce(&Path) -> Result<abi::FetchedStream, E>,
 ) -> Result<abi::FetchedStream, E> {

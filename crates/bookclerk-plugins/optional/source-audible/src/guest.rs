@@ -33,17 +33,13 @@ use bookclerk_plugin_sdk::{
     LoginResult, OriginHeader, PlainFetch, PluginError, ScanPage, ScanParams, SignInRequest,
     SignInResponse, SourceAccount, StorePage, MAX_SCAN_CURSOR_BYTES,
 };
-use bookclerk_storefront::abi::{
-    companion_pdf_file, credentials_to_bytes, scan_credential, COMPANION_PDF_KEY,
-};
-use bookclerk_storefront::FetchedPdf;
+use bookclerk_storefront::abi::{credentials_to_bytes, scan_credential};
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::artifacts::{
-    download_companion_pdf, download_cover_jpeg, fetch_chapter_info, save_annotations,
-    save_catalog_record,
+    companion_pdf, download_cover_jpeg, fetch_chapter_info, save_annotations, save_catalog_record,
 };
 use crate::auth::{export_authfile_plain_bytes, login_defaults, session_from_authenticator};
 use crate::download::{fetch_and_download_with_client, AccountClient, DrmKind};
@@ -822,21 +818,8 @@ pub async fn guest_fetch_title(
     }
     files.extend(fetch_store_records(&account, title_id, &options, &work_dir, scratch).await?);
     if let Some(url) = downloaded.pdf_url.filter(|_| options.download_pdf) {
-        let dest = join_cache_component(&work_dir, &format!("{title_id}.pdf"))
-            .map_err(|e| AudibleError::Other(anyhow::anyhow!("{e}")))?;
-        let pdf = download_companion_pdf(&url, &dest).await;
-        if let FetchedPdf::Failed(why) = &pdf {
-            tracing::warn!(asin = %title_id, error = %why, "guest companion PDF download failed");
-        }
-        // Last in the list, as the host drains it after the audio.
-        files.push(companion_pdf_file(pdf, |path| {
-            stream(
-                scratch,
-                COMPANION_PDF_KEY,
-                FetchedFileRole::CompanionPdf,
-                path,
-            )
-        })?);
+        // Last in the list: the host opens it once it has the audio.
+        files.push(companion_pdf(url));
     }
     Ok(PlainFetch {
         media_kind: bookclerk_plugin_sdk::MediaKind::Audio,
