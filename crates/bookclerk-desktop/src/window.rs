@@ -177,7 +177,8 @@ async fn notify(webview: Webview, title: String, body: String) -> Result<(), Str
     let alert = Alert::new(&title, &body)?;
     // The notification server answers over D-Bus (or the platform's own
     // service); keep that wait off the main thread.
-    tauri::async_runtime::spawn_blocking(move || alert.show())
+    let app_id = webview.config().identifier.clone();
+    tauri::async_runtime::spawn_blocking(move || alert.show(&app_id))
         .await
         .map_err(|err| format!("the notification did not run: {err}"))?
 }

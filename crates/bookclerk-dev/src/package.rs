@@ -344,7 +344,8 @@ pub const DESKTOP_RUNTIME_STAGE: &str = "desktop-runtime";
 /// command stays, beside the helpers it needs; each package puts it on the
 /// `PATH` where it can. The license files name the window's own crates too.
 /// On Windows the script that does so
-/// (`packaging/desktop/path.ps1`) goes in too.
+/// (`packaging/desktop/path.ps1`) goes in too, with the icon Windows shows on
+/// the app's notifications (`bookclerk.png`).
 ///
 /// # Arguments
 ///
@@ -375,6 +376,9 @@ pub fn stage_desktop_runtime(root: &Path, version: &str) -> Result<PathBuf> {
         let script = root.join("packaging").join("desktop").join("path.ps1");
         fs::copy(&script, runtime.join("path.ps1"))
             .with_context(|| format!("copy {}", script.display()))?;
+        let icon = root.join("assets/brand/png/mark/bookclerk-mark-256.png");
+        fs::copy(&icon, runtime.join("bookclerk.png"))
+            .with_context(|| format!("copy {}", icon.display()))?;
     }
     eprintln!("staged desktop runtime -> {}", runtime.display());
     Ok(runtime)

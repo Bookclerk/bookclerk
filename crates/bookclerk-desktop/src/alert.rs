@@ -59,21 +59,53 @@ impl Alert {
     /// Posts the alert. Blocks while the notification server answers, so
     /// callers run it off the main thread.
     ///
+    /// # Arguments
+    ///
+    /// * `app_id` - The app's bundle identifier (`tauri.conf.json`), which
+    ///   Windows shows the toast under when the installer registered it.
+    ///
     /// # Errors
     ///
     /// Returns the system's refusal (no notification server, notifications
     /// turned off for the app).
-    pub(crate) fn show(&self) -> Result<(), String> {
+    pub(crate) fn show(&self, app_id: &str) -> Result<(), String> {
         let mut notification = notify_rust::Notification::new();
         notification
             .appname(APP_NAME)
             .summary(&self.title)
             .body(&body_for_server(&self.body));
+        // Windows may not show a toast from an id it does not know, so a
+        // build that was not installed keeps the library's stand-in sender.
+        #[cfg(windows)]
+        if is_registered(app_id) {
+            notification.app_id(app_id);
+        }
+        // The other systems take the sender from the name or the app bundle.
+        #[cfg(not(windows))]
+        let _ = app_id;
         notification
             .show()
             .map(|_| ())
             .map_err(|err| format!("the system did not show the notification: {err}"))
     }
+}
+
+/// Whether the Windows installer registered `app_id` as an AppUserModelID for
+/// this user (`packaging/desktop/windows-hooks.nsh`).
+///
+/// # Arguments
+///
+/// * `app_id` - The AppUserModelID to look up.
+///
+/// # Returns
+///
+/// `true` when its registration can be read and names the app.
+#[cfg(windows)]
+fn is_registered(app_id: &str) -> bool {
+    windows_registry::CURRENT_USER
+        .open(format!(r"Software\Classes\AppUserModelId\{app_id}"))
+        .and_then(|key| key.get_string("DisplayName"))
+        .is_ok_and(|name| !name.is_empty())
 }
 
 /// `body` as the notification server should receive it: freedesktop servers
@@ -187,6 +219,23 @@ mod tests {
         assert_eq!(alert.body, "The scan\nstopped.");
         assert!(Alert::new(" \n\t", "body").is_err());
         assert_eq!(Alert::new("Title", "").unwrap().body, "");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_id_counts_only_once_it_is_registered_with_a_name() {
+        let id = format!("app.bookclerk.desktop.test{}", std::process::id());
+        let path = format!(r"Software\Classes\AppUserModelId\{id}");
+        assert!(!is_registered(&id));
+        let key = windows_registry::CURRENT_USER.create(&path).unwrap();
+        let unnamed = is_registered(&id);
+        key.set_string("DisplayName", "Bookclerk").unwrap();
+        let named = is_registered(&id);
+        drop(key);
+        windows_registry::CURRENT_USER.remove_tree(&path).unwrap();
+        assert!(!unnamed);
+        assert!(named);
+        assert!(!is_registered(&id));
     }
 
     #[test]
