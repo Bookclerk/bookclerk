@@ -27,6 +27,7 @@ import {
   type Identifier,
 } from "@bookclerk/plugin-sdk/workerd";
 
+import { fullSizeImage } from "./magento.ts";
 import { asciiLower, collapse, seriesPath, trim } from "./util.ts";
 
 /** The publisher every GraphicAudio production is sold under. */
@@ -477,7 +478,7 @@ export function parseProductDetail(html: string): CatalogHit | undefined {
   const url = page.meta('meta[property="og:url"]');
   if (url !== undefined && isHttps(url)) hit.url = url;
   const cover = page.attr('link[itemprop="image"]', "href");
-  if (cover !== undefined && isHttps(cover)) hit.coverUrl = cover;
+  if (cover !== undefined && isHttps(cover)) hit.coverUrl = fullSizeImage(cover);
   const synopsis = description(page);
   if (synopsis !== undefined) hit.description = synopsis;
   const running = page.labelled(".product-runningtime", "Approximate Running Time:");

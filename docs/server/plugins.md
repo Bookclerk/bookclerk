@@ -65,6 +65,8 @@ version before it keeps running, with what it was approved for.
    target (URL, archive digest, payload-root digest), the coordinate it
    came from, and the consent grant.
 
+A plugin keeps its `id`: a version with another one is refused, even after
+an uninstall, because host variables and approvals are named after it.
 Installing the same version twice does nothing. Installing different bytes
 under an installed version is refused.
 

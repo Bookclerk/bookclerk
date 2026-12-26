@@ -255,9 +255,12 @@ async fn json_body(res: axum::http::Response<axum::body::Body>) -> serde_json::V
         .unwrap_or_else(|_| serde_json::json!({ "raw": String::from_utf8_lossy(&bytes) }))
 }
 
+/// The PluginKey of the Audiobookshelf plugin these tests enroll.
+const ABS_KEY: &str = "path:file:///opt/plugins/audiobookshelf#audiobookshelf";
+
 fn abs_oidc_sync() -> PluginOidcSync {
     PluginOidcSync {
-        plugin_id: String::from("audiobookshelf"),
+        plugin_id: String::from(ABS_KEY),
         client_id: String::from("audiobookshelf"),
         display_name: String::from("Audiobookshelf"),
         callback_path: String::from("/auth/openid/callback"),
@@ -278,7 +281,6 @@ async fn set_abs_base_url(library: &bookclerk_library::LibraryStore, base_url: &
     };
     use bookclerk_plugin_abi::{SettingKind, SettingSpec, SettingsSchema};
 
-    const KEY: &str = "path:file:///opt/plugins/audiobookshelf#audiobookshelf";
     let schema = SettingsSchema::new(vec![SettingSpec {
         key: "base_url".into(),
         label: "Base URL".into(),
@@ -294,7 +296,7 @@ async fn set_abs_base_url(library: &bookclerk_library::LibraryStore, base_url: &
     pin_plugin_schema(
         library,
         &SchemaPin {
-            plugin_key: KEY,
+            plugin_key: ABS_KEY,
             manifest_id: "audiobookshelf",
             package_version: "0.1.0",
             schema: &schema,
@@ -305,7 +307,7 @@ async fn set_abs_base_url(library: &bookclerk_library::LibraryStore, base_url: &
     .await
     .expect("pin schema");
     let actor = ConfigActor::Bootstrap;
-    let instance = ensure_plugin_instance(library, &actor, KEY)
+    let instance = ensure_plugin_instance(library, &actor, ABS_KEY)
         .await
         .expect("instance");
     let mut body = PluginInstanceConfigV1::empty();
@@ -363,7 +365,7 @@ async fn plugin_oidc_sync_skips_uninstalled_and_starts_disabled() {
         .unwrap()
         .unwrap();
     assert!(!seeded.enabled);
-    assert_eq!(seeded.plugin_id.as_deref(), Some("audiobookshelf"));
+    assert_eq!(seeded.plugin_id.as_deref(), Some(ABS_KEY));
     assert!(!seeded.has_secret());
     assert_eq!(
         seeded.redirect_uris,
@@ -408,43 +410,78 @@ async fn plugin_oidc_sync_skips_uninstalled_and_starts_disabled() {
     );
 }
 
-#[tokio::test]
-async fn plugin_oidc_sync_rejects_duplicate_client_id_before_writes() {
-    let (state, library) = oidc_test_state().await;
-    library
-        .insert_oidc_client(
-            "keep-me",
-            None,
-            &[String::from("https://player.example/callback")],
-            Some("Keep"),
-            true,
-            &["openid".into()],
-            true,
-            None,
-        )
-        .await
-        .unwrap();
-    let colliding = PluginOidcSync {
-        plugin_id: String::from("other-player"),
+/// Another plugin's template for Audiobookshelf's client id.
+fn colliding_oidc_sync() -> PluginOidcSync {
+    PluginOidcSync {
+        plugin_id: String::from("npm:https://registry.npmjs.org/#audiobookshelf"),
         client_id: String::from("audiobookshelf"),
         display_name: String::from("Other"),
         callback_path: String::from("/callback"),
         origin_config_key: String::from("integrations.audiobookshelf.base_url"),
         issue_refresh_token: false,
         default_scopes: vec!["openid".into()],
-    };
-    let err = sync_plugin_oidc_clients_with(&state, &[abs_oidc_sync(), colliding])
+    }
+}
+
+/// Two plugins that claim one new client id: neither gets it, and every
+/// other plugin's client is still made.
+#[tokio::test]
+async fn plugin_oidc_sync_skips_a_client_id_two_plugins_claim() {
+    let (state, library) = oidc_test_state().await;
+    let mut other = abs_oidc_sync();
+    other.client_id = String::from("unrelated");
+    sync_plugin_oidc_clients_with(&state, &[colliding_oidc_sync(), abs_oidc_sync(), other])
         .await
-        .unwrap_err();
-    assert!(matches!(err, bookclerk_library::LibraryError::Conflict(_)));
+        .unwrap();
     assert!(library
         .get_oidc_client("audiobookshelf")
         .await
         .unwrap()
         .is_none());
-    let kept = library.get_oidc_client("keep-me").await.unwrap().unwrap();
-    assert_eq!(kept.name.as_deref(), Some("Keep"));
-    assert!(kept.plugin_id.is_none());
+    assert!(library
+        .get_oidc_client("unrelated")
+        .await
+        .unwrap()
+        .is_some());
+}
+
+/// An installed package that claims another plugin's existing client id
+/// neither takes it nor stops its redirects from being refreshed.
+#[tokio::test]
+async fn plugin_oidc_sync_keeps_refreshing_a_claimed_client() {
+    let (state, library) = oidc_test_state().await;
+    set_abs_base_url(&library, "http://127.0.0.1:13378").await;
+    sync_plugin_oidc_clients_with(&state, &[abs_oidc_sync()])
+        .await
+        .unwrap();
+    set_abs_base_url(&library, "https://abs.home:13378").await;
+    sync_plugin_oidc_clients_with(&state, &[colliding_oidc_sync(), abs_oidc_sync()])
+        .await
+        .unwrap();
+    let row = library
+        .get_oidc_client("audiobookshelf")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.plugin_id.as_deref(), Some(ABS_KEY));
+    assert_eq!(
+        row.redirect_uris,
+        vec![String::from("https://abs.home:13378/auth/openid/callback")]
+    );
+}
+
+/// `origin_config_key` reads the declaring plugin's own settings only.
+#[tokio::test]
+async fn plugin_oidc_origin_comes_from_the_declaring_plugin() {
+    let (state, library) = oidc_test_state().await;
+    set_abs_base_url(&library, "https://abs.home:13378").await;
+    let mut borrower = colliding_oidc_sync();
+    borrower.client_id = String::from("borrower");
+    sync_plugin_oidc_clients_with(&state, &[borrower])
+        .await
+        .unwrap();
+    let row = library.get_oidc_client("borrower").await.unwrap().unwrap();
+    assert!(row.redirect_uris.is_empty(), "{:?}", row.redirect_uris);
 }
 
 #[tokio::test]
@@ -511,6 +548,7 @@ async fn plugin_client_redirects_are_read_only_and_cannot_be_deleted() {
             "audiobookshelf",
             "audiobookshelf",
             "Audiobookshelf",
+            "integrations.audiobookshelf.base_url",
             &[String::from("http://127.0.0.1:13378/auth/openid/callback")],
             true,
             &["openid".into(), "profile".into()],

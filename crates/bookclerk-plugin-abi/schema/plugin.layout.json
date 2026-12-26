@@ -1827,7 +1827,7 @@
       "name": "AiInput",
       "file": "plugin.capnp",
       "dataWords": 0,
-      "pointerCount": 1,
+      "pointerCount": 2,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -1840,6 +1840,16 @@
             "name": "AiTextEmbeddingsInput"
           },
           "offset": 0
+        },
+        {
+          "name": "speechToText",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "AiSpeechToTextInput"
+          },
+          "offset": 1
         }
       ]
     },
@@ -1908,6 +1918,24 @@
             }
           },
           "offset": 2
+        },
+        {
+          "name": "maxAudioMs",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 3
+        },
+        {
+          "name": "wordTimes",
+          "codeOrder": 7,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 16
         }
       ]
     },
@@ -2066,7 +2094,7 @@
       "name": "AiOutput",
       "file": "plugin.capnp",
       "dataWords": 0,
-      "pointerCount": 1,
+      "pointerCount": 2,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -2079,6 +2107,16 @@
             "name": "AiTextEmbeddingsOutput"
           },
           "offset": 0
+        },
+        {
+          "name": "speechToText",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "AiSpeechToTextOutput"
+          },
+          "offset": 1
         }
       ]
     },
@@ -2207,6 +2245,142 @@
             "name": "AiRunReply"
           },
           "offset": 0
+        }
+      ]
+    },
+    "AiSpeechToTextInput": {
+      "name": "AiSpeechToTextInput",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 3,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "audio",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "data"
+          },
+          "offset": 0
+        },
+        {
+          "name": "language",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "hints",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "text"
+            }
+          },
+          "offset": 2
+        }
+      ]
+    },
+    "AiSpeechToTextOutput": {
+      "name": "AiSpeechToTextOutput",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 4,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "text",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "words",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "AiSpeechWord"
+            }
+          },
+          "offset": 1
+        },
+        {
+          "name": "language",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "revision",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 3
+        },
+        {
+          "name": "confidence",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "AiSpeechWord": {
+      "name": "AiSpeechWord",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "text",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "startMs",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 0
+        },
+        {
+          "name": "endMs",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 1
         }
       ]
     },
@@ -27634,7 +27808,8 @@
       "name": "AiTask",
       "file": "plugin.capnp",
       "enumerants": [
-        "textEmbeddings"
+        "textEmbeddings",
+        "speechToText"
       ]
     },
     "AiTextRole": {
@@ -27864,7 +28039,9 @@
         "hardcoverBook",
         "hardcoverEdition",
         "catalogEdition",
-        "catalogWork"
+        "catalogWork",
+        "sourceEdition",
+        "sourceWork"
       ]
     },
     "IntegerArithKind": {
@@ -29480,6 +29657,11 @@
       "file": "plugin.capnp",
       "value": 120
     },
+    "aiSpeechSampleRateHz": {
+      "name": "aiSpeechSampleRateHz",
+      "file": "plugin.capnp",
+      "value": 16000
+    },
     "apiVersion": {
       "name": "apiVersion",
       "file": "plugin.capnp",
@@ -29615,6 +29797,36 @@
       "file": "plugin.capnp",
       "value": 64
     },
+    "maxAiSpeechAudioBytes": {
+      "name": "maxAiSpeechAudioBytes",
+      "file": "plugin.capnp",
+      "value": 1920000
+    },
+    "maxAiSpeechHintBytes": {
+      "name": "maxAiSpeechHintBytes",
+      "file": "plugin.capnp",
+      "value": 128
+    },
+    "maxAiSpeechHints": {
+      "name": "maxAiSpeechHints",
+      "file": "plugin.capnp",
+      "value": 64
+    },
+    "maxAiSpeechTextBytes": {
+      "name": "maxAiSpeechTextBytes",
+      "file": "plugin.capnp",
+      "value": 16384
+    },
+    "maxAiSpeechWordBytes": {
+      "name": "maxAiSpeechWordBytes",
+      "file": "plugin.capnp",
+      "value": 128
+    },
+    "maxAiSpeechWords": {
+      "name": "maxAiSpeechWords",
+      "file": "plugin.capnp",
+      "value": 1024
+    },
     "maxAudioBytes": {
       "name": "maxAudioBytes",
       "file": "plugin.capnp",
@@ -29724,6 +29936,11 @@
       "name": "maxEventPayloadBytes",
       "file": "plugin.capnp",
       "value": 65536
+    },
+    "maxExternalIdBytes": {
+      "name": "maxExternalIdBytes",
+      "file": "plugin.capnp",
+      "value": 193
     },
     "maxFetchKeyBytes": {
       "name": "maxFetchKeyBytes",

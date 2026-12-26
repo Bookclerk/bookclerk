@@ -24,7 +24,7 @@ export interface Env extends BookclerkEnv {
   };
   /** `[secrets]` values sealed by the operator (present only when granted). */
   SECRETS: Record<string, string>;
-  /** `[capabilities.host_env]` values the operator set as `BOOKCLERK_PLUGIN_<ID>_<NAME>` and approved; unset names are absent, and so is the binding when none is set. */
+  /** `[capabilities.host_env]` values the operator set as `BOOKCLERK_PLUGIN_<ID>__<NAME>` and approved; unset names are absent, and so is the binding when none is set. */
   HOST_ENV?: Partial<
     Record<
       | "AWS_ACCESS_KEY_ID"

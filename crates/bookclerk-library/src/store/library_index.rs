@@ -63,7 +63,9 @@ use crate::store_support::batch;
 ///   ("Mystery" and "Thriller & Suspense" from one category) are rebuilt.
 /// - 5: genre facets hold genre vocabulary concepts (keyed by concept id,
 ///   with their ancestors) instead of each store's spelling.
-pub const LIBRARY_INDEX_LAYOUT: i64 = 5;
+/// - 6: narrator facets name the narrators of the held recordings, not
+///   those of every recording a store lists for the work.
+pub const LIBRARY_INDEX_LAYOUT: i64 = 6;
 
 /// RFC 3339 now, with microseconds so stamps order as text.
 pub(super) fn stamp(at: chrono::DateTime<Utc>) -> String {

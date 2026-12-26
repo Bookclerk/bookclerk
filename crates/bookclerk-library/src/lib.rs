@@ -87,6 +87,7 @@ pub use bookclerk_library_schema::schema_state;
 use bookclerk_library_schema::schema_walk;
 pub use bookclerk_secrets::recovery_code;
 pub mod scope;
+pub use bookclerk_secrets::sealed_for;
 #[path = "secrets_table.rs"]
 pub mod secrets;
 mod session_client;
@@ -237,7 +238,7 @@ pub use secrets::{
     b64_string_to_bytes, build_sealed_record, bytes_to_b64_string, delete_secret,
     delete_secrets_for_account, get_secret, insert_secret_if_absent, list_secrets,
     secret_account_type, secret_kind, unseal_secret, upsert_secret, EncryptedSecretRecord,
-    SecretStore, FORMAT_SEALED_V1,
+    SecretStore, FORMAT_SEALED_V2,
 };
 pub use session_client::{classify_session_client, SessionClientInfo};
 pub use sql_plan::{
@@ -302,7 +303,12 @@ pub use store::{
         EditionExpectation, EvidenceCheck, EvidenceSource, EvidenceVerdict, MismatchReason,
         MAX_EVIDENCE_SOURCE_ID_BYTES, MAX_REVIEW_PAGE,
     },
-    fallback_work_key, furthest_acquire,
+    fallback_work_key,
+    file_fingerprints::{
+        FilePrint, FilePrintState, NewFilePrint, UnprintedFile, MAX_PRINT_SEGMENTS,
+        MAX_PRINT_SEGMENT_BYTES,
+    },
+    furthest_acquire,
     genre_listings::GenreListing,
     group_by_track, inject_dispatch_page_failures,
     library_model::{

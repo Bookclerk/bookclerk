@@ -24,7 +24,7 @@ use super::instances::{list_plugin_instances_for_key, load_plugin_instance, Plug
 use crate::error::{LibraryError, Result};
 use crate::secrets::{
     build_sealed_record, get_secret, secret_account_type, secret_kind, unseal_secret,
-    upsert_secret, FORMAT_SEALED_V1,
+    upsert_secret, FORMAT_SEALED_V2,
 };
 use crate::store::LibraryStore;
 
@@ -801,7 +801,7 @@ pub async fn seal_instance_secret(
         instance_id.as_str(),
         name,
     )?;
-    debug_assert_eq!(record.format, FORMAT_SEALED_V1);
+    debug_assert_eq!(record.format, FORMAT_SEALED_V2);
     upsert_secret(store.db(), &record).await
 }
 
@@ -861,7 +861,7 @@ async fn resolve_secrets(
         })?;
         let plaintext = unseal_secret(&row).map_err(|_| {
             invalid(&format!(
-                "secret ref `{}` could not be unsealed",
+                "secret ref `{}` could not be unsealed; set it again",
                 secret_ref.name
             ))
         })?;

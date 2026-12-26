@@ -322,6 +322,28 @@ pub const MAX_AI_EMBED_DIMENSIONS: u32 = crate::plugin_capnp::MAX_AI_EMBED_DIMEN
 /// Most language tags on one listed model.
 pub const MAX_AI_LANGUAGES: u32 = crate::plugin_capnp::MAX_AI_LANGUAGES;
 
+/// Samples per second of the audio in a speech-to-text run: one channel
+/// of signed 16-bit little-endian samples.
+pub const AI_SPEECH_SAMPLE_RATE_HZ: u32 = crate::plugin_capnp::AI_SPEECH_SAMPLE_RATE_HZ;
+
+/// Longest audio in one speech-to-text run, in bytes: 60 seconds.
+pub const MAX_AI_SPEECH_AUDIO_BYTES: u32 = crate::plugin_capnp::MAX_AI_SPEECH_AUDIO_BYTES;
+
+/// Most hints in one speech-to-text run.
+pub const MAX_AI_SPEECH_HINTS: u32 = crate::plugin_capnp::MAX_AI_SPEECH_HINTS;
+
+/// Longest hint in a speech-to-text run, in UTF-8 bytes.
+pub const MAX_AI_SPEECH_HINT_BYTES: u32 = crate::plugin_capnp::MAX_AI_SPEECH_HINT_BYTES;
+
+/// Longest text of one speech-to-text reply, in UTF-8 bytes.
+pub const MAX_AI_SPEECH_TEXT_BYTES: u32 = crate::plugin_capnp::MAX_AI_SPEECH_TEXT_BYTES;
+
+/// Most words in one speech-to-text reply.
+pub const MAX_AI_SPEECH_WORDS: u32 = crate::plugin_capnp::MAX_AI_SPEECH_WORDS;
+
+/// Longest word in a speech-to-text reply, in UTF-8 bytes.
+pub const MAX_AI_SPEECH_WORD_BYTES: u32 = crate::plugin_capnp::MAX_AI_SPEECH_WORD_BYTES;
+
 /// Most calls to the `ACTIVITY` binding in one minute, for one plugin.
 pub const ACTIVITY_CALLS_PER_MINUTE: u32 = crate::plugin_capnp::ACTIVITY_CALLS_PER_MINUTE;
 

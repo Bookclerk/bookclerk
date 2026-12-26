@@ -4,7 +4,7 @@
  * `[capabilities.host_env]` and `[capabilities.host_files]`.
  *
  * A `host_env` name `N` is never read from `N` itself: the host reads only
- * `BOOKCLERK_PLUGIN_<ID>_N`, which the operator sets for that plugin. A
+ * `BOOKCLERK_PLUGIN_<ID>__N`, which the operator sets for that plugin. A
  * `host_file` path (`~/…`, a named folder such as `xdg-config/…`, or an
  * absolute path) is read by the host, never inside a protected system
  * folder, and handed to the plugin read-only.
@@ -47,10 +47,10 @@ export interface BindingLabel {
  *
  * @param pluginId - The manifest `id`, as the grant carries it.
  * @param name - A `[capabilities.host_env]` name.
- * @returns `BOOKCLERK_PLUGIN_<ID>_<NAME>` with the id upper-cased.
+ * @returns `BOOKCLERK_PLUGIN_<ID>__<NAME>` with the id upper-cased.
  */
 export function hostEnvVariable(pluginId: string, name: string): string {
-  return `BOOKCLERK_PLUGIN_${pluginId.toUpperCase()}_${name}`;
+  return `BOOKCLERK_PLUGIN_${pluginId.toUpperCase()}__${name}`;
 }
 
 /**
@@ -70,7 +70,7 @@ export function bindingLabel(
     const name = token.slice(HOST_ENV_TOKEN_PREFIX.length);
     return {
       label: `Read the value you set for ${name}`,
-      detail: pluginId ? hostEnvVariable(pluginId, name) : `BOOKCLERK_PLUGIN_<ID>_${name}`,
+      detail: pluginId ? hostEnvVariable(pluginId, name) : `BOOKCLERK_PLUGIN_<ID>__${name}`,
     };
   }
   if (token.startsWith(HOST_FILE_TOKEN_PREFIX)) {

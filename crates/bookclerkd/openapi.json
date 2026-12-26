@@ -81985,7 +81985,9 @@
           "hardcover_book",
           "hardcover_edition",
           "catalog_edition",
-          "catalog_work"
+          "catalog_work",
+          "source_edition",
+          "source_work"
         ]
       },
       "ImpersonateRequest": {
@@ -83082,6 +83084,7 @@
           "notify_send",
           "chapter_align",
           "file_probe",
+          "file_fingerprint",
           "edition_lookup",
           "passage_lookup",
           "person_lookup",
@@ -104530,7 +104533,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Narrators of the work's editions, by name.",
+            "description": "Narrators of the recordings the library holds, by name.",
             "example": [
               "George Guidall"
             ]

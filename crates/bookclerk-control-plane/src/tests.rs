@@ -880,6 +880,49 @@ async fn missing_and_wrong_secret_roots_do_not_replace_the_library_key() {
     assert!(master_key_path(files.path()).is_file());
 }
 
+/// Before a key's fingerprint is recorded, an existing sealed row has to open
+/// with it under its own identity. A row in an older format proves nothing,
+/// so it refuses the key instead of being passed over.
+#[tokio::test]
+async fn a_key_is_recorded_only_when_a_sealed_row_vouches_for_it() {
+    use crate::secrets::{
+        build_sealed_record, secret_account_type, secret_kind, upsert_secret, FORMAT_SEALED_V2,
+    };
+
+    let _guard = master_key_test_lock_async().await;
+    for (format, name, vouches) in [
+        (FORMAT_SEALED_V2, "default", true),
+        (FORMAT_SEALED_V2, "moved", false),
+        ("sealed-v1", "default", false),
+    ] {
+        let store = memory_store().await;
+        let files = tempdir().unwrap();
+        crate::configure_master_key(files.path()).unwrap();
+        let mut record = build_sealed_record(
+            b"secret",
+            secret_kind::OPERATOR_TOKEN,
+            "daemon",
+            secret_account_type::OPERATOR,
+            "default",
+            "default",
+        )
+        .unwrap();
+        record.format = format.into();
+        record.name = name.into();
+        upsert_secret(store.db(), &record).await.unwrap();
+        let aligned = align_library_root(&store, files.path(), None).await;
+        assert_eq!(aligned.is_ok(), vouches, "{format} {name}: {aligned:?}");
+        assert_eq!(
+            super::secret::load_library_row(&store)
+                .await
+                .unwrap()
+                .is_some(),
+            vouches
+        );
+        assert!(master_key_path(files.path()).exists());
+    }
+}
+
 #[tokio::test]
 async fn first_and_concurrent_secret_initialization_keep_one_root() {
     let _guard = master_key_test_lock_async().await;

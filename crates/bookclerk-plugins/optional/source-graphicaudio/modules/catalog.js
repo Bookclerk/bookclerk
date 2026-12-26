@@ -602,6 +602,25 @@ export function parseGaPriceHtml(html) {
     }
     return undefined;
 }
+/**
+ * Gives each hit of a relevance search its place in GraphicAudio's own order, so
+ * catalog search can put them among the other stores' instead of after
+ * them. GraphicAudio has no other order to ask for: for any other sort the hits
+ * stay unranked.
+ *
+ * @param params - The host's search.
+ * @param limit - Hits per page.
+ * @param hits - The page's hits, in the store's order.
+ * @returns The same hits.
+ */
+function ranked(params, limit, hits) {
+    if (params.sort !== "relevance")
+        return hits;
+    const before = (Math.max(1, params.page) - 1) * limit;
+    for (const [index, hit] of hits.entries())
+        hit.rankHint = before + index + 1;
+    return hits;
+}
 /** The public catalog of one store origin. */
 export class Catalog {
     /** The store origin, no trailing slash. */
@@ -765,10 +784,13 @@ export class Catalog {
                 return [];
             products = found;
         }
-        return products
+        const hits = products
             .slice(0, limit)
             .filter((p) => trim(p.productId) !== "")
             .map((p) => gaCatalogHit(p, "search"));
+        // A person search is never judged, so its answer may be the listing:
+        // that has no order worth ranking by.
+        return looksLikeFallbackListing(products, settled.sent) ? hits : ranked(params, limit, hits);
     }
     /**
      * The full record of one product, from its page.

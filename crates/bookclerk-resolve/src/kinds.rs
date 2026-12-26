@@ -129,6 +129,11 @@ stored_enum! {
         CatalogEdition => "catalog_edition",
         /// Global catalog id of a work (`W…`); names a work.
         CatalogWork => "catalog_work",
+        /// Another source's id of an edition, as `label:value`; a strong
+        /// edition identifier.
+        SourceEdition => "source_edition",
+        /// Another source's id of a work, as `label:value`; names a work.
+        SourceWork => "source_work",
     }
 }
 
@@ -220,8 +225,11 @@ impl IdentifierScheme {
             | Self::Asin
             | Self::OpenLibraryEdition
             | Self::HardcoverEdition
-            | Self::CatalogEdition => Level::Edition,
-            Self::OpenLibraryWork | Self::HardcoverBook | Self::CatalogWork => Level::Work,
+            | Self::CatalogEdition
+            | Self::SourceEdition => Level::Edition,
+            Self::OpenLibraryWork | Self::HardcoverBook | Self::CatalogWork | Self::SourceWork => {
+                Level::Work
+            }
         }
     }
 
@@ -238,7 +246,9 @@ impl IdentifierScheme {
             | Self::HardcoverBook
             | Self::HardcoverEdition
             | Self::CatalogEdition
-            | Self::CatalogWork => Strength::Strong,
+            | Self::CatalogWork
+            | Self::SourceEdition
+            | Self::SourceWork => Strength::Strong,
         }
     }
 
@@ -253,7 +263,9 @@ impl IdentifierScheme {
             | Self::HardcoverBook
             | Self::HardcoverEdition
             | Self::CatalogEdition
-            | Self::CatalogWork => false,
+            | Self::CatalogWork
+            | Self::SourceEdition
+            | Self::SourceWork => false,
         }
     }
 }
