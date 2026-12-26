@@ -5136,6 +5136,14 @@ struct MediaDownloadParams {
   # header and refuses a body whose `Content-Type` names something else;
   # the host checks and re-encodes either kind regardless.
   media @3 :RemoteMedia;
+  # First byte to fetch of each body, when `rangeLength` is not zero.
+  rangeStart @4 :UInt64;
+  # How many bytes to fetch of each body from `rangeStart` on; `0` (the
+  # default) fetches whole bodies. At most `maxBytes`. A fetcher sends a
+  # `Range` header and stores only a `206` for exactly these bytes, with
+  # `DownloadResult.completeLength`; it stores nothing when the server
+  # answers with the whole body. The host then does without the range.
+  rangeLength @5 :UInt32;
 }
 
 # The kind of public media `MediaDownloader.downloadMedia` downloads.
@@ -5190,6 +5198,11 @@ struct DownloadResult {
   # answers its own clients `404` for a `404` or `410` here instead of a
   # gateway failure.
   status @11 :UInt16 $optional;
+  # Length of the complete body in bytes, from the `Content-Range` of a
+  # stored range (`MediaDownloadParams.rangeLength`); absent for a whole
+  # body. The host refuses a range of a body of another length than the one
+  # it is reading.
+  completeLength @12 :UInt64 $optional;
 }
 
 # Success payload of `MediaDownloader.downloadMedia`.

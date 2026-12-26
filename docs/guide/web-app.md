@@ -117,7 +117,8 @@ The top of the page has the cover, who wrote it and who reads it, and what you
 can do with the book:
 
 - **Play**, when its audio is here (see
-  [Listen in the web app](listening.md)), or **Sample** for a short preview;
+  [Listen in the web app](listening.md)), or **Sample** for a short preview,
+  which says **Loading sample…** until it starts;
 - **Play next**, which puts it at the front of [Up next](listening.md#up-next);
 - **Add to shelf**, for its shelf and the days you started and finished it;
 - **Mark finished**;
@@ -172,6 +173,10 @@ People allowed to download books also see **Scan stores**, which looks for
 new books in every connected account, and **Acquire pending**, which
 downloads every book that waits and says how many there are. **Acquire** on a
 book downloads that one. Everyone else sees **Refresh**.
+
+A library with nowhere to keep books, because no
+[storage](../server/output.md#how-destinations-work) is on, shows neither
+**Acquire** nor **Play**.
 
 ## See what the library is doing
 

@@ -5,6 +5,7 @@ import { goOnWhenBookEnds, resumeLastBook } from "@/lib/goOn";
 import { closePlayer, openPlayer, usePlayerView, type PlayerList } from "@/lib/playerAddress";
 import { usePlayerLayout } from "@/lib/playerLayout";
 import { usePlayerSettings } from "@/lib/playerSettings";
+import { useServerCan } from "@/lib/serverCan";
 import { usePlayerExtras } from "@/lib/usePlayerExtras";
 import { usePlayerState, useSampleState, webPlayer, webSamplePlayer } from "@/lib/webPlayer";
 
@@ -28,6 +29,7 @@ export function PlayerBar() {
   const settings = usePlayerSettings();
   const layout = usePlayerLayout();
   const view = usePlayerView();
+  const canPlay = useServerCan().play;
   const { extras, actions } = usePlayerExtras(
     state.target,
     state.language,
@@ -46,6 +48,11 @@ export function PlayerBar() {
   useEffect(() => {
     if (!open || loaded) return;
     let live = true;
+    // No book is stored on this server to go on with.
+    if (!canPlay) {
+      closePlayer();
+      return;
+    }
     // Nothing plays here: a reload, a link to the player, or Forward to it.
     void resumeLastBook(() => live).then((found) => {
       if (live && !found) closePlayer();

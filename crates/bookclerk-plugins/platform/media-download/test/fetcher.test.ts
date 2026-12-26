@@ -17,6 +17,7 @@ import {
   capped,
   checkParams,
   checkUrl,
+  completeLength,
   declaredLength,
   downloadMedia,
   fetchOne,
@@ -539,4 +540,69 @@ test("downloadMedia pairs each condition with its URL and passes headers on", as
     new Headers(seen.find((s) => s.url === url)?.init.headers).get("if-none-match");
   assert.equal(sent("https://a.example/1"), '"old"');
   assert.equal(sent("https://a.example/2"), null);
+});
+
+test("a range is asked for and stored only when the server sends exactly it", async () => {
+  const range = { rangeStart: 90, rangeLength: 10 };
+  const url = "https://a.example/s.m4a";
+  /**
+   * Fetches the range from a server that answers `response`.
+   *
+   * @param response - The server's answer.
+   * @returns The plugin's answer, the bodies stored and the headers sent.
+   */
+  async function ask(response: Response) {
+    const { options, seen } = scripted(() => response);
+    const { sink, stored } = recordingSink();
+    const params = { urls: [url], maxBytes: 10, media: "audio", conditions: [], ...range };
+    const [answer] = await downloadMedia(options, params, sink);
+    return { answer, stored, headers: seen[0]?.init.headers as Record<string, string> };
+  }
+  const part = (contentRange: string, extra: Record<string, string> = {}): Response =>
+    new Response(new Uint8Array(10), {
+      status: 206,
+      headers: { "content-type": "audio/mp4", "content-range": contentRange, ...extra },
+    });
+
+  const sent = await ask(part("bytes 90-99/100"));
+  assert.equal(sent.headers.range, "bytes=90-99");
+  assert.equal(sent.answer?.stored, true);
+  assert.equal(sent.answer?.completeLength, 100);
+  assert.equal(sent.stored[0]?.bytes.length, 10);
+
+  for (const response of [
+    // A server without ranges sends everything.
+    new Response(new Uint8Array(100), { headers: { "content-type": "audio/mp4" } }),
+    part("bytes 80-89/100"),
+    part("bytes 90-98/100"),
+    part("bytes 90-99/*"),
+    part("bytes 90-99/99"),
+    part("bytes 90-99/100", { "content-encoding": "gzip" }),
+  ]) {
+    const refused = await ask(response);
+    assert.equal(refused.answer?.stored, false);
+    assert.equal(refused.answer?.error, "the server did not send the range asked for");
+    assert.equal(refused.stored.length, 0);
+  }
+  assert.equal(completeLength(new Headers(), { start: 0, length: 1 }), undefined);
+});
+
+test("checkParams accepts a range within the cap, and no conditions beside it", () => {
+  const params = { urls: ["https://a.example/"], maxBytes: 10 };
+  assert.equal(checkParams({ ...params, rangeStart: 5, rangeLength: 0 }).range, undefined);
+  assert.deepEqual(checkParams({ ...params, rangeStart: 5, rangeLength: 10 }).range, {
+    start: 5,
+    length: 10,
+  });
+  for (const range of [
+    { rangeStart: 0, rangeLength: 11 },
+    { rangeStart: -1, rangeLength: 1 },
+    { rangeStart: 0.5, rangeLength: 1 },
+    { rangeStart: 0, rangeLength: 1.5 },
+    { rangeStart: Number.MAX_SAFE_INTEGER, rangeLength: 1 },
+    { rangeStart: "0", rangeLength: 1 },
+    { rangeStart: 0, rangeLength: 1, conditions: [{ ifNoneMatch: '"a"' }] },
+  ]) {
+    assert.throws(() => checkParams({ ...params, ...range }), DownloadFailure);
+  }
 });

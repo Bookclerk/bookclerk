@@ -691,6 +691,10 @@ bootstrap files and asks you to restart `bookclerkd`.
 every owner node, this server first (`GET /api/config/shared-branches`).
 Another user sees only the ones they own.
 
+A card says whether its branch is **Online**, or **Offline** and when it was
+last heard from (`live` and `last_heard_at` in `GET /api/config/branches`).
+A branch with no name of its own goes by its owner, or by **This server**.
+
 A shared branch that isn't running can be removed there
 (`DELETE /api/config/nodes/{node_id}`) by the operator, or by an Owner after
 elevating, since removing one deletes its records. Stop Bookclerk on it

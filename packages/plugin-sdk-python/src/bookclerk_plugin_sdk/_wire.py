@@ -5891,6 +5891,8 @@ def _write_media_download_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> No
     for item, elem in zip(items, v["conditions"], strict=True):
         _download_condition_codec.write(item, elem, caps)
     s.set_u16(2, _ord(A.REMOTE_MEDIAS, v["media"], "RemoteMedia"))
+    s.set_u64(1, v["rangeStart"])
+    s.set_u32(4, v["rangeLength"])
 
 
 def _read_media_download_params(s: _StructReader, caps: _CapTable) -> Any:
@@ -5899,11 +5901,13 @@ def _read_media_download_params(s: _StructReader, caps: _CapTable) -> Any:
         "maxBytes": s.get_u32(0),
         "conditions": [_download_condition_codec.read(item, caps) for item in s.get_struct_list(1, 0, 2)],
         "media": _from_ord(A.REMOTE_MEDIAS, s.get_u16(2), "RemoteMedia"),
+        "rangeStart": s.get_u64(1),
+        "rangeLength": s.get_u32(4),
     }
 
 
-_media_download_params_codec = _Codec(1, 2, _write_media_download_params, _read_media_download_params)
-"""Wire codec for ``MediaDownloadParams`` (1 data words, 2 pointers)."""
+_media_download_params_codec = _Codec(3, 2, _write_media_download_params, _read_media_download_params)
+"""Wire codec for ``MediaDownloadParams`` (3 data words, 2 pointers)."""
 
 
 def _write_download_condition(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -5951,6 +5955,8 @@ def _write_download_result(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
         s.set_text(8, v["age"])
     if v.get("status") is not None:
         s.set_u16(1, v["status"])
+    if v.get("completeLength") is not None:
+        s.set_u64(1, v["completeLength"])
 
 
 def _read_download_result(s: _StructReader, caps: _CapTable) -> Any:
@@ -5986,22 +5992,25 @@ def _read_download_result(s: _StructReader, caps: _CapTable) -> Any:
     status = s.get_u16(1)
     if not (status == 0):
         out["status"] = status
+    complete_length = s.get_u64(1)
+    if not (complete_length == 0):
+        out["completeLength"] = complete_length
     return out
 
 
-_download_result_codec = _Codec(1, 9, _write_download_result, _read_download_result)
-"""Wire codec for ``DownloadResult`` (1 data words, 9 pointers)."""
+_download_result_codec = _Codec(2, 9, _write_download_result, _read_download_result)
+"""Wire codec for ``DownloadResult`` (2 data words, 9 pointers)."""
 
 
 def _write_download_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
-    items = s.init_struct_list(0, len(v["downloads"]), 1, 9)
+    items = s.init_struct_list(0, len(v["downloads"]), 2, 9)
     for item, elem in zip(items, v["downloads"], strict=True):
         _download_result_codec.write(item, elem, caps)
 
 
 def _read_download_results(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "downloads": [_download_result_codec.read(item, caps) for item in s.get_struct_list(0, 1, 9)],
+        "downloads": [_download_result_codec.read(item, caps) for item in s.get_struct_list(0, 2, 9)],
     }
 
 
@@ -15105,7 +15114,7 @@ _media_downloader_health_results_codec = _Codec(0, 1, _write_media_downloader_he
 
 def _write_media_downloader_download_media_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("params") is not None:
-        _media_download_params_codec.write(s.init_struct(0, 1, 2), v["params"], caps)
+        _media_download_params_codec.write(s.init_struct(0, 3, 2), v["params"], caps)
     if v.get("sink") is not None:
         if v["sink"] is not None:
             s.set_cap(1, caps.export_cap(v["sink"]))
@@ -15113,7 +15122,7 @@ def _write_media_downloader_download_media_params(s: _CapnpStruct, v: Any, caps:
 
 def _read_media_downloader_download_media_params(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
-        "params": _media_download_params_codec.read(s.get_struct(0, 1, 2), caps),
+        "params": _media_download_params_codec.read(s.get_struct(0, 3, 2), caps),
     }
     sink = caps.import_cap(s.get_cap_index(1))
     if not (sink is None):

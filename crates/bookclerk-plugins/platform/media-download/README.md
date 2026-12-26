@@ -25,6 +25,10 @@ ships with every install and is on by default.
   [book sample](../../../../docs/adr/book-samples.md): it asks for
   `audio/*` and refuses an answer that is plainly not audio, the same way
   it refuses a cover that is not an image.
+- A request may ask for one range of each body (`rangeStart`,
+  `rangeLength`): the host reads the end of an M4A sample that way while
+  the rest still downloads. The plugin stores only a `206` for exactly those
+  bytes and reports the complete length; any other answer stores nothing.
 - `health` answers without a request.
 
 The grant is `domains = ["*"]`: every public hostname, but never an IP

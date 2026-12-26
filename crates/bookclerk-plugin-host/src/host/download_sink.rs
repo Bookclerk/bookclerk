@@ -171,6 +171,7 @@ fn fetched(image: DownloadResult, body: Option<Vec<u8>>, delivered: bool) -> Fet
         error,
         not_modified: !image.stored && image.not_modified,
         missing,
+        complete_length: image.complete_length,
         headers: CoverHeaders {
             etag: image.etag,
             last_modified: image.last_modified,

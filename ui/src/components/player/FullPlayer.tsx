@@ -690,7 +690,11 @@ export function FullSample({
         </Heading>
         <div className="flex min-w-0 flex-col gap-1">
           <PlayerTimeline player={{ jump: (ms) => sample.seek(ms) }} state={shown} now={now} />
-          <Times into={now.into} middle="" left={now.left} />
+          <Times
+            into={now.into}
+            middle={state.status === "loading" ? "Loading the sample…" : ""}
+            left={now.left}
+          />
         </div>
         <div className="flex items-center justify-center gap-4">
           <SkipButton back large seconds={skipSeconds} onSkip={(ms) => sample.skip(ms)} />

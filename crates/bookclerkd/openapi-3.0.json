@@ -2106,11 +2106,13 @@
                   "$ref": "#/components/schemas/AuthMeResponse"
                 },
                 "example": {
+                  "acquires_books": false,
                   "administers_nodes": false,
                   "authenticated": false,
                   "can_acquire": false,
                   "default_view": "discover",
                   "elevated": false,
+                  "plays_books": false,
                   "see_prices": false
                 }
               }
@@ -74869,7 +74871,9 @@
           "can_acquire",
           "elevated",
           "administers_nodes",
-          "see_prices"
+          "see_prices",
+          "acquires_books",
+          "plays_books"
         ],
         "properties": {
           "authenticated": {
@@ -75076,6 +75080,16 @@
           "see_prices": {
             "type": "boolean",
             "description": "Whether the caller's \"See prices and store links\" member control\nallows prices and store links. The library already drops them from\nits answers when it does not; the app uses this to show no store\nlinks of its own either. Always true for the operator.",
+            "example": true
+          },
+          "acquires_books": {
+            "type": "boolean",
+            "description": "Whether the library has a storage destination to acquire books to, on\nany node. False says no book can be acquired here by anybody, so the\napp offers it to nobody; `can_acquire` says whether this caller may.",
+            "example": true
+          },
+          "plays_books": {
+            "type": "boolean",
+            "description": "Whether this node has a storage destination, so it can hold books to\nplay. False says nothing plays from here, in the app or in a player\napp.",
             "example": true
           }
         }
@@ -76549,6 +76563,7 @@
           "node_id",
           "created_at",
           "joined",
+          "live",
           "acquire_members_books",
           "titles"
         ],
@@ -76580,6 +76595,17 @@
             "type": "boolean",
             "description": "Whether its credential is still valid (it has not left or been revoked).",
             "example": true
+          },
+          "live": {
+            "type": "boolean",
+            "description": "Whether it is online: it reported within the last few heartbeats.",
+            "example": false
+          },
+          "last_heard_at": {
+            "type": "string",
+            "description": "RFC 3339 time it was last heard from; `null` when it never was.",
+            "example": "2026-11-02T18:40:07Z",
+            "nullable": true
           },
           "share_books": {
             "type": "boolean",

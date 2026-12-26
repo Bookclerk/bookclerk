@@ -498,6 +498,86 @@ async fn a_downloading_body_is_read_as_its_bytes_arrive() {
         .is_err());
 }
 
+/// The end of a body is read before the download gets there, once for
+/// neighbouring reads; what is near waits for the download.
+#[tokio::test]
+async fn the_end_of_a_download_is_fetched_ahead() {
+    const SIZE: u64 = 3 * 1024 * 1024;
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&asked);
+    let (body, feed) = Downloading::new(SIZE);
+    let body = body.fetching_ahead(
+        SIZE,
+        Arc::new(move |span| {
+            log.lock().unwrap().push((span.offset, span.len));
+            let len = usize::try_from(span.len).unwrap();
+            Box::pin(async move { Some(vec![7; len]) })
+        }),
+    );
+    feed.push(&[1, 2, 3]).unwrap();
+
+    let index = SIZE - 1000;
+    for (offset, len) in [(index, 600), (index + 600, 400)] {
+        let bytes = body.read_range(ByteSpan { offset, len }).await.unwrap();
+        assert_eq!(bytes, vec![7; usize::try_from(len).unwrap()]);
+    }
+    assert_eq!(*asked.lock().unwrap(), [(index, 1000)]);
+
+    let near = {
+        let body = body.clone();
+        bookclerk_config::task::spawn(async move {
+            body.read_range(ByteSpan { offset: 3, len: 2 }).await
+        })
+    };
+    tokio::task::yield_now().await;
+    assert!(!near.is_finished());
+    feed.push(&[4, 5]).unwrap();
+    assert_eq!(near.await.unwrap().unwrap(), vec![4, 5]);
+    assert_eq!(asked.lock().unwrap().len(), 1);
+}
+
+/// A server without ranges, and a worker that asks for too many, are left
+/// with the download itself.
+#[tokio::test]
+async fn a_read_that_cannot_be_fetched_ahead_waits() {
+    const SIZE: usize = 2 * 1024 * 1024;
+    let size = u64::try_from(SIZE).unwrap();
+    // No range at all, then a range of another length than asked for.
+    for answer in [None, Some(vec![7; 9])] {
+        let asked = Arc::new(Mutex::new(0));
+        let log = Arc::clone(&asked);
+        let (body, feed) = Downloading::new(size);
+        let body = body.fetching_ahead(
+            size,
+            Arc::new(move |_| {
+                *log.lock().unwrap() += 1;
+                let answer = answer.clone();
+                Box::pin(async move { answer })
+            }),
+        );
+        let mut waiting = Vec::new();
+        for _ in 0..AHEAD_FETCHES + 3 {
+            let body = body.clone();
+            waiting.push(bookclerk_config::task::spawn(async move {
+                body.read_range(ByteSpan {
+                    offset: size - 4,
+                    len: 4,
+                })
+                .await
+            }));
+        }
+        while *asked.lock().unwrap() < AHEAD_FETCHES {
+            tokio::task::yield_now().await;
+        }
+        assert!(waiting.iter().all(|read| !read.is_finished()));
+        feed.push(&vec![1; SIZE]).unwrap();
+        for read in waiting {
+            assert_eq!(read.await.unwrap().unwrap(), vec![1; 4]);
+        }
+        assert_eq!(*asked.lock().unwrap(), AHEAD_FETCHES);
+    }
+}
+
 /// A download that passes its limit, ends badly or is dropped fails the
 /// reads still waiting, and has no size.
 #[tokio::test]

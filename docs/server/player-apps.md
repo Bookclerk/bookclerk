@@ -26,6 +26,10 @@ no Audiobookshelf server is involved. The decisions are in the
    `/player` added, such as `https://books.example.com/player`.
 4. Sign in with your sign-in name (or email) and the player password.
 
+On a server with no [storage](output.md#how-destinations-work), **Player
+apps** has no form for a new password, since an app would find nothing to
+play. Passwords you made earlier are still listed there, to remove.
+
 > [!NOTE]
 > Your account password never works in an app. An app that offers a
 > browser sign-in (often labelled with the identity provider's button)

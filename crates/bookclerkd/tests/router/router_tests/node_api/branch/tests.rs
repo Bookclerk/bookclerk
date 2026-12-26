@@ -637,6 +637,18 @@ async fn branches_show_their_sharing_and_the_owner_removes_what_a_branch_left() 
     assert_eq!(branch["owner_name"], "Riley");
     assert_eq!(branch["joined"], true);
     assert!(branch["share_books"].is_null(), "not reported yet");
+    // It joined and has not reported since: when it joined is the last
+    // anybody heard of it.
+    assert_eq!(branch["live"], false);
+    let joined_at = branch["last_heard_at"].as_str().unwrap().to_string();
+    assert!(chrono::DateTime::parse_from_rfc3339(&joined_at).is_ok());
+    let report = bookclerk_control_plane::NodeSampler::new(files.path()).sample();
+    bookclerk_control_plane::record_node_heartbeat(&store, &node_id, &report)
+        .await
+        .unwrap();
+    let (_, _, view) = call(&operator, "GET", "/api/config/branches", None).await;
+    assert_eq!(view["branches"][0]["live"], true);
+    assert!(view["branches"][0]["last_heard_at"].as_str().unwrap() >= joined_at.as_str());
 
     let CatalogBegin::Opened(session) = begin_catalog(&store, &node_id, true, false).await.unwrap()
     else {

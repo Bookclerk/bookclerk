@@ -1067,9 +1067,14 @@ impl Integration for ExternalIntegration {
         &self,
         params: bookclerk_plugin_sdk::MediaDownloadParams,
     ) -> bookclerk_integrations::Result<Vec<bookclerk_integrations::FetchedMedia>> {
+        let lane = match params.media {
+            bookclerk_plugin_abi::RemoteMedia::Image => Some(self.session.picture_lane().await?),
+            bookclerk_plugin_abi::RemoteMedia::Audio => None,
+        };
         Ok(self
             .session
             .media_download(move |fetcher| async move {
+                let _lane = lane;
                 let sink =
                     super::download_sink::DownloadSink::new(params.urls.len(), params.max_bytes);
                 let images = fetcher.download_media(params, sink.destination()).await?;

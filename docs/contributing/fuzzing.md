@@ -4186,9 +4186,10 @@ The `media_download` guest decides which URLs it requests: the host's URLs and e
 redirect `Location` an upstream server sends. It also passes header values
 both ways: the host's validators out as request headers, and an upstream
 server's caching headers back in its answer, and it decides from an answer's
-`Content-Type` whether to keep an image or an audio sample. Its
-`test/fuzz.test.ts` replays `fuzz/url/`, `fuzz/location/`, `fuzz/header/` and
-`fuzz/content-type/` and runs seeded text mutations in
+`Content-Type` whether to keep an image or an audio sample, and from its
+`Content-Range` whether a body is the range the host asked for. Its
+`test/fuzz.test.ts` replays `fuzz/url/`, `fuzz/location/`, `fuzz/header/`,
+`fuzz/content-type/` and `fuzz/content-range/` and runs seeded text mutations in
 `npm test` (the `workerd_guests` check); `FUZZ_SEED` and `FUZZ_ITERATIONS`
 pick another run.
 
@@ -4218,6 +4219,11 @@ pick another run.
   image, an `audio/` type, `video/mp4` or `application/ogg` for audio, or a
   generic octet stream for either. Each kind sends its own `Accept`. A
   `media` other than `image`, `audio` or absent is refused.
+- **Content ranges** (`completeLength` and `fetchOne` with a range). Oracle,
+  written from RFC 9110's `bytes` range grammar with exact integers: a body
+  is kept only from a `206` whose `Content-Range` names exactly the first
+  and last byte asked for and a longer complete length of at most 15
+  digits. That length is the one answered.
 
 ### Cloudflare relay guest
 

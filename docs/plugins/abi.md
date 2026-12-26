@@ -2714,7 +2714,7 @@ The typed methods on `MediaDownloader` and `MediaDownloadEntrypoint` are:
 | Method | Notes |
 | --- | --- |
 | `health` | Liveness and readiness |
-| `downloadMedia` | `({ urls, maxBytes, conditions, media }, sink)` → `DownloadResult[]`. Fetch each URL and put its body into `sink` under the key `String(i)`, where `i` is the URL's index. Answer one `DownloadResult` per URL, in request order: `{ url, stored, notModified, contentType?, error?, etag?, lastModified?, cacheControl?, expires?, date?, age?, status? }` |
+| `downloadMedia` | `({ urls, maxBytes, conditions, media, rangeStart, rangeLength }, sink)` → `DownloadResult[]`. Fetch each URL and put its body into `sink` under the key `String(i)`, where `i` is the URL's index. Answer one `DownloadResult` per URL, in request order: `{ url, stored, notModified, contentType?, error?, etag?, lastModified?, cacheControl?, expires?, date?, age?, status?, completeLength? }` |
 
 - `urls` holds 1 to `MAX_DOWNLOAD_URLS` (32) absolute `https` URLs, and
   `maxBytes` is at most `MAX_IMAGE_BYTES` (10 MiB) for images and
@@ -2729,6 +2729,13 @@ The typed methods on `MediaDownloader` and `MediaDownloadEntrypoint` are:
   `If-None-Match` and `conditions[i].ifModifiedSince` as
   `If-Modified-Since` when they are set. Each value is at most
   `MAX_DOWNLOAD_HEADER_BYTES` (1024) bytes.
+- `rangeLength` over 0 asks for that many bytes of each body from
+  `rangeStart` on, and comes without `conditions`. Send
+  `Range: bytes=<rangeStart>-<rangeStart + rangeLength - 1>`. Store the body
+  only for a `206` whose `Content-Range` names exactly those bytes, with
+  `completeLength` set to the complete length it states. For any other
+  answer, a `200` included, store nothing and answer `stored: false` with an
+  error: the host then waits for the whole body it is already downloading.
 - When the server answers `304 Not Modified`, put nothing into the sink
   and answer `stored: false, notModified: true`: the host's copy is still
   current.
@@ -2753,6 +2760,10 @@ The typed methods on `MediaDownloader` and `MediaDownloadEntrypoint` are:
 - The host checks the answer: one entry per URL, the URLs as asked, and a
   body for every `stored: true`. A `stored` answer with no body becomes an
   error.
+- Calls arrive side by side: the host asks for the end of a sample while
+  its front is still arriving, and for covers meanwhile. It runs at most 4
+  `image` calls at once on one guest, since it holds their bodies in
+  memory.
 
 Bodies go to the sink rather than into the reply, because a reply is
 capped well below one image (see the

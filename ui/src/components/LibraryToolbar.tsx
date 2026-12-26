@@ -58,8 +58,8 @@ const LAYOUTS: readonly LayoutOption<LibraryLayout>[] = [
  * on a row of their own.
  *
  * @param props - The tab and layout shown with what changes them, and the
- *   actions; `onScan` and `onAcquirePending` are for those who may acquire,
- *   everyone else gets Refresh.
+ *   actions. `canScan` is for those who may scan and acquire, everyone else
+ *   gets Refresh; `canAcquire` also needs a library with storage.
  */
 export function LibraryHeading({
   browse,
@@ -68,6 +68,7 @@ export function LibraryHeading({
   onLayout,
   busy,
   pending,
+  canScan,
   canAcquire,
   onScan,
   onAcquirePending,
@@ -79,6 +80,7 @@ export function LibraryHeading({
   onLayout: (next: LibraryLayout) => void;
   busy: boolean;
   pending: number;
+  canScan: boolean;
   canAcquire: boolean;
   onScan: () => void;
   onAcquirePending: () => void;
@@ -113,15 +115,17 @@ export function LibraryHeading({
         ))}
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-2">
-        {canAcquire ? (
+        {canScan ? (
           <>
             <HeadingAction icon={ScanSearch} label="Scan stores" disabled={busy} onClick={onScan} />
-            <HeadingAction
-              icon={Download}
-              label={acquireLabel}
-              disabled={busy || pending === 0}
-              onClick={onAcquirePending}
-            />
+            {canAcquire ? (
+              <HeadingAction
+                icon={Download}
+                label={acquireLabel}
+                disabled={busy || pending === 0}
+                onClick={onAcquirePending}
+              />
+            ) : null}
           </>
         ) : (
           <HeadingAction icon={RefreshCw} label="Refresh" disabled={busy} onClick={onRefresh} />

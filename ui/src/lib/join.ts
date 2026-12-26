@@ -248,6 +248,10 @@ export interface BranchRowView {
   owner_name: string | null;
   /** False once it left or was removed. */
   joined: boolean;
+  /** Whether it is online; absent from a server that does not say. */
+  live?: boolean;
+  /** When it was last heard from (RFC 3339, UTC); `null` when it never was. */
+  last_heard_at?: string | null;
   /** As the branch last reported it; `null` before its first sync. */
   share_books: boolean | null;
   /** As the branch last reported it; `null` before its first sync. */

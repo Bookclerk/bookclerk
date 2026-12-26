@@ -698,8 +698,102 @@ enum Arrival {
     Failed(u64),
 }
 
+/// How far ahead of the download a read must start to be fetched on its
+/// own: nearer ones arrive sooner by waiting.
+const AHEAD_BYTES: u64 = 512 * 1024;
+
+/// Bytes fetched ahead at a time, or the rest of the body when it is
+/// shorter: the index at the end of an MP4 is read whole in one request. A
+/// longer read waits for the download, so that with [`AHEAD_FETCHES`] what
+/// the host holds beside it stays small.
+const AHEAD_FETCH_BYTES: u64 = 1024 * 1024;
+
+/// Most ranges fetched ahead for one body. The worker that asks for them
+/// decodes untrusted bytes, so what it can ask of a store is bounded.
+const AHEAD_FETCHES: usize = 4;
+
+/// Fetches one range of a body out of turn; `None` when that is not
+/// possible (the server sends no ranges, or the request failed).
+pub type FetchAhead =
+    Arc<dyn Fn(ByteSpan) -> futures::future::BoxFuture<'static, Option<Vec<u8>>> + Send + Sync>;
+
+/// What a [`Downloading`] body fetched ahead of its download.
+struct Ahead {
+    /// The body's size.
+    size: u64,
+    /// Fetches one range.
+    fetch: FetchAhead,
+    /// What was fetched so far; held while one range is on its way, so the
+    /// next read may find its bytes in it.
+    fetched: tokio::sync::Mutex<Fetched>,
+}
+
+/// The ranges an [`Ahead`] has fetched.
+#[derive(Default)]
+struct Fetched {
+    /// Each range that arrived.
+    ranges: Vec<FetchedRange>,
+    /// How many ranges were asked for, those that failed included.
+    asked: usize,
+}
+
+/// One range fetched ahead.
+struct FetchedRange {
+    /// Offset of its first byte in the body.
+    start: u64,
+    /// Its bytes.
+    bytes: Vec<u8>,
+}
+
+impl FetchedRange {
+    /// The bytes of `offset..end`, or `None` when the range does not hold
+    /// them all.
+    fn read(&self, offset: u64, end: u64) -> Option<Vec<u8>> {
+        let from = usize::try_from(offset.checked_sub(self.start)?).ok()?;
+        let to = usize::try_from(end.checked_sub(self.start)?).ok()?;
+        self.bytes.get(from..to).map(<[u8]>::to_vec)
+    }
+}
+
+impl Ahead {
+    /// The bytes of `offset..end`, from a range fetched before or from one
+    /// fetched now.
+    ///
+    /// # Returns
+    ///
+    /// `None` when they cannot be fetched: the read then waits for the
+    /// download itself.
+    async fn read(&self, offset: u64, end: u64) -> Option<Vec<u8>> {
+        let mut fetched = self.fetched.lock().await;
+        let held = fetched.ranges.iter().find_map(|r| r.read(offset, end));
+        if let Some(bytes) = held {
+            return Some(bytes);
+        }
+        let wanted = end.checked_sub(offset)?;
+        if wanted > AHEAD_FETCH_BYTES || end > self.size || fetched.asked >= AHEAD_FETCHES {
+            return None;
+        }
+        fetched.asked += 1;
+        let len = AHEAD_FETCH_BYTES.min(self.size - offset);
+        let bytes = (self.fetch)(ByteSpan { offset, len }).await?;
+        if u64::try_from(bytes.len()).ok() != Some(len) {
+            return None;
+        }
+        let range = FetchedRange {
+            start: offset,
+            bytes,
+        };
+        let bytes = range.read(offset, end);
+        fetched.ranges.push(range);
+        bytes
+    }
+}
+
 /// A store's sample still downloading, read by the media worker as its
-/// bytes arrive: a range waits until the download has passed its end.
+/// bytes arrive: a range waits until the download has passed its end, or,
+/// far ahead of the download, is fetched on its own when it can be
+/// ([`Downloading::fetching_ahead`]). An MP4 may keep its index behind its
+/// audio, which would otherwise start only once all of it had arrived.
 ///
 /// The bytes are untrusted, like every download; the worker only decodes
 /// them.
@@ -710,6 +804,8 @@ pub struct Downloading {
     bytes: Arc<Mutex<Vec<u8>>>,
     /// How far the download has come.
     arrival: tokio::sync::watch::Receiver<Arrival>,
+    /// Reads far ahead of the download, when they can be fetched.
+    ahead: Option<Arc<Ahead>>,
 }
 
 /// The writing end of a [`Downloading`] body.
@@ -733,6 +829,7 @@ impl Downloading {
             Self {
                 bytes: Arc::clone(&bytes),
                 arrival: receiver,
+                ahead: None,
             },
             DownloadFeed {
                 bytes,
@@ -740,6 +837,44 @@ impl Downloading {
                 limit,
             },
         )
+    }
+
+    /// Lets reads far ahead of the download be fetched on their own.
+    ///
+    /// # Arguments
+    ///
+    /// * `size` - The body's size, as its server states it.
+    /// * `fetch` - Fetches one range of the same body.
+    #[must_use]
+    pub fn fetching_ahead(mut self, size: u64, fetch: FetchAhead) -> Self {
+        self.ahead = Some(Arc::new(Ahead {
+            size,
+            fetch,
+            fetched: tokio::sync::Mutex::default(),
+        }));
+        self
+    }
+
+    /// The bytes of `offset..end` fetched ahead of the download.
+    ///
+    /// # Returns
+    ///
+    /// Never finishes when they are near enough to wait for, or cannot be
+    /// fetched: the caller waits for the download beside it.
+    async fn read_ahead(&self, offset: u64, end: u64) -> Vec<u8> {
+        let arrived = match *self.arrival.borrow() {
+            Arrival::Receiving(len) => Some(len),
+            Arrival::Done(_) | Arrival::Failed(_) => None,
+        };
+        let far = arrived.is_some_and(|len| offset > len.saturating_add(AHEAD_BYTES));
+        let bytes = match &self.ahead {
+            Some(ahead) if far => ahead.read(offset, end).await,
+            Some(_) | None => None,
+        };
+        match bytes {
+            Some(bytes) => bytes,
+            None => std::future::pending().await,
+        }
     }
 
     /// The body's size once it has all arrived.
@@ -822,13 +957,17 @@ impl RangeSource for Downloading {
             .checked_add(span.len)
             .ok_or_else(|| std::io::Error::other("span overflows"))?;
         let mut arrival = self.arrival.clone();
-        let reached = arrival
-            .wait_for(|now| match *now {
-                Arrival::Receiving(len) => len >= end,
-                Arrival::Done(_) | Arrival::Failed(_) => true,
-            })
-            .await
-            .map_err(|_| std::io::Error::other("the download was dropped"))?;
+        let arrives = arrival.wait_for(|now| match *now {
+            Arrival::Receiving(len) => len >= end,
+            Arrival::Done(_) | Arrival::Failed(_) => true,
+        });
+        let reached = tokio::select! {
+            biased;
+            reached = arrives => {
+                reached.map_err(|_| std::io::Error::other("the download was dropped"))?
+            }
+            bytes = self.read_ahead(span.offset, end) => return Ok(bytes),
+        };
         if let Arrival::Failed(len) = *reached {
             if len < end {
                 return Err(std::io::Error::other("the download failed"));

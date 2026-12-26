@@ -22,6 +22,7 @@ use std::time::Duration;
 use anyhow::{bail, Context};
 use bookclerk_config::Config;
 use bookclerk_control_plane::strip_install_state;
+use bookclerk_demo_seed::listening::seed_listening;
 use bookclerk_demo_seed::{
     begin_seed, best_match, committed_records, configure_store, covers, deploy_on_node,
     distinct_records, finish_install_files, finish_seed, lookups, merge_records, pages, parse_mode,
@@ -145,13 +146,14 @@ async fn run() -> anyhow::Result<()> {
             "bookclerk-demo-seed: {missing} title(s) had no storefront record; using sample fields"
         );
     }
+    let when = Utc::now();
     match seed(
         &host.store,
         start,
         &host.session.library_id,
         &plugin_keys,
         &records,
-        Utc::now(),
+        when,
     )
     .await?
     {
@@ -172,6 +174,7 @@ async fn run() -> anyhow::Result<()> {
             "bookclerk-demo-seed: no {VISITOR_PASSWORD_ENV}; the visitor is left to bootstrap"
         ),
     }
+    seed_listening(&host.store, &plugin_keys, &records, when).await?;
     finish_seed(files_dir)
 }
 
