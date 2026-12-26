@@ -381,6 +381,15 @@ No genre gain is measurable at this library's size; the series gain is small
 but clear of zero. The Gutenberg books showed +1.3 for genre (0.8 to 1.8) with
 four times as many books, an effect this library may be too small to show.
 
+## Second descriptions
+
+The catalog has 2,096,770 descriptions of single editions, for 1,675,761
+works (`second_desc.py`). Most repeat the work's own text. Pairs that share at
+most 15% of their four-word runs: 67,824, from about 40,000 works, some in two
+languages; 3,216 are held out by author. 139,693 works without a description of
+their own gain one this way, 79,352 of them of 200 characters or more: 8% on
+top of the 1,657,918 usable works. Many of those are reports and theses.
+
 ## The chosen settings on 300,000 books, and the shipped 8-bit form
 
 Both teachers, pairs 1, anchor 3 on general text, anchor 1 on the book texts,
