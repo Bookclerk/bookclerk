@@ -701,3 +701,63 @@ async fn texts_are_kept_before_the_joined_work_goes_under_every_profile() {
         assert_eq!(kept(original).await.as_deref(), Some("Sand."), "{name}");
     }
 }
+
+/// Discover's kept titles lose the joined work at once, whether or not
+/// somebody held the work it was joined into, and hold the survivor's as
+/// the library has it once its row was refreshed.
+#[tokio::test]
+async fn kept_taste_titles_drop_the_joined_work_under_every_profile() {
+    for profile in Profile::ALL {
+        for survivor_held in [true, false] {
+            let name = format!("{}, survivor held: {survivor_held}", profile.name());
+            let kit = sqlite::memory(profile).await;
+            let store = kit.store();
+            let (original, translation) = two_works(store).await;
+            store
+                .upsert_account("audible", "acct-1", "us", None, true, "audible")
+                .await
+                .unwrap();
+            let mut held = vec![("B0JOIN0002", "Der Wüstenplanet", &translation)];
+            if survivor_held {
+                held.push(("B0JOIN0001", "Dune", &original));
+            }
+            for (product, title, work) in &held {
+                let mut book = crate::store::NewBook::minimal(*product, "acct-1", "us", *title);
+                book.asin = Some((*product).into());
+                book.authors = Some("Frank Herbert".into());
+                let row = store.upsert_book(&book).await.unwrap();
+                let holds = store.work_of_holding(&row.holding_id).await.unwrap();
+                assert_eq!(holds.as_ref(), Some(*work), "{name}");
+                store
+                    .refresh_taste_work_rows(&[(*work).clone()])
+                    .await
+                    .unwrap();
+            }
+            store.finish_library_index_build().await.unwrap();
+            assert_eq!(
+                store.taste_titles().await.unwrap().len(),
+                held.len(),
+                "{name}"
+            );
+
+            store
+                .add_work_identifier(&translation, WORK, ORIGINAL_ID)
+                .await
+                .unwrap();
+            assert!(!exists(store, &translation).await, "{name}");
+            let kept = store.taste_titles().await.unwrap();
+            assert!(
+                kept.iter().all(|title| title.work_id != translation),
+                "{name}: {kept:?}"
+            );
+
+            store
+                .refresh_taste_work_rows(std::slice::from_ref(&original))
+                .await
+                .unwrap();
+            let titles = store.taste_titles().await.unwrap();
+            assert_eq!(titles.len(), 1, "{name}");
+            assert_eq!(titles, store.read_taste_titles().await.unwrap(), "{name}");
+        }
+    }
+}

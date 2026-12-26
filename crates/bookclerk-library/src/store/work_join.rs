@@ -32,8 +32,7 @@ use bookclerk_resolve as resolve;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use uuid::Uuid;
 
-use super::taste_inputs::{taste_input_bump_when, TasteInputKey};
-use super::taste_rows::{mark_time, taste_mark_of_work};
+use super::taste_rows::{mark_time, taste_mark_of_work, taste_row_of_joined};
 use super::vectors::{VECTOR_KIND_NARRATIVE, VECTOR_KIND_WORK};
 use super::work_split::{edition_updated_when, EditionUpdated};
 use super::work_texts::WorkTexts;
@@ -614,11 +613,7 @@ pub fn join_statements(p: &JoinWrite<'_>) -> Vec<TypedDbStatement> {
         ));
     }
     out.extend(taste_mark_of_work(p.survivor, &mark_time()));
-    out.extend(taste_input_bump_when(
-        TasteInputKey::Held,
-        JOINED,
-        vec![batch::text(p.join_id)],
-    ));
+    out.extend(taste_row_of_joined(p.survivor, JOINED, p.join_id));
     out
 }
 
