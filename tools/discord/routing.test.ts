@@ -88,7 +88,7 @@ describe("Routing", () => {
   it("pairs a server with one library at a time", async () => {
     assert.equal(await pair(routing, ID.guild, "a", "c1"), true);
     assert.equal(await pair(routing, ID.guild, "b", "c2"), false);
-    await routing.block(ID.guild);
+    await routing.block(ID.guild, "c1");
     assert.equal((await routing.pairing(ID.guild))?.blockedUntil, now + BLOCK_MS);
     assert.equal(await pair(routing, ID.guild, "a", "c3"), true);
     assert.deepEqual(await routing.pairing(ID.guild), {
@@ -142,6 +142,26 @@ describe("Routing", () => {
     now += RESERVE_MS;
     await routing.purge();
     assert.deepEqual(await routing.forget(ID.user), []);
+  });
+
+  it("keeps a link agreed to after the question, and a pairing moved after the post", async () => {
+    await link(routing, ID.user, "a");
+    const asked = now;
+    now += 1;
+    // Linked again while the question waited.
+    await link(routing, ID.user, "a");
+    await routing.dropLink(ID.user, "a", asked);
+    assert.equal((await routing.librariesOf(ID.user)).length, 1);
+    await routing.dropLink(ID.user, "a", now);
+    assert.equal((await routing.librariesOf(ID.user)).length, 0);
+
+    await pair(routing, ID.guild, "a", "c1");
+    await pair(routing, ID.guild, "a", "c2");
+    await routing.block(ID.guild, "c1");
+    await routing.dropPairing(ID.guild, "a", "c1");
+    assert.equal((await routing.pairing(ID.guild))?.blockedUntil, 0);
+    await routing.dropPairing(ID.guild, "a", "c2");
+    assert.equal(await routing.pairing(ID.guild), undefined);
   });
 
   it("deletes everything that belongs to a library with it", async () => {

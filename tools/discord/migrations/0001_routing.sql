@@ -35,6 +35,9 @@ CREATE TABLE links (
   -- Random id of the request it waits for, which tells the library's answer
   -- to it from the answer to one before; null until the library is asked.
   request_id TEXT,
+  -- When the library last agreed, Unix ms; 0 until it did. An answer to a
+  -- question asked before says nothing about this link.
+  agreed_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (user_id, library_id)
 ) STRICT;
 

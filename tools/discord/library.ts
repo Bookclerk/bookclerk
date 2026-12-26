@@ -80,6 +80,8 @@ type Pending =
 interface Waiting extends Omit<Asked, "question"> {
   /** What its answer settles. */
   readonly question: Pending;
+  /** When it was asked, Unix milliseconds. */
+  readonly asked: number;
   /** When it is given up, Unix milliseconds. */
   readonly until: number;
 }
@@ -180,11 +182,17 @@ export class LibrarySocket extends DurableObject<Env> {
     const waiting = await this.ctx.storage.list({ prefix: WAITING, limit: MAX_WAITING });
     if (waiting.size >= MAX_WAITING) return "busy";
     const nonce = encodeBase64Url(crypto.getRandomValues(new Uint8Array(16)));
-    const until = Date.now() + ANSWER_MS;
+    const now = Date.now();
+    const until = now + ANSWER_MS;
     const { question, ...where } = asked;
     const kept: Pending =
       question.kind === "pair" ? { kind: "pair", guild: question.guild } : { kind: question.kind };
-    await this.ctx.storage.put<Waiting>(WAITING + nonce, { ...where, question: kept, until });
+    await this.ctx.storage.put<Waiting>(WAITING + nonce, {
+      ...where,
+      question: kept,
+      asked: now,
+      until,
+    });
     if (!this.#send({ type: "ask", nonce, user: asked.user, question })) {
       await this.ctx.storage.delete(WAITING + nonce);
       return "offline";
@@ -325,7 +333,7 @@ export class LibrarySocket extends DurableObject<Env> {
     if (name === undefined) return refusedMessage("failed");
     if (answer.kind === "refused") {
       // The library's list is the authority: it no longer knows this person.
-      if (answer.reason === "not_linked") await routing.unlink(user, id);
+      if (answer.reason === "not_linked") await routing.dropLink(user, id, waiting.asked);
       return refusedMessage(answer.reason);
     }
     switch (question.kind) {
@@ -391,12 +399,12 @@ export class LibrarySocket extends DurableObject<Env> {
       case "ok":
         return undefined;
       case "gone":
-        await routing.unpair(frame.guild, id);
+        await routing.dropPairing(frame.guild, id, pairing.channel);
         return "not_paired";
       case "forbidden":
       case "missing":
       case "failed":
-        await routing.block(frame.guild);
+        await routing.block(frame.guild, pairing.channel);
         return "forbidden";
       case "later":
         return "later";

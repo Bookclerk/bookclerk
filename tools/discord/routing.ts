@@ -337,10 +337,10 @@ export class Routing {
     const [linked, row] = await this.#db.batch([
       this.#db
         .prepare(
-          `UPDATE links SET waits_until = 0, request_id = NULL
+          `UPDATE links SET waits_until = 0, request_id = NULL, agreed_at = ?
            WHERE user_id = ? AND library_id = ? AND (waits_until = 0 OR request_id = ?)`,
         )
-        .bind(user, library, request),
+        .bind(this.#now(), user, library, request),
       this.#db
         .prepare("SELECT 1 FROM links WHERE user_id = ? AND library_id = ?")
         .bind(user, library),
@@ -372,6 +372,24 @@ export class Routing {
     await this.#db
       .prepare("DELETE FROM links WHERE user_id = ? AND library_id = ?")
       .bind(user, library)
+      .run();
+  }
+
+  /**
+   * Ends a link that its library no longer knows, unless the library agreed
+   * to it again since it was asked.
+   *
+   * @param user - Discord user id.
+   * @param library - Library id.
+   * @param asked - When the library was asked, Unix milliseconds.
+   */
+  async dropLink(user: string, library: string, asked: number): Promise<void> {
+    await this.#db
+      .prepare(
+        `DELETE FROM links
+         WHERE user_id = ? AND library_id = ? AND waits_until = 0 AND agreed_at <= ?`,
+      )
+      .bind(user, library, asked)
       .run();
   }
 
@@ -495,14 +513,31 @@ export class Routing {
   }
 
   /**
-   * Pauses posting to a server for {@link BLOCK_MS}, after Discord refused.
+   * Ends a pairing whose channel is gone, unless posts go to another one by
+   * now.
    *
    * @param guild - Server id.
+   * @param library - The library that posted.
+   * @param channel - The channel it posted in.
    */
-  async block(guild: string): Promise<void> {
+  async dropPairing(guild: string, library: string, channel: string): Promise<void> {
     await this.#db
-      .prepare("UPDATE pairings SET blocked_until = ? WHERE guild_id = ?")
-      .bind(this.#now() + BLOCK_MS, guild)
+      .prepare("DELETE FROM pairings WHERE guild_id = ? AND library_id = ? AND channel_id = ?")
+      .bind(guild, library, channel)
+      .run();
+  }
+
+  /**
+   * Pauses posting to a server's channel for {@link BLOCK_MS}, after Discord
+   * refused.
+   *
+   * @param guild - Server id.
+   * @param channel - The channel that was refused.
+   */
+  async block(guild: string, channel: string): Promise<void> {
+    await this.#db
+      .prepare("UPDATE pairings SET blocked_until = ? WHERE guild_id = ? AND channel_id = ?")
+      .bind(this.#now() + BLOCK_MS, guild, channel)
       .run();
   }
 }
