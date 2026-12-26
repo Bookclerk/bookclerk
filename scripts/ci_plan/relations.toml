@@ -54,6 +54,7 @@ package = "bookclerk-dev"
 paths = [
     "crates/bookclerk-desktop/Cargo.toml",
     "crates/bookclerk-desktop/tauri.packaging.json",
+    "crates/bookclerk-desktop/tauri.packaging.macos.json",
     "packaging/desktop/**",
     "packaging/notices/**",
     "packaging/server/**",
