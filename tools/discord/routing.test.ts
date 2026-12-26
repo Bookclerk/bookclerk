@@ -188,6 +188,15 @@ describe("Routing", () => {
     assert.equal(await routing.pair(ID.guild, "b", newer), "ended");
   });
 
+  it("ends a waiting move with the pairing when the library unpairs", async () => {
+    await pair(routing, ID.guild, "a", "c1");
+    const move = await routing.requestPair(ID.guild, "a", "c2");
+    assert.equal(await routing.unpair(ID.guild, "b"), false);
+    assert.equal(await routing.unpair(ID.guild, "a"), true);
+    assert.equal(await routing.pair(ID.guild, "a", move), "ended");
+    assert.equal(await routing.pairing(ID.guild), undefined);
+  });
+
   it("pairs the channel of the newest request, whichever answer comes first", async () => {
     const older = await routing.requestPair(ID.guild, "a", "c1");
     const newer = await routing.requestPair(ID.guild, "a", "c2");

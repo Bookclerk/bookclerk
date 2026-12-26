@@ -498,18 +498,22 @@ export class Routing {
   }
 
   /**
-   * Ends a server's pairing.
+   * Ends a server's pairing, and a request for one that waits for the same
+   * library.
    *
    * @param guild - Server id.
    * @param library - The library it must be paired with.
-   * @returns Whether there was such a pairing.
+   * @returns Whether there was either.
    */
   async unpair(guild: string, library: string): Promise<boolean> {
-    const { meta } = await this.#db
-      .prepare("DELETE FROM pairings WHERE guild_id = ? AND library_id = ?")
-      .bind(guild, library)
-      .run();
-    return meta.changes === 1;
+    const ended = await this.#db.batch(
+      ["pairings", "pair_requests"].map((table) =>
+        this.#db
+          .prepare(`DELETE FROM ${table} WHERE guild_id = ? AND library_id = ?`)
+          .bind(guild, library),
+      ),
+    );
+    return ended.some(({ meta }) => meta.changes === 1);
   }
 
   /**
