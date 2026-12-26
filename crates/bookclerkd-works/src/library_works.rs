@@ -34,6 +34,7 @@ use bookclerk_library::{
     WorkSort,
 };
 use bookclerk_search::{SearchError, SearchText, WorkSearchIndex};
+use bookclerkd_core::plugin_names::{store_id_of, store_ids, StoreIds};
 use serde::{Deserialize, Serialize};
 
 use crate::api::AppState;
@@ -1088,7 +1089,7 @@ fn summary(
     let mut stores: Vec<String> = names
         .sources
         .into_iter()
-        .map(|key| store_ids.get(&key).cloned().unwrap_or(key))
+        .map(|key| store_id_of(store_ids, &key))
         .collect();
     stores.sort_unstable();
     stores.dedup();
@@ -1136,23 +1137,6 @@ fn holding_json(holding: ListingHolding) -> HoldingJson {
         purchased_at: holding.purchased_at,
         added_at: holding.added_at,
     }
-}
-
-/// The deployed storefronts' ids by their plugin key, so the wire names a
-/// listing's store by the id store names and icons are looked up by.
-pub(crate) type StoreIds = std::collections::HashMap<String, String>;
-
-/// [`StoreIds`] of the storefronts deployed on this node.
-///
-/// # Arguments
-///
-/// * `sources` - The deployed storefronts.
-pub(crate) fn store_ids(sources: &bookclerk_source::SourceRegistry) -> StoreIds {
-    sources
-        .all()
-        .into_iter()
-        .map(|source| (source.plugin_key().to_string(), source.id().to_string()))
-        .collect()
 }
 
 /// The wire form of one listing.
@@ -2499,6 +2483,11 @@ pub(crate) struct FacetValueJson {
     /// `genre`, the vocabulary concept's name.
     #[schema(example = "Science Fiction")]
     value: String,
+    /// For `source`: the store's plugin id, to show in place of `value`, which
+    /// is the plugin's key and may hold a folder's path.
+    #[schema(example = json!(null))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    store: Option<String>,
     /// How many held works have it.
     #[schema(example = 12)]
     works: u64,
@@ -2524,12 +2513,18 @@ pub(crate) struct FacetValueJson {
 ///
 /// * `facet` - The facet listed.
 /// * `value` - The value as the index lists it.
-fn facet_value_json(facet: WorkFacetParam, value: bookclerk_library::FacetValue) -> FacetValueJson {
+/// * `stores` - The deployed storefronts, which name a `source`.
+fn facet_value_json(
+    facet: WorkFacetParam,
+    value: bookclerk_library::FacetValue,
+    stores: &StoreIds,
+) -> FacetValueJson {
     let concept = (facet == WorkFacetParam::Genre)
         .then(|| bookclerk_genres::ConceptId::parse(&value.key).ok())
         .flatten()
         .and_then(|id| bookclerk_genres::Vocabulary::bundled().concept(&id));
     FacetValueJson {
+        store: (facet == WorkFacetParam::Source).then(|| store_id_of(stores, &value.value)),
         value: value.value,
         works: value.works,
         id: concept.map(|c| c.id.as_str().to_string()),
@@ -2636,11 +2631,12 @@ pub(crate) async fn list_facet_values(
         .library_facet_values(of, after.as_deref(), limit, scope.as_ref())
         .await
         .map_err(|err| read_failed(ROUTE, &err))?;
+    let stores = store_ids(&*state.sources.read().await);
     Ok(Json(FacetValuesJson {
         values: page
             .values
             .into_iter()
-            .map(|v| facet_value_json(facet, v))
+            .map(|v| facet_value_json(facet, v, &stores))
             .collect(),
         next_cursor: page.next.as_deref().map(facet_cursor),
     }))

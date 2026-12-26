@@ -956,7 +956,8 @@ when a step matches no test. Name such tests `postgres_*`.
 | `CI Gate` | Always | The stable required check (see the [contract](#plan--execution-contract)) |
 
 The postgres owners are the library, the control plane, the db guest, the
-postgres guest and the plugin host's RPC `LIKE`.
+postgres guest, the CLI's PostgreSQL export and the plugin host's RPC
+`LIKE`.
 
 ### Tool versions
 
@@ -1489,10 +1490,10 @@ These run outside `CI Gate`:
 - **ABS Integration** (`.github/workflows/abs-integration.yml`) tests the
   `audiobookshelf` plugin against a real Audiobookshelf server (see below).
 - **Model packs** (`.github/workflows/model-packs.yml`) builds the
-  embedding models, checks them against the published ones and, on `main`,
+  embedding and speech models, checks them against the published ones and, on `main`,
   publishes them (see [Model packs](packaging.md#model-packs)). A pull
   request runs it only when it changes the builder, the pack layout, the
-  tokenizer or the `embedder` plugin, and skips drafts. It keeps the pinned
+  tokenizer or the `embedder` or `transcriber` plugin, and skips drafts. It keeps the pinned
   upstream model files in the Actions cache, keyed by their pins, so an
   unchanged model is not downloaded again, and reuses the pack `main` built
   while the build recipe is unchanged, so only a change to the recipe
@@ -2544,8 +2545,8 @@ With `SELECTIVE_CI=1`, a pull request should see these jobs after `plan`:
 | `tools/link/**` only | Workers (`link_test`), `fmt / clippy / docs` (`lint` only) | No Rust toolchain |
 | `README.md`, `AGENTS.md`, other top-level prose, `config/config.example.toml`, `scripts/tests/**` | `fmt / clippy / docs` (`lint` only) for Markdown and JSON | The plan job runs the planner and lint tests on every event |
 | `ui/**` only | `fmt / clippy / docs` (UI, UI API docs and `lint`) | No Rust toolchain checks |
-| `crates/bookclerk-cli/src/**` | check, test (`-p bookclerk-cli`), release (`bookclerk-cli`) | No postgres, no E2E |
-| `crates/bookclerk-plugin-host/src/**` | check, test (host and dependents), e2e (runtime smoke), release (hosts), native gateway (Linux; Windows and macOS in the queue), postgres (`rpc_like` only) | No sandbox matrix |
+| `crates/bookclerk-cli/src/**` | check, test (`-p bookclerk-cli`), release (`bookclerk-cli`), postgres (`cli_export` only) | No E2E |
+| `crates/bookclerk-plugin-host/src/**` | check, test (host and dependents), e2e (runtime smoke), release (hosts), native gateway (Linux; Windows and macOS in the queue), postgres (`cli_export` and `rpc_like`) | No sandbox matrix |
 | One optional guest (such as Libro) | check, test (guest tests), e2e (`libro` only) | Other storefronts are neither built nor staged |
 | `packages/plugin-sdk/embed/**` | check (SDK ABI), test (workerd tests), e2e (workerd-runtime subset), release (launcher), native gateway (Linux; Windows and macOS in the queue) | Not the full installation |
 

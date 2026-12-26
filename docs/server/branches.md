@@ -646,7 +646,9 @@ The joining daemon writes them as its own bootstrap:
   into a new item there and `master.key` only names it.
 - The database plugin's credential (the PostgreSQL URL),
   sealed with the key and kept in the same store: in `database.credential`,
-  or in an item in the OS keychain or `systemd-creds` that it names. It is
+  or in an item in the OS keychain or `systemd-creds` that it names. A URL
+  that carries certificates (`sslrootcert`) can be too large for such an
+  item, and then it stays in the file, still sealed with the key. It is
   tagged with its plugin, so no other database plugin is ever handed it.
   Nothing needs setting by hand, and nothing holds the credential in the
   clear. Undoing a failed join deletes it again.

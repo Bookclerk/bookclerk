@@ -43,17 +43,20 @@ pub use bundled::{
 pub use catalog::{CatalogHit, SearchQuery, CATALOG_DTO_SCHEMA_VERSION};
 pub use coordinate::{PackageCoordinate, RegistrySource};
 pub use error::{CatalogError, Result};
-pub use evaluate::{evaluate_install, evaluate_install_in, stamp_platform_receipt};
+pub use evaluate::{
+    evaluate_install, evaluate_install_in, stamp_platform_receipt, unverified_plugin_key,
+};
 pub use extract::{
     extract_archive, require_mutable_child, require_under, safe_join, sha256_bytes, sha256_file,
     MAX_ARCHIVE_BYTES,
 };
 pub use identity::{
-    is_first_party_database_adapter, is_first_party_destination, is_platform_plugin_key,
-    platform_artifact, platform_artifact_for_key, ArtifactIdentity, PlatformArtifact,
-    PlatformNetwork, PluginInstallIdentity, PluginKey, PluginProvenance, ProvenanceScheme,
-    CRATES_IO_INDEX, FIRST_PARTY_DATABASE_ADAPTERS, FIRST_PARTY_DESTINATIONS, PLATFORM_ARTIFACTS,
-    PLATFORM_PRODUCT, PLUGIN_KEY_FS_ID_HEX_CHARS,
+    first_party_model_plugin, is_first_party_database_adapter, is_first_party_destination,
+    is_platform_plugin_key, platform_artifact, platform_artifact_for_key, plugin_key_short_name,
+    ArtifactIdentity, PlatformArtifact, PlatformNetwork, PluginInstallIdentity, PluginKey,
+    PluginProvenance, ProvenanceScheme, CRATES_IO_INDEX, FIRST_PARTY_DATABASE_ADAPTERS,
+    FIRST_PARTY_DESTINATIONS, FIRST_PARTY_MODEL_PLUGINS, FIRST_PARTY_MODEL_REGISTRY,
+    PLATFORM_ARTIFACTS, PLATFORM_PRODUCT, PLUGIN_KEY_FS_ID_HEX_CHARS,
 };
 pub use install::{
     check_remote_url, fetch_artifact, ArtifactSource, InstallOptions, InstallOutcome, Installer,

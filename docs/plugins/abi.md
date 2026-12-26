@@ -1953,6 +1953,22 @@ A single-keeper storefront (see
 2. **`refreshCredentials`.** Only the keeper calls it, on a schedule of its
    own as well as before its calls.
 
+#### Widevine device services
+
+A storefront that needs a Widevine device file may get one from an outside
+service only when `fetch.widevineCdmProvider` names it on `fetchTitle`:
+`default` for the service the plugin knows, or a URL. The host sends it once
+the account's owner has allowed that service.
+
+- **Empty.** The owner has not allowed one. Send nothing to any service, and
+  if the download needs a file, fail with `forbidden` and
+  `details.reason = "cdm_service_not_allowed"`
+  (`PluginError::cdm_service_not_allowed` in Rust). The host then asks the
+  owner on the Accounts page.
+- **`off`.** The operator turned the service off. Fail without that reason.
+
+`qualityOffers` never names a service.
+
 #### Catalog search capabilities
 
 Discover's catalog search merges every storefront's `searchCatalog` hits
@@ -2017,6 +2033,12 @@ and enrichment by declaring it:
   ISBN or ASIN (see [Price lookups](#price-lookups)). The host never sends
   an identifier lookup a store has not declared.
 
+- **Open titles.** Set `catalog.openTitles` in `describe()` when every
+  title your catalog lists is free to take with no sign-in, as public
+  domain recordings are (see [Open stores](#open-stores)). The host
+  honours it only beside `portalAuthMode = none` and
+  `catalog.detailByProductId`.
+
 All default to off. The first-party storefronts declare them as follows:
 Audible ranks its hits, prices exact ASINs and lists series (by series
 ASIN) and authors (by author ASIN), Libro.fm answers ISBN and product
@@ -2024,7 +2046,29 @@ detail lookups and prices exact ISBNs, GraphicAudio answers product detail
 lookups and lists series (by the path of the series page), and Chirp lists
 series (by slug) and publishes its top and free deals as two `deals`
 feeds. All four answer title searches
-with records and declare related lists.
+with records and declare related lists. LibriVox is an open store: it ranks
+its hits, answers product detail lookups, publishes its newest recordings
+as a feed and declares open titles.
+
+#### Open stores
+
+An open store gives every title away and has no accounts: LibriVox's
+public domain recordings are the first-party example. It declares
+`portalAuthMode = none`, `catalog.detailByProductId` and
+`catalog.openTitles`, and implements `searchCatalog`, `catalogDetail`,
+`purchaseHint` (a price of zero with the label `Free`) and `fetchTitle`.
+
+- Accounts never offers it, and no scan asks it for anything: `login`,
+  `listAccounts` and `scan` can refuse as `unsupported`.
+- A book's page shows **Add to library** for an edition it lists.
+  `POST /api/store-books/take` reads the title again with `catalogDetail`,
+  records it as held for free and queues its download. An answer whose
+  product id is not the one asked for adds nothing.
+- `fetchTitle` is called as for any store, with an account id the host made
+  up for that patron and no credentials. Don't expect either to mean
+  anything to your store.
+- Fail with `rate_limited` when the source asks you to slow down. The host
+  then waits as it does for any store.
 
 #### Series and people listings
 
@@ -2120,7 +2164,8 @@ with `rate_limited` when the source throttles. The SDK defaults fail
 with `unsupported`.
 
 A storefront can publish feeds and nothing else: a **catalog-only**
-storefront. It answers `portalAuthMode = none` in `describe()`, so the
+storefront (one with no sign-in whose books can be taken is an
+[open store](#open-stores) instead). It answers `portalAuthMode = none` in `describe()`, so the
 Accounts page does not offer it and the sign-in routes refuse it (it never
 holds an account to scan or fetch from). Discover still names it among its
 stores, with its brand, and a patron can hide it in Preferences
@@ -2366,7 +2411,7 @@ records. Both describe a title in structured fields, following the
 | `description` | The store's synopsis of the title (its publisher summary), as the store gives it; it may hold simple HTML. On a `ScanBook` the host keeps it on the store listing and fills the work's description with it when the work has none, so owned books are described before any metadata provider runs. `CatalogHit` carries the same text in its own `description` field |
 | `entitlement` | `ScanBook` only: on what terms the account holds the title. `unspecified` (the default, recorded as a purchase), `purchase`, `membership` (included with a store membership while it lasts, such as Audible Plus), `loan` or `free` |
 | `access` | `ScanBook` only: whether the account can download or play the title now. `unspecified` (the default, treated as available), `available` or `ended`. Report `ended` for a title the store keeps in the account's library but no longer lets it play, such as a membership title that left the catalog: the host keeps the holding, so the book stays in the library and its taste, but never queues a download of it and shows no Acquire button for it |
-| `coverUrl` | The absolute `https` URL of the store's cover image, about 500 pixels wide when the store offers sizes. The host keeps it, downloads the image through a media downloader only when a page is about to show it, and serves it from its own origin (see [How covers are served](../server/integrations.md#how-covers-are-served)). On a `ScanBook` it is what gives a scanned title its cover before anything is downloaded; send the same URL on every scan while the cover is the same, since a changed one is stored again. The host ignores a URL that is not absolute `https` |
+| `coverUrl` | The absolute `https` URL of the store's cover image, at least 500 pixels wide when the store offers sizes, in every answer: search rows and feeds too, not only details, since Discover shows a book from any of them as large as 500 pixels. The host keeps it, downloads the image through a media downloader only when a page is about to show it, and serves it from its own origin (see [How covers are served](../server/integrations.md#how-covers-are-served)). On a `ScanBook` it is what gives a scanned title its cover before anything is downloaded; send the same URL on every scan while the cover is the same, since a changed one is stored again. The host ignores a URL that is not absolute `https` |
 | `sampleUrl` | `CatalogHit` only: the absolute `https` URL of the store's public audio sample of this edition, when it publishes one. The host downloads it through a media downloader (`media = audio`) and cuts it into a book sample; a client never sees the URL (see [Book samples](../adr/book-samples.md)) |
 
 Every record names all three kinds. Each kind enum starts with

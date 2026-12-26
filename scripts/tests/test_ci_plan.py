@@ -402,7 +402,7 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(check_argv(p, "rust_test"), [[*NEXTEST_RUN, "--no-fail-fast", "-p", "bookclerk-cli"]])
         self.assertNotIn("--lib", sum(check_argv(p, "rust_test"), []))
         self.assertFalse(p.selected("doctest"))
-        self.assertFalse(p.selected("postgres"))
+        self.assertEqual(p.params("postgres")["steps"], ["cli_export"])
         self.assertFalse(p.selected("e2e"))
         self.assertEqual(p.params("release"), {"mode": "affected", "packages": ["bookclerk-cli"]})
         self.assertEqual(
@@ -437,7 +437,7 @@ class ScenarioTests(unittest.TestCase):
         for pkg in ("bookclerk-plugin-database-sqlite", "bookclerk-plugin-database-postgres", "bookclerk-jail", "bookclerk-workerd"):
             self.assertIn(pkg, build["packages"])
         self.assertIn("ensure_workerd", [x["kind"] for x in p.prereqs("rust_test")])
-        self.assertEqual(p.params("postgres")["steps"], ["rpc_like"])
+        self.assertEqual(p.params("postgres")["steps"], ["cli_export", "rpc_like"])
         self.assertTrue(p.selected("native_gateway"))
         self.assertFalse(p.selected("confinement"))
         self.assertEqual(p.params("release")["packages"], ["bookclerk-cli", "bookclerkd"])
@@ -927,10 +927,12 @@ class FullSuiteTests(unittest.TestCase):
         p = plan("scripts/model-packs/models.json")
         self.assertFalse(p.full_suite, p.reasons)
         self.assertIn("bookclerk-plugin-catalog", p.test_packages())
-        p = plan("crates/bookclerk-plugins/platform/ai-embedder/models.json")
-        self.assertFalse(p.full_suite, p.reasons)
-        self.assertIn("bookclerk-plugin-catalog", p.test_packages())
-        self.assertIn("bookclerk-plugin-host", p.test_packages())
+        for package in ("platform/ai-embedder", "optional/ai-transcriber"):
+            with self.subTest(package=package):
+                p = plan(f"crates/bookclerk-plugins/{package}/models.json")
+                self.assertFalse(p.full_suite, p.reasons)
+                self.assertIn("bookclerk-plugin-catalog", p.test_packages())
+                self.assertIn("bookclerk-plugin-host", p.test_packages())
 
     def test_mutation_testing_files_select_nothing(self) -> None:
         # Only the mutation testing workflow reads them; the plan job's
@@ -1005,7 +1007,7 @@ class FullSuiteTests(unittest.TestCase):
             check_argv(p, "rust_test"),
         )
         self.assertIn(
-            ["cargo", "build", "-p", "bookclerk-mp4", "-p", "bookclerk-plugin-ai-embedder", "--examples"],
+            ["cargo", "build", "-p", "bookclerk-mp4", "-p", "bookclerk-plugin-ai-embedder", "-p", "bookclerk-plugin-ai-transcriber", "--examples"],
             check_argv(p, "rust_test"),
         )
         self.assertIn(
@@ -1782,7 +1784,8 @@ class ExecutionTests(unittest.TestCase):
         out = job_outputs(art)
         self.assertEqual(out["mode"], "selective")
         self.assertEqual(out["job_check"], "true")
-        self.assertEqual(out["job_postgres"], "false")
+        # The CLI owns the PostgreSQL export step.
+        self.assertEqual(out["job_postgres"], "true")
         self.assertEqual(out["job_test"], "true")
         self.assertEqual(out["job_e2e"], "false")
         self.assertEqual(out["release_mode"], "affected")

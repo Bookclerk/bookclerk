@@ -203,6 +203,10 @@ impl From<PluginError> for bookclerk_integrations::IntegrationError {
                 message,
                 retry_after,
             },
+            PluginError::Unavailable {
+                message,
+                details: _,
+            } => bookclerk_integrations::IntegrationError::Unavailable(message),
             other => bookclerk_integrations::IntegrationError::message(other.to_string()),
         }
     }

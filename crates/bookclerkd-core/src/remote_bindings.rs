@@ -205,6 +205,9 @@ pub struct HostJobBindings {
     /// Store credentials for the job's accounts, from the owner's handed
     /// secrets; empty without the `secrets` binding.
     pub credentials: Vec<AccountCredential>,
+    /// The Widevine device service each handed account's owner allowed, by
+    /// account id ([`bookclerk_node_proto::WorkJob::cdm_services`]).
+    pub cdm_services: std::collections::BTreeMap<String, String>,
 }
 
 impl std::fmt::Debug for HostJobBindings {
@@ -337,6 +340,13 @@ pub fn host_job_bindings(
         version,
         open: prepared_open_from_resolved(config_payload, secrets_payload, config.revision),
         credentials,
+        cdm_services: ctx
+            .job
+            .job
+            .cdm_services
+            .iter()
+            .map(|grant| (grant.account_id.clone(), grant.service.clone()))
+            .collect(),
     })
 }
 

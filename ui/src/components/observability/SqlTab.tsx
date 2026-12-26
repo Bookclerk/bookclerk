@@ -14,7 +14,7 @@ const SQL_ROWS = 200;
  * SQL: a query of the reader's own over the range.
  *
  * @param props - `sql` ran last, and is in the address (empty for none);
- *   `suggestion` is what the box starts with then; `onRun` runs another;
+ *   `suggestion` is what the box starts with then (empty until it is known); `onRun` runs another;
  *   `active` is whether the tab shows.
  */
 export function SqlTab({
@@ -61,7 +61,9 @@ export function SqlTab({
         <p id="observability-sql-help" className="max-w-[75ch] text-ink/70">
           One <code>SELECT</code> over <code>logs</code>, <code>spans</code>, <code>metrics</code>,{" "}
           <code>data_points</code> or one dataset by its name, in the last {range.label}.{" "}
-          <code>attribute(attributes, &apos;key&apos;)</code> reads one attribute.
+          <code>attribute(attributes, &apos;key&apos;)</code> reads one attribute. Plugins are shown
+          by name here, but stored by key, so{" "}
+          <code>strpos(plugin, &apos;audible&apos;) &gt; 0</code> finds one.
         </p>
         <textarea
           aria-label="SQL"

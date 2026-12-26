@@ -105,6 +105,84 @@ async fn check_embedder(session: &PluginSession) {
     eprintln!("staged_plugins: embedder ran the tiny model in its jail");
 }
 
+/// The tiny speech model of the transcriber plugin's own tests, for the
+/// jailed run.
+#[path = "../../bookclerk-plugins/optional/ai-transcriber/tests/support/tiny_model.rs"]
+mod tiny_speech_model;
+
+/// Puts the tiny speech model where the staged `transcriber` guest looks
+/// for models: `models/` in its data directory.
+// Test helper: a failure here is the test failing.
+#[allow(clippy::expect_used)]
+fn install_tiny_speech_model(config: &Config, plugin: &bookclerk_plugin_host::DiscoveredPlugin) {
+    let models = bookclerk_plugin_host::plugin_data_dir(config, plugin)
+        .expect("transcriber data directory")
+        .join("models");
+    let _ = std::fs::remove_dir_all(&models);
+    tiny_speech_model::write_model(&models, "tiny", true);
+}
+
+/// The staged `transcriber` guest, inside its jail, lists the tiny speech
+/// model and transcribes test audio with it: the jail lets it read its
+/// model files and run both graphs. The plugin's own tests hold the text
+/// to the model's arithmetic; here the reply passes the host's checks and
+/// is the same on a second run.
+// Test helper: a failure here is the test failing.
+#[allow(clippy::expect_used)]
+async fn check_transcriber(session: &PluginSession) {
+    use bookclerk_plugin_sdk::ai::{check_models, check_run_output, pack_speech_samples};
+    use bookclerk_plugin_sdk::{AiInput, AiRunParams, AiSpeechToTextInput, AiTask};
+
+    let list = tokio::time::timeout(
+        STAGED_RPC_TIMEOUT,
+        session.ai(|stub| async move { stub.models().await }),
+    )
+    .await
+    .expect("transcriber models timed out")
+    .expect("transcriber models");
+    check_models(&list).expect("transcriber listing");
+    let model = list
+        .models
+        .iter()
+        .find(|model| model.model_id == "tiny")
+        .unwrap_or_else(|| panic!("transcriber must list the tiny model: {list:?}"))
+        .clone();
+    assert_eq!(model.task, AiTask::SpeechToText);
+    assert!(model.word_times);
+
+    let input = AiInput {
+        speech_to_text: AiSpeechToTextInput {
+            audio: pack_speech_samples(&tiny_speech_model::audio(3, 0)),
+            language: Some("en".to_owned()),
+            hints: Vec::new(),
+        },
+        ..AiInput::default()
+    };
+    let mut texts = Vec::new();
+    for _ in 0..2 {
+        let params = AiRunParams {
+            model: model.model_id.clone(),
+            input: input.clone(),
+        };
+        let reply = tokio::time::timeout(
+            STAGED_RPC_TIMEOUT,
+            session.ai(|stub| async move { stub.run(params).await }),
+        )
+        .await
+        .expect("transcriber run timed out")
+        .expect("transcriber run");
+        check_run_output(&model, &input, &reply).expect("transcriber reply");
+        let output = reply.output.speech_to_text;
+        assert_eq!(output.revision, model.revision);
+        assert!(output.text.starts_with("he he"), "{:?}", output.text);
+        let spoken: Vec<&str> = output.words.iter().map(|word| word.text.as_str()).collect();
+        assert_eq!(spoken.join(" "), output.text);
+        texts.push(output.text);
+    }
+    assert_eq!(texts[0], texts[1]);
+    eprintln!("staged_plugins: transcriber ran the tiny model in its jail");
+}
+
 fn artifacts_dir() -> Option<PathBuf> {
     std::env::var_os("BOOKCLERK_PLUGIN_ARTIFACTS").map(PathBuf::from)
 }
@@ -211,6 +289,9 @@ async fn staged_first_party_plugins_describe() {
         }
         if plugin.manifest.id == "embedder" {
             install_tiny_model(&config, plugin);
+        }
+        if plugin.manifest.id == "transcriber" {
+            install_tiny_speech_model(&config, plugin);
         }
         eprintln!(
             "staged_plugins: spawn {} ({})",
@@ -346,6 +427,9 @@ async fn staged_first_party_plugins_describe() {
 
         if plugin.manifest.id == "embedder" {
             check_embedder(&session).await;
+        }
+        if plugin.manifest.id == "transcriber" {
+            check_transcriber(&session).await;
         }
 
         // `[[databases]]` conformance: the registration the guest answers for
@@ -498,9 +582,11 @@ async fn staged_first_party_plugins_describe() {
 
         // A catalog-only storefront (no sign-in) publishes feeds and
         // refuses everything else, search included: it must name valid
-        // feeds and refuse search as unsupported rather than fail.
+        // feeds and refuse search as unsupported rather than fail. One whose
+        // titles are free to take also needs no sign-in, but does search.
         let catalog_only = session.has_entrypoint(Entrypoint::Storefront)
-            && desc.portal_auth_mode == bookclerk_plugin_abi::PortalAuthMode::None;
+            && desc.portal_auth_mode == bookclerk_plugin_abi::PortalAuthMode::None
+            && !desc.catalog.open_titles;
         if catalog_only {
             let listed = match tokio::time::timeout(
                 STAGED_RPC_TIMEOUT,

@@ -4479,6 +4479,15 @@ class CatalogCapabilities(TypedDict):
         wantedTitles: True when `listWantedTitles` answers: the store keeps a list of
             titles the account holder wants to read. The host asks only stores that
             declare it.
+        openTitles: True when every title the store lists is free to download and needs
+            no sign-in (public-domain recordings, a publisher's giveaways): the host
+            calls `fetchTitle` for it with empty `credentials`. The host lets a patron
+            add such a title to the library straight from its catalog record
+            (`catalogDetail`, so `detailByProductId` must be true too), and keeps it
+            under an account of its own making that holds no sign-in. Only valid with
+            `portalAuthMode = none`; the store then counts as one that sells, so its
+            titles are listed, priced (`priceCents = 0`) and shown on its feeds' shelves
+            like any store's.
     """
 
     detailByIsbn: bool
@@ -4495,6 +4504,7 @@ class CatalogCapabilities(TypedDict):
     personalMatch: PersonalMatch
     ratingScale: RatingScale
     wantedTitles: bool
+    openTitles: bool
 
 
 class RatingScale(TypedDict):
@@ -5429,9 +5439,13 @@ class FetchOptions(TypedDict):
         xheAac: Prefer xHE-AAC on the Widevine path when offered.
         widevineCdmPath: Local Widevine `.wvd` path granted to the guest. Omitted when
             absent (wire zero value).
-        widevineCdmProvider: Remote L3 CDM provider URL; empty means the classic
-            default, `off` disables remote provisioning. Omitted when absent (wire zero
-            value).
+        widevineCdmProvider: The outside service that may hand out a Widevine device
+            file for this account: `default` for the one the plugin knows, or the
+            service's URL. Sent only once the account's owner allowed that service.
+            Empty means they have not: send nothing to any service, and when the
+            download needs a file fail with `forbidden` and `details.reason =
+            "cdm_service_not_allowed"`; the host then asks the owner. `off` means the
+            operator turned it off. Omitted when absent (wire zero value).
         downloadCover: When true, download a cover image alongside audio.
         downloadPdf: When true, download a companion PDF when the store exposes one.
         coverSize: Cover image size request (`500`, `1215`, or `native`).

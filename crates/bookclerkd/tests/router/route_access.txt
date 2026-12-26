@@ -294,6 +294,7 @@ POST /api/playback/sessions OperatorOrPortal admit_clerk_token > require_operato
 POST /api/playback/sessions/{id}/close OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/playback/sessions/{id}/sync OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/playback/sessions/{id}/tracks/{index} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/plugins/names OperatorOrAdministrator require_operator_or_administrator_auth
 GET /api/plugins/{id}/consent Operator require_operator_auth
 POST /api/plugins/{id}/consent Operator require_operator_auth
 GET /api/plugins/{kind}/{id}/logo Operator require_operator_auth
@@ -315,6 +316,7 @@ POST /api/portal/sources/{source}/connections/{account_id}/pace Public -
 POST /api/portal/sources/{source}/connections/{account_id}/personal-sync Public -
 POST /api/portal/sources/{source}/connections/{account_id}/revoke Public -
 POST /api/portal/sources/{source}/connections/{account_id}/scan Public -
+POST /api/portal/sources/{source}/connections/{account_id}/widevine-device Public -
 GET /api/preferences OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 PATCH /api/preferences OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/queues OperatorOrAdministrator require_operator_or_administrator_auth
@@ -337,6 +339,7 @@ PATCH /api/stats/settings OperatorOrPortal admit_clerk_token > require_operator_
 GET /api/stats/taste OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/status OperatorOrAdministrator require_operator_or_administrator_auth
 GET /api/status/media OperatorOrAdministrator require_operator_or_administrator_auth
+POST /api/store-books/take OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/store-books/{store}/{product_id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/stores/{id}/icon OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/uploads OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth

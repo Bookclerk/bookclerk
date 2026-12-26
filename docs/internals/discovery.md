@@ -2629,7 +2629,7 @@ title is **not** in the household library.
   title-meta gap-fills from storefront `catalog_detail` (narrator, runtime,
   description, publisher, genres, abridged): the request carries the title's
   `store_editions` (at most 16), and the host asks each listing store that
-  declares `catalog.detailByProductId` (Audible, Chirp, Libro.fm, GraphicAudio) for its own
+  declares `catalog.detailByProductId` (Audible, Chirp, Libro.fm, GraphicAudio, LibriVox) for its own
   product (two at most), then the stores that declare `catalog.detailByIsbn`
   (Libro.fm) for the ISBN, three lookups and 3.5 s at most. No plugin id is
   named. The server caches each answer under the set of deployed metadata
@@ -2813,6 +2813,15 @@ Library current in the navigation.
   narration is held. A stored listing
   answers first; only a listing nothing has stored asks its store. A book
   outside the caller's scope is not found, like an unknown one.
+- **Free titles.** A store that declares `catalog.openTitles` (LibriVox)
+  gives its books away with no sign-in. For an edition of one, the page
+  offers **Add to library**, which is `POST /api/store-books/take`. The
+  host reads the title from the store again, holds it for free through the
+  patron's own account there, which it makes the first time, and queues its
+  acquire as a download the patron asked for. It needs the
+  `link_accounts` member control and follows the caller's scope. The store
+  list (`GET /api/portal/sources`) says which stores are open
+  (`open_titles`). See [Open stores](../plugins/abi.md#open-stores).
 - **Combined ratings.** `POST /api/discover/title-ratings` takes the
   title-meta body and answers one rating for each source: Audible by ASIN,
   every listing store, and the metadata providers by ASIN and ISBN, asked
@@ -2875,13 +2884,38 @@ stored.
   all, is counted apart). Cards link and price under the storefront id
   the listing's plugin is registered as, as on Discover; a listing priced
   in minor units with no store text keeps its price. An author page
-  lists the held books by title, then the others newest first, with the
-  series of their books (each with how many are held) and the narrators
-  they work with; a narrator page names the authors they read instead.
+  names the narrators they work with, then lists the series of their books
+  (as tiles, the ones the library holds most of first), the held books by
+  title and the others newest first; a narrator page names the authors they
+  read instead.
   Under the page, the [similar series and people](#similar-series-and-people)
   answer adds the genres and themes the books share, as buttons that keep
   only the books with one; until it comes, a narrator page offers the top
   three genres of the books not held.
+- **Languages.** A person page sets the books in languages the caller does
+  not read apart: `other_languages` names their works, one group a
+  language, most books first, and the web app lists each group under its
+  own heading after the caller's books, closed until it is pressed unless the
+  caller's own part is empty. The caller's languages come from
+  the rule the shelves use (`bookclerk_discover::subject_languages`): the
+  one chosen in Preferences (`__all__` groups nothing), else the ones in
+  their stored taste, else the ones their books show. A held work is judged
+  by its held recordings, a store card by the language it is sold in; a
+  work with a recording in one of the caller's languages, or in no known
+  one, is in no group. A work sold in several languages gets its card from
+  the listings in the caller's, here and on the work's own store page, so a
+  translation gives it neither title, cover nor price. A series stands with
+  the first part of the page that lists one of its books, and its tile
+  counts the books in that part's language.
+- **One card a work.** A person page lists works, not recordings:
+  `recordings` names each work's kinds of recording
+  ([tracks](#recording-tracks)), how many there are of each, whether
+  the library holds one and whether it is in a language the caller does not
+  read. The web app writes them on the work's card, so another form of a work
+  (an ebook is a `text` recording) adds words to a card and never a second
+  card. A recording neither held nor listed by a store is left out. A
+  translation the resolver could not tie to its original, as when only its
+  translated title is known, is a work of its own.
 - **Store text.** The description, image, store page and book count come
   from the fullest `store_entities` profile of the page's store ids. When
   none is listed, or the newest is more than seven days old, opening the

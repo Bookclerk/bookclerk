@@ -23,7 +23,14 @@ import {
   type Route,
   type WebSocketRoute,
 } from "@playwright/test";
-import { NOW_MS, SAMPLE_TRACE, answer, type Scenario, type Viewer } from "./app/fixtures.ts";
+import {
+  NOW_MS,
+  SAMPLE_TRACE,
+  answer,
+  folderKey,
+  type Scenario,
+  type Viewer,
+} from "./app/fixtures.ts";
 import { saveRecording, startRecording } from "./coverage.ts";
 import { documented, mismatches } from "./app/openapi.ts";
 import { APP_ORIGIN } from "./servers.ts";
@@ -171,6 +178,20 @@ const PAGES: AppPage[] = [
   { name: "library-narrators", viewer: "owner", path: "/library?browse=narrators" },
   { name: "series-page", viewer: "owner", path: "/series/ser-sherlock-holmes?from=library" },
   { name: "author-page", viewer: "owner", path: "/authors/ctb-h-g-wells" },
+  {
+    name: "author-page-languages",
+    viewer: "owner",
+    path: "/authors/ctb-arthur-conan-doyle",
+  },
+  {
+    name: "author-page-language-open",
+    viewer: "owner",
+    path: "/authors/ctb-arthur-conan-doyle",
+    prepare: async (page) => {
+      await page.getByRole("heading", { name: "In German" }).click();
+      await expect(page.getByText("Das Tal der Angst")).toBeVisible();
+    },
+  },
   { name: "narrator-page", viewer: "owner", path: "/narrators/ctb-theo-marsh" },
   { name: "wishlist", viewer: "owner", path: "/wishlist" },
   { name: "my-taste", viewer: "owner", path: "/taste" },
@@ -2311,8 +2332,9 @@ async function openSettled(
       await Promise.all(
         [...document.images].map((img) =>
           // A lazy cover past the edge of a sideways shelf, or far under the
-          // screen, never loads.
+          // screen or in a closed section, never loads.
           img.complete ||
+          !img.checkVisibility() ||
           img.getBoundingClientRect().left >= innerWidth ||
           img.getBoundingClientRect().top >= innerHeight
             ? null
@@ -2322,6 +2344,7 @@ async function openSettled(
     });
   };
   await steady();
+  await expectNoPluginKeys(page);
   expect(problems, "API requests the samples answer as the OpenAPI document says").toEqual([]);
   return { problems, steady };
 }
@@ -2355,6 +2378,26 @@ for (const p of PAGES) {
       await saveRecording(page, testInfo);
     });
   }
+}
+
+/**
+ * Checks that the page shows no plugin key: the samples load plugins from a
+ * folder, whose key is the path to it.
+ *
+ * @param page - The open page.
+ */
+async function expectNoPluginKeys(page: Page): Promise<void> {
+  const shown = await page.evaluate(() => {
+    const said = [...document.querySelectorAll("[title], [aria-label], [placeholder], [alt]")]
+      .flatMap((el) =>
+        ["title", "aria-label", "placeholder", "alt"].map((name) => el.getAttribute(name)),
+      )
+      .filter((text) => text !== null);
+    return [...document.body.innerText.split("\n"), ...said].filter((text) =>
+      /\b(?:path|platform|cargo|npm|pypi|registry):(?:file|https?|bookclerk)[:/]/.test(text),
+    );
+  });
+  expect(shown, "plugins go by their names, never by their keys").toEqual([]);
 }
 
 /**
@@ -4171,6 +4214,60 @@ test("a dramatised edition can be wished for beside a held narration", async ({ 
   await expect(button).toHaveCount(0);
 });
 
+/** Serves a store of free books, whose book 47 the library holds as `held` says. */
+async function serveFreeBook(page: Page, held: () => { work: boolean; recording: boolean }) {
+  const list = answer("owner", "GET", "/api/portal/sources")!.json as { sources: object[] };
+  const free = { ...list.sources[0], id: "free", name: "Free", auth: "none", open_titles: true };
+  await page.route("**/api/portal/sources?*", (route) =>
+    route.fulfill({ json: { sources: [...list.sources, free] } }),
+  );
+  const sample = answer("owner", "GET", "/api/store-books/echo/p-sign")!.json as { card: object };
+  const card = {
+    ...sample.card,
+    title: "Emma",
+    purchase_hints: [{ source: "free", product_id: "47", price_cents: 0, price_label: "Free" }],
+    store_editions: [{ source: "free", product_id: "47" }],
+  };
+  await page.route("**/api/store-books/free/47", (route) =>
+    route.fulfill({
+      json: {
+        held: held().work,
+        recording_held: held().recording,
+        card: { ...card, work_id: held().work ? "w-hound" : null },
+      },
+    }),
+  );
+}
+
+test("a free book is added to the library from its page", async ({ page }) => {
+  await serveSamples(page, "owner");
+  let held = false;
+  await serveFreeBook(page, () => ({ work: held, recording: held }));
+  let taken: object | null = null;
+  await page.route("**/api/store-books/take", (route) => {
+    taken = route.request().postDataJSON() as object;
+    held = true;
+    return route.fulfill({ json: { work_id: "w-hound", job_id: "acquire-1" } });
+  });
+  await page.goto(APP_ORIGIN + "/books/free/47");
+  const add = page.getByRole("button", { name: "Add to library" });
+  await expect(add).toBeVisible();
+  // The free book can still be wished for instead.
+  await expect(page.getByRole("button", { name: "Wishlist", exact: true })).toBeVisible();
+  await add.click();
+  await expect.poll(() => taken).toEqual({ store: "free", product_id: "47" });
+  // The page is now the library's record of it.
+  await expect(page.getByRole("button", { name: "Add to shelf" })).toBeVisible();
+  await expect(add).toHaveCount(0);
+});
+
+test("a free recording can be added beside another one the library has", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await serveFreeBook(page, () => ({ work: true, recording: false }));
+  await page.goto(APP_ORIGIN + "/books/free/47");
+  await expect(page.getByRole("button", { name: "Add to library" })).toBeVisible();
+});
+
 test("a book's address opens it, and its links go on from there", async ({ page }) => {
   await serveSamples(page, "owner");
   await page.goto(APP_ORIGIN + "/books/w-hound?from=library");
@@ -4435,7 +4532,10 @@ test("Activity repeats a failed download, answers a delivery and opens what fail
   await expect(page.getByText("Dismiss: delivery to discord")).toBeAttached();
   expect(sent).toEqual([
     ["/api/library/acquire", { titles: ["B0SAMPLE04"], force: false, pdf_only: false }],
-    ["/api/events/deliveries/evt-discord%3Adiscord/acknowledge", {}],
+    [
+      `/api/events/deliveries/${encodeURIComponent(`evt-discord:${folderKey("discord")}`)}/acknowledge`,
+      {},
+    ],
   ]);
 
   await expect(page.getByText("Cleared out old pictures", { exact: true })).toHaveCount(0);
@@ -4713,7 +4813,10 @@ test("Accounts sets an account's checks and connects a store with a password", a
   await expect(page.getByText(/^Echo Books is connected/)).toBeVisible();
   await expect(add.getByLabel("Echo Books password")).toHaveCount(0);
   expect(sent).toEqual([
-    ["/api/portal/sources/echo/connections/robin%40echo/scan", { enabled: false }],
+    [
+      `/api/portal/sources/${encodeURIComponent(folderKey("echo"))}/connections/robin%40echo/scan`,
+      { enabled: false },
+    ],
     ["/api/portal/sources/echo/login", { email: "robin@example.com", password: "sample" }],
   ]);
   expect(problems).toEqual([]);

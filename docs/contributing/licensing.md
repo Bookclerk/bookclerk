@@ -27,6 +27,7 @@ may be used. The reasons behind these choices are in
 | FFmpeg, which `bookclerk-libav` downloads and builds for tests on Linux only; no package holds it | LGPL-2.1-or-later |
 | The AAC encoder and decoder in the media worker, the `fdk-aac-rs` crates (Fraunhofer's FDK AAC library, ported to Rust), and the C library itself, which tests on Linux compare them with (`fdk-aac-sys`) | [Software License for The Fraunhofer FDK AAC Codec Library for Android](https://android.googlesource.com/platform/external/aac/+/refs/heads/main/NOTICE) |
 | The embedding models published as model packs (built from upstream files by `scripts/model_packs.py`, not in the repository): bekko-a8m | MIT |
+| The speech models published as model packs (the published files with a description added by `scripts/model_packs.py`, not in the repository): parakeet-tdt-v3, NVIDIA's Parakeet TDT 0.6b v3 | CC-BY-4.0 |
 
 The plugin SDKs and everything a third-party plugin built on them links
 are permissive so plugin authors can license their plugins however they

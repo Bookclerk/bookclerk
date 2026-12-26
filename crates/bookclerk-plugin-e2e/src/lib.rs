@@ -37,6 +37,7 @@ pub const OPTIONAL_PLUGINS: &[&str] = &[
     "libro",
     "chirp",
     "graphicaudio",
+    "librivox",
     "audiobookshelf",
     "s3",
     "r2",
@@ -63,6 +64,7 @@ pub const OPTIONAL_PLUGINS: &[&str] = &[
     "syslog",
     "gelf",
     "store",
+    "transcriber",
 ];
 
 /// Reference Echo guests staged under `$BOOKCLERK_PLUGIN_ARTIFACTS`.

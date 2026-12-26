@@ -702,7 +702,7 @@ get more than it declared.
 
 | Platform | Backend | File system | Syscalls | Network | Memory, CPU, processes |
 | --- | --- | --- | --- | --- | --- |
-| Linux | Landlock and seccomp-bpf | Allowlist, ABI-probed | Deny list | No IP sockets | cgroup v2, only when the spec sets limits (the media spec doesn't) |
+| Linux | Landlock and seccomp-bpf | Allowlist | Deny list | No sockets | cgroup v2, only when the spec sets limits (the media spec doesn't) |
 | macOS | Seatbelt (`sandbox_init`) | Deny-by-default SBPL profile | Not applicable | Denied in the profile | Not supported (file system and network only) |
 | Windows | AppContainer | At spawn only | Not applicable | No network capabilities | Job Object (media defaults: 2 GiB, 64 processes, CPU uncapped) |
 
@@ -884,7 +884,7 @@ Confining the store plugin's process covers the decryption parser, and
 everything else a store does. First-party stores ship only as plugins
 (native binaries, or workerd isolates like those of Chirp, Libro.fm and
 GraphicAudio), so one jail reaches
-Audible, Libro.fm, Chirp and GraphicAudio together. Hosts always run them as external plugin processes, never
+Audible, Libro.fm, Chirp, GraphicAudio and LibriVox together. Hosts always run them as external plugin processes, never
 inside `bookclerkd`, so decryption stays out of the host. With the default
 `plugins.isolation = "required"`, a store whose jail cannot be applied is
 not loaded at all. See [The guest jail](../internals/guest-jail.md#the-guest-jail).

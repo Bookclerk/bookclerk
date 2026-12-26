@@ -37,6 +37,26 @@ Other clients pick aws-lc-rs through their features:
   database guest has it. SeaORM's own `runtime-tokio-rustls` feature is left
   off because it selects sqlx's `ring` provider.
 
+## PostgreSQL
+
+`bookclerk_db_exec::pg_transport` decides how every PostgreSQL connection
+travels: TLS, except to loopback or when the URL says `sslmode=disable`. The database guest and
+`bookclerk export postgres` both build their sqlx options with it, and the
+host reads the address it grants the guest with the same code, so a URL
+means one thing everywhere. The rule itself is under
+[TLS](../server/database.md#tls) in the database page.
+
+- The guest cannot dial TCP. sqlx connects to a Unix socket in the guest,
+  which is spliced to the server through the socket gateway. TLS runs from
+  sqlx to the server through that splice, and the certificate is checked
+  against the server's own name, not the socket's.
+- The gateway refuses addresses on a local network unless the grant holds
+  them. The host adds the address the URL names or, when it names a host
+  such as a container, lets that one name resolve to a private address.
+- The guest cannot read the operator's `sslrootcert` file either. The host
+  reads it and puts the certificates (never a private key) in the URL it
+  hands over.
+
 ## Reusing connections
 
 A TLS handshake costs far more CPU than the request it opens: about

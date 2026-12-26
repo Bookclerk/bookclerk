@@ -28,6 +28,16 @@ B2_BUCKET = "bookclerk-catalog"
 name = "CLAIMS"
 class_name = "CatalogClaims"
 
+# Contribution intake (intake.ts, migrations/): registered keys and what is
+# known about contributed fingerprints before they are folded into the
+# bucket. The database is created with the catalog's account; until its id
+# stands here the binding is left out and the contribution routes answer 503.
+# [[d1_databases]]
+# binding = "INTAKE"
+# database_name = "bookclerk-catalog-intake"
+# database_id = "<set when the database is created>"
+# migrations_dir = "migrations"
+
 # No log line per request: the address, the caller's IP and the time of a
 # lookup are kept nowhere (docs/adr/global-catalog.md#sign-in).
 [observability]

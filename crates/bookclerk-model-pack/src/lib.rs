@@ -24,6 +24,7 @@
 
 mod manifest;
 mod rows;
+mod speech;
 
 pub use manifest::{
     file_matches, reader_matches, Element, GraphSpec, LanguageTag, PackFile, PackFileName,
@@ -34,6 +35,76 @@ pub use rows::{
     encode_rows, RowIndex, RowPlace, BLOCK_BYTES, MAX_ROWS, MAX_ROW_BYTES, ROWS_HEADER_BYTES,
     ROWS_MAGIC,
 };
+pub use speech::{
+    FeatureSpec, ModelKind, SpeechArchitecture, SpeechManifest, TdtDecoderSpec, TdtEncoderSpec,
+    MAX_DURATIONS, MAX_DURATION_FRAMES, MAX_ENCODER_STRIDE, MAX_FFT_SAMPLES, MAX_MEL_BINS,
+    MAX_PIECE_BYTES, MAX_SPEECH_AUDIO_MS, MAX_SPEECH_LANGUAGES, MAX_STATE_LAYERS,
+    MAX_SYMBOLS_PER_FRAME, MAX_VOCABULARY_PIECES, MAX_WIDTH, SPEECH_FORMAT,
+};
+
+/// A `model.json` of either kind: what the host needs to know to download
+/// a model, whichever plugin runs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelDescription {
+    /// A text-embedding model.
+    Embedding(Box<PackManifest>),
+    /// A speech-to-text model.
+    Speech(Box<SpeechManifest>),
+}
+
+/// The field that tells the two kinds of description apart.
+#[derive(serde::Deserialize)]
+struct KindProbe {
+    /// `kind` of the description; absent for an embedding model.
+    #[serde(default)]
+    kind: Option<ModelKind>,
+}
+
+impl ModelDescription {
+    /// Reads and checks a `model.json` of either kind.
+    ///
+    /// A description with `"kind": "speech"` is read as a
+    /// [`SpeechManifest`], one without the field as a [`PackManifest`].
+    ///
+    /// # Arguments
+    ///
+    /// * `bytes` - The file's content.
+    ///
+    /// # Errors
+    ///
+    /// What the reader of that kind reports.
+    pub fn parse(bytes: &[u8]) -> Result<Self, PackError> {
+        if bytes.len() > MAX_MANIFEST_BYTES {
+            return Err(PackError::ManifestTooLarge);
+        }
+        let probe: KindProbe = serde_json::from_slice(bytes)
+            .map_err(|err| PackError::ManifestSyntax(err.to_string()))?;
+        match probe.kind {
+            Some(ModelKind::Speech) => {
+                SpeechManifest::parse(bytes).map(|manifest| Self::Speech(Box::new(manifest)))
+            }
+            None => PackManifest::parse(bytes).map(|manifest| Self::Embedding(Box::new(manifest))),
+        }
+    }
+
+    /// The model id the description gives.
+    #[must_use]
+    pub fn model_id(&self) -> &str {
+        match self {
+            Self::Embedding(manifest) => &manifest.model_id,
+            Self::Speech(manifest) => &manifest.model_id,
+        }
+    }
+
+    /// Every file the description lists, each name once.
+    #[must_use]
+    pub fn files(&self) -> Vec<&PackFile> {
+        match self {
+            Self::Embedding(manifest) => manifest.files().collect(),
+            Self::Speech(manifest) => manifest.files().collect(),
+        }
+    }
+}
 
 /// Why a model directory's file was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -128,6 +199,47 @@ mod tests {
     /// A tag for tests.
     fn tag(text: &str) -> LanguageTag {
         LanguageTag::try_from(text.to_owned()).expect("tag")
+    }
+
+    #[test]
+    fn a_description_is_read_as_the_kind_it_names() {
+        let speech = include_bytes!("../../../fuzz/corpus/model_pack/speech.json");
+        let embedding = include_bytes!("../../../fuzz/corpus/model_pack/description.json");
+        // The seeds start with the fuzz target's selector byte.
+        let (speech, embedding) = (&speech[1..], &embedding[1..]);
+
+        let ModelDescription::Speech(read) = ModelDescription::parse(speech).expect("reads") else {
+            panic!("a speech model read as another kind");
+        };
+        assert_eq!(*read, SpeechManifest::parse(speech).expect("reads"));
+        let description = ModelDescription::Speech(read);
+        assert_eq!(description.model_id(), "parakeet-tdt-v3");
+        let names: Vec<&str> = description
+            .files()
+            .iter()
+            .map(|file| file.file.as_str())
+            .collect();
+        assert_eq!(names, ["encoder.onnx", "decoder.onnx"]);
+
+        let description = ModelDescription::parse(embedding).expect("reads");
+        assert!(matches!(description, ModelDescription::Embedding(_)));
+        assert_eq!(description.model_id(), "bekko-a8m");
+        assert_eq!(description.files().len(), 4);
+
+        // Neither reader takes the other kind, and a kind this build does
+        // not know is not read as an embedding model.
+        assert!(PackManifest::parse(speech).is_err());
+        assert!(SpeechManifest::parse(embedding).is_err());
+        let text = std::str::from_utf8(speech).expect("utf-8");
+        let unknown = text.replace("\"speech\"", "\"vision\"");
+        assert!(matches!(
+            ModelDescription::parse(unknown.as_bytes()),
+            Err(PackError::ManifestSyntax(_))
+        ));
+        assert_eq!(
+            ModelDescription::parse(&vec![b' '; MAX_MANIFEST_BYTES + 1]),
+            Err(PackError::ManifestTooLarge)
+        );
     }
 
     #[test]

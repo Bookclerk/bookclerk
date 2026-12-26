@@ -7,6 +7,13 @@
 
 import type { ObservabilityAnswer, ObservabilityCell } from "@/lib/api";
 import dashboards from "@/lib/observability-dashboards.json";
+import {
+  NO_PLUGIN_NAMES,
+  pluginsNamed,
+  encodedFolder,
+  shortNameEndings,
+  type PluginNames,
+} from "@/lib/pluginNames";
 
 /** One of the store's tables. */
 export type ObservabilitySignal = "logs" | "spans" | "metrics" | "data_points";
@@ -227,14 +234,61 @@ function storedNumber(field: string, value: number): number {
 }
 
 /**
- * One filter as an SQL condition.
+ * A filter on the plugin as an SQL condition: it finds the records whose
+ * plugin the page shows by that name, whatever they refer to it by.
+ *
+ * @param column - The plugin column.
+ * @param op - How it compares.
+ * @param raw - The name, or what the store keeps; not empty.
+ * @param names - The plugins' names.
+ * @returns The condition, or `null` for a comparison of numbers.
+ */
+function pluginSql(column: string, op: FilterOp, raw: string, names: PluginNames): string | null {
+  const listed = (references: string[]) =>
+    `${column} IN (${[...new Set(references)].map(sqlLiteral).join(", ")})`;
+  const named = pluginsNamed(raw, names, op !== "contains");
+  switch (op) {
+    case "is":
+    case "is not": {
+      const { packaged, folders, except } = shortNameEndings(raw, names);
+      const endsIn = (ending: string) => `ends_with(lower(${column}), ${sqlLiteral(ending)})`;
+      const inFolder = folders.length
+        ? ` OR (strpos(${column}, '#') = 0 AND (${folders.map(endsIn).join(" OR ")}))`
+        : "";
+      const ends = `${endsIn(packaged)}${inFolder}`;
+      const unnamed = except.length ? `((${ends}) AND NOT ${listed(except)})` : ends;
+      const found = `(${listed([raw, ...named])} OR ${unnamed})`;
+      return op === "is" ? found : `(${column} IS NULL OR NOT ${found})`;
+    }
+    case "contains": {
+      // A folder's name is encoded in its key.
+      const parts = [...new Set([raw, encodedFolder(raw)])].map(
+        (part) => `strpos(${column}, ${sqlLiteral(part)}) > 0`,
+      );
+      if (named.length) parts.push(listed(named));
+      return parts.length > 1 ? `(${parts.join(" OR ")})` : (parts[0] ?? null);
+    }
+    case "at least":
+    case "at most":
+      return null;
+  }
+}
+
+/**
+ * One filter as an SQL condition. The store keeps a plugin's key where the
+ * page shows its name, so a filter on the plugin finds either.
  *
  * @param signal - The table.
  * @param filter - The filter.
+ * @param names - The plugins' names.
  * @returns The condition, or `null` when the filter is incomplete or its
  *   value is not a number where one is needed.
  */
-export function filterSql(signal: ObservabilitySignal, filter: Filter): string | null {
+export function filterSql(
+  signal: ObservabilitySignal,
+  filter: Filter,
+  names: PluginNames = NO_PLUGIN_NAMES,
+): string | null {
   const column = fieldSql(signal, filter.field);
   if (column === null) return null;
   const raw = filter.value.trim();
@@ -257,6 +311,7 @@ export function filterSql(signal: ObservabilitySignal, filter: Filter): string |
     }
   }
   if (raw === "" && filter.op === "contains") return null;
+  if (filter.field === "plugin" && raw !== "") return pluginSql(column, filter.op, raw, names);
   switch (filter.op) {
     case "is":
       return `${column} = ${sqlLiteral(raw)}`;
@@ -338,11 +393,12 @@ export function timeColumn(signal: ObservabilitySignal): string {
  * The `WHERE` clause of a builder's filters.
  *
  * @param state - The builder.
+ * @param names - The plugins' names.
  * @returns ` WHERE …`, or empty text when nothing filters.
  */
-function whereSql(state: BuilderState): string {
+function whereSql(state: BuilderState, names: PluginNames): string {
   const conditions = state.filters
-    .map((filter) => filterSql(state.signal, filter))
+    .map((filter) => filterSql(state.signal, filter, names))
     .filter((sql): sql is string => sql !== null);
   if (state.signal === "data_points" && state.dataset !== null)
     conditions.unshift(`dataset = ${sqlLiteral(state.dataset)}`);
@@ -399,15 +455,20 @@ function measureSql(state: BuilderState): string {
  *
  * @param state - The builder.
  * @param range - The range read, which sets the bucket width.
+ * @param names - The plugins' names, for a filter on one.
  * @returns SQL answering `bucket`, `series` and `value`.
  */
-export function chartSql(state: BuilderState, range: TimeRange): string {
+export function chartSql(
+  state: BuilderState,
+  range: TimeRange,
+  names: PluginNames = NO_PLUGIN_NAMES,
+): string {
   const time = timeColumn(state.signal);
   const group = state.groupBy ? fieldSql(state.signal, state.groupBy) : null;
   const series = group ? `coalesce(CAST(${group} AS VARCHAR), '(none)')` : "'all'";
   return (
     `SELECT date_bin(INTERVAL ${sqlLiteral(range.bucket)}, ${time}) AS bucket, ${series} AS series, ` +
-    `${measureSql(state)} AS value FROM ${state.signal}${whereSql(state)} ` +
+    `${measureSql(state)} AS value FROM ${state.signal}${whereSql(state, names)} ` +
     "GROUP BY bucket, series ORDER BY bucket, series"
   );
 }
@@ -431,11 +492,12 @@ const LIST_COLUMNS: Record<ObservabilitySignal, string> = {
  * The query that lists the builder's newest matching records.
  *
  * @param state - The builder.
+ * @param names - The plugins' names, for a filter on one.
  * @returns SQL answering the table's main columns, newest first.
  */
-export function listSql(state: BuilderState): string {
+export function listSql(state: BuilderState, names: PluginNames = NO_PLUGIN_NAMES): string {
   const time = timeColumn(state.signal);
-  return `SELECT ${LIST_COLUMNS[state.signal]} FROM ${state.signal}${whereSql(state)} ORDER BY ${time} DESC`;
+  return `SELECT ${LIST_COLUMNS[state.signal]} FROM ${state.signal}${whereSql(state, names)} ORDER BY ${time} DESC`;
 }
 
 /** The query that lists the datasets with points in a range, by name. */
@@ -849,8 +911,10 @@ export interface TraceSpan {
   parent: string | null;
   /** What the span did. */
   name: string;
-  /** The service and plugin it ran in. */
-  where: string;
+  /** The service it ran in. */
+  service: string;
+  /** The plugin it ran in, as the store refers to it. */
+  plugin: string;
   /** `ok`, `error` or unset. */
   status: string;
   /** Its status message, if any. */
@@ -927,7 +991,8 @@ export function layoutTrace(answer: ObservabilityAnswer): TraceLayout {
         // the `root:` keys never clash with them).
         parent: parent?.startsWith("root:") ? null : parent,
         name: text("name") || "(unnamed)",
-        where: [text("service"), text("plugin")].filter(Boolean).join(" · "),
+        service: text("service"),
+        plugin: text("plugin"),
         status: text("status_code"),
         message: text("status_message"),
         depth,

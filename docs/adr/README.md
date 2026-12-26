@@ -138,6 +138,8 @@ a later change supersedes one, its **Status** says so.
   books, downloads and holdings and asks for downloads through
   `env.LIBRARY`, and searches the stores and reads recommendations through
   `env.DISCOVER`.
+- [Open stores](open-stores.md): a store whose titles are free needs no
+  accounts, and a patron adds them one at a time.
 - [Sealed values](sealed-values.md): a sealed secret opens only in the row
   it was stored in, and older formats are refused.
 - [Plugin host values](plugin-host-values.md): a plugin reads host
@@ -177,6 +179,9 @@ a later change supersedes one, its **Status** says so.
 - [Sign-in relay](sign-in-relay.md): one registered OAuth redirect at
   `link.<DOMAIN>` relays a provider's callback to the library that started
   the sign-in, by redirect or sealed for an unreachable library to fetch.
+- [What the Linux jail needs from the kernel](linux-jail-kernels.md): an
+  allow-list of socket families, the minimum kernel, and why there is no
+  network namespace.
 
 ## Adding a record
 

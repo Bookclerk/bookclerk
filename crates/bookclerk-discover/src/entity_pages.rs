@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 
 use crate::error::Result;
 use crate::pool::candidate_from_listing;
-use crate::recommend::{listed_card, upsert_recommendation};
+use crate::recommend::{listed_card, upsert_recommendation, ShelfLanguages};
 use crate::Recommendation;
 
 /// The marketplace a listing without one is linked in.
@@ -38,6 +38,11 @@ const DEFAULT_REGION: &str = "us";
 ///   link.
 /// * `now` - The time prices are judged against: an offer older than a day
 ///   is left off, as on Discover.
+/// * `languages` - The reader's languages, when the card should be of a
+///   recording they can follow: a work sold in one of them (or with a
+///   listing that names no language) is shown by those listings alone, so
+///   a translation gives the card neither its title, cover nor price. A
+///   work sold only in other languages is shown by all its listings.
 ///
 /// # Returns
 ///
@@ -51,9 +56,10 @@ pub async fn work_cards(
     work_ids: &[String],
     storefront_of: &HashMap<String, String>,
     now: DateTime<Utc>,
+    languages: Option<&ShelfLanguages>,
 ) -> Result<BTreeMap<String, Recommendation>> {
     let by_work = library.pool_listings_of_works(work_ids).await?;
-    listing_cards(library, by_work, storefront_of, now).await
+    cards_in(library, by_work, storefront_of, now, languages).await
 }
 
 /// The store cards of works from chosen pool listings, one per work.
@@ -80,6 +86,22 @@ pub async fn listing_cards(
     storefront_of: &HashMap<String, String>,
     now: DateTime<Utc>,
 ) -> Result<BTreeMap<String, Recommendation>> {
+    cards_in(library, by_work, storefront_of, now, None).await
+}
+
+/// [`listing_cards`], each work's from its listings in `languages` when it
+/// has any (see [`work_cards`]).
+///
+/// # Errors
+///
+/// Returns the library read error.
+async fn cards_in(
+    library: &LibraryStore,
+    by_work: BTreeMap<String, Vec<String>>,
+    storefront_of: &HashMap<String, String>,
+    now: DateTime<Utc>,
+    languages: Option<&ShelfLanguages>,
+) -> Result<BTreeMap<String, Recommendation>> {
     let ids: Vec<String> = by_work.values().flatten().cloned().collect();
     let listings: HashMap<String, CatalogListingRecord> = library
         .catalog_listings(&ids)
@@ -90,10 +112,21 @@ pub async fn listing_cards(
     let mut out = BTreeMap::new();
     for (work, listing_ids) in by_work {
         let mut cards: HashMap<String, Recommendation> = HashMap::new();
-        for id in &listing_ids {
-            let Some(listing) = listings.get(id) else {
-                continue;
+        let mut of_work: Vec<&CatalogListingRecord> = listing_ids
+            .iter()
+            .filter_map(|id| listings.get(id))
+            .collect();
+        if let Some(languages) = languages {
+            let theirs = |l: &CatalogListingRecord| {
+                languages
+                    .other_language(l.detail.language.as_deref())
+                    .is_none()
             };
+            if of_work.iter().any(|l| theirs(l)) {
+                of_work.retain(|l| theirs(l));
+            }
+        }
+        for listing in of_work {
             let region = if listing.marketplace.is_empty() {
                 DEFAULT_REGION
             } else {
@@ -200,10 +233,7 @@ pub async fn store_product_card(
     }
     let answer = tokio::time::timeout(PRODUCT_LOOKUP_TIMEOUT, store.catalog_detail(product_id));
     match answer.await {
-        Ok(Ok(Some(hit))) => {
-            let candidate = crate::candidates::hit_to_candidate(store.id(), hit);
-            Some(listed_card(candidate, region))
-        }
+        Ok(Ok(Some(hit))) => Some(catalog_hit_card(store.id(), hit, region)),
         Ok(Ok(None)) => None,
         Ok(Err(err)) => {
             tracing::debug!(source = %store.id(), error = %err, "store product lookup failed");
@@ -214,6 +244,26 @@ pub async fn store_product_card(
             None
         }
     }
+}
+
+/// The card of a product as its store described it.
+///
+/// # Arguments
+///
+/// * `store_id` - The storefront's id.
+/// * `hit` - The store's catalog record.
+/// * `region` - Marketplace the card's store link is for (`us`, `uk`, …).
+///
+/// # Returns
+///
+/// The card, with no score and no work id.
+#[must_use]
+pub fn catalog_hit_card(
+    store_id: &str,
+    hit: bookclerk_source::CatalogHit,
+    region: &str,
+) -> Recommendation {
+    listed_card(crate::candidates::hit_to_candidate(store_id, hit), region)
 }
 
 /// What the books a patron is missing from a series cost together.

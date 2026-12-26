@@ -339,7 +339,7 @@ impl SourceScope {
 
     /// Seal and store an arbitrary secret kind under this plugin's provider.
     ///
-    /// Used for Widevine CDMs (`secret_kind::WIDEVINE`) and similar. Provider is
+    /// For secrets kept beside an account's sign-in. Provider is
     /// always this plugin key.
     ///
     /// # Errors

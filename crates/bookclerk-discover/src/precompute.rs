@@ -683,6 +683,50 @@ pub async fn load_subject_taste(
     Ok(taste)
 }
 
+/// The languages `subject` reads in: the one they chose in Preferences,
+/// else the ones their shelves were last built for, else what their books
+/// say.
+///
+/// The same rule as the shelves' (`reader_languages`).
+/// The stored taste answers whatever its age, so a page does not read the
+/// whole library; only a subject with no stored taste has theirs loaded.
+///
+/// # Arguments
+///
+/// * `library` - Library store.
+/// * `subject` - Whose languages to tell.
+/// * `opts` - As for [`load_subject_taste`].
+///
+/// # Errors
+///
+/// Returns the library read error.
+pub async fn subject_languages(
+    library: &LibraryStore,
+    subject: &DiscoverSubject,
+    opts: &RecommendOptions,
+) -> Result<crate::recommend::ShelfLanguages> {
+    let preferences = library.get_user_preferences(&subject.key()).await?;
+    let chosen = crate::recommend::ShelfLanguages::of_preference(
+        preferences.and_then(|p| p.discover_language).as_deref(),
+    );
+    if let Some(chosen) = chosen {
+        return Ok(chosen);
+    }
+    let stored = library
+        .get_discover_taste(subject)
+        .await?
+        .and_then(|row| StoredTaste::decode(&row.taste_json));
+    if let Some(stored) = stored {
+        return Ok(stored.languages);
+    }
+    let taste = gather_subject_taste(library, subject, opts).await?;
+    Ok(crate::recommend::reader_languages(
+        &taste.books,
+        &taste.weights,
+        &taste.listening,
+    ))
+}
+
 /// The books, listening and wishes of [`load_subject_taste`], without the
 /// subject's preferences.
 ///
@@ -2551,12 +2595,13 @@ async fn read_feed_hits(
     // Position of the next entry in the feed's answer, over every page.
     let mut position = 0u32;
     let mut cursor = String::new();
-    // A catalog-only storefront sells nothing, so none of its entries is an
+    // A storefront that sells nothing (no sign-in, no open titles) only
+    // publishes lists, so none of its entries is an
     // audiobook a patron can buy there: its audio entries are work
     // recommendations too, and the edition lookups find the audiobooks
     // other stores sell (an audiobook chart from a store Bookclerk cannot
     // buy from).
-    let sells = source.portal_auth_mode().connects_accounts();
+    let sells = source.sells_titles();
     for page in 0..max_pages.min(FEED_MAX_PAGES) {
         if page > 0 {
             if let Some(allowance) = allowance {

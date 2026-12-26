@@ -138,6 +138,9 @@ fn lower_canonical_to_postgres_helpers_with(
 }
 
 /// Rewrites SQLite `?` placeholders to Postgres `$1`…`$n` (code spans only).
+///
+/// A `$` or a digit can continue a name, so a placeholder written against a
+/// word (`LIKE?`) gets a space: Postgres would read `LIKE$1` as one name.
 fn rewrite_placeholders_postgres(sql: &str) -> String {
     let mut n = 0u32;
     let mut out = String::with_capacity(sql.len() + 16);
@@ -151,9 +154,16 @@ fn rewrite_placeholders_postgres(sql: &str) -> String {
         let ch = sql[i..].chars().next().unwrap_or('\0');
         if ch == '?' {
             n += 1;
+            let glues = |c: char| c.is_alphanumeric() || c == '_' || c == '$' || !c.is_ascii();
+            if out.ends_with(glues) {
+                out.push(' ');
+            }
             out.push('$');
             out.push_str(&n.to_string());
             i += 1;
+            if sql[i..].starts_with(glues) {
+                out.push(' ');
+            }
         } else {
             out.push(ch);
             i += ch.len_utf8();
@@ -2442,6 +2452,13 @@ mod tests {
         typecheck_execute_request_proofs, DbPlanStatementKind, DbResultSelection, DbValue,
         ExecuteRequest, SqlType, SqlTypeEnv, TypedDbStatement,
     };
+
+    #[test]
+    fn a_placeholder_against_a_word_stays_a_placeholder() {
+        let pg = |sql| lower_canonical_sql(DatabaseBackend::Postgres, sql);
+        assert_eq!(pg("SELECT?t WHERE?=?"), "SELECT $1 t WHERE $2=$3");
+        assert_eq!(pg("SELECT (?),? LIMIT ?"), "SELECT ($1),$2 LIMIT $3");
+    }
 
     #[test]
     fn a_line_comment_ending_an_argument_keeps_its_newline() {

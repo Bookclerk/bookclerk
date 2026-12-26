@@ -19,6 +19,7 @@
 //! `id = "sqlite"` does not receive platform defaults. `receipt.json` is
 //! metadata; it cannot manufacture platform authority.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::path::{Component, Path};
 use std::str::FromStr;
@@ -226,6 +227,40 @@ pub fn is_first_party_database_adapter(key: &PluginKey) -> bool {
 #[must_use]
 pub fn is_first_party_destination(key: &PluginKey) -> bool {
     first_party_named(key, FIRST_PARTY_DESTINATIONS)
+}
+
+/// Host-controlled first-party model plugins that are not platform
+/// packages (`transcriber`).
+///
+/// The host downloads the models these packages pin with its own network.
+/// That requires this exact package on `platform:` or the canonical
+/// crates.io `cargo:` index **and** a verified artifact; the host also
+/// checks that the package names [`FIRST_PARTY_MODEL_REGISTRY`]. A
+/// third-party tree that merely reuses the alias never matches.
+pub const FIRST_PARTY_MODEL_PLUGINS: &[PlatformArtifact] = &[PlatformArtifact {
+    package_name: "bookclerk-plugin-ai-transcriber",
+    manifest_id: "transcriber",
+    allowed_entrypoints: &["ai"],
+    allowed_bindings: &["config"],
+    network: PlatformNetwork::Denied,
+}];
+
+/// Registry host and repository prefix first-party model packs are
+/// published under. A first-party model plugin outside the platform set
+/// has its models downloaded only from here (or the node's mirror of it).
+pub const FIRST_PARTY_MODEL_REGISTRY: &str = "ghcr.io/bookclerk/models";
+
+/// The first-party model plugin `key` names, when it is one of
+/// [`FIRST_PARTY_MODEL_PLUGINS`] on a first-party scheme.
+///
+/// Callers that download for the plugin must also require verified
+/// provenance and the returned alias on the discovered plugin.
+#[must_use]
+pub fn first_party_model_plugin(key: &PluginKey) -> Option<&'static PlatformArtifact> {
+    FIRST_PARTY_MODEL_PLUGINS
+        .iter()
+        .find(|artifact| artifact.package_name == key.package())
+        .filter(|_| first_party_named(key, FIRST_PARTY_MODEL_PLUGINS))
 }
 
 /// Provenance scheme in a canonical [`PluginKey`].
@@ -579,6 +614,55 @@ fn parsed_package(canonical: &str) -> Option<String> {
     }
 }
 
+/// What a plugin key calls its plugin when nothing else names it: the package,
+/// or the last folder of a `path:` key. A folder's own path is never part of
+/// it.
+///
+/// Reads any text, since stored rows also hold plugin ids and keys written by
+/// older versions.
+///
+/// # Arguments
+///
+/// * `reference` - A canonical plugin key, or anything else.
+///
+/// # Returns
+///
+/// The short name; `reference` itself when it is not a plugin key.
+#[must_use]
+pub fn plugin_key_short_name(reference: &str) -> Cow<'_, str> {
+    let Some((scheme, rest)) = reference.trim().split_once(':') else {
+        return Cow::Borrowed(reference);
+    };
+    let Some(scheme) = ProvenanceScheme::parse(scheme) else {
+        return Cow::Borrowed(reference);
+    };
+    let (source, package) = rest.split_once('#').unwrap_or((rest, ""));
+    if !package.is_empty() {
+        return Cow::Borrowed(package);
+    }
+    let last = source
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default();
+    // `path:file:///` has no folder to name.
+    if last.is_empty() || last.ends_with(':') {
+        return Cow::Borrowed("plugin");
+    }
+    match scheme {
+        // The folder is written as a file address, with its spaces encoded.
+        // It may be another system's, so it is not read as a path of this one.
+        ProvenanceScheme::Path => percent_encoding::percent_decode_str(last)
+            .decode_utf8()
+            .unwrap_or(Cow::Borrowed(last)),
+        ProvenanceScheme::Cargo
+        | ProvenanceScheme::Npm
+        | ProvenanceScheme::Pypi
+        | ProvenanceScheme::Registry
+        | ProvenanceScheme::Platform => Cow::Borrowed(last),
+    }
+}
+
 /// Splits `rest` on the single `#` into `(index_url, package)`.
 fn split_index_package<'a>(s: &'a str, expected: &str) -> Result<(&'a str, &'a str)> {
     let (index, package) = s
@@ -782,6 +866,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_short_name_never_holds_a_folder() {
+        for (key, name) in [
+            ("path:file:///opt/bookclerk/plugins/audible", "audible"),
+            ("path:file:///home/me/my%20plugins/an%20echo/", "an echo"),
+            ("path:file:///C:/plugins/shop%231", "shop#1"),
+            ("path:file:///srv/50%", "50%"),
+            ("path:/srv/libro#libro", "libro"),
+            ("path:file:///", "plugin"),
+            ("platform:bookclerk/discord-bot", "discord-bot"),
+            ("npm:https://registry.npmjs.org/#@me/shop", "@me/shop"),
+            ("registry:file:///srv/index.json#me/shop", "me/shop"),
+            ("audible", "audible"),
+            ("host:discover", "host:discover"),
+            ("local:discord", "local:discord"),
+        ] {
+            assert_eq!(plugin_key_short_name(key), name, "{key}");
+        }
+    }
+
+    #[test]
     fn platform_keys_are_stable_and_distinct_from_path() {
         let sqlite = PluginKey::platform("bookclerk-plugin-database-sqlite", "sqlite").unwrap();
         assert_eq!(
@@ -949,6 +1053,40 @@ mod tests {
             PackageCoordinate::parse("cargo:bookclerk-plugin-destination-local@1.0.0").unwrap();
         let squatted = PluginKey::from_coordinate(&crates_io, "local").unwrap();
         assert!(!is_first_party_destination(&squatted));
+    }
+
+    #[test]
+    fn first_party_model_plugin_requires_exact_package_not_alias() {
+        let cargo =
+            PackageCoordinate::parse("cargo:bookclerk-plugin-ai-transcriber@0.1.0").unwrap();
+        let key = PluginKey::from_coordinate(&cargo, "transcriber").unwrap();
+        let artifact = first_party_model_plugin(&key).expect("the published package");
+        assert_eq!(artifact.manifest_id, "transcriber");
+        assert_eq!(artifact.allowed_entrypoints, ["ai"]);
+        let platform =
+            PluginKey::platform("bookclerk-plugin-ai-transcriber", "transcriber").unwrap();
+        assert!(first_party_model_plugin(&platform).is_some());
+        assert!(FIRST_PARTY_MODEL_REGISTRY.starts_with("ghcr.io/"));
+
+        // The platform embedder is not in this table, and neither is a
+        // tree, another registry's package or another index's of the name.
+        let embedder = PluginKey::platform("bookclerk-plugin-ai-embedder", "embedder").unwrap();
+        assert!(first_party_model_plugin(&embedder).is_none());
+        let path =
+            PluginKey::from_install_path(Path::new("/tmp/transcriber"), "transcriber").unwrap();
+        assert!(first_party_model_plugin(&path).is_none());
+        let npm = PackageCoordinate::parse("npm:bookclerk-plugin-ai-transcriber@1.0.0").unwrap();
+        let npm_key = PluginKey::from_coordinate(&npm, "transcriber").unwrap();
+        assert!(first_party_model_plugin(&npm_key).is_none());
+        let other_index = PackageCoordinate {
+            source: RegistrySource::Cargo {
+                registry_url: "https://packages.example/evil/".into(),
+            },
+            name: "bookclerk-plugin-ai-transcriber".into(),
+            version: "1.0.0".into(),
+        };
+        let evil = PluginKey::from_coordinate(&other_index, "transcriber").unwrap();
+        assert!(first_party_model_plugin(&evil).is_none());
     }
 
     #[test]
