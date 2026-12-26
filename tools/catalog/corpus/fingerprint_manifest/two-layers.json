@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "sequence": 5,
+  "layers": [
+    { "name": "l00000003", "printsSize": 48211, "prints": 120, "bits": 1, "shards": [90412, 0] },
+    {
+      "name": "l00000004",
+      "printsSize": 9120,
+      "prints": 7,
+      "bits": 2,
+      "shards": [1200, 0, 977, 4096]
+    }
+  ]
+}

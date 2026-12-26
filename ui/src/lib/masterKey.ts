@@ -5,7 +5,8 @@
  * A key kept in the OS keychain is not in any file a backup picks up. The
  * desktop window's first run asks its operator to save a recovery copy, or
  * skip it after a warning, and Settings → Address and safety reminds them until
- * one is saved. All three routes are operator-only.
+ * one is saved. All three routes are operator-only, and the daemon makes the
+ * copy only for a caller on the computer that holds the key.
  */
 
 import { ApiError } from "@/lib/api";
@@ -22,6 +23,12 @@ export type MasterKeyStore = "file" | "password_file" | "keychain" | "systemd_cr
 /** What the operator recorded about a recovery copy of the key in use. */
 export type RecoveryCopyAnswer = "unrecorded" | "saved" | "skipped";
 
+/**
+ * What a recovery copy needs beside the operator's sign-in: nothing, the
+ * auth password that wraps the key, or to be on the computer that holds it.
+ */
+export type RecoveryCopyNeeds = "nothing" | "auth_password" | "this_computer";
+
 /** `GET /api/config/master-key`. */
 export interface MasterKeyStatus {
   /** Where the key lives. */
@@ -32,6 +39,8 @@ export interface MasterKeyStatus {
   recorded_at?: string;
   /** Whether to remind the operator: keychain key, no copy saved. */
   needs_recovery_copy: boolean;
+  /** What the daemon wants before it answers this caller a copy. */
+  recovery_copy_needs: RecoveryCopyNeeds;
 }
 
 /**

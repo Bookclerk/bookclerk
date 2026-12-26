@@ -9,6 +9,7 @@ use bookclerkd::embedded::{
     LiveRefusal, Navigation, MAIN_WINDOW_LABEL,
 };
 use tauri::ipc::Channel;
+use tauri::webview::PageLoadEvent;
 use tauri::{
     AppHandle, Manager as _, RunEvent, State, Url, Webview, WebviewUrl, WebviewWindowBuilder,
     WindowEvent,
@@ -473,6 +474,7 @@ pub fn run() -> anyhow::Result<()> {
 fn open_window(app: &AppHandle, visible: bool) -> anyhow::Result<()> {
     let start = Url::parse(&format!("{APP_ORIGIN}/"))?;
     let host = Arc::clone(&app.state::<Arc<EmbeddedHost>>());
+    let shows = Arc::clone(&host);
     let handle = app.clone();
     WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::CustomProtocol(start))
         .title("Bookclerk")
@@ -488,6 +490,13 @@ fn open_window(app: &AppHandle, visible: bool) -> anyhow::Result<()> {
             Navigation::Refuse => {
                 tracing::info!(url = %url, "window refused to navigate away from the app");
                 false
+            }
+        })
+        // Called with `Started` once the new page has replaced the last one
+        // and before it runs, on every platform's webview.
+        .on_page_load(move |_, load| {
+            if load.event() == PageLoadEvent::Started {
+                shows.page_shown(load.url().as_str());
             }
         })
         .build()?;
