@@ -2637,7 +2637,7 @@ title is **not** in the household library.
   title-meta gap-fills from storefront `catalog_detail` (narrator, runtime,
   description, publisher, genres, abridged): the request carries the title's
   `store_editions` (at most 16), and the host asks each listing store that
-  declares `catalog.detailByProductId` (Audible, Chirp, Libro.fm, GraphicAudio) for its own
+  declares `catalog.detailByProductId` (Audible, Chirp, Libro.fm, GraphicAudio, LibriVox) for its own
   product (two at most), then the stores that declare `catalog.detailByIsbn`
   (Libro.fm) for the ISBN, three lookups and 3.5 s at most. No plugin id is
   named. The server caches each answer under the set of deployed metadata
@@ -2821,6 +2821,15 @@ Library current in the navigation.
   narration is held. A stored listing
   answers first; only a listing nothing has stored asks its store. A book
   outside the caller's scope is not found, like an unknown one.
+- **Free titles.** A store that declares `catalog.openTitles` (LibriVox)
+  gives its books away with no sign-in. For an edition of one, the page
+  offers **Add to library**, which is `POST /api/store-books/take`. The
+  host reads the title from the store again, holds it for free through the
+  patron's own account there, which it makes the first time, and queues its
+  acquire as a download the patron asked for. It needs the
+  `link_accounts` member control and follows the caller's scope. The store
+  list (`GET /api/portal/sources`) says which stores are open
+  (`open_titles`). See [Open stores](../plugins/abi.md#open-stores).
 - **Combined ratings.** `POST /api/discover/title-ratings` takes the
   title-meta body and answers one rating for each source: Audible by ASIN,
   every listing store, and the metadata providers by ASIN and ISBN, asked

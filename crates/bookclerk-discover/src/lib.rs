@@ -87,7 +87,8 @@ pub use embed::{
     NARRATIVE_WEIGHT, OLD_SPACE_MAX_AGE, TEXT_VECTOR_MAX_AGE,
 };
 pub use entity_pages::{
-    listing_cards, missing_price, recording_card, store_product_card, work_cards, MissingPrice,
+    catalog_hit_card, listing_cards, missing_price, recording_card, store_product_card, work_cards,
+    MissingPrice,
 };
 pub use error::DiscoverError;
 pub use genre_concepts::{genre_concepts_json, genre_concepts_of_text, GenreConcept, GenreFacet};

@@ -1,7 +1,9 @@
 # ADR: Transcripts come from an optional plugin through a speech-to-text task
 
-- **Status:** Accepted; the `speechToText` task is built, the plugin, the
-  job and what they feed are not yet
+- **Status:** Accepted; the `speechToText` task and the `transcriber`
+  plugin with its Parakeet pack are built
+  ([Speech model packs](../internals/speech-model-packs.md)), the job and
+  what it feeds are not yet
 - **Date:** 2026-12-25
 - **Related:** [Models run in plugins](ai-models.md), which this adds a
   task to, [The embedder in Rust](rust-embedder.md),

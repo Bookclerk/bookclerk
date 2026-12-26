@@ -1,0 +1,99 @@
+api_version = 3
+id = "librivox"
+name = "LibriVox"
+description = "Adds LibriVox's free public domain audiobooks: search them and add them to your library, with no account."
+version = "0.1.0"
+logo = "https://www.google.com/s2/favicons?domain=librivox.org&sz=128"
+runtime = "workerd"
+entrypoints = ["storefront"]
+credentials = "shareable"
+
+[workerd]
+compatibility_date = "2026-08-01"
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 30000
+subrequests = 2000
+
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+[[modules]]
+name = "catalog.js"
+path = "catalog.js"
+type = "js"
+
+[[modules]]
+name = "fetch.js"
+path = "fetch.js"
+type = "js"
+
+[[modules]]
+name = "client.js"
+path = "client.js"
+type = "js"
+
+[[modules]]
+name = "records.js"
+path = "records.js"
+type = "js"
+
+[[modules]]
+name = "books.js"
+path = "books.js"
+type = "js"
+
+[[modules]]
+name = "archive.js"
+path = "archive.js"
+type = "js"
+
+[[modules]]
+name = "parse.js"
+path = "parse.js"
+type = "js"
+
+[vars]
+
+[[settings]]
+key = "quality"
+label = "Audio quality"
+type = "enum"
+default = "128"
+description = "Which MP3 files to download. A recording that has only one of them is downloaded as it is."
+
+[[settings.values]]
+id = "128"
+label = "Standard (128 kbps)"
+
+[[settings.values]]
+id = "64"
+label = "Smaller files (64 kbps)"
+
+[secrets]
+
+[media]
+works = ["book"]
+lists = ["audio"]
+fetches = ["audio"]
+
+[source_ids]
+editions = ["librivox"]
+
+[acquire]
+downloads_per_day = 50
+min_gap_seconds = 60
+cooldown_seconds = 3600
+
+[capabilities.network]
+mode = "outbound"
+domains = [
+    "librivox.org",
+    "archive.org",
+    "*.archive.org",
+]

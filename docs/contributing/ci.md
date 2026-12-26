@@ -1490,10 +1490,10 @@ These run outside `CI Gate`:
 - **ABS Integration** (`.github/workflows/abs-integration.yml`) tests the
   `audiobookshelf` plugin against a real Audiobookshelf server (see below).
 - **Model packs** (`.github/workflows/model-packs.yml`) builds the
-  embedding models, checks them against the published ones and, on `main`,
+  embedding and speech models, checks them against the published ones and, on `main`,
   publishes them (see [Model packs](packaging.md#model-packs)). A pull
   request runs it only when it changes the builder, the pack layout, the
-  tokenizer or the `embedder` plugin, and skips drafts. It keeps the pinned
+  tokenizer or the `embedder` or `transcriber` plugin, and skips drafts. It keeps the pinned
   upstream model files in the Actions cache, keyed by their pins, so an
   unchanged model is not downloaded again, and reuses the pack `main` built
   while the build recipe is unchanged, so only a change to the recipe
