@@ -313,7 +313,10 @@ export async function answerOffers(
   const joined = new Map<string, string[]>();
   // The asks to write, one per digest however many offers name it.
   const asks = new Map<string, Offer>();
-  const answers = offers.map((offer): OfferAnswer => {
+  // Offers answered from what was read before the write, to confirm after
+  // it: by index, the subjects a held print was to join.
+  const joining = new Map<number, string[]>();
+  const answers = offers.map((offer, index): OfferAnswer => {
     const subjects = offerSubjects(offer);
     const { open, mine } = openSubjects(known, keyId, offer.digest, subjects);
     if (held.has(offer.digest) && (open.length > 0 || mine > 0)) {
@@ -327,6 +330,7 @@ export async function answerOffers(
         note(known, subject, offer.digest, keyId);
         writes.push(witnessStatement(db, subject, offer.digest, keyId, offer.durationMs, now));
       }
+      joining.set(index, subjects);
       return "counted";
     }
     let pending = asked.get(offer.digest);
@@ -343,7 +347,12 @@ export async function answerOffers(
     writes.push(
       db
         .prepare(
-          "INSERT OR REPLACE INTO fingerprint_asks (key_id, digest, hashes, duration_ms, subjects, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+          // The cap is a condition of the write, as the witness caps are:
+          // two requests of one key may each have read room for a new ask.
+          `INSERT OR REPLACE INTO fingerprint_asks (key_id, digest, hashes, duration_ms, subjects, expires_at)
+           SELECT ?1, ?2, ?3, ?4, ?5, ?6
+           WHERE EXISTS (SELECT 1 FROM fingerprint_asks WHERE key_id = ?1 AND digest = ?2)
+              OR (SELECT COUNT(*) FROM fingerprint_asks WHERE key_id = ?1) < ?7`,
         )
         .bind(
           keyId,
@@ -352,9 +361,32 @@ export async function answerOffers(
           offer.durationMs,
           JSON.stringify([...(asked.get(digest) ?? [])]),
           now + ASK_SECONDS,
+          MAX_OPEN_ASKS,
         ),
     );
   if (writes.length > 0) await db.batch(writes);
+  // An answer says what the write did, not what was read before it.
+  if (joining.size > 0) {
+    const after = await witnessed(db, [...joining.values()].flat());
+    for (const [index, subjects] of joining) {
+      const digest = (offers[index] as Offer).digest;
+      if (!subjects.some((subject) => after.get(subject)?.get(digest)?.has(keyId) === true))
+        answers[index] = "full";
+    }
+  }
+  if (asks.size > 0) {
+    const open = new Set(
+      (
+        await db
+          .prepare("SELECT digest FROM fingerprint_asks WHERE key_id = ?")
+          .bind(keyId)
+          .all<{ digest: string }>()
+      ).results.map((row) => row.digest),
+    );
+    offers.forEach((offer, index) => {
+      if (answers[index] === "send" && !open.has(offer.digest)) answers[index] = "later";
+    });
+  }
   for (const [digest, into] of joined) {
     const load = async (): Promise<Uint32Array | undefined> => {
       const bytes = await bucket.get(inboxKey(digest));

@@ -138,6 +138,32 @@ async function rows(db: D1Database, sql: string): Promise<Record<string, unknown
   return (await db.prepare(sql).all<Record<string, unknown>>()).results;
 }
 
+/**
+ * A database that runs something else just before its next batch of
+ * writes, as a request that overlaps this one would.
+ *
+ * @param db - The intake database.
+ * @param first - What lands before the batch, once.
+ * @returns The database to hand the request that loses the race.
+ */
+function before(db: D1Database, first: () => Promise<unknown>): D1Database {
+  let ran = false;
+  return new Proxy(db, {
+    get(target, property) {
+      if (property === "batch")
+        return async (statements: D1PreparedStatement[]) => {
+          if (!ran) {
+            ran = true;
+            await first();
+          }
+          return target.batch(statements);
+        };
+      const value: unknown = Reflect.get(target, property);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
 describe("intake store", () => {
   let db: D1Database;
   beforeEach(async () => {
@@ -461,6 +487,51 @@ describe("intake store", () => {
       ["counted", "counted"],
     );
     assert.deepEqual(await rows(db, "SELECT same FROM fingerprint_comparisons"), [{ same: 1 }]);
+  });
+
+  it("answers from what the write did when another request got there first", async () => {
+    const bucket = memoryBucket();
+    const prints = await Promise.all([80, 81, 82, 83, 84].map((s) => randomPrint(s)));
+    const keys = ["a", "b", "c", "d", "e"];
+    // Five held prints: three under one book, two under two others.
+    for (let i = 0; i < 5; i++) {
+      const print = prints[i] as TestPrint;
+      const book = i < 3 ? "950" : `95${i}`;
+      await answerOffers(db, bucket, keys[i] as string, [offerOf(print, book)], NOW);
+      await takePrint(db, bucket, keys[i] as string, print.digest, print.body, print.hashes, NOW);
+    }
+    const [fourth, fifth] = [prints[3] as TestPrint, prints[4] as TestPrint];
+    // Both read one free place under the book; the other request writes first.
+    const filled = before(db, () => answerOffers(db, bucket, "e", [offerOf(fifth, "950")], NOW));
+    assert.deepEqual(await answerOffers(filled, bucket, "d", [offerOf(fourth, "950")], NOW), [
+      "full",
+    ]);
+    assert.deepEqual(
+      await rows(
+        db,
+        "SELECT 1 FROM fingerprint_witnesses WHERE key_id = 'd' AND subject LIKE '%:950#%'",
+      ),
+      [],
+    );
+
+    // A key one ask short of its cap, asked twice at once for new prints.
+    await db.batch(
+      Array.from({ length: MAX_OPEN_ASKS - 1 }, (_, i) =>
+        db
+          .prepare(
+            "INSERT INTO fingerprint_asks (key_id, digest, hashes, duration_ms, subjects, expires_at) VALUES ('z', ?, 300, 37143, '[]', ?)",
+          )
+          .bind(`filler-${i}`, NOW + ASK_SECONDS),
+      ),
+    );
+    const one = await randomPrint(85);
+    const two = await randomPrint(86);
+    const taken = before(db, () => answerOffers(db, bucket, "z", [offerOf(one, "960")], NOW));
+    assert.deepEqual(await answerOffers(taken, bucket, "z", [offerOf(two, "961")], NOW), ["later"]);
+    assert.equal(
+      (await rows(db, "SELECT 1 FROM fingerprint_asks WHERE key_id = 'z'")).length,
+      MAX_OPEN_ASKS,
+    );
   });
 
   it("answers each offer of a batch, also when they repeat", async () => {
