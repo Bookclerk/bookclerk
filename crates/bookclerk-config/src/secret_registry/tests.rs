@@ -241,7 +241,11 @@ fn large_temporary_values_share_a_byte_budget() {
 fn a_sealed_row_keeps_its_current_and_previous_plaintext() {
     alone(|| {
         for token in ["token-one", "token-two", "token-three", "token-three"] {
-            register_sealed_secret("row", format!(r#"{{"access_token":"{token}"}}"#).as_bytes());
+            register_sealed_secret(
+                "row",
+                SealedContent::Credential,
+                format!(r#"{{"access_token":"{token}"}}"#).as_bytes(),
+            );
         }
         sweep_after(SEALED_LINGER * 2);
         assert!(!contains_registered_secret("token-one"));
@@ -263,7 +267,11 @@ fn a_sealed_row_keeps_its_current_and_previous_plaintext() {
 fn rows_nobody_retires_stay_bounded() {
     alone(|| {
         for n in 0..=MAX_SEALED_ROWS {
-            register_sealed_secret(&format!("row {n}"), format!("row-secret-{n:06}").as_bytes());
+            register_sealed_secret(
+                &format!("row {n}"),
+                SealedContent::Setting,
+                format!("row-secret-{n:06}").as_bytes(),
+            );
         }
         sweep_after(SEALED_LINGER * 2);
         with_registry(|registry| assert_eq!(registry.sealed.len(), MAX_SEALED_ROWS));
@@ -275,8 +283,8 @@ fn rows_nobody_retires_stay_bounded() {
 #[test]
 fn two_rows_with_one_secret_are_counted() {
     alone(|| {
-        register_sealed_secret("a", b"shared-secret");
-        register_sealed_secret("b", b"shared-secret");
+        register_sealed_secret("a", SealedContent::Setting, b"shared-secret");
+        register_sealed_secret("b", SealedContent::Setting, b"shared-secret");
         // A caller that forgets its own registration takes neither away.
         unregister_secret("shared-secret");
         retire_sealed_secrets(|row| row == "a");
@@ -288,9 +296,28 @@ fn two_rows_with_one_secret_are_counted() {
     });
 }
 
+/// The secrets of a store's credential.
+fn of_credential(value: &[u8]) -> Vec<String> {
+    secret_values(value, SealedContent::Credential)
+}
+
+#[test]
+fn everything_in_a_secret_setting_is_scrubbed() {
+    alone(|| {
+        let setting = r#"{"value":"correct horse battery staple","region":"us-east-1"}"#;
+        register_sealed_secret("row", SealedContent::Setting, setting.as_bytes());
+        assert_eq!(redact_str(&format!("got {setting}")), "got [REDACTED]");
+        assert_eq!(
+            redact_str("got correct horse battery staple"),
+            "got [REDACTED]"
+        );
+        assert_eq!(redact_str("in us-east-1"), "in us-east-1");
+    });
+}
+
 #[test]
 fn a_credential_registers_its_secrets_and_not_its_labels() {
-    let values = credential_values(
+    let values = of_credential(
         br#"{"access_token":"tok-7f3a","email":"reader@example.com","marketplace":"amazon.com",
             "expires_at":"2026-12-25T00:00:00Z","device":{"serial":"a1b2c3d4e5f6a7b8c9d0"},
             "cookies":[{"value":"plain-words","n":5}],"note":"two words","ok":true,
@@ -311,16 +338,16 @@ fn a_credential_registers_its_secrets_and_not_its_labels() {
 
 #[test]
 fn other_plaintexts_are_one_secret() {
-    assert_eq!(credential_values(b"plain-secret"), ["plain-secret"]);
-    assert_eq!(credential_values(b"12345678"), ["12345678"]);
+    assert_eq!(of_credential(b"plain-secret"), ["plain-secret"]);
+    assert_eq!(of_credential(b"12345678"), ["12345678"]);
     assert_eq!(
-        credential_values(b"\"in quotes\""),
+        of_credential(b"\"in quotes\""),
         ["\"in quotes\"", "in quotes"]
     );
     // Bytes that are not text: hex in both cases, base64 in both alphabets.
     assert_eq!(
-        credential_values(&[0xfb, 0xff, 0xfe, 0x01]),
+        of_credential(&[0xfb, 0xff, 0xfe, 0x01]),
         ["+//+AQ", "-__-AQ", "FBFFFE01", "fbfffe01"]
     );
-    assert!(credential_values(b"").is_empty());
+    assert!(of_credential(b"").is_empty());
 }

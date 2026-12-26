@@ -285,7 +285,19 @@ fn redaction_row(key: &SecretCacheKey) -> String {
 /// unseal passes here, so no caller can hold a stored credential that logs
 /// would show.
 fn register_plaintext(key: &SecretCacheKey, plaintext: &[u8]) {
-    bookclerk_config::register_sealed_secret(&redaction_row(key), plaintext);
+    use bookclerk_config::SealedContent;
+    let content = match key.kind.as_str() {
+        secret_kind::SOURCE_AUTH
+        | secret_kind::WIDEVINE
+        | secret_kind::LIBRARY_LINK
+        | secret_kind::LIBRARY_JOIN
+        | secret_kind::CLERK_CARD
+        | secret_kind::PATRON_CARD
+        | secret_kind::WINDOW_SESSION => SealedContent::Credential,
+        // Settings, keys and codes, and any kind not named here.
+        _ => SealedContent::Setting,
+    };
+    bookclerk_config::register_sealed_secret(&redaction_row(key), content, plaintext);
 }
 
 /// Drop every cached plaintext unseal.
@@ -686,6 +698,20 @@ mod tests {
         let sealed = seal("first-login-7f3a9c", "s3-registry");
         assert!(bookclerk_config::contains_registered_secret(
             "guest said first-login-7f3a9c"
+        ));
+
+        // A plugin's secret setting is secret whatever it looks like.
+        build_sealed_record(
+            br#"{"value":"correct horse battery staple"}"#,
+            secret_kind::PLUGIN_INSTANCE,
+            "echo",
+            secret_account_type::PLUGIN_INSTANCE,
+            "s3-registry",
+            "token",
+        )
+        .unwrap();
+        assert!(bookclerk_config::contains_registered_secret(
+            "guest said correct horse battery staple"
         ));
 
         // Another process's row, which only an unseal can register here.

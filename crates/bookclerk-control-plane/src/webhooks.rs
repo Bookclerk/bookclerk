@@ -255,6 +255,7 @@ pub async fn webhook_url_token(
     let plain = unseal_with_dek(&sealed, &nonce, &dek)?;
     bookclerk_config::register_sealed_secret(
         &format!("webhook\u{1f}{}\u{1f}{name}", instance_id.as_str()),
+        bookclerk_config::SealedContent::Setting,
         &plain,
     );
     let text = String::from_utf8(plain).map_err(|_| corrupt("token"))?;

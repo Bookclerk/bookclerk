@@ -497,7 +497,7 @@ pub fn register_temporary_secret(value: impl AsRef<str>) {
 /// [`register_temporary_secret`] does. In a JSON credential, the strings
 /// count that are under a secret's name or aren't plainly words.
 pub fn register_secret_bytes(value: &[u8]) {
-    let values = credential_values(value);
+    let values = secret_values(value, SealedContent::Credential);
     if values.is_empty() {
         return;
     }
@@ -618,6 +618,18 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| text.to_owned())
 }
 
+/// What a sealed row holds, which decides how much of it is secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SealedContent {
+    /// A sign-in as a store or another library gave it, whose JSON describes
+    /// the account beside its tokens; those labels must stay readable.
+    Credential,
+    /// A value somebody declared secret, such as a plugin's secret setting:
+    /// all of it, and when it is JSON each string in it that is not under a
+    /// descriptive name, even an ordinary word.
+    Setting,
+}
+
 /// Registers the plaintext of one sealed row while the row exists.
 ///
 /// Called where rows are sealed and unsealed, so no caller has to remember
@@ -627,15 +639,16 @@ fn percent_decode(text: &str) -> String {
 /// # Arguments
 ///
 /// * `row` - What identifies the row in its table.
-/// * `plaintext` - The unsealed bytes, read as [`register_secret_bytes`] does.
-pub fn register_sealed_secret(row: &str, plaintext: &[u8]) {
+/// * `content` - What the row holds.
+/// * `plaintext` - The unsealed bytes.
+pub fn register_sealed_secret(row: &str, content: SealedContent, plaintext: &[u8]) {
     let mut hasher = DefaultHasher::new();
     hasher.write(plaintext);
     let fingerprint = hasher.finish();
     if reading(|registry| registry.is_current(row, fingerprint)) {
         return;
     }
-    let values = credential_values(plaintext)
+    let values = secret_values(plaintext, content)
         .into_iter()
         .map(Arc::from)
         .collect();
@@ -711,21 +724,29 @@ pub(crate) fn clear_registered_secrets() {
     with_registry(|registry| *registry = Registry::new());
 }
 
-/// The secret texts in a credential.
+/// The secret texts in `value`.
 ///
 /// A JSON object or array gives the strings in it that are secret: those
 /// under a sensitive name ([`is_sensitive_field`]) at any depth, and any
-/// other that isn't plainly words, an address or a link. Names that describe an account, a store or a
-/// time (`email`, `marketplace`, `expires_at`) are never taken from a
-/// credential, since registering `amazon.com` would blank every line about
-/// that store. Any other text is one secret. Bytes that are not text give
+/// other that isn't plainly words, an address or a link. Names that describe
+/// an account, a store or a time (`email`, `marketplace`, `expires_at`) are
+/// never taken, since registering `amazon.com` would blank every line about
+/// that store. A [`SealedContent::Setting`] also gives its words, and the
+/// whole text. Any other text is one secret. Bytes that are not text give
 /// their hex and base64 forms, the ways a log could show them.
-fn credential_values(value: &[u8]) -> Vec<String> {
+fn secret_values(value: &[u8], content: SealedContent) -> Vec<String> {
+    let declared_secret = match content {
+        SealedContent::Credential => false,
+        SealedContent::Setting => true,
+    };
     let mut out = BTreeSet::new();
     match std::str::from_utf8(value) {
         Ok(text) => match serde_json::from_str::<serde_json::Value>(text) {
             Ok(document @ (serde_json::Value::Object(_) | serde_json::Value::Array(_))) => {
-                collect_secret_strings(&document, false, &mut out);
+                collect_secret_strings(&document, declared_secret, &mut out);
+                if declared_secret {
+                    out.insert(text.to_owned());
+                }
             }
             Ok(serde_json::Value::String(inner)) => {
                 out.extend([text.to_owned(), inner]);
