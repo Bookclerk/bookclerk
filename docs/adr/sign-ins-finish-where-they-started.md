@@ -63,11 +63,13 @@ nothing.
    `Sec-Fetch-Mode` and `Sec-Fetch-Dest`, or by `Accept` where a browser
    sends neither (plain `http` on a network address). None of them can be
    shown as a page.
-7. **A handed-over address says whose account it connects.** The one-use
-   path a clerk opens shows the library's own page first, naming the store
-   and the person, with a link that goes on. Opening it gives that browser
-   the cookie. The desktop app's address leads on at once, since only its
-   own computer reaches it.
+7. **The first page says whose account it connects.** Every sign-in starts
+   at the library's own page, which names the plugin
+   ([Store sign-in from apps](store-sign-in-from-apps.md), point 7). It also
+   names the person whose account the sign-in connects, and says to close the
+   tab if that is somebody else. Opening the one-use address of a clerk or the
+   desktop app gives that browser the cookie; without it, or the session of
+   the person who started it, the page is refused too.
 
 ## Consequences
 

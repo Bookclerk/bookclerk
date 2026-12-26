@@ -1,7 +1,7 @@
 # ADR: Store sign-in from an app goes through the system browser
 
-- **Status:** Accepted; what the one-use path of point 3 shows, and who may
-  open a sign-in's pages, are superseded by
+- **Status:** Accepted; who may open a sign-in's pages, and what the page of
+  point 7 says about the person, are decided in
   [Sign-ins finish where they started](sign-ins-finish-where-they-started.md)
 - **Date:** 2026-12-22
 
