@@ -244,7 +244,7 @@ async fn a_large_burst_is_one_notice() {
     assert_eq!(few[0].0.title, "New book: Tidy  name");
     assert_eq!(few[0].0.link_path, Some(format!("/books/{id}")));
     assert_eq!(few[0].1, [id]);
-    let many = notices(&vec![&work; 12], Some(7), "e1");
+    let many = notices(&[&work; 12], Some(7), "e1");
     assert_eq!(many.len(), 1);
     assert_eq!(many[0].0.title, "12 new books");
     assert!(many[0].0.text.ends_with("\nand 2 more"));
