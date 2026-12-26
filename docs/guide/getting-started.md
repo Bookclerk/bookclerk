@@ -22,7 +22,8 @@ cargo dev --optional
 plugins for Audible, Libro.fm, Chirp and GraphicAudio.
 
 The first build takes a while. When it finishes, Bookclerk keeps running in
-that terminal, and your library is at <http://localhost:8787>.
+that terminal. Open [your library](http://localhost:8787) in a browser on the
+same computer, at `http://localhost:8787`.
 
 Your library, settings and downloads live in the `BookclerkFiles` folder
 inside the checkout. To run Bookclerk as a service, with Docker or on
