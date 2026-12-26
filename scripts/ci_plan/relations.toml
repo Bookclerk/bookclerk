@@ -1233,6 +1233,11 @@ reference = "ui/dist"
 reason = "desktop runtime layout (runtime/ui/dist) and the staging copy of the built SPA; tests build the layout in a temp dir"
 
 [[reviewed]]
+package = "bookclerk-dev"
+reference = "assets/brand/png/mark/bookclerk-mark-256.png"
+reason = "icon the Windows package stages for its notifications; no test reads it, and desktop-packages.yml checks the installed copy"
+
+[[reviewed]]
 package = "bookclerkd"
 reference = "assets/logo.png"
 reason = "runtime lookup relative to ui/dist, not a repository path"
