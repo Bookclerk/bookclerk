@@ -61,10 +61,19 @@ paths = [
 ]
 
 # Files outside a package directory read by that package's tests.
-# The OpenAPI route-coverage test scans the portal's route sources.
+# The OpenAPI tests scan the route sources of the portal and of the daemon's
+# other crates.
 [[test_input]]
 package = "bookclerkd"
-paths = ["crates/bookclerk-integrations/src/portal/**"]
+paths = [
+    "crates/bookclerk-integrations/src/portal/**",
+    "crates/bookclerkd-auth/src/**",
+    "crates/bookclerkd-core/src/**",
+    "crates/bookclerkd-link/src/**",
+    "crates/bookclerkd-media/src/**",
+    "crates/bookclerkd-node/src/**",
+    "crates/bookclerkd-works/src/**",
+]
 
 # The store's tests run the web app's built-in observability dashboards.
 [[test_input]]
