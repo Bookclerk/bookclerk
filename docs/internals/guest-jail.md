@@ -200,7 +200,7 @@ refuses. The rest of that directory stays closed, and a native guest's jail
 gets none of it.
 
 A jailed process may signal the processes of its own jail and no other
-(Landlock's signal scope on Linux from ABI 6, `target same-sandbox` on
+(Landlock's signal scope on Linux 6.12 and later, `target same-sandbox` on
 macOS). That is how a front door ends its `workerd` when the host dies without
 cleaning up: the inherited link closes, the launcher kills its child and exits,
 and a native guest exits on its own closed link. On Windows the session's
@@ -217,6 +217,51 @@ carries name directories outside every jail, so a guest reaching for a temp file
 the ordinary way would fail on a permission error unrelated to anything it was
 denied. `XDG_RUNTIME_DIR` is dropped for the same reason and has no per-guest
 equivalent to point at.
+
+### Sockets on Linux
+
+Seccomp allows a jail only the address families its policy names, so a
+family nobody listed (vsock, netlink, raw packets) is refused:
+
+| Jail | May create |
+| --- | --- |
+| Native guest, media worker | No socket |
+| Networked database adapter with no other entrypoint | Unix sockets, except datagram ones |
+| Gateway, or an isolate's front door | Unix sockets, except datagram ones |
+
+A connected pair (`socketpair`) of Unix stream sockets works in every jail,
+because it reaches nobody else and async runtimes wake themselves with one.
+Unix datagram sockets are refused everywhere: half a pair can still send to
+any datagram socket on the host.
+
+The filter also refuses what would go around it:
+
+- **io_uring**, whose operations no seccomp filter sees.
+- **The x32 syscall table**, which numbers the same calls differently.
+- **New namespaces**, through `clone`, `unshare` or `setns`. `clone3`
+  answers `ENOSYS`, because a filter can't read its flags; C libraries then
+  use `clone`.
+
+### What each kernel enforces
+
+Landlock grew over several Linux releases. `isolation = "required"` accepts
+Linux 5.13 and later; use 6.12 or later where you can. The reasons are in
+[the ADR](../adr/linux-jail-kernels.md).
+
+| Linux | What the jail gains |
+| --- | --- |
+| 5.13 | The file allowlist. Seccomp refuses sockets and, up to 6.2, truncating files by name |
+| 6.2 | Landlock refuses truncation itself |
+| 6.7 | Landlock refuses TCP too, as a second layer behind seccomp |
+| 6.12 | No signals and no abstract Unix sockets to processes outside the jail |
+| 7.1 | No Unix socket with a path that a process outside the jail listens on |
+
+So before 6.12 a guest can signal other processes of the same user, and
+before 7.1 the two kinds of jail that may create Unix sockets can dial the
+host's. An isolate can't do that by itself; it would first have to break out
+of V8 into the front door. `bookclerk plugins doctor` prints what the
+running kernel can't refuse on its `jail=` line, and the launcher logs how
+well each layer holds when it starts a guest.
 
 ### Why fetched files stream back instead of being shared on disk
 
@@ -479,8 +524,11 @@ available where a store offers them.
 
 ### Guest IPC directory
 
-On Unix the host creates one mode `0700` directory for a guest's pathname
-sockets (the Postgres mediator), short enough that `{dir}/.s.PGSQL.<port>`
+The host creates one mode `0700` directory for a guest's pathname sockets
+(the Postgres mediator): on macOS for every native guest, on Linux only for
+a networked database adapter with no other entrypoint, and not when the
+operator denied its network, because every other
+Linux guest may create no socket at all. The path is short enough that `{dir}/.s.PGSQL.<port>`
 fits in a macOS `sockaddr_un` (104-byte `sun_path`). That directory is the
 guest's only pathname-socket grant and a write; `/tmp` itself and the gateway
 session directory are not. Linux Postgres still binds through
