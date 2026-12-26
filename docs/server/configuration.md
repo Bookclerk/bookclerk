@@ -112,6 +112,7 @@ the system or to another program, so it keeps its own name.
 | Variable | Why it is read |
 | --- | --- |
 | `RUST_LOG` | Log filter, when `BOOKCLERK_LOG` is not set |
+| `TOKIO_WORKER_THREADS` | How many threads run the server's tasks. Without it there is one per processor core, and at least two |
 | `CREDENTIALS_DIRECTORY` | The folder systemd puts a service's credentials in |
 | `PATH` | Finds helper programs that are not beside the host |
 | `HOME` | The home folder: your own one, which the host keeps plugins out of, and the private one a plugin gets in its jail |
