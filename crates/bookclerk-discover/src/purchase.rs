@@ -3027,6 +3027,34 @@ mod tests {
         assert!(!again.incomplete);
     }
 
+    /// A page that waits for a lookup another page started makes it itself
+    /// when that page is left and its lookup is cancelled.
+    #[tokio::test(start_paused = true)]
+    async fn a_joined_lookup_that_is_cancelled_is_made_again() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let calls = std::sync::Arc::<std::sync::atomic::AtomicUsize>::default();
+        let mut registry = SourceRegistry::new();
+        registry.register(std::sync::Arc::new(BatchStore {
+            delay: Duration::from_secs(3),
+            ..BatchStore::new("left-slow", Answer::Priced, calls.clone())
+        }));
+        let query = batch_query("left", &[]);
+        let started = tokio::time::Instant::now();
+        let left = tokio::time::timeout(
+            Duration::from_secs(1),
+            resolve_purchase_hints(&registry, None, &query, StoreWait::AllStores),
+        );
+        let stays = resolve_purchase_hints(&registry, None, &query, StoreWait::AllStores);
+        let (left, stays) = tokio::join!(left, stays);
+        assert!(left.is_err());
+        let stays = stays.unwrap();
+        assert!(!stays.incomplete);
+        assert_eq!(stays.hints.len(), 1);
+        assert_eq!(calls.load(SeqCst), 1, "only the second lookup ended");
+        // One second waiting, then a lookup of three from its start.
+        assert_eq!(started.elapsed(), Duration::from_secs(4));
+    }
+
     /// A card one store priced and another has not looked up yet shows the
     /// price it has, stays `incomplete`, and asks only the other store
     /// again; the cheaper price that store then gives is the best one.
