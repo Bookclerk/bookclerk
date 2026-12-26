@@ -223,10 +223,9 @@ test("no doc link has an address as its text", () => {
   // opens only two docs pages; this covers all of them.
   const bare: string[] = [];
   for (const doc of renderDocs(DOCS, BLOB, GENERATED_TITLES).docs) {
-    for (const [, inner = ""] of doc.html.matchAll(/<a [^>]*>(.*?)<\/a>/gs)) {
-      const text = inner.replace(/<[^>]*>/g, "").trim();
-      if (/^https?:\/\/\S+$/i.test(text)) bare.push(`${doc.key}: ${text}`);
-    }
+    // The address may be marked up, as in `<a><code>https://…</code></a>`.
+    const links = /<a [^>]*>(?:<[a-z]+>)*\s*(https?:\/\/[^\s<]+)\s*(?:<\/[a-z]+>)*<\/a>/gi;
+    for (const [, text] of doc.html.matchAll(links)) bare.push(`${doc.key}: ${text}`);
   }
   assert.deepEqual(bare, []);
 });
