@@ -7,6 +7,9 @@ import {
   LiveClient,
   backoffDelay,
   liveUrl,
+  paced,
+  REFRESH_LOST_MS,
+  REST_MAX_MS,
   watchLive,
   type LiveSocket,
 } from "./live";
@@ -246,5 +249,75 @@ describe("watchLive", () => {
     last().hello(["consents", "libraries"]);
     last().changed(["libraries"]);
     expect(refresh).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("paced", () => {
+  /**
+   * A refresh that takes a set time.
+   *
+   * @param ms - How long each takes.
+   * @returns The refresh, counting its calls.
+   */
+  function takes(ms: number) {
+    return vi.fn(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  }
+
+  it("rests after a slow refresh and then reads once for all that changed", async () => {
+    const refresh = takes(1_000);
+    const { ask } = paced(refresh);
+    ask();
+    ask();
+    ask();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    ask();
+    expect(refresh).toHaveBeenCalledTimes(3);
+  });
+
+  it("asks a fast server again almost at once", async () => {
+    const refresh = takes(10);
+    const { ask } = paced(refresh);
+    ask();
+    ask();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("never rests longer than the limit", async () => {
+    const refresh = takes(20_000);
+    const { ask } = paced(refresh);
+    ask();
+    ask();
+    await vi.advanceTimersByTimeAsync(20_000 + REST_MAX_MS);
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("goes on after a refresh that failed or never answered", async () => {
+    const answers = [Promise.reject(new Error("offline")), new Promise<void>(() => {})];
+    const refresh = vi.fn(() => answers.shift());
+    const { ask } = paced(refresh);
+    ask();
+    ask();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    ask();
+    await vi.advanceTimersByTimeAsync(REFRESH_LOST_MS + REST_MAX_MS);
+    expect(refresh).toHaveBeenCalledTimes(3);
+  });
+
+  it("drops a waiting refresh when stopped", async () => {
+    const refresh = takes(1_000);
+    const { ask, stop } = paced(refresh);
+    ask();
+    ask();
+    stop();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 });

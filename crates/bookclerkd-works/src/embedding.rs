@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use async_trait::async_trait;
+use bookclerk_config::foreground;
 use bookclerk_discover::{DiscoverError, Embedder, VectorSource};
 use bookclerk_integrations::{AiRouter, AI_RUN_TIMEOUT};
 use bookclerk_library::{
@@ -39,6 +40,15 @@ use crate::jobs::{admit, job_cancelled, queue_limits, AdmitJob};
 /// the router's deadline on the slowest first-party model and a cancelled
 /// job stops soon.
 const MODEL_BATCH_TEXTS: usize = 16;
+
+/// Texts in one background request on a small server. The model runs a
+/// request to its end, so page loads and searches wait for at most this
+/// many texts (about a tenth of a second of one core).
+const SMALL_HOST_BATCH_TEXTS: usize = 4;
+
+/// The longest a background batch waits for page loads to finish, and how
+/// long the embedding then runs before it waits again.
+const BATCH_WAIT: Duration = Duration::from_secs(1);
 
 /// How long a `discover_embed` job embeds before it lets a waiting ranking
 /// run and looks for cancellation.
@@ -220,10 +230,15 @@ impl Embedder for ModelEmbedder {
     }
 
     fn max_batch(&self) -> usize {
-        MODEL_BATCH_TEXTS
+        if foreground::is_small_host() {
+            SMALL_HOST_BATCH_TEXTS
+        } else {
+            MODEL_BATCH_TEXTS
+        }
     }
 
     async fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>, DiscoverError> {
+        foreground::give_way(BATCH_WAIT).await;
         self.run(texts, AiTextRole::Document, AI_RUN_TIMEOUT).await
     }
 }
@@ -289,7 +304,9 @@ impl ModelEmbedder {
         // A book's genre line is embedded beside its text.
         let plan = bookclerk_discover::KindPlan::of(texts);
         let mut vectors = Vec::with_capacity(plan.texts().len());
-        for batch in plan.texts().chunks(MODEL_BATCH_TEXTS) {
+        let most = self.max_batch();
+        for batch in plan.texts().chunks(most) {
+            foreground::give_way(BATCH_WAIT).await;
             vectors.extend(self.run(batch, AiTextRole::Document, deadline).await?);
         }
         plan.vectors(vectors).ok_or_else(|| {

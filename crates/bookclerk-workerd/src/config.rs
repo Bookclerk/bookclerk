@@ -392,8 +392,13 @@ const EGRESS_COMPAT_FLAGS: &str = r#"compatibilityFlags = ["experimental"],"#;
 /// isolates do not receive this compat flag unless their own manifest lists it.
 pub const WORKERD_SERVE_EXPERIMENTAL: &str = "--experimental";
 /// Stub `host` module injected so guest JS can call host RPCs inside the isolate.
-/// Injected as `@bookclerk/plugin-sdk` + `@bookclerk/plugin-sdk/workerd`.
-const SDK_WORKERD_JS: &str = include_str!("../../../packages/plugin-sdk/embed/bookclerk_plugin.js");
+/// Injected as `@bookclerk/plugin-sdk/workerd`; `@bookclerk/plugin-sdk`
+/// re-exports it ([`sdk_js_modules`]).
+///
+/// The minified build: V8 keeps the source of every module an isolate
+/// loads, so the readable one costs each plugin process megabytes.
+const SDK_WORKERD_JS: &str =
+    include_str!("../../../packages/plugin-sdk/embed/bookclerk_plugin.min.js");
 /// Injected as `bookclerk_plugin_sdk/workerd.py`.
 const SDK_WORKERD_PY: &str =
     include_str!("../../../packages/plugin-sdk-python/src/bookclerk_plugin_sdk/workerd.py");
@@ -467,8 +472,49 @@ const SDK_PY_INIT: &str = concat!(
 );
 
 /// Package import names authors use for the workerd `BookclerkEntrypoint` SDK.
+///
+/// The first names the module itself, every other one a re-export of it.
 pub const SDK_JS_MODULE_NAMES: &[&str] =
     &["@bookclerk/plugin-sdk/workerd", "@bookclerk/plugin-sdk"];
+
+/// Writes the JS SDK under `bookclerk_dir` and answers its config entries,
+/// `(module name, entry)`, one per name in [`SDK_JS_MODULE_NAMES`].
+///
+/// The SDK is embedded once. The other names re-export it, so an isolate
+/// parses and keeps one copy, and a class imported by either name is the
+/// same class.
+///
+/// # Errors
+///
+/// Returns an error when a module file cannot be written.
+fn sdk_js_modules(bookclerk_dir: &Path) -> Result<Vec<(&'static str, String)>> {
+    /// File of the SDK itself.
+    const SDK_FILE: &str = "sdk-workerd.js";
+    /// File that re-exports it.
+    const ALIAS_FILE: &str = "sdk-alias.js";
+    let Some((sdk, aliases)) = SDK_JS_MODULE_NAMES.split_first() else {
+        return Ok(Vec::new());
+    };
+    write_file_under(bookclerk_dir, SDK_FILE, SDK_WORKERD_JS)?;
+    write_file_under(
+        bookclerk_dir,
+        ALIAS_FILE,
+        &format!("export * from \"{sdk}\";\n"),
+    )?;
+    let entry = |name: &'static str, file: &str| {
+        (
+            name,
+            format!(
+                r#"(name = "{}", esModule = embed ".bookclerk/{file}")"#,
+                escape_capnp(name)
+            ),
+        )
+    };
+    Ok(std::iter::once(entry(sdk, SDK_FILE))
+        .chain(aliases.iter().map(|alias| entry(alias, ALIAS_FILE)))
+        .collect())
+}
+
 /// Python package path for `from bookclerk_plugin_sdk.workerd import …`.
 pub const SDK_PY_WORKERD_MODULE: &str = "bookclerk_plugin_sdk/workerd.py";
 /// Python module path for typed SQL value / execute codec helpers.
@@ -1246,7 +1292,6 @@ pub fn materialize_native_backend(
     write_file_under(&bookclerk_dir, "bridge.js", BRIDGE_JS)?;
     write_file_under(&bookclerk_dir, "egress.js", EGRESS_JS)?;
     write_file_under(&bookclerk_dir, "adapter.js", NATIVE_ADAPTER_JS)?;
-    write_file_under(&bookclerk_dir, "sdk-workerd.js", SDK_WORKERD_JS)?;
 
     let domains = egress_domains_for(false, egress.mode(), egress.allowed_initial_hosts());
     let subrequests = match egress.policy().subrequests {
@@ -1284,14 +1329,9 @@ pub fn materialize_native_backend(
         adapter_bindings.push_str(",\n    (name = \"GRANTED\", service = \"granted\")");
     }
 
-    let adapter_sdk_embeds: Vec<String> = SDK_JS_MODULE_NAMES
-        .iter()
-        .map(|mod_name| {
-            format!(
-                r#"(name = "{}", esModule = embed ".bookclerk/sdk-workerd.js")"#,
-                escape_capnp(mod_name)
-            )
-        })
+    let adapter_sdk_embeds: Vec<String> = sdk_js_modules(&bookclerk_dir)?
+        .into_iter()
+        .map(|(_, entry)| entry)
         .collect();
     let adapter_modules = format!(
         r#"(name = "adapter.js", esModule = embed ".bookclerk/adapter.js"),
@@ -1518,16 +1558,10 @@ pub fn materialize(
 
     // Inject dual-stack SDK under the package import names authors use.
     if needs_js {
-        write_file_under(&bookclerk_dir, "sdk-workerd.js", SDK_WORKERD_JS)?;
-        for mod_name in SDK_JS_MODULE_NAMES {
-            if seen_names.contains(*mod_name) {
-                continue;
+        for (mod_name, entry) in sdk_js_modules(&bookclerk_dir)? {
+            if seen_names.insert(mod_name.to_string()) {
+                module_embeds.push(entry);
             }
-            module_embeds.push(format!(
-                r#"(name = "{}", esModule = embed ".bookclerk/sdk-workerd.js")"#,
-                escape_capnp(mod_name)
-            ));
-            seen_names.insert((*mod_name).to_string());
         }
     }
     if needs_python {
@@ -1669,15 +1703,9 @@ pub fn materialize(
     }
 
     // Adapter always loads the JS SDK (even when the author isolate is Python).
-    write_file_under(&bookclerk_dir, "sdk-workerd.js", SDK_WORKERD_JS)?;
-    let adapter_sdk_embeds: Vec<String> = SDK_JS_MODULE_NAMES
-        .iter()
-        .map(|mod_name| {
-            format!(
-                r#"(name = "{}", esModule = embed ".bookclerk/sdk-workerd.js")"#,
-                escape_capnp(mod_name)
-            )
-        })
+    let adapter_sdk_embeds: Vec<String> = sdk_js_modules(&bookclerk_dir)?
+        .into_iter()
+        .map(|(_, entry)| entry)
         .collect();
     let adapter_modules = format!(
         r#"(name = "adapter.js", esModule = embed ".bookclerk/adapter.js"),
@@ -1947,6 +1975,39 @@ mode = "deny"
         );
         assert_eq!(module_field_for("echo_bg.wasm").unwrap(), ("wasm", false));
         assert_eq!(module_field_for("index.js").unwrap(), ("esModule", false));
+    }
+
+    /// An isolate gets one copy of the SDK: its second name re-exports it.
+    #[test]
+    fn the_js_sdk_is_embedded_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let modules = sdk_js_modules(dir.path()).expect("write the SDK");
+        assert_eq!(
+            modules,
+            [
+                (
+                    "@bookclerk/plugin-sdk/workerd",
+                    r#"(name = "@bookclerk/plugin-sdk/workerd", esModule = embed ".bookclerk/sdk-workerd.js")"#
+                        .to_owned()
+                ),
+                (
+                    "@bookclerk/plugin-sdk",
+                    r#"(name = "@bookclerk/plugin-sdk", esModule = embed ".bookclerk/sdk-alias.js")"#
+                        .to_owned()
+                ),
+            ]
+        );
+        let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).expect("read");
+        assert_eq!(read("sdk-workerd.js"), SDK_WORKERD_JS);
+        assert_eq!(
+            read("sdk-alias.js"),
+            "export * from \"@bookclerk/plugin-sdk/workerd\";\n"
+        );
+        // `export *` leaves a default export out, so the SDK has none, and
+        // a character past Latin-1 would double what V8 keeps of the source.
+        assert!(!SDK_WORKERD_JS.contains("as default"));
+        assert!(!SDK_WORKERD_JS.contains("export default"));
+        assert!(SDK_WORKERD_JS.is_ascii());
     }
 
     #[test]

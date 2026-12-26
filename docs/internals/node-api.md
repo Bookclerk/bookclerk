@@ -114,6 +114,12 @@ topic names only (`library`, `jobs`, `deliveries`, `nodes`, `config`,
 {"v":1,"type":"changed","topics":["jobs"]}
 ```
 
+A panel reads again after a change at the pace the server answers
+(`paced` in `ui/src/lib/live.ts`): one read at a time, then a rest of four
+times as long as the read took, up to 10 seconds, and then one read for
+everything that changed meanwhile. On a fast server the rest is too short to
+notice.
+
 - **Origin** must match exactly: the configured `integrations.public_origin`
   or, without one, `http://<Host>` for a loopback `Host` with no
   forwarding headers. Anything else (or no `Origin`) is `403

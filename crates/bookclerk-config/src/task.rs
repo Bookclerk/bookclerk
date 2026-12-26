@@ -95,7 +95,10 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    tokio::spawn(carried(future.instrument(tracing::Span::none())))
+    tokio::spawn(Carried {
+        background: false,
+        ..carried(future.instrument(tracing::Span::none()))
+    })
 }
 
 /// Spawns `!Send` `future` on the current `LocalSet` inside the caller's
@@ -253,7 +256,9 @@ fn in_dispatch<R>(dispatch: Option<&tracing::Dispatch>, work: impl FnOnce() -> R
     }
 }
 
-/// A future polled with the subscriber that was current when it was made.
+/// A future polled with the subscriber that was current when it was made,
+/// and as background work when it was made by such work
+/// ([`crate::foreground::background`]).
 ///
 /// A task may be polled on any worker thread, and a worker's default
 /// subscriber is not the caller's when the caller set a scoped one (an
@@ -262,6 +267,8 @@ fn in_dispatch<R>(dispatch: Option<&tracing::Dispatch>, work: impl FnOnce() -> R
 struct Carried<F> {
     /// The caller's subscriber, from [`caller_dispatch`].
     dispatch: Option<tracing::Dispatch>,
+    /// Whether the caller was background work.
+    background: bool,
     /// The wrapped future, boxed so `Carried` is `Unpin`.
     inner: Pin<Box<F>>,
 }
@@ -271,11 +278,19 @@ impl<F: Future> Future for Carried<F> {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
         let this = &mut *self;
-        in_dispatch(this.dispatch.as_ref(), || this.inner.as_mut().poll(cx))
+        let inner = &mut this.inner;
+        in_dispatch(this.dispatch.as_ref(), || {
+            if this.background {
+                crate::foreground::in_background(|| inner.as_mut().poll(cx))
+            } else {
+                inner.as_mut().poll(cx)
+            }
+        })
     }
 }
 
-/// Wraps `future` so it is polled with the caller's subscriber.
+/// Wraps `future` so it is polled with the caller's subscriber, and as
+/// background work when the caller is.
 ///
 /// # Arguments
 ///
@@ -287,6 +302,7 @@ impl<F: Future> Future for Carried<F> {
 fn carried<F: Future>(future: F) -> Carried<F> {
     Carried {
         dispatch: caller_dispatch(),
+        background: crate::foreground::is_background(),
         inner: Box::pin(future),
     }
 }

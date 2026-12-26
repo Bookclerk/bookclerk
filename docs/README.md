@@ -123,6 +123,7 @@ Build and agent conventions for this repository live in
 - [Project licensing](adr/licensing.md): AGPL for the project, MIT OR Apache-2.0 for the plugin SDKs, a CLA and a trademark policy
 - [FDK AAC and the license exception](adr/fdk-aac-exception.md): why the AAC library stays, the added permission, and codecs only in the media worker
 - [Audio codecs in Rust](adr/rust-audio-decoders.md): every codec but the MP3 encoder is Rust, and FFmpeg, FDK AAC and libopus in C are only test references
+- [Responsive on small servers](adr/responsive-small-servers.md): background jobs give way to pages, reads are made once, and repeated work is paced by what it costs
 - [Event delivery model](adr/event-delivery-model.md): events fan out to every subscriber, jobs have one handler, subscriptions follow deployments
 - [Host event names](adr/host-event-names.md): one event states one fact, names fit every kind of book, and the host consumes its own events
 - [Plugin consent scopes](adr/plugin-consent-scopes.md): an Administrator approves what a plugin learns and sends scope by scope, and who an event is about is a scope of its own

@@ -1174,10 +1174,40 @@ historical `work_lock` still wraps `run_*` so the shared `StorageIndex` stays
 single-writer within one process. Codec work stays in the `[media].workers`
 pool.
 
+## Giving way to pages
+
+A job nobody waits for steps aside while a page loads, on hosts with one or
+two cores. A NAS or a small VPS has no core to spare: a job that embeds the
+library would otherwise compete with every request for the only one.
+
+- The daemon counts each HTTP request from its arrival until its response is
+  ready. A streamed body and an open socket are not counted.
+- The worker runs a job whose `JobKind::is_background()` is true as
+  background work. Scans, downloads, uploads and mail are not background
+  work: someone asked for them.
+- Background work waits before each unit until no request is being answered.
+  A unit is one database request (at most 100 ms of waiting) or one batch of
+  texts for the embedding model (at most 1 second).
+- Work that waited its full turn then runs for as long without waiting. So a
+  server that is never quiet slows these jobs to about half speed and never
+  stops them.
+- Tasks a job starts through `bookclerk_config::task` give way too. Work
+  whose result requests also wait for, such as rebuilding the index of work
+  vectors, is marked `foreground::shared` and does not.
+- The core count is what the process may use, so a container's CPU quota
+  counts. With more than two cores nothing waits.
+
+The code is
+[`crates/bookclerk-config/src/foreground.rs`](../../crates/bookclerk-config/src/foreground.rs),
+and the reasons are in the
+[Responsive on small servers](../adr/responsive-small-servers.md) decision.
+
 ## Adding a job kind
 
 1. Add a `JobKind` variant, envelope fields, and dedup-key rule in
-   [`crates/bookclerk-library-schema/src/models.rs`](../../crates/bookclerk-library-schema/src/models.rs).
+   [`crates/bookclerk-library-schema/src/models.rs`](../../crates/bookclerk-library-schema/src/models.rs),
+   and say in `JobKind::is_background()` whether it
+   [gives way to pages](#giving-way-to-pages).
 2. Add a `JobCommand` arm on [`InProcessJobTransport`](../../crates/bookclerkd/src/job_handler.rs).
 3. Enqueue from the API and/or scheduler with the same `EnqueueJobSpec`.
 4. Reserve scratch paths via `LibraryStore::reserve_job_temp_path` when the

@@ -371,14 +371,22 @@ carries a source, a progress sink or a cancellation probe is never copied.
 ## Isolate embed
 
 The adapter and author isolates import `@bookclerk/plugin-sdk/workerd`; the
-launcher injects `packages/plugin-sdk/embed/bookclerk_plugin.js` under that
-name. The embed is **built**, not hand-written: `npm run build` in
+launcher injects `packages/plugin-sdk/embed/bookclerk_plugin.min.js` under that
+name, and a one-line module that re-exports it as `@bookclerk/plugin-sdk`. V8
+keeps the source of every module an isolate loads, in each of a plugin
+process's isolates, so the launcher uses the minified build and embeds it once
+per isolate. That halves the private memory of a TypeScript plugin process.
+Class and function names are kept, so error messages and logs read the same.
+The readable `embed/bookclerk_plugin.js` is for plugin authors: the SDKs'
+sparse workerd configs run it, with the same re-export.
+
+Both embeds are **built**, not hand-written: `npm run build` in
 `packages/plugin-sdk` bundles `dist/workerd.js` (author runtime, generated
 codecs, typed SQL helpers) into one ES module with `scripts/build-embed.mjs`
-(esbuild; only `cloudflare:workers` stays external). CI rebuilds it and fails
+(esbuild; only `cloudflare:workers` stays external). CI rebuilds them and fails
 on drift; `scripts/gen-plugin-abi.py --check` and `scripts/sync-workerd-pin.py --check`
 keep the Rust (`crates/bookclerk-plugin-sdk/embed/`) and Python
-(`bookclerk_plugin_sdk/bridge/`) mirrors byte-identical.
+(`bookclerk_plugin_sdk/bridge/`) mirrors of the readable one byte-identical.
 
 A Python isolate gets the Python SDK the same way: the launcher injects
 `bookclerk_plugin_sdk/__init__.py` (a stub), `workerd.py` and every module

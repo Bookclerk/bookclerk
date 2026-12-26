@@ -281,7 +281,11 @@ export function normalizeIdentifier(scheme: IdentifierScheme, raw: string): stri
       out = value.replace(/[a-z]/g, (c) => c.toUpperCase());
       break;
     case "isbn": {
-      const compact = value.replace(/[- ‐-―]/g, "").replace(/[a-z]/g, (c) => c.toUpperCase());
+      // Escaped, because one character past Latin-1 makes V8 keep the whole
+      // module at two bytes per character.
+      const compact = value
+        .replace(/[- \u2010-\u2015]/g, "")
+        .replace(/[a-z]/g, (c) => c.toUpperCase());
       out = isbn10To13(compact) ?? compact;
       break;
     }

@@ -1005,8 +1005,7 @@ pub(crate) async fn caller_view(
         }
     };
     let user = match user_id {
-        Some(user_id) => library
-            .get_user(user_id)
+        Some(user_id) => crate::auth::request_user(library, user_id)
             .await
             .map_err(|err| read_failed(route, &err))?,
         None => None,

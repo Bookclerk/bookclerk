@@ -1755,7 +1755,11 @@ durable copy:
   the first read takes longer than a request may wait.
 - At most every 5 seconds a question compares the space's row count and
   newest write with what the matrix was built from, and rebuilds it when
-  they differ. The node that ran `discover_embed` looks at once.
+  they differ. The node that ran `discover_embed` looks at once. Where a
+  rebuild is slow, the looks are further apart: 20 times as long as the last
+  rebuild took, up to a minute. While a library is embedded its vectors
+  change all the time, and a small server would otherwise spend its time
+  reading them again.
 - A library of 10,000 works at 384 numbers takes about 15 MB.
 
 **Which space is read.** Both read the space that
@@ -2096,7 +2100,11 @@ after one ("Like *title*") is shown as "From the library's shelves".
 
 Profiles are kept in memory with their works' titles, by viewer,
 weighing, profile revision and index (32 entries), until the viewer's
-taste is stored again or the index is rebuilt. The radar keeps the
+taste is stored again or the index is rebuilt. After a rebuild only the
+works whose vectors changed are read again, and when several lists of a page
+ask for the same profile at once, one of them reads it. The stored taste is
+kept as decoded by its generation, so a request reads only which generation
+is active. The radar keeps the
 profile as stored; a search keeps it weighed by the viewer's choices
 (`SemanticProfile::weighing_choices`), so its order follows what they
 asked of each axis as their shelves do. The radar writes nothing to the database.

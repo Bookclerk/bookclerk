@@ -28,6 +28,7 @@ mod diagnostics;
 mod error;
 mod events;
 mod extras;
+pub mod foreground;
 mod install_id;
 mod intake;
 pub mod invocation;

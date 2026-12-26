@@ -6,6 +6,7 @@ use crate::EntityKind;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::anyhow;
+use bookclerk_plugin_abi::DbValue;
 use chrono::{Duration, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
@@ -35,7 +36,9 @@ use crate::models::{
     EVENT_SUBSCRIBER_HEARTBEAT_TTL_SECS, HOST_CONSUMER_PREFIX, QUEUE_CONTENT_TYPE_BYTES,
     QUEUE_CONTENT_TYPE_JSON, QUEUE_CONTENT_TYPE_TEXT,
 };
-use crate::store_support::{bump_if_stamped, bump_on, exec_bumped_via, sea_probe, Bump, LiveTopic};
+use crate::store_support::{
+    batch, bump_if_stamped, bump_on, exec_bumped_via, sea_probe, Bump, LiveTopic,
+};
 
 /// Whether `event` is a node message whose records were cleared (handled,
 /// or an observability ask or answer past its ten minutes). Reconciliation
@@ -1964,32 +1967,67 @@ impl LibraryStore {
     /// file-lock contention, and [`LibraryError::Unavailable`] when a lock is
     /// still held after the retries.
     pub async fn event_delivery_metrics(&self) -> Result<EventDeliveryMetrics> {
-        let pending_all = self.count_event_deliveries(STATE_PENDING).await?;
-        let suspended = i64::try_from(
-            super::lock_retry::retry_read_lock(|| async {
-                event_deliveries::Entity::find()
-                    .filter(event_deliveries::Column::State.eq(STATE_PENDING))
-                    .filter(event_deliveries::Column::CheckpointJson.is_not_null())
-                    .count(&self.db)
-                    .await
-                    .map_err(LibraryError::from_db_err)
-            })
-            .await?,
-        )
-        .map_err(|err| LibraryError::Other(anyhow::anyhow!(err.to_string())))?;
-        let oldest = super::lock_retry::retry_read_lock(|| async {
-            event_deliveries::Entity::find()
-                .filter(event_deliveries::Column::State.eq(STATE_PENDING))
-                .order_by_asc(event_deliveries::Column::CreatedAt)
-                .one(&self.db)
-                .await
-                .map_err(LibraryError::from_db_err)
+        // One batch of one-row reads, so the counters cost one round trip
+        // and fit an adapter that returns a single row per statement. Each
+        // count of a state is answered from the state's index.
+        let count = |state: &str| {
+            batch::query(
+                "SELECT COUNT(*) AS n FROM event_deliveries WHERE state = ?",
+                vec![batch::text(state)],
+                1,
+            )
+        };
+        let reads = vec![
+            batch::query(
+                "SELECT COUNT(*) AS n, COUNT(checkpoint_json) AS suspended, \
+                 MIN(created_at) AS oldest FROM event_deliveries WHERE state = ?",
+                vec![batch::text(STATE_PENDING)],
+                1,
+            ),
+            count(STATE_RUNNING),
+            count(STATE_DEAD_LETTER),
+            count(STATE_ACKED),
+        ];
+        let reply = super::lock_retry::retry_read_lock(|| async {
+            self.execute_host_batch(batch::request(
+                &format!("event-metrics-read-{}", Uuid::new_v4()),
+                reads.clone(),
+            ))
+            .await
         })
         .await?;
-        let oldest_pending_age_secs = oldest.map(|row| {
-            let created = parse_dt(&row.created_at);
-            (Utc::now() - created).num_seconds().max(0)
-        });
+        let cell = |statement: usize, column: usize| {
+            reply
+                .statements
+                .get(statement)
+                .and_then(|answer| answer.rows.first())
+                .and_then(|row| row.values.get(column))
+        };
+        let number = |statement: usize, column: usize| match cell(statement, column) {
+            Some(DbValue::Int64(n)) => *n,
+            None
+            | Some(
+                DbValue::Null(_)
+                | DbValue::Boolean(_)
+                | DbValue::Float64(_)
+                | DbValue::Text(_)
+                | DbValue::Bytes(_),
+            ) => 0,
+        };
+        let (pending_all, suspended) = (number(0, 0), number(0, 1));
+        let oldest_pending_age_secs = match cell(0, 2) {
+            Some(DbValue::Text(created)) => {
+                Some((Utc::now() - parse_dt(created)).num_seconds().max(0))
+            }
+            None
+            | Some(
+                DbValue::Null(_)
+                | DbValue::Boolean(_)
+                | DbValue::Int64(_)
+                | DbValue::Float64(_)
+                | DbValue::Bytes(_),
+            ) => None,
+        };
         let stats = super::lock_retry::retry_read_lock(|| async {
             ensure_event_outbox_stats(&self.db).await
         })
@@ -2006,10 +2044,10 @@ impl LibraryStore {
         };
         Ok(EventDeliveryMetrics {
             pending: (pending_all - suspended).max(0),
-            running: self.count_event_deliveries(STATE_RUNNING).await?,
+            running: number(1, 0),
             suspended,
-            dead_letter: self.count_event_deliveries(STATE_DEAD_LETTER).await?,
-            acked: self.count_event_deliveries(STATE_ACKED).await?,
+            dead_letter: number(2, 0),
+            acked: number(3, 0),
             oldest_pending_age_secs,
             retries_total: stats.retries_total,
             suspensions_total: stats.suspensions_total,

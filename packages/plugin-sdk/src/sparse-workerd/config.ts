@@ -85,7 +85,17 @@ function singleFileName(value: string, label: string): string {
   }
   return value;
 }
-const SDK_JS_MODULE_NAMES = ["@bookclerk/plugin-sdk/workerd", "@bookclerk/plugin-sdk"] as const;
+/**
+ * JS module names of the SDK, each with the file embedded under it. The SDK
+ * is embedded once and its second name re-exports it, so an isolate parses
+ * one copy (mirrors `sdk_js_modules` in `config.rs`).
+ */
+const SDK_JS_MODULES = [
+  ["@bookclerk/plugin-sdk/workerd", "sdk-workerd.js"],
+  ["@bookclerk/plugin-sdk", "sdk-alias.js"],
+] as const;
+/** Source of the module that re-exports the SDK under its second name. */
+const SDK_JS_ALIAS = `export * from "${SDK_JS_MODULES[0][0]}";\n`;
 const SDK_PY_WORKERD_MODULE = "bookclerk_plugin_sdk/workerd.py";
 const SDK_PY_INIT_MODULE = "bookclerk_plugin_sdk/__init__.py";
 /**
@@ -510,18 +520,19 @@ export function materializeConfig(
   };
 
   writeGenerated("sdk-workerd.js", sdkJs);
+  writeGenerated("sdk-alias.js", SDK_JS_ALIAS);
   const adapterModules = [
     `(name = "adapter.js", esModule = embed ".bookclerk/adapter.js")`,
-    ...SDK_JS_MODULE_NAMES.map(
-      (modName) =>
-        `(name = "${escapeCapnp(modName)}", esModule = embed ".bookclerk/sdk-workerd.js")`,
+    ...SDK_JS_MODULES.map(
+      ([modName, file]) =>
+        `(name = "${escapeCapnp(modName)}", esModule = embed ".bookclerk/${file}")`,
     ),
   ];
   if (needsJs) {
-    for (const modName of SDK_JS_MODULE_NAMES) {
+    for (const [modName, file] of SDK_JS_MODULES) {
       if (seenNames.has(modName)) continue;
       moduleEmbeds.push(
-        `(name = "${escapeCapnp(modName)}", esModule = embed ".bookclerk/sdk-workerd.js")`,
+        `(name = "${escapeCapnp(modName)}", esModule = embed ".bookclerk/${file}")`,
       );
       seenNames.add(modName);
     }

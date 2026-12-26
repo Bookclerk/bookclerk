@@ -475,7 +475,7 @@ class ScenarioTests(unittest.TestCase):
         self.assertTrue(stage["all"])
 
     def test_embedded_ts_sdk_selects_workerd_runtime_subset(self) -> None:
-        p = plan("packages/plugin-sdk/embed/bookclerk_plugin.js")
+        p = plan("packages/plugin-sdk/embed/bookclerk_plugin.min.js")
         self.assertIn("bookclerk-workerd", p.test_packages())
         self.assertTrue(p.packages["bookclerk-workerd"].compiled)
         self.assertEqual(p.params("e2e")["scope"], WORKERD_RUNTIME)
@@ -1348,7 +1348,7 @@ class NativeGatewayTests(unittest.TestCase):
             "crates/bookclerk-workerd/src/socket_proxy.rs",
             "crates/bookclerk-workerd/src/pipe_bind.rs",
             "crates/bookclerk-workerd/workerd-pin.json",
-            "packages/plugin-sdk/embed/bookclerk_plugin.js",
+            "packages/plugin-sdk/embed/bookclerk_plugin.min.js",
             "crates/bookclerk-plugin-sdk/src/net.rs",
             "crates/bookclerk-sandbox/src/lib.rs",
             "crates/bookclerk-jail/src/main.rs",
