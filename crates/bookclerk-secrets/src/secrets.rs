@@ -137,12 +137,12 @@ pub const FORMAT_SEALED_V2: &str = "sealed-v2";
 pub struct SecretCacheKey {
     /// Secret kind (`source_auth`, `oidc_client`, `s3`, …).
     kind: String,
-    /// Provider / plugin id, or empty when the row has no provider.
-    provider: String,
+    /// Provider / plugin id, or `None` when the row has no provider.
+    provider: Option<String>,
     /// Ownership namespace (`integration` or `operator`).
     account_type: String,
-    /// Account id, or empty when the row is operator-scoped.
-    account_id: String,
+    /// Account id, or `None` when the row is operator-scoped.
+    account_id: Option<String>,
     /// Logical secret name within that identity.
     name: String,
 }
@@ -165,9 +165,9 @@ fn plaintext_cache() -> &'static Mutex<HashMap<SecretCacheKey, CachedPlaintext>>
 fn cache_key_for(record: &EncryptedSecretRecord) -> SecretCacheKey {
     SecretCacheKey {
         kind: record.kind.clone(),
-        provider: record.provider.clone().unwrap_or_default(),
+        provider: record.provider.clone(),
         account_type: record.account_type.clone(),
-        account_id: record.account_id.clone().unwrap_or_default(),
+        account_id: record.account_id.clone(),
         name: record.name.clone(),
     }
 }
@@ -183,9 +183,9 @@ pub fn cache_key_parts(
 ) -> SecretCacheKey {
     SecretCacheKey {
         kind: kind.to_string(),
-        provider: provider.unwrap_or("").to_string(),
+        provider: provider.map(str::to_string),
         account_type: account_type.to_string(),
-        account_id: account_id.unwrap_or("").to_string(),
+        account_id: account_id.map(str::to_string),
         name: name.to_string(),
     }
 }
@@ -244,7 +244,7 @@ pub fn cache_invalidate_key(key: &SecretCacheKey) {
 #[doc(hidden)]
 pub fn cache_invalidate_account(account_id: &str) {
     if let Ok(mut guard) = plaintext_cache().lock() {
-        guard.retain(|k, _| k.account_id != account_id);
+        guard.retain(|k, _| k.account_id.as_deref() != Some(account_id));
     }
 }
 
@@ -541,6 +541,34 @@ mod tests {
         shifted.account_id = Some("defaultope".into());
         shifted.name = "rator".into();
         assert!(unseal_secret(&shifted).is_err());
+        clear_plaintext_cache_for_tests();
+    }
+
+    /// An absent field is not an empty one, and the cache keeps them apart
+    /// as the seal does.
+    #[test]
+    fn a_cached_value_opens_only_under_its_own_identity() {
+        let _dek = master_key_test_lock();
+        clear_plaintext_cache_for_tests();
+        let dir = tempdir().unwrap();
+        configure_master_key(dir.path()).unwrap();
+        let sealed = build_sealed_record(
+            b"cached",
+            secret_kind::SOURCE_AUTH,
+            "",
+            secret_account_type::INTEGRATION,
+            "",
+            "alice.auth",
+        )
+        .unwrap();
+        assert_eq!(unseal_secret(&sealed).unwrap(), b"cached");
+        let mut no_provider = sealed.clone();
+        no_provider.provider = None;
+        assert!(unseal_secret(&no_provider).is_err());
+        let mut no_account = sealed.clone();
+        no_account.account_id = None;
+        assert!(unseal_secret(&no_account).is_err());
+        assert_eq!(unseal_secret(&sealed).unwrap(), b"cached");
         clear_plaintext_cache_for_tests();
     }
 
