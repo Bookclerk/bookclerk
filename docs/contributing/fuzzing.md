@@ -932,7 +932,9 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   page check counted (a file that reader cannot walk skips this
   comparison). A page
   check held one byte short of the file's largest row group must refuse
-  it, no accepted row group may declare more than the fixed 32 MiB, and a
+  it, no accepted row group may declare more than the fixed 32 MiB, the
+  rows read may not outnumber the rows its pages declare or the most one
+  file may hold, and a
   read with half the budget its rows take must be refused or stay within
   it. The shared oracle is
   `fuzz/oracles/observability_store_file.rs`, replayed from
