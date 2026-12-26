@@ -135,6 +135,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       # Fail closed: without the commit id no job would check the bump out,
@@ -248,6 +249,7 @@ jobs:
           "$PY" scripts/tests/test_cargo_cache.py
           "$PY" scripts/tests/test_ci_lanes.py
           "$PY" scripts/tests/test_plugin_publisher.py
+          "$PY" scripts/tests/test_workerd_bump.py
           "$PY" scripts/tests/test_envelope.py
           "$PY" scripts/tests/test_source_apk_probe.py
           "$PY" scripts/tests/test_librofm_apk_probe.py
@@ -336,12 +338,12 @@ jobs:
           EXTRA=()
           # Full suite on merge_group / main push / OSV remediation regardless
           # of paths.
-          if [ "${{ github.event_name }}" = "merge_group" ] || [ "${{ github.ref }}" = "refs/heads/main" ] || [ "${{ inputs.private-head }}" = "true" ]; then
+          if [ "${{ github.event_name }}" = "merge_group" ] || [ "$GITHUB_REF" = "refs/heads/main" ] || [ "${{ inputs.private-head }}" = "true" ]; then
             EXTRA+=(--force-full)
           fi
           # main only advances through the merge queue, whose run already
           # tested this exact commit: the push run compiles and saves caches.
-          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+          if [ "${{ github.event_name }}" = "push" ] && [ "$GITHUB_REF" = "refs/heads/main" ]; then
             EXTRA+=(--build-only)
           fi
           # A draft pull request runs lints, docs and unit tests; the other
@@ -422,6 +424,8 @@ jobs:
       BOOKCLERK_SANDBOX_REQUIRE_SPAWN_ENFORCEMENT: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -476,6 +480,7 @@ jobs:
             crates/bookclerk-plugins/optional/ingress-ngrok/package-lock.json
             crates/bookclerk-plugins/optional/integration-audiobookshelf/package-lock.json
             crates/bookclerk-plugins/optional/metadata-audnexus/package-lock.json
+            crates/bookclerk-plugins/optional/metadata-catalog/package-lock.json
             crates/bookclerk-plugins/platform/metadata-files/package-lock.json
             crates/bookclerk-plugins/optional/metadata-hardcover/package-lock.json
             crates/bookclerk-plugins/optional/metadata-openlibrary/package-lock.json
@@ -643,6 +648,8 @@ jobs:
       BOOKCLERK_SANDBOX_REQUIRE_SPAWN_ENFORCEMENT: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -816,6 +823,8 @@ jobs:
       CI_OS_SUITE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -944,6 +953,8 @@ jobs:
       CI_OS_SUITE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -1073,6 +1084,8 @@ jobs:
       CI_OS_SUITE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -1145,6 +1158,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -1220,6 +1235,8 @@ jobs:
       BOOKCLERK_DIAGNOSTICS_COLLECTOR_URL: ${{ vars.DOMAIN && format('https://diagnostics.{0}', vars.DOMAIN) || vars.DIAGNOSTICS_COLLECTOR_BASE_URL }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -1367,6 +1384,8 @@ jobs:
         os: ${{ fromJSON(needs.plan.outputs.os_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -1433,6 +1452,8 @@ jobs:
         os: ${{ fromJSON(needs.plan.outputs.os_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -1552,6 +1573,8 @@ jobs:
         os: ${{ fromJSON(needs.plan.outputs.os_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -1612,6 +1635,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -1689,6 +1714,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -1799,6 +1826,8 @@ jobs:
       BOOKCLERK_REQUIRE_POSTGRES_TESTS: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -1852,6 +1881,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).

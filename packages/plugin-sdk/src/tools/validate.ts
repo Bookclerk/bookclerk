@@ -146,6 +146,8 @@ export type Manifest = {
     encoding?: string;
     /** Default metrics temporality: `cumulative` (default) or `delta`. */
     temporality?: string;
+    /** Buckets of the histograms it receives: `explicit` (default) or `exponential`. */
+    histograms?: string;
     /** Largest batch body in bytes (65536 to 491520; default 491520). */
     max_batch_bytes?: number;
     /** Most records in one batch (1 to 100000; default 10000). */
@@ -1163,6 +1165,7 @@ const OBSERVABILITY_KEYS = new Set([
   "signals",
   "encoding",
   "temporality",
+  "histograms",
   "max_batch_bytes",
   "max_batch_records",
   "max_record_bytes",
@@ -1266,6 +1269,15 @@ function validateObservability(m: Manifest): void {
     table.temporality !== "delta"
   ) {
     throw new Error('plugin.toml: `[observability].temporality` must be "cumulative" or "delta"');
+  }
+  if (
+    table.histograms != null &&
+    table.histograms !== "explicit" &&
+    table.histograms !== "exponential"
+  ) {
+    throw new Error(
+      'plugin.toml: `[observability].histograms` must be "explicit" or "exponential"',
+    );
   }
   const batchBytes = observabilityNumber(table, "max_batch_bytes", MAX_OBSERVABILITY_BATCH_BYTES);
   if (batchBytes < 65536 || batchBytes > MAX_OBSERVABILITY_BATCH_BYTES) {
@@ -2649,7 +2661,7 @@ export const PROTECTED_WINDOWS_PATHS = [
   "Recovery",
 ] as const;
 
-/** Folders under the home folder no plugin may read: other programs' keys. */
+/** Files and folders under the home folder no plugin may read: other programs' keys, sign-ins and browser profiles. */
 export const PROTECTED_HOME_PATHS = [
   ".ssh",
   ".gnupg",
@@ -2657,6 +2669,33 @@ export const PROTECTED_HOME_PATHS = [
   ".password-store",
   ".local/share/keyrings",
   "Library/Keychains",
+  ".kube",
+  ".docker/config.json",
+  ".netrc",
+  "_netrc",
+  ".git-credentials",
+  ".config/git/credentials",
+  ".config/gh",
+  ".config/gcloud",
+  "AppData/Roaming/gcloud",
+  ".azure",
+  ".mozilla",
+  ".config/google-chrome",
+  ".config/chromium",
+  ".config/BraveSoftware",
+  ".config/microsoft-edge",
+  "Library/Application Support/Firefox",
+  "Library/Application Support/Google/Chrome",
+  "Library/Application Support/Chromium",
+  "Library/Application Support/BraveSoftware",
+  "Library/Application Support/Microsoft Edge",
+  "Library/Safari",
+  "Library/Cookies",
+  "AppData/Roaming/Mozilla",
+  "AppData/Local/Google/Chrome",
+  "AppData/Local/Chromium",
+  "AppData/Local/BraveSoftware",
+  "AppData/Local/Microsoft/Edge",
 ] as const;
 
 /**
@@ -2677,6 +2716,29 @@ function startsWithParts(parts: string[], prefix: string, ignoreCase: boolean): 
   );
 }
 
+/** Where the user's folders usually are in the home folder, on every operating system. */
+const USER_FOLDERS: Readonly<Record<string, readonly string[]>> = {
+  "xdg-config": [".config", "Library/Application Support", "AppData/Roaming"],
+  "xdg-data": [".local/share", "Library/Application Support", "AppData/Roaming"],
+  "xdg-cache": [".cache", "Library/Caches", "AppData/Local"],
+};
+
+/**
+ * The {@link PROTECTED_HOME_PATHS} that the user folder `root` also reaches, as paths inside it:
+ * they stay protected where the user moved the folder (`XDG_CONFIG_HOME`).
+ *
+ * @param root - One of the host path roots, such as `xdg-config`.
+ * @returns The paths relative to `root`; none for a folder that holds no protected one.
+ */
+function protectedIn(root: string): string[] {
+  const usual = USER_FOLDERS[root] ?? [];
+  return PROTECTED_HOME_PATHS.flatMap((path) =>
+    usual
+      .filter((folder) => path.startsWith(`${folder}/`))
+      .map((folder) => path.slice(folder.length + 1)),
+  );
+}
+
 /**
  * True when `path` may be listed in `[capabilities.host_files]`: `~/<path>`,
  * one of {@link HOST_PATH_ROOTS} optionally followed by `/<path>`, `/<path>` or
@@ -2689,6 +2751,7 @@ function startsWithParts(parts: string[], prefix: string, ignoreCase: boolean): 
 export function isValidHostFilePath(path: string): boolean {
   if (new TextEncoder().encode(path).length > MAX_HOST_FILE_PATH_LEN) return false;
   let kind: "home" | "unix" | "drive" | "named";
+  let root = "";
   let rest: string | undefined;
   if (path.startsWith("~/")) {
     kind = "home";
@@ -2704,6 +2767,7 @@ export function isValidHostFilePath(path: string): boolean {
     const word = slash < 0 ? path : path.slice(0, slash);
     if (!(HOST_PATH_ROOTS as readonly string[]).includes(word)) return false;
     kind = "named";
+    root = word;
     rest = slash < 0 ? undefined : path.slice(slash + 1);
   }
   const parts = rest === undefined ? [] : rest.split("/");
@@ -2722,7 +2786,7 @@ export function isValidHostFilePath(path: string): boolean {
     case "drive":
       return !inside(PROTECTED_WINDOWS_PATHS, true);
     case "named":
-      return true;
+      return !inside(protectedIn(root));
   }
 }
 

@@ -6,7 +6,7 @@
 // limit, and the answer comes from the Parquet files in the private B2
 // bucket through Cloudflare's cache.
 
-import { importSecret, verifyToken, type Tier } from "./access.ts";
+import { importSecret, signToken, verifyToken, type Tier } from "./access.ts";
 import { b2Bucket, bucketConfig, type BucketEnv, type CatalogBucket } from "./bucket.ts";
 import { formatPrefix, MAX_BODY, parseLookupRequest } from "./lookup-request.ts";
 import { MAX_NAME_BODY, parseNameRequest } from "./name-request.ts";
@@ -20,6 +20,13 @@ import {
   type FactAnswer,
   type FactManifest,
 } from "./wikidata-facts.ts";
+import {
+  MAX_SESSION_BODY,
+  parseSessionRequest,
+  SESSION_SECONDS,
+  sessionFailure,
+  sessionKeyId,
+} from "./session.ts";
 import { MAX_MCP_BODY, parseMcpRequest } from "./mcp-request.ts";
 import { answerMcp } from "./mcp-server.ts";
 import type { WikidataImport } from "./wikidata-import.ts";
@@ -39,6 +46,9 @@ import {
 
 /** Path prefix the Worker serves under on the shared API host. */
 export const BASE_PATH = "/catalog";
+
+/** Path of the sign-in route, the one POST route that takes no token. */
+export const SESSION_PATH = `${BASE_PATH}/v1/session`;
 
 /** Path of the batched lookup. */
 export const LOOKUP_PATH = `${BASE_PATH}/v1/lookup`;
@@ -163,6 +173,22 @@ const LIMITS: Readonly<Record<Tier, (env: Env) => RateLimiter>> = {
 
 /** Signing keys imported in this isolate, by secret. */
 const secrets = new Map<string, Promise<CryptoKey>>();
+
+/**
+ * The token signing key, imported once per isolate and secret.
+ *
+ * @param env - Bindings.
+ * @returns The HMAC key.
+ * @throws RangeError when the secret is shorter than 32 characters.
+ */
+function signingKey(env: Env): Promise<CryptoKey> {
+  let secret = secrets.get(env.TOKEN_SECRET);
+  if (secret === undefined) {
+    secret = importSecret(env.TOKEN_SECRET);
+    secrets.set(env.TOKEN_SECRET, secret);
+  }
+  return secret;
+}
 
 /** Footers parsed in this isolate. */
 const footers = new FooterCache();
@@ -313,14 +339,30 @@ async function records(request: Request, env: Env, deps: Deps): Promise<Response
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
   const manifest = await liveManifest(deps.bucket, now);
   if (manifest === undefined) return reply("catalog not loaded\n", 503);
-  const results = await lookupRecords(parsed.request.prefixes, manifest, deps.readBlock, footers);
+  // Wikidata's own rows of the records, when its import has published any.
+  const wikidata = await liveFactManifest(deps.bucket, now);
+  const results = await lookupRecords(
+    parsed.request.prefixes,
+    manifest,
+    deps.readBlock,
+    footers,
+    wikidata === undefined ? [] : [wikidata.records],
+  );
   const out: Record<string, RecordAnswer[]> = {};
   const truncated: string[] = [];
   for (const [prefix, found] of results) {
     out[formatPrefix(prefix)] = found.records;
     if (found.truncated) truncated.push(formatPrefix(prefix));
   }
-  return json({ generation: manifest.generation, records: out, truncated }, 200);
+  return json(
+    {
+      generation: manifest.generation,
+      ...(wikidata === undefined ? {} : { sources: { wikidata: wikidata.generation } }),
+      records: out,
+      truncated,
+    },
+    200,
+  );
 }
 
 /**
@@ -411,16 +453,22 @@ async function authorizedBody(
   now: number,
   cap: number,
 ): Promise<string | Response> {
-  let secret = secrets.get(env.TOKEN_SECRET);
-  if (secret === undefined) {
-    secret = importSecret(env.TOKEN_SECRET);
-    secrets.set(env.TOKEN_SECRET, secret);
-  }
-  const token = await verifyToken(await secret, request.headers.get("authorization"), now);
+  const token = await verifyToken(await signingKey(env), request.headers.get("authorization"), now);
   if (token === undefined)
     return reply("missing or invalid token\n", 401, { "www-authenticate": "Bearer" });
   const { success } = await LIMITS[token.tier](env).limit({ key: token.key });
   if (!success) return reply("rate limit reached\n", 429, { "retry-after": "60" });
+  return jsonBody(request, cap);
+}
+
+/**
+ * Checks a POST's content type and size, then reads its body.
+ *
+ * @param request - The POST request.
+ * @param cap - Longest body accepted, in bytes.
+ * @returns The body, or the refusal to send.
+ */
+async function jsonBody(request: Request, cap: number): Promise<string | Response> {
   if (!(request.headers.get("content-type") ?? "").startsWith("application/json"))
     return reply("expected application/json\n", 415);
   const declared = Number(request.headers.get("content-length") ?? "0");
@@ -484,8 +532,10 @@ async function mcp(request: Request, env: Env, deps: Deps): Promise<Response> {
       return json({ jsonrpc: "2.0", id: parsed.id, error: parsed.error }, parsed.status);
     case "call": {
       const manifest = await liveManifest(deps.bucket, now);
+      const wikidata = await liveFactManifest(deps.bucket, now);
       const answer = await answerMcp(parsed.id, parsed.method, parsed.tool, parsed.arguments, {
         manifest,
+        layers: wikidata === undefined ? [] : [wikidata.records],
         readBlock: deps.readBlock,
         footers,
       });
@@ -494,11 +544,40 @@ async function mcp(request: Request, env: Env, deps: Deps): Promise<Response> {
   }
 }
 
+/**
+ * Answers a sign-in: an hour's basic token for the key that signed the
+ * request (session.ts). The request carries no token, so what holds it back
+ * is the work each one needs and the zone's rate limit.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - The clock.
+ * @returns The response: the token, its tier and its life in seconds.
+ */
+async function session(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const body = await jsonBody(request, MAX_SESSION_BODY);
+  if (body instanceof Response) return body;
+  const parsed = parseSessionRequest(body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const now = deps.now();
+  const { origin, pathname } = new URL(request.url);
+  const failure = await sessionFailure(`${origin}${pathname}`, parsed.request, now);
+  if (failure !== undefined) return json({ error: failure }, 403);
+  const tier = "basic";
+  const token = await signToken(await signingKey(env), {
+    key: await sessionKeyId(parsed.request.publicKey),
+    tier,
+    expires: now + SESSION_SECONDS,
+  });
+  return json({ token, tier, expires_in: SESSION_SECONDS }, 200);
+}
+
 /** The POST routes, by path. */
 const POST_ROUTES: ReadonlyMap<
   string,
   (request: Request, env: Env, deps: Deps) => Promise<Response>
 > = new Map([
+  [SESSION_PATH, session],
   [LOOKUP_PATH, lookup],
   [NAMES_PATH, names],
   [RECORDS_PATH, records],

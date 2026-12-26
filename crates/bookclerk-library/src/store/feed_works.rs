@@ -399,9 +399,14 @@ impl LibraryStore {
                         ],
                     )
                 }
+                // A placed ISBN no provider knows any more keeps its
+                // placement: a provider may have been removed, or may have
+                // left the book out of a cut-short answer, and neither
+                // makes the work it was placed under wrong.
                 EditionLookupOutcome::Missed => batch::exec(
-                    "UPDATE edition_lookups SET state = 'missed', attempts = 0, \
-                     retry_at = ?, work_id = NULL, audio_isbns = NULL WHERE isbn = ?",
+                    "UPDATE edition_lookups SET \
+                     state = CASE WHEN state = 'placed' THEN 'placed' ELSE 'missed' END, \
+                     attempts = 0, retry_at = ? WHERE isbn = ?",
                     vec![batch::text(refresh), batch::text(&lookup.isbn)],
                 ),
                 EditionLookupOutcome::Failed => {
@@ -602,20 +607,23 @@ mod tests {
                 .unwrap();
             assert_eq!(refreshed.len(), 2);
 
-            // A refresh that fails keeps the placement.
+            // A refresh that fails or finds nothing keeps the placement.
             let a_due = refreshed.iter().find(|l| l.isbn == a).unwrap().clone();
-            store
-                .finish_edition_lookups(
-                    &[(a_due, EditionLookupOutcome::Failed)],
-                    at() + EDITION_LOOKUP_REFRESH,
-                )
-                .await
-                .unwrap();
-            let works = store
-                .store_feed_works(&["feed-1".to_string()])
-                .await
-                .unwrap();
-            assert_eq!(works[0].work_id.as_deref(), Some("work-a"));
+            for outcome in [EditionLookupOutcome::Failed, EditionLookupOutcome::Missed] {
+                store
+                    .finish_edition_lookups(
+                        &[(a_due.clone(), outcome)],
+                        at() + EDITION_LOOKUP_REFRESH,
+                    )
+                    .await
+                    .unwrap();
+                let works = store
+                    .store_feed_works(&["feed-1".to_string()])
+                    .await
+                    .unwrap();
+                assert_eq!(works[0].work_id.as_deref(), Some("work-a"));
+                assert_eq!(works[0].audio_isbns, ["9781111111111", "9782222222222"]);
+            }
 
             store
                 .finish_edition_lookups(&[(by(b), EditionLookupOutcome::Missed)], later)

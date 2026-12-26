@@ -5129,7 +5129,7 @@ export interface MetadataEditionGroup {
   /** The asked identifier this group answers, as the host sent it. */
   identifier: Identifier;
   /**
-   * Identifiers naming the work (an Open Library work id); empty when the
+   * Identifiers naming the work (an Open Library or catalog work id); empty when the
    * provider knows the identifier but not its work. At most
    * `maxMetadataGroupIdentifiers`.
    */

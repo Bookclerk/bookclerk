@@ -174,8 +174,7 @@ pub fn is_platform_plugin_key(key: &PluginKey) -> bool {
 /// Host-controlled first-party destination identities (`local`).
 ///
 /// The local destination's extra jail grants require this exact package on
-/// `platform:` or the canonical crates.io `cargo:` index **and** a verified
-/// artifact. A third-party tree that merely reuses the `local` alias never
+/// `platform:` **and** a verified artifact. A third-party tree that merely reuses the `local` alias never
 /// matches. Every other destination, `s3` included, is an ordinary guest. The live manifest alias is **not**
 /// consulted here.
 pub const FIRST_PARTY_DESTINATIONS: &[PlatformArtifact] = &[PlatformArtifact {
@@ -186,29 +185,37 @@ pub const FIRST_PARTY_DESTINATIONS: &[PlatformArtifact] = &[PlatformArtifact {
     network: PlatformNetwork::Denied,
 }];
 
-/// True when `key` is a host-controlled first-party package on `platform:` or
-/// the canonical crates.io `cargo:` index.
-fn first_party_scheme_ok(key: &PluginKey) -> bool {
+/// True when `key` matches an exact package name in `table` on a scheme that
+/// package comes from: `platform:` for the packages Bookclerk ships
+/// ([`PLATFORM_ARTIFACTS`]), and the canonical crates.io `cargo:` index only
+/// for one that is installed separately (the PostgreSQL adapter). crates.io
+/// gives a free name to whoever asks first, so a crate that carries the name
+/// of a shipped package is not that package. Path / npm / PyPI / third-party
+/// cargo indexes never inherit host-private behavior from an alias.
+fn first_party_named(key: &PluginKey, table: &[PlatformArtifact]) -> bool {
+    let Some(row) = table.iter().find(|a| a.package_name == key.package()) else {
+        return false;
+    };
     match key.scheme() {
         ProvenanceScheme::Platform => true,
-        ProvenanceScheme::Cargo => key
-            .canonical()
-            .starts_with(&format!("cargo:{CRATES_IO_INDEX}#")),
-        _ => false,
+        ProvenanceScheme::Cargo => {
+            platform_artifact(row.package_name, row.manifest_id).is_none()
+                && key
+                    .canonical()
+                    .starts_with(&format!("cargo:{CRATES_IO_INDEX}#"))
+        }
+        ProvenanceScheme::Npm
+        | ProvenanceScheme::Pypi
+        | ProvenanceScheme::Registry
+        | ProvenanceScheme::Path => false,
     }
-}
-
-/// True when `key` matches an exact package name in `table` on a first-party
-/// scheme. Path / npm / PyPI / third-party cargo indexes never inherit
-/// host-private behavior from an alias.
-fn first_party_named(key: &PluginKey, table: &[PlatformArtifact]) -> bool {
-    table.iter().any(|a| a.package_name == key.package()) && first_party_scheme_ok(key)
 }
 
 /// True when `key` names a host-controlled first-party database adapter.
 ///
-/// Matches exact package name on `platform:` or the canonical crates.io
-/// `cargo:` index. Callers that inject host-private state must also require
+/// Matches the exact package name on `platform:`, and on the canonical
+/// crates.io `cargo:` index only for an adapter Bookclerk does not ship.
+/// Callers that inject host-private state must also require
 /// verified provenance and the expected alias on the discovered plugin.
 #[must_use]
 pub fn is_first_party_database_adapter(key: &PluginKey) -> bool {
@@ -912,6 +919,16 @@ mod tests {
         };
         let evil = PluginKey::from_coordinate(&other_reg, "sqlite").unwrap();
         assert!(!is_first_party_database_adapter(&evil));
+        // PostgreSQL's adapter is installed from crates.io; SQLite's ships
+        // with Bookclerk, so a crate of its name is someone else's.
+        let on_crates_io = |name: &str, alias: &str| {
+            let coordinate = PackageCoordinate::parse(&format!("cargo:{name}@1.0.0")).unwrap();
+            PluginKey::from_coordinate(&coordinate, alias).unwrap()
+        };
+        let postgres = on_crates_io("bookclerk-plugin-database-postgres", "postgres");
+        assert!(is_first_party_database_adapter(&postgres));
+        let squatted = on_crates_io("bookclerk-plugin-database-sqlite", "sqlite");
+        assert!(!is_first_party_database_adapter(&squatted));
     }
 
     #[test]
@@ -928,6 +945,10 @@ mod tests {
         let npm = PackageCoordinate::parse("npm:bookclerk-plugin-destination-local@1.0.0").unwrap();
         let npm_key = PluginKey::from_coordinate(&npm, "local").unwrap();
         assert!(!is_first_party_destination(&npm_key));
+        let crates_io =
+            PackageCoordinate::parse("cargo:bookclerk-plugin-destination-local@1.0.0").unwrap();
+        let squatted = PluginKey::from_coordinate(&crates_io, "local").unwrap();
+        assert!(!is_first_party_destination(&squatted));
     }
 
     #[test]

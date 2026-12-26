@@ -13,6 +13,7 @@ export const SCHEMES = {
   lccn: 3,
   olid: 4,
   asin: 5,
+  librivox: 6,
 } as const;
 
 /** One identifier scheme. */
@@ -132,6 +133,18 @@ export function normalizeAsin(raw: string): string | undefined {
 }
 
 /**
+ * Normalizes a LibriVox book id: the number in a recording's catalog
+ * page, up to nine digits without leading zeros.
+ *
+ * @param raw - Untrusted text.
+ * @returns The digits, or undefined.
+ */
+export function normalizeLibrivox(raw: string): string | undefined {
+  const s = raw.trim();
+  return /^[1-9]\d{0,8}$/.test(s) ? s : undefined;
+}
+
+/**
  * Normalizes an identifier of a scheme.
  *
  * @param scheme - Its scheme.
@@ -155,6 +168,9 @@ export function normalize(scheme: Scheme, raw: string): Identifier | undefined {
       break;
     case "asin":
       value = normalizeAsin(raw);
+      break;
+    case "librivox":
+      value = normalizeLibrivox(raw);
       break;
   }
   return value === undefined ? undefined : { scheme, value };

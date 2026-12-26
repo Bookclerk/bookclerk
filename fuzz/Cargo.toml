@@ -32,6 +32,8 @@ bookclerk-observability = { path = "../crates/bookclerk-observability" }
 # observability_store_query runs queries, observability_store_key reads
 # file keys and observability_attribute reads attributes as it does.
 bookclerk-plugin-observability-store = { path = "../crates/bookclerk-plugins/optional/observability-store" }
+# exponential_histogram reads the OTLP points the host builds.
+opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "metrics"] }
 bytes = "1"
 # observability_store_query reads statements with DataFusion's sqlparser,
 # the independent oracle for the read-only refusal.
@@ -311,6 +313,13 @@ bench = false
 [[bin]]
 name = "observability_settings"
 path = "fuzz_targets/observability_settings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "exponential_histogram"
+path = "fuzz_targets/exponential_histogram.rs"
 test = false
 doc = false
 bench = false
@@ -876,6 +885,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "passkey_claim"
+path = "fuzz_targets/passkey_claim.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "queue_entry_request"
+path = "fuzz_targets/queue_entry_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "pace_request"
 path = "fuzz_targets/pace_request.rs"
 test = false
@@ -1179,6 +1202,13 @@ bench = false
 [[bin]]
 name = "sentencepiece_model"
 path = "fuzz_targets/sentencepiece_model.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "artifact_url"
+path = "fuzz_targets/artifact_url.rs"
 test = false
 doc = false
 bench = false

@@ -256,8 +256,10 @@ start again from **Accounts**. A clerk's **Accounts** page starts the same
 sign-in on its library (see [Connecting stores from a
 clerk](sign-in.md#connecting-stores-from-a-clerk)).
 
-The first page asks only which Audible store you buy from, preselected
-from your browser's language; then Amazon's own sign-in follows. The
+The first page is Bookclerk's own. It names the plugin that runs the
+sign-in, and **Continue** leads on. The next one asks which Audible store
+you buy from, preselected from your browser's language; then Amazon's own
+sign-in follows. The
 connected account is named after the account holder, as Amazon gives it.
 
 Sign-in always registers the device as Android: Widevine L3 provisioning

@@ -369,14 +369,19 @@ its new screenshots are approved. The `Visual baselines` workflow
    requests a review from the `visual-reviewers` team, so its members are
    notified.
 2. An approver ticks the checkbox. Ticking needs write access, so a visual
-   reviewer without it replies `@bookclerk approve-visuals` instead, the
-   same form as the other bot commands. The workflow adds an eyes reaction
+   reviewer without it replies `@bookclerk approve-visuals <set>` instead,
+   the same form as the other bot commands. `<set>` is the first 12
+   characters of the set's commit, and the comment shows the whole line to
+   copy. A reply that names no set, or another one than the comment now
+   shows, approves nothing, so nobody approves screenshots that appeared
+   after they looked. The workflow adds an eyes reaction
    to the ticked comment or the reply as soon as it starts, which can take
    a few minutes when every runner is busy. A reply also gets a rocket
    reaction and an answer that mentions the approver once the approval
    lands, or a confused reaction and the reason when it doesn't.
-3. The workflow checks the approver and that the pull request is open. It
-   then tags the set `approved/<commit>` and, in the lock on the pull
+3. The workflow checks the approver, that the pull request is open, and
+   that the set is the one `pending/pr-<number>` holds, because anyone with
+   write access can edit the comment. It then tags the set `approved/<commit>` and, in the lock on the pull
    request's branch, points the screenshots the set adds or changes at it
    and drops the ones it removes, leaving every other entry alone. It
    commits that through the API, so GitHub signs the commit. For a fork,
@@ -462,11 +467,19 @@ tick saved from the browser comes back with CRLF line endings (see
 
 The recheck works the same way. Its first job runs main's code only and
 uploads the list of pull requests, head commits and merge commits before
-any job that runs pull request code starts. Artifact names can't be
-reused within a run, so no later job can replace the list, and the bot
-reads it strictly (`parse_targets`). The jobs that build and screenshot a
+any job that runs pull request code starts. The bot reads that list
+strictly (`parse_targets`). The other jobs of the run could upload an
+artifact under any name, so the bot also asks GitHub when each artifact was
+made. It takes the list only if the first job's upload step made it, and a
+pull request's screenshots only if that pull request's own job did
+(`uploaded_by`). That narrows a swap to the seconds around the upload
+rather than ruling it out. A swapped set still can't slip in: the approver
+sees the images it holds, and the pull request's own CI compares what it
+draws with them. The jobs that build and screenshot a
 merge commit have a read-only token and no secrets, like the CI jobs of a
-pull request. Only pull requests a maintainer queued are rechecked,
+pull request. The recheck runs on `main`, where a job could otherwise save
+[caches that later runs restore](../ci.md#who-may-write-the-cache), so the
+workflow has no cache at all. Only pull requests a maintainer queued are rechecked,
 because turning on auto-merge needs write access, and every proposal
 still needs approval.
 

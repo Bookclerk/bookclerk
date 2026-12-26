@@ -199,6 +199,25 @@ recoveries and set the waits with `bookclerk users recovery` (see the
 
 ### Passkeys
 
+- **Without a username.** `POST /api/auth/passkeys/login/begin` with no
+  `login` answers a challenge that lists no passkeys, so the browser offers
+  the ones it holds for the library. The answer is the same whoever asks.
+  `login/finish` reads the account from the user handle the passkey answers
+  with, and signs in only when the passkey is stored for that account, its
+  signature verifies, and the device checked the person (a PIN, a
+  fingerprint or a face). Every mismatch answers the same `401`.
+- **With a username.** A `login` in the body asks for that account's own
+  passkeys by id. This works for every passkey, also one the browser can't
+  list.
+- New passkeys are asked for as discoverable ones, which the browser can
+  list. One that was made before, or on a security key with no room to store
+  it, may need the username.
+- A passkey sign-in that fails, at either step, counts toward the client
+  address's sign-in lockout, and both steps answer `429` while it lasts.
+  Only a finished sign-in clears the count.
+- A challenge lasts five minutes and is used once. At most 256 challenges
+  for no named account wait at a time. One more drops the oldest, so they
+  never keep an account's own challenges out.
 - Passkeys can have a name of up to 80 characters. An empty name shows as
   `Passkey`.
 - The relying party is `integrations.public_origin`. Without one, it is
@@ -633,7 +652,8 @@ A browser sign-in opens in the system browser:
 
 1. The library answers a path under `/api/portal/sign-in/` that works once,
    within two minutes. The clerk joins it to the library's address and opens
-   it. The first visit spends the path and leads on to the sign-in.
+   it. The first visit spends the path and leads on to the library's own
+   page, which names the plugin and has the button to the sign-in.
 2. The person signs in on the store's page.
 3. The library shows its own last page. When the sign-in started in the
    desktop app (`app` is `true`), that page has **Back to Bookclerk**, a

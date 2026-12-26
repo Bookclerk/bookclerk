@@ -38,7 +38,7 @@ keeps its place.
 
 ### Books in more than one language
 
-Some audiobook files hold a reading in each of several languages. For
+Some audiobooks come with a reading in each of several languages. For
 such a book the full player's menu (**…**) has a **Language** choice. Bookclerk
 starts in the language you last listened to the book in; for a book you
 haven't started, it picks the first of your browser's languages that the
@@ -159,6 +159,10 @@ match your search and other filters.
 3. To go to a bookmark, press its flag on the timeline or its row in the
    **Bookmarks** list. The list also changes a note (the pencil) and
    removes a bookmark (the cross).
+
+In a book with more than one language, a bookmark moves to the same point
+of the same chapter when you change the language. If the two languages'
+chapters don't line up, it shows only in the language you made it in.
 
 Bookmarks are yours alone. Other people in the library do not see them.
 

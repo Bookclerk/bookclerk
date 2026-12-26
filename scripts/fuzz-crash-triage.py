@@ -1594,6 +1594,55 @@ def file_findings(
     return counts
 
 
+def parse_findings(raw: bytes) -> list[Finding]:
+    """Reads the ``findings.json`` another job wrote.
+
+    The job that reproduces crashes runs the fuzzers, and this one holds the
+    App key, so the file is checked before anything in it is used: above all
+    each reproducer must be the file its own signature names, never a path.
+
+    Args:
+        raw: The file's bytes.
+
+    Returns:
+        The findings.
+
+    Raises:
+        ValueError: Not a list of findings with the fields and types of
+            ``Finding``, a signature or target of the wrong shape, or a
+            reproducer that is not ``<signature>.bin``.
+    """
+    try:
+        items = json.loads(raw)
+    except (UnicodeDecodeError, RecursionError) as err:
+        raise ValueError("findings.json is not JSON") from err
+    if not isinstance(items, list):
+        raise ValueError("findings.json is not a list")
+    fields = Finding.__dataclass_fields__
+    kinds = {"str": str, "bool": bool, "int": int, "list[str]": list}
+    findings = []
+    for item in items:
+        if not isinstance(item, dict) or not set(item) <= set(fields):
+            raise ValueError("a finding has unknown fields")
+        for name, value in item.items():
+            if type(value) is not kinds[str(fields[name].type)]:
+                raise ValueError(f"a finding's {name} has the wrong type")
+            if isinstance(value, list) and not all(isinstance(entry, str) for entry in value):
+                raise ValueError(f"a finding's {name} has the wrong type")
+        try:
+            finding = Finding(**item)
+        except TypeError as err:
+            raise ValueError("a finding lacks a field") from err
+        if not re.fullmatch(r"[0-9a-f]{64}", finding.signature):
+            raise ValueError("a finding's signature is not a SHA-256")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", finding.target):
+            raise ValueError("a finding's target is not a target name")
+        if finding.reproducer != f"{finding.signature}.bin":
+            raise ValueError("a finding's reproducer is not named by its signature")
+        findings.append(finding)
+    return findings
+
+
 def cmd_file(args: argparse.Namespace) -> int:
     """Files the findings of ``reproduce`` with the automation App token.
 
@@ -1612,8 +1661,7 @@ def cmd_file(args: argparse.Namespace) -> int:
         (the line says only that a refresh was refused, never how many).
     """
     triage = Path(args.triage)
-    raw = json.loads((triage / "findings.json").read_text(encoding="utf-8"))
-    findings = [Finding(**item) for item in raw]
+    findings = parse_findings((triage / "findings.json").read_bytes())
     boundaries = load_boundaries(Path(args.boundaries))
     repo = os.environ["GITHUB_REPOSITORY"]
     run_url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"

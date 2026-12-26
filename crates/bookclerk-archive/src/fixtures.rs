@@ -107,6 +107,24 @@ pub fn tar_of(entries: &[TarEntry<'_>]) -> Vec<u8> {
     builder.into_inner().expect("finish")
 }
 
+/// A tar archive of one file, `name`, whose header says it holds one byte
+/// while a PAX record gives the real size, as `data` has it.
+#[must_use]
+pub fn tar_with_lying_size(name: &str, data: &[u8]) -> Vec<u8> {
+    let mut builder = tar::Builder::new(Vec::new());
+    let size = data.len().to_string();
+    builder
+        .append_pax_extensions([("size", size.as_bytes())])
+        .expect("pax record");
+    let mut header = tar::Header::new_ustar();
+    header.set_path(name).expect("name");
+    header.set_size(1);
+    header.set_mode(0o644);
+    header.set_cksum();
+    builder.append(&header, data).expect("append");
+    builder.into_inner().expect("finish")
+}
+
 /// `data` inside one gzip stream.
 #[must_use]
 pub fn gzip(data: &[u8]) -> Vec<u8> {

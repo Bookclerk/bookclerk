@@ -44,6 +44,7 @@ pub const OPTIONAL_PLUGINS: &[&str] = &[
     "b2",
     "postgres",
     "audnexus",
+    "catalog",
     "openlibrary",
     "wikipedia",
     "hardcover",

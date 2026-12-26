@@ -64,6 +64,11 @@ export interface DocsVersion {
   label: string;
   /** Its URL prefix, ending in `/` (`/docs/` or `/docs/v/<ref>/`). */
   base: string;
+  /**
+   * For a snapshot, the full id of the published commit its ref names, once
+   * the Worker has checked it; absent for the versions the site is built with.
+   */
+  commit?: string;
 }
 
 /** A section heading of a doc, as the "On this page" list shows it. */

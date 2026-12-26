@@ -968,8 +968,36 @@ PROTECTED_HOME_PATHS = (
     ".password-store",
     ".local/share/keyrings",
     "Library/Keychains",
+    ".kube",
+    ".docker/config.json",
+    ".netrc",
+    "_netrc",
+    ".git-credentials",
+    ".config/git/credentials",
+    ".config/gh",
+    ".config/gcloud",
+    "AppData/Roaming/gcloud",
+    ".azure",
+    ".mozilla",
+    ".config/google-chrome",
+    ".config/chromium",
+    ".config/BraveSoftware",
+    ".config/microsoft-edge",
+    "Library/Application Support/Firefox",
+    "Library/Application Support/Google/Chrome",
+    "Library/Application Support/Chromium",
+    "Library/Application Support/BraveSoftware",
+    "Library/Application Support/Microsoft Edge",
+    "Library/Safari",
+    "Library/Cookies",
+    "AppData/Roaming/Mozilla",
+    "AppData/Local/Google/Chrome",
+    "AppData/Local/Chromium",
+    "AppData/Local/BraveSoftware",
+    "AppData/Local/Microsoft/Edge",
 )
-"""Folders under the home folder no plugin may read: other programs' keys."""
+"""Files and folders under the home folder no plugin may read: other programs'
+keys, sign-ins and browser profiles."""
 
 _HOST_FILE_RULE = (
     "`~/<path>`, an `xdg-config`, `xdg-data`, `xdg-cache`, `xdg-documents`, `xdg-download` "
@@ -997,6 +1025,34 @@ def _starts_with_parts(parts: list[str], prefix: str, ignore_case: bool) -> bool
     return all(w == p for w, p in zip(wanted, parts, strict=False))
 
 
+_USER_FOLDERS: dict[str, tuple[str, ...]] = {
+    "xdg-config": (".config", "Library/Application Support", "AppData/Roaming"),
+    "xdg-data": (".local/share", "Library/Application Support", "AppData/Roaming"),
+    "xdg-cache": (".cache", "Library/Caches", "AppData/Local"),
+}
+"""Where the user's folders usually are in the home folder, on every OS."""
+
+
+def _protected_in(root: str) -> tuple[str, ...]:
+    """List the protected home paths a user folder also reaches.
+
+    They stay protected where the user moved the folder (``XDG_CONFIG_HOME``).
+
+    Args:
+        root: One of ``HOST_PATH_ROOTS``, such as ``xdg-config``.
+
+    Returns:
+        The paths relative to ``root``; none for a folder that holds no
+        protected one.
+    """
+    return tuple(
+        path[len(folder) + 1 :]
+        for path in PROTECTED_HOME_PATHS
+        for folder in _USER_FOLDERS.get(root, ())
+        if path.startswith(f"{folder}/")
+    )
+
+
 def is_valid_host_file_path(path: str) -> bool:
     """Return whether ``path`` may be listed in ``[capabilities.host_files]``.
 
@@ -1022,14 +1078,14 @@ def is_valid_host_file_path(path: str) -> bool:
         word, sep, tail = path.partition("/")
         if word not in HOST_PATH_ROOTS:
             return False
-        kind, rest = "named", (tail if sep else None)
+        kind, rest = word, (tail if sep else None)
     parts = [] if rest is None else rest.split("/")
     for part in parts:
         if part in ("", ".", "..") or any(
             c in "\\:" or ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in part
         ):
             return False
-    if kind != "named" and not parts:
+    if kind not in HOST_PATH_ROOTS and not parts:
         return False
 
     def inside(entries: tuple[str, ...], ignore_case: bool = False) -> bool:
@@ -1041,7 +1097,7 @@ def is_valid_host_file_path(path: str) -> bool:
         return not (inside(PROTECTED_UNIX_PATHS) and not inside(UNPROTECTED_UNIX_HOLES))
     if kind == "drive":
         return not inside(PROTECTED_WINDOWS_PATHS, True)
-    return True
+    return not inside(_protected_in(kind))
 
 
 def _validate_consent_reason(field: str, reason: Any) -> None:
@@ -1433,6 +1489,7 @@ _OBSERVABILITY_KEYS = (
     "signals",
     "encoding",
     "temporality",
+    "histograms",
     "max_batch_bytes",
     "max_batch_records",
     "max_record_bytes",
@@ -1524,6 +1581,10 @@ def _validate_observability(m: dict[str, Any]) -> None:
     if table.get("temporality") not in (None, "cumulative", "delta"):
         raise ValueError(
             'plugin.toml: `[observability].temporality` must be "cumulative" or "delta"'
+        )
+    if table.get("histograms") not in (None, "explicit", "exponential"):
+        raise ValueError(
+            'plugin.toml: `[observability].histograms` must be "explicit" or "exponential"'
         )
     batch_bytes = _observability_number(table, "max_batch_bytes", _MAX_OBSERVABILITY_BATCH_BYTES)
     if not 65536 <= batch_bytes <= _MAX_OBSERVABILITY_BATCH_BYTES:
@@ -4003,8 +4064,44 @@ def _host_target() -> str:
     return f"{sysname}-{machine}"
 
 
+_LICENSE_NAME = re.compile(
+    r"(?:licen[cs]e|copying|notice|third-party-notices)(?:-[a-z0-9.-]+|\.(?:md|txt|rst))?",
+    re.IGNORECASE | re.ASCII,
+)
+"""The name of a license, a notice or a list of third-party notices: alone,
+with a ``-suffix`` (``LICENSE-MIT``), or with a text extension."""
+
+
+def license_files(plugin_dir: Path) -> list[str]:
+    """List the license files at the top of a plugin directory.
+
+    :func:`package_plugin` puts them in the archive.
+
+    Args:
+        plugin_dir: Path to the plugin root.
+
+    Returns:
+        Their names, sorted; empty when the plugin has none.
+
+    Raises:
+        ValueError: If one of the files is a symlink.
+        OSError: If the directory cannot be read.
+    """
+    root = Path(os.path.realpath(cli_user_path(plugin_dir)))
+    names = []
+    for entry in sorted(root.iterdir()):
+        if _LICENSE_NAME.fullmatch(entry.name) is None:
+            continue
+        refuse_symlink_path(root, entry)
+        if entry.is_file():
+            names.append(entry.name)
+    return names
+
+
 def package_plugin(plugin_dir: Path, out_dir: Path) -> Path:
     """Pack a plugin into a ``.tar.gz`` archive and update ``SHA256SUMS``.
+
+    The archive includes the plugin's own license files (:func:`license_files`).
 
     Args:
         plugin_dir: Path to the plugin root.
@@ -4014,7 +4111,8 @@ def package_plugin(plugin_dir: Path, out_dir: Path) -> Path:
         Path to the created ``.tar.gz`` archive.
 
     Raises:
-        ValueError: If the manifest is invalid.
+        ValueError: If the manifest is invalid, or the native binary and a license
+            file would have the same name in the archive.
         FileNotFoundError: If a required native binary, modules tree, or logo is missing.
         subprocess.CalledProcessError: If ``tar`` fails.
 
@@ -4035,6 +4133,9 @@ def package_plugin(plugin_dir: Path, out_dir: Path) -> Path:
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
+    licenses = license_files(root)
+    for name in licenses:
+        shutil.copy2(resolve_under(root, name), resolve_under(staging, name), follow_symlinks=False)
     runtime = m.get("runtime") or "native"
     if runtime == "native":
         shutil.copy2(toml_path, resolve_under(staging, "plugin.toml"))
@@ -4046,6 +4147,12 @@ def package_plugin(plugin_dir: Path, out_dir: Path) -> Path:
             refuse_symlink_path(root, src)
         if src.is_symlink() or not src.is_file():
             raise FileNotFoundError(f"native binary not found for package: {src}")
+        # The binary is packed at the archive's top, beside the licenses.
+        if src.name in licenses and not src.samefile(resolve_under(root, src.name)):
+            raise ValueError(
+                f"the native binary {src} and the license file {src.name} would have "
+                "the same name in the archive; rename the binary"
+            )
         dest = resolve_under(staging, src.name)
         shutil.copy2(src, dest, follow_symlinks=False)
         os.chmod(dest, 0o755)

@@ -113,15 +113,32 @@ impl RegistryAdapter for CargoAdapter {
     }
 }
 
+/// Most bytes of an expanded `.crate` read while looking for its
+/// `Cargo.toml`.
+const MAX_CRATE_EXPANDED_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Largest `Cargo.toml` read from a `.crate`, in bytes.
+const MAX_CARGO_TOML_BYTES: u64 = 1024 * 1024;
+
 /// Parse `[package.metadata.bookclerk]` from an inert `.crate` (tar.gz) archive.
+///
+/// # Arguments
+///
+/// * `bytes` - The `.crate`, as the registry sent it.
+///
+/// # Errors
+///
+/// Returns an error when the archive cannot be read, holds no `Cargo.toml`
+/// within [`MAX_CRATE_EXPANDED_BYTES`], or that file is larger than
+/// [`MAX_CARGO_TOML_BYTES`] or has no usable metadata table.
 pub fn parse_bookclerk_metadata_from_crate(bytes: &[u8]) -> Result<BookclerkPackageManifest> {
-    let dec = GzDecoder::new(bytes);
+    let dec = GzDecoder::new(bytes).take(MAX_CRATE_EXPANDED_BYTES);
     let mut archive = Archive::new(dec);
     for entry in archive
         .entries()
         .map_err(|e| CatalogError::message(e.to_string()))?
     {
-        let mut entry = entry.map_err(|e| CatalogError::message(e.to_string()))?;
+        let entry = entry.map_err(|e| CatalogError::message(e.to_string()))?;
         let path = entry
             .path()
             .map_err(|e| CatalogError::message(e.to_string()))?
@@ -132,8 +149,14 @@ pub fn parse_bookclerk_metadata_from_crate(bytes: &[u8]) -> Result<BookclerkPack
         }
         let mut text = String::new();
         entry
+            .take(MAX_CARGO_TOML_BYTES + 1)
             .read_to_string(&mut text)
             .map_err(|e| CatalogError::message(e.to_string()))?;
+        if u64::try_from(text.len()).map_or(true, |len| len > MAX_CARGO_TOML_BYTES) {
+            return Err(CatalogError::message(
+                "Cargo.toml in the .crate archive is too large",
+            ));
+        }
         return parse_metadata_bookclerk_toml(&text);
     }
     Err(CatalogError::message(
@@ -277,4 +300,24 @@ struct CrateDetail {
 struct VersionHit {
     /// Semver string as published on crates.io (`1.2.3`).
     num: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use bookclerk_archive::fixtures::{gzip, tar_of, TarEntry};
+
+    use super::*;
+
+    #[test]
+    fn an_oversized_cargo_toml_is_refused_before_it_is_parsed() {
+        let cap = usize::try_from(MAX_CARGO_TOML_BYTES).unwrap();
+        let bytes = gzip(&tar_of(&[TarEntry::File(
+            "p-1.0.0/Cargo.toml",
+            &vec![b'#'; cap + 1],
+        )]));
+        let err = parse_bookclerk_metadata_from_crate(&bytes)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("too large"), "{err}");
+    }
 }

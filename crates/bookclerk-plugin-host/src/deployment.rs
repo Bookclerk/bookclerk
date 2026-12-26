@@ -116,9 +116,25 @@ pub struct DeploymentSpawn {
     /// [`crate::grant_revision`] of the approval the guest starts under. The
     /// reconciler replaces a guest whose approval has changed since.
     pub grant_revision: String,
+    /// Names of the `[[webhooks]]` rows that approval lets the plugin
+    /// receive; the public route serves no others.
+    pub webhooks: BTreeSet<String>,
 }
 
 impl DeploymentSpawn {
+    /// The `[[webhooks]]` rows of `manifest` the approval covers.
+    fn approved_webhooks(
+        &self,
+        manifest: &bookclerk_plugin_manifest::PluginManifest,
+    ) -> Vec<bookclerk_plugin_manifest::WebhookManifest> {
+        manifest
+            .webhooks
+            .iter()
+            .filter(|row| self.webhooks.contains(&row.name))
+            .cloned()
+            .collect()
+    }
+
     /// The installed version to run, or `None` for a host-local tree.
     fn installed_version(&self) -> Option<String> {
         self.installed
@@ -601,6 +617,35 @@ async fn reconcile_one(
         }
     }
 
+    let document_revision = match load_instance_config(store, &instance.id).await {
+        Ok(document) => document.revision,
+        Err(err) => {
+            note(DeploymentStatus::Error, err.to_string(), None).await;
+            return Ok(());
+        }
+    };
+    // Whether the guest that runs is the one this pass would start.
+    let up_to_date = async |root: &Path, grant: &crate::PluginGrant| {
+        let instance_id = deployment.plugin_instance_id.as_str();
+        existing.as_ref().is_some_and(|existing| {
+            existing.status == DeploymentStatus::Healthy
+                && existing.incarnation == incarnation
+                && existing.applied_config_revision == Some(document_revision)
+        }) && runtime.guest_still_running(instance_id).await
+            // A newly activated version changes the tree; the guest is
+            // respawned from the new digest.
+            && runtime
+                .guest_root(instance_id)
+                .await
+                .is_none_or(|running| running == root)
+            // So does a changed approval: a running guest keeps the one it
+            // started under, and an installed version's has no watcher.
+            && runtime
+                .guest_grant_revision(instance_id)
+                .await
+                .is_none_or(|running| running == crate::consent::grant_revision(grant))
+    };
+
     let (grant, root, installed) = if let Some(version) = active {
         let grant = match crate::version_grant(&version) {
             Ok(grant) => grant,
@@ -609,6 +654,17 @@ async fn reconcile_one(
                 return Ok(());
             }
         };
+        // The tree is hashed, and replaced when it changed, only before a
+        // guest starts from it: not on every pass, and not under a guest
+        // that runs from it.
+        let cached = crate::host_artifact(&version).and_then(|artifact| {
+            crate::version_cache_path(&files_dir, &artifact.payload_root_sha256)
+        });
+        if let Ok(cached) = cached {
+            if cached.join("plugin.toml").is_file() && up_to_date(&cached, &grant).await {
+                return Ok(());
+            }
+        }
         let root = match crate::materialize_version(store, &files_dir, &version).await {
             Ok(root) => root,
             Err(err) => {
@@ -683,35 +739,8 @@ async fn reconcile_one(
         }
         (grant, root, None)
     };
-    let document_revision = match load_instance_config(store, &instance.id).await {
-        Ok(document) => document.revision,
-        Err(err) => {
-            note(DeploymentStatus::Error, err.to_string(), None).await;
-            return Ok(());
-        }
-    };
-    if let Some(existing) = &existing {
-        if existing.status == DeploymentStatus::Healthy
-            && existing.incarnation == incarnation
-            && existing.applied_config_revision == Some(document_revision)
-            && runtime
-                .guest_still_running(deployment.plugin_instance_id.as_str())
-                .await
-            // A newly activated version changes the tree; the guest is
-            // respawned from the new digest.
-            && runtime
-                .guest_root(deployment.plugin_instance_id.as_str())
-                .await
-                .is_none_or(|running| running == root)
-            // So does a changed approval: a running guest keeps the one it
-            // started under, and an installed version's has no watcher.
-            && runtime
-                .guest_grant_revision(deployment.plugin_instance_id.as_str())
-                .await
-                .is_none_or(|running| running == crate::consent::grant_revision(&grant))
-        {
-            return Ok(());
-        }
+    if up_to_date(&root, &grant).await {
+        return Ok(());
     }
     // The installed manifest's `[[settings]]` is the schema this spawn
     // validates against; keys the operator wrote under an older manifest
@@ -816,6 +845,7 @@ async fn resolve_spawn(
         config_revision: bindings.config_revision,
         installed: None,
         grant_revision: crate::consent::grant_revision(grant),
+        webhooks: crate::consent::granted_webhook_names(grant),
     })
 }
 
@@ -2021,7 +2051,7 @@ async fn spawn_storefront(
                         version: request.installed_version(),
                         config: opened_config,
                         secrets: opened_secrets,
-                        webhooks: Arc::new(plugin.manifest.webhooks.clone()),
+                        webhooks: Arc::new(request.approved_webhooks(&plugin.manifest)),
                     },
                 )
                 .await;
@@ -2196,7 +2226,7 @@ async fn spawn_integration(
                         version: request.installed_version(),
                         config: opened_config,
                         secrets: opened_secrets,
-                        webhooks: Arc::new(plugin.manifest.webhooks.clone()),
+                        webhooks: Arc::new(request.approved_webhooks(&plugin.manifest)),
                     },
                 )
                 .await;
@@ -2313,7 +2343,7 @@ async fn spawn_ingress(
                         .families()
                         .contains(&crate::PluginFamily::Integration)
                     {
-                        plugin.manifest.webhooks.clone()
+                        request.approved_webhooks(&plugin.manifest)
                     } else {
                         Vec::new()
                     },
@@ -2606,7 +2636,7 @@ async fn spawn_storage(
                     version: request.installed_version(),
                     config: tracked_config,
                     secrets: tracked_secrets,
-                    webhooks: Arc::new(plugin.manifest.webhooks.clone()),
+                    webhooks: Arc::new(request.approved_webhooks(&plugin.manifest)),
                 },
             )
             .await;
@@ -2649,7 +2679,7 @@ async fn spawn_storage(
                 version: request.installed_version(),
                 config: tracked_config,
                 secrets: tracked_secrets,
-                webhooks: Arc::new(plugin.manifest.webhooks.clone()),
+                webhooks: Arc::new(request.approved_webhooks(&plugin.manifest)),
             },
         )
         .await;

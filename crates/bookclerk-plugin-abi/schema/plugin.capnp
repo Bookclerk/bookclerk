@@ -3353,6 +3353,12 @@ enum IdentifierScheme {
   hardcoverBook @4;
   # Hardcover edition id (decimal); strong.
   hardcoverEdition @5;
+  # Global catalog id of an edition (`E` and 26 Crockford base32
+  # characters); strong.
+  catalogEdition @6;
+  # Global catalog id of a work (`W` and 26 Crockford base32 characters);
+  # names the work, not an edition.
+  catalogWork @7;
 }
 
 # One external identifier a storefront or metadata provider reports.
@@ -4900,7 +4906,7 @@ struct MetadataEditionsParams {
 struct MetadataEditionGroup {
   # The asked identifier this group answers, as the host sent it.
   identifier @0 :Identifier;
-  # Identifiers naming the work (an Open Library work id); empty when the
+  # Identifiers naming the work (an Open Library or catalog work id); empty when the
   # provider knows the identifier but not its work. At most
   # `maxMetadataGroupIdentifiers`.
   workIdentifiers @1 :List(Identifier);

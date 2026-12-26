@@ -141,6 +141,7 @@ updates:
       - "/crates/bookclerk-plugins/optional/ingress-ngrok"
       - "/crates/bookclerk-plugins/optional/integration-audiobookshelf"
       - "/crates/bookclerk-plugins/optional/metadata-audnexus"
+      - "/crates/bookclerk-plugins/optional/metadata-catalog"
       - "/crates/bookclerk-plugins/platform/metadata-files"
       - "/crates/bookclerk-plugins/optional/metadata-hardcover"
       - "/crates/bookclerk-plugins/optional/metadata-openlibrary"

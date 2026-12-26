@@ -35,6 +35,7 @@ describe("Wikidata dump lines", () => {
       published: "1954-07-29",
       viaf: [],
       isni: [],
+      pseudonyms: [],
     });
     assert.deepEqual(book === undefined ? [] : linkedIds(book), [
       "Q892",
@@ -50,6 +51,11 @@ describe("Wikidata dump lines", () => {
     assert.equal(person.entity.label, "J. R. R. Tolkien");
     assert.deepEqual(person.entity.viaf, ["95218067"]);
     assert.deepEqual(person.entity.isni, ["0000000121334693"]);
+    assert.deepEqual(person.entity.pseudonyms, []);
+    const named = parseEntityLine(seed("wikidata_line", "person-pseudonym.txt"));
+    assert.ok(named.ok);
+    // A repeated pen name is kept once.
+    assert.deepEqual(named.entity.pseudonyms, ["Oxymore"]);
     // An author's Open Library id does not make a book.
     assert.equal(parseBookLine(seed("wikidata_line", "person.txt")), undefined);
     const series = seed("wikidata_line", "series.txt");
