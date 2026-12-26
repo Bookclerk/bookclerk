@@ -104,6 +104,8 @@ function addIdentifier(id, editions, isbns, asins) {
         case "openLibraryWork":
         case "catalogEdition":
         case "catalogWork":
+        case "sourceEdition":
+        case "sourceWork":
             break;
     }
 }
@@ -230,6 +232,8 @@ function matchKey(id) {
         case "openLibraryWork":
         case "catalogEdition":
         case "catalogWork":
+        case "sourceEdition":
+        case "sourceWork":
             return undefined;
     }
 }

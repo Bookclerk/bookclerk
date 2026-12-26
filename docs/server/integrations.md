@@ -445,7 +445,7 @@ otherwise takes three.
 
 | Plugin | Answers | Reaches |
 | --- | --- | --- |
-| `catalog` | Lookups by ISBN, ASIN or Open Library edition or work id; the audio editions of a book in a bestseller list; searches by title and author; English plot summaries; English biographies of authors | `api.bookclerk.app` |
+| `catalog` | Lookups by ISBN, ASIN, Open Library, Hardcover or LibriVox id, or any other source's own id of an edition or work; the audio editions of a book in a bestseller list; searches by title and author; English plot summaries; English biographies of authors | `api.bookclerk.app` |
 
 It is built so that looking a book up does not tell the catalog which
 book it is:
@@ -776,6 +776,12 @@ A **claim ticket** links a person to their identity in another app. With
    `allow_credential_login` is on.
 5. They manage their store accounts on **Accounts**
    (`/api/portal/sources`, `/api/portal/connections` and others).
+
+Repeated failures on the redeem and login routes are answered `429` with
+`Retry-After`, like
+[other sign-ins](sign-in.md#too-many-failed-sign-ins). When the app behind
+an integration can't be reached, the attempt does not count, the answer is
+`503` with a general message, and the detail goes to the log.
 
 Linking accounts and redeeming tickets happen in the web app, on
 **Accounts** and the sign-in page. The portal API is `/api/portal/*`.

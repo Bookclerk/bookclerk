@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, ChevronRight } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import type { LibraryActions } from "@/components/BookPage";
@@ -16,6 +16,7 @@ import {
   SharedLabels,
   type ChangeFollow,
 } from "@/components/EntityHead";
+import { SeriesTiles } from "@/components/SeriesTiles";
 import { SimilarEntities } from "@/components/SimilarEntities";
 import { WaveformThrobber } from "@/components/WaveformThrobber";
 import { Button } from "@/components/ui/button";
@@ -53,7 +54,8 @@ import { useLoad, useNewestRead } from "@/lib/hooks";
 import { formatDuration } from "@/lib/libraryFilters";
 import { useLiveRefresh } from "@/lib/live";
 import { rowOffersPlay } from "@/lib/playTarget";
-import { recordingLabel } from "@/lib/recording";
+import { personSections } from "@/lib/personSections";
+import { languageName, recordingLabel, workForms } from "@/lib/recording";
 import type { EntityRoute } from "@/lib/routes";
 import { useSimilarEntities } from "@/lib/similarEntities";
 import { titleDetailFromCatalog, type TitleDetail } from "@/lib/titleDetail";
@@ -207,6 +209,71 @@ function booksOf(
       ),
     })),
   ];
+}
+
+/** The heading over a part of a person's page. */
+const partHeadingClass = "font-display text-2xl leading-tight font-semibold text-ink";
+
+/**
+ * An author's or narrator's books: their series as tiles, the books in the
+ * viewer's languages, then each other language on its own, closed until the
+ * viewer opens it (unless there is nothing else to show).
+ *
+ * @param props - The page, and the cards of the books to show, in order.
+ */
+function PersonBooks({ page, books }: { page: PersonPage; books: readonly ListedBook[] }) {
+  const sections = personSections(
+    page,
+    books.flatMap(({ workId }) => workId ?? []),
+  );
+  const elsewhere = new Set(sections.flatMap((s) => (s.language ? s.workIds : [])));
+  return sections.map(({ language, series, workIds }) => {
+    const here = new Set(workIds);
+    // A card without a work is in no language group, so it goes with the
+    // viewer's own.
+    const cards = books.filter(({ workId }) =>
+      language ? workId !== null && here.has(workId) : workId === null || !elsewhere.has(workId),
+    );
+    if (language) {
+      const name = languageName(language);
+      return (
+        <details
+          key={language}
+          open={sections[0]?.language ? true : undefined}
+          className="group/language border-t border-ink/15 pt-2"
+        >
+          <summary className="flex min-h-11 w-fit cursor-pointer list-none items-center gap-2 rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal [&::-webkit-details-marker]:hidden">
+            <ChevronRight
+              className="h-5 w-5 shrink-0 text-ink/70 transition-transform group-open/language:rotate-90 motion-reduce:transition-none"
+              aria-hidden
+            />
+            <h3 className={partHeadingClass}>In {name}</h3>
+            <span className="text-ink/70">
+              {cards.length} {cards.length === 1 ? "book" : "books"}
+            </span>
+          </summary>
+          <div className="mt-2 flex flex-col gap-4 pb-4">
+            <SeriesTiles series={series} label={`Series in ${name}`} />
+            <ol className={booksGridClass}>{cards.map(({ card }) => card)}</ol>
+          </div>
+        </details>
+      );
+    }
+    return (
+      <div key="own" className="flex flex-col gap-4">
+        {series.length > 0 ? (
+          <>
+            <h3 className={partHeadingClass}>Series</h3>
+            <SeriesTiles series={series} label="Series" />
+            <h3 className={cn(partHeadingClass, "mt-4")}>Books</h3>
+          </>
+        ) : sections.length > 1 ? (
+          <h3 className={partHeadingClass}>Books</h3>
+        ) : null}
+        <ol className={booksGridClass}>{cards.map(({ card }) => card)}</ol>
+      </div>
+    );
+  });
 }
 
 /** What a page kind is followed as. */
@@ -435,6 +502,14 @@ export function EntityPage({
     }
   }
 
+  // A person's page lists each work once, so its card says what forms it
+  // comes in; a series page has a tab for each instead.
+  const formsOf = (workId: string | null | undefined): string | null => {
+    if (!loaded || loaded.kind === "series" || !workId) return null;
+    const work = loaded.page.recordings.find((r) => r.work_id === workId);
+    const group = loaded.page.other_languages.find((g) => g.work_ids.includes(workId));
+    return work ? workForms(work.recordings, group?.language ?? null) : null;
+  };
   const heldCard = (work: WorkSummary, eyebrow: string | null) => {
     const status = workStatus(work, work.listening, { personal: library.canListen, speed });
     const untouched = status.label === "Not started" || status.label === "Acquired";
@@ -447,6 +522,7 @@ export function EntityPage({
         coverPath={work.cover_path}
         eyebrow={eyebrow}
         note={`In your library, ${/^\d/.test(rest) ? rest : rest.toLowerCase()}`}
+        forms={formsOf(work.id)}
         match={work.taste_match}
         listening={work.listening}
         onOpen={() => openBook({ work: work.id }, { title: titleFromWork(work) })}
@@ -468,6 +544,7 @@ export function EntityPage({
         coverPath={card.cover_path}
         eyebrow={eyebrow}
         note={storeNote(card, wished)}
+        forms={formsOf(card.work_id)}
         match={card.taste_match}
         onOpen={() => {
           if (book) openBook(book, { title });
@@ -564,7 +641,11 @@ export function EntityPage({
             ) : null}
           </p>
         ) : null}
-        <ol className={booksGridClass}>{books.map(({ card }) => card)}</ol>
+        {loaded.kind === "series" ? (
+          <ol className={booksGridClass}>{books.map(({ card }) => card)}</ol>
+        ) : (
+          <PersonBooks page={loaded.page} books={books} />
+        )}
       </>
     );
     body = (
@@ -589,7 +670,7 @@ export function EntityPage({
           )}
           <section aria-labelledby="entity-books" className="flex min-w-0 flex-col gap-4">
             <h2 id="entity-books" className="sr-only">
-              Books
+              {loaded.kind === "series" ? "Books" : "Series and books"}
             </h2>
             {loaded.kind === "series" && loaded.page.tracks.length > 1 ? (
               <>

@@ -1250,13 +1250,16 @@ fn record_names_card(record: &bookclerk_source::CatalogHit, query: &PurchaseHint
         bookclerk_source::records::IdentifierScheme::Asin => asin
             .as_deref()
             .is_some_and(|asin| id.value.trim().eq_ignore_ascii_case(asin)),
-        // A card names no Open Library, Hardcover or catalog id to compare.
+        // A card names no Open Library, Hardcover, catalog or source id to
+        // compare.
         bookclerk_source::records::IdentifierScheme::OpenLibraryEdition
         | bookclerk_source::records::IdentifierScheme::OpenLibraryWork
         | bookclerk_source::records::IdentifierScheme::HardcoverBook
         | bookclerk_source::records::IdentifierScheme::HardcoverEdition
         | bookclerk_source::records::IdentifierScheme::CatalogEdition
-        | bookclerk_source::records::IdentifierScheme::CatalogWork => false,
+        | bookclerk_source::records::IdentifierScheme::CatalogWork
+        | bookclerk_source::records::IdentifierScheme::SourceEdition
+        | bookclerk_source::records::IdentifierScheme::SourceWork => false,
     })
 }
 
@@ -2995,6 +2998,8 @@ mod tests {
             Scheme::HardcoverEdition,
             Scheme::CatalogEdition,
             Scheme::CatalogWork,
+            Scheme::SourceEdition,
+            Scheme::SourceWork,
         ] {
             assert!(!named(scheme, "9780593135204"), "{scheme:?}");
         }

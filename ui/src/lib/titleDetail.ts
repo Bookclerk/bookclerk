@@ -14,6 +14,7 @@ import type {
 } from "@/lib/api";
 import { acquirableEditions, noLongerIncluded } from "@/lib/api";
 import { withAudibleEditionFromAsin, type CatalogTitle } from "@/lib/catalogTitle";
+import { pluginKeyShortName } from "@/lib/pluginNames";
 
 /**
  * Shared detail model for Discover, Wishlist, and Library dialogs.
@@ -174,13 +175,24 @@ export function titleDetailFromCatalog(
 const MAX_STORE_EDITIONS = 16;
 
 /**
+ * The store a listing is on, by the id its pages and its icon go by.
+ *
+ * @param listing - A listing, which names its store by `store` when that
+ *   store runs here.
+ * @returns That id, else the short name of the plugin that listed it; never
+ *   a plugin key.
+ */
+export function listingStore(listing: { plugin_key: string; store?: string | null }): string {
+  return (listing.store ?? pluginKeyShortName(listing.plugin_key)).trim();
+}
+
+/**
  * The stores that list a library work, by their own product ids, so the
  * details' title-meta and sample lookups can ask each store for its own
  * record (and its sample) rather than only the stores that answer by ISBN.
  *
  * @param listings - The listings of the work's editions, best edition first;
- *   each names its store by `store` (the deployed storefront's id) when the
- *   server gave it, else by its plugin key.
+ *   each names its store as {@link listingStore} says.
  * @returns Distinct store editions, at most {@link MAX_STORE_EDITIONS}.
  */
 export function storeEditionsOf(
@@ -190,7 +202,7 @@ export function storeEditionsOf(
   const out: StoreEdition[] = [];
   for (const l of listings) {
     // Stores are asked by their id; a path-installed plugin's key is not it.
-    const source = (l.store ?? l.plugin_key).trim();
+    const source = listingStore(l);
     const product_id = l.product_id.trim();
     const key = `${source}\u0000${product_id}`;
     if (!source || !product_id || seen.has(key)) continue;
@@ -258,7 +270,7 @@ export function titleDetailFromWork(work: WorkDetail, status: AcquireStatus): Ti
     acquire_status: status,
     acquirable_editions: acquirableEditions(work).length,
     no_longer_included: noLongerIncluded(work),
-    source: listing?.store ?? listing?.plugin_key ?? null,
+    source: listing ? listingStore(listing) : null,
     marketplace: listing?.marketplace ?? null,
     product_id: listing?.product_id ?? null,
     content_kind: work.kind,

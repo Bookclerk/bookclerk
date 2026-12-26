@@ -63,6 +63,97 @@ fn clerk_store_routes_outlast_the_library_call() {
     }
 }
 
+/// A portal sign-in that takes too long is answered as a fault, not cut off:
+/// one cut off stays counted as refused.
+#[test]
+fn portal_sign_ins_end_before_their_api_deadline() {
+    assert!(
+        super::api_timeout_for_path("/api/portal/redeem")
+            > bookclerk_integrations::CLAIM_REDEEM_TIMEOUT
+    );
+    let wait = bookclerk_integrations::INTEGRATION_SIGN_IN_TIMEOUT;
+    let budget = super::api_timeout_for_path("/api/portal/login/integration");
+    assert!(budget >= wait + std::time::Duration::from_secs(8));
+}
+
+/// A sign-in whose caller hangs up is still finished, so its attempt is
+/// settled; any other request stops with its caller.
+#[tokio::test(start_paused = true)]
+async fn a_dropped_sign_in_still_finishes() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tower::ServiceExt as _;
+
+    for (path, finishes) in [
+        ("/api/auth/password", true),
+        ("/api/auth/passkeys/login/begin", true),
+        ("/api/portal/redeem", true),
+        ("/api/auth/recovery-codes", false),
+        ("/api/library/scan", false),
+    ] {
+        let finished = Arc::new(AtomicBool::new(false));
+        let done = finished.clone();
+        let app = axum::Router::new()
+            .fallback(move || async move {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                done.store(true, Ordering::SeqCst);
+            })
+            .layer(axum::middleware::from_fn(super::finish_sign_ins));
+        let request = axum::http::Request::post(path)
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let dropped = tokio::time::timeout(Duration::from_secs(1), app.oneshot(request)).await;
+        assert!(dropped.is_err(), "{path}");
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(finished.load(Ordering::SeqCst), finishes, "{path}");
+    }
+}
+
+/// A sign-in whose body never ends stops with its caller, before its
+/// handler runs, and one that is too long is refused.
+#[tokio::test(start_paused = true)]
+async fn a_sign_in_body_is_read_before_it_outlives_its_caller() {
+    use std::time::Duration;
+    use tower::ServiceExt as _;
+
+    /// Tells when it is dropped, by closing the channel.
+    type Held = tokio::sync::oneshot::Sender<()>;
+
+    let app = || {
+        axum::Router::new()
+            .fallback(|_: axum::body::Bytes| async {})
+            .layer(axum::middleware::from_fn(super::finish_sign_ins))
+    };
+    let send = |body| {
+        let request = axum::http::Request::post("/api/auth/password")
+            .body(body)
+            .expect("request");
+        app().oneshot(request)
+    };
+
+    let (held, gone): (Held, _) = tokio::sync::oneshot::channel();
+    let stalled = futures::stream::once(async move {
+        let _held = held;
+        std::future::pending::<Result<Vec<u8>, std::io::Error>>().await
+    });
+    let sent = send(axum::body::Body::from_stream(stalled));
+    let dropped = tokio::time::timeout(Duration::from_secs(1), sent).await;
+    assert!(dropped.is_err());
+    let gone = tokio::time::timeout(Duration::from_secs(1), gone).await;
+    assert!(gone.is_ok(), "the stalled body is still held");
+
+    let long = send(axum::body::Body::from(vec![b' '; 2 * 1024 * 1024 + 1])).await;
+    let status = long.expect("answer").status();
+    assert_eq!(status, axum::http::StatusCode::PAYLOAD_TOO_LARGE);
+    let broken = futures::stream::once(async {
+        Err::<Vec<u8>, _>(std::io::Error::from(std::io::ErrorKind::ConnectionReset))
+    });
+    let broken = send(axum::body::Body::from_stream(broken)).await;
+    let status = broken.expect("answer").status();
+    assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+}
+
 /// Sample routes outlast the media worker's own limit, and the
 /// title-sample lookup outlasts its store calls.
 #[test]
@@ -2429,7 +2520,7 @@ async fn auth_reload_enables_middleware_before_public_listen() {
         let previous = auth.clone();
         let mut next = OperatorAuthState::new("reload-token-value-001".into(), 12, true, 5, 30);
         next.install_token_grace_from(&previous, crate::auth::OPERATOR_TOKEN_GRACE);
-        next.take_session_state_from(&previous).await;
+        next.take_session_state_from(&previous);
         *auth = Arc::new(next);
     }
     state.config.write().await.daemon.listen = ListenAddrs::parse_list("0.0.0.0:8787").unwrap();

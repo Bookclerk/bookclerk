@@ -658,6 +658,14 @@ before.
 - **SQL** runs a query of your own over the range and shows its first 200
   rows. It starts with the query behind Explore's list.
 
+The page calls each plugin by its name. The store keeps the plugin's key
+instead, the identity it has across upgrades, which for a plugin loaded
+from a folder is the path to that folder. A **Plugin** filter in Explore
+takes either, and a plugin that was removed goes by the last part of its
+key; SQL reads what is stored, so filter there on a part of the
+key, such as `strpos(plugin, 'audible') > 0`. Other destinations receive
+the key.
+
 Each chart names its lines in a legend, shows every value at a time
 when you point at it or use the arrow keys, and offers its numbers as a
 table. A line whose name has a meaning keeps the same colour in every

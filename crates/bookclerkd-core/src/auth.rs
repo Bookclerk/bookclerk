@@ -28,6 +28,9 @@ use tokio::sync::Mutex;
 use tokio::time::timeout;
 use uuid::Uuid;
 
+use crate::account_throttle::{
+    AccountAttempt, AccountThrottle, CountRun, Limits, SignInAccount, SignInStep,
+};
 use crate::api::AppState;
 
 /// HttpOnly cookie name for the operator session id (hashed before persist).
@@ -95,12 +98,39 @@ fn ip_in_prefix(ip: IpAddr, base: IpAddr, prefix: u8) -> bool {
 #[derive(Debug)]
 /// Per-client failure window used to lock out brute-force operator and password logins.
 struct LoginThrottleBucket {
+    /// Which run of the count this is; a new window starts a new one.
+    run: CountRun,
     /// Failed attempts in the current window (saturates; lockout at `login_max_failures`).
     failures: u32,
     /// Monotonic start of the current failure window.
     window_start: Instant,
     /// When set, further logins from this client are refused until this instant.
     locked_until: Option<Instant>,
+    /// The failures that locked it. A reload can change the cap while an
+    /// older request still holds an attempt.
+    lockout_cap: u32,
+}
+
+/// An attempt [`OperatorAuthState::begin_login_attempt`] let through. It is
+/// already counted as a failure: withdraw it, or leave it counted.
+#[derive(Debug)]
+#[must_use = "an attempt stays counted as a failure until it is withdrawn"]
+pub struct ClientAttempt {
+    /// The throttle bucket it was counted in.
+    key: String,
+    /// The run of that bucket's count it was added to.
+    run: CountRun,
+    /// The lockout it started, when it reached the cap.
+    lockout: Option<Duration>,
+}
+
+impl ClientAttempt {
+    /// The lockout this attempt starts unless it is withdrawn; `None` below
+    /// the cap.
+    #[must_use]
+    pub const fn lockout(&self) -> Option<Duration> {
+        self.lockout
+    }
 }
 
 #[derive(Debug)]
@@ -124,7 +154,13 @@ pub struct OperatorAuthState {
     /// buckets such as `password:<user_id>` (password re-checks by a signed-in
     /// user: elevation, step-up re-auth, password change) and
     /// `branch-step-up:<user_id>` (branch consent step-up).
-    login_attempts: Mutex<HashMap<String, LoginThrottleBucket>>,
+    ///
+    /// Shared with the state a reload replaces, so an attempt that began
+    /// before the reload settles in the counts that are in use after it.
+    login_attempts: Arc<Mutex<HashMap<String, LoginThrottleBucket>>>,
+    /// Sign-in misses per account, whichever client they come from. Shared
+    /// across reloads like [`Self::login_attempts`].
+    account_throttle: Arc<Mutex<AccountThrottle>>,
 }
 
 impl OperatorAuthState {
@@ -146,7 +182,8 @@ impl OperatorAuthState {
             // Failures count within the same period as the lockout by default.
             login_window: login_lockout,
             login_lockout,
-            login_attempts: Mutex::new(HashMap::new()),
+            login_attempts: Arc::default(),
+            account_throttle: Arc::default(),
         }
     }
 
@@ -167,14 +204,13 @@ impl OperatorAuthState {
         }
     }
 
-    /// Preserve in-memory login throttle buckets across auth reload swaps.
+    /// Shares `previous`'s sign-in throttle, so a reload keeps its counts.
     ///
     /// Operator sessions live in SQLite (`operator_sessions`) and do not need
-    /// to be copied here.
-    pub async fn take_session_state_from(&mut self, previous: &Self) {
-        let mut old = previous.login_attempts.lock().await;
-        let mut new = self.login_attempts.lock().await;
-        *new = std::mem::take(&mut *old);
+    /// to be carried over.
+    pub fn take_session_state_from(&mut self, previous: &Self) {
+        self.login_attempts = Arc::clone(&previous.login_attempts);
+        self.account_throttle = Arc::clone(&previous.account_throttle);
     }
 
     /// Constant-time compare against the current token or a still-valid grace token.
@@ -193,43 +229,205 @@ impl OperatorAuthState {
     pub async fn login_throttle_check(&self, client_key: &str) -> Option<Duration> {
         let mut map = self.login_attempts.lock().await;
         prune_login_attempts(&mut map, self.login_window, self.login_lockout);
-        let bucket = map.get_mut(client_key)?;
-        if let Some(until) = bucket.locked_until {
-            let now = Instant::now();
-            if now < until {
-                return Some((until - now).max(Duration::from_secs(1)));
-            }
-            // Lockout expired — reset the window.
-            bucket.failures = 0;
-            bucket.locked_until = None;
-            bucket.window_start = now;
-        }
-        None
+        locked_for(&mut map, client_key)
     }
 
     /// Increments the client's failure count and returns lockout remaining when the cap is hit.
     pub async fn record_login_failure(&self, client_key: &str) -> Option<Duration> {
         let mut map = self.login_attempts.lock().await;
         prune_login_attempts(&mut map, self.login_window, self.login_lockout);
+        self.count_failure(&mut map, client_key).lockout
+    }
+
+    /// Adds a failure to `key`'s bucket; answers it with the lockout when
+    /// the cap is hit.
+    fn count_failure(
+        &self,
+        map: &mut HashMap<String, LoginThrottleBucket>,
+        key: &str,
+    ) -> ClientAttempt {
         let now = Instant::now();
         let bucket = map
-            .entry(client_key.to_string())
+            .entry(key.to_string())
             .or_insert_with(|| LoginThrottleBucket {
+                run: CountRun::next(),
                 failures: 0,
                 window_start: now,
                 locked_until: None,
+                lockout_cap: self.login_max_failures,
             });
         if bucket.window_start.elapsed() >= self.login_window {
+            bucket.run = CountRun::next();
             bucket.failures = 0;
             bucket.window_start = now;
             bucket.locked_until = None;
         }
         bucket.failures = bucket.failures.saturating_add(1);
-        if bucket.failures >= self.login_max_failures {
-            bucket.locked_until = Some(now + self.login_lockout);
-            return Some(self.login_lockout);
+        let lockout = (bucket.failures >= self.login_max_failures).then_some(self.login_lockout);
+        if let Some(lockout) = lockout {
+            bucket.locked_until = Some(now + lockout);
+            bucket.lockout_cap = self.login_max_failures;
         }
-        None
+        ClientAttempt {
+            key: key.to_string(),
+            run: bucket.run,
+            lockout,
+        }
+    }
+
+    /// Counts an attempt as a failure before it is verified, so attempts
+    /// made at once cannot all pass the cap. Withdraw it
+    /// ([`Self::withdraw_login_attempt`]) when it turns out right.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - The throttle bucket.
+    ///
+    /// # Returns
+    ///
+    /// The counted attempt.
+    ///
+    /// # Errors
+    ///
+    /// Returns the time left while the bucket is locked; the attempt is not
+    /// counted then and must not be verified.
+    pub async fn begin_login_attempt(&self, key: &str) -> Result<ClientAttempt, Duration> {
+        let mut map = self.login_attempts.lock().await;
+        prune_login_attempts(&mut map, self.login_window, self.login_lockout);
+        if let Some(retry_after) = locked_for(&mut map, key) {
+            return Err(retry_after);
+        }
+        Ok(self.count_failure(&mut map, key))
+    }
+
+    /// Takes back one attempt counted by [`Self::begin_login_attempt`]; the
+    /// bucket's other failures stay. Does nothing once the count it was in is
+    /// over.
+    pub async fn withdraw_login_attempt(&self, attempt: &ClientAttempt) {
+        let mut map = self.login_attempts.lock().await;
+        let Some(bucket) = map
+            .get_mut(&attempt.key)
+            .filter(|bucket| bucket.run == attempt.run)
+        else {
+            return;
+        };
+        bucket.failures = bucket.failures.saturating_sub(1);
+        if bucket.failures < bucket.lockout_cap {
+            bucket.locked_until = None;
+        }
+        if bucket.failures == 0 {
+            map.remove(&attempt.key);
+        }
+    }
+
+    /// Counts an attempt to sign in to `account` as a miss before it is
+    /// verified. It adds to the account's count for `step`, whichever client
+    /// it comes from; see [`crate::account_throttle`].
+    ///
+    /// # Arguments
+    ///
+    /// * `account` - The account the attempt names.
+    /// * `step` - The step of signing in it is for.
+    /// * `client` - The client's throttle key.
+    ///
+    /// # Returns
+    ///
+    /// The counted attempt, to settle once it is verified.
+    ///
+    /// # Errors
+    ///
+    /// Returns the time left while the account is locked; the attempt must
+    /// not be verified then.
+    pub async fn begin_account_attempt(
+        &self,
+        account: SignInAccount<'_>,
+        step: SignInStep,
+        client: &str,
+    ) -> Result<AccountAttempt, Duration> {
+        let limits = Limits {
+            max_failures: self.login_max_failures,
+            first_lockout: self.login_lockout,
+        };
+        self.account_throttle
+            .lock()
+            .await
+            .begin(limits, account, step, client, Instant::now())
+    }
+
+    /// Clears the count `attempt` went to, once what it presented was right.
+    pub async fn account_attempt_succeeded(&self, attempt: &AccountAttempt) {
+        self.account_throttle.lock().await.succeed(attempt);
+    }
+
+    /// Takes back `attempt`, which a fault kept from being verified.
+    pub async fn withdraw_account_attempt(&self, attempt: &AccountAttempt) {
+        self.account_throttle.lock().await.withdraw(attempt);
+    }
+
+    /// Remembers that `client` completed a sign-in to `account`, so that
+    /// strangers' misses do not lock it out of that account.
+    pub async fn remember_sign_in_client(&self, account: SignInAccount<'_>, client: &str) {
+        self.account_throttle
+            .lock()
+            .await
+            .remember_client(account, client, Instant::now());
+    }
+
+    /// Whether an authenticator code of time step `step` is new for
+    /// `user_id`. It is then used up, so nobody who saw it can use it again.
+    pub async fn use_code_step(&self, user_id: i64, step: u64) -> bool {
+        self.account_throttle
+            .lock()
+            .await
+            .use_code_step(user_id, step)
+    }
+
+    /// [`Self::use_code_step`] for a confirmation counted under
+    /// `client_key`: a new code also clears that count. Both or neither
+    /// happen when the caller gives up on it, so a request that is dropped
+    /// here has not used the code up for nothing.
+    ///
+    /// # Arguments
+    ///
+    /// * `client_key` - The throttle bucket of the confirmation.
+    /// * `user_id` - The user whose code it is.
+    /// * `step` - The code's time step.
+    ///
+    /// # Returns
+    ///
+    /// Whether the code was new.
+    pub async fn use_confirming_code_step(
+        &self,
+        client_key: &str,
+        user_id: i64,
+        step: u64,
+    ) -> bool {
+        // Both locks are held before anything changes.
+        let mut attempts = self.login_attempts.lock().await;
+        let mut accounts = self.account_throttle.lock().await;
+        let new = accounts.use_code_step(user_id, step);
+        if new {
+            attempts.remove(client_key);
+        }
+        new
+    }
+
+    /// Makes a code [`Self::use_code_step`] used up usable again, when what
+    /// it was for could not be completed.
+    pub async fn release_code_step(&self, user_id: i64, step: u64) {
+        self.account_throttle
+            .lock()
+            .await
+            .release_code_step(user_id, step);
+    }
+
+    /// Lifts every lockout of a user whose password was just set: sign-in,
+    /// password reset and password re-checks. The clients the account knew
+    /// are forgotten too.
+    pub async fn clear_account_lockouts(&self, user_id: i64) {
+        self.clear_login_failures(&password_throttle_key(user_id))
+            .await;
+        self.account_throttle.lock().await.forget_user(user_id);
     }
 
     /// Drops the client's throttle bucket after a successful login.
@@ -2122,6 +2320,41 @@ pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
     None
 }
 
+/// Throttle bucket for password re-checks against one account.
+///
+/// Kept apart from the per-client buckets (which are keyed by IP address) so
+/// wrong passwords for the same account count together whichever address and
+/// whichever route (elevation, step-up re-auth, password change) they come
+/// through.
+///
+/// # Arguments
+///
+/// * `user_id` - The account's `users.id`.
+///
+/// # Returns
+///
+/// The key passed to the login throttle, `password:<user_id>`.
+#[doc(hidden)]
+pub fn password_throttle_key(user_id: i64) -> String {
+    format!("password:{user_id}")
+}
+
+/// Time left of `key`'s lockout (at least a second); an expired one is
+/// cleared with its failures.
+fn locked_for(map: &mut HashMap<String, LoginThrottleBucket>, key: &str) -> Option<Duration> {
+    let bucket = map.get_mut(key)?;
+    let until = bucket.locked_until?;
+    let now = Instant::now();
+    if now < until {
+        return Some((until - now).max(Duration::from_secs(1)));
+    }
+    bucket.run = CountRun::next();
+    bucket.failures = 0;
+    bucket.locked_until = None;
+    bucket.window_start = now;
+    None
+}
+
 /// Drops idle throttle buckets while keeping active lockouts.
 fn prune_login_attempts(
     attempts: &mut HashMap<String, LoginThrottleBucket>,
@@ -2152,4 +2385,49 @@ tokio::task_local! {
 
 /// The auth test helpers, under the path the moved tests name them by.
 #[cfg(test)]
-pub(crate) mod tests {}
+pub(crate) mod tests {
+    use super::*;
+
+    /// An attempt from before a reload that raised the cap lifts a lockout
+    /// that needed it, by the cap the lockout started at.
+    #[tokio::test]
+    async fn a_withdrawal_goes_by_the_cap_that_locked() {
+        let old = OperatorAuthState::new(String::new(), 1, true, 3, 60);
+        let mut new = OperatorAuthState::new(String::new(), 1, true, 5, 60);
+        new.login_attempts = old.login_attempts.clone();
+        let attempt = old.begin_login_attempt("client").await.expect("admitted");
+        for _ in 0..4 {
+            let _ = new.record_login_failure("client").await;
+        }
+        assert!(new.login_throttle_check("client").await.is_some());
+        old.withdraw_login_attempt(&attempt).await;
+        assert!(new.login_throttle_check("client").await.is_none());
+    }
+
+    /// A confirmation given up on while it waits for either lock leaves the
+    /// authenticator code usable and the count as it was.
+    #[tokio::test]
+    async fn a_dropped_confirmation_does_not_use_the_code_up() {
+        let auth = OperatorAuthState::new(String::new(), 1, true, 5, 60);
+        let _ = auth.record_login_failure("confirm:7").await;
+        let wait = Duration::from_millis(20);
+        {
+            let _held = auth.login_attempts.lock().await;
+            let dropped = auth.use_confirming_code_step("confirm:7", 7, 100);
+            assert!(tokio::time::timeout(wait, dropped).await.is_err());
+        }
+        {
+            let _held = auth.account_throttle.lock().await;
+            let dropped = auth.use_confirming_code_step("confirm:7", 7, 100);
+            assert!(tokio::time::timeout(wait, dropped).await.is_err());
+        }
+        assert!(auth.login_attempts.lock().await.contains_key("confirm:7"));
+        assert!(auth.use_confirming_code_step("confirm:7", 7, 100).await);
+        assert!(!auth.login_attempts.lock().await.contains_key("confirm:7"));
+
+        // A used code confirms nothing, so it clears nothing.
+        let _ = auth.record_login_failure("confirm:7").await;
+        assert!(!auth.use_confirming_code_step("confirm:7", 7, 100).await);
+        assert!(auth.login_attempts.lock().await.contains_key("confirm:7"));
+    }
+}

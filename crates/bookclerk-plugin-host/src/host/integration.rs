@@ -162,7 +162,8 @@ impl ExternalIntegration {
     }
 
     /// Keeps the metadata records whose kinds are inside this provider's
-    /// declared media; the rest are logged and dropped.
+    /// declared media, without the source ids whose label the plugin did not
+    /// declare; the rest are logged and dropped.
     fn declared_records(&self, records: Vec<MetadataRecord>) -> Vec<MetadataRecord> {
         let media = &self.session.describe_snapshot().media;
         records
@@ -175,7 +176,16 @@ impl ExternalIntegration {
                     (r.work_kind, r.expression_kind, r.media_kind),
                 )
             })
+            .map(|mut r| {
+                self.keep_declared_ids(&mut r.identifiers);
+                r
+            })
             .collect()
+    }
+
+    /// Drops the source ids whose label this provider did not declare.
+    fn keep_declared_ids(&self, ids: &mut Vec<bookclerk_plugin_sdk::Identifier>) {
+        super::declared_media::keep_declared_ids(self.session.id(), self.session.source_ids(), ids);
     }
 
     /// Spawn with bindings already resolved for one plugin instance.
@@ -1382,6 +1392,8 @@ impl Integration for ExternalIntegration {
         Ok(answer.map(|mut editions| {
             for group in &mut editions.groups {
                 group.editions = self.declared_records(std::mem::take(&mut group.editions));
+                self.keep_declared_ids(&mut group.work_identifiers);
+                self.keep_declared_ids(&mut group.other_identifiers);
             }
             editions
         }))
@@ -1432,7 +1444,10 @@ impl Integration for ExternalIntegration {
         username: &str,
         password: &str,
     ) -> bookclerk_integrations::Result<ExternalUser> {
-        self.session.require_binding("secrets")?;
+        // Without the grant nobody can sign in, whatever they type.
+        self.session.require_binding("secrets").map_err(|err| {
+            bookclerk_integrations::IntegrationError::Unavailable(err.to_string())
+        })?;
         let params = AuthenticateUserParams {
             username: username.to_string(),
             password: password.to_string(),

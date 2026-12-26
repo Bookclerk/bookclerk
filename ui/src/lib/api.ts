@@ -2,6 +2,7 @@ import { normalizeThemePreference, type ThemePreference } from "@/lib/theme";
 import { coversSettled } from "@/lib/coverLoads";
 import { createLookupBatcher } from "@/lib/lookupBatcher";
 import { clearLookupCaches, createLookupCache, lookupGeneration } from "@/lib/lookupCache";
+import type { PluginNames } from "@/lib/pluginNames";
 import { announceSessionChange } from "@/lib/sessionSync";
 import { parseInboxPage, type InboxPageView } from "@/lib/notifications";
 import { languageName } from "@/lib/recording";
@@ -181,6 +182,8 @@ export const MAX_WORKS_FILTER_VALUES = 40;
 export interface FacetValue {
   /** The value, as {@link WorksQuery.value} takes it; for `genre`, the concept's name. */
   value: string;
+  /** For `source`: the store's id, shown in place of `value`, a plugin key. */
+  store?: string;
   /** How many held works have it. */
   works: number;
   /** For `genre`: the vocabulary concept's id (also a valid {@link WorksQuery.value}). */
@@ -3759,6 +3762,18 @@ export interface LibraryStatusResponse extends NodesResponse {
 export async function fetchLibraryStatus(): Promise<LibraryStatusResponse> {
   const res = await fetch("/api/library-status", { credentials: "include" });
   return parseJson(res);
+}
+
+/**
+ * What each plugin is called, by whatever a job, a delivery or a stored
+ * record may refer to it by: its plugin key, its id or an instance's id.
+ *
+ * @returns The names of the plugins installed on this branch.
+ */
+export async function fetchPluginNames(): Promise<PluginNames> {
+  const res = await fetch("/api/plugins/names", { credentials: "include" });
+  const { names } = await parseJson<{ names: Record<string, string> }>(res);
+  return new Map(Object.entries(names));
 }
 
 /** One cell of an observability answer: text (times are RFC 3339 UTC), a number, a boolean or null. */
@@ -7526,10 +7541,36 @@ export interface SeriesPage {
 
 /** A series on a person page. */
 export interface PersonSeries extends EntityLink {
-  /** The person's books in it the page shows. */
-  books: number;
-  /** How many of those the library holds. */
-  held: number;
+  /** The person's books in it the page shows, each in `held` or `others`. */
+  work_ids: string[];
+}
+
+/** One kind of recording of a work, with how many there are of it. */
+export interface RecordingCount {
+  /** The kind, whether it is abridged, and its language. */
+  recording: RecordingTrack;
+  /** Recordings of the kind the library has or a store sells. */
+  count: number;
+  /** Whether the library has one of them. */
+  held: boolean;
+  /** Whether it is in a language the viewer does not read. */
+  other_language: boolean;
+}
+
+/** What one work of a person page is recorded as. */
+export interface WorkRecordings {
+  /** The work, in `held` or `others`. */
+  work_id: string;
+  /** Its kinds of recording, the ones the library has first. */
+  recordings: RecordingCount[];
+}
+
+/** The books of a person page in one language the viewer does not read. */
+export interface LanguageGroup {
+  /** Language code, such as `es`. */
+  language: string;
+  /** The works in it, each in `held` or `others`. */
+  work_ids: string[];
 }
 
 /** A person a page names with a count of shared books. */
@@ -7592,6 +7633,13 @@ export interface PersonPage {
   series: PersonSeries[];
   /** Their other books the pool knows, newest first. */
   others: Recommendation[];
+  /**
+   * The books in languages the viewer does not read, one group a language,
+   * most books first; a book in none is in one of theirs or of no known one.
+   */
+  other_languages: LanguageGroup[];
+  /** What each work of `held` and `others` is recorded as. */
+  recordings: WorkRecordings[];
   /** On an author page the narrators of their books, on a narrator page the authors they read. */
   collaborators: Collaborator[];
   /** On a narrator page, the top genres of `others`. */

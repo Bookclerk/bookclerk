@@ -3,8 +3,10 @@
 - **Status:** Accepted (design approved by the maintainer on 2026-12-25).
   Step 1 is built: a node fingerprints the audio files on its
   destinations and stores the prints in the library database. Nothing
-  leaves the library yet. Contribution to the catalog, the lookup service
-  and the plugin entrypoint are later steps
+  leaves the library yet. The catalog Worker can take contributed prints
+  ([fingerprint intake](global-catalog.md#fingerprint-intake)), but no
+  plugin sends them. The lookup service and the plugin entrypoint are
+  later steps
 - **Date:** 2026-12-25
 - **Related:** [Audio streams](audio-streams.md),
   [Cover fingerprints](cover-fingerprints.md),
@@ -95,7 +97,10 @@ closing marks). All of them need a print of every stored file first.
 7. **On by default, and local.** `media.fingerprints` turns the walk
    off. Prints stay in the library database in this step; a later step
    contributes them with the catalog contribution setting, and that step
-   records its own decision.
+   records its own decision. What a node will send is fixed already: a
+   print's digest is the SHA-256 of the algorithm number and its hashes,
+   big-endian, and the catalog takes exactly those bytes
+   ([fingerprint intake](global-catalog.md#fingerprint-intake)).
 
 ## Consequences
 

@@ -119,6 +119,66 @@
       "expected": null,
       "input": "W06AFKFDX4VVWS5XJ6GN2T8YHQI",
       "scheme": "catalogWork"
+    },
+    {
+      "expected": "librivox:47",
+      "input": " librivox: 47 ",
+      "scheme": "sourceEdition"
+    },
+    {
+      "expected": "goodreads:1",
+      "input": "goodreads:1",
+      "scheme": "sourceWork"
+    },
+    {
+      "expected": "shop:Ab:é",
+      "input": "shop:Ab:é",
+      "scheme": "sourceEdition"
+    },
+    {
+      "expected": null,
+      "input": "librivox:047",
+      "scheme": "sourceEdition"
+    },
+    {
+      "expected": null,
+      "input": "isbn:1",
+      "scheme": "sourceEdition"
+    },
+    {
+      "expected": null,
+      "input": "Shop:1",
+      "scheme": "sourceEdition"
+    },
+    {
+      "expected": null,
+      "input": "shop:",
+      "scheme": "sourceEdition"
+    },
+    {
+      "expected": null,
+      "input": "47",
+      "scheme": "sourceEdition"
+    },
+    {
+      "expected": null,
+      "input": "shop:a\u0007b",
+      "scheme": "sourceEdition"
+    },
+    {
+      "expected": null,
+      "input": "shop:ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+      "scheme": "sourceEdition"
+    },
+    {
+      "expected": "shop:éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+      "input": "shop:éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+      "scheme": "sourceEdition"
+    },
+    {
+      "expected": "shop:﻿a",
+      "input": "shop:﻿a",
+      "scheme": "sourceEdition"
     }
   ],
   "languages": [

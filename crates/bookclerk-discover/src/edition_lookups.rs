@@ -196,7 +196,9 @@ fn print_listing(
     for id in groups.iter().flat_map(|g| &g.group.work_identifiers) {
         let names_work = matches!(
             id.scheme,
-            IdentifierScheme::OpenLibraryWork | IdentifierScheme::CatalogWork
+            IdentifierScheme::OpenLibraryWork
+                | IdentifierScheme::CatalogWork
+                | IdentifierScheme::SourceWork
         );
         if names_work && identifiers.len() <= MAX_WORK_IDS && !identifiers.contains(id) {
             identifiers.push(id.clone());
@@ -433,52 +435,57 @@ mod tests {
 
     #[tokio::test]
     async fn providers_that_know_the_isbn_add_up() {
-        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
-            .await
-            .unwrap();
-        let now = Utc::now();
-        let (first, second) = ("9780593135204", "9780593135211");
-        let catalog_work = "W06AFKFDX4VVWS5XJ6GN2T8YHQ3";
-        let from_catalog = |asked: &str, audio: &str| {
-            let mut found = group(asked, "", audio);
-            found.provider = "catalog".into();
-            found.group.work_identifiers = vec![Identifier {
-                scheme: IdentifierScheme::CatalogWork,
-                value: catalog_work.into(),
-                marketplace: None,
-            }];
-            found
-        };
-        store
-            .replace_store_feed_works(
-                "feed",
-                &[
-                    entry(0, first, "Project Hail Mary"),
-                    entry(1, second, "PHM"),
+        // A catalog id joins works, and so does any other source's id.
+        for (other_scheme, other_id) in [
+            (IdentifierScheme::CatalogWork, "W06AFKFDX4VVWS5XJ6GN2T8YHQ3"),
+            (IdentifierScheme::SourceWork, "goodreads:44767458"),
+        ] {
+            let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
+                .await
+                .unwrap();
+            let now = Utc::now();
+            let (first, second) = ("9780593135204", "9780593135211");
+            let from_catalog = |asked: &str, audio: &str| {
+                let mut found = group(asked, "", audio);
+                found.provider = "catalog".into();
+                found.group.work_identifiers = vec![Identifier {
+                    scheme: other_scheme,
+                    value: other_id.into(),
+                    marketplace: None,
+                }];
+                found
+            };
+            store
+                .replace_store_feed_works(
+                    "feed",
+                    &[
+                        entry(0, first, "Project Hail Mary"),
+                        entry(1, second, "PHM"),
+                    ],
+                    now,
+                )
+                .await
+                .unwrap();
+            let providers = Fixed {
+                groups: vec![
+                    group(first, "OL21745884W", "9781713630296"),
+                    from_catalog(first, "9781603935470"),
+                    from_catalog(second, "9781713630296"),
                 ],
-                now,
-            )
-            .await
-            .unwrap();
-        let providers = Fixed {
-            groups: vec![
-                group(first, "OL21745884W", "9781713630296"),
-                from_catalog(first, "9781603935470"),
-                from_catalog(second, "9781713630296"),
-            ],
-            fail: false,
-        };
-        let batch = look_up_due_editions(&store, &providers, now)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(batch.placed, 2);
-        let works = store.store_feed_works(&["feed".to_string()]).await.unwrap();
-        assert_eq!(works[0].audio_isbns, ["9781713630296", "9781603935470"]);
-        // The second ISBN is known to the catalog alone; its work id joins
-        // it to the work the first one was placed under.
-        assert!(works[0].work_id.is_some());
-        assert_eq!(works[0].work_id, works[1].work_id);
+                fail: false,
+            };
+            let batch = look_up_due_editions(&store, &providers, now)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(batch.placed, 2);
+            let works = store.store_feed_works(&["feed".to_string()]).await.unwrap();
+            assert_eq!(works[0].audio_isbns, ["9781713630296", "9781603935470"]);
+            // The second ISBN is known to the catalog alone; its work id joins
+            // it to the work the first one was placed under.
+            assert!(works[0].work_id.is_some());
+            assert_eq!(works[0].work_id, works[1].work_id);
+        }
     }
 
     #[tokio::test]

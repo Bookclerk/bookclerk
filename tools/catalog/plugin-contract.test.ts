@@ -342,6 +342,15 @@ describe("the catalog plugin's client", () => {
           recordKey(await indexKey(theirs)),
         );
     }
+    const librivox = normalize("librivox", " 47 ");
+    assert.ok(librivox !== undefined);
+    const ours = plugin.normalizeSource("librivox: 47");
+    assert.equal(ours, `librivox:${librivox.value}`);
+    assert.equal(plugin.SOURCE_SCHEMES.edition, SCHEMES.librivox);
+    assert.equal(
+      await plugin.indexKey({ scheme: "source", level: "edition", value: ours }),
+      recordKey(await indexKey(librivox)),
+    );
     const work = await openLibraryWorkId("OL21745884W");
     assert.equal(await plugin.openLibraryCatalogId("W", "OL21745884W"), formatId(work));
     const person = await openLibraryPersonId("OL7234434A");

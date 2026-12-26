@@ -67,6 +67,8 @@ import type {
   KvValueType,
   KvValueWithMetadata,
   AiBinding,
+  AiSpeechToTextRequest,
+  AiSpeechToTextResponse,
   AiTextEmbeddingsRequest,
   AiTextEmbeddingsResponse,
   NotifyBinding,
@@ -185,7 +187,7 @@ import type {
   MetadataSearchParams,
   NetworkGrant,
   AiModelList,
-  AiRunOk,
+  AiOutput,
   AiRunParams,
   NotificationField,
   NotifyRaised,
@@ -334,6 +336,9 @@ export type {
   AiOutput,
   AiRunOk,
   AiRunParams,
+  AiSpeechToTextInput,
+  AiSpeechToTextOutput,
+  AiSpeechWord,
   AiTask,
   AiTextEmbeddingsInput,
   AiTextEmbeddingsOutput,
@@ -4190,12 +4195,16 @@ export class AiEntrypoint<Env extends BookclerkEnv = BookclerkEnv> extends Named
    * does not serve and `invalid_params` for an input of another task. For
    * text embeddings return one vector per text, in input order
    * ({@link packEmbeddingVectors}), with the model's listed `dimensions` and
-   * `revision`.
+   * `revision`. For speech to text read the samples with
+   * {@link unpackSpeechSamples} and return the text as one line with the
+   * model's listed `revision`, and the words with their times only when the
+   * model lists `wordTimes`; audio without speech is an empty text.
    *
-   * @param _params - The plugin's own model id and the input.
-   * @returns The output; leave `model` unset.
+   * @param _params - The plugin's own model id and the input. The input of
+   *   the model's task is set; the others are empty.
+   * @returns The output of the model's task.
    */
-  run(_params: AiRunParams): Promise<AiRunOk> {
+  run(_params: AiRunParams): Promise<AiRunResult> {
     return Promise.reject(unsupported("run"));
   }
 }
@@ -4879,6 +4888,47 @@ export function packEmbeddingVectors(vectors: readonly ArrayLike<number>[]): Uin
   return out;
 }
 
+/** What a model returns from {@link AiEntrypoint.run}: the output of its task. */
+export type AiRunOutput = Pick<AiOutput, "textEmbeddings"> | Pick<AiOutput, "speechToText">;
+
+/** Return value of {@link AiEntrypoint.run}. The host fills in the model's name. */
+export interface AiRunResult {
+  /** The output of the one task the model performs. */
+  output: AiRunOutput;
+}
+
+/**
+ * Packs audio samples into the wire form of `AiSpeechToTextInput.audio`:
+ * signed 16-bit little-endian samples, concatenated.
+ *
+ * @param samples - One channel at `AI_SPEECH_SAMPLE_RATE_HZ`.
+ * @returns The bytes.
+ */
+export function packSpeechSamples(samples: ArrayLike<number>): Uint8Array {
+  const out = new Uint8Array(samples.length * 2);
+  const view = new DataView(out.buffer);
+  for (let i = 0; i < samples.length; i++) view.setInt16(i * 2, samples[i], true);
+  return out;
+}
+
+/**
+ * Splits the wire form of `AiSpeechToTextInput.audio` into samples.
+ *
+ * @param bytes - Signed 16-bit little-endian samples, concatenated.
+ * @returns The samples.
+ * @throws {PluginError} `invalid_params` when the bytes are not whole
+ *   samples.
+ */
+export function unpackSpeechSamples(bytes: Uint8Array): Int16Array {
+  if (bytes.length % 2 !== 0) {
+    throw PluginError.fromWire("invalid_params", "audio bytes are not whole samples");
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const out = new Int16Array(bytes.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = view.getInt16(i * 2, true);
+  return out;
+}
+
 /**
  * Splits the wire form of `AiTextEmbeddingsOutput.vectors` into vectors.
  *
@@ -5004,10 +5054,106 @@ class GrantedAi implements AiBinding {
    * @param input - The input of the model's task.
    * @returns The model's output.
    */
-  async run(model: string, input: AiTextEmbeddingsRequest): Promise<AiTextEmbeddingsResponse> {
+  run(model: string, input: AiTextEmbeddingsRequest): Promise<AiTextEmbeddingsResponse>;
+  run(model: string, input: AiSpeechToTextRequest): Promise<AiSpeechToTextResponse>;
+  async run(
+    model: string,
+    input: AiTextEmbeddingsRequest | AiSpeechToTextRequest,
+  ): Promise<AiTextEmbeddingsResponse | AiSpeechToTextResponse> {
     if (typeof model !== "string" || !model) {
       throw PluginError.fromWire("invalid_params", "run requires a model name");
     }
+    if (input && "audio" in input) return this.#transcribe(model, input);
+    return this.#embed(model, input);
+  }
+
+  /**
+   * Posts one run to the host and reads its answer.
+   *
+   * @param wire - The run in its JSON wire form.
+   * @returns The answer's JSON.
+   * @throws {PluginError} The host's refusal, or `internal` for an answer
+   *   that is not one.
+   */
+  async #post(wire: unknown): Promise<{ model?: unknown; output?: Record<string, unknown> }> {
+    const resp = await this.#granted.fetch("http://granted/ai/run", {
+      method: "POST",
+      headers: { ...this.#auth, "content-type": "application/json" },
+      body: JSON.stringify(wire),
+    });
+    const value = (await resp.json().catch(() => ({}))) as {
+      error?: GrantedErrorBody;
+      model?: unknown;
+      output?: Record<string, unknown>;
+    };
+    if (value && value.error) {
+      throw grantedError(value.error);
+    }
+    if (!resp.ok) {
+      throw PluginError.fromWire("internal", `ai run HTTP ${resp.status}`);
+    }
+    return value ?? {};
+  }
+
+  /**
+   * Runs a speech-to-text model.
+   *
+   * @param model - Model name or task alias.
+   * @param input - The audio, with its language and hints.
+   * @returns The text and its words.
+   */
+  async #transcribe(model: string, input: AiSpeechToTextRequest): Promise<AiSpeechToTextResponse> {
+    const audio = input.audio;
+    if (!(audio instanceof Int16Array) && !(audio instanceof Uint8Array)) {
+      throw PluginError.fromWire(
+        "invalid_params",
+        "run requires input.audio as an Int16Array or a Uint8Array",
+      );
+    }
+    const hints = input.hints ?? [];
+    if (!Array.isArray(hints) || hints.some((h) => typeof h !== "string")) {
+      throw PluginError.fromWire("invalid_params", "run requires input.hints as strings");
+    }
+    const bytes = audio instanceof Int16Array ? packSpeechSamples(audio) : audio;
+    const speechToText: { audio: string; language?: string; hints: string[] } = {
+      audio: bytesToBase64(bytes),
+      hints,
+    };
+    if (input.language) speechToText.language = input.language;
+    const value = await this.#post({ model, input: { speechToText } });
+    const out = (value.output?.speechToText ?? {}) as {
+      text?: unknown;
+      words?: unknown;
+      language?: unknown;
+      revision?: unknown;
+      confidence?: unknown;
+    };
+    const words = Array.isArray(out.words) ? out.words : [];
+    const heard: AiSpeechToTextResponse = {
+      text: String(out.text ?? ""),
+      words: words.map((word: { text?: unknown; startMs?: unknown; endMs?: unknown }) => ({
+        text: String(word?.text ?? ""),
+        startMs: Number(word?.startMs ?? 0),
+        endMs: Number(word?.endMs ?? 0),
+      })),
+      model: String(value.model ?? model),
+      revision: String(out.revision ?? ""),
+    };
+    if (typeof out.language === "string" && out.language) heard.language = out.language;
+    if (typeof out.confidence === "number" && out.confidence > 0) {
+      heard.confidence = out.confidence;
+    }
+    return heard;
+  }
+
+  /**
+   * Runs a text-embedding model.
+   *
+   * @param model - Model name or task alias.
+   * @param input - The texts and their role.
+   * @returns One vector per text.
+   */
+  async #embed(model: string, input: AiTextEmbeddingsRequest): Promise<AiTextEmbeddingsResponse> {
     const text = input?.text;
     const list = typeof text === "string" ? [text] : text;
     if (!Array.isArray(list) || list.some((t) => typeof t !== "string")) {
@@ -5021,30 +5167,13 @@ class GrantedAi implements AiBinding {
       model,
       input: { textEmbeddings: { texts: list.map((t) => ({ text: t, role })) } },
     };
-    const resp = await this.#granted.fetch("http://granted/ai/run", {
-      method: "POST",
-      headers: { ...this.#auth, "content-type": "application/json" },
-      body: JSON.stringify(wire),
-    });
-    const value = (await resp.json().catch(() => ({}))) as {
-      error?: GrantedErrorBody;
-      model?: unknown;
-      output?: {
-        textEmbeddings?: {
-          dimensions?: unknown;
-          vectors?: unknown;
-          revision?: unknown;
-          fallbacks?: unknown;
-        };
-      };
+    const value = await this.#post(wire);
+    const out = (value.output?.textEmbeddings ?? {}) as {
+      dimensions?: unknown;
+      vectors?: unknown;
+      revision?: unknown;
+      fallbacks?: unknown;
     };
-    if (value && value.error) {
-      throw grantedError(value.error);
-    }
-    if (!resp.ok) {
-      throw PluginError.fromWire("internal", `ai run HTTP ${resp.status}`);
-    }
-    const out = value.output?.textEmbeddings ?? {};
     const dimensions = Number(out.dimensions ?? 0);
     const bytes = typeof out.vectors === "string" ? base64ToBytes(out.vectors) : new Uint8Array();
     const data = unpackEmbeddingVectors(bytes, dimensions);

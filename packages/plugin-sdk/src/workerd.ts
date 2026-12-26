@@ -80,6 +80,8 @@ export {
   observabilityOutcome,
   packEmbeddingVectors,
   unpackEmbeddingVectors,
+  packSpeechSamples,
+  unpackSpeechSamples,
   OidcEntrypoint,
   PluginError,
   ProgressSink,
@@ -200,6 +202,9 @@ export type {
   KvValueType,
   KvValueWithMetadata,
   AiBinding,
+  AiSpeechToTextRequest,
+  AiSpeechToTextResponse,
+  AiSpeechToTextWord,
   AiTextEmbeddingsRequest,
   AiTextEmbeddingsResponse,
   NotifyBinding,
@@ -224,6 +229,7 @@ export type {
   WebhookPullResult,
   WebhooksBinding,
 } from "./env.js";
+export type { AiRunOutput, AiRunResult } from "./plugin.js";
 export type {
   ActivityBinding,
   ActivityEntries,
@@ -334,6 +340,9 @@ export type {
   AiOutput,
   AiRunOk,
   AiRunParams,
+  AiSpeechToTextInput,
+  AiSpeechToTextOutput,
+  AiSpeechWord,
   AiTextEmbeddingsInput,
   AiTextEmbeddingsOutput,
   NetworkGrant,

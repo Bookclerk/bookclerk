@@ -46,6 +46,9 @@ lists = [
     "audio",
 ]
 
+[source_ids]
+editions = ["librivox"]
+
 [capabilities.network]
 mode = "outbound"
 domains = ["api.bookclerk.app"]

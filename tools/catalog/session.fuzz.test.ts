@@ -178,6 +178,11 @@ describe("session requests", () => {
       await sessionFailure("https://catalog.example/catalog/v1/session", request, NOW),
       "work",
     );
+    // Bytes no key can be made of earn no token rather than an error.
+    assert.equal(
+      await sessionFailure(URL_SIGNED, { ...request, publicKey: new Uint8Array(31) }, NOW),
+      "signature",
+    );
   });
 
   it("names why a body is refused", () => {

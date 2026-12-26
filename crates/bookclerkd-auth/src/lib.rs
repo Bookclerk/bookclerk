@@ -38,6 +38,7 @@ pub mod passkeys;
 pub mod password_reset;
 #[cfg(target_os = "linux")]
 mod peer_user;
+pub mod portal_gate;
 pub mod profile;
 pub mod recovery;
 pub mod recovery_codes;

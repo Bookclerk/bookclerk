@@ -77,6 +77,7 @@ pub mod plugin_installs;
 #[cfg(not(feature = "test-support"))]
 mod plugin_installs;
 mod plugin_library;
+mod plugin_names_api;
 mod quality_upgrades;
 /// Builds the daemon source / integration registry for [`AppState`].
 mod requirements_sweep;

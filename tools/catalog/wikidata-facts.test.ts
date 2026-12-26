@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { indexKey } from "./identifiers.ts";
-import { formatId, openLibraryPersonId, openLibraryWorkId } from "./ids.ts";
+import { formatId, openLibraryEditionId, openLibraryPersonId, openLibraryWorkId } from "./ids.ts";
 import { RECORD_BYTES, RECORD_KINDS, recordAnswers, recordKey } from "./records.ts";
 import { seed } from "./test-support/fuzz.ts";
 import { parseBookLine, parseEntityLine, type WikidataEntity } from "./wikidata-dump.ts";
@@ -270,6 +270,16 @@ describe("Wikidata facts", () => {
         [[recordKey(work), edition, data]],
       );
     }
+    // An Open Library edition id names its edition without a join.
+    const byOlid = await recordEntries(
+      { ...book, identifiers: [{ scheme: "olid", value: "OL7603910M" }] },
+      "book",
+      new Map(),
+    );
+    assert.deepEqual(
+      byOlid.map((e) => [e.key, e.kind]),
+      [[recordKey((await openLibraryEditionId("OL7603910M")).bytes), RECORD_KINDS.editionFacts]],
+    );
     // A plot carried to that work is marked as coming from an edition.
     const article = "The Fellowship of the Ring (edition)";
     const long = {
