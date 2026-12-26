@@ -33,19 +33,28 @@ in English, German, French and Spanish, against the books' own text:
 | Model | Word errors (EN / DE / FR / ES) | Speed on 4 CPU cores |
 | --- | --- | --- |
 | Parakeet TDT 0.6b v3, 8-bit | 3.0 / 6.6 / 3.7 / 2.8 % | 72 times real time |
-| Whisper large-v3-turbo, 8-bit | 2.0 / 5.4 / 5.0 / 1.8 % | about 9 times real time |
+| Whisper large-v3-turbo, 8-bit, with hints | 2.2 / 5.9 / 3.7 / 2.0 % | 11 times real time |
 
 Parakeet reads 25 European languages and writes punctuation and a time
 for every word. Whisper reads about a hundred languages and takes a
 prompt, which fixes names: with the book's title, authors and narrators
-as a prompt it got 97.5 % of those names right, against 91.7 % without.
-Both drop words: Parakeet lost 12 words in three hours when the audio was
-cut into 25-second pieces and 109 when cut into 60-second pieces, and
-Whisper writes text for silence unless silence is cut out first.
+as a prompt it got 98 % of those names right, against about 90 % without
+and 87 % for Parakeet. This form of Whisper gives no word times.
+
+Both make mistakes a job must catch. Parakeet lost 12 words in three
+hours when the audio was cut into 25-second pieces and 109 when cut into
+60-second pieces. Whisper writes text for silence unless silence is cut
+out first, and with a prompt about one stretch in a hundred skips a
+passage or repeats the prompt; running that stretch again without the
+prompt fixes most of them.
 
 The 8-bit Parakeet files load unchanged in the Rust runtime the embedder
 already uses, close to the speed of the C++ runtime they were made for,
-in 1.8 GB of memory. So the
+in 1.8 GB of memory, and so does Whisper once its weights are made 8-bit
+the way the embedder's are. On a GPU both models run through a Rust GPU
+runtime (`burn`) from the same 8-bit files, with the weights expanded to
+full precision as they load and no loss of accuracy; there a ten-hour
+book takes Whisper about 15 minutes instead of an hour. So the
 [embedder's rule](rust-embedder.md), no C or C++ in a model plugin, can
 hold for speech too.
 
@@ -92,21 +101,21 @@ A new optional plugin, `transcriber`, will serve speech models. It is a
 native guest with no network, like the embedder, and it uses the same
 Rust runtime, so it brings no C or C++ and needs no GPU.
 
-It starts with Parakeet TDT 0.6b v3 at 8 bits, because that is the model
-a CPU-only library can afford: about nine minutes for a ten-hour book on
-four cores. Whisper is the candidate for languages Parakeet does not
-read and for a slower, more careful pass; whether it becomes the default
-is decided on a measurement of it in the same runtime. Models arrive as
-[packs](../internals/model-packs.md), so adding one is not a host change.
+**Parakeet TDT 0.6b v3 is the default**, because it is the model a
+CPU-only library can afford and it gives word times: about eight minutes
+for a ten-hour book on four cores. **Whisper large-v3-turbo is an
+optional pack** for languages Parakeet does not read and for books where
+names matter; it takes about an hour for the same book on four cores.
+Models arrive as [packs](../internals/model-packs.md), so adding one is
+not a host change.
 
 A GPU is not required. The CPU is the platform every library has, so the
 8-bit models on the Rust runtime are the baseline. Where a node has a
-GPU, the plugin will prefer it, running the full-precision weights of the
-same model through a Rust GPU runtime (`burn`); the 8-bit files do not
-run there. A model can therefore come as two packs, and a node downloads
-only the one its hardware uses. How a jailed guest is given a GPU is its
-own decision, with its own record, because it widens what the guest can
-reach.
+GPU, the plugin will prefer it, through a Rust GPU runtime (`burn`). A
+model is still one pack: the plugin expands the 8-bit weights to full
+precision as it loads them for the GPU. How a jailed guest is given a GPU
+is its own decision, with its own record, because it widens what the
+guest can reach.
 
 ### The host transcribes in a background job
 
@@ -121,8 +130,9 @@ stopped.
   when someone asks for one.
 - **It runs when the machine is idle** and stops when other use picks
   up, unless an operator started it by hand.
-- **It checks for dropped speech.** A stretch with clear speech and
-  little text is transcribed again in shorter pieces.
+- **It checks each stretch.** A stretch with clear speech and little
+  text, or with text that repeats itself or the hints, is transcribed
+  again, in shorter pieces or without hints.
 
 ### What a transcript is and where it may go
 
@@ -164,4 +174,5 @@ by the recording's audio fingerprint.
   sampling keeps the default cost under a minute a book.
 - The names in a book are right only as often as the hints and the model
   allow. Parakeet gains little from hints, so a library that cares about
-  names in captions will want the slower model for those books.
+  names will want Whisper for those books.
+- Captions come from Parakeet until Whisper gives word times.
