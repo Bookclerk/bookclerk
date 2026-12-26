@@ -307,11 +307,9 @@ test("only one plain ETag may condition a delete", async () => {
   const dest = destinationFrom(env(), s3.fetch);
   const kept = s3.store("library/a", bytes("one"));
   s3.store("library/b", bytes("two"));
-  for (const etag of ["", 'W/"x"', `"x", ${kept.etag}`, '"a\nb"']) {
+  for (const etag of ["", "*", '"*"', 'W/"x"', `"x", ${kept.etag}`, '"a\nb"']) {
     await rejectsWith(dest.deleteIfMatch("a", etag), "invalid_params");
   }
-  // A star is sent as the ETag `"*"`, never as "any version".
-  await rejectsWith(dest.deleteIfMatch("a", "*"), "conflict");
   assert.equal(s3.objects.has("library/a"), true);
 });
 

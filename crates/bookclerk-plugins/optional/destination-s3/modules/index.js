@@ -1584,6 +1584,10 @@ function sidecarKey(fullKey, etag) {
 function isSidecar(fullKey) {
   return fullKey.includes(SIDECAR_FOLDER);
 }
+function deleteCondition(etag) {
+  const value = quoted(etag);
+  return /^"[\x21\x23-\x29\x2b\x2d-\x7e]+"$/.test(value) ? value : null;
+}
 function parseSidecar(bytes, etag) {
   let value;
   try {
@@ -2690,10 +2694,8 @@ var BucketStore = class {
    */
   async deleteIfMatch(key, etag) {
     const full = this.#full(key);
-    const wanted = quoted(etag);
-    if (!/^"[\x21\x23-\x7e]+"$/.test(wanted)) {
-      throw fail("invalid_params", `${key}: not an ETag`);
-    }
+    const wanted = deleteCondition(etag);
+    if (wanted === null) throw fail("invalid_params", `${key}: not an ETag`);
     if (!await this.#deletesEnforced()) {
       throw fail(
         "unsupported",

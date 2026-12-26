@@ -267,6 +267,22 @@ export function isSidecar(fullKey: string): boolean {
 }
 
 /**
+ * The `If-Match` value for deleting the body with `etag`: exactly one
+ * strong, quoted ETag. Anything a service could read as more than that one
+ * body (`*`, a list, a weak tag) is refused, as are spaces, control and
+ * non-ASCII characters, so no identity can widen what a delete removes. The
+ * ETags of S3 and R2 hold none of these.
+ *
+ * @param etag - The ETag a listing or probe reported, quoted or bare.
+ * @returns The header value, or `null` when `etag` is not one strong ETag.
+ */
+export function deleteCondition(etag: string): string | null {
+  const value = quoted(etag);
+  // Printable ASCII between the quotes, without `"`, `*` and `,`.
+  return /^"[\x21\x23-\x29\x2b\x2d-\x7e]+"$/.test(value) ? value : null;
+}
+
+/**
  * Reads a sidecar record.
  *
  * @param bytes - The sidecar body.
@@ -1534,12 +1550,8 @@ export class BucketStore implements ObjectStore {
    */
   async deleteIfMatch(key: string, etag: string): Promise<void> {
     const full = this.#full(key);
-    const wanted = quoted(etag);
-    // Exactly one strong ETag: a list, or a bare `*` (quoted above), must
-    // never widen what the condition matches.
-    if (!/^"[\x21\x23-\x7e]+"$/.test(wanted)) {
-      throw fail("invalid_params", `${key}: not an ETag`);
-    }
+    const wanted = deleteCondition(etag);
+    if (wanted === null) throw fail("invalid_params", `${key}: not an ETag`);
     if (!(await this.#deletesEnforced())) {
       throw fail(
         "unsupported",
