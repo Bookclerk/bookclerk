@@ -611,3 +611,37 @@ text longer than its slot, since fixed). 95% intervals over authors:
 The gain on old books by unseen authors does not reach the modern library: the
 same settings without blurbs (`o-ws1`) get 46.6 there. The run also misses the
 bar on genre (five-book 53.4) and on the same work en→es (93.7).
+
+**Blurbs at other settings.** With the stronger anchor (`--wself 3 --ws 1`), 95%
+intervals:
+
+| `--wo` with blurbs | own book, old books | own book, library | library genre | five-book | same work en→es |
+| --- | --- | --- | --- | --- | --- |
+| none (`g-ws1-self3`) | not scored | 48.8 (44.6 to 53.0) | 33.6 | 55.5 | 97.6 |
+| 0.3 | 53.0 (50.4 to 55.8) | 49.9 (45.9 to 54.1) | 34.2 | 54.0 | 95.2 |
+| 1 | 52.5 (49.7 to 55.4) | 49.4 (45.1 to 53.8) | 33.5 | 52.6 | 94.4 |
+
+Old books' text is left out: no clear gain on the library, and the bar is missed
+on genre and on the same work in two languages.
+
+## What modern books' own text is worth
+
+`own_cv.py`, on the owner's library: five folds with whole authors held out
+(174 author groups), three seeds. From `g-ws1-self3`, 150 steps match a
+description to the mean of three transcript passages of its book; an anchor on
+catalog descriptions keeps the rest in place. A held-out book's description
+searches the content vectors of all 545. Intervals over authors. No model of
+this test is kept, and no transcript text leaves the machine.
+
+| Trained on | own book | change | first five | library genre, change | five-book |
+| --- | --- | --- | --- | --- | --- |
+| nothing | 48.8 (43.7 to 55.5) | | 74.1 | | 55.5 |
+| 100 books | 53.1 (47.5 to 60.4) | +4.3 (1.5 to 7.2) | 80.1 | +1.1 (-0.2 to 2.3) | 53.7 |
+| 200 books | 55.5 (49.6 to 62.9) | +6.7 (3.7 to 10.0) | 81.9 | +1.0 (-0.3 to 2.3) | 53.3 |
+| all of four folds, about 436 | 56.6 (51.2 to 63.9) | +7.8 (4.9 to 11.1) | 83.6 | +1.1 (-0.4 to 2.3) | 53.2 |
+| 436 Gutenberg books, as a control | 50.7 (45.5 to 57.5) | +1.9 (0.2 to 3.6) | 74.1 | -0.4 (-0.9 to 0.1) | 55.1 |
+
+The last step, 200 to 436 books, adds 1.2 (0.1 to 2.1): still rising, ever more
+slowly. Modern text is what helps, though part of the gain may be the style of
+transcripts rather than the age of the books. Genre on the test books falls
+below the bar and has to be won back.
