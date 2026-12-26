@@ -579,8 +579,8 @@ const TONES: Record<SeriesTone, string[]> = {
     "passed",
     "2xx",
   ],
-  info: ["info", "information", "notice", "1xx", "3xx"],
-  debug: ["debug", "unset", "cancelled", "canceled", "skipped"],
+  info: ["info", "information", "notice", "3xx"],
+  debug: ["debug", "1xx", "unset", "cancelled", "canceled", "skipped"],
   trace: ["trace"],
 };
 
