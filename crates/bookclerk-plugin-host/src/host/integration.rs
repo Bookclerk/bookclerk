@@ -1444,7 +1444,10 @@ impl Integration for ExternalIntegration {
         username: &str,
         password: &str,
     ) -> bookclerk_integrations::Result<ExternalUser> {
-        self.session.require_binding("secrets")?;
+        // Without the grant nobody can sign in, whatever they type.
+        self.session.require_binding("secrets").map_err(|err| {
+            bookclerk_integrations::IntegrationError::Unavailable(err.to_string())
+        })?;
         let params = AuthenticateUserParams {
             username: username.to_string(),
             password: password.to_string(),

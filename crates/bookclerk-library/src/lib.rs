@@ -75,6 +75,7 @@ pub mod notifications;
 pub mod operator_token;
 pub mod pacing;
 mod passkey_claim;
+mod password_work;
 pub use bookclerk_library_schema::proxy_txn;
 pub use bookclerk_secrets::password;
 mod playing_order;
@@ -224,6 +225,7 @@ pub use operator_token::{
     ResolveOperatorToken,
 };
 pub use password::{hash_password, verify_password};
+pub use password_work::{check_password, check_recovery_code, hash_new_password};
 pub use proxy_txn::{
     consume_begin_injection, consume_commit_injection, current_exec_budget,
     inject_atomic_interrupt, inject_atomic_interrupt_after, inject_begin_failures,
@@ -276,6 +278,7 @@ pub use store::{
         CatalogListing, CatalogListingRecord, ListedProduct, ListingDetail, ListingOffer,
         OfferAudience, RecordedListings, CATALOG_LISTING_REFRESH,
     },
+    cdm_consent::{CdmAnswer, CdmConsent, CdmQuestionId, CdmService},
     chapters::{
         copy_source_id, resolve_chapters, Chapter, ChapterCheck, ChapterClaim, ChapterClaimWrite,
         ChapterDigest, ChapterInput, ChapterLanguage, ChapterList, ChapterListPrune, ChapterSource,
@@ -345,9 +348,9 @@ pub use store::{
     },
     personal_request::{
         parse_account_scan_request, parse_personal_sync_request, parse_review_request,
-        parse_work_state_ratings, parse_work_state_reading, parse_work_state_review,
-        CheckedRatings, CheckedReading, CheckedReview, CheckedReviewEdit, RatingsRequest,
-        ReadingRequest, ReviewEdit, ReviewRequest, SettledReading,
+        parse_widevine_device_request, parse_work_state_ratings, parse_work_state_reading,
+        parse_work_state_review, CheckedRatings, CheckedReading, CheckedReview, CheckedReviewEdit,
+        RatingsRequest, ReadingRequest, ReviewEdit, ReviewRequest, SettledReading,
     },
     playback::{
         reaches_end, Bookmark, BookmarkPlace, EditionProgress, EditionProgressEdit, FurthestHeard,

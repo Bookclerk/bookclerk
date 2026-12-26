@@ -151,6 +151,17 @@ pub(crate) fn totp(secret: &str) -> Value {
     json!({ "method": "totp", "code": crate::totp::current_test_code(secret) })
 }
 
+/// Lets `user` confirm with the authenticator code they last used, as they
+/// could with the next one half a minute later.
+pub(crate) async fn next_code(state: &Arc<AppState>, user: i64) {
+    let now = chrono::Utc::now().timestamp().unsigned_abs() / 30;
+    let auth = state.auth_snapshot().await;
+    // The latest first: releasing one step uses the one before it up.
+    for step in (now - 3..=now + 1).rev() {
+        auth.release_code_step(user, step).await;
+    }
+}
+
 /// Recent audit actions.
 async fn audit_actions(store: &LibraryStore) -> Vec<String> {
     store
@@ -281,6 +292,35 @@ async fn an_owner_with_a_fresh_second_factor_lets_a_shared_branch_join_with_a_se
     }
 }
 
+/// An approval that could not be stored did not use the second factor up.
+#[tokio::test]
+async fn a_failed_approval_leaves_the_authenticator_code_usable() {
+    use sea_orm::ConnectionTrait as _;
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let (state, store) = super::super::tests::test_state_with(&files, POSTGRES_CONFIG).await;
+    let (owner, secret) = owner_with_totp(&store).await;
+    let app = routes(&state, UserCaller::User { user_id: owner }, LOOPBACK);
+    let v = verifier('f');
+    let step_up = totp(&secret);
+    let rename = |from: &str, to: &str| format!("ALTER TABLE {from} RENAME TO {to}");
+    store
+        .db()
+        .execute_unprepared(&rename("oidc_auth_codes", "oidc_auth_codes_gone"))
+        .await
+        .unwrap();
+    let (status, answer) =
+        consent(&app, &v, true, Some("shared_branch"), Some(step_up.clone())).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    store
+        .db()
+        .execute_unprepared(&rename("oidc_auth_codes_gone", "oidc_auth_codes"))
+        .await
+        .unwrap();
+    let (status, answer) = consent(&app, &v, true, Some("shared_branch"), Some(step_up)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}
+
 #[tokio::test]
 async fn a_code_is_bound_to_the_connection_type_chosen_at_consent() {
     let _dek = crate::auth::tests::process_dek_lock().await;
@@ -320,6 +360,7 @@ async fn a_code_is_bound_to_the_connection_type_chosen_at_consent() {
         .await,
     );
 
+    next_code(&state, owner).await;
     // A shared branch approval redeemed as a branch: refused too.
     let (status, answer) =
         consent(&app, &v, true, Some("shared_branch"), Some(totp(&secret))).await;
@@ -335,6 +376,7 @@ async fn a_code_is_bound_to_the_connection_type_chosen_at_consent() {
         .await,
     );
 
+    next_code(&state, owner).await;
     // A branch redeemed as a branch, then retried as a shared branch.
     let v = verifier('c');
     let (_, answer) = consent(&app, &v, true, Some("branch"), Some(totp(&secret))).await;
@@ -785,6 +827,7 @@ async fn a_privileged_invite_needs_a_fresh_confirmation() {
 /// learns of it.
 #[tokio::test]
 async fn a_promoted_patrons_branch_needs_a_fresh_confirmation() {
+    use sea_orm::ConnectionTrait as _;
     let _dek = crate::auth::tests::process_dek_lock().await;
     let files = tempfile::tempdir().unwrap();
     let (state, store) = super::super::tests::test_state(&files).await;
@@ -850,7 +893,15 @@ async fn a_promoted_patrons_branch_needs_a_fresh_confirmation() {
     );
     assert!(!load_node(&store, &first).await.unwrap().owner_confirmed);
 
+    // A confirmation that did not happen leaves its code usable.
     let body = json!({ "node_id": first, "step_up": totp(&secret) });
+    let set_kind =
+        |kind: &str| format!("UPDATE nodes SET kind = '{kind}' WHERE node_id = '{first}'");
+    let db = store.db();
+    db.execute_unprepared(&set_kind("shared")).await.unwrap();
+    let (status, refused) = confirm(as_owner, body.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    db.execute_unprepared(&set_kind("branch")).await.unwrap();
     let (status, done) = confirm(as_owner, body).await;
     assert_eq!(status, StatusCode::OK, "{done}");
     assert!(load_node(&store, &first).await.unwrap().owner_confirmed);

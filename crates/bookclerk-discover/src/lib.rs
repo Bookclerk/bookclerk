@@ -110,11 +110,11 @@ pub use pool::catalog_listing;
 pub use precompute::{
     drop_hidden_seed_shelves, feed_standing, fetch_allocated_subject_candidates,
     fetch_subject_candidates, household_blend_weight, load_subject_taste, rank_subject_feed,
-    refresh_subject_taste, store_key, stored_subject_feed, stored_subject_feed_state, FeedStanding,
-    FeedWindow, FetchReport, OwnedIdentities, RankReport, StoredSubjectFeed, SubjectTaste,
-    FEED_CALL_MAX_AGE, HOUSEHOLD_BLEND_WEIGHT, OWN_TASTE_THRESHOLD, RANKING_POLICY_VERSION,
-    STARTER_GENRES, STARTER_GENRE_MIN_SEEDS, STORE_CALL_MAX_AGE, STORE_CALL_TIMEOUT,
-    STORE_FETCH_DEADLINE,
+    refresh_subject_taste, store_key, stored_subject_feed, stored_subject_feed_state,
+    subject_languages, FeedStanding, FeedWindow, FetchReport, OwnedIdentities, RankReport,
+    StoredSubjectFeed, SubjectTaste, FEED_CALL_MAX_AGE, HOUSEHOLD_BLEND_WEIGHT,
+    OWN_TASTE_THRESHOLD, RANKING_POLICY_VERSION, STARTER_GENRES, STARTER_GENRE_MIN_SEEDS,
+    STORE_CALL_MAX_AGE, STORE_CALL_TIMEOUT, STORE_FETCH_DEADLINE,
 };
 pub use purchase::{
     best_purchase_hint, best_purchase_hint_preferring, format_money_label,
@@ -125,7 +125,8 @@ pub use purchase::{
 };
 pub use recommend::{
     combine_wishlist_score, listening_engagement, rank_request_queue_taste, recommend,
-    recommend_feed, RankedQueueEntry, RecommendOptions, Recommendation, WISH_COUNT_WEIGHT,
+    recommend_feed, RankedQueueEntry, RecommendOptions, Recommendation, ShelfLanguages,
+    WISH_COUNT_WEIGHT,
 };
 pub use request_queue::{
     read_queue_entry, read_request_queue, StoredRequestQueue, REQUEST_QUEUE_MAX_AGE,

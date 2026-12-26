@@ -884,7 +884,8 @@ impl LibraryStore {
     }
 
     /// Mark bookstore credentials revoked, remove the account's holdings
-    /// (with `holding_removed` for each) and forget its sync token, without
+    /// (with `holding_removed` for each), forget its sync token and its
+    /// owner's answer about the Widevine device service, without
     /// deleting the account, its flat library rows or acquired files.
     ///
     /// The account no longer reaches the store, so the library no longer
@@ -907,6 +908,7 @@ impl LibraryStore {
         am.connection_status = Set(String::from("revoked"));
         am.updated_at = Set(now_str());
         am.update(&self.db).await.map_err(LibraryError::Orm)?;
+        self.forget_cdm_consent(plugin_key, account_id).await?;
         self.bump_live_topic(LiveTopic::Accounts).await?;
         self.remove_account_holdings(plugin_key, account_id, HoldingSelection::All)
             .await?;
@@ -8255,6 +8257,7 @@ test_visible_mod! {
     mod stream_expressions;
     mod follow_request;
     mod follows;
+    mod cdm_consent;
     mod library_stats;
     mod listening;
     mod listening_history;

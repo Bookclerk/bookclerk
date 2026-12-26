@@ -779,6 +779,12 @@ A **claim ticket** links a person to their identity in another app. With
 5. They manage their store accounts on **Accounts**
    (`/api/portal/sources`, `/api/portal/connections` and others).
 
+Repeated failures on the redeem and login routes are answered `429` with
+`Retry-After`, like
+[other sign-ins](sign-in.md#too-many-failed-sign-ins). When the app behind
+an integration can't be reached, the attempt does not count, the answer is
+`503` with a general message, and the detail goes to the log.
+
 Linking accounts and redeeming tickets happen in the web app, on
 **Accounts** and the sign-in page. The portal API is `/api/portal/*`.
 

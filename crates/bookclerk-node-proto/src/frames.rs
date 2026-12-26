@@ -1091,6 +1091,13 @@ pub struct WorkJob {
     /// it. Absent means none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refresh_kept_elsewhere: Vec<String>,
+    /// The Widevine device service each handed account's owner allowed, so
+    /// the host's guest may ask it for a device file. A guest that needs one
+    /// for an account that is not listed sends nothing, and the job fails
+    /// with [`CDM_SERVICE_NOT_ALLOWED`] so the owner's library asks them.
+    /// Absent means none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cdm_services: Vec<CdmServiceGrant>,
     /// W3C `traceparent` of the code on the owner that queued the job, so
     /// the host's run of it joins the same trace. Absent when the job was
     /// queued outside any trace; the host starts a new trace for a missing
@@ -1102,6 +1109,29 @@ pub struct WorkJob {
 /// [`Body::Fail`] error kind of a handed job whose guest refused an expired
 /// sign-in it was told not to refresh ([`WorkJob::refresh_kept_elsewhere`]).
 pub const REFRESH_KEPT_ELSEWHERE: &str = "refresh_kept_elsewhere";
+
+/// [`Body::Fail`] error kind of a handed job whose guest needed a Widevine
+/// device service the account's owner has not allowed
+/// ([`WorkJob::cdm_services`]).
+pub const CDM_SERVICE_NOT_ALLOWED: &str = "cdm_service_not_allowed";
+
+/// The Widevine device service one handed account's owner allowed.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CdmServiceGrant {
+    /// The store account.
+    pub account_id: String,
+    /// `default` for the service the plugin knows, or the service's URL.
+    pub service: String,
+}
+
+impl std::fmt::Debug for CdmServiceGrant {
+    /// Leaves the service out: its URL may hold a key.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CdmServiceGrant")
+            .field("account_id", &self.account_id)
+            .finish_non_exhaustive()
+    }
+}
 
 /// The sync token an owner holds for one account a host scan covers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2145,6 +2175,10 @@ mod tests {
                             sync_token: "t".into(),
                         }],
                         refresh_kept_elsewhere: vec!["a".into()],
+                        cdm_services: vec![CdmServiceGrant {
+                            account_id: "a".into(),
+                            service: "default".into(),
+                        }],
                         trace_parent: Some(
                             "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".into(),
                         ),

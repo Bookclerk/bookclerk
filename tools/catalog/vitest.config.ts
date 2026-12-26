@@ -17,6 +17,9 @@ const COMPATIBILITY_DATE = /^compatibility_date = "([0-9-]+)"$/m.exec(
 )?.[1];
 if (COMPATIBILITY_DATE === undefined) throw new Error("wrangler.toml has no compatibility_date");
 
+/** The intake database's schema, which the tests apply to a fresh database. */
+const INTAKE_SCHEMA = readFileSync(new URL("migrations/0001_intake.sql", import.meta.url), "utf8");
+
 /** Tests that run outside the Workers runtime. */
 const NODE_TESTS = ["inflate.fuzz.test.ts"];
 
@@ -38,6 +41,8 @@ export default defineConfig({
               compatibilityDate: COMPATIBILITY_DATE,
               // Test files use node:assert; the Worker itself does not.
               compatibilityFlags: ["nodejs_compat"],
+              d1Databases: ["INTAKE"],
+              bindings: { INTAKE_SCHEMA },
             },
           }),
         ],

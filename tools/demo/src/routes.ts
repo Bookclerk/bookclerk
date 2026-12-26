@@ -478,6 +478,9 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // Whether the visitor's own account is checked for new books: a stored
   // setting that contacts no store.
   ["POST", "/api/portal/sources/{source}/connections/{account_id}/scan", "allow"],
+  // Whether the visitor's own account may get a Widevine device: a stored
+  // answer that only a download acts on, and the demo refuses acquire work.
+  ["POST", "/api/portal/sources/{source}/connections/{account_id}/widevine-device", "allow"],
   ["POST", "/api/portal/login/integration", "deny"],
   ["POST", "/api/portal/logout", "deny"],
   ["POST", "/api/portal/redeem", "deny"],

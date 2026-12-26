@@ -90,7 +90,8 @@ By default the daemon listens on loopback only (`127.0.0.1:8787` and
    forwarded headers, and sign-in throttling sees only the proxy's
    address. Behind several proxies, list them all: throttling uses the
    rightmost forwarded address that isn't a listed proxy, so a client
-   can't pick its own key by sending a forged `X-Forwarded-For`.
+   can't pick its own key by sending a forged `X-Forwarded-For`. IPv6
+   clients are counted by their `/64` network.
 
 Details: [Operations → Reverse proxy](operations.md#reverse-proxy--tls).
 
@@ -169,6 +170,10 @@ integrations that call the API from their own servers are unaffected.
 - **Ask for a second factor** on password sign-ins: **Settings → Signing in**,
   the `require_second_factor` policy. Passkeys and single sign-on are
   other strong options. Details: [Sign-in](sign-in.md).
+- **Know what a lockout covers.** Failed sign-ins are limited per client
+  and per account. Watch the security audit log for `sign_in_locked`: it
+  means someone is guessing at an account. Details:
+  [Too many failed sign-ins](sign-in.md#too-many-failed-sign-ins).
 - **Give people the lowest role that works.** Only Owners and the operator
   manage sign-in options and other Administrators. See
   [Sharing with your household](../guide/sharing.md).

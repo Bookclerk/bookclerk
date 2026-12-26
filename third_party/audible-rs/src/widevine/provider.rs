@@ -10,16 +10,23 @@ use bookclerk_plugin_sdk::http::StatusCode;
 
 use crate::auth::signing::SignedHeaders;
 
+/// Largest `.wvd` accepted from a provider, in bytes (Bookclerk patch).
+/// Real device blobs are a few KiB.
+pub const MAX_WVD_BYTES: usize = 32 * 1024;
+
 /// Errors of the remote CDM provisioning call.
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderError {
     /// The HTTP call to the provider endpoint failed.
     #[error("CDM provider request failed: {0}")]
     Http(#[from] crate::HttpError),
-    /// The provider answered with an error status; `snippet` is the start
-    /// of its response body.
-    #[error("CDM provider returned {status}: {snippet}")]
-    Status { status: StatusCode, snippet: String },
+    /// The provider answered with an error status. Its body is left out: it
+    /// may echo the signed request (Bookclerk patch).
+    #[error("CDM provider returned {status}")]
+    Status { status: StatusCode },
+    /// The provider's answer ran past [`MAX_WVD_BYTES`] (Bookclerk patch).
+    #[error("CDM provider answered more than {MAX_WVD_BYTES} bytes")]
+    TooLarge,
 }
 
 /// Fetches a `.wvd` from a remote provider: POSTs the signed account-proof
@@ -39,7 +46,7 @@ pub async fn fetch_wvd(
     });
     // Timeouts match the API client (AUD-98) so an unreachable provider
     // endpoint fails fast instead of hanging.
-    let response = crate::HttpClient::builder()
+    let mut response = crate::HttpClient::builder()
         .connect_timeout(crate::api::client::CONNECT_TIMEOUT)
         .read_timeout(crate::api::client::READ_TIMEOUT)
         .build()?
@@ -48,11 +55,15 @@ pub async fn fetch_wvd(
         .send()
         .await?;
     let status = response.status();
-    let bytes = response.bytes().await?;
     if !status.is_success() {
-        let detail = String::from_utf8_lossy(&bytes);
-        let snippet: String = detail.chars().take(200).collect();
-        return Err(ProviderError::Status { status, snippet });
+        return Err(ProviderError::Status { status });
     }
-    Ok(bytes.to_vec())
+    let mut wvd = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if wvd.len() + chunk.len() > MAX_WVD_BYTES {
+            return Err(ProviderError::TooLarge);
+        }
+        wvd.extend_from_slice(&chunk);
+    }
+    Ok(wvd)
 }

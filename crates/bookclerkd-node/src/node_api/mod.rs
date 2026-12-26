@@ -308,12 +308,16 @@ pub async fn post_node_invite(
         (crate::origin::effective_origin_from_config(&cfg, None), pin)
     };
     let library = state.library_snapshot().await;
+    // Whose authenticator code this used up, and its time step.
+    let mut used_code = None;
     // The switch is read for the caller, who mints.
     let check = match caller {
         UserCaller::User { user_id } => {
             may_invite_branches(&library, user_id).await?;
             let user = branch::consenting_user(&state, caller).await?;
-            branch::confirm_trusted_branch(&state, &headers, &user, body.step_up).await?;
+            used_code = branch::confirm_trusted_branch(&state, &headers, &user, body.step_up)
+                .await?
+                .map(|time_step| (user.id, time_step));
             if user.role.is_privileged() {
                 MintCheck::Confirmed
             } else {
@@ -322,7 +326,7 @@ pub async fn post_node_invite(
         }
         UserCaller::Operator => MintCheck::Confirmed,
     };
-    let minted = mint_enrollment_link_after(
+    let minted = match mint_enrollment_link_after(
         &library,
         &actor(caller),
         for_user_id,
@@ -331,7 +335,17 @@ pub async fn post_node_invite(
         check,
     )
     .await
-    .map_err(events_error)?;
+    {
+        Ok(minted) => minted,
+        Err(err) => {
+            // Nobody was given a link: the same code may try again.
+            if let Some((user_id, time_step)) = used_code {
+                let auth = state.auth_snapshot().await;
+                auth.release_code_step(user_id, time_step).await;
+            }
+            return Err(events_error(err));
+        }
+    };
     let url = minted.url(&origin, spki_pin.as_deref());
     // Shown once: no cache may keep it.
     Ok(branch::no_store(
@@ -596,6 +610,8 @@ pub async fn post_branch_confirm(
 ) -> Result<Json<BranchConfirmed>, Response> {
     let library = state.library_snapshot().await;
     let node_id = body.node_id.trim();
+    // The time step of the authenticator code this used up.
+    let mut used_code = None;
     let by = match caller {
         UserCaller::Operator => None,
         UserCaller::User { user_id } => {
@@ -612,13 +628,22 @@ pub async fn post_branch_confirm(
                     "node {node_id} is not a branch of an active Owner or Administrator"
                 ))));
             }
-            branch::confirm_trusted_branch(&state, &headers, &user, body.step_up).await?;
+            used_code =
+                branch::confirm_trusted_branch(&state, &headers, &user, body.step_up).await?;
             Some(user_id)
         }
     };
-    let node = confirm_branch(&library, node_id, by)
-        .await
-        .map_err(events_error)?;
+    let node = match confirm_branch(&library, node_id, by).await {
+        Ok(node) => node,
+        Err(err) => {
+            // Confirming twice changes nothing: the same code may try again.
+            if let Some((user_id, time_step)) = by.zip(used_code) {
+                let auth = state.auth_snapshot().await;
+                auth.release_code_step(user_id, time_step).await;
+            }
+            return Err(events_error(err));
+        }
+    };
     let _ = library
         .insert_security_audit_event(
             &by.map_or_else(|| "operator".to_string(), |id| format!("user:{id}")),
