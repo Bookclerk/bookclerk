@@ -44,14 +44,14 @@ use crate::entities::{
     listening_slots, listing_offers, metadata_claims, node_credentials, node_enrollment_links,
     node_upload_sessions, nodes, notifications, notify_deliveries, notify_delivery_recipients,
     notify_destinations, notify_inbox, notify_inbox_routes, notify_patron_offers,
-    notify_patron_prefs, notify_patron_targets, notify_report_events, notify_route_revisions,
-    notify_routes, oidc_auth_codes, oidc_clients, oidc_refresh_tokens, oidc_rp_states,
-    operator_sessions, patron_controls, patron_follows, patron_links, patron_scope_keys,
-    patron_scopes, patron_sharing, pending_joins, person_biographies, person_changes,
-    person_held_works, person_links, person_notified_works, person_outbox, person_records,
-    playback_furthest, playback_queue, playback_sessions, player_card_tokens, player_cards,
-    player_passwords, plugin_artifacts, plugin_cron_cursors, plugin_deployments, plugin_installs,
-    plugin_instance_defaults, plugin_instances, plugin_kv, plugin_patron_changes,
+    notify_patron_prefs, notify_patron_targets, notify_provider_ids, notify_report_events,
+    notify_route_revisions, notify_routes, oidc_auth_codes, oidc_clients, oidc_refresh_tokens,
+    oidc_rp_states, operator_sessions, patron_controls, patron_follows, patron_links,
+    patron_scope_keys, patron_scopes, patron_sharing, pending_joins, person_biographies,
+    person_changes, person_held_works, person_links, person_notified_works, person_outbox,
+    person_records, playback_furthest, playback_queue, playback_sessions, player_card_tokens,
+    player_cards, player_passwords, plugin_artifacts, plugin_cron_cursors, plugin_deployments,
+    plugin_installs, plugin_instance_defaults, plugin_instances, plugin_kv, plugin_patron_changes,
     plugin_patron_links, plugin_placements, plugin_schemas, plugin_versions, plugin_webhooks,
     portal_identities, portal_sessions, recovery_codes, recovery_notices, recovery_policy,
     remote_plugin_consents, removed_reviews, resolution_conflicts, resolution_overrides,
@@ -407,6 +407,7 @@ macro_rules! copied_entities {
         $each!(notifications);
         $each!(notify_deliveries);
         $each!(notify_delivery_recipients);
+        $each!(notify_provider_ids);
         $each!(notify_report_events);
         $each!(notify_inbox);
         $each!(account_mail_settings);

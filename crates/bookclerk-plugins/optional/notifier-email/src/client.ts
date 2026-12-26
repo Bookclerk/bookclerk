@@ -213,6 +213,7 @@ export async function converse(
         return;
       }
       await written;
+      session.written();
     }
   } catch (err) {
     if (!(err instanceof SmtpFailure) || !session.unanswered()) throw err;

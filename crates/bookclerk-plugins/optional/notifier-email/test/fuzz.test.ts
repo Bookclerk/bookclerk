@@ -342,6 +342,8 @@ function checkSession(data: Uint8Array): void {
     if (isPayload) {
       assert.equal(out, dotStuff(MESSAGE), "DATA payload");
       sent.push("payload");
+      assert.ok(!session.unanswered(), "nothing is owed before the message is written");
+      session.written();
     } else {
       const line = out.slice(0, -2);
       assert.ok(!/[\r\n]/.test(line), `command line ${JSON.stringify(out)}`);

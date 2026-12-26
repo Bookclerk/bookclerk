@@ -1601,7 +1601,7 @@ impl LibraryStore {
             .await?;
         let audience = parse_audience(&note.audience)?;
         Ok(Some(SendWork {
-            recipients: super::notify_reports::outstanding(&recipients, audience)?,
+            remaining: super::notify_reports::remaining(&recipients, audience)?,
             delivery_id: row.id,
             state: parse_state(&row.state)?,
             attempts: row.attempts,
@@ -2903,7 +2903,7 @@ impl LibraryStore {
 
     /// Deletes notifications older than [`NOTIFICATION_RETENTION_DAYS`] as
     /// of `now`, with their inbox entries and delivery-log rows, and the
-    /// record of delivery reports as old.
+    /// record of delivery reports and of services' message ids as old.
     ///
     /// # Returns
     ///
@@ -2934,6 +2934,10 @@ impl LibraryStore {
                         vec![batch::text(&cutoff)],
                     ),
                     batch::exec(
+                        "DELETE FROM notify_provider_ids WHERE created_at < ?",
+                        vec![batch::text(&cutoff)],
+                    ),
+                    batch::exec(
                         "DELETE FROM notify_deliveries WHERE notification_id IN \
                          (SELECT id FROM notifications WHERE created_at < ?)",
                         vec![batch::text(&cutoff)],
@@ -2945,7 +2949,7 @@ impl LibraryStore {
                 ],
             ))
             .await?;
-        Ok(batch::rows_affected(&reply, 4))
+        Ok(batch::rows_affected(&reply, 5))
     }
 }
 

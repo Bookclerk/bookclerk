@@ -561,7 +561,7 @@ fn secret_patterns() -> &'static [Regex] {
             r"(?i)(aws_secret_access_key\s*[=:]\s*)\S+",
             r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b",
             r"\bgithub_pat_[A-Za-z0-9_]{20,}\b",
-            r"(?i)([?&](?:password|passwd|token|access_token|refresh_token|api_key|key|secret|code|code_verifier)=)[^&\s]+",
+            r"(?i)([?&](?:password|passwd|token|ticket|access_token|refresh_token|api_key|key|secret|code|code_verifier)=)[^&\s]+",
             r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
             r"(?i)(otp|totp|mfa)([=: ])\S+",
         ];
@@ -843,6 +843,20 @@ mod tests {
             redact_str("POST /unsubscribe/{token}"),
             "POST /unsubscribe/{token}"
         );
+    }
+
+    #[test]
+    fn redacts_account_mail_links() {
+        let token = "5f1c9a2e-7b3d-4e6f-8a90-1b2c3d4e5f60";
+        for link in [
+            format!("https://library.example/invite?ticket={token}"),
+            format!("https://library.example/reset-password?token={token}"),
+            format!("https://library.example/verify-email?token={token}"),
+        ] {
+            let out = redact_str(&format!("rejected {link} as spam"));
+            assert!(!out.contains(token), "{out}");
+            assert!(out.ends_with(" as spam"), "{out}");
+        }
     }
 
     #[test]

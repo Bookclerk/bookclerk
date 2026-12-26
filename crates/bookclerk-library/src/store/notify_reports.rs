@@ -20,19 +20,19 @@ use bookclerk_plugin_abi::{
     NotifySendState, TypedDbStatement,
 };
 use chrono::{DateTime, Utc};
-use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use super::notifications::fenced;
 use super::LibraryStore;
 use crate::entities::{
     account_mail, notifications, notify_deliveries, notify_delivery_recipients,
-    notify_report_events,
+    notify_provider_ids, notify_report_events,
 };
 use crate::error::{LibraryError, Result};
 use crate::models::JobFence;
 use crate::notifications::{
     resends_ambiguous, DeliveryRecipient, DeliveryReport, DeliveryState, FailedAttempt,
-    ReportEffect, SentEffect, MAX_AMBIGUOUS_ANSWERS,
+    Remaining, ReportEffect, SentEffect, MAX_AMBIGUOUS_ANSWERS,
 };
 use crate::store_support::batch;
 use crate::token_hash::hash_token;
@@ -103,13 +103,60 @@ fn is_outstanding(state: NotifySendState, answers: i64, audience: NotificationAu
     }
 }
 
-/// Keys of the recipients the next attempt is for; empty when no recipient
-/// is known yet, which means all of them.
+/// Who the next attempt is for, from the recipients known so far.
 ///
 /// # Errors
 ///
 /// [`LibraryError::Invalid`] when a stored state is unknown.
-pub(super) fn outstanding(
+pub(super) fn remaining(
+    rows: &[notify_delivery_recipients::Model],
+    audience: NotificationAudience,
+) -> Result<Remaining> {
+    if rows.is_empty() {
+        return Ok(Remaining::Everyone);
+    }
+    let keys = outstanding(rows, audience)?;
+    Ok(if keys.is_empty() {
+        Remaining::Nobody
+    } else {
+        Remaining::Only(keys)
+    })
+}
+
+/// The write that remembers `provider_id` as an id of the message `owner`
+/// sent through `instance`, so a report about any attempt finds it.
+///
+/// # Arguments
+///
+/// * `owner` - The `notify_deliveries` or `account_mail` id.
+/// * `fence` - The send job's claim.
+pub(super) fn provider_id_write(
+    instance: &str,
+    provider_id: &str,
+    owner: &str,
+    now: &str,
+    fence: Option<&JobFence>,
+) -> TypedDbStatement {
+    fenced(
+        "INSERT OR IGNORE INTO notify_provider_ids \
+         (plugin_instance_id, provider_id, owner_id, created_at) \
+         SELECT ?, ?, ?, ? WHERE 1 = 1",
+        vec![
+            batch::text(instance),
+            batch::text(provider_id),
+            batch::text(owner),
+            batch::text(now),
+        ],
+        fence,
+    )
+}
+
+/// Keys of the recipients the next attempt is for.
+///
+/// # Errors
+///
+/// [`LibraryError::Invalid`] when a stored state is unknown.
+fn outstanding(
     rows: &[notify_delivery_recipients::Model],
     audience: NotificationAudience,
 ) -> Result<Vec<String>> {
@@ -419,6 +466,43 @@ impl LibraryStore {
         sent: &SentMessage,
         fence: Option<&JobFence>,
     ) -> Result<Option<SentEffect>> {
+        self.settle_delivery(delivery_id, Some(sent), fence).await
+    }
+
+    /// Ends a delivery with nobody left to try ([`Remaining::Nobody`]),
+    /// without another attempt, as [`Self::record_notify_sent`] would have.
+    ///
+    /// # Arguments
+    ///
+    /// * `fence` - The send job's claim, as for a send.
+    ///
+    /// # Returns
+    ///
+    /// What it came to; `None` when the delivery was no longer pending.
+    ///
+    /// # Errors
+    ///
+    /// An error when a read or a batch fails.
+    pub async fn finish_notify_delivery(
+        &self,
+        delivery_id: &str,
+        fence: Option<&JobFence>,
+    ) -> Result<Option<SentEffect>> {
+        self.settle_delivery(delivery_id, None, fence).await
+    }
+
+    /// Writes how a pending delivery stands after `sent`, or, without one,
+    /// from its recipients as they are.
+    ///
+    /// # Errors
+    ///
+    /// An error when a read or a batch fails.
+    async fn settle_delivery(
+        &self,
+        delivery_id: &str,
+        sent: Option<&SentMessage>,
+        fence: Option<&JobFence>,
+    ) -> Result<Option<SentEffect>> {
         let Some(row) = notify_deliveries::Entity::find_by_id(delivery_id)
             .one(&self.db)
             .await
@@ -437,15 +521,16 @@ impl LibraryStore {
         let audience = NotificationAudience::from_wire_name(&note.audience).ok_or_else(|| {
             LibraryError::Invalid(format!("stored audience `{}` is unknown", note.audience))
         })?;
-        // Only the job that holds the delivery writes its recipients'
-        // standing, so what is read here holds until this write.
+        // Besides reports, only the job that holds the delivery writes its
+        // recipients' standing.
         let known = self
             .delivery_recipients(std::slice::from_ref(&row.id))
             .await?;
-        let results: Vec<NotifyRecipientResult> = match &sent.result {
-            SentResult::Recipients(results) => results.clone(),
+        let results: Vec<NotifyRecipientResult> = match sent.map(|sent| &sent.result) {
+            None => Vec::new(),
+            Some(SentResult::Recipients(results)) => results.clone(),
             // An answer about the whole message is about everyone it was for.
-            SentResult::Whole(whole) => {
+            Some(SentResult::Whole(whole)) => {
                 let keys = outstanding(&known, audience)?;
                 known
                     .iter()
@@ -501,10 +586,15 @@ impl LibraryStore {
         let mut whole_ambiguous = false;
         // `None` keeps the delivery pending for another attempt.
         let (ends, reason) = if merged.is_empty() {
-            match &sent.result {
-                SentResult::Whole(WholeState::Accepted) => (Some(DeliveryState::Accepted), None),
-                SentResult::Whole(WholeState::Delivered) => (Some(DeliveryState::Delivered), None),
-                SentResult::Whole(WholeState::Ambiguous) | SentResult::Recipients(_) => {
+            match sent.map(|sent| &sent.result) {
+                None => return Ok(None),
+                Some(SentResult::Whole(WholeState::Accepted)) => {
+                    (Some(DeliveryState::Accepted), None)
+                }
+                Some(SentResult::Whole(WholeState::Delivered)) => {
+                    (Some(DeliveryState::Delivered), None)
+                }
+                Some(SentResult::Whole(WholeState::Ambiguous) | SentResult::Recipients(_)) => {
                     whole_ambiguous = true;
                     let again = resends_ambiguous(audience, row.ambiguous_attempts + 1);
                     (
@@ -558,20 +648,28 @@ impl LibraryStore {
                 fence,
             ));
         }
+        let provider_id = sent.and_then(|sent| sent.provider_id.as_deref());
+        let message_id = sent.and_then(|sent| sent.message_id.as_deref());
+        if let Some(id) = provider_id {
+            statements.push(provider_id_write(
+                &row.plugin_instance_id,
+                id,
+                delivery_id,
+                &now,
+                fence,
+            ));
+        }
         let settle = statements.len();
-        let ids = [
-            sent.provider_id.as_deref().or(row.provider_id.as_deref()),
-            sent.message_id.as_deref().or(row.message_id.as_deref()),
-        ];
         statements.push(fenced(
-            "UPDATE notify_deliveries SET state = ?, attempts = attempts + 1, \
+            "UPDATE notify_deliveries SET state = ?, attempts = attempts + ?, \
              ambiguous_attempts = ambiguous_attempts + ?, provider_id = ?, message_id = ?, \
              reason = ?, updated_at = ? WHERE id = ? AND state = 'pending'",
             vec![
                 batch::text(ends.unwrap_or(DeliveryState::Pending).as_str()),
+                batch::int(i64::from(sent.is_some())),
                 batch::int(i64::from(whole_ambiguous)),
-                batch::text_opt(ids[0]),
-                batch::text_opt(ids[1]),
+                batch::text_opt(provider_id.or(row.provider_id.as_deref())),
+                batch::text_opt(message_id.or(row.message_id.as_deref())),
                 batch::text_opt(reason.as_deref()),
                 batch::text(&now),
                 batch::text(delivery_id),
@@ -598,7 +696,8 @@ impl LibraryStore {
     /// Applies one report a notifier made about a message it had sent.
     ///
     /// The message is looked for only among the ones `instance_id` sent, by
-    /// the service's id first and the notifier's own second. A bounce or a
+    /// the service's ids first (each attempt may have its own) and the
+    /// notifier's own second. A bounce or a
     /// complaint pauses the patron's own address it was about, unless they
     /// resumed it after the message was sent; a library channel stays on,
     /// since one address of its list is not the channel. Account mail is
@@ -780,25 +879,31 @@ impl LibraryStore {
     ) -> Result<Option<Subject>> {
         let message = report.message.as_str();
         let key = report.recipient.as_deref().filter(|key| !key.is_empty());
-        let mut candidates = notify_deliveries::Entity::find()
+        let owners: Vec<String> = notify_provider_ids::Entity::find()
+            .filter(notify_provider_ids::Column::PluginInstanceId.eq(instance_id))
+            .filter(notify_provider_ids::Column::ProviderId.eq(message))
+            .order_by_desc(notify_provider_ids::Column::CreatedAt)
+            .order_by_desc(notify_provider_ids::Column::OwnerId)
+            .limit(MAX_CANDIDATES.min(self.result_row_cap()))
+            .all(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .into_iter()
+            .map(|row| row.owner_id)
+            .collect();
+        let candidates = notify_deliveries::Entity::find()
             .filter(notify_deliveries::Column::PluginInstanceId.eq(instance_id))
-            .filter(
-                Condition::any()
-                    .add(notify_deliveries::Column::ProviderId.eq(message))
-                    .add(notify_deliveries::Column::MessageId.eq(message)),
-            )
+            .filter(if owners.is_empty() {
+                notify_deliveries::Column::MessageId.eq(message)
+            } else {
+                notify_deliveries::Column::Id.is_in(owners.clone())
+            })
             .order_by_desc(notify_deliveries::Column::CreatedAt)
             .order_by_desc(notify_deliveries::Column::Id)
             .limit(MAX_CANDIDATES.min(self.result_row_cap()))
             .all(&self.db)
             .await
             .map_err(LibraryError::Orm)?;
-        if candidates
-            .iter()
-            .any(|row| row.provider_id.as_deref() == Some(message))
-        {
-            candidates.retain(|row| row.provider_id.as_deref() == Some(message));
-        }
         if !candidates.is_empty() {
             let ids: Vec<String> = candidates.iter().map(|row| row.id.clone()).collect();
             let recipients = self.delivery_recipients(&ids).await?;
@@ -826,11 +931,11 @@ impl LibraryStore {
         }
         let mut mails = account_mail::Entity::find()
             .filter(account_mail::Column::PluginInstanceId.eq(instance_id))
-            .filter(
-                Condition::any()
-                    .add(account_mail::Column::ProviderId.eq(message))
-                    .add(account_mail::Column::MessageId.eq(message)),
-            )
+            .filter(if owners.is_empty() {
+                account_mail::Column::MessageId.eq(message)
+            } else {
+                account_mail::Column::Id.is_in(owners)
+            })
             .limit(2)
             .all(&self.db)
             .await

@@ -3303,11 +3303,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_notify_deliveries_instance ON notify_deliveries(plugin_instance_id, created_at)",
     ),
-    // A delivery report names its message by the service's id or the
-    // notifier's own, within one instance.
-    MigrationOp::Schema(
-        r"CREATE INDEX IF NOT EXISTS idx_notify_deliveries_provider ON notify_deliveries(plugin_instance_id, provider_id)",
-    ),
+    // A delivery report names its message by one of the service's ids
+    // (`notify_provider_ids`) or by the notifier's own, within one instance.
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_notify_deliveries_message ON notify_deliveries(plugin_instance_id, message_id)",
     ),
@@ -3344,6 +3341,22 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_notify_report_events_created ON notify_report_events(created_at)",
+    ),
+    // Every id a service gave a message: each attempt may get its own, and
+    // a report may be about any of them. `owner_id` is a `notify_deliveries`
+    // or `account_mail` id; a row left behind by a deleted owner matches
+    // nothing until it is pruned.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS notify_provider_ids (
+        plugin_instance_id TEXT NOT NULL,
+        provider_id TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (plugin_instance_id, provider_id, owner_id)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_notify_provider_ids_created ON notify_provider_ids(created_at)",
     ),
     // The in-app inbox: every patron-audience notification reaches its
     // patron here whatever else they set up.
@@ -3411,9 +3424,6 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_account_mail_user ON account_mail(user_id, created_at)",
-    ),
-    MigrationOp::Schema(
-        r"CREATE INDEX IF NOT EXISTS idx_account_mail_provider ON account_mail(plugin_instance_id, provider_id)",
     ),
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_account_mail_message ON account_mail(plugin_instance_id, message_id)",

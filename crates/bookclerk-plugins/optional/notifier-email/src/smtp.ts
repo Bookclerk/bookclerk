@@ -605,6 +605,8 @@ export class Session {
   #size: number | undefined;
   /** `DSN` from the latest EHLO. */
   #dsn = false;
+  /** Whether the whole message was written ({@link written}). */
+  #handedOver = false;
 
   /**
    * Starts a session; the first reply fed in is the server's greeting.
@@ -640,13 +642,22 @@ export class Session {
   }
 
   /**
+   * Says that the last step's bytes were all written. Until the message's
+   * were, the server cannot have its end, so a lost connection means it was
+   * not sent.
+   */
+  written(): void {
+    if (this.#state === "sent") this.#handedOver = true;
+  }
+
+  /**
    * Whether the message was written and its answer is still out. A
    * connection lost now leaves it unknown whether the server has it.
    *
-   * @returns True between the end of data and its reply.
+   * @returns True between the end of data ({@link written}) and its reply.
    */
   unanswered(): boolean {
-    return this.#state === "sent";
+    return this.#state === "sent" && this.#handedOver;
   }
 
   /**
@@ -654,7 +665,7 @@ export class Session {
    * the server was given are `ambiguous`.
    */
   lost(): void {
-    if (this.#state !== "sent") return;
+    if (!this.unanswered()) return;
     this.#state = "finished";
     this.#results.forEach((result, i) => {
       if (result.state === "accepted") this.#results[i] = { ...result, state: "ambiguous" };

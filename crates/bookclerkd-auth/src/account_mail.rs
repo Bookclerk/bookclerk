@@ -1479,6 +1479,9 @@ pub async fn run_account_mail_send(
             reason: format!("the notifier could not be reached: {err}"),
         },
     };
+    // The message holds a sign-in, reset or verification link; a notifier
+    // that quotes it back must not put it in the log administrators read.
+    let outcome = crate::notify_jobs::redact_outcome(outcome);
     match outcome {
         SendOutcome::Sent(sent) => {
             match library

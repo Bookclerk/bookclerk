@@ -19,7 +19,7 @@ use chrono::{DateTime, Duration, Utc};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use super::notifications::{before_cursor, fenced, split_page, NotifyCursor, NotifyPage};
-use super::notify_reports::NO_ANSWER;
+use super::notify_reports::{provider_id_write, NO_ANSWER};
 use super::LibraryStore;
 use crate::entities::{
     account_mail, account_mail_settings, email_verifications, jobs, password_resets, users,
@@ -713,6 +713,15 @@ impl LibraryStore {
                 fence,
             ));
         }
+        if let Some(provider_id) = sent.provider_id.as_deref() {
+            statements.push(provider_id_write(
+                &row.plugin_instance_id,
+                provider_id,
+                id,
+                &now,
+                fence,
+            ));
+        }
         let write = statements.len();
         statements.push(fenced(
             "UPDATE account_mail SET state = ?, attempts = attempts + 1, \
@@ -721,8 +730,8 @@ impl LibraryStore {
             vec![
                 batch::text(ends.unwrap_or(DeliveryState::Pending).as_str()),
                 batch::int(i64::from(ambiguous)),
-                batch::text_opt(sent.provider_id.as_deref()),
-                batch::text_opt(sent.message_id.as_deref()),
+                batch::text_opt(sent.provider_id.as_deref().or(row.provider_id.as_deref())),
+                batch::text_opt(sent.message_id.as_deref().or(row.message_id.as_deref())),
                 batch::text_opt(reason.as_deref()),
                 batch::text(&now),
                 batch::text(id),

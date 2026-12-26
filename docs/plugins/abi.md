@@ -2916,7 +2916,8 @@ hold secrets and is never logged).
 - `providerId` is the service's id for it, and `messageId` the id the
   plugin itself gave it, the same on every attempt (an email's
   `Message-ID`). [Delivery reports](#delivery-reports) name a message by
-  either.
+  either. A service may give each attempt its own `providerId`; the host
+  keeps them all, so a report may name any of them.
 - `state` says how far it got, `accepted` when left out. Answer `delivered`
   only when the recipient's own service confirmed it (a chat API that
   posted the message; never an SMTP server's `250`). Answer `ambiguous`

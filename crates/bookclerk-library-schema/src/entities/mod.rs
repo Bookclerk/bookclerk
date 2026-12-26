@@ -118,6 +118,7 @@ pub mod notify_inbox_routes;
 pub mod notify_patron_offers;
 pub mod notify_patron_prefs;
 pub mod notify_patron_targets;
+pub mod notify_provider_ids;
 pub mod notify_report_events;
 pub mod notify_route_revisions;
 pub mod notify_routes;

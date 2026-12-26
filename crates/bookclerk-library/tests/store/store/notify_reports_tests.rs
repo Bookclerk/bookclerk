@@ -13,7 +13,7 @@ use super::LibraryStore;
 use crate::models::UserRole;
 use crate::notifications::{
     AccountMailKind, DeliveryRecord, DeliveryState, DestinationKind, FailureEffect, NewDestination,
-    NewNotification, PatronOffer, ReportEffect, Route, SentEffect,
+    NewNotification, PatronOffer, Remaining, ReportEffect, Route, SentEffect,
 };
 use crate::test_support::{sqlite::memory, Profile};
 
@@ -246,7 +246,11 @@ async fn only_the_recipients_put_off_are_tried_again_under_every_profile() {
             "{name}"
         );
         let work = fx.store.notify_send_work(&id).await.unwrap().unwrap();
-        assert_eq!(work.recipients, vec!["c".to_string()], "{name}");
+        assert_eq!(
+            work.remaining,
+            Remaining::Only(vec!["c".to_string()]),
+            "{name}"
+        );
         assert_eq!(
             fx.sent(&id, &split(&[("c", NotifySendState::Accepted)]))
                 .await,
@@ -285,6 +289,118 @@ async fn only_the_recipients_put_off_are_tried_again_under_every_profile() {
         assert_eq!(
             fx.record(&refused).await.state,
             DeliveryState::Failed,
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_report_that_settles_the_last_recipient_leaves_nobody_to_send_to_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let fx = Fixture::channel(profile).await;
+        let id = fx.deliver().await;
+        assert_eq!(
+            fx.sent(
+                &id,
+                &split(&[
+                    ("a", NotifySendState::Accepted),
+                    ("b", NotifySendState::Ambiguous),
+                ])
+            )
+            .await,
+            Some(SentEffect::Retry { attempts: 1 }),
+            "{name}"
+        );
+        let mut told = report("e-1", "split-1", NotifyReportKind::Delivered);
+        told.recipient = Some("b".into());
+        assert_eq!(
+            fx.report(INSTANCE, &told).await,
+            ReportEffect::Recorded,
+            "{name}"
+        );
+        let work = fx.store.notify_send_work(&id).await.unwrap().unwrap();
+        assert_eq!(work.remaining, Remaining::Nobody, "{name}");
+        assert_eq!(
+            fx.store.finish_notify_delivery(&id, None).await.unwrap(),
+            Some(SentEffect::Ended(DeliveryState::Accepted)),
+            "{name}"
+        );
+        assert_eq!(fx.record(&id).await.attempts, 1, "{name}");
+        // Nothing is left to finish.
+        assert_eq!(
+            fx.store.finish_notify_delivery(&id, None).await.unwrap(),
+            None,
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_report_about_an_earlier_attempt_finds_its_message_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let fx = Fixture::channel(profile).await;
+        let id = fx.deliver().await;
+        fx.sent(
+            &id,
+            &split(&[
+                ("a", NotifySendState::Accepted),
+                ("b", NotifySendState::Deferred),
+            ]),
+        )
+        .await;
+        let again = SentMessage {
+            provider_id: Some("split-2".into()),
+            ..split(&[("b", NotifySendState::Accepted)])
+        };
+        fx.sent(&id, &again).await;
+        let mut told = report("e-1", "split-1", NotifyReportKind::Bounced);
+        told.recipient = Some("a".into());
+        assert_eq!(
+            fx.report(INSTANCE, &told).await,
+            ReportEffect::Recorded,
+            "{name}"
+        );
+        let row = fx.record(&id).await;
+        assert_eq!(row.provider_id.as_deref(), Some("split-2"), "{name}");
+        assert_eq!(
+            row.recipients[0].report.as_ref().map(|report| report.kind),
+            Some(NotifyReportKind::Bounced),
+            "{name}"
+        );
+
+        // Account mail too, when the last attempt got no id at all.
+        let user = fx
+            .store
+            .create_user(UserRole::Member, Some("Kim"), None)
+            .await
+            .unwrap()
+            .id;
+        let mail = fx
+            .store
+            .queue_account_mail(
+                AccountMailKind::Test,
+                user,
+                "kim@example.com",
+                INSTANCE,
+                LIMITS,
+            )
+            .await
+            .unwrap();
+        for sent in [
+            whole(WholeState::Ambiguous, "a-1"),
+            SentMessage::whole(WholeState::Accepted),
+        ] {
+            fx.store
+                .record_account_mail_sent(&mail, &sent, None)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            fx.report(INSTANCE, &report("e-2", "a-1", NotifyReportKind::Bounced))
+                .await,
+            ReportEffect::Recorded,
             "{name}"
         );
     }

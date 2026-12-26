@@ -1704,8 +1704,20 @@ pub struct SendWork {
     pub notification: StoredNotification,
     /// The destination; `None` when it was removed.
     pub destination: Option<Destination>,
-    /// Keys of the recipients still to try; empty for all of them.
-    pub recipients: Vec<String>,
+    /// Who the next attempt is for.
+    pub remaining: Remaining,
+}
+
+/// Who the next attempt of a delivery is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Remaining {
+    /// Everyone: no recipient is known yet, or the destination has only one.
+    Everyone,
+    /// The recipients with these keys; never empty.
+    Only(Vec<String>),
+    /// Nobody: every recipient is settled, the last ones by a report that
+    /// came while the next attempt waited.
+    Nobody,
 }
 
 /// One delivery-log row, joined with what a reader needs to show it.

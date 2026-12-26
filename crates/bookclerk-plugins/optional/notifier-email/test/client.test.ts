@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { createTestConnect, type TestTcpConnection } from "@bookclerk/plugin-sdk/testkit";
+import type { TcpConnect } from "@bookclerk/plugin-sdk/workerd";
 import { MAX_BUFFERED_BYTES, converse, refused } from "../src/client.ts";
 import { Session, SmtpFailure, type Security } from "../src/smtp.ts";
 import { accepting, seen } from "./server.ts";
@@ -229,6 +230,44 @@ test("a lost answer to the whole message leaves its copies unknown", async () =>
     { email: "to@example.com", state: "ambiguous", code: undefined },
   ]);
   assert.equal(s.data.at(-1), ".\r\n");
+});
+
+test("a connection lost while the message is written is a failure to retry", async () => {
+  // Bytes the transport took say nothing about the message's end, so only a
+  // write that finished leaves the copies unknown.
+  const connect = createTestConnect({
+    serve: async (conn) => {
+      await conn.write("220 mx\r\n");
+      for (let line = await conn.readLine(); line !== null; line = await conn.readLine()) {
+        if (/^(EHLO|MAIL|RCPT)/.test(line)) await conn.write("250 ok\r\n");
+        if (line === "DATA\r\n") {
+          await conn.write("354 go\r\n");
+          return;
+        }
+      }
+    },
+  });
+  const failing: TcpConnect = (address, options) => {
+    const socket = connect(address, options);
+    const writer = socket.writable.getWriter();
+    const writable = new WritableStream<Uint8Array>({
+      async write(chunk) {
+        if (new TextDecoder().decode(chunk).endsWith("\r\n.\r\n")) throw new Error("reset");
+        await writer.write(chunk);
+      },
+    });
+    return new Proxy(socket, {
+      get: (target, key) => {
+        if (key === "writable") return writable;
+        const value: unknown = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  };
+  const sent = session("none");
+  const err = await failure(() => converse(failing, SERVER, "none", sent, 1000));
+  assert.equal(err.code, "unavailable");
+  assert.ok(!sent.finished());
 });
 
 test("a server silent after the message, or answering nonsense, is unknown too", async () => {
