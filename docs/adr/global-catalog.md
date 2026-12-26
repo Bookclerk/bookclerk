@@ -79,10 +79,9 @@ as immutable generations plus hourly delta files:
 
 Each set of files has a top-level prefix and a manifest of its own, so
 one source's rebuild never rewrites another's. Beside the sets described
-below (`index/`, `names/`, `records/`, `vectors/` and `wikidata/`), these
-names are reserved for sets that are designed and not built: `fingerprints/`
-(a recording's audio fingerprint, keyed by its digest), `postings/` (the
-index from fingerprint hashes to recordings), `sketches/` and
+below (`index/`, `names/`, `records/`, `vectors/`, `wikidata/`, and
+`fingerprints/` with its `postings/`), these
+names are reserved for sets that are designed and not built: `sketches/` and
 `sketch-postings/` (hashed transcript sketches and their index),
 `content-vectors/` and `window-vectors/` (vectors made from a
 recording's transcript, by fingerprint digest).
@@ -526,13 +525,19 @@ The same files answer agents through MCP at `POST /catalog/mcp`, on the
 stateless Streamable HTTP transport of MCP revision 2026-07-28: one
 JSON-RPC request per POST, a plain JSON reply, no session, no stream and
 no initialize handshake. It serves `server/discover`, `tools/list` and
-`tools/call` with three read-only tools:
+`tools/call` with four read-only tools:
 
 - `lookup_identifier`: the editions an ISBN, OCLC number, LCCN, Open
   Library id or ASIN belongs to, with their records.
 - `search_names`: titles, people and series whose name starts with some
   text, by spelling or by sound (the autocomplete files).
 - `get_records`: records for up to 20 catalog ids.
+- `identify_audio`: the audiobook files a clip of audio is from
+  ([Matching](#matching)). The agent sends the clip's Chromaprint hashes
+  as `fpcalc -raw -json` prints them, 60 to 600 of them (8 to 74
+  seconds), and gets each match's edition identifiers, which file of the
+  edition it is, how far into the file the clip starts and how closely it
+  agrees.
 
 Both record tools read whole 20-bit prefixes under the REST route's read
 budget and list under `incomplete` the ids whose prefix the budget cut
@@ -542,7 +547,7 @@ The endpoint takes the same bearer tokens and rate limits as the REST
 routes, checks the `Mcp-Method`, `Mcp-Name` and `MCP-Protocol-Version`
 headers against the body, and refuses any request with an `Origin`
 header, so a web page cannot drive it with a visitor's token. Unlike the
-REST routes, an agent sends the identifier or text itself, so the Worker
+REST routes, an agent sends the identifier, text or fingerprint itself, so the Worker
 sees it; it is used for the one request and never logged or stored. A
 node keeps using the k-anonymous REST routes.
 
@@ -834,7 +839,7 @@ addresses are stored.
 The first contributions the Worker takes are audio fingerprints
 ([Audio fingerprints](audio-fingerprints.md)). Three routes take them,
 and none publishes anything: they fill the intake database and an inbox in
-the bucket, which a later fold reads.
+the bucket, which the fold reads ([Fingerprint files](#fingerprint-files)).
 
 **A lasting key.** `POST /catalog/v1/keys` registers a contributor key. Its
 body has the sign-in's shape, signed over
@@ -932,8 +937,9 @@ witnessed it, or prints that are the same recording as it, and their
 weights add up to one. A key's weight grows evenly from nothing on the day
 it registers to one after 30 days, so two keys minted today vest nothing,
 and a new library's print vests beside an established one's. A subject
-whose prints are not all one recording is in conflict; cutting the weight
-of the key that was wrong comes with the fold. Until a print is vested it
+whose prints are not all one recording is in conflict; each group of its
+prints vests or not by itself, and cutting the weight of a key that was
+wrong is a later step. Until a print is vested it
 is in no published file.
 
 **What the database keeps.** Keys, asks, which key witnessed which print
@@ -942,13 +948,157 @@ for which subject, and the comparison verdicts
 days, with one exception: an ask's expiry is kept in seconds, because it
 bounds an hour, and so says when its key last offered that print. The
 upload removes the ask. An ask that lapses instead stays until its key
-next offers anything, and for good if the key never returns; sweeping
-those is left to the fold. No IP address is stored, and a print is never published with its
+next offers anything, or until the fold removes it an hour after it
+lapsed. No IP address is stored, and a print is never published with its
 witnesses. The binding is left out of `wrangler.toml` until the database
 exists; without it the three routes answer 503.
 
-Folding vested prints into published files, the match route and source
-ids beyond the identifier index's schemes are later steps.
+### Fingerprint files
+
+Vested prints are published as a set of their own, under `fingerprints/`
+and `postings/`, with the manifest `fingerprints/manifest.json`. The set
+grows in layers: a run of the fold that finds newly vested prints writes
+one layer and never changes an older one, so every file but the manifest
+is written once and cached for good.
+
+A layer has three kinds of file:
+
+- `fingerprints/<layer>/prints.parquet` lists the layer's prints, sorted
+  by digest in row groups of 256: the digest, the number of hashes, and
+  the subjects the print vested for. A print's row number is its number
+  in the layer's postings.
+- `postings/<layer>/<shard>.parquet` is the index from hashes to prints:
+  one row for each hash of each print the layer indexed, with the print's
+  number and the hash's position in it, sorted by hash in row groups of
+  4,096. A layer cuts the hash space into shards by a hash's leading bits
+  (as many bits as leave about 260,000 rows a shard, from 1 to 12) and
+  stores the bits below them, delta packed.
+- `fingerprints/prints/<digest>` is the print itself, the bytes that were
+  uploaded. It is not under a layer, because a print is indexed once.
+
+Silence is left out of the postings. Chromaprint gives it one hash
+(627964279), which was 0.13 percent of all postings over 993 measured
+books and says nothing about which book a clip is from.
+
+**The fold.** A cron runs the fold every hour. A run:
+
+1. Takes a lease from the `CatalogClaims` object, for 15 minutes. B2
+   cannot refuse a second writer of the manifest, so only the run that
+   holds the lease may replace it. Unlike a claim, a lease ends, so a run
+   that died does not block the next.
+2. Removes asks that lapsed more than an hour ago.
+3. Reads the queue of subjects that are due, 900 at a time, and applies
+   the vesting rule to each. The intake queues a subject in the same
+   write as each witness, so a run reads what changed and never the whole
+   witness table.
+4. Reads each newly vested print from the inbox, checks its digest and
+   copies it to `fingerprints/prints/`. A print it cannot read is left
+   for a later run.
+5. Writes the layer's postings and its prints file, takes the lease
+   again, and then adds the layer to the manifest.
+6. Records each published pair of print and subject in the database
+   (`fingerprint_folded`, `tools/catalog/migrations/0002_fold.sql`) and
+   settles the queue: a subject where nothing more can vest leaves it, one
+   whose print waits on its keys' weights or on a verdict is due again
+   the next day, and one whose print did not fit the run stays due.
+
+The pairs are recorded last, so a run that dies after the manifest is
+written publishes them again in the next layer rather than losing them. A
+print listed twice is one print to a reader.
+
+A queued subject carries a version that rises with each witness, and a
+run changes a subject's place only at the version it read, so a witness
+recorded while a run worked keeps the subject due. A subject with a print
+that has not vested 60 days after its last witness leaves the queue, so
+prints that will never be corroborated are not examined for ever; another
+witness queues it again.
+
+A print that vests for a second subject after it was indexed gets a row
+in a later layer with the new subject and no postings. Readers join a
+print's rows across layers.
+
+A run indexes at most 3 million hashes, about 100 hours of audio, because
+the postings are sorted in the Worker's memory; the rest wait an hour. A
+row lists at most 256 subjects, and a print with more gets further rows
+in later layers. The intake keeps its rows: witnesses still bound what a
+subject and a key may add, and still answer `counted`.
+
+Every read looks in each layer, so the manifest names at most 16. The
+fold stops adding layers there. Merging small layers into larger ones is
+the next step, and until it is built the set holds what 16 runs
+published. That is enough to build and test against and not to serve
+from, which is one reason nothing here is deployed.
+
+Alternatives considered:
+
+- **One generation, rewritten each fold.** No layers to merge on read,
+  but each fold would rewrite files that grow with the whole set: at a
+  million editions a shard of the postings is hundreds of megabytes.
+- **Postings in D1.** A million editions are about 290 billion postings,
+  far past any D1 database.
+- **A print's hashes inside the prints file.** One file fewer to read
+  when a clip is checked, but a ten-hour print is over a megabyte, and
+  the check needs only the 700 bytes around where the clip lies.
+
+### Matching
+
+Two routes read the fingerprint set. Both take the bearer tokens and rate
+limits of the other read routes, and both answer 503 until a manifest
+exists.
+
+**By digest.** `POST /catalog/v1/fingerprints/lookup` takes the body of a
+[lookup](#access-one-batching-worker), up to 50 prefixes, each the first
+20 bits of a print's digest:
+
+```json
+{ "prefixes": ["1a2b3"] }
+```
+
+The answer lists every published print under each prefix as
+`[digest, hashes, subjects, more]`, joined across layers, with the
+manifest's `sequence`. A node hashes its own file, asks for the prefix and
+keeps the row that is its own, so the Worker learns a group of prints and
+not the file. `subjects` holds at most 64 and `more` says when there are
+others; `truncated` lists any prefix whose read was cut short (two row
+groups a layer).
+
+This is the cheap question, and the common one: a library that holds the
+same file as another gets its answer from two cached blocks a layer.
+
+**By clip.** `POST /catalog/v1/fingerprints/match` takes a clip as
+`application/octet-stream` in the bytes of a print: the algorithm byte,
+then 60 to 1,000 hashes (about 7 seconds to 2 minutes). The index
+proposes and the print decides:
+
+1. Up to 64 of the clip's hashes, spread evenly over it, are looked up in
+   every layer's postings. Silence and repeated hashes are skipped. Each
+   place a hash occurs votes for a print and for where in it the clip
+   would start.
+2. The clip is compared with the stretch of each of the eight
+   best-supported prints, read from the print by range, at nine
+   alignments. A print is a match when fewer than 20 percent of the bits
+   differ over at least 60 hashes, the same bound as the intake's.
+3. If nothing matched, the rest of the clip's hashes are looked up, to
+   128 in all, and the best-supported prints not yet compared are.
+
+The answer lists each match's digest, `offset_ms` (where in the file the
+clip starts), `error` (the share of differing bits), its subjects from
+every layer, and `truncated` when the lookups hit their bound of 128 row
+groups a layer.
+
+The numbers come from the measurement over 993 books: 64 exact lookups
+found 99 percent or more of 20-second clips re-encoded three ways and 96
+found all of them, re-encoded clips differed from their print in 3 to 9
+percent of their bits, and the closest wrong book in 34 percent.
+
+A clip is sent whole, so the Worker sees it, as it sees what an agent
+sends over MCP. It is used for the one request and never logged or
+stored.
+
+Not measured yet, and so not promised: clips recorded through a
+microphone, and copies of one title from two stores. Source ids beyond
+the identifier index's schemes, and the route for edition claims, are
+later steps.
 
 ### Data and licensing
 

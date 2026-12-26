@@ -6,15 +6,24 @@
 // - `search_names`: titles, people and series whose name starts with some
 //   text, by spelling or by sound.
 // - `get_records`: records by catalog id.
+// - `identify_audio`: the audiobook files a clip of audio is from, by the
+//   clip's fingerprint.
 //
-// Unlike the REST routes, an MCP client sends the identifier or text
-// itself, so the Worker sees it; it is used for the one request and never
-// logged or stored.
+// Unlike the REST routes, an MCP client sends the identifier, text or
+// fingerprint itself, so the Worker sees it; it is used for the one
+// request and never logged or stored.
 
 import { normalize, SCHEMES, type Identifier, type Scheme } from "./identifiers.ts";
 import { parseId, type CatalogId } from "./ids.ts";
 import { MAX_NAME_RESULTS, MAX_PREFIX, parseNameRequest } from "./name-request.ts";
 import type { NameRequest } from "./name-request.ts";
+import { MIN_CLIP_HASHES } from "./prints.ts";
+
+/**
+ * Most hashes a clip may hold in an identify_audio call: about 74 seconds
+ * of audio, which fits the request body as decimal numbers.
+ */
+export const MAX_TOOL_CLIP_HASHES = 600;
 
 /** Most ids one get_records call takes. */
 export const MAX_RECORD_IDS = 20;
@@ -95,13 +104,34 @@ export const TOOLS: readonly ToolSpec[] = [
     },
     annotations: READ_ONLY,
   },
+  {
+    name: "identify_audio",
+    title: "Identify an audiobook from a clip",
+    description:
+      "Finds which audiobook file a clip of audio is from. hashes is the clip's Chromaprint fingerprint (algorithm 1) as unsigned 32-bit numbers, as `fpcalc -raw -json` prints them, for 8 to 74 seconds of audio. Each match names the files the clip was found in by edition identifier (scheme and value, to pass to lookup_identifier), which of the edition's files it is (part of parts, counted from 0), how many seconds into the file the clip starts, and the share of bits that differ (under 0.2; a re-encoded copy is under 0.1). No match means the recording is not in the catalog, not that it does not exist.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        hashes: {
+          type: "array",
+          items: { type: "integer", minimum: 0, maximum: 4294967295 },
+          minItems: MIN_CLIP_HASHES,
+          maxItems: MAX_TOOL_CLIP_HASHES,
+        },
+      },
+      required: ["hashes"],
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+  },
 ];
 
 /** A checked tool call. */
 export type ToolCall =
   | { readonly tool: "lookup_identifier"; readonly identifier: Identifier }
   | { readonly tool: "search_names"; readonly request: NameRequest }
-  | { readonly tool: "get_records"; readonly ids: readonly CatalogId[] };
+  | { readonly tool: "get_records"; readonly ids: readonly CatalogId[] }
+  | { readonly tool: "identify_audio"; readonly clip: Uint32Array };
 
 /**
  * Checks a tool call's arguments.
@@ -156,6 +186,25 @@ export function checkToolCall(
         out.push(id);
       }
       return { tool: "get_records", ids: out };
+    }
+    case "identify_audio": {
+      if (extra(["hashes"])) return { error: "Only hashes is accepted." };
+      const { hashes } = args;
+      if (
+        !Array.isArray(hashes) ||
+        hashes.length < MIN_CLIP_HASHES ||
+        hashes.length > MAX_TOOL_CLIP_HASHES
+      )
+        return {
+          error: `hashes must list ${MIN_CLIP_HASHES} to ${MAX_TOOL_CLIP_HASHES} numbers.`,
+        };
+      const clip = new Uint32Array(hashes.length);
+      for (const [i, hash] of hashes.entries()) {
+        if (typeof hash !== "number" || !Number.isInteger(hash) || hash < 0 || hash > 0xffffffff)
+          return { error: "Every hash must be a whole number from 0 to 4294967295." };
+        clip[i] = hash;
+      }
+      return { tool: "identify_audio", clip };
     }
     default:
       return undefined;

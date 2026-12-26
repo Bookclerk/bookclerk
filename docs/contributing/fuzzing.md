@@ -3009,6 +3009,14 @@ The tests and corpora live in `tools/catalog/` (see the
     gives the same hashes, and `printBytes` spells them back to the same
     bytes. The comparison of two prints matches a bit-by-bit count over
     the same alignments.
+- **Clips to match** (`parseClip` in `prints.ts`). It reads the bytes of
+  the clip a match request sends.
+  - Test and corpus: `clips.fuzz.test.ts`, `corpus/clips/` (hex).
+  - Oracle: an independent reading accepts exactly the same bodies (the
+    algorithm byte, then 60 to 1,000 whole big-endian hashes) and gives
+    the same hashes. The comparison of a clip with a stretch of a print
+    (`clipError`) matches a bit-by-bit count over the same alignments,
+    with the clip inside the stretch or hanging over either end.
 - **Resumable gzip decoder** (`inflateRange`, `gzipHeader` and
   `checkGzipTrailer` in `inflate.ts`). It decodes the Open Library dumps a
   byte range at a time.
@@ -3115,7 +3123,9 @@ The tests and corpora live in `tools/catalog/` (see the
     lengths, and of catalog ids by their own alphabet, accepts exactly the
     same calls with the same values; identifier values and name requests
     go to `normalize` and `parseNameRequest`, fuzzed above against their
-    own oracles. No argument may make `checkToolCall` throw.
+    own oracles, and a clip's hashes must be 60 to 600 numbers that are
+    each their own unsigned 32-bit value. No argument may make
+    `checkToolCall` throw.
 - **Wikidata dump lines** (`parseEntityLine`, `mayBeBook`,
   `entityIdHint` and `parseBookLine` in `wikidata-dump.ts`). They read
   each line of Wikidata's JSON dump, which `scripts/filter-wikidata.ts`

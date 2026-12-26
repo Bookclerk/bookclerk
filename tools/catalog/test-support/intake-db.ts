@@ -7,7 +7,7 @@ import { env } from "cloudflare:workers";
 interface TestEnv {
   /** A D1 database that starts empty. */
   readonly INTAKE: D1Database;
-  /** The text of migrations/0001_intake.sql. */
+  /** The text of every file under migrations/, in order. */
   readonly INTAKE_SCHEMA: string;
 }
 
@@ -19,6 +19,8 @@ const TABLES = [
   "fingerprint_prints",
   "fingerprint_witnesses",
   "fingerprint_comparisons",
+  "fingerprint_folded",
+  "fold_queue",
 ];
 
 /**

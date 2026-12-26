@@ -118,7 +118,7 @@ describe("MCP answers", () => {
     const tools = (list.result as { tools: typeof TOOLS }).tools;
     assert.deepEqual(
       tools.map((t) => t.name),
-      ["lookup_identifier", "search_names", "get_records"],
+      ["lookup_identifier", "search_names", "get_records", "identify_audio"],
     );
     for (const t of tools) assert.equal(t.inputSchema["type"], "object");
   });

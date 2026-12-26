@@ -60,7 +60,7 @@ type Witnessed = Map<string, Map<string, Set<string>>>;
  * @param now - Whole seconds since the Unix epoch.
  * @returns Whole days since the Unix epoch.
  */
-function dayOf(now: number): number {
+export function dayOf(now: number): number {
   return Math.floor(now / DAY);
 }
 
@@ -78,11 +78,12 @@ export function inboxKey(digest: string): string {
  * Splits a list into runs short enough to bind into one statement.
  *
  * @param values - The values.
- * @returns Runs of at most MAX_BOUND values, in order.
+ * @param size - Most values in a run; MAX_BOUND unless a statement binds several a value.
+ * @returns Runs of at most that many values, in order.
  */
-function runs<T>(values: readonly T[]): T[][] {
+export function runs<T>(values: readonly T[], size: number = MAX_BOUND): T[][] {
   const out: T[][] = [];
-  for (let i = 0; i < values.length; i += MAX_BOUND) out.push(values.slice(i, i + MAX_BOUND));
+  for (let i = 0; i < values.length; i += size) out.push(values.slice(i, i + size));
   return out;
 }
 
@@ -92,7 +93,7 @@ function runs<T>(values: readonly T[]): T[][] {
  * @param count - How many values are bound.
  * @returns `?, ?, …`.
  */
-function marks(count: number): string {
+export function marks(count: number): string {
   return Array.from({ length: count }, () => "?").join(", ");
 }
 
@@ -262,6 +263,26 @@ function witnessStatement(
 }
 
 /**
+ * The statement that queues a subject for the fold (fingerprint-fold.ts),
+ * batched with each witness: the subject is due at once, and a subject
+ * already queued gets a new version, so a fold that examined it before
+ * this witness does not take it off the queue.
+ *
+ * @param db - The intake database.
+ * @param subject - The subject a witness is being recorded for.
+ * @param now - Current time, whole seconds since the Unix epoch.
+ * @returns The bound statement.
+ */
+function queueStatement(db: D1Database, subject: string, now: number): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT INTO fold_queue (subject, due_day, queued_day, version) VALUES (?1, 0, ?2, 0)
+       ON CONFLICT (subject) DO UPDATE SET due_day = 0, queued_day = ?2, version = version + 1`,
+    )
+    .bind(subject, dayOf(now));
+}
+
+/**
  * Answers a key's offers and records what follows from them: a witness
  * for each print the catalog already holds, compared with the other prints
  * of the subjects it joins, and an ask for each print it wants sent.
@@ -342,7 +363,10 @@ export async function answerOffers(
     if (held.has(offer.digest)) {
       for (const subject of open) {
         note(known, subject, offer.digest, keyId);
-        writes.push(witnessStatement(db, subject, offer.digest, keyId, offer.durationMs, now));
+        writes.push(
+          witnessStatement(db, subject, offer.digest, keyId, offer.durationMs, now),
+          queueStatement(db, subject, now),
+        );
       }
       joining.set(index, subjects);
       return "counted";
@@ -484,7 +508,10 @@ export async function takePrint(
           "INSERT OR IGNORE INTO fingerprint_prints (digest, hashes, received_day) VALUES (?, ?, ?)",
         )
         .bind(digest, hashes.length, dayOf(now)),
-      ...open.map((subject) => witnessStatement(db, subject, digest, keyId, ask.duration_ms, now)),
+      ...open.flatMap((subject) => [
+        witnessStatement(db, subject, digest, keyId, ask.duration_ms, now),
+        queueStatement(db, subject, now),
+      ]),
     );
   // The upload answers for the subjects it read and no others: an offer
   // that added one while the print was being stored keeps its ask, and
