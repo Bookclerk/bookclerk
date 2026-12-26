@@ -15750,7 +15750,7 @@
         },
         "responses": {
           "200": {
-            "description": "The session now acts as the user. The portal session cookie is set to one of theirs, which ends no later than the operator session, and the portal session the request carried has ended.",
+            "description": "The session now acts as the user. The portal session cookie is set to one of theirs, which ends no later than the operator session, and the one the request carried no longer works: an elevated Owner's own is set aside until impersonation stops, any other has ended.",
             "content": {
               "application/json": {
                 "schema": {

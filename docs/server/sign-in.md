@@ -1062,12 +1062,13 @@ banner at the top names them (`Impersonating Alex as Owner`), with
 - The Settings pages follow the impersonated role: the patron pages for
   Owners and Administrators, all of Signing in for Owners.
 - The operator's pages, such as **Plugins**, stay operator-only until impersonation ends.
-- Starting ends the session you were signed in with in that browser, so it
-  leaves your list of sessions and no copy of its cookie works. Your other
-  devices stay signed in. The desktop app keeps its own session until you
-  sign out.
-- **Stop** signs an elevated Owner back in as themselves, so ending
+- Starting sets the session you were signed in with in that browser aside:
+  no copy of its cookie works. It stays in your list of sessions, where
+  ending it also signs out the apps you approved in it. Your other devices
+  stay signed in. The desktop app keeps its own session until you sign out.
+- **Stop** signs an elevated Owner back in to that session, so ending
   elevation afterwards leaves them signed in rather than signed out.
+- Signing out while impersonating ends that session and its apps too.
 - Impersonation ends with the operator session behind it: 15 minutes after an
   Owner elevated. A few seconds before, the web app stops it and ends the
   elevation, so the Owner is signed in as themselves again. When no tab was

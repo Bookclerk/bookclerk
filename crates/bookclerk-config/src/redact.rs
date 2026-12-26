@@ -479,6 +479,9 @@ fn secret_patterns() -> &'static [Regex] {
             r"(?i)\bBearer\s+[A-Za-z0-9._\-+/=]+",
             // A clerk's library card (`Authorization: Bookclerk-Clerk`).
             r"(?i)\bBookclerk-Clerk\s+[A-Za-z0-9_\-]+",
+            // The refresh token of an app signed in with the library's OpenID
+            // provider: a grant id and a secret, both UUIDs in hex.
+            r"\b[0-9a-f]{32}(?:\.|(?i:%2E))[0-9a-f]{32}\b",
             // A copy token (`Authorization: Bookclerk-Copy`).
             r"(?i)\bBookclerk-Copy\s+[A-Za-z0-9_\-]+",
             // A one-click unsubscribe link's token (`/unsubscribe/{token}`,
@@ -716,6 +719,17 @@ mod tests {
         assert!(!out.contains("Atna|abcDEF123"));
         assert!(!out.contains("Atnr|xyz"));
         assert!(out.contains(REDACTED));
+    }
+
+    #[test]
+    fn redacts_openid_refresh_tokens() {
+        let (grant, secret) = ("0123456789abcdef".repeat(2), "fedcba9876543210".repeat(2));
+        for dot in [".", "%2E", "%2e"] {
+            let out = redact_str(&format!("refused \"{grant}{dot}{secret}\" from app"));
+            assert_eq!(out, format!("refused \"{REDACTED}\" from app"));
+        }
+        // One digest alone is no credential.
+        assert_eq!(redact_str(&grant), grant);
     }
 
     #[test]

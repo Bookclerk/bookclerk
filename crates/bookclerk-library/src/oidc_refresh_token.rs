@@ -15,8 +15,9 @@ const PART_BYTES: usize = 32;
 /// A refresh token as apps hold it: `<grant id>.<secret>`, each 32 lowercase
 /// hex digits.
 ///
-/// It is a credential, so it has no `Debug` and is never logged; the
-/// database keeps only [`Self::grant_hash`] and [`Self::token_hash`].
+/// It is a credential, so it has no `Debug` and is never logged, and
+/// `bookclerk_config::redact` scrubs anything of this shape from logs and
+/// reports; the database keeps only [`Self::grant_hash`] and [`Self::token_hash`].
 pub struct OidcRefreshToken {
     /// The part every token of one grant shares.
     grant: String,

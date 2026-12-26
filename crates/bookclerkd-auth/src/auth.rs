@@ -1056,6 +1056,9 @@ pub async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
         if let Err(err) = library.delete_operator_session(&hash).await {
             tracing::warn!(error = %err, "failed to revoke operator session");
         }
+        if let Err(err) = library.end_parked_portal_session(&hash).await {
+            tracing::warn!(error = %err, "failed to end the session impersonation set aside");
+        }
     }
     if let Some(portal_raw) = cookie_value(&headers, PORTAL_SESSION_COOKIE) {
         let hash = hash_token(&portal_raw);
@@ -1799,7 +1802,7 @@ pub async fn elevate_end(
     path = "/api/auth/impersonate",
     request_body = ImpersonateRequest,
     responses(
-        (status = 200, description = "The session now acts as the user. The portal session cookie is set to one of theirs, which ends no later than the operator session, and the portal session the request carried has ended.", body = ImpersonationStarted),
+        (status = 200, description = "The session now acts as the user. The portal session cookie is set to one of theirs, which ends no later than the operator session, and the one the request carried no longer works: an elevated Owner's own is set aside until impersonation stops, any other has ended.", body = ImpersonationStarted),
         (status = 401, description = "The caller is not signed in."),
         (status = 403, description = "The session is already impersonating a user, or the target user is disabled."),
         (status = 404, description = "No such user."),
@@ -1819,11 +1822,11 @@ pub async fn impersonate(
         return Err(StatusCode::BAD_REQUEST.into());
     }
     let library = state.library_snapshot().await;
-    // Whether the portal cookie is an elevated Owner's own session.
-    let mut own_session = false;
+    // The elevated Owner whose own session the portal cookie may be.
+    let mut own_session_of = None;
     let (token_hash, set_cookie, op_expires) =
         if let Some(op) = resolve_operator_session(&state, &auth, &headers).await? {
-            own_session = op.elevated_from_user_id.is_some();
+            own_session_of = op.elevated_from_user_id;
             (op.token_hash, None, op.expires_at)
         } else if authorize_operator_bearer_only(&auth, &headers) {
             // Mint a durable session so impersonation state can be stored.
@@ -1895,18 +1898,24 @@ pub async fn impersonate(
         }
     }
     // The cookie above replaces the caller's own, so nothing could sign out
-    // of the session it named any more: end it now. Stopping makes a new one.
+    // of the session it named any more: end it now. An elevated Owner has not
+    // signed out, so theirs is set aside until impersonation stops.
     // The desktop window keeps the patron's own session sealed for its next
     // launch and ends it itself on sign-out.
     if window.is_none() {
         if let Some(raw) = cookie_value(&headers, PORTAL_SESSION_COOKIE) {
             let replaced = hash_token(&raw);
-            // An elevated Owner has not signed out, so their apps stay signed
-            // in. Any other session just ends.
-            let ended = if own_session {
-                library.drop_replaced_portal_session(&replaced).await
-            } else {
-                library.delete_portal_session(&replaced).await.map(|_| ())
+            let parked = match own_session_of {
+                Some(owner) => {
+                    library
+                        .park_portal_session(&replaced, &token_hash, owner)
+                        .await
+                }
+                None => Ok(false),
+            };
+            let ended = match parked {
+                Ok(false) => library.delete_portal_session(&replaced).await,
+                done => done,
             };
             if let Err(err) = ended {
                 tracing::warn!(error = %err, "failed to end the session impersonation replaced");
@@ -1980,7 +1989,7 @@ pub async fn impersonate_end(
     // the one impersonation swapped in, so ending elevation later leaves
     // them signed in as themselves rather than with no session at all.
     let restored = match op.elevated_from_user_id {
-        Some(user_id) => own_portal_cookie(&state, &library, user_id).await,
+        Some(user_id) => own_portal_cookie(&state, &library, user_id, &op.token_hash).await,
         None => None,
     };
     let cookie = match restored {
@@ -1999,35 +2008,52 @@ pub async fn impersonate_end(
         .into_response())
 }
 
-/// A fresh portal session cookie for `user_id`, or `None` when the user is
-/// gone, disabled, or the session cannot be made.
+/// The portal session cookie that signs an elevated Owner back in as
+/// themselves: the session impersonation set aside, under a new token, or
+/// else a fresh one.
 ///
 /// # Arguments
 ///
 /// * `state` - Daemon state, for the session settings.
 /// * `library` - The library the user lives in.
-/// * `user_id` - The user to sign back in.
+/// * `user_id` - The Owner to sign back in.
+/// * `operator_hash` - Hash of their operator session's token.
 ///
 /// # Returns
 ///
-/// The `Set-Cookie` value, or `None`.
+/// The `Set-Cookie` value, or `None` when the user is gone, disabled, or the
+/// session cannot be made.
 async fn own_portal_cookie(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
     user_id: i64,
+    operator_hash: &str,
 ) -> Option<String> {
     let user = library.get_user(user_id).await.ok()??;
     if matches!(user.status, UserStatus::Disabled) {
         return None;
     }
-    let identity = library
-        .ensure_local_portal_identity(user.id, user.display_name.as_deref())
-        .await
-        .ok()?;
     let cfg = state.config.read().await;
-    let session_raw = session_for_identity(library, &cfg.integrations, &identity)
+    let own = Uuid::new_v4().to_string();
+    let session_raw = match library
+        .resume_portal_session(operator_hash, &hash_token(&own))
         .await
-        .ok()?;
+    {
+        Ok(true) => own,
+        Ok(false) => {
+            let identity = library
+                .ensure_local_portal_identity(user.id, user.display_name.as_deref())
+                .await
+                .ok()?;
+            session_for_identity(library, &cfg.integrations, &identity)
+                .await
+                .ok()?
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "the session impersonation set aside was not opened");
+            return None;
+        }
+    };
     let flags = session_cookie_flags(cfg.integrations.effective_public_origin());
     let max_age = cfg.integrations.portal_session_ttl_hours * 3600;
     Some(format!(

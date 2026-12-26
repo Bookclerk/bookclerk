@@ -1963,13 +1963,38 @@ async fn impersonation_keeps_each_persons_apps_and_sessions_apart() {
         format!("{op_cookie}; {acting}"),
         String::new(),
     );
-    assert_eq!(stopped.await.unwrap().status(), StatusCode::OK);
+    let stopped = stopped.await.unwrap();
+    assert_eq!(stopped.status(), StatusCode::OK);
+    let restored = set_cookie(&stopped);
     let grant = |hash: &'static str| {
         let library = library.clone();
         async move { library.get_oidc_refresh_grant(hash).await.unwrap() }
     };
     assert!(grant("member-app").await.is_none());
     assert!(grant("owner-app").await.is_some());
+
+    // The Owner is back in the session the app was approved in, so signing
+    // out ends the app: from it, or while acting as somebody else.
+    assert_eq!(session_id(&restored).await, owner_session);
+    let impersonate = |own: String| {
+        let request = send(
+            "POST",
+            "/api/auth/impersonate",
+            format!("{op_cookie}; {own}"),
+            format!(r#"{{"user_id":{member_id}}}"#),
+        );
+        async move { request.await.unwrap() }
+    };
+    let acting = set_cookie(&impersonate(restored).await);
+    assert!(grant("owner-app").await.is_some());
+    let out = send(
+        "POST",
+        "/api/auth/logout",
+        format!("{op_cookie}; {acting}"),
+        String::from("{}"),
+    );
+    assert_eq!(out.await.unwrap().status(), StatusCode::OK);
+    assert!(grant("owner-app").await.is_none());
 }
 
 /// Signing out while impersonating ends the impersonator's session as well as

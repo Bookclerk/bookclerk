@@ -123,6 +123,13 @@ fn while_session_lives(session: Option<i64>) -> (&'static str, Vec<DbValue>) {
     }
 }
 
+/// What `portal_sessions.token_hash` holds while a session is set aside.
+///
+/// It is no SHA-256 digest, so no token a browser could send matches it.
+fn parked_key(operator_hash: &str) -> String {
+    format!("parked:{operator_hash}")
+}
+
 impl LibraryStore {
     /// Persists a hashed OIDC authorization code with PKCE metadata.
     ///
@@ -401,40 +408,102 @@ impl LibraryStore {
         Ok(ended > 0)
     }
 
-    /// Drops a portal session whose browser moves to another session of the
-    /// same person, and keeps what was approved in it.
+    /// Sets an elevated Owner's own portal session aside while their
+    /// operator session acts as somebody else.
     ///
-    /// The grants no longer follow a session: they end with their client,
-    /// by revocation, or when the person is signed out everywhere.
+    /// The session keeps its row, so what was approved in it still ends with
+    /// it, but no cookie opens it: it is stored under a `parked:` key.
+    /// [`Self::resume_portal_session`] gives it a new token.
+    ///
+    /// # Arguments
+    ///
+    /// * `token_hash` - Hash of the session's token.
+    /// * `operator_hash` - Hash of the operator session's token.
+    /// * `user_id` - The Owner who elevated.
+    ///
+    /// # Returns
+    ///
+    /// Whether it was that person's session and is set aside now.
     ///
     /// # Errors
     ///
     /// Returns an error when the operation fails.
-    pub async fn drop_replaced_portal_session(&self, token_hash: &str) -> Result<()> {
-        const SESSION: &str = "SELECT id FROM portal_sessions WHERE token_hash = ?";
-        let bind = || vec![batch::text(token_hash)];
-        self.execute_host_batch(batch::request(
-            &format!("portal-session-replaced-{}", uuid::Uuid::new_v4()),
-            vec![
-                batch::exec(
-                    &format!(
-                        "UPDATE oidc_refresh_tokens SET session_id = NULL \
-                         WHERE session_id IN ({SESSION})"
-                    ),
-                    bind(),
-                ),
-                batch::exec(
-                    &format!(
-                        "UPDATE oidc_auth_codes SET session_id = NULL \
-                         WHERE session_id IN ({SESSION})"
-                    ),
-                    bind(),
-                ),
-                batch::exec("DELETE FROM portal_sessions WHERE token_hash = ?", bind()),
-            ],
-        ))
-        .await?;
-        Ok(())
+    pub async fn park_portal_session(
+        &self,
+        token_hash: &str,
+        operator_hash: &str,
+        user_id: i64,
+    ) -> Result<bool> {
+        let reply = self
+            .execute_host_batch(batch::request(
+                &format!("portal-session-park-{}", uuid::Uuid::new_v4()),
+                vec![batch::exec(
+                    "UPDATE portal_sessions SET token_hash = ? WHERE token_hash = ? \
+                     AND identity_id IN (SELECT id FROM portal_identities WHERE user_id = ?)",
+                    vec![
+                        batch::text(&parked_key(operator_hash)),
+                        batch::text(token_hash),
+                        batch::int(user_id),
+                    ],
+                )],
+            ))
+            .await?;
+        Ok(batch::rows_affected(&reply, 0) > 0)
+    }
+
+    /// Opens the session [`Self::park_portal_session`] set aside again, under
+    /// a new token.
+    ///
+    /// # Arguments
+    ///
+    /// * `operator_hash` - Hash of the operator session's token.
+    /// * `token_hash` - Hash of the session's new token.
+    ///
+    /// # Returns
+    ///
+    /// `false` when none was set aside, or it expired or was ended meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the operation fails.
+    pub async fn resume_portal_session(
+        &self,
+        operator_hash: &str,
+        token_hash: &str,
+    ) -> Result<bool> {
+        let reply = self
+            .execute_host_batch(batch::request(
+                &format!("portal-session-resume-{}", uuid::Uuid::new_v4()),
+                vec![batch::exec(
+                    "UPDATE portal_sessions SET token_hash = ? \
+                     WHERE token_hash = ? AND expires_at > ?",
+                    vec![
+                        batch::text(token_hash),
+                        batch::text(&parked_key(operator_hash)),
+                        batch::text(&now_str()),
+                    ],
+                )],
+            ))
+            .await?;
+        Ok(batch::rows_affected(&reply, 0) > 0)
+    }
+
+    /// Ends the session [`Self::park_portal_session`] set aside, with the
+    /// OpenID grants approved in it.
+    ///
+    /// # Arguments
+    ///
+    /// * `operator_hash` - Hash of the operator session's token.
+    ///
+    /// # Returns
+    ///
+    /// Whether one was set aside.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the operation fails.
+    pub async fn end_parked_portal_session(&self, operator_hash: &str) -> Result<bool> {
+        self.delete_portal_session(&parked_key(operator_hash)).await
     }
 
     /// Deletes a registered client, with every grant and pending code issued

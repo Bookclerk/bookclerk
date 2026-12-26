@@ -248,24 +248,33 @@ async fn nothing_is_stored_for_a_session_that_has_ended() {
 }
 
 #[tokio::test]
-async fn a_replaced_session_keeps_its_grants_until_the_person_signs_out() {
+async fn a_session_set_aside_keeps_its_grants_until_it_ends() {
     for profile in Profile::ALL {
         let name = profile.name();
         let store = memory(profile).await.into_store();
         let (user, _, session) = signed_in(&store, "Riley").await;
+        let (other, _, _) = signed_in(&store, "Sam").await;
         let later = Utc::now() + Duration::days(1);
         assert!(approve(&store, "kept", user, Some(session), later).await);
-        store
-            .drop_replaced_portal_session("Riley-session")
-            .await
-            .unwrap();
-        assert!(store
-            .portal_session_id("Riley-session")
-            .await
-            .unwrap()
-            .is_none());
+        let park = |owner| store.park_portal_session("Riley-session", "op", owner);
+        assert!(!park(other).await.unwrap(), "{name}: somebody else's");
+        assert!(park(user).await.unwrap(), "{name}");
+        let at = |hash: &'static str| {
+            let store = &store;
+            async move { store.portal_session_id(hash).await.unwrap() }
+        };
+        assert!(at("Riley-session").await.is_none(), "{name}");
         assert!(live(&store, "kept").await, "{name}");
-        store.delete_portal_sessions_for_user(user).await.unwrap();
+
+        assert!(!store.resume_portal_session("else", "x").await.unwrap());
+        assert!(store.resume_portal_session("op", "new").await.unwrap());
+        assert!(!store.resume_portal_session("op", "x").await.unwrap());
+        assert_eq!(at("new").await, Some(session), "{name}");
+        assert!(!store.end_parked_portal_session("op").await.unwrap());
+        assert!(live(&store, "kept").await, "{name}");
+
+        assert!(store.park_portal_session("new", "op", user).await.unwrap());
+        assert!(store.end_parked_portal_session("op").await.unwrap());
         assert!(!live(&store, "kept").await, "{name}");
     }
 }
