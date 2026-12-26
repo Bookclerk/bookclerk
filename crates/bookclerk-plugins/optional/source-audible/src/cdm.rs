@@ -70,6 +70,18 @@ impl OwnDevice {
         (!text.trim().is_empty()).then(|| Self(text.to_owned()))
     }
 
+    /// Checks that a fetch could use the setting: that its base64 decodes to
+    /// a device file [`check_wvd`] accepts. Public so the `widevine_device`
+    /// fuzz target and its replay test drive the decoding a fetch runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudibleError::Widevine`] naming the setting, never quoting
+    /// the value, when it does not.
+    pub fn check(&self) -> Result<()> {
+        self.load().map(|_| ())
+    }
+
     /// Loads the device. White space in the base64 is ignored: tools wrap
     /// long lines.
     ///
