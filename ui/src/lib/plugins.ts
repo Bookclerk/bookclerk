@@ -209,7 +209,9 @@ export function pluginLoaded(
  * @returns True when this branch runs it, or a branch it was placed on.
  */
 export function pluginRuns(plugin: PluginSettingsGroup): boolean {
-  if (plugin.placement) return plugin.placement.placed > 0;
+  // Only this branch's own copy says how it does; of one placed elsewhere,
+  // the settings tell no more than that it was placed.
+  if (plugin.placement && !pluginOn(plugin)) return plugin.placement.placed > 0;
   const status = plugin.deployment?.status;
   return status === "running" || status === "healthy";
 }

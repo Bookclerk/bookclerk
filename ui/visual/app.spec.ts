@@ -4429,10 +4429,10 @@ test("a fill starts from Activity or a storage plugin's page, once confirmed", a
     });
   });
   const questions: string[] = [];
-  let answer = false;
+  let agree = false;
   page.on("dialog", async (dialog) => {
     questions.push(dialog.message());
-    await (answer ? dialog.accept() : dialog.dismiss());
+    await (agree ? dialog.accept() : dialog.dismiss());
   });
 
   // A bookstore has nothing to fill, and neither has the way to it.
@@ -4464,15 +4464,31 @@ test("a fill starts from Activity or a storage plugin's page, once confirmed", a
   await expect(page.getByRole("button", { name: "Copy them" })).toHaveCount(0);
   await page.unroute(dropFolder);
 
+  // One that is still starting can be filled once it runs, without a reload.
+  let starting = true;
+  await page.route("**/api/settings", async (route) => {
+    const sample = answer("operator", "GET", "/api/settings")!.json as {
+      plugins: { id: string; deployment?: { status: string } | null }[];
+    };
+    const plugins = sample.plugins.map((one) =>
+      one.id === "local" && one.deployment && starting
+        ? { ...one, deployment: { ...one.deployment, status: "materialized" } }
+        : one,
+    );
+    await route.fulfill({ json: { ...sample, plugins } });
+  });
   await page.goto(APP_ORIGIN + "/settings/plugins/local");
   const copy = page.getByRole("button", { name: "Copy them" });
+  await expect(page.getByText("They can be copied here once it runs")).toBeVisible();
+  await expect(copy).toBeDisabled();
+  starting = false;
   await copy.click();
   await expect(copy).toBeEnabled();
   expect(questions).toHaveLength(1);
   expect(questions[0]).toContain("Nothing is downloaded from a store");
   expect(sent).toEqual([]);
 
-  answer = true;
+  agree = true;
   await copy.click();
   await expect(
     page.getByText("Copying stored books to the destinations missing them."),

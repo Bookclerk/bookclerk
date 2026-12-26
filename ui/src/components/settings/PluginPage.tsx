@@ -145,6 +145,7 @@ function PluginDetail({
 }) {
   const consent = plugins.consents[pluginConsentKey(plugin)];
   const on = pluginOn(plugin);
+  const runs = pluginRuns(plugin);
   const state = pluginState(plugin, consent, pluginLoaded(settings.effective, plugin));
   const instance = Boolean(plugin.plugin_instance_id);
   const enabled = enabledOption(plugin);
@@ -215,10 +216,11 @@ function PluginDetail({
             </ul>
           </div>
         ) : null}
-        {on && plugin.plugin_instance_id && pluginKind(plugin) === "storage" ? (
+        {(on || runs) && plugin.plugin_instance_id && pluginKind(plugin) === "storage" ? (
           <FillRow
             instanceId={plugin.plugin_instance_id}
-            running={pluginRuns(plugin)}
+            running={runs}
+            onWait={server.reread}
             disabled={server.busy}
             onOpenActivity={onOpenActivity}
             onSessionExpired={onSessionExpired}

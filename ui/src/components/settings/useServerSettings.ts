@@ -28,6 +28,12 @@ export interface ServerSettings {
   /** Reads everything again (Refresh, Try again). */
   refresh: () => Promise<void>;
   /**
+   * Reads the settings again without a word, for a page that waits for
+   * something to change. What is shown stays when the read fails or a
+   * change overtakes it.
+   */
+  reread: () => Promise<void>;
+  /**
    * Saves settings of the server.
    *
    * @param values - Each key with its new value. One call holds keys of one
@@ -126,6 +132,16 @@ export function useServerSettings(enabled: boolean, onSessionExpired: () => void
     return read();
   }, [read, start]);
 
+  const reread = useCallback(async () => {
+    const seen = turn.current;
+    try {
+      const answer = await readSettings();
+      if (turn.current === seen) setSettings(answer);
+    } catch (err) {
+      if (isApiError(err) && err.status === 401) expired.current();
+    }
+  }, [expired]);
+
   // A session that becomes the operator's reads the settings then.
   const enabledChanged = useKeyChanged(enabled);
   if (enabledChanged) start();
@@ -204,5 +220,17 @@ export function useServerSettings(enabled: boolean, onSessionExpired: () => void
     [change],
   );
 
-  return { settings, loading, loadError, busy, error, notice, refresh, save, run, setError };
+  return {
+    settings,
+    loading,
+    loadError,
+    busy,
+    error,
+    notice,
+    refresh,
+    reread,
+    save,
+    run,
+    setError,
+  };
 }

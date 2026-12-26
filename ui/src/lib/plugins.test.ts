@@ -281,10 +281,10 @@ describe("pluginRuns", () => {
     expect(pluginRuns(plugin({ deployment: undefined }))).toBe(false);
   });
 
-  it("follows the branches a placed plugin runs on", () => {
-    const placed = (count: number) =>
+  it("asks this branch's own copy of a placed plugin, or else where it was placed", () => {
+    const placed = (count: number, deployment: PluginSettingsGroup["deployment"]) =>
       plugin({
-        deployment: undefined,
+        deployment,
         placement: {
           replicas: 2,
           constraints: [],
@@ -295,7 +295,12 @@ describe("pluginRuns", () => {
           updated_at: running.observed_at,
         },
       });
-    expect(pluginRuns(placed(1))).toBe(true);
-    expect(pluginRuns(placed(0))).toBe(false);
+    expect(pluginRuns(placed(1, undefined))).toBe(true);
+    expect(pluginRuns(placed(0, undefined))).toBe(false);
+    expect(pluginRuns(placed(1, { ...running, desired: "unplaced", status: "retired" }))).toBe(
+      true,
+    );
+    expect(pluginRuns(placed(1, { ...running, desired: "placed" }))).toBe(true);
+    expect(pluginRuns(placed(1, { ...running, desired: "placed", status: "error" }))).toBe(false);
   });
 });

@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { PageMessages, Row } from "@/components/settings/rows";
 import { Button } from "@/components/ui/button";
 import { isApiError, isDropFolder } from "@/lib/api";
@@ -6,6 +6,9 @@ import { askForFill } from "@/lib/fill";
 import { useLatest, useLoad } from "@/lib/hooks";
 import { inAppClick } from "@/lib/links";
 import { pathForView } from "@/lib/routes";
+
+/** How often the row looks whether the plugin runs by now. */
+const WAIT_MS = 3_000;
 
 /**
  * On a storage plugin's page, the way to give a destination the books that
@@ -15,18 +18,21 @@ import { pathForView } from "@/lib/routes";
  *
  * @param props - `instanceId` is the storage plugin's instance; `running`
  *   is whether it runs, since a fill passes over one that does not;
+ *   `onWait` reads that again while it does not run yet;
  *   `onOpenActivity` opens Activity, which shows the copying;
  *   `onSessionExpired` is called on a 401.
  */
 export function FillRow({
   instanceId,
   running,
+  onWait,
   disabled,
   onOpenActivity,
   onSessionExpired,
 }: {
   instanceId: string;
   running: boolean;
+  onWait: () => Promise<void>;
   disabled: boolean;
   onOpenActivity: () => void;
   onSessionExpired: () => void;
@@ -46,6 +52,28 @@ export function FillRow({
       }
     }, [instanceId, expired]),
   );
+
+  // A plugin just turned on takes a moment to start, and nothing else on the
+  // page reads that it did.
+  const waiting = destination && !running;
+  const wait = useLatest(onWait);
+  useEffect(() => {
+    if (!waiting) return;
+    let timer: number | undefined;
+    let stopped = false;
+    const next = () => {
+      if (stopped) return;
+      timer = window.setTimeout(() => {
+        if (document.hidden) next();
+        else void wait.current().finally(next);
+      }, WAIT_MS);
+    };
+    next();
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [waiting, wait]);
 
   async function onFill() {
     setBusy(true);
