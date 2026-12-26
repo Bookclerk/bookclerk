@@ -221,6 +221,9 @@ guests that export `cli` (and optional event and job triggers), not a
 
 ### Coming from Cloudflare Workers
 
+This table matches each idea to its Bookclerk name. For what is supported,
+clamped or refused, see [Workers compatibility](compatibility.md).
+
 | Workers concept | Bookclerk v3 |
 | --- | --- |
 | `export default class extends WorkerEntrypoint` | `export default class extends BookclerkEntrypoint` (`event` / `queue` / `job` / `scheduled` triggers) |

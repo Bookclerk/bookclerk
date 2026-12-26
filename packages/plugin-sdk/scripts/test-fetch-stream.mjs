@@ -1239,6 +1239,22 @@ const separately = (files) =>
     },
   );
   await assert.rejects(failingLookup.getReader().read(), /gone/);
+  // A Python storefront answers bytes or a `Response`, not always a stream:
+  // both reach the host, and a `Response` is still held to the file's offset.
+  const answered = async (body, startOffset) => {
+    const wire = fs.adoptFetchReply(
+      {
+        ...base,
+        files: [{ key: "part-0001", role: "part", startOffset, body: { fetchStream: "py" } }],
+      },
+      async () => fs.withRemoteFailure(fs.openedFetchBody({ ok: body }), async () => null),
+    );
+    return new Response(await fs.openFetchStream(wire.files[0].body.id)).text();
+  };
+  assert.equal(await answered(text("bytes"), 0), "bytes");
+  assert.equal(await answered(new Response("whole"), 0), "whole");
+  assert.equal(await answered(new Response("whole"), 2), "ole", "an ignored range is skipped");
+  await assert.rejects(answered(new Response("no", { status: 503 }), 0), /503/);
   // An untyped failure (a dropped connection) records nothing, so the host
   // keeps the transport error its read failed with.
   const [untyped] = fs.registerFetchReply([

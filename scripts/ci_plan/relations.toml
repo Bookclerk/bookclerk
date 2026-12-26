@@ -284,6 +284,53 @@ paths = [
     "crates/bookclerk-plugins/optional/observability-otlp/modules/**",
 ]
 
+# The storefront settings test spawns GraphicAudio's committed bundle, and
+# the durable state test opens its databases through the sqlite guest.
+[[test_input]]
+package = "bookclerk-plugin-e2e"
+paths = [
+    "crates/bookclerk-plugins/optional/source-graphicaudio/plugin.toml",
+    "crates/bookclerk-plugins/optional/source-graphicaudio/modules/**",
+    "crates/bookclerk-plugins/platform/database-sqlite/plugin.toml",
+]
+
+# `compatibility_docs` checks the compatibility page's rows against the
+# manifest, and that each test the page names still exists in its file.
+[[test_input]]
+package = "bookclerk-plugin-manifest"
+paths = [
+    "docs/plugins/compatibility.md",
+    "crates/bookclerk-plugin-abi/src/rpc.rs",
+    "crates/bookclerk-plugin-e2e/tests/staged_plugins.rs",
+    "crates/bookclerk-plugin-e2e/tests/workerd_durable_state.rs",
+    "crates/bookclerk-plugin-e2e/tests/workerd_email_notifier.rs",
+    "crates/bookclerk-plugin-e2e/tests/workerd_isolate_egress.rs",
+    "crates/bookclerk-plugin-e2e/tests/workerd_listening_history.rs",
+    "crates/bookclerk-plugin-e2e/tests/workerd_otlp_destination.rs",
+    "crates/bookclerk-plugin-e2e/tests/workerd_python_storefront.rs",
+    "crates/bookclerk-plugin-e2e/tests/workerd_storefront_settings.rs",
+    "crates/bookclerk-plugin-e2e/tests/workerd_tail_consumer.rs",
+    "crates/bookclerk-plugin-host/src/activity_binding_tests.rs",
+    "crates/bookclerk-plugin-host/src/bucket_binding_tests.rs",
+    "crates/bookclerk-plugin-host/src/consent.rs",
+    "crates/bookclerk-plugin-host/src/event_publisher.rs",
+    "crates/bookclerk-plugin-host/src/library_binding_tests.rs",
+    "crates/bookclerk-plugin-host/src/metrics_dataset_tests.rs",
+    "crates/bookclerk-plugin-host/src/notify_raiser.rs",
+    "crates/bookclerk-plugin-host/src/queue_producer.rs",
+    "crates/bookclerk-plugin-host/src/socket_broker_tests.rs",
+    "crates/bookclerk-plugin-host/src/webhook_binding_tests.rs",
+    "crates/bookclerk-plugin-host/tests/webhook_answers.rs",
+    "crates/bookclerk-workerd/src/config.rs",
+    "crates/bookclerk-workerd/src/granted.rs",
+    "crates/bookclerk-workerd/tests/conformance.rs",
+    "crates/bookclerk-workerd/tests/connect_gateway.rs",
+    "crates/bookclerkd/src/cron_worker.rs",
+    "packages/plugin-sdk-python/tests/test_workerd_entrypoints.py",
+    "packages/plugin-sdk/scripts/test-entrypoints.mjs",
+    "packages/plugin-sdk/scripts/test-invoke.mjs",
+]
+
 # The daemon's personal-destination route test spawns the same bundle.
 [[test_input]]
 package = "bookclerkd"
@@ -1256,6 +1303,11 @@ reason = "package-name string in install-path test data, not a launched executab
 package = "bookclerk-plugin-e2e"
 reference = "bookclerk-jail"
 reason = "PluginSession::spawn_with launches bookclerk-jail; the native_gateway smoke already builds that binary, and this crate is excluded from rust_test"
+
+[[reviewed]]
+package = "bookclerk-plugin-e2e"
+reference = "bookclerk-plugin-database-sqlite"
+reason = "workerd_durable_state opens its databases through the sqlite guest; the staged suite's platform prerequisites build it, and this crate is excluded from rust_test"
 
 # The player API's oracles are shared by the fuzz targets and the
 # bookclerk-player-api replay test through `#[path]`.

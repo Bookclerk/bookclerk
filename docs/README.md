@@ -57,6 +57,7 @@ others go deeper.
 - [plugin.toml](plugins/manifest.md): package layout, identity, entrypoints and settings
 - [Capabilities and consent](plugins/capabilities.md): what a plugin may ask for and how it is approved
 - [Entrypoints, events and the ABI](plugins/abi.md): the Workers RPC surface, events, KV and queues
+- [Workers compatibility](plugins/compatibility.md): which Workers features work, are clamped or are refused on the pinned `workerd`
 - [Plugin registry](plugins/registry.md): crate naming, archives and installing without Rust
 - [SQL contract](plugins/sql-contract/README.md): the canonical SQL that database adapters implement ([v1](plugins/sql-contract/v1.md), [v2](plugins/sql-contract/v2.md))
 - [Working within database limits](plugins/database-limits.md): what the caps are, how `all()` streams, `iterate()` and `chunk()`
