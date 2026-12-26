@@ -1,0 +1,1 @@
+0SELECT title FROM books WHERE title = U&'\0061'
