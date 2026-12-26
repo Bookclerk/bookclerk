@@ -52,6 +52,7 @@ paths = [
 [[test_input]]
 package = "bookclerk-dev"
 paths = [
+    "assets/brand/png/mark/bookclerk-mark-256.png",
     "crates/bookclerk-desktop/Cargo.toml",
     "crates/bookclerk-desktop/tauri.packaging.json",
     "packaging/desktop/**",
@@ -1231,11 +1232,6 @@ reason = "runtime lookup of the packaged SPA; tests pass the dist path explicitl
 package = "bookclerk-dev"
 reference = "ui/dist"
 reason = "desktop runtime layout (runtime/ui/dist) and the staging copy of the built SPA; tests build the layout in a temp dir"
-
-[[reviewed]]
-package = "bookclerk-dev"
-reference = "assets/brand/png/mark/bookclerk-mark-256.png"
-reason = "icon the Windows package stages for its notifications; no test reads it, and desktop-packages.yml checks the installed copy"
 
 [[reviewed]]
 package = "bookclerkd"
