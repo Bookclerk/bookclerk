@@ -6,11 +6,12 @@
 //! invariant, checked against an independent statement of the rules: the
 //! body comes back whole exactly when it is as long as the size says and
 //! within the limit, a size over the limit reads nothing, and no read takes
-//! more than one buffer past the limit.
+//! more than one byte past the limit.
 //!
 //! Input: flags (bit 0: the read fails at the end of the body, bit 1: the
-//! body stalls before each piece), the piece length less one, the limit
-//! (`u16`, little-endian), the size (`u64`, little-endian), then the body.
+//! body stalls before each piece, bit 2: the limit counts down from
+//! `u64::MAX`), the piece length less one, the limit (`u16`,
+//! little-endian), the size (`u64`, little-endian), then the body.
 
 use std::future::Future;
 use std::pin::{pin, Pin};
@@ -23,9 +24,6 @@ use tokio::io::{AsyncRead, ReadBuf};
 
 /// Bytes before the body.
 const HEADER_BYTES: usize = 12;
-
-/// The most a read may take past the limit: the reader's own buffer.
-const READ_AHEAD_BYTES: usize = 8 * 1024;
 
 /// A body as a storage plugin streams it.
 struct Body {
@@ -82,12 +80,12 @@ enum Answer {
 }
 
 /// The rules, from the numbers alone.
-fn expected(body: usize, size: u64, limit: u16, fails: bool) -> Answer {
-    if size > u64::from(limit) || body > usize::from(limit) {
+fn expected(body: u64, size: u64, limit: u64, fails: bool) -> Answer {
+    if size > limit || body > limit {
         Answer::TooLarge
     } else if fails {
         Answer::Broken
-    } else if u64::try_from(body) == Ok(size) {
+    } else if body == size {
         Answer::Whole
     } else {
         Answer::WrongSize
@@ -115,7 +113,12 @@ pub fn check(data: &[u8]) {
         return;
     };
     let [flags, piece, limit_low, limit_high, size @ ..] = *header;
-    let limit = u16::from_le_bytes([limit_low, limit_high]);
+    let limit = u64::from(u16::from_le_bytes([limit_low, limit_high]));
+    let limit = if flags & 4 == 0 {
+        limit
+    } else {
+        u64::MAX - limit
+    };
     let size = u64::from_le_bytes(size);
     let fails = flags & 1 != 0;
     let taken = Arc::new(AtomicUsize::new(0));
@@ -127,7 +130,7 @@ pub fn check(data: &[u8]) {
         stalled: false,
         taken: Arc::clone(&taken),
     };
-    let answer = match run(read_sized_body(Box::pin(body), size, u64::from(limit))) {
+    let answer = match run(read_sized_body(Box::pin(body), size, limit)) {
         Ok(read) => {
             assert!(read == bytes, "the body changed on the way");
             Answer::Whole
@@ -137,18 +140,18 @@ pub fn check(data: &[u8]) {
         Err(StorageError::Io(_)) => Answer::Broken,
         Err(other) => panic!("unexpected error: {other:?}"),
     };
+    let len = u64::try_from(bytes.len()).expect("an input's length");
     assert_eq!(
         answer,
-        expected(bytes.len(), size, limit, fails),
-        "a body of {} bytes, size {size}, limit {limit}",
-        bytes.len()
+        expected(len, size, limit, fails),
+        "a body of {len} bytes, size {size}, limit {limit}"
     );
-    let taken = taken.load(Ordering::Relaxed);
-    if size > u64::from(limit) {
+    let taken = u64::try_from(taken.load(Ordering::Relaxed)).expect("a length");
+    if size > limit {
         assert_eq!(taken, 0, "a size over the limit reads nothing");
     }
     assert!(
-        taken <= usize::from(limit) + READ_AHEAD_BYTES,
+        taken <= limit.saturating_add(1),
         "{taken} bytes taken under a limit of {limit}"
     );
 }

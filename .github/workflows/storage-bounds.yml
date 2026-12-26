@@ -8,11 +8,12 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "23 5 * * 3"
-  # A change to the tests themselves runs them, so an edit that breaks one
-  # shows before the next scheduled run.
+  # A change to a file that holds one of the tests runs them, so an edit that
+  # breaks one shows before the next scheduled run.
   pull_request:
     paths:
       - ".github/workflows/storage-bounds.yml"
+      - "crates/bookclerk-storage/src/local.rs"
       - "crates/bookclerk-storage/tests/resource_bounds.rs"
       - "crates/bookclerk-plugin-host/tests/external_budget.rs"
 

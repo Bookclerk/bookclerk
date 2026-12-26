@@ -1205,12 +1205,13 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   The ABI crate replays the seeds through a local RPC server and counts
   delegate calls. Empty or invalid UTF-8 fields must cause zero calls.
 - **`sized_body`**: byte 0 sets whether the read fails at the end of the
-  body (bit 0) and whether the body stalls before each piece (bit 1); then
-  the piece length less one, a `u16` limit and a `u64` size, both
+  body (bit 0), whether the body stalls before each piece (bit 1) and
+  whether the limit counts down from `u64::MAX` (bit 2); then the piece
+  length less one, a `u16` limit and a `u64` size, both
   little-endian; the rest is the body. The body comes back whole exactly
   when it is as long as the size says and within the limit; otherwise the
   error is the one an independent statement of the rules gives. A size over
-  the limit reads nothing, and no read takes more than 8 KiB past the
+  the limit reads nothing, and no read takes more than one byte past the
   limit. The shared oracle is `fuzz/oracles/sized_body.rs`, replayed from
   `bookclerk-storage`.
 - **`storage_reply`**: byte 0 modulo 7 picks a Cap'n Proto `moveMany`

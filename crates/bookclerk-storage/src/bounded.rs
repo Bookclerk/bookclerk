@@ -152,32 +152,16 @@ pub fn reject_scalar_hint(hint: u64, limit: u64) -> Result<()> {
 ///
 /// Returns [`StorageError::PayloadTooLarge`] or [`StorageError::Io`].
 pub async fn read_scalar_body(
-    mut reader: Pin<Box<dyn AsyncRead + Send>>,
+    reader: Pin<Box<dyn AsyncRead + Send>>,
     limit: u64,
 ) -> Result<bytes::Bytes> {
-    let limit = usize::try_from(limit).unwrap_or(usize::MAX.saturating_sub(1));
     let mut buf = Vec::new();
-    let mut tmp = [0u8; 8 * 1024];
-    loop {
-        if buf.len() > limit {
-            return Err(StorageError::PayloadTooLarge(format!(
-                "scalar body exceeded {limit} bytes"
-            )));
-        }
-        let n = reader.read(&mut tmp).await?;
-        if n == 0 {
-            break;
-        }
-        let room = (limit + 1).saturating_sub(buf.len());
-        if n > room {
-            buf.extend_from_slice(&tmp[..room]);
-            return Err(StorageError::PayloadTooLarge(format!(
-                "scalar body exceeded {limit} bytes"
-            )));
-        }
-        buf.extend_from_slice(&tmp[..n]);
-    }
-    if buf.len() > limit {
+    // One byte past the limit is enough to tell a longer body.
+    let read = reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut buf)
+        .await?;
+    if u64::try_from(read).unwrap_or(u64::MAX) > limit {
         return Err(StorageError::PayloadTooLarge(format!(
             "scalar body exceeded {limit} bytes"
         )));
@@ -196,7 +180,7 @@ pub async fn read_scalar_body(
 ///
 /// * `backend` - The storage that holds the object.
 /// * `key` - The object's key.
-/// * `limit` - The most bytes to accept.
+/// * `limit` - The most bytes to accept. At most one byte more is read.
 ///
 /// # Returns
 ///
@@ -227,8 +211,7 @@ pub async fn read_object(
 ///
 /// * `body` - The object's bytes as the storage streams them.
 /// * `size` - The object's size in bytes, as the storage gave it.
-/// * `limit` - The most bytes to accept. At most one byte more is kept in
-///   memory, and at most 8 KiB more is taken from `body`.
+/// * `limit` - The most bytes to accept. At most one byte more is read.
 ///
 /// # Returns
 ///

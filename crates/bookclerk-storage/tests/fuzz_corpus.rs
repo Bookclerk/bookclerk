@@ -43,6 +43,8 @@ fn sized_body_seeds_are_current() {
         ("body_far_over_limit.bin", input(2, 255, 64, 64, 1024)),
         ("breaks_off.bin", input(1, 6, 64, 40, 20)),
         ("breaks_off_when_whole.bin", input(3, 6, 64, 40, 40)),
+        ("largest_limit.bin", input(4, 6, 0, 1, 1)),
+        ("largest_limit_and_size.bin", input(4, 6, 0, u64::MAX, 1)),
     ];
     for (name, bytes) in seeds {
         let path = corpus_dir().join(name);
@@ -75,7 +77,7 @@ fn fuzz_corpus_sized_body_holds_invariants() {
 /// Every small combination of numbers, so the rules hold without a fuzzer.
 #[test]
 fn every_small_body_size_and_limit_holds_the_invariants() {
-    for flags in 0..4 {
+    for flags in 0..8 {
         for limit in 0..5 {
             for size in 0..7 {
                 for body in 0..7 {
@@ -86,7 +88,7 @@ fn every_small_body_size_and_limit_holds_the_invariants() {
             }
         }
     }
-    // Over the read buffer, where a read ends inside it.
+    // Longer than one read, around a buffer's length.
     for body in [8191, 8192, 8193, 20_000] {
         for limit in [8191, 8192, 8193] {
             sized_body_oracle::check(&input(0, 255, limit, u64::from(limit), body));

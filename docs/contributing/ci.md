@@ -1482,7 +1482,7 @@ These run outside `CI Gate`:
   destination inside a memory cgroup (see
   [Bounded storage](../internals/storage-bounds.md#what-was-measured)). It
   runs weekly, on `workflow_dispatch`, and on pull requests that change the
-  workflow or those test files, drafts included.
+  workflow or a file that holds one of the tests, drafts included.
 - **Docker image** (`.github/workflows/docker-image.yml`) builds and
   smoke-tests the release image (see below).
 - **Desktop packages** (`.github/workflows/desktop-packages.yml`) builds
