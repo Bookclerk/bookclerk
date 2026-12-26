@@ -126,6 +126,52 @@ async fn packaging_ignores_a_path_the_worker_names() {
     assert_eq!(std::fs::read(&output).expect("output"), b"audio");
 }
 
+/// A worker's reply that it expanded one 3-byte file, `cd1/one.mp3`.
+fn one_file_expanded() -> String {
+    let mut report = bookclerk_archive::ExtractReport::new(bookclerk_archive::ArchiveFormat::Zip);
+    report.written.push(bookclerk_archive::WrittenEntry {
+        path: bookclerk_archive::EntryPath::admit("cd1/one.mp3").expect("path"),
+        bytes: 3,
+    });
+    report.total_bytes = 3;
+    serde_json::to_string(&crate::MediaJobReply::Ok(
+        crate::MediaJobOutput::Extracted {
+            report: Box::new(report),
+        },
+    ))
+    .expect("reply")
+}
+
+/// What a worker writes beside the files it reports is under no limit, so
+/// none of it may reach the output.
+#[tokio::test]
+async fn an_expansion_keeps_only_the_reported_files() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let reply = one_file_expanded();
+    let pool = pool_running(
+        dir.path(),
+        &format!(
+            "mkdir -p \"$out/cd1/more\"\nprintf abc >\"$out/cd1/one.mp3\"\n\
+             printf hidden >\"$out/cd1/two.mp3\"\nprintf hidden >\"$out/cd1/more/three\"\n\
+             ln -s / \"$out/cd1/root\"\nprintf '%s' '{reply}'"
+        ),
+    );
+    let out = dir.path().join("out");
+    pool.run(MediaJob::ExtractArchive {
+        input: dir.path().join("book.zip"),
+        output_dir: out.clone(),
+        limits: Limits::UPLOAD_DEFAULTS,
+    })
+    .await
+    .expect("adopted");
+    assert_eq!(left_in(&out), ["cd1"]);
+    assert_eq!(left_in(&out.join("cd1")), ["one.mp3"]);
+    assert_eq!(
+        std::fs::read(out.join("cd1/one.mp3")).expect("file"),
+        b"abc"
+    );
+}
+
 /// An archive whose folder the worker turned into a link outside.
 #[tokio::test]
 async fn an_expansion_through_a_linked_folder_is_refused() {
@@ -133,18 +179,7 @@ async fn an_expansion_through_a_linked_folder_is_refused() {
     let outside = dir.path().join("outside");
     std::fs::create_dir(&outside).expect("outside");
     std::fs::write(outside.join("one.mp3"), b"abc").expect("file");
-    let mut report = bookclerk_archive::ExtractReport::new(bookclerk_archive::ArchiveFormat::Zip);
-    report.written.push(bookclerk_archive::WrittenEntry {
-        path: bookclerk_archive::EntryPath::admit("cd1/one.mp3").expect("path"),
-        bytes: 3,
-    });
-    report.total_bytes = 3;
-    let reply = serde_json::to_string(&crate::MediaJobReply::Ok(
-        crate::MediaJobOutput::Extracted {
-            report: Box::new(report),
-        },
-    ))
-    .expect("reply");
+    let reply = one_file_expanded();
     let pool = pool_running(
         dir.path(),
         &format!(

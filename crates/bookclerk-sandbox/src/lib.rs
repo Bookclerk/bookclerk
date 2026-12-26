@@ -178,7 +178,8 @@ pub struct Policy {
     writes: Vec<PathBuf>,
     /// Network grant ([`NetPolicy`]); default is deny.
     net: NetPolicy,
-    /// When true, the jail permits `exec` of allowed binaries.
+    /// When true, the jail permits new processes and `exec` of allowed
+    /// binaries; when false, only threads.
     allow_exec: bool,
     /// When true, include the usual system library/loader paths on the allowlist.
     system_paths: bool,
@@ -492,7 +493,11 @@ impl Policy {
         self
     }
 
-    /// Allow `execve` of binaries inside the read allowlist. Defaults to false.
+    /// Allow starting processes, and `execve` of binaries inside the read
+    /// allowlist. Defaults to false.
+    ///
+    /// Without it, Linux and macOS refuse `fork` as well, so killing the
+    /// process leaves nothing of it running. Threads are always allowed.
     #[must_use]
     pub fn allow_exec(mut self, allow: bool) -> Self {
         self.allow_exec = allow;
@@ -682,7 +687,7 @@ impl Policy {
         self.net
     }
 
-    /// Whether `execve` is permitted.
+    /// Whether starting processes and `execve` are permitted.
     #[must_use]
     pub fn exec_allowed(&self) -> bool {
         self.allow_exec

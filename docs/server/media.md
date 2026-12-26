@@ -652,6 +652,10 @@ next to a tight per-job allowlist.
    Windows, `bookclerk-jail` applied that policy at spawn instead.
 3. It runs the codec and writes a JSON reply to stdout.
 
+A confined worker can start threads but no other process, so when the host
+stops one (at its deadline, or for a reply that is too large) nothing of it
+keeps running. On Windows the Job Object ends everything inside it instead.
+
 Nothing configures the jail apart from the request, so a job can never
 get more than it declared.
 
@@ -721,7 +725,8 @@ leaves behind and what it says as untrusted:
   one file it asked for out of the job's folder, then requires a regular
   file: a symbolic link left in its place (to `master.key`, say) is
   removed and the job fails. An archive's entries are checked folder by
-  folder. Anything else in the job's folder is deleted.
+  folder, and only the files its report names are kept. Anything else in
+  the job's folder is deleted.
 - **The reply names no paths.** The host knows where it asked for the
   output. The reply must be the kind the job answers with and stay within
   what the job allows: no more chapters than parts, an alignment's own
@@ -730,7 +735,8 @@ leaves behind and what it says as untrusted:
   at a size worked out from the job (64 KiB for most, at most 64 MiB). An
   error message is cut to 2,000 characters and a log line to 8 KiB.
 - **A job has a deadline**: 30 minutes, plus a second for every 16 KiB of
-  input. A worker still running then is killed and the job fails.
+  input. A worker still running then is killed and the job fails. It could
+  start no other process, so nothing of it is left.
 
 The host never parses a downloaded file itself, not even for its running
 time: the `tags` worker reads that too. The reply reader is fuzzed by the

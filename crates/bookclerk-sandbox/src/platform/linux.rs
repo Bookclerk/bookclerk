@@ -890,6 +890,7 @@ fn apply_seccomp(policy: &Policy) -> Result<LayerStatus, SandboxError> {
     if !policy.exec_allowed() {
         rules.push((libc::SYS_execve, vec![]));
         rules.push((libc::SYS_execveat, vec![]));
+        rules.extend(new_process_rules(policy)?);
     }
 
     // Landlock's `restrict_self` already sets it, but seccomp must not depend
@@ -905,24 +906,71 @@ fn apply_seccomp(policy: &Policy) -> Result<LayerStatus, SandboxError> {
         ));
     }
 
+    install_filter(policy, arch, rules, libc::EPERM)?;
+    if !policy.exec_allowed() {
+        // `clone3` takes its flags in memory, where a filter cannot read
+        // them. Reported as missing, it makes the C library start threads
+        // with `clone`, whose flags the rules above do read.
+        install_filter(policy, arch, vec![(libc::SYS_clone3, vec![])], libc::ENOSYS)?;
+    }
+
+    Ok(LayerStatus::Enforced)
+}
+
+/// Rules that refuse every way to start a process but `clone3`, and let
+/// threads start.
+///
+/// Killing a confined process then ends all of it: a child could leave its
+/// process group and outlive it.
+///
+/// # Errors
+///
+/// Returns [`SandboxError`] when a rule cannot be built.
+fn new_process_rules(policy: &Policy) -> Result<Vec<(i64, Vec<SeccompRule>)>, SandboxError> {
+    let thread = libc::CLONE_THREAD as u64;
+    let not_a_thread = SeccompCondition::new(
+        0,
+        SeccompCmpArgLen::Dword,
+        SeccompCmpOp::MaskedEq(thread),
+        0,
+    )
+    .and_then(|condition| SeccompRule::new(vec![condition]))
+    .map_err(|err| SandboxError::backend(policy.label(), err))?;
+    #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
+    let mut rules = vec![(libc::SYS_clone, vec![not_a_thread])];
+    // Other architectures only have `clone`.
+    #[cfg(target_arch = "x86_64")]
+    rules.extend([(libc::SYS_fork, vec![]), (libc::SYS_vfork, vec![])]);
+    Ok(rules)
+}
+
+/// Installs one seccomp filter that answers each of `rules` with `errno` and
+/// allows everything else.
+///
+/// This is a deny list, not an allow list: the filesystem allowlist is the
+/// primary boundary, and an allow list over tokio plus three codec libraries
+/// would break on every dependency bump.
+///
+/// # Errors
+///
+/// Returns [`SandboxError`] when the filter cannot be built or installed.
+fn install_filter(
+    policy: &Policy,
+    arch: TargetArch,
+    rules: Vec<(i64, Vec<SeccompRule>)>,
+    errno: i32,
+) -> Result<(), SandboxError> {
     let filter = SeccompFilter::new(
         rules.into_iter().collect(),
-        // Default: allow. This is a deny list, not an allow list — the
-        // filesystem allowlist is the primary boundary, and an allow list over
-        // tokio plus three codec libraries would break on every dependency bump.
         SeccompAction::Allow,
-        SeccompAction::Errno(libc::EPERM as u32),
+        SeccompAction::Errno(errno.unsigned_abs()),
         arch,
     )
     .map_err(|err| SandboxError::backend(policy.label(), err))?;
-
     let program: BpfProgram = filter
         .try_into()
         .map_err(|err| SandboxError::backend(policy.label(), format!("{err:?}")))?;
-    seccompiler::apply_filter(&program)
-        .map_err(|err| SandboxError::backend(policy.label(), err))?;
-
-    Ok(LayerStatus::Enforced)
+    seccompiler::apply_filter(&program).map_err(|err| SandboxError::backend(policy.label(), err))
 }
 
 #[cfg(test)]

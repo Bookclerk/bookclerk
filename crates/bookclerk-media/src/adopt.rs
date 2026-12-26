@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use bookclerk_archive::Limits;
+use bookclerk_archive::{EntryPath, Limits};
 use tempfile::TempDir;
 
 use crate::archive::check_report;
@@ -44,6 +44,25 @@ pub(crate) enum Adoption {
     },
 }
 
+/// Creates an empty folder in `parent` (itself created when missing),
+/// removed with everything in it when dropped.
+///
+/// # Errors
+///
+/// Returns an error when either folder cannot be created.
+fn new_staging(parent: &Path) -> std::io::Result<TempDir> {
+    std::fs::create_dir_all(parent)?;
+    tempfile::Builder::new()
+        .prefix(STAGING_PREFIX)
+        .tempdir_in(parent)
+}
+
+/// Where the archive entry `path` sits under `root`.
+fn entry_under(root: &Path, path: &EntryPath) -> PathBuf {
+    path.components()
+        .fold(root.to_path_buf(), |at, part| at.join(part))
+}
+
 /// Points `job` at a new empty folder inside the one it was to write in, so
 /// what the host does with the result is on the same file system.
 ///
@@ -60,12 +79,6 @@ pub(crate) enum Adoption {
 /// Returns [`MediaError::Io`] when a folder cannot be created or the output
 /// names no file.
 pub(crate) fn stage(job: MediaJob) -> Result<(MediaJob, Adoption)> {
-    let new_staging = |parent: &Path| -> std::io::Result<TempDir> {
-        std::fs::create_dir_all(parent)?;
-        tempfile::Builder::new()
-            .prefix(STAGING_PREFIX)
-            .tempdir_in(parent)
-    };
     if let MediaJob::ExtractArchive {
         input,
         output_dir,
@@ -157,18 +170,32 @@ impl Adoption {
                     ));
                 };
                 // The paths come from a report whose names were admitted
-                // when it was read; a whole folder moves with its entries.
+                // when it was read. Whole folders move out of the worker's
+                // reach first, so what is checked is what is kept.
+                let taken = new_staging(&output_dir)?;
                 let mut moved = std::collections::BTreeSet::new();
                 for entry in &report.written {
                     let Some(top) = entry.path.components().next() else {
                         continue;
                     };
                     if moved.insert(top) {
-                        std::fs::rename(staging.path().join(top), output_dir.join(top))
+                        std::fs::rename(staging.path().join(top), taken.path().join(top))
                             .map_err(|err| MediaError::Archive(format!("{top}: {err}")))?;
                     }
                 }
-                check_report(report, &output_dir, &limits)
+                check_report(report, taken.path(), &limits)?;
+                // Only the reported files go on, into folders made here:
+                // anything else the worker left beside them is counted by no
+                // limit, and goes with `taken`.
+                for entry in &report.written {
+                    let path = entry_under(&output_dir, &entry.path);
+                    if let Some(folder) = path.parent() {
+                        std::fs::create_dir_all(folder)?;
+                    }
+                    std::fs::rename(entry_under(taken.path(), &entry.path), path)
+                        .map_err(|err| MediaError::Archive(format!("{}: {err}", entry.path)))?;
+                }
+                Ok(())
             }
         }
     }

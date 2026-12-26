@@ -56,7 +56,7 @@ pub struct Spec {
     /// Network reachability granted to the confined process.
     #[serde(default)]
     pub net: NetPolicy,
-    /// Whether `execve` is permitted.
+    /// Whether starting processes and `execve` are permitted.
     ///
     /// A launcher that has to `exec` the real program cannot deny this to
     /// itself. What it can rely on is that the restrictions are inherited and
