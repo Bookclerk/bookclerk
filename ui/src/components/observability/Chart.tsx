@@ -7,6 +7,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
+import { usePluginNames } from "@/components/usePluginNames";
 import type { ChartOutcome } from "@/components/observability/useStoreRead";
 import {
   formatValue,
@@ -17,6 +18,7 @@ import {
   type ChartSeries,
   type PanelUnit,
 } from "@/lib/observability";
+import { namePluginKeys } from "@/lib/pluginNames";
 import { cn } from "@/lib/utils";
 
 /** The chart's width until its box is measured, in pixels. */
@@ -141,6 +143,7 @@ export function TimeSeriesChart({
   unit: PanelUnit | "value";
   title: string;
 }) {
+  const names = usePluginNames();
   // A bucket picked on one answer means nothing on the next: the pick
   // remembers its chart, and a new chart starts with none.
   const [picked, setPicked] = useState<{ chart: Chart; index: number } | null>(null);
@@ -245,7 +248,7 @@ export function TimeSeriesChart({
                   strokeDasharray={seriesDash(s, true)}
                 />
               </svg>
-              {s.label}
+              {namePluginKeys(s.label, names)}
             </li>
           ))}
         </ul>
@@ -373,7 +376,9 @@ export function TimeSeriesChart({
                         className="h-2.5 w-2.5 shrink-0 rounded-full"
                         style={{ background: seriesColour(series) }}
                       />
-                      <span className="min-w-0 flex-1 truncate">{series.label}</span>
+                      <span className="min-w-0 flex-1 truncate">
+                        {namePluginKeys(series.label, names)}
+                      </span>
                       <span className="tabular-nums">{formatValue(value ?? 0, unit)}</span>
                     </li>
                   ))}
@@ -412,7 +417,7 @@ export function TimeSeriesChart({
                     scope="col"
                     className="whitespace-nowrap px-2.5 py-1.5 font-semibold"
                   >
-                    {s.label}
+                    {namePluginKeys(s.label, names)}
                   </th>
                 ))}
               </tr>

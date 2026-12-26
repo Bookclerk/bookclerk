@@ -246,6 +246,7 @@ async fn harness_state(
             Arc::new(move |end| ends.lock().unwrap().push(end))
         },
         sign_in_browser: Arc::new(|| Box::pin(async { SignInBrowser::Here })),
+        sign_in_gate: Arc::new(OpenGate),
     };
     (state, library, format!("{SESSION_COOKIE}={session}"), ends)
 }
@@ -1697,4 +1698,103 @@ async fn a_clerk_connects_a_password_store_under_the_accounts_rules() {
 
     let (status, _, _) = call(&bare, "GET", "/stores", Some(&cookie), None).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+/// A gate that holds nothing back; the daemon's own is tested there.
+struct OpenGate;
+
+#[async_trait::async_trait]
+impl crate::portal::SignInGate for OpenGate {
+    async fn begin(
+        &self,
+        _request: &axum::http::request::Parts,
+        _attempt: crate::portal::PortalAttempt<'_>,
+    ) -> std::result::Result<Box<dyn crate::portal::CountedAttempt>, std::time::Duration> {
+        Ok(Box::new(Self))
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::portal::CountedAttempt for OpenGate {
+    async fn settle(self: Box<Self>, _outcome: crate::portal::AttemptOutcome) {}
+}
+
+/// What a caller without a session reads names no database or address,
+/// while what they can act on stays.
+#[test]
+fn faults_before_sign_in_keep_their_detail_to_the_log() {
+    use crate::error::IntegrationError;
+    use bookclerk_library::LibraryError;
+    let answer = |err| {
+        let err = super::PortalError::before_sign_in("test", err);
+        (err.status, err.message)
+    };
+    for err in [
+        IntegrationError::Library(LibraryError::Schema("table secret_rows".into())),
+        IntegrationError::Library(LibraryError::Unavailable("secret_rows deadline".into())),
+        IntegrationError::Library(LibraryError::Other(anyhow::anyhow!("secret_rows"))),
+        IntegrationError::Other(anyhow::anyhow!("secret_rows")),
+    ] {
+        let (status, message) = answer(err);
+        assert!(!message.contains("secret_rows"), "{status} {message}");
+    }
+    for err in [
+        IntegrationError::message(super::CLAIM_REFUSED),
+        IntegrationError::Library(LibraryError::Other(anyhow::anyhow!(super::CLAIM_REFUSED))),
+    ] {
+        assert_eq!(
+            answer(err),
+            (StatusCode::BAD_REQUEST, super::CLAIM_REFUSED.to_string())
+        );
+    }
+}
+
+/// An integration whose system never answers a sign-in.
+struct Silent;
+
+#[async_trait::async_trait]
+impl crate::Integration for Silent {
+    fn id(&self) -> &str {
+        "silent"
+    }
+
+    async fn start(&self, _ctx: crate::IntegrationContext) -> crate::Result<()> {
+        Ok(())
+    }
+
+    async fn deliver_domain_event(
+        &self,
+        _event: bookclerk_plugin_abi::DomainEvent,
+    ) -> crate::Result<bookclerk_plugin_abi::EventResult> {
+        Ok(bookclerk_plugin_abi::EventResult::Ack)
+    }
+
+    async fn health(&self) -> crate::Result<crate::IntegrationHealth> {
+        Err(crate::error::IntegrationError::message("unused"))
+    }
+
+    async fn authenticate_user(
+        &self,
+        _username: &str,
+        _password: &str,
+    ) -> crate::Result<crate::ExternalUser> {
+        std::future::pending().await
+    }
+}
+
+/// No answer is an outage: it does not count as a wrong password.
+#[tokio::test(start_paused = true)]
+async fn an_integration_that_never_answers_a_sign_in_is_an_outage() {
+    let typed = format!("probe-{}", std::process::id());
+    let err = super::authenticate_in_time(&Silent, "dana", &typed)
+        .await
+        .expect_err("no answer");
+    assert!(
+        matches!(err, crate::error::IntegrationError::Unavailable(_)),
+        "{err:?}"
+    );
+    assert_eq!(
+        super::refusal_or_fault(&err),
+        crate::portal::AttemptOutcome::NotChecked
+    );
 }

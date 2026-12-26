@@ -160,6 +160,7 @@ impl Shared {
                     revision: model.revision().to_owned(),
                     fallbacks,
                 },
+                speech_to_text: Default::default(),
             },
             model: None,
         })

@@ -178,11 +178,11 @@ pub use deployment::{
 pub use destinations::{build_acquire_destinations, build_storage_backend};
 pub use discover::{
     discover_plugins, first_party_database_kind, identity_matches_occupancy,
-    is_first_party_local_output, is_first_party_local_output_key, occupancy_matches_alias,
-    occupancy_names_alias, occupancy_spec, plugin_matches_occupancy, plugin_search_dirs,
-    resolve_plugin_ref, resolve_plugin_slot, settings_table, settings_table_for,
-    stamp_occupancy_plugin_key, upgrade_unique_alias_occupancy, DiscoveredPlugin, LinkStateDir,
-    StateScope,
+    installed_plugin_names, is_first_party_local_output, is_first_party_local_output_key,
+    occupancy_matches_alias, occupancy_names_alias, occupancy_spec, plugin_matches_occupancy,
+    plugin_search_dirs, resolve_plugin_ref, resolve_plugin_slot, settings_table,
+    settings_table_for, stamp_occupancy_plugin_key, upgrade_unique_alias_occupancy,
+    DiscoveredPlugin, LinkStateDir, PluginNaming, StateScope,
 };
 pub use enrollment::{
     enroll_local_plugins, enroll_one, has_covering_grant, is_bootstrap_only, EnrolledPlugin,
@@ -227,7 +227,7 @@ pub use install_preflight::{
 pub use instance_bindings::{
     binding_grant_flags, prepare_open_for_instance, prepared_open_from_resolved, PreparedOpen,
 };
-pub use jail::{guest_reservation, plugin_data_dir};
+pub use jail::{guest_reservation, host_confinement, plugin_data_dir};
 pub use kv_binding::{KvNamespaces, LibraryKvNamespace};
 pub use library_binding::{set_library_services, LibraryServices, PluginDownload};
 pub use manifest::{

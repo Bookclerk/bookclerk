@@ -32,7 +32,9 @@ use bookclerk_player_api::oauth::{
     OAuthError, CONSENT_PAGE_PATH, MOBILE_REDIRECT_PATH, PASSWORD_SYMBOLS, PLAYER_CLIENT_ID,
     PLAYER_CODE_TTL_SECS,
 };
-use bookclerk_player_api::request::{parse_card_token, parse_login_request, MAX_LOGIN_BODY_BYTES};
+use bookclerk_player_api::request::{
+    parse_card_token, parse_login_request, LoginRequest, MAX_LOGIN_BODY_BYTES,
+};
 use bookclerk_player_api::wire::{
     AuthFormData, LoginResponse, Permissions, Ping, ServerSettings, Status, User, AUTH_METHODS,
     STATUS_APP,
@@ -46,6 +48,7 @@ use super::{ok, Patron, PlayerError, PlayerResult};
 use crate::api::AppState;
 use crate::auth::UserCaller;
 use crate::http_error::ErrorMessage;
+use bookclerkd_auth::auth::ClientIp;
 
 /// Most progress rows a patron's sign-in answer carries.
 const MAX_USER_PROGRESS: u64 = 500;
@@ -415,17 +418,74 @@ async fn issue_card(
         (status = 401, description = "No such player password, or it belongs to someone else.", body = String, content_type = "text/plain"),
         (status = 403, description = "The patron must enroll a second factor first.", body = String, content_type = "text/plain"),
         (status = 413, description = "The body is over 4 KiB.", body = String, content_type = "text/plain"),
+        (status = 429, description = "Too many refused sign-ins from this client; try again after `Retry-After` seconds.", body = String, content_type = "text/plain", headers(("Retry-After" = u64, description = "Seconds to wait before retrying."))),
         (status = 500, description = "The library could not be read or written.", body = String, content_type = "text/plain"),
     ),
 )]
 pub(crate) async fn post_login(
     State(state): State<Arc<AppState>>,
+    ClientIp(client): ClientIp,
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response, PlayerError> {
-    const ROUTE: &str = "POST /player/login";
     let bytes = read_body(body, MAX_LOGIN_BODY_BYTES).await?;
     let request = parse_login_request(&bytes).map_err(|_| PlayerError::bad_request())?;
+    // An app that hangs up must not leave its attempt counted unchecked.
+    let work = async move {
+        login_throttled(&state, &client, &headers, &request)
+            .await
+            .into_response()
+    };
+    Ok(bookclerkd_core::api::finish(work).await)
+}
+
+/// [`post_login`] once the request is read: counts the attempt for the
+/// client and settles it.
+///
+/// # Errors
+///
+/// What [`login_counted`] refuses with; a locked client is answered 429.
+async fn login_throttled(
+    state: &AppState,
+    client: &str,
+    headers: &HeaderMap,
+    request: &LoginRequest,
+) -> PlayerResult<Response> {
+    // Counted apart from the client's other sign-ins: an app that keeps
+    // trying a removed password must not lock its patron out of the web app.
+    let auth = state.auth_snapshot().await;
+    let key = format!("player:{client}");
+    let attempt = match auth.begin_login_attempt(&key).await {
+        Ok(attempt) => attempt,
+        Err(retry_after) => {
+            let mut res = super::text(StatusCode::TOO_MANY_REQUESTS, "Too Many Requests");
+            res.headers_mut().insert(
+                header::RETRY_AFTER,
+                HeaderValue::from(retry_after.as_secs().max(1)),
+            );
+            return Ok(res);
+        }
+    };
+    let result = login_counted(state, headers, request).await;
+    if !matches!(&result, Err(err) if err.status() == StatusCode::UNAUTHORIZED) {
+        auth.withdraw_login_attempt(&attempt).await;
+    }
+    result
+}
+
+/// [`post_login`] once the attempt is counted for the client.
+///
+/// # Errors
+///
+/// A 401 for a password or username that is not right, a 403 when a second
+/// factor must be enrolled first, a 500 when the library cannot be read or
+/// written.
+async fn login_counted(
+    state: &AppState,
+    headers: &HeaderMap,
+    request: &LoginRequest,
+) -> PlayerResult<Response> {
+    const ROUTE: &str = "POST /player/login";
     let library = state.library_snapshot().await;
     let Some(password) = normalize_player_password(&request.password) else {
         audit_refusal(&library, "player", "not_a_player_password").await;
@@ -439,7 +499,7 @@ pub(crate) async fn post_login(
         audit_refusal(&library, "player", "unknown_password").await;
         return Err(PlayerError::unauthorized());
     };
-    let user = signing_in_user(&state, &library, found.user_id).await?;
+    let user = signing_in_user(state, &library, found.user_id).await?;
     let named = |value: &Option<String>| {
         value
             .as_deref()
@@ -450,12 +510,12 @@ pub(crate) async fn post_login(
         return Err(PlayerError::unauthorized());
     }
     issue_card(
-        &state,
+        state,
         &library,
         &user,
         Some(&found.id),
         &found.label,
-        &headers,
+        headers,
     )
     .await
 }

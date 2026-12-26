@@ -1985,8 +1985,8 @@ pub fn consent_summary(grant: &PluginGrant) -> Vec<String> {
         .collect();
     if !tasks.is_empty() {
         lines.push(format!(
-            "Can run the library's models on text it chooses ({}); the text goes to the model \
-             plugin that serves the task",
+            "Can run the library's models on text or audio it chooses ({}); what it sends goes \
+             to the model plugin that serves the task",
             tasks.join(", ")
         ));
     }
@@ -7210,7 +7210,9 @@ mode = "deny"
         assert!(effective_grant(&approved, &baseline).allows_ai_task(task));
         let summary = consent_summary(&approved).join("\n");
         assert!(
-            summary.contains("Can run the library's models on text it chooses (textEmbeddings)"),
+            summary.contains(
+                "Can run the library's models on text or audio it chooses (textEmbeddings)"
+            ),
             "{summary}"
         );
 

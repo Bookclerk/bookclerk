@@ -68,6 +68,28 @@
         }
       }
     },
+    "source_ids": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "Sources whose own public ids the plugin reports for a book, by label. The host drops a source id whose label is not declared. Only for plugins exporting the storefront, metadata or metadataFiles entrypoint. isbn, asin, oclc, lccn, olid, openlibrary, hardcover and catalog are reserved.",
+      "properties": {
+        "editions": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "description": "Labels whose ids name an edition.",
+          "items": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9_-]+$" }
+        },
+        "works": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "description": "Labels whose ids name a work.",
+          "items": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9_-]+$" }
+        }
+      }
+    },
     "metadata_files": {
       "type": "object",
       "additionalProperties": false,
@@ -379,8 +401,8 @@
   "$defs": {
     "AiTask": {
       "type": "string",
-      "enum": ["textEmbeddings"],
-      "description": "What a model does: textEmbeddings turns each text into one vector."
+      "enum": ["textEmbeddings", "speechToText"],
+      "description": "What a model does: textEmbeddings turns each text into one vector; speechToText writes down what is said in a stretch of audio."
     },
     "NotifierAddressField": {
       "type": "object",

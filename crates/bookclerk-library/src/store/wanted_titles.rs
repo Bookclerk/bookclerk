@@ -109,6 +109,8 @@ pub(super) fn stored_scheme(scheme: bookclerk_plugin_abi::IdentifierScheme) -> r
         Abi::HardcoverEdition => Stored::HardcoverEdition,
         Abi::CatalogEdition => Stored::CatalogEdition,
         Abi::CatalogWork => Stored::CatalogWork,
+        Abi::SourceEdition => Stored::SourceEdition,
+        Abi::SourceWork => Stored::SourceWork,
     }
 }
 

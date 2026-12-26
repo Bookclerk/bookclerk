@@ -122,6 +122,9 @@ a later change supersedes one, its **Status** says so.
 - [The embedder in Rust](rust-embedder.md): the embedder plugin runs one
   8-bit model with a Rust runtime and a Rust tokenizer, without C or C++,
   to use less time and memory.
+- [Transcripts](transcripts.md): speech to text is a task of the `ai`
+  entrypoint, served by an optional plugin and run by a background job;
+  a transcript stays with its audio, and only vectors leave the library.
 - [Genre vocabulary](genre-vocabulary.md): one curated vocabulary in four
   facets; plugins send store labels and ladders unchanged, and the host
   matches them.
@@ -174,6 +177,9 @@ a later change supersedes one, its **Status** says so.
 - [Sign-in relay](sign-in-relay.md): one registered OAuth redirect at
   `link.<DOMAIN>` relays a provider's callback to the library that started
   the sign-in, by redirect or sealed for an unreachable library to fetch.
+- [What the Linux jail needs from the kernel](linux-jail-kernels.md): an
+  allow-list of socket families, the minimum kernel, and why there is no
+  network namespace.
 
 ## Adding a record
 

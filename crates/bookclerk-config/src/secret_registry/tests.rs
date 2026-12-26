@@ -204,6 +204,16 @@ fn a_typed_value_leaves_a_minute_after_its_hold() {
 }
 
 #[test]
+fn letting_go_of_a_typed_value_keeps_a_registered_one() {
+    alone(|| {
+        register_secret("p@ss word/leak");
+        drop(hold_secret("p@ss word/leak"));
+        sweep_after(HOLD_LINGER * 2);
+        assert!(contains_registered_secret("q=p%40ss%20word%2Fleak"));
+    });
+}
+
+#[test]
 fn a_short_typed_value_is_not_held() {
     alone(|| {
         let _hold = hold_secret("GET");

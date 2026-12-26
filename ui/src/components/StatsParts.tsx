@@ -131,8 +131,9 @@ export function RankedNames({ names }: { names: readonly RankedName[] }) {
   const most = Math.max(...names.map(({ value }) => value), 1);
   return (
     <ol className="space-y-3">
-      {names.map(({ name, value, text }) => (
-        <li key={name} className="space-y-1.5">
+      {names.map(({ name, value, text }, i) => (
+        // Two may share a name: a store served by two installs of its plugin.
+        <li key={`${i} ${name}`} className="space-y-1.5">
           <div className="flex items-baseline justify-between gap-3">
             <span className="min-w-0 truncate font-semibold text-ink" title={name}>
               {name}

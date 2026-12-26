@@ -1585,6 +1585,7 @@ fn operator_or_admin_routes() -> OpenApiRouter<Arc<AppState>> {
             crate::observability_query::post_observability_query
         ))
         .routes(routes!(crate::observability_query::get_observability_trace))
+        .routes(routes!(crate::plugin_names_api::get_plugin_names))
 }
 
 /// Routes for the operator alone (configuration, plugins, settings, diagnostics, database migration).
@@ -1926,6 +1927,9 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
                 Box::pin(async move { sign_in_browser(&state).await })
             })
         },
+        sign_in_gate: Arc::new(bookclerkd_auth::portal_gate::PortalSignInGate {
+            state: Arc::clone(&state),
+        }),
     };
 
     // The document is built from the same route groups the router serves.
@@ -2082,6 +2086,7 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
     // slashes before matching. Every response, branded errors included, is
     // closed to other origins (`cross_origin`). Trace outermost.
     let app = app
+        .layer(middleware::from_fn(finish_sign_ins))
         .layer(middleware::from_fn(api_timeout_middleware))
         .layer(middleware::from_fn(http_error::brand_error_responses))
         .layer(middleware::from_fn(crate::cache_policy::apply))
@@ -2799,7 +2804,7 @@ pub async fn reload_daemon_config_held(state: &AppState) -> anyhow::Result<Strin
             let previous = auth_guard.clone();
             let mut next = candidate_auth;
             next.install_token_grace_from(&previous, auth::OPERATOR_TOKEN_GRACE);
-            next.take_session_state_from(&previous).await;
+            next.take_session_state_from(&previous);
             *auth_guard = Arc::new(next);
         }
         {

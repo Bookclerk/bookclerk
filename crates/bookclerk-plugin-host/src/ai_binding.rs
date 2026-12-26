@@ -15,7 +15,8 @@ use bookclerk_plugin_abi::ai::check_binding_run_params;
 use bookclerk_plugin_abi::{AiInput, AiRunOk, AiRunParams, AiRunner, AiTask};
 use bookclerk_plugin_sdk::PluginError as AbiError;
 
-/// Input items (texts, for text embeddings) one plugin session may send
+/// Input items (texts for text embeddings, stretches of audio for speech
+/// to text) one plugin session may send
 /// through `AI` per minute. The budget refills continuously and allows a
 /// burst of the whole minute. Work over many items belongs in a job that
 /// the host runs against the model plugin itself.
@@ -71,9 +72,13 @@ impl Budget {
     }
 }
 
-/// How many input items a run carries.
+/// How many input items a run carries: its texts for text embeddings,
+/// and one for a stretch of audio. A run that was checked carries one or
+/// the other.
 fn input_items(input: &AiInput) -> u64 {
-    u64::try_from(input.text_embeddings.texts.len()).unwrap_or(u64::MAX)
+    let texts = u64::try_from(input.text_embeddings.texts.len()).unwrap_or(u64::MAX);
+    let audio = u64::from(!input.speech_to_text.audio.is_empty());
+    texts.saturating_add(audio)
 }
 
 /// The `AI` binding of one plugin session.
@@ -157,6 +162,28 @@ impl AiRunner for GrantedAi {
 #[allow(clippy::missing_panics_doc)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_counts_its_texts_or_one_for_its_audio() {
+        use bookclerk_plugin_sdk::{AiEmbedText, AiSpeechToTextInput, AiTextEmbeddingsInput};
+        let texts = AiInput {
+            text_embeddings: AiTextEmbeddingsInput {
+                texts: vec![AiEmbedText::default(); 3],
+            },
+            speech_to_text: AiSpeechToTextInput::default(),
+        };
+        assert_eq!(input_items(&texts), 3);
+        let audio = AiInput {
+            text_embeddings: AiTextEmbeddingsInput::default(),
+            speech_to_text: AiSpeechToTextInput {
+                audio: vec![0; 64_000],
+                language: None,
+                hints: vec!["a".into(), "b".into()],
+            },
+        };
+        assert_eq!(input_items(&audio), 1, "two seconds of audio is one item");
+        assert_eq!(input_items(&AiInput::default()), 0);
+    }
 
     #[test]
     fn the_budget_allows_a_burst_then_refills_at_its_rate() {

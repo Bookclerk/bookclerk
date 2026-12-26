@@ -638,6 +638,7 @@ def _media_tables(m: Table) -> list[tuple[str, Any]]:
         ``(key, value)`` pairs in Rust struct order.
     """
     media = _table_at(m, "media")
+    source_ids = _table_at(m, "source_ids")
     acquire = _table_at(m, "acquire")
     metadata_files = _table_at(m, "metadata_files")
     metadata = _table_at(m, "metadata")
@@ -689,6 +690,17 @@ def _media_tables(m: Table) -> list[tuple[str, Any]]:
                     ("works", _strings(media, "works")),
                     ("lists", _strings(media, "lists")),
                     ("fetches", _non_empty_strings(media, "fetches")),
+                ]
+            ),
+        ),
+        (
+            "source_ids",
+            _SKIP
+            if source_ids is None
+            else _table(
+                [
+                    ("editions", _non_empty_strings(source_ids, "editions")),
+                    ("works", _non_empty_strings(source_ids, "works")),
                 ]
             ),
         ),

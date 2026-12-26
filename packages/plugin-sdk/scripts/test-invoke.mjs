@@ -53,6 +53,8 @@ const {
   observabilityOutcome,
   packEmbeddingVectors,
   unpackEmbeddingVectors,
+  packSpeechSamples,
+  unpackSpeechSamples,
   PluginError,
   RemoteLibraryEntrypoint,
   StorageEntrypoint,
@@ -772,11 +774,39 @@ class Ai extends AiEntrypoint {
           maxTokens: 512,
           languages: ["en"],
         },
+        {
+          modelId: "ears",
+          task: "speechToText",
+          revision: "r2",
+          languages: ["en"],
+          maxAudioMs: 30000,
+          wordTimes: true,
+        },
       ],
     };
   }
   async run(params) {
     const texts = params.input.textEmbeddings.texts;
+    if (params.model === "ears") {
+      const { audio, language, hints } = params.input.speechToText;
+      const samples = unpackSpeechSamples(audio);
+      calls.heard = { samples: [...samples], language, hints };
+      if (samples.length === 1) return { output: { speechToText: { revision: "r2" } } };
+      return {
+        output: {
+          speechToText: {
+            text: "It was",
+            words: [
+              { text: "It", startMs: 0, endMs: 80 },
+              { text: "was", startMs: 80, endMs: 160 },
+            ],
+            language: "en",
+            revision: "r2",
+            confidence: 93,
+          },
+        },
+      };
+    }
     if (params.model !== "tiny") throw new PluginError("not_found", "no such model");
     if (texts[0].text === "call") {
       // `env.ACTIVITY` and `env.PATRONS` go through the adapter's grant.
@@ -822,6 +852,21 @@ class Ai extends AiEntrypoint {
       );
       calls.aiUnnamed = await this.env.AI.run("", { text: "a" }).catch((err) => err.code);
       calls.aiNoText = await this.env.AI.run("@embedder/tiny", {}).catch((err) => err.code);
+      calls.aiHeard = await this.env.AI.run("@library/speech-to-text", {
+        audio: new Int16Array([1, -2, 300]),
+        language: "en",
+        hints: ["Winston Smith"],
+      });
+      calls.aiHeardBytes = await this.env.AI.run("@ears/ears", {
+        audio: new Uint8Array([1, 0]),
+      });
+      calls.aiNoAudio = await this.env.AI.run("@ears/ears", { audio: [1, 2] }).catch(
+        (err) => err.code,
+      );
+      calls.aiBadHints = await this.env.AI.run("@ears/ears", {
+        audio: new Int16Array(1),
+        hints: [7],
+      }).catch((err) => err.code);
     }
     if (texts[0].text === "no bytes") return { output: { textEmbeddings: { dimensions: 2 } } };
     return {
@@ -1160,6 +1205,23 @@ const granted = {
           { error: { code: "not_found", message: "no deployed plugin serves it" } },
           { status: 404 },
         );
+      }
+      if (body.input.speechToText) {
+        const bare = body.model === "@ears/ears";
+        return Response.json({
+          model: "@ears/ears",
+          output: {
+            speechToText: bare
+              ? { text: "", words: [], revision: "r2" }
+              : {
+                  text: "It was",
+                  words: [{ text: "It", startMs: 0, endMs: 80 }, {}],
+                  language: "en",
+                  revision: "r2",
+                  confidence: 93,
+                },
+          },
+        });
       }
       const vectors = Buffer.from(packEmbeddingVectors([[0.5, -1]])).toString("base64");
       return Response.json({
@@ -3189,8 +3251,56 @@ const jobParams = (commandType) => ({
       dimensions: 2,
       maxTokens: 512,
       languages: ["en"],
+      wordTimes: false,
+    },
+    {
+      modelId: "ears",
+      task: "speechToText",
+      revision: "r2",
+      languages: ["en"],
+      maxAudioMs: 30000,
+      wordTimes: true,
     },
   ]);
+
+  // A speech-to-text run: the audio arrives as bytes, the words go back.
+  const hear = async (samples) =>
+    decodeReply(
+      await invoke("AiModels", "run", W.AiModelsRunParamsCodec, {
+        params: {
+          model: "ears",
+          input: {
+            speechToText: {
+              audio: packSpeechSamples(samples),
+              language: "en",
+              hints: ["Winston Smith"],
+            },
+          },
+        },
+      }),
+      W.AiModelsRunResultsCodec,
+    );
+  const heard = await hear([1, -2, 300]);
+  assert.equal(heard.kind, "ok");
+  assert.deepEqual(calls.heard, {
+    samples: [1, -2, 300],
+    language: "en",
+    hints: ["Winston Smith"],
+  });
+  assert.deepEqual(heard.value.output.speechToText, {
+    text: "It was",
+    words: [
+      { text: "It", startMs: 0, endMs: 80 },
+      { text: "was", startMs: 80, endMs: 160 },
+    ],
+    language: "en",
+    revision: "r2",
+    confidence: 93,
+  });
+  assert.equal(heard.value.output.textEmbeddings.vectors.length, 0, "no vectors beside the text");
+  const noText = await hear([5]);
+  assert.equal(noText.kind, "err", "an answer without text is the plugin's bug");
+  assert.equal(noText.value.code, "internal");
 
   const run = async (model, texts, ctx = contextJson) =>
     decodeReply(
@@ -3238,7 +3348,40 @@ const jobParams = (commandType) => ({
   assert.equal(calls.aiRefused, "not_found", "host refusals reach the author typed");
   assert.equal(calls.aiUnnamed, "invalid_params", "a run without a model never leaves");
   assert.equal(calls.aiNoText, "invalid_params", "a run without text never leaves");
-  assert.equal(granted.aiRuns.length, 2);
+  assert.deepEqual(calls.aiHeard, {
+    text: "It was",
+    words: [
+      { text: "It", startMs: 0, endMs: 80 },
+      { text: "", startMs: 0, endMs: 0 },
+    ],
+    model: "@ears/ears",
+    revision: "r2",
+    language: "en",
+    confidence: 93,
+  });
+  assert.deepEqual(calls.aiHeardBytes, {
+    text: "",
+    words: [],
+    model: "@ears/ears",
+    revision: "r2",
+  });
+  assert.equal(calls.aiNoAudio, "invalid_params", "a run without sample bytes never leaves");
+  assert.equal(calls.aiBadHints, "invalid_params", "hints that are not strings never leave");
+  assert.equal(granted.aiRuns.length, 4);
+  assert.deepEqual(granted.aiRuns[2].body, {
+    model: "@library/speech-to-text",
+    input: {
+      speechToText: {
+        audio: Buffer.from(packSpeechSamples([1, -2, 300])).toString("base64"),
+        hints: ["Winston Smith"],
+        language: "en",
+      },
+    },
+  });
+  assert.deepEqual(granted.aiRuns[3].body, {
+    model: "@ears/ears",
+    input: { speechToText: { audio: "AQA=", hints: [] } },
+  });
   assert.ok(granted.aiRuns.every((r) => r.auth === "Bearer atok"));
   assert.deepEqual(granted.aiRuns[0].body, {
     model: "@library/text-embeddings",
@@ -3330,6 +3473,9 @@ const jobParams = (commandType) => ({
 
   assert.throws(() => packEmbeddingVectors([[1, 2], [3]]), /differ in length/);
   assert.throws(() => unpackEmbeddingVectors(new Uint8Array(6), 2), /whole vectors/);
+  assert.deepEqual([...packSpeechSamples([1, -2])], [1, 0, 254, 255]);
+  assert.deepEqual([...unpackSpeechSamples(new Uint8Array([1, 0, 254, 255]))], [1, -2]);
+  assert.throws(() => unpackSpeechSamples(new Uint8Array(3)), /whole samples/);
 }
 
 // --- Provisioning ---------------------------------------------------------
