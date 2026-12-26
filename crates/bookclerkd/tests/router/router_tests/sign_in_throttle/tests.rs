@@ -541,6 +541,8 @@ impl bookclerk_integrations::Integration for Door {
         password: &str,
     ) -> bookclerk_integrations::Result<bookclerk_integrations::ExternalUser> {
         self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        // Whatever this logs or answers from here on, it is scrubbed.
+        assert!(bookclerk_config::contains_registered_secret(password));
         if username == "outage" {
             return Err(bookclerk_integrations::IntegrationError::Unavailable(
                 "http://door.internal:9000 did not answer".into(),

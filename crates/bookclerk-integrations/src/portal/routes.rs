@@ -479,6 +479,8 @@ async fn login_integration(
         )
         .await
         .map_err(PortalError::too_many)?;
+    // The integration can quote the password in what it logs or answers.
+    let _held = bookclerk_config::hold_secret(&body.password);
     let user = match authenticate_in_time(integration.as_ref(), username, &body.password).await {
         Ok(user) => {
             attempt.settle(AttemptOutcome::Succeeded).await;
