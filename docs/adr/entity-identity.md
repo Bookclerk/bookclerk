@@ -58,6 +58,11 @@ loser and survivor, so a link to the loser can be followed to the
 survivor. There is no automatic split; an Administrator's split is the
 way back.
 
+When two works are joined into one (see the
+[library data model](library-data-model.md), decision 4), an author or
+series both have under one folded name is found on a shared work from then
+on, so the joined work's row merges into the survivor's the same way.
+
 ### 4. Identity is written with the credits, without reads
 
 Each new row's id is derived from what made it: from the store id when
