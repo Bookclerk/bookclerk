@@ -14,6 +14,7 @@ import { BookTags } from "@/components/BookTags";
 import { ConvertBookPanel } from "@/components/ConvertBookPanel";
 import { LibraryTagsEditor } from "@/components/LibraryTagsEditor";
 import { RealignChaptersPanel } from "@/components/RealignChaptersPanel";
+import { StoredCopiesPanel } from "@/components/StoredCopiesPanel";
 import { SimilarWorks } from "@/components/SimilarWorks";
 import { TasteRadar } from "@/components/TasteRadar";
 import { WaveformThrobber } from "@/components/WaveformThrobber";
@@ -124,6 +125,7 @@ function LibrarianTools({ work, onChanged }: { work: WorkDetail; onChanged: () =
         <LibraryTagsEditor workId={work.id} />
         {stored.length > 0 ? (
           <>
+            <StoredCopiesPanel workId={work.id} />
             <ConvertBookPanel editions={stored} onQueued={onChanged} />
             <RealignChaptersPanel editions={stored} />
           </>

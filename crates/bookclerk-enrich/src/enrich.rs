@@ -1191,6 +1191,7 @@ mod tests {
             .unwrap();
         // An ASIN-shaped title is scored without a catalog search.
         let draft = resolve::ListingDraft {
+            reported_by: resolve::Reporter::Library,
             plugin_key: "core.import".into(),
             marketplace: None,
             product_id: "0123456789abcdef0123456789abcdef".into(),

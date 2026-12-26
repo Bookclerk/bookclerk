@@ -956,11 +956,12 @@ async fn acquire_book_recorded(
                     missing = missing.len(),
                     "syncing existing media to missing destinations (no store fetch)"
                 );
-                // The same bytes leave out the same of the store's timeline.
-                let cut = library
-                    .file_cut(held.destination.as_str(), &held.key)
+                // The same bytes leave out the same of the store's timeline,
+                // and came from the same branch.
+                let origin = library
+                    .file_origin(held.destination.as_str(), &held.key)
                     .await?;
-                req.library_copies.stored_from().set_cut(cut);
+                req.library_copies.stored_from().set_recorded(origin);
                 let synced = sync_missing_destinations(
                     destinations,
                     &copies,
@@ -3847,7 +3848,13 @@ async fn take_library_copy(
                 req.library_copies.stored_from().set(&theirs);
             }
         }
-        return record_taken(req, offer, &dir).await.then_some(taken);
+        if !record_taken(req, offer, &dir).await {
+            return None;
+        }
+        req.library_copies
+            .stored_from()
+            .set_supplier(offer.copy.supplier());
+        return Some(taken);
     }
     // A copy from another store is recorded by the caller, once this
     // install's own probe of the file agrees that it is the better copy.
@@ -4058,7 +4065,9 @@ async fn replace_with_better_copy(
     if !record_taken(req, offer, &dir).await {
         return Compared::Own(own);
     }
-    req.library_copies.stored_from().set(&offer.store);
+    let stored_from = req.library_copies.stored_from();
+    stored_from.set(&offer.store);
+    stored_from.set_supplier(offer.copy.supplier());
     // Only the audio is replaced: the store's cover stays, and the
     // library's (downloaded only then) stands in when the store sent none.
     let mut better = taken.fetch;
@@ -9338,7 +9347,7 @@ pub(crate) mod tests {
         // audio is not audio: it is taken, fails packaging, and the store
         // is asked instead.
         let uuid = edition_book(&store, "B00BAD", "user-1", "Twin", None).await;
-        let copy = MemoryCopy::new(
+        let mut copy = MemoryCopy::new(
             Some("audible"),
             vec![(
                 "Twin.m4b",
@@ -9346,6 +9355,7 @@ pub(crate) mod tests {
                 bookclerk_tags::fixtures::tagged_m4b(),
             )],
         );
+        copy.supplier = Some(den());
         let taken = copy.taken.clone();
         let mut req = copy_req(
             &store,
@@ -9376,6 +9386,11 @@ pub(crate) mod tests {
             .expect("the stored audio was probed");
         assert_eq!(probe.content_type, "audio/mpeg");
         assert_eq!(probe.source_store.as_deref(), Some("audible"));
+        let origin = store
+            .file_origin("local", &result.storage_key)
+            .await
+            .unwrap();
+        assert_eq!(origin.supplier, None, "the store's download is stored");
         let book = store
             .acquire_title_of_holding(&uuid)
             .await
@@ -10680,6 +10695,7 @@ pub(crate) mod tests {
             }
             let mut copy = MemoryCopy::new(Some("audible"), files);
             copy.alone = alone;
+            copy.supplier = Some(den());
             let asked = copy.fetched.clone();
             let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let source = RealAudioSource {
@@ -10701,6 +10717,13 @@ pub(crate) mod tests {
             assert_eq!(result.from_library, taken, "{id}");
             assert_eq!(fetches.load(Ordering::SeqCst), usize::from(!taken), "{id}");
             assert_eq!(asked.load(Ordering::SeqCst) > 0, taken, "{id}");
+            // The branch's copy is recorded as sent by it; the store's
+            // download is the library's own.
+            let origin = store
+                .file_origin("local", &result.storage_key)
+                .await
+                .unwrap();
+            assert_eq!(origin.supplier, taken.then(den), "{id}");
             let kept = tmp
                 .path()
                 .join("second")
@@ -12819,9 +12842,10 @@ pub(crate) mod tests {
                 tail_ms: 0,
             })
         };
-        let run_with = |lead_in_ms| {
+        let run_with = |lead_in_ms, supplier| {
             let stored_from = crate::library_copies::StoredFrom::default();
             stored_from.set_cut(cut(lead_in_ms));
+            stored_from.set_supplier(supplier);
             recording_destinations(
                 &store,
                 &destinations,
@@ -12832,7 +12856,7 @@ pub(crate) mod tests {
             )
         };
 
-        let first = run_with(4_000);
+        let first = run_with(4_000, Some(den()));
         let (mut bytes, body) = tokio::io::duplex(16);
         let write = first.primary_destination().backend.put_stream(
             key,
@@ -12840,7 +12864,7 @@ pub(crate) mod tests {
             ObjectMeta::default(),
         );
         let check = async {
-            while store.file_cut("local", key).await.unwrap().is_none() {
+            while store.file_origin("local", key).await.unwrap().cut.is_none() {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
             bytes.write_all(b"audio").await.unwrap();
@@ -12853,20 +12877,46 @@ pub(crate) mod tests {
         .await
         .expect("the cut is recorded while the body still waits");
         written.unwrap();
-        assert_eq!(store.file_cut("local", key).await.unwrap(), cut(4_000));
+        let sent = bookclerk_library::FileOrigin {
+            cut: cut(4_000),
+            supplier: Some(den()),
+        };
+        assert_eq!(store.file_origin("local", key).await.unwrap(), sent);
 
         std::fs::remove_dir_all(&root).unwrap();
         std::fs::write(&root, b"not a folder").unwrap();
         let src = tmp.path().join("audio.m4b");
         std::fs::write(&src, b"audio").unwrap();
-        let second = run_with(0);
+        let second = run_with(0, None);
         assert!(second
             .primary_destination()
             .backend
             .put_file(key, &src, ObjectMeta::default())
             .await
             .is_err());
-        assert_eq!(store.file_cut("local", key).await.unwrap(), cut(4_000));
+        assert_eq!(store.file_origin("local", key).await.unwrap(), sent);
+
+        // Once the library's own download lands, no branch supplied it.
+        std::fs::remove_file(&root).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        second
+            .primary_destination()
+            .backend
+            .put_file(key, &src, ObjectMeta::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            store.file_origin("local", key).await.unwrap(),
+            cut(0).into()
+        );
+    }
+
+    /// The branch the supplier tests name.
+    fn den() -> bookclerk_library::CopySupplier {
+        bookclerk_library::CopySupplier {
+            node_id: "den".into(),
+            user_id: Some(4),
+        }
     }
 
     /// A file synced from one destination to another is streamed through a
@@ -12901,6 +12951,7 @@ pub(crate) mod tests {
         };
         let stored_from = crate::library_copies::StoredFrom::default();
         stored_from.set_cut(Some(cut));
+        stored_from.set_supplier(Some(den()));
         let copies = recorded_targets(
             &store,
             &destinations,
@@ -12943,6 +12994,10 @@ pub(crate) mod tests {
         assert_eq!(
             store.copy_cut(&edition, "second", None).await.unwrap(),
             Some(cut)
+        );
+        assert_eq!(
+            store.file_origin("second", key).await.unwrap().supplier,
+            Some(den())
         );
     }
 

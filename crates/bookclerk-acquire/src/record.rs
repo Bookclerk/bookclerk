@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use bookclerk_library::{
-    AcquireWriter, AudioStream, CopyHolder, CopyTimelineCut, FileOwner, FileProbe, FileRole,
+    AcquireWriter, AudioStream, CopyHolder, FileOrigin, FileOwner, FileProbe, FileRole,
     LibraryStore, PlayingPosition, RecordedFile, UnlabelledAudio,
 };
 use bookclerk_storage::{
@@ -189,15 +189,15 @@ pub(crate) struct RecordingBackend {
 }
 
 /// A key recorded for a write that is about to start
-/// ([`RecordingBackend::record_with_cut`]).
+/// ([`RecordingBackend::record_with_origin`]).
 struct StartedWrite {
     /// The role the key was recorded with.
     role: FileRole,
     /// Whether the record is new or the edition's earlier one.
     recorded: RecordedFile,
-    /// The timeline cut an earlier record of the primary audio held: what
-    /// its bytes left out, put back when the write fails.
-    earlier_cut: Option<CopyTimelineCut>,
+    /// Where an earlier record says the primary audio came from, put back
+    /// when the write fails.
+    earlier_origin: FileOrigin,
 }
 
 impl RecordingBackend {
@@ -433,14 +433,14 @@ impl RecordingBackend {
     /// made when it was new, so a later host upload of the same title may
     /// claim the key. A record that was already the edition's stays, since
     /// its earlier file may still be there, and is marked complete again
-    /// with no probe (`role` says whether it is probed) and with the cut its
-    /// earlier file had. Best effort: a release that fails is logged, and
+    /// with no probe (`role` says whether it is probed) and with the origin
+    /// its earlier file had. Best effort: a release that fails is logged, and
     /// the write's own error is what the caller sees.
     async fn release(&self, key: &str, started: StartedWrite) {
         let StartedWrite {
             role,
             recorded,
-            earlier_cut,
+            earlier_origin,
         } = started;
         match recorded {
             RecordedFile::New => {}
@@ -449,8 +449,8 @@ impl RecordingBackend {
                 // it was marked incomplete for this write: complete it again
                 // with no probe so the probe walk describes whatever bytes
                 // the destination kept.
-                if let Err(err) = self.record_cut(key, role, earlier_cut).await {
-                    tracing::warn!(key, error = %err, "could not put a kept file's cut back");
+                if let Err(err) = self.record_origin(key, role, &earlier_origin).await {
+                    tracing::warn!(key, error = %err, "could not put a kept file's origin back");
                 }
                 self.complete_unprobed(key, role).await;
                 return;
@@ -467,45 +467,53 @@ impl RecordingBackend {
     }
 
     /// Records `key` for a write that is about to start ([`Self::record`]),
-    /// with what the copy cuts from the store's timeline.
+    /// with where the copy came from: what it cuts from the store's
+    /// timeline, and the branch that sent it.
     ///
-    /// The cut goes in before the bytes: were it written after them, a
-    /// failure in between would leave a file whose cut nobody knows, and the
+    /// The origin goes in before the bytes: were it written after them, a
+    /// failure in between would leave a file whose origin nobody knows, and the
     /// next acquire finds the file there and never writes it again. When it
     /// can't be written no byte is, so the write is tried again whole.
     ///
     /// # Errors
     ///
     /// Returns the record's refusal, or [`StorageError::Other`] when the
-    /// cut can't be read or written; the record is then released.
-    async fn record_with_cut(&self, key: &str) -> bookclerk_storage::Result<StartedWrite> {
+    /// origin can't be read or written; the record is then released.
+    async fn record_with_origin(&self, key: &str) -> bookclerk_storage::Result<StartedWrite> {
         let (role, recorded) = self.record(key).await?;
         let mut started = StartedWrite {
             role,
             recorded,
-            earlier_cut: None,
+            earlier_origin: FileOrigin::default(),
         };
         if role == FileRole::Audio && recorded == RecordedFile::TakenOver {
-            match self.library.file_cut(self.destination.as_str(), key).await {
-                Ok(cut) => started.earlier_cut = cut,
+            match self
+                .library
+                .file_origin(self.destination.as_str(), key)
+                .await
+            {
+                Ok(origin) => started.earlier_origin = origin,
                 Err(err) => {
-                    // Nothing changed the cut yet, so there is none to put
+                    // Nothing changed the origin yet, so there is none to put
                     // back; the record is complete again as it was.
                     self.complete_unprobed(key, role).await;
                     return Err(StorageError::Other(anyhow::anyhow!(
-                        "could not read what a stored copy cut from the store's timeline: {err}"
+                        "could not read where a stored copy came from: {err}"
                     )));
                 }
             }
         }
-        if let Err(err) = self.record_cut(key, role, self.stored_from.cut()).await {
+        if let Err(err) = self
+            .record_origin(key, role, &self.stored_from.recorded())
+            .await
+        {
             self.release(key, started).await;
             return Err(err);
         }
         Ok(started)
     }
 
-    /// Records `key` ([`Self::record_with_cut`]), runs `write`, and releases
+    /// Records `key` ([`Self::record_with_origin`]), runs `write`, and releases
     /// a new record when the write fails ([`Self::release`]).
     ///
     /// # Returns
@@ -519,7 +527,7 @@ impl RecordingBackend {
     where
         F: std::future::Future<Output = bookclerk_storage::Result<()>>,
     {
-        let started = self.record_with_cut(key).await?;
+        let started = self.record_with_origin(key).await?;
         if let Err(err) = write.await {
             self.release(key, started).await;
             return Err(err);
@@ -530,36 +538,36 @@ impl RecordingBackend {
         Ok(started.role)
     }
 
-    /// Records `cut` as what the copy at `key` leaves out of the store's
-    /// timeline ([`LibraryStore::set_written_file_cut`]), on its primary
-    /// audio's row, where [`LibraryStore::set_copy_stored`] reads it. The
-    /// copy's other files share its timeline and say nothing.
+    /// Records `origin` as where the copy at `key` came from
+    /// ([`LibraryStore::set_written_file_origin`]), on its primary audio's
+    /// row, where [`LibraryStore::set_copy_stored`] reads the cut. The
+    /// copy's other files share its origin and say nothing.
     ///
     /// # Errors
     ///
     /// Returns [`StorageError::Other`] when it cannot be written.
-    async fn record_cut(
+    async fn record_origin(
         &self,
         key: &str,
         role: FileRole,
-        cut: Option<CopyTimelineCut>,
+        origin: &FileOrigin,
     ) -> bookclerk_storage::Result<()> {
         if role != FileRole::Audio {
             return Ok(());
         }
         self.library
-            .set_written_file_cut(
+            .set_written_file_origin(
                 self.destination.as_str(),
                 key,
                 &self.owner,
                 &self.run.writer,
-                cut,
+                origin,
             )
             .await
             .map(|_| ())
             .map_err(|err| {
                 StorageError::Other(anyhow::anyhow!(
-                    "could not record what a written copy cut from the store's timeline: {err}"
+                    "could not record where a written copy came from: {err}"
                 ))
             })
     }
@@ -868,7 +876,7 @@ impl StorageBackend for RecordingBackend {
         if bookclerk_storage::is_transfer_stage_key(key) {
             return self.inner.put_stream(key, body, meta).await;
         }
-        let started = self.record_with_cut(key).await?;
+        let started = self.record_with_origin(key).await?;
         match self.inner.put_stream(key, body, meta).await {
             Ok(put) => {
                 self.complete_unprobed(key, started.role).await;

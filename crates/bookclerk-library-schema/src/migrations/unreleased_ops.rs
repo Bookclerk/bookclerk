@@ -2296,6 +2296,11 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // reading names. `play_order` is where an audio file plays among the
     // files its writer wrote on the destination, from 1; null when unknown,
     // and readers then order the copy by name.
+    // `supplied_by_node` is the branch that sent the copy whose primary
+    // audio the row is (or the stored copy it was made from), and
+    // `supplied_by_user` the user who owned the branch then; both null for
+    // a copy downloaded here. Neither references its table, so what an
+    // Owner looks up later outlives the branch and the account.
     // What the same probe found about each audio stream of
     // the file is in `edition_file_streams`.
     MigrationOp::Schema(
@@ -2320,6 +2325,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         lead_in_cut_ms INTEGER,
         tail_cut_ms INTEGER,
         play_order INTEGER,
+        supplied_by_node TEXT,
+        supplied_by_user INTEGER CHECK (supplied_by_user IS NULL OR supplied_by_node IS NOT NULL),
         PRIMARY KEY (destination, storage_key)
     )",
     ),

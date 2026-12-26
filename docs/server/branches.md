@@ -1165,6 +1165,23 @@ A branch's own books reach the library the same way (see
 sends goes through the library's own acquire, which names, records and
 stores the files itself.
 
+### Who sent a copy
+
+The library checks a copy's size, format and streams, but that the audio
+is this book is the branch's word. So it records the branch, and the
+person who owned it then, with every copy it takes. Another format or
+another destination's copy made from it keeps the same record. The
+library's own download replaces it.
+
+Owners and Administrators see it under **Look after this book** on the
+book's page: **Stored copies** lists what each destination holds and
+whether the library downloaded it or a branch sent it. A Member doesn't
+see it. The record stays when the branch leaves.
+
+An offered copy never replaces one the library already stores: a take of
+a title that's already acquired is refused with `edition_acquired`,
+whoever acquired it.
+
 ## The upload endpoint
 
 Every offered file, a job's or a branch's own book's, goes through the

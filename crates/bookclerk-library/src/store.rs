@@ -8093,16 +8093,16 @@ pub use discover::{
     TasteInputDigest, TasteInputFence, TastePublication, TastePublished, TasteRevision,
 };
 pub use edition_copies::{
-    copy_retry_delay, CopyLabel, CopyState, EditionCopy, COPY_RETRY_BASE_DELAY,
+    copy_retry_delay, CopyLabel, CopyState, EditionCopy, StoredCopy, COPY_RETRY_BASE_DELAY,
     COPY_RETRY_MAX_DELAY, MAX_COPY_ATTEMPTS,
 };
 pub use edition_enrichment::{
     EditionAsin, EditionEnrichment, EnrichAttemptOutcome, EnrichCandidate, EnrichCandidatePage,
 };
 pub use edition_files::{
-    other_language_files, sort_audio_files, AcquireWriter, AudioStream, CopyHolder,
-    EditionAcquisition, EditionFile, FileOwner, FileProbe, FileRole, ProbedAudioFile, RecordedFile,
-    TitleHolding, UnlabelledAudio, UnprobedFile, ACQUIRE_WRITER,
+    other_language_files, sort_audio_files, AcquireWriter, AudioStream, CopyHolder, CopySupplier,
+    EditionAcquisition, EditionFile, FileOrigin, FileOwner, FileProbe, FileRole, ProbedAudioFile,
+    RecordedFile, TitleHolding, UnlabelledAudio, UnprobedFile, ACQUIRE_WRITER,
 };
 pub use entity_reconcile::EntitiesJoined;
 pub use event_outbox::{inject_dispatch_page_failures, set_dispatch_chunk_for_test};
