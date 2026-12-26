@@ -325,7 +325,7 @@ async fn a_code_is_bound_to_the_connection_type_chosen_at_consent() {
 
     // A branch approval redeemed as a shared branch: refused, and the code is spent.
     let v = verifier('b');
-    let (status, answer) = consent(&app, &v, true, None, None).await;
+    let (status, answer) = consent(&app, &v, true, None, Some(totp(&secret))).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let pairs = callback(&answer);
     assert!(!pairs.contains_key("connection"));
@@ -366,7 +366,7 @@ async fn a_code_is_bound_to_the_connection_type_chosen_at_consent() {
 
     // A branch redeemed as a branch, then retried as a shared branch.
     let v = verifier('c');
-    let (_, answer) = consent(&app, &v, true, Some("branch"), None).await;
+    let (_, answer) = consent(&app, &v, true, Some("branch"), Some(totp(&secret))).await;
     let code = callback(&answer)["code"].clone();
     let (status, _, enrolled) = call(
         &app,
@@ -400,10 +400,10 @@ async fn a_spent_branch_code_never_redeems_as_a_shared_branch() {
     let _dek = crate::auth::tests::process_dek_lock().await;
     let files = tempfile::tempdir().unwrap();
     let (state, store) = super::super::tests::test_state_with(&files, POSTGRES_CONFIG).await;
-    let (owner, _secret) = owner_with_totp(&store).await;
+    let (owner, secret) = owner_with_totp(&store).await;
     let app = routes(&state, UserCaller::User { user_id: owner }, LOOPBACK);
     let v = verifier('d');
-    let (status, answer) = consent(&app, &v, true, None, None).await;
+    let (status, answer) = consent(&app, &v, true, None, Some(totp(&secret))).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let code = callback(&answer)["code"].clone();
 
@@ -420,8 +420,8 @@ async fn a_spent_branch_code_never_redeems_as_a_shared_branch() {
 
     // As if a first branch redeem failed after the owner recorded its link
     // and spent the code.
-    let (link_id, secret) = authorized_enrollment_link(&code, &v, NodeKind::Branch);
-    record_authorized_enrollment_link(&store, &link_id, &secret, owner, "Spare NAS", false)
+    let (link_id, link_secret) = authorized_enrollment_link(&code, &v, NodeKind::Branch);
+    record_authorized_enrollment_link(&store, &link_id, &link_secret, owner, "Spare NAS", false)
         .await
         .unwrap();
     store
@@ -515,7 +515,8 @@ async fn shared_branch_is_refused_to_non_owners_without_a_shareable_database_or_
     assert_eq!(answer["error"], "owner_required");
     let (status, _, answer) =
         call(&as_member, "POST", "/api/auth/branch-consent/step-up", None).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+    assert_eq!(answer["error"], "no_passkey");
 
     // The joining install did not offer a shared branch (it is not empty).
     let app = routes(&state, UserCaller::User { user_id: owner }, LOOPBACK);
@@ -601,4 +602,201 @@ fn only_a_postgres_library_is_offered_to_shared_branches() {
             .unwrap();
     let refused = super::shared_database(&sqlite).unwrap_err();
     assert!(refused.contains("PostgreSQL"), "{refused}");
+}
+
+/// The page's view of a branch request, and the answers to approving it
+/// with no proof, for a user of `role`.
+async fn unconfirmed(state: &Arc<AppState>, user_id: i64) -> (Value, StatusCode, Value) {
+    let app = routes(state, UserCaller::User { user_id }, LOOPBACK);
+    let v = verifier('p');
+    let (status, _, view) = call(
+        &app,
+        "GET",
+        &format!("/api/auth/branch-consent?{}", query(&v, false)),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let (status, answer) = consent(&app, &v, false, None, None).await;
+    (view, status, answer)
+}
+
+/// An Owner's or Administrator's branch is trusted with every patron's
+/// work, so approving one takes a fresh proof; a Member's runs only their
+/// own and does not.
+#[tokio::test]
+async fn a_privileged_branch_needs_a_fresh_confirmation() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let (state, store) = super::super::tests::test_state(&files).await;
+    *state.auth.write().await = Arc::new(crate::auth::OperatorAuthState::new(
+        "test-token".into(),
+        1,
+        false,
+        3,
+        60,
+    ));
+    let member = store
+        .create_user(UserRole::Member, Some("Riley"), None)
+        .await
+        .unwrap();
+    let (view, status, answer) = unconfirmed(&state, member.id).await;
+    assert_eq!(view["branch_step_up"], Value::Null);
+    assert_eq!(view["redirect_loopback"], true);
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    // An Administrator with an authenticator app confirms with it.
+    let admin = store
+        .create_user(UserRole::Administrator, Some("Alex"), None)
+        .await
+        .unwrap();
+    let secret = totp_rs::Secret::generate().to_base32();
+    store
+        .confirm_totp_enrollment(admin.id, &secret)
+        .await
+        .unwrap();
+    let (view, status, answer) = unconfirmed(&state, admin.id).await;
+    assert_eq!(view["branch_step_up"], json!(["totp"]));
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(answer["error"], "step_up_required");
+    let as_admin = routes(&state, UserCaller::User { user_id: admin.id }, LOOPBACK);
+    let v = verifier('p');
+    let (status, answer) = consent(&as_admin, &v, false, None, Some(totp(&secret))).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    // Wrong codes lock the confirmation.
+    let wrong = || Some(json!({ "method": "totp", "code": "000000x" }));
+    for _ in 0..3 {
+        let (status, answer) = consent(&as_admin, &v, false, None, wrong()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(answer["error"], "step_up_failed");
+    }
+    let (status, answer) = consent(&as_admin, &v, false, None, Some(totp(&secret))).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+    assert_eq!(answer["error"], "step_up_locked");
+    assert!(audit_actions(&store)
+        .await
+        .contains(&"branch_authorize_refused".to_string()));
+
+    // An Owner with no second factor sets one up first.
+    let owner = store
+        .create_user(UserRole::Owner, Some("Morgan"), None)
+        .await
+        .unwrap();
+    let (view, status, answer) = unconfirmed(&state, owner.id).await;
+    assert_eq!(view["branch_step_up"], json!([]));
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(answer["error"], "step_up_unavailable");
+}
+
+/// Denying asks for nothing, and the page says when the answer leaves the
+/// person's own computer.
+#[tokio::test]
+async fn a_denial_needs_no_confirmation_and_a_remote_address_is_marked() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let (state, store) = super::super::tests::test_state(&files).await;
+    let (owner, _) = owner_with_totp(&store).await;
+    let app = routes(&state, UserCaller::User { user_id: owner }, LOOPBACK);
+    let v = verifier('q');
+    let mut body = params(&v, false);
+    body["approve"] = json!(false);
+    body["redirect_uri"] = json!("https://nas.example.net/join/callback");
+    let (status, _, answer) = call(&app, "POST", "/api/auth/branch-consent", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let remote = query(&v, false).replace(
+        "http%3A%2F%2F127.0.0.1%3A41234",
+        "https%3A%2F%2Fnas.example.net",
+    );
+    let (_, _, view) = call(
+        &app,
+        "GET",
+        &format!("/api/auth/branch-consent?{remote}"),
+        None,
+    )
+    .await;
+    assert_eq!(view["redirect_origin"], "https://nas.example.net");
+    assert_eq!(view["redirect_loopback"], false);
+
+    // A Member's branch is asked for nothing, and is told so.
+    let member = store
+        .create_user(UserRole::Member, Some("Sam"), None)
+        .await
+        .unwrap();
+    let app = routes(&state, UserCaller::User { user_id: member.id }, LOOPBACK);
+    let (status, _, answer) = call(&app, "POST", "/api/auth/branch-consent/step-up", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(answer["error"], "step_up_not_needed");
+}
+
+/// An invite lets a branch in just as an approval does, so an Owner or
+/// Administrator confirms making one; the operator and Members do not.
+#[tokio::test]
+async fn a_privileged_invite_needs_a_fresh_confirmation() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let (state, store) = super::super::tests::test_state(&files).await;
+    let (owner, secret) = owner_with_totp(&store).await;
+    let bare = store
+        .create_user(UserRole::Administrator, Some("Riley"), None)
+        .await
+        .unwrap();
+    let member = store
+        .create_user(UserRole::Member, Some("Sam"), None)
+        .await
+        .unwrap();
+    let mint = |caller: UserCaller, body: Value| {
+        let app = super::super::tests::invite_routes(&state, caller);
+        async move { super::super::tests::send(&app, "POST", "/api/config/node-invites", body).await }
+    };
+    let offered = |caller: UserCaller| {
+        let app = super::super::tests::invite_routes(&state, caller);
+        async move {
+            super::super::tests::send(&app, "GET", "/api/config/node-invites", Value::Null)
+                .await
+                .1
+        }
+    };
+    let as_owner = UserCaller::User { user_id: owner };
+    let as_bare = UserCaller::User { user_id: bare.id };
+    let as_member = UserCaller::User { user_id: member.id };
+
+    assert_eq!(offered(as_owner).await["step_up"], json!(["totp"]));
+    assert_eq!(offered(as_bare).await["step_up"], json!([]));
+    assert_eq!(offered(as_member).await["step_up"], Value::Null);
+
+    for (caller, body, error) in [
+        (as_owner, json!({}), "step_up_required"),
+        // Also for someone else, whose role may change later.
+        (
+            as_owner,
+            json!({ "user_id": member.id }),
+            "step_up_required",
+        ),
+        (as_bare, json!({}), "step_up_unavailable"),
+    ] {
+        let (status, refused) = mint(caller, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+        assert_eq!(refused["error"], error);
+    }
+    let listed = offered(UserCaller::Operator).await;
+    assert!(listed["links"].as_array().unwrap().is_empty(), "{listed}");
+
+    let (status, minted) = mint(as_owner, json!({ "step_up": totp(&secret) })).await;
+    assert_eq!(status, StatusCode::OK, "{minted}");
+    let (status, minted) = mint(as_member, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{minted}");
+    let (status, minted) = mint(UserCaller::Operator, json!({ "user_id": owner })).await;
+    assert_eq!(status, StatusCode::OK, "{minted}");
+
+    // A wrong code is refused, and the next try has to wait.
+    for (code, status, error) in [
+        ("000000x", StatusCode::FORBIDDEN, "step_up_failed"),
+        ("000000x", StatusCode::TOO_MANY_REQUESTS, "step_up_locked"),
+    ] {
+        let body = json!({ "step_up": { "method": "totp", "code": code } });
+        let (refused, answer) = mint(as_owner, body).await;
+        assert_eq!(refused, status, "{answer}");
+        assert_eq!(answer["error"], error);
+    }
 }
