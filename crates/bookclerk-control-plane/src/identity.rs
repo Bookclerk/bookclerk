@@ -245,6 +245,16 @@ pub fn node_identity_path(files_dir: &Path) -> PathBuf {
     files_dir.join(NODE_IDENTITY_FILE)
 }
 
+/// Reads the identity file, creating nothing.
+///
+/// # Errors
+///
+/// Returns an error when the file is missing, unreadable or has an unknown
+/// version.
+pub fn node_identity(files_dir: &Path) -> Result<NodeIdentity> {
+    read_identity(&node_identity_path(files_dir)).map(public_identity)
+}
+
 /// Loads the identity file or creates a new node id.
 ///
 /// Concurrent creators of the same path share the winner's node id.

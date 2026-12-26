@@ -189,6 +189,52 @@ export function RecoveryCopyForm({
   );
 }
 
+/**
+ * What to do from another computer: the daemon makes a copy only on the
+ * computer that holds the key, whoever is signed in. The operator can say
+ * here that they saved one there.
+ *
+ * @param props - `onDone` hears the status once that is recorded.
+ * @returns The instructions.
+ */
+function RecoveryCopyElsewhere({ onDone }: Pick<RecoveryCopyFormProps, "onDone">) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function stored() {
+    setBusy(true);
+    setError(null);
+    try {
+      onDone(await recordRecoveryCopy("saved"));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not record the answer.");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-2 text-sm text-ink/70">
+      <p>
+        For your library's safety, a copy can only be made on the computer Bookclerk runs on. Open
+        Bookclerk there, or run this command there and type a recovery password:
+      </p>
+      <p>
+        <code className="break-all text-ink">
+          bookclerk config master-key export --out {RECOVERY_COPY_FILE_NAME}
+        </code>
+      </p>
+      {error ? (
+        <p className="font-medium text-brick-text" role="alert">
+          {error}
+        </p>
+      ) : null}
+      <Button type="button" variant="secondary" disabled={busy} onClick={() => void stored()}>
+        I've stored a copy
+      </Button>
+    </div>
+  );
+}
+
 /** Props for {@link RecoveryCopyReminder}. */
 export interface RecoveryCopyReminderProps {
   /**
@@ -217,6 +263,11 @@ export function RecoveryCopyReminder({
   const [status, setStatus] = useState<MasterKeyStatus | null>(null);
   const [open, setOpen] = useState(false);
   const [saved, setSaved] = useState(false);
+
+  function recorded(next: MasterKeyStatus) {
+    setStatus(next);
+    if (!next.needs_recovery_copy) setSaved(true);
+  }
 
   useEffect(() => {
     let live = true;
@@ -264,14 +315,10 @@ export function RecoveryCopyReminder({
           To save one, turn on <strong>Operator access</strong> in Your account, then open Address
           and safety.
         </p>
+      ) : status.recovery_copy_needs === "this_computer" ? (
+        <RecoveryCopyElsewhere onDone={recorded} />
       ) : open ? (
-        <RecoveryCopyForm
-          download={download}
-          onDone={(next) => {
-            setStatus(next);
-            if (!next.needs_recovery_copy) setSaved(true);
-          }}
-        />
+        <RecoveryCopyForm download={download} onDone={recorded} />
       ) : (
         <Button type="button" onClick={() => setOpen(true)}>
           Save a recovery copy

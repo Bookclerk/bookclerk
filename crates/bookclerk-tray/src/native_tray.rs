@@ -23,7 +23,7 @@ enum UserEvent {
 
 /// Owns the shared tray configuration and runs the native event loop.
 pub struct BookclerkTray {
-    /// Shared daemon listen URL / operator token for tray actions.
+    /// The daemon and its address, for tray actions.
     config: SharedTrayConfig,
 }
 
@@ -130,14 +130,17 @@ impl App {
         Ok(())
     }
 
-    /// Runs `f` with the locked tray config, logging poison errors.
-    fn with_client<R>(&self, f: impl FnOnce(&TrayConfig) -> R) {
-        match self.client.lock() {
-            Ok(guard) => {
-                f(&guard);
+    /// Runs `f` with a copy of the tray config, so the daemon can move the
+    /// tray while an action runs. Logs poison errors.
+    fn with_client(&self, f: impl FnOnce(&TrayConfig)) {
+        let client = match self.client.lock() {
+            Ok(guard) => guard.clone(),
+            Err(err) => {
+                tracing::error!(%err, "tray config lock poisoned");
+                return;
             }
-            Err(err) => tracing::error!(%err, "tray config lock poisoned"),
-        }
+        };
+        f(&client);
     }
 
     /// Opens the Bookclerk UI in the default browser.
@@ -149,7 +152,7 @@ impl App {
         });
     }
 
-    /// Triggers a library scan via the daemon control plane.
+    /// Starts a library scan.
     fn scan(&self) {
         self.with_client(|cfg| {
             if let Err(err) = cfg.trigger_scan() {

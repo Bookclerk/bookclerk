@@ -103,7 +103,7 @@ or PostgreSQL 16+
 | Storage backends | `bookclerk-storage` (local); the `s3`, `r2` and `b2` plugins are TypeScript workerd guests on the SDK's storage helpers, so no build links an AWS SDK |
 | TLS provider and HTTP client | `bookclerk-tls` (one rustls provider, aws-lc-rs; see [tls.md](tls.md)) |
 | OS keychain | `bookclerk-keystore` (the item that holds the library key on a keychain install; see [Master key store](../adr/master-key-store.md)) |
-| Keys and sealing | `bookclerk-secrets` (`master.key` and the process DEK, `sealed-v2` sealing and the unseal cache, password and token hashing, recovery codes, the database credential; no database: the `encrypted_secrets` table and the operator token stay in `bookclerk-library`, which re-exports these modules at their old paths) |
+| Keys and sealing | `bookclerk-secrets` (`master.key` and the process DEK, the key derived from it for each purpose, the local identity proof, `sealed-v2` sealing and the unseal cache, password and token hashing, recovery codes, the database credential; no database: the `encrypted_secrets` table and the operator token stay in `bookclerk-library`, which re-exports these modules at their old paths) |
 | Public Audible catalog | `bookclerk-audible-catalog` (unauthenticated search, genres, ratings and reviews; linked by the Audible guest and `bookclerk-enrich`) |
 | Catalog enrichment | `bookclerk-enrich` (matches other stores' titles to an ASIN; re-exports `bookclerk-audible-catalog`) |
 | Integrations framework + portal | `bookclerk-integrations` (traits / registry / portal; ABS lives in its plugin) |
@@ -296,6 +296,7 @@ the API. Config reload swaps auth before listen rebind. See [sign-in.md](../serv
 | --- | --- | --- | --- |
 | `GET` | `/health` | no | Liveness |
 | `POST` | `/api/auth/login` | no | Operator token → session cookie |
+| `POST` | `/api/local/identity` | no | Proof, for the CLI on the same machine, that this daemon holds the library's key |
 | `GET` | `/api/auth/me` | yes | SPA bootstrap |
 | `PATCH` | `/api/auth/profile` | yes | Self-service display name / email / picture source |
 | `PUT`/`DELETE` | `/api/auth/profile/avatar` | yes | Self-service uploaded profile picture |

@@ -224,7 +224,9 @@ pub struct OidcConfigResponse {
     /// Absolute revocation endpoint (`/oidc/revoke`) for Bookclerk-as-IdP.
     #[schema(example = "https://books.example.com/oidc/revoke")]
     revocation_endpoint: String,
-    /// Absolute `/api/auth/oidc/callback` derived from the effective issuer origin.
+    /// Absolute `/api/auth/oidc/callback` a sign-in started from this address
+    /// returns to: on the issuer origin, or on the loopback address the
+    /// browser is on.
     #[schema(example = "https://books.example.com/api/auth/oidc/callback")]
     callback_url: String,
     /// Configured IdPs with presence flags instead of secret material.
@@ -421,7 +423,7 @@ pub fn oidc_config_error(status: StatusCode, message: impl Into<String>) -> Resp
         .into_response()
 }
 
-/// Builds `{origin}/api/auth/oidc/callback` from an effective issuer origin.
+/// Builds `{origin}/api/auth/oidc/callback` from the origin a sign-in returns to.
 #[doc(hidden)]
 pub fn oidc_callback_url(origin: &str) -> String {
     format!("{origin}/api/auth/oidc/callback")
@@ -856,6 +858,7 @@ pub async fn get_oidc_config(
     let configured = cfg.auth.oidc.providers.clone();
     let detected_origin = crate::origin::detected_origin(&headers, &cfg.daemon.listen);
     let issuer_url = crate::origin::effective_origin_from_config(&cfg, Some(&headers));
+    let return_origin = crate::origin::sign_in_return_origin(&cfg, Some(&headers));
     drop(cfg);
     let mut providers = Vec::with_capacity(configured.len());
     for provider in &configured {
@@ -895,7 +898,7 @@ pub async fn get_oidc_config(
         token_endpoint: format!("{issuer_url}/oidc/token"),
         userinfo_endpoint: format!("{issuer_url}/oidc/userinfo"),
         revocation_endpoint: format!("{issuer_url}/oidc/revoke"),
-        callback_url: oidc_callback_url(&issuer_url),
+        callback_url: oidc_callback_url(&return_origin),
         providers,
     })
 }
@@ -1370,7 +1373,7 @@ pub async fn start_authorize(
         .provider(id)
         .cloned()
         .ok_or(StatusCode::NOT_FOUND)?;
-    let origin = crate::origin::effective_origin_from_config(&cfg, headers);
+    let origin = crate::origin::sign_in_return_origin(&cfg, headers);
     let tx_flags = oidc_transaction_cookie_flags(cfg.integrations.effective_public_origin());
     drop(cfg);
     let endpoints = resolve_endpoints(&provider)
@@ -1399,7 +1402,7 @@ pub async fn start_authorize(
                 StatusCode::INTERNAL_SERVER_ERROR
             }
         })?;
-    let redirect_uri = format!("{origin}/api/auth/oidc/callback");
+    let redirect_uri = oidc_callback_url(&origin);
     let mut url = format!(
         "{}?response_type=code&client_id={}&redirect_uri={}&state={}&scope={}&code_challenge={}&code_challenge_method=S256",
         endpoints.authorize,
@@ -1582,14 +1585,14 @@ pub async fn finish_callback(
     let Some(provider) = cfg.auth.oidc.provider(&provider_id).cloned() else {
         return Err(StatusCode::NOT_FOUND);
     };
-    let origin = crate::origin::effective_origin_from_config(&cfg, Some(headers));
+    let origin = crate::origin::sign_in_return_origin(&cfg, Some(headers));
     let global_domains = cfg.auth.oidc.allowed_email_domains.clone();
     drop(cfg);
     let endpoints = resolve_endpoints(&provider)
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
     let secret = client_secret(state, &provider).await;
-    let redirect_uri = format!("{origin}/api/auth/oidc/callback");
+    let redirect_uri = oidc_callback_url(&origin);
     let token_json = exchange_code(
         &endpoints.token,
         &provider.client_id,

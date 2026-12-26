@@ -10,10 +10,15 @@
 //!
 //! - **Refusal.** A request is refused as foreign exactly when it carries an
 //!   `Origin` whose bytes are not one of the two app origins, or carries no
-//!   `Origin`, is not `GET`/`HEAD`/`OPTIONS`, and has a `Referer` that does
-//!   not parse as a URL on an app origin. Otherwise it is refused exactly
-//!   when its path's first two segments are `api` and `node` (or `api` and
-//!   `live`) and nothing else follows them but a `/`.
+//!   `Origin`, is not `GET`/`HEAD`/`OPTIONS`, and has either a `Referer` that
+//!   does not parse as a URL on an app origin or neither a `Referer` nor the
+//!   app's own header. Otherwise it is refused when its path's first two
+//!   segments are `api` and `node` (or `api` and `live`) and nothing else
+//!   follows them but a `/`. Otherwise, while the window shows another
+//!   site's page, it is refused unless it is a `GET` or `HEAD` whose path's
+//!   first segment is neither `api` nor `oidc`.
+//! - **Shown page.** A page is the app's exactly when its URL parses onto an
+//!   app origin.
 //! - **Rewrite.** The headers the router sees hold no `Proxy-Authorization`,
 //!   `Forwarded`, `Referer`, `X-Forwarded-*` or `X-Real-IP`; exactly one
 //!   `Host: localhost` and one `Origin: http://localhost`; `Authorization`
@@ -42,14 +47,15 @@
 //! Input layout: the first byte holds flags (bit 0: a sign-in is open, bit 1:
 //! a credential is given, bit 2: the `live` caller is labelled `main`,
 //! otherwise its label is the method's text, bit 3: that credential is the
-//! window's cookies rather than an operator token); the rest splits on
+//! window's cookies rather than an operator token, bit 4: the window shows
+//! another site's page); the rest splits on
 //! `0x00` into the method, the path, the navigation URL (also the `live`
 //! caller's page and the address for the system browser), the start route's answer body, the credential text, and
 //! then header lines `name: value`.
 
 use bookclerk_window_policy::{
     browser_url, classify_navigation, live_refusal, refusal, rewrite_request_headers, sign_in_ttl,
-    Credential, LiveRefusal, Navigation, Refusal,
+    Credential, LiveRefusal, Navigation, Refusal, ShownPage,
 };
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 
@@ -87,6 +93,8 @@ struct Case<'a> {
     /// Whether the `live` caller is labelled `main` rather than with the
     /// method's text.
     main_label: bool,
+    /// Whether the window shows another site's page.
+    elsewhere: bool,
 }
 
 /// Splits `data` into a case, or `None` when it is too short.
@@ -121,6 +129,7 @@ fn decode(data: &[u8]) -> Option<Case<'_>> {
         cookies: (flags & 2 != 0 && flags & 8 != 0).then_some(token),
         headers,
         main_label: flags & 4 != 0,
+        elsewhere: flags & 16 != 0,
     })
 }
 
@@ -155,11 +164,11 @@ fn expected_refusal(case: &Case<'_>) -> Option<Refusal> {
             let safe = case.method == Method::GET
                 || case.method == Method::HEAD
                 || case.method == Method::OPTIONS;
-            !safe
-                && case
-                    .headers
-                    .get("referer")
-                    .is_some_and(|referer| !referer_on_app_origin(referer.as_bytes()))
+            let proven = match case.headers.get("referer") {
+                Some(referer) => referer_on_app_origin(referer.as_bytes()),
+                None => case.headers.get("x-bookclerk-app").is_some(),
+            };
+            !safe && !proven
         }
     };
     if foreign {
@@ -175,6 +184,11 @@ fn expected_refusal(case: &Case<'_>) -> Option<Refusal> {
         Some(Refusal::NodeApi)
     } else if refused("live") {
         Some(Refusal::LiveSocket)
+    } else if case.elsewhere {
+        let reads = case.method == Method::GET || case.method == Method::HEAD;
+        let ours = segments.first() == Some(&"")
+            && matches!(segments.get(1), Some(&"api") | Some(&"oidc"));
+        (!reads || ours).then_some(Refusal::ForeignPage)
     } else {
         None
     }
@@ -218,7 +232,12 @@ pub fn check(data: &[u8]) -> bool {
     };
 
     // Refusal.
-    let got = refusal(&case.method, &case.headers, case.path);
+    let shown = if case.elsewhere {
+        ShownPage::Elsewhere
+    } else {
+        ShownPage::App
+    };
+    let got = refusal(&case.method, &case.headers, case.path, shown);
     assert_eq!(got, expected_refusal(&case), "refusal for {:?}", case.path);
 
     // Rewrite.
@@ -337,6 +356,14 @@ pub fn check(data: &[u8]) -> bool {
             }
         }
     }
+
+    // Shown page.
+    assert_eq!(
+        ShownPage::at(case.navigation) == ShownPage::App,
+        app,
+        "shown page for {:?}",
+        case.navigation
+    );
 
     // Live updates.
     let label = if case.main_label {

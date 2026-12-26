@@ -116,6 +116,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["GET", "/api/auth/tray-handoff", "deny"],
   ["POST", "/api/auth/tray-handoff/prepare", "deny"],
   // A local CLI's wake for the daemon's workers: loopback only, never a visitor.
+  ["POST", "/api/local/identity", "deny"],
   ["POST", "/api/local/wake", "deny"],
   ["POST", "/api/auth/verify-email", "deny"],
 
@@ -515,6 +516,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["GET", "/.well-known/openid-configuration", "deny"],
   ["GET", "/oidc/authorize", "deny"],
   ["POST", "/oidc/authorize", "deny"],
+  ["GET", "/oidc/jwks", "deny"],
   ["POST", "/oidc/revoke", "deny"],
   ["POST", "/oidc/token", "deny"],
   ["GET", "/oidc/userinfo", "deny"],

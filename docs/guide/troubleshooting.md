@@ -25,6 +25,14 @@ On the computer that runs Bookclerk, the operator can still get a one-time
 sign-in link from the tray icon's **Copy sign-in link**, or from
 `bookclerk login`.
 
+### The CLI says the operator token was not sent
+
+The CLI sends the token only to a `bookclerkd` that proves it has the same
+library. Another program may have the port, or the daemon may run with
+another files directory, in a container or at the far end of an SSH tunnel.
+Run the command on the computer (or in the container) where Bookclerk runs,
+with the same `BOOKCLERK_FILES_DIR`.
+
 ### A passkey does not work
 
 Open Bookclerk at `http://localhost:8787`, not `http://127.0.0.1:8787`.

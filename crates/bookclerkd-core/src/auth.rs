@@ -2372,18 +2372,8 @@ fn prune_login_attempts(
     });
 }
 
-/// Length-checked XOR compare so token checks do not leak via timing.
 #[doc(hidden)]
-pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
+pub use bookclerk_library::local_access::constant_time_eq;
 tokio::task_local! {
     /// What portal session lookups found during the current HTTP request
     /// ([`with_request_memo`]): the hash of the cookie or library card that

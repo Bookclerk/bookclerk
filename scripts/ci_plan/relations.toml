@@ -303,6 +303,17 @@ paths = [
     "fuzz/oracles/guest_read_relay.rs",
 ]
 
+# The local access and local identity oracles are shared by their fuzz targets
+# and the bookclerk-secrets replay tests through `#[path]`.
+[[test_input]]
+package = "bookclerk-secrets"
+paths = [
+    "fuzz/corpus/local_access/**",
+    "fuzz/oracles/local_access.rs",
+    "fuzz/corpus/local_identity/**",
+    "fuzz/oracles/local_identity.rs",
+]
+
 # The guest SQL authorizer oracle is shared by the fuzz target and the
 # bookclerk-library replay test through `#[path]`.
 [[test_input]]
@@ -1257,6 +1268,8 @@ reason = "PluginSession::spawn_with launches bookclerk-jail; the native_gateway 
 [[test_input]]
 package = "bookclerk-player-api"
 paths = [
+    "fuzz/corpus/access_token/**",
+    "fuzz/oracles/access_token.rs",
     "fuzz/corpus/player_request/**",
     "fuzz/oracles/player_request.rs",
     "fuzz/corpus/player_socket/**",

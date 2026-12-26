@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::commands::daemon_cmd::{daemon_agent, daemon_base_url, operator_bearer};
+use crate::daemon_identity::with_operator_token;
 
 /// The media type of a `PATCH` body.
 const OFFSET_STREAM: &str = "application/offset+octet-stream";
@@ -373,7 +374,14 @@ fn send_file(
             .header("Content-Type", OFFSET_STREAM)
             .header("Upload-Offset", offset.to_string());
         if let Some(token) = token {
-            request = request.header("Authorization", format!("Bearer {token}"));
+            request = match with_operator_token(request, token) {
+                Ok(request) => request,
+                // The daemon may be restarting: try again.
+                Err(err) => {
+                    last_error = Some(anyhow::anyhow!("{}: {err}", file.upload_path));
+                    continue;
+                }
+            };
         }
         match request.send(ureq::SendBody::from_reader(&mut handle)) {
             Ok(mut response) if response.status().is_success() => {
@@ -435,7 +443,7 @@ pub(crate) fn post_json(url: &str, token: Option<&str>, body: &Value) -> anyhow:
         .build()
         .header("Content-Type", "application/json");
     if let Some(token) = token {
-        request = request.header("Authorization", format!("Bearer {token}"));
+        request = with_operator_token(request, token)?;
     }
     let mut response = request
         .send_json(body)
@@ -457,7 +465,7 @@ pub(crate) fn get_json(url: &str, token: Option<&str>) -> anyhow::Result<Value> 
         .http_status_as_error(false)
         .build();
     if let Some(token) = token {
-        request = request.header("Authorization", format!("Bearer {token}"));
+        request = with_operator_token(request, token)?;
     }
     let mut response = request
         .call()

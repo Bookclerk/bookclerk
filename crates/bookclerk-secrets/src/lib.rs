@@ -11,6 +11,8 @@
 //!   `bookclerk-keystore`.
 //! - [`key_purpose`]: the key each use derives from the DEK, so sealing,
 //!   claim sessions and unsubscribe links never share one.
+//! - [`local_access`]: who counts as being on this computer, and who may
+//!   take a recovery copy of the DEK.
 //! - [`master_key_recovery`]: the recorded answer about a recovery copy.
 //! - [`sealed_for`]: the one place a sealed value belongs, authenticated
 //!   with it so a copy elsewhere does not open.
@@ -40,6 +42,8 @@
 pub mod database_credential;
 pub mod error;
 pub mod key_purpose;
+pub mod local_access;
+pub mod local_identity;
 pub mod master_key;
 pub mod master_key_recovery;
 pub mod password;

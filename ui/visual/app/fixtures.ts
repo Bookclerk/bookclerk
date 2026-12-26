@@ -2495,6 +2495,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         recovery_copy: "saved",
         recorded_at: ago(90 * DAY),
         needs_recovery_copy: false,
+        recovery_copy_needs: "nothing",
       },
     }),
     "GET /api/users": () => ({ json: { users: USERS } }),
@@ -3702,6 +3703,7 @@ export const SCENARIOS = {
         recovery_copy: "skipped",
         recorded_at: ago(2 * DAY),
         needs_recovery_copy: true,
+        recovery_copy_needs: "nothing",
       },
     }),
     "GET /api/diagnostics/reports": () => ({

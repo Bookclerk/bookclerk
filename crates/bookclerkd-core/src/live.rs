@@ -160,8 +160,9 @@ fn single(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
 }
 
 /// True when the request's `Origin` is exactly the origin this socket
-/// serves: `public_origin` when configured, else `http://<Host>` for a
-/// loopback `Host` and no forwarding headers.
+/// serves: `public_origin` when configured, or, when that is unset or itself a
+/// loopback address, `http://<Host>` for a loopback `Host` and no forwarding
+/// headers.
 #[must_use]
 pub fn origin_allowed(headers: &HeaderMap, public_origin: Option<&str>) -> bool {
     let Some(origin) = single(headers, header::ORIGIN) else {
@@ -169,8 +170,11 @@ pub fn origin_allowed(headers: &HeaderMap, public_origin: Option<&str>) -> bool 
     };
     if let Some(configured) = crate::origin::configured_public_origin(public_origin) {
         // Browsers send the serialized origin; anything else is not it.
-        return bookclerk_node_proto::canonical_origin(&configured)
+        let exact = bookclerk_node_proto::canonical_origin(&configured)
             .is_some_and(|expected| origin.eq_ignore_ascii_case(&expected));
+        if exact || !crate::origin::serves_loopback_only(public_origin) {
+            return exact;
+        }
     }
     let forwarded = headers.keys().any(|name| {
         let n = name.as_str();

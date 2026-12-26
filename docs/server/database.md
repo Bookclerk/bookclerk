@@ -838,13 +838,22 @@ The operator can also save a recovery copy from the web app:
   safety shows a reminder with the same form, for the desktop window and
   for a server with `key_store = "keychain"` or `"systemd-creds"`. An Owner sees the
   reminder in Your account, with a pointer to **Operator access**.
+- **Being signed in as the operator isn't enough to get the key.** The
+  daemon makes a copy only on the computer that holds the key: in the
+  desktop window, or in a browser there that opens Bookclerk at
+  `localhost`. Where `config.toml` names a reverse proxy
+  (`daemon.trusted_proxies` or a public origin), no browser counts, since a
+  proxy on that computer can pass for one. Then, and from anywhere else,
+  Settings shows the `master-key export` command to run on that computer. A key wrapped
+  with the auth password can be copied from anywhere, but only by sending
+  that password as well; wrong ones are throttled like sign-ins.
 - **The answer is per key.** It is kept in `master-key-recovery.json`
   beside `master.key`, with the key's fingerprint, so a restored or
   replaced key asks again. The file holds no secret.
 
 The routes behind it: `GET /api/config/master-key` (the operator or an
 Owner) reads the status; `POST /api/config/master-key/recovery-copy` (the
-password goes in the body) and `PUT
+passwords go in the body) and `PUT
 /api/config/master-key/recovery-copy/state` are the operator's. See the
 [Web API](api/README.md) reference.
 
@@ -861,7 +870,7 @@ can't be stored in it:
 - `BOOKCLERK_DATABASE_POSTGRES_URL` (or `database.credential` and the key
   store it points into, on a shared branch), the database connection;
 - `BOOKCLERK_OPERATOR_TOKEN`, an optional override for the durable
-  operator API token (otherwise it is sealed in `encrypted_secrets`; see
+  operator API token, at least 32 characters (otherwise it is sealed in `encrypted_secrets`; see
   `bookclerk daemon token`);
 - `config.toml` itself, which stays on disk.
 

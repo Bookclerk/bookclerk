@@ -69,7 +69,7 @@ libc = "0.2"
 bookclerk-plugin-abi = { workspace = true, features = ["host"] }
 chrono.workspace = true
 # The webhook_request oracle checks Ed25519 against a second implementation.
-aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+aws-lc-rs.workspace = true
 bookclerk-sandbox.workspace = true
 # The egress_relay_head oracle checks heads against an independent parser.
 httparse = "1"
