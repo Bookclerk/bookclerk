@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "vitest";
 import type { Env } from "./env.ts";
 import { createD1 } from "./test-support/d1.ts";
+import { linkBySignature, matchClosedBySignature } from "./dashboard/db.ts";
 import { admit, PENDING_BATCH } from "./ingest-queue.ts";
 import { reportIdOf } from "./dashboard/report-ids.ts";
 import { markDeleted, storeAccess } from "./report-access.ts";
@@ -564,6 +565,135 @@ describe("GET /report?unfiled=1 against closed issues", () => {
       (await pull(next)).reports.map((r) => r.regression_of?.issue),
       [412],
     );
+  });
+});
+
+describe("GET /report?unfiled=1 against issues closed as duplicates", () => {
+  const OLD = "11111111-1111-4111-8111-111111111111";
+  const NEW = "22222222-2222-4222-8222-222222222222";
+
+  /**
+   * A database where a filed report of #1220 shares its signature with a
+   * fresh report of `version`, and #1220 is closed as a duplicate of the
+   * next issue given, that one of the one after it, and so on.
+   */
+  async function setup(
+    version: string,
+    issues: { number: number; state: string; duplicateOf?: number; kind?: string }[],
+  ): Promise<D1Database> {
+    const db = createD1();
+    for (const i of issues)
+      await db
+        .prepare(
+          "INSERT INTO issues (number, title, state, kind, created_at, updated_at, duplicate_of) VALUES (?, 'Slow', ?, ?, 1, 2, ?)",
+        )
+        .bind(i.number, i.state, i.kind ?? "triage", i.duplicateOf ?? null)
+        .run();
+    await db
+      .prepare(
+        "INSERT INTO report_issue (report_id, issue_number, source) VALUES (?, 1220, 'filed')",
+      )
+      .bind(OLD)
+      .run();
+    for (const [id, v] of [
+      [OLD, "0.1.0"],
+      [NEW, version],
+    ] as const)
+      await db
+        .prepare(
+          "INSERT INTO reports (report_id, object_key, received_at, version, signature) VALUES (?, ?, 1, ?, 'sig')",
+        )
+        .bind(id, `diagnostics/${v}/${id}.json`, v)
+        .run();
+    return db;
+  }
+
+  it("links a report to the open issue at the end of the duplicates", async () => {
+    const one = await setup("0.1.0", [
+      { number: 1220, state: "closed", duplicateOf: 1616 },
+      { number: 1616, state: "open" },
+    ]);
+    assert.deepEqual([...(await linkBySignature(one, [NEW], 5))], [[NEW, 1616]]);
+    assert.deepEqual(
+      await one
+        .prepare("SELECT issue_number, source FROM report_issue WHERE report_id = ?")
+        .bind(NEW)
+        .all()
+        .then((r) => r.results),
+      [{ issue_number: 1616, source: "signature" }],
+    );
+    const chain = await setup("0.1.0", [
+      { number: 1220, state: "closed", duplicateOf: 1518 },
+      { number: 1518, state: "closed", duplicateOf: 1616 },
+      { number: 1616, state: "open" },
+    ]);
+    assert.deepEqual([...(await linkBySignature(chain, [NEW], 5))], [[NEW, 1616]]);
+  });
+
+  it("keeps the version line and a member's exclusion from the open issue", async () => {
+    const issues = [
+      { number: 1220, state: "closed", duplicateOf: 1616 },
+      { number: 1616, state: "open" },
+    ];
+    const line = await setup("0.2.0", issues);
+    assert.equal((await linkBySignature(line, [NEW], 5)).size, 0);
+    const excluded = await setup("0.1.0", issues);
+    await excluded
+      .prepare(
+        "INSERT INTO report_issue (report_id, issue_number, source) VALUES (?, 1616, 'excluded')",
+      )
+      .bind(NEW)
+      .run();
+    assert.equal((await linkBySignature(excluded, [NEW], 5)).size, 0);
+    assert.equal(
+      (await matchClosedBySignature(excluded, [NEW], 5)).linked.size,
+      0,
+      "nor does the closed duplicate take it",
+    );
+  });
+
+  it("stays with a reopened issue, whatever it duplicated before", async () => {
+    const db = await setup("0.1.0", [
+      { number: 1220, state: "open", duplicateOf: 1616 },
+      { number: 1616, state: "open" },
+    ]);
+    assert.deepEqual([...(await linkBySignature(db, [NEW], 5))], [[NEW, 1220]]);
+  });
+
+  it("goes back to the fixed issue a closed one duplicates", async () => {
+    const issues = [
+      { number: 1220, state: "closed", duplicateOf: 1616 },
+      { number: 1616, state: "closed" },
+    ];
+    const fix =
+      "INSERT INTO issue_fix (issue_number, recorded_at, source, fixed_in, recorded_by) VALUES (1616, 3, 'release', '0.1.2', 'sync')";
+    const later = await setup("0.1.3", issues);
+    await later.prepare(fix).run();
+    assert.equal((await linkBySignature(later, [NEW], 5)).size, 0);
+    const back = await matchClosedBySignature(later, [NEW], 5);
+    assert.equal(back.regressions.get(NEW)?.issue, 1616);
+    assert.equal(back.linked.size, 0);
+    const older = await setup("0.1.1", issues);
+    await older.prepare(fix).run();
+    assert.deepEqual([...(await matchClosedBySignature(older, [NEW], 5)).linked], [[NEW, 1616]]);
+  });
+
+  it("stays with the closed issue when the other is unknown, the holding issue or a loop", async () => {
+    for (const issues of [
+      [{ number: 1220, state: "closed", duplicateOf: 99 }],
+      [
+        { number: 1220, state: "closed", duplicateOf: 1616 },
+        { number: 1616, state: "open", kind: "fallback" },
+      ],
+      [
+        { number: 1220, state: "closed", duplicateOf: 1616 },
+        { number: 1616, state: "closed", duplicateOf: 1220 },
+      ],
+    ]) {
+      const db = await setup("0.1.0", issues);
+      assert.equal((await linkBySignature(db, [NEW], 5)).size, 0);
+      assert.deepEqual([...(await matchClosedBySignature(db, [NEW], 5)).linked], [[NEW, 1220]]);
+    }
   });
 });
 

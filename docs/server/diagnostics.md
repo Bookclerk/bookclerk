@@ -782,6 +782,13 @@ bound, the collector checks each report against its
     bug or won't fix, or an earlier regression issue a member closed)
     takes the report quietly instead, so a closed judgment isn't reopened
     by a new issue each time.
+- **Same failure as an issue closed as a duplicate.** The issue it
+  duplicates stands in for it in both rules above, and that one's own
+  duplicate in turn. So the report joins the open issue where the work
+  goes on. When the other issue lacks the `diagnostics` label or is the
+  holding issue, the closed one keeps the report. See
+  [Issue sync](#issue-sync) for how the collector learns
+  which issue that is.
 
 A `force_full` run turns the linking off and re-triages everything. The
 pull log prints every count (`linked`, `regressions`).
@@ -1374,6 +1381,11 @@ Every 30 minutes a cron syncs the issues:
    an issue filed before it, the `### Report IDs` list).
 3. It asks GraphQL for the pull requests that close or reference each
    issue (the newest 50 cross-references).
+4. In the same call it reads which issue one closed as a duplicate
+   duplicates. That is GitHub's own duplicate link when there is one.
+   Otherwise it is the issue named by "duplicate of #n" in the newest such
+   comment by whoever closed it (among the last 20 comments; a comment
+   naming two issues counts for neither).
 
 A run covers up to 100 issues: changed issues first, then the rest in
 turn, least recently checked first, so every issue is rechecked. An issue
