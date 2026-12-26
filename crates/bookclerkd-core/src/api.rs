@@ -307,6 +307,7 @@ pub fn signs_in(method: &axum::http::Method, path: &str) -> bool {
             path,
             "/api/auth/password"
                 | "/api/auth/totp/login"
+                | "/api/auth/passkeys/login/begin"
                 | "/api/auth/passkeys/login/finish"
                 | "/api/auth/password-reset/finish"
                 | "/api/portal/redeem"

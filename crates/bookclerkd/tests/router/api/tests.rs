@@ -87,6 +87,7 @@ async fn a_dropped_sign_in_still_finishes() {
 
     for (path, finishes) in [
         ("/api/auth/password", true),
+        ("/api/auth/passkeys/login/begin", true),
         ("/api/portal/redeem", true),
         ("/player/login", true),
         ("/api/auth/recovery-codes", false),
