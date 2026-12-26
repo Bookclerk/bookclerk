@@ -1520,11 +1520,14 @@ pub async fn post_branch_consent(
             return consent_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "try again");
         }
     }
+    // The time step of the authenticator code this approval used up.
+    let mut code_step = None;
     if connection == ConnectionType::SharedBranch {
-        if let Err(refused) =
-            check_shared_branch_consent(&state, &parts.headers, &user, &params, body.step_up).await
+        match check_shared_branch_consent(&state, &parts.headers, &user, &params, body.step_up)
+            .await
         {
-            return refused;
+            Ok(time_step) => code_step = time_step,
+            Err(refused) => return refused,
         }
     }
     let code = {
@@ -1558,6 +1561,12 @@ pub async fn post_branch_consent(
         .await
     {
         tracing::warn!(error = %err, "branch consent could not store its code");
+        // Nobody was given the code, so nothing was approved even if the
+        // write went through: the same second factor may try again.
+        if let Some(time_step) = code_step {
+            let auth = state.auth_snapshot().await;
+            auth.release_code_step(user.id, time_step).await;
+        }
         return consent_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "try again");
     }
     let detail = json!({
@@ -1596,13 +1605,18 @@ pub async fn post_branch_consent(
 /// shared, and a fresh second factor verifies now (TOTP, or a passkey
 /// assertion with user verification). An Owner with neither factor is
 /// refused with how to set one up.
+///
+/// # Returns
+///
+/// The time step of the authenticator code it used up, to release if the
+/// approval cannot be completed; `None` for a passkey.
 async fn check_shared_branch_consent(
     state: &Arc<AppState>,
     headers: &HeaderMap,
     user: &bookclerk_library::UserRecord,
     params: &BranchAuthorizeParams,
     step_up: Option<StepUp>,
-) -> Result<(), Response> {
+) -> Result<Option<u64>, Response> {
     let library = state.library_snapshot().await;
     let refuse = |status: StatusCode, error: &str, detail: &str| {
         let audit = json!({ "reason": error }).to_string();
@@ -1657,6 +1671,7 @@ async fn check_shared_branch_consent(
             "too many wrong codes; wait a few minutes",
         ));
     }
+    let mut code_step = None;
     let verified = match step_up {
         None => {
             return Err(consent_error(
@@ -1674,7 +1689,10 @@ async fn check_shared_branch_consent(
                 })?;
             match time_step {
                 // A code someone saw used elsewhere confirms nothing.
-                Some(time_step) => auth.use_code_step(user.id, time_step).await,
+                Some(time_step) => {
+                    code_step = Some(time_step);
+                    auth.use_code_step(user.id, time_step).await
+                }
                 None => false,
             }
         }
@@ -1702,7 +1720,7 @@ async fn check_shared_branch_consent(
         .await);
     }
     auth.clear_login_failures(&throttle_key).await;
-    Ok(())
+    Ok(code_step)
 }
 
 /// `POST /api/auth/branch-consent/step-up`: starts a passkey step-up for a

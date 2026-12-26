@@ -113,7 +113,10 @@ show who has an account. A disabled account is told so only after its right
 password.
 
 A code already used to sign in, to reset a password or to approve a shared
-branch is refused; wait for the app to show the next one.
+branch is refused; wait for the app to show the next one. Each host
+remembers used codes in memory, so for as long as a code is valid (about a
+minute) another host of the same library, or this one after a restart, still
+takes it.
 
 ### Too many failed sign-ins
 
@@ -123,8 +126,8 @@ nothing.
 
 | Count | Covers | Lockout |
 | --- | --- | --- |
-| Per client | Every attempt from one address: passwords, authenticator codes, password-reset links, integration sign-ins. Claim tickets and player passwords each have a count of their own | `login_lockout_secs` (60 seconds) after `login_max_failures` (5) misses |
-| Per account | Every attempt at one account, from any address, apart for its password by login name, its password by email address, its authenticator code and the code on a reset link | The same at first. It doubles each time another `login_max_failures` misses are reached, up to an hour |
+| Per client | Every attempt from one address: passwords, authenticator codes, passkeys, integration sign-ins. Password-reset links, claim tickets and player passwords each have a count of their own | `login_lockout_secs` (60 seconds) after `login_max_failures` (5) misses |
+| Per account | Every attempt at one account, from any address, apart for its password by login name, its password by email address, its authenticator code and the code on a reset link | The same at first. It doubles each time another `login_max_failures` misses are reached, up to an hour (or `login_lockout_secs`, if that is longer) |
 
 - **A client** is an IPv4 address, or the `/64` network of an IPv6 address.
   Behind a proxy, list it in `daemon.trusted_proxies` (see
@@ -136,13 +139,15 @@ nothing.
   or from a reset link, also ends its lockouts.
 - **Your own devices keep working.** A client that completed a sign-in to
   the account in the last 30 days has a count of its own, so strangers who
-  guess at your account do not lock you out there.
+  guess at your account do not lock you out there. Each account remembers
+  its 32 most recent clients.
 - **Other ways in.** Passkeys, single sign-on and a password-reset link
   still work while an account's password is locked.
 - **Names nobody has** are counted and locked like real ones, so a lockout
   does not show who has an account.
-- Each account lockout is written to the security audit log as
+- Each lockout of a library account is written to the security audit log as
   `sign_in_locked`, with the account, the step and how long it lasts.
+  Lockouts of names nobody has and of integration accounts are not.
 - Counts are kept in memory by each host. A restart clears them.
 
 Set both numbers in `[daemon.auth]`.

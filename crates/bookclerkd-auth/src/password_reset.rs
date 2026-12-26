@@ -720,15 +720,16 @@ pub async fn post_password_reset_finish(
             )
         }
     }
-    // A fault from here on leaves the code usable for another try.
-    let failed = || async {
+    // Leaves the code usable for another try, once it is certain that the
+    // password was not set with it.
+    let release_code = || async {
         if let Some(time_step) = code_step {
             auth.release_code_step(user.id, time_step).await;
         }
-        unavailable()
     };
     let Ok(hash) = hash_new_password(&finish.password).await else {
-        return failed().await;
+        release_code().await;
+        return unavailable();
     };
     // One atomic write sets the password, signs every session out and
     // spends the link, and repeats the factor check: a factor enrolled
@@ -740,10 +741,19 @@ pub async fn post_password_reset_finish(
     {
         Ok(Some(done)) => done.revoked_sessions,
         Ok(None) => {
+            release_code().await;
             let _ = auth.record_login_failure(&key).await;
             return invalid_link();
         }
-        Err(_) => return failed().await,
+        // The password may be set all the same, and the code used for it.
+        Err(
+            bookclerk_library::LibraryError::Unavailable(_)
+            | bookclerk_library::LibraryError::OutcomeUnknown { .. },
+        ) => return unavailable(),
+        Err(_) => {
+            release_code().await;
+            return unavailable();
+        }
     };
     auth.clear_account_lockouts(user.id).await;
     if let Some(address) = user.email.as_deref() {

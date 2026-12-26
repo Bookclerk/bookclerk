@@ -28,7 +28,9 @@ use tokio::sync::Mutex;
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use crate::account_throttle::{AccountAttempt, AccountThrottle, Limits, SignInAccount, SignInStep};
+use crate::account_throttle::{
+    AccountAttempt, AccountThrottle, CountRun, Limits, SignInAccount, SignInStep,
+};
 use crate::api::AppState;
 
 /// HttpOnly cookie name for the operator session id (hashed before persist).
@@ -96,12 +98,36 @@ fn ip_in_prefix(ip: IpAddr, base: IpAddr, prefix: u8) -> bool {
 #[derive(Debug)]
 /// Per-client failure window used to lock out brute-force operator and password logins.
 struct LoginThrottleBucket {
+    /// Which run of the count this is; a new window starts a new one.
+    run: CountRun,
     /// Failed attempts in the current window (saturates; lockout at `login_max_failures`).
     failures: u32,
     /// Monotonic start of the current failure window.
     window_start: Instant,
     /// When set, further logins from this client are refused until this instant.
     locked_until: Option<Instant>,
+}
+
+/// An attempt [`OperatorAuthState::begin_login_attempt`] let through. It is
+/// already counted as a failure: withdraw it, or leave it counted.
+#[derive(Debug)]
+#[must_use = "an attempt stays counted as a failure until it is withdrawn"]
+pub struct ClientAttempt {
+    /// The throttle bucket it was counted in.
+    key: String,
+    /// The run of that bucket's count it was added to.
+    run: CountRun,
+    /// The lockout it started, when it reached the cap.
+    lockout: Option<Duration>,
+}
+
+impl ClientAttempt {
+    /// The lockout this attempt starts unless it is withdrawn; `None` below
+    /// the cap.
+    #[must_use]
+    pub const fn lockout(&self) -> Option<Duration> {
+        self.lockout
+    }
 }
 
 #[derive(Debug)]
@@ -207,35 +233,41 @@ impl OperatorAuthState {
     pub async fn record_login_failure(&self, client_key: &str) -> Option<Duration> {
         let mut map = self.login_attempts.lock().await;
         prune_login_attempts(&mut map, self.login_window, self.login_lockout);
-        self.count_failure(&mut map, client_key)
+        self.count_failure(&mut map, client_key).lockout
     }
 
-    /// Adds a failure to `key`'s bucket; answers the lockout when the cap is
-    /// hit.
+    /// Adds a failure to `key`'s bucket; answers it with the lockout when
+    /// the cap is hit.
     fn count_failure(
         &self,
         map: &mut HashMap<String, LoginThrottleBucket>,
         key: &str,
-    ) -> Option<Duration> {
+    ) -> ClientAttempt {
         let now = Instant::now();
         let bucket = map
             .entry(key.to_string())
             .or_insert_with(|| LoginThrottleBucket {
+                run: CountRun::next(),
                 failures: 0,
                 window_start: now,
                 locked_until: None,
             });
         if bucket.window_start.elapsed() >= self.login_window {
+            bucket.run = CountRun::next();
             bucket.failures = 0;
             bucket.window_start = now;
             bucket.locked_until = None;
         }
         bucket.failures = bucket.failures.saturating_add(1);
-        if bucket.failures >= self.login_max_failures {
-            bucket.locked_until = Some(now + self.login_lockout);
-            return Some(self.login_lockout);
+        let lockout = (bucket.failures >= self.login_max_failures).then_some(self.login_lockout);
+        if let Some(lockout) = lockout {
+            bucket.locked_until = Some(now + lockout);
         }
-        None
+        ClientAttempt {
+            key: key.to_string(),
+            run: bucket.run,
+            lockout,
+        }
     }
 
     /// Counts an attempt as a failure before it is verified, so attempts
@@ -248,14 +280,13 @@ impl OperatorAuthState {
     ///
     /// # Returns
     ///
-    /// The lockout this attempt starts unless it is withdrawn; `None` below
-    /// the cap.
+    /// The counted attempt.
     ///
     /// # Errors
     ///
     /// Returns the time left while the bucket is locked; the attempt is not
     /// counted then and must not be verified.
-    pub async fn begin_login_attempt(&self, key: &str) -> Result<Option<Duration>, Duration> {
+    pub async fn begin_login_attempt(&self, key: &str) -> Result<ClientAttempt, Duration> {
         let mut map = self.login_attempts.lock().await;
         prune_login_attempts(&mut map, self.login_window, self.login_lockout);
         if let Some(retry_after) = locked_for(&mut map, key) {
@@ -265,10 +296,14 @@ impl OperatorAuthState {
     }
 
     /// Takes back one attempt counted by [`Self::begin_login_attempt`]; the
-    /// bucket's other failures stay.
-    pub async fn withdraw_login_attempt(&self, key: &str) {
+    /// bucket's other failures stay. Does nothing once the count it was in is
+    /// over.
+    pub async fn withdraw_login_attempt(&self, attempt: &ClientAttempt) {
         let mut map = self.login_attempts.lock().await;
-        let Some(bucket) = map.get_mut(key) else {
+        let Some(bucket) = map
+            .get_mut(&attempt.key)
+            .filter(|bucket| bucket.run == attempt.run)
+        else {
             return;
         };
         bucket.failures = bucket.failures.saturating_sub(1);
@@ -276,7 +311,7 @@ impl OperatorAuthState {
             bucket.locked_until = None;
         }
         if bucket.failures == 0 {
-            map.remove(key);
+            map.remove(&attempt.key);
         }
     }
 
@@ -2278,6 +2313,7 @@ fn locked_for(map: &mut HashMap<String, LoginThrottleBucket>, key: &str) -> Opti
     if now < until {
         return Some((until - now).max(Duration::from_secs(1)));
     }
+    bucket.run = CountRun::next();
     bucket.failures = 0;
     bucket.locked_until = None;
     bucket.window_start = now;

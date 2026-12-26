@@ -281,6 +281,35 @@ async fn an_owner_with_a_fresh_second_factor_lets_a_shared_branch_join_with_a_se
     }
 }
 
+/// An approval that could not be stored did not use the second factor up.
+#[tokio::test]
+async fn a_failed_approval_leaves_the_authenticator_code_usable() {
+    use sea_orm::ConnectionTrait as _;
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let (state, store) = super::super::tests::test_state_with(&files, POSTGRES_CONFIG).await;
+    let (owner, secret) = owner_with_totp(&store).await;
+    let app = routes(&state, UserCaller::User { user_id: owner }, LOOPBACK);
+    let v = verifier('f');
+    let step_up = totp(&secret);
+    let rename = |from: &str, to: &str| format!("ALTER TABLE {from} RENAME TO {to}");
+    store
+        .db()
+        .execute_unprepared(&rename("oidc_auth_codes", "oidc_auth_codes_gone"))
+        .await
+        .unwrap();
+    let (status, answer) =
+        consent(&app, &v, true, Some("shared_branch"), Some(step_up.clone())).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    store
+        .db()
+        .execute_unprepared(&rename("oidc_auth_codes_gone", "oidc_auth_codes"))
+        .await
+        .unwrap();
+    let (status, answer) = consent(&app, &v, true, Some("shared_branch"), Some(step_up)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}
+
 #[tokio::test]
 async fn a_code_is_bound_to_the_connection_type_chosen_at_consent() {
     let _dek = crate::auth::tests::process_dek_lock().await;

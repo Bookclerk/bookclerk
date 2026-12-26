@@ -38,6 +38,12 @@ const SESSION_COOKIE: &str = "bookclerk_portal_session";
 /// What the library says of a ticket that does not redeem.
 const CLAIM_REFUSED: &str = "claim ticket invalid, expired, or already redeemed";
 
+/// Longest the portal waits for an integration to check a username and
+/// password, a cold start of its plugin included. The daemon's API deadline
+/// for the route is longer, so a slow answer is told as an outage and does
+/// not count as a wrong password.
+pub const INTEGRATION_SIGN_IN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Drop the next N successful redeem HTTP responses after the DB commit.
 ///
 /// Production stays at 0. Tests inject a committed-but-lost first reply so the
@@ -220,8 +226,59 @@ async fn redeem(
     request: Parts,
     Json(body): Json<RedeemBody>,
 ) -> Result<Response, PortalError> {
-    let headers = &request.headers;
     let nonce = parse_claim_redeem_nonce(&body.nonce).map_err(PortalError::from)?;
+    let attempt = state
+        .sign_in_gate
+        .begin(&request, PortalAttempt::Claim)
+        .await
+        .map_err(PortalError::too_many)?;
+    let (outcome, answer) = match redeem_counted(&state, &request.headers, &body, nonce).await {
+        Ok(res) => (AttemptOutcome::Succeeded, Ok(res)),
+        Err(RedeemError::Ticket(err)) => (
+            ticket_outcome(&err),
+            Err(PortalError::before_sign_in("claim redeem", err)),
+        ),
+        // The ticket was good; what else was sent, or a fault, stopped it.
+        Err(RedeemError::Other(err)) => (AttemptOutcome::NotChecked, Err(err)),
+    };
+    attempt.settle(outcome).await;
+    answer
+}
+
+/// Why [`redeem_counted`] signed nobody in.
+enum RedeemError {
+    /// Checking or redeeming the ticket failed.
+    Ticket(IntegrationError),
+    /// Something else did, such as a missing first password.
+    Other(PortalError),
+}
+
+impl From<PortalError> for RedeemError {
+    fn from(err: PortalError) -> Self {
+        Self::Other(err)
+    }
+}
+
+/// [`redeem`] once the attempt is counted for the client.
+///
+/// # Arguments
+///
+/// * `state` - Shared portal state.
+/// * `headers` - The request's headers.
+/// * `body` - The ticket and the first password, when there is one.
+/// * `nonce` - The body's nonce, checked for its form.
+///
+/// # Errors
+///
+/// [`RedeemError::Ticket`] when the ticket does not redeem, with this nonce
+/// if it was redeemed before, or the library fails while it is checked;
+/// [`RedeemError::Other`] for the rest.
+async fn redeem_counted(
+    state: &PortalState,
+    headers: &HeaderMap,
+    body: &RedeemBody,
+    nonce: &str,
+) -> Result<Response, RedeemError> {
     let library = state.library_snapshot().await;
     let ua = headers
         .get(header::USER_AGENT)
@@ -231,21 +288,9 @@ async fn redeem(
     // Peek first so a missing/too-short invite password does not burn the ticket.
     // Already-redeemed tickets are allowed through so a lost HTTP reply can
     // recover the committed receipt; unredeemed expired tickets still fail.
-    let attempt = state
-        .sign_in_gate
-        .begin(&request, PortalAttempt::Claim)
+    let inspected = inspect_claim_ticket(&library, raw_ticket)
         .await
-        .map_err(PortalError::too_many)?;
-    let inspected = match inspect_claim_ticket(&library, raw_ticket).await {
-        Ok(inspected) => {
-            attempt.settle(AttemptOutcome::Succeeded).await;
-            inspected
-        }
-        Err(err) => {
-            attempt.settle(refusal_or_fault(&err)).await;
-            return Err(PortalError::before_sign_in("claim redeem", err));
-        }
-    };
+        .map_err(RedeemError::Ticket)?;
     let identity = &inspected.identity;
     if identity.provider != "local"
         && state
@@ -258,7 +303,8 @@ async fn redeem(
         return Err(PortalError::bad(format!(
             "integration `{}` is not deployed on this host",
             identity.provider
-        )));
+        ))
+        .into());
     }
 
     let password_plain = body
@@ -279,7 +325,7 @@ async fn redeem(
                     PortalError::bad("password required — set a password to finish claim login")
                 })?;
                 if password.len() < 8 {
-                    return Err(PortalError::bad("password must be at least 8 characters"));
+                    return Err(PortalError::bad("password must be at least 8 characters").into());
                 }
                 password_hash = Some(
                     hash_new_password(password)
@@ -312,7 +358,7 @@ async fn redeem(
         password_fingerprint.as_deref(),
     )
     .await
-    .map_err(|err| PortalError::before_sign_in("claim redeem", err))?;
+    .map_err(RedeemError::Ticket)?;
 
     // `try_update` is 1.95+ and does not compile on the 1.94 MSRV. `fetch_update`
     // is slated for deprecation (1.99); the allow keeps `-D warnings` green once
@@ -326,7 +372,8 @@ async fn redeem(
     if lose_response {
         return Err(PortalError::unavailable(
             "database temporarily unavailable — retry the same redeem",
-        ));
+        )
+        .into());
     }
 
     info!(
@@ -334,7 +381,7 @@ async fn redeem(
         provider = %identity.provider,
         "claim ticket redeemed"
     );
-    Ok(session_response(session, &state).await)
+    Ok(session_response(session, state).await)
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -413,10 +460,7 @@ async fn login_integration(
         )
         .await
         .map_err(PortalError::too_many)?;
-    let user = match integration
-        .authenticate_user(username, &body.password)
-        .await
-    {
+    let user = match authenticate_in_time(integration.as_ref(), username, &body.password).await {
         Ok(user) => {
             attempt.settle(AttemptOutcome::Succeeded).await;
             user
@@ -2133,6 +2177,42 @@ pub(super) async fn read_json_body(
     axum::body::to_bytes(body, max)
         .await
         .map_err(|_| PortalError::too_large(max))
+}
+
+/// Has `integration` check a username and password, for at most
+/// [`INTEGRATION_SIGN_IN_TIMEOUT`].
+///
+/// # Errors
+///
+/// The integration's error, or [`IntegrationError::Unavailable`] when it did
+/// not answer in time.
+async fn authenticate_in_time(
+    integration: &dyn crate::Integration,
+    username: &str,
+    password: &str,
+) -> crate::Result<ExternalUser> {
+    let asked = integration.authenticate_user(username, password);
+    tokio::time::timeout(INTEGRATION_SIGN_IN_TIMEOUT, asked)
+        .await
+        .unwrap_or_else(|_| {
+            Err(IntegrationError::Unavailable(format!(
+                "no answer within {} seconds",
+                INTEGRATION_SIGN_IN_TIMEOUT.as_secs()
+            )))
+        })
+}
+
+/// How a claim ticket that did not redeem counts. The library's own refusal,
+/// such as another nonce for a ticket already redeemed, is no fault of it.
+fn ticket_outcome(err: &IntegrationError) -> AttemptOutcome {
+    match err {
+        IntegrationError::Library(bookclerk_library::LibraryError::Other(detail))
+            if detail.to_string() == CLAIM_REFUSED =>
+        {
+            AttemptOutcome::Refused
+        }
+        other => refusal_or_fault(other),
+    }
 }
 
 /// How a failed check counts: a refusal, unless what checks it failed or

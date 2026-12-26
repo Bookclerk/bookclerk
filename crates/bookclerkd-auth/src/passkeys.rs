@@ -717,9 +717,12 @@ pub async fn login_begin(
     Json(body): Json<LoginBegin>,
 ) -> Result<Response, StatusCode> {
     let auth = state.auth_snapshot().await;
-    if let Err(retry_after) = auth.begin_login_attempt(&client_key).await {
-        return Ok(crate::auth::too_many_requests(retry_after));
-    }
+    let attempt = match auth.begin_login_attempt(&client_key).await {
+        Ok(attempt) => attempt,
+        Err(retry_after) => {
+            return Ok(crate::auth::too_many_requests(retry_after));
+        }
+    };
     let begun = match body.login {
         Some(login) => begin_named_login(&state, &headers, &login).await,
         None => begin_unnamed_login(&state, &headers).await,
@@ -727,11 +730,15 @@ pub async fn login_begin(
     match begun {
         Ok(json) => {
             // A challenge proves nothing, so the client's other failures stay.
-            auth.withdraw_login_attempt(&client_key).await;
+            auth.withdraw_login_attempt(&attempt).await;
             Ok(json.into_response())
         }
         Err(StatusCode::UNAUTHORIZED) => Ok(no_passkey_sign_in()),
-        Err(err) => Err(err),
+        Err(err) => {
+            // A fault says nothing about who is asking.
+            auth.withdraw_login_attempt(&attempt).await;
+            Err(err)
+        }
     }
 }
 
@@ -880,14 +887,17 @@ pub async fn login_finish(
     Json(body): Json<AssertionFinish>,
 ) -> Result<Response, StatusCode> {
     let auth = state.auth_snapshot().await;
-    if let Err(retry_after) = auth.begin_login_attempt(&client_key).await {
-        return Ok(crate::auth::too_many_requests(retry_after));
-    }
+    let attempt = match auth.begin_login_attempt(&client_key).await {
+        Ok(attempt) => attempt,
+        Err(retry_after) => {
+            return Ok(crate::auth::too_many_requests(retry_after));
+        }
+    };
     let finished = finish_login(&state, &auth, &client_key, &headers, &body).await;
     // Only this attempt is taken back: one's own passkey says nothing about
     // the client's misses against other accounts.
     if !matches!(&finished, Err(err) if err.is_client_error()) {
-        auth.withdraw_login_attempt(&client_key).await;
+        auth.withdraw_login_attempt(&attempt).await;
     }
     finished
 }

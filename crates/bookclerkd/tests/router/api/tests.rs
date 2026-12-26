@@ -63,6 +63,15 @@ fn clerk_store_routes_outlast_the_library_call() {
     }
 }
 
+/// An integration that answers too late is told as an outage, not cut off:
+/// a sign-in cut off stays counted as a wrong password.
+#[test]
+fn integration_sign_in_outlasts_the_wait_for_the_integration() {
+    let wait = bookclerk_integrations::INTEGRATION_SIGN_IN_TIMEOUT;
+    let budget = super::api_timeout_for_path("/api/portal/login/integration");
+    assert!(budget >= wait + std::time::Duration::from_secs(8));
+}
+
 /// Sample routes outlast the media worker's own limit, and the
 /// title-sample lookup outlasts its store calls.
 #[test]

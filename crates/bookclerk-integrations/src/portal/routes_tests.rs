@@ -1708,3 +1708,53 @@ fn faults_before_sign_in_keep_their_detail_to_the_log() {
         );
     }
 }
+
+/// An integration whose system never answers a sign-in.
+struct Silent;
+
+#[async_trait::async_trait]
+impl crate::Integration for Silent {
+    fn id(&self) -> &str {
+        "silent"
+    }
+
+    async fn start(&self, _ctx: crate::IntegrationContext) -> crate::Result<()> {
+        Ok(())
+    }
+
+    async fn deliver_domain_event(
+        &self,
+        _event: bookclerk_plugin_abi::DomainEvent,
+    ) -> crate::Result<bookclerk_plugin_abi::EventResult> {
+        Ok(bookclerk_plugin_abi::EventResult::Ack)
+    }
+
+    async fn health(&self) -> crate::Result<crate::IntegrationHealth> {
+        Err(crate::error::IntegrationError::message("unused"))
+    }
+
+    async fn authenticate_user(
+        &self,
+        _username: &str,
+        _password: &str,
+    ) -> crate::Result<crate::ExternalUser> {
+        std::future::pending().await
+    }
+}
+
+/// No answer is an outage: it does not count as a wrong password.
+#[tokio::test(start_paused = true)]
+async fn an_integration_that_never_answers_a_sign_in_is_an_outage() {
+    let typed = format!("probe-{}", std::process::id());
+    let err = super::authenticate_in_time(&Silent, "dana", &typed)
+        .await
+        .expect_err("no answer");
+    assert!(
+        matches!(err, crate::error::IntegrationError::Unavailable(_)),
+        "{err:?}"
+    );
+    assert_eq!(
+        super::refusal_or_fault(&err),
+        crate::portal::AttemptOutcome::NotChecked
+    );
+}

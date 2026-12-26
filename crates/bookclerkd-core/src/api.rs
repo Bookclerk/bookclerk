@@ -344,6 +344,11 @@ pub fn api_timeout_for_path(path: &str) -> Duration {
         check if crate::route_budgets::is_deliverability_path(check) => {
             crate::route_budgets::DELIVERABILITY_ROUTE_BUDGET
         }
+        // An integration may have to start its plugin first, and answers
+        // within a limit of its own; the rest is for the database.
+        "/api/portal/login/integration" => {
+            bookclerk_integrations::INTEGRATION_SIGN_IN_TIMEOUT + Duration::from_secs(10)
+        }
         sign_in if sign_in.starts_with(bookclerk_integrations::SIGN_IN_MOUNT) => {
             SIGN_IN_PAGE_BUDGET
         }

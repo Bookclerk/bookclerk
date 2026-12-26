@@ -412,11 +412,9 @@ async fn one_ipv6_network_is_one_client() {
     }
 }
 
-/// Wrong second factors on a password reset link count for the account as
-/// well as the client.
-#[tokio::test]
-async fn reset_second_factor_guesses_lock_the_account() {
-    let (_state, app, library) = phase2_harness("op-throttle-reset").await;
+/// A member with a verified address and an authenticator, with its secret
+/// and the token of a reset link.
+async fn member_resetting(library: &LibraryStore) -> (String, String) {
     let user = library
         .create_user_with_profile(
             UserRole::Member,
@@ -431,7 +429,7 @@ async fn reset_second_factor_guesses_lock_the_account() {
         .verify_user_email_if(user.id, "tia@example.com")
         .await
         .expect("verified"));
-    let secret = enroll_totp(&library, user.id).await;
+    let secret = enroll_totp(library, user.id).await;
     let token = library
         .mint_password_reset(user.id, "tia@example.com", None)
         .await
@@ -439,6 +437,39 @@ async fn reset_second_factor_guesses_lock_the_account() {
         .expect("minted")
         .expose()
         .to_string();
+    (secret, token)
+}
+
+/// A reset the database refused did not use the code up.
+#[tokio::test]
+async fn a_failed_reset_leaves_the_code_usable() {
+    use sea_orm::ConnectionTrait as _;
+    let (_state, app, library) = phase2_harness("op-throttle-reset-fault").await;
+    let (secret, token) = member_resetting(&library).await;
+    let code = crate::totp::current_test_code(&secret);
+    let body = json!({ "token": token, "password": wrong_password(), "totp_code": code });
+    let uri = "/api/auth/password-reset/finish";
+    let rename = |from: &str, to: &str| format!("ALTER TABLE {from} RENAME TO {to}");
+    let db = library.db();
+    // The reset's write signs every session out, so it fails without them.
+    db.execute_unprepared(&rename("portal_sessions", "portal_sessions_gone"))
+        .await
+        .expect("break");
+    let failed = post(&app, "198.51.100.7", uri, None, &body).await;
+    assert_eq!(failed.status, StatusCode::INTERNAL_SERVER_ERROR);
+    db.execute_unprepared(&rename("portal_sessions_gone", "portal_sessions"))
+        .await
+        .expect("mend");
+    let done = post(&app, "198.51.100.7", uri, None, &body).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.json);
+}
+
+/// Wrong second factors on a password reset link count for the account as
+/// well as the client.
+#[tokio::test]
+async fn reset_second_factor_guesses_lock_the_account() {
+    let (_state, app, library) = phase2_harness("op-throttle-reset").await;
+    let (secret, token) = member_resetting(&library).await;
     let finish =
         |code: String| json!({ "token": token, "password": wrong_password(), "totp_code": code });
     let uri = "/api/auth/password-reset/finish";
@@ -590,6 +621,43 @@ async fn bad_claim_tickets_lock_the_client() {
     // A bad link does not keep the person behind it from signing in.
     let own = sign_in(&app, peer, "owner", &phase2_owner_password()).await;
     assert_eq!(own.status, StatusCode::OK);
+}
+
+/// A ticket redeemed before redeems again only with its own nonce. Tries
+/// with another one count, though the ticket itself is known.
+#[tokio::test]
+async fn another_nonce_for_a_redeemed_ticket_counts() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let (_state, app, library) = phase2_harness("op-throttle-nonce").await;
+    let owner = owner_id(&library).await;
+    let identity = library
+        .ensure_local_portal_identity(owner, None)
+        .await
+        .expect("identity");
+    let ticket = uuid::Uuid::new_v4().to_string();
+    library
+        .insert_claim_ticket(
+            &bookclerk_library::hash_token(&ticket),
+            Some(identity.id),
+            chrono::Utc::now() + chrono::Duration::hours(1),
+            "test",
+        )
+        .await
+        .expect("ticket");
+    let uri = "/api/portal/redeem";
+    let peer = "198.51.100.7";
+    let body = |tag: &str| json!({ "ticket": ticket, "nonce": bookclerk_library::hash_token(tag) });
+    // The right nonce never counts, however often a lost answer is retried.
+    for _ in 0..=CAP {
+        let own = post(&app, peer, uri, None, &body("own")).await;
+        assert_eq!(own.status, StatusCode::OK, "{}", own.json);
+    }
+    for i in 1..=CAP {
+        let other = post(&app, peer, uri, None, &body(&format!("other-{i}"))).await;
+        assert_eq!(other.status, StatusCode::BAD_REQUEST, "{}", other.json);
+    }
+    let locked = post(&app, peer, uri, None, &body("own")).await;
+    assert_eq!(locked.status, StatusCode::TOO_MANY_REQUESTS);
 }
 
 /// Refused player sign-ins stop at the cap, and so do the audit rows they

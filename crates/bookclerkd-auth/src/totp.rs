@@ -556,20 +556,23 @@ pub async fn login_verify(
     Json(body): Json<LoginVerify>,
 ) -> Result<Response, StatusCode> {
     let auth = state.auth_snapshot().await;
-    if let Err(retry_after) = auth.begin_login_attempt(&client_key).await {
-        return Ok(too_many_requests(retry_after));
-    }
+    let attempt = match auth.begin_login_attempt(&client_key).await {
+        Ok(attempt) => attempt,
+        Err(retry_after) => {
+            return Ok(too_many_requests(retry_after));
+        }
+    };
     let library = state.library_snapshot().await;
     match login_verify_counted(&state, &auth, &library, &client_key, &headers, &body).await {
         Ok((res, false)) => Ok(res),
         Ok((res, true)) => {
-            auth.withdraw_login_attempt(&client_key).await;
+            auth.withdraw_login_attempt(&attempt).await;
             Ok(res)
         }
         // A fault is not a wrong code.
         Err(status) => {
             if status.is_server_error() {
-                auth.withdraw_login_attempt(&client_key).await;
+                auth.withdraw_login_attempt(&attempt).await;
             }
             Err(status)
         }

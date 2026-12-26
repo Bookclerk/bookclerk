@@ -1632,7 +1632,7 @@ pub async fn recheck_account_password(
 ) -> Result<PasswordRecheck, StatusCode> {
     let key = password_throttle_key(user_id);
     let locked = match auth.begin_login_attempt(&key).await {
-        Ok(locked) => locked,
+        Ok(attempt) => attempt.lockout(),
         Err(retry_after) => return Ok(PasswordRecheck::Locked(retry_after)),
     };
     if check_password(password, Some(hash))
@@ -2895,21 +2895,24 @@ pub async fn password_login(
 ) -> Result<Response, StatusCode> {
     let auth = state.auth_snapshot().await;
     // Counted before anything is checked, so a burst is held to the cap.
-    if let Err(retry_after) = auth.begin_login_attempt(&client_key).await {
-        return Ok(too_many_requests(retry_after));
-    }
+    let attempt = match auth.begin_login_attempt(&client_key).await {
+        Ok(attempt) => attempt,
+        Err(retry_after) => {
+            return Ok(too_many_requests(retry_after));
+        }
+    };
     let library = state.library_snapshot().await;
     match password_login_counted(&state, &auth, &library, &client_key, &headers, &body).await {
         Ok(PasswordLoginResult::Refused(res)) => Ok(res),
         // Only this attempt is taken back: a right password says nothing
         // about the client's misses against other accounts.
         Ok(PasswordLoginResult::PasswordRight(res)) => {
-            auth.withdraw_login_attempt(&client_key).await;
+            auth.withdraw_login_attempt(&attempt).await;
             Ok(res)
         }
         // A fault is not a wrong password.
         Err(status) => {
-            auth.withdraw_login_attempt(&client_key).await;
+            auth.withdraw_login_attempt(&attempt).await;
             Err(status)
         }
     }
@@ -3676,6 +3679,21 @@ pub(crate) mod tests {
         assert!(auth.login_throttle_check("10.0.0.2").await.is_none());
         auth.clear_login_failures("127.0.0.1").await;
         assert!(auth.login_throttle_check("127.0.0.1").await.is_none());
+    }
+
+    /// An attempt that outlives its window takes back nothing counted since.
+    #[tokio::test]
+    async fn a_late_withdrawal_leaves_a_newer_window_alone() {
+        let auth = OperatorAuthState::new("secret-token".into(), 12, true, 2, 1);
+        let old = auth.begin_login_attempt("10.0.0.1").await.expect("old");
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let _ = auth.begin_login_attempt("10.0.0.1").await.expect("first");
+        let last = auth.begin_login_attempt("10.0.0.1").await.expect("last");
+        assert!(last.lockout().is_some());
+        auth.withdraw_login_attempt(&old).await;
+        assert!(auth.begin_login_attempt("10.0.0.1").await.is_err());
+        auth.withdraw_login_attempt(&last).await;
+        assert!(auth.begin_login_attempt("10.0.0.1").await.is_ok());
     }
 
     /// Read-only requests remember a lookup for the rest of the request;

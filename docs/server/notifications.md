@@ -466,10 +466,12 @@ a link.
    Resetting with a second factor or a recovery code cancels a pending
    recovery.
 
-Links that do not work and wrong codes count toward a per-client limit,
-the same one failed sign-ins use, so repeated tries are answered `429`
-with `Retry-After`. Wrong codes also count toward the account, from any
-address; see [Too many failed sign-ins](sign-in.md#too-many-failed-sign-ins).
+Links that do not work and wrong codes count toward a per-client limit.
+It has the same size as the one for failed sign-ins and a count of its own,
+and repeated tries are answered `429` with `Retry-After`. Wrong
+authenticator codes also count toward the account, from any address; wrong
+recovery codes count for the client only. See
+[Too many failed sign-ins](sign-in.md#too-many-failed-sign-ins).
 Asking for links has a limit of its own, so asking
 several times cannot lock a patron out of the link that arrives. When
 the notification queue is full, a request is answered `503` with

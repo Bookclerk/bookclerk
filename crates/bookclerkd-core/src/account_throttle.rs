@@ -21,6 +21,7 @@
 use std::collections::hash_map::RandomState;
 use std::collections::HashMap;
 use std::hash::BuildHasher as _;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Longest an account stays locked, however often the lockout is reached
@@ -41,6 +42,20 @@ const MAX_KNOWN_CLIENTS: usize = 32;
 /// Counts shared by all login names that belong to nobody, and as many again
 /// by all integration accounts, so made-up names cannot fill the memory.
 const NAME_SLOTS: u64 = 4096;
+
+/// Names one run of a count, from its first miss until it is cleared or
+/// starts over. An attempt settled late then leaves a newer run alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CountRun(u64);
+
+impl CountRun {
+    /// A run no count had before in this process.
+    pub(crate) fn next() -> Self {
+        /// Runs handed out so far.
+        static RUNS: AtomicU64 = AtomicU64::new(0);
+        Self(RUNS.fetch_add(1, Ordering::Relaxed))
+    }
+}
 
 /// The account a sign-in attempt names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +158,8 @@ struct BucketKey {
 /// Consecutive misses of one [`BucketKey`].
 #[derive(Debug)]
 struct Bucket {
+    /// Which run of the count this is.
+    run: CountRun,
     /// Attempts counted since the last success.
     failures: u32,
     /// When the last of them was counted.
@@ -158,6 +175,8 @@ struct Bucket {
 pub struct AccountAttempt {
     /// The count it went to.
     key: BucketKey,
+    /// The run of the count it was added to.
+    run: CountRun,
     /// The lockout it started, when it reached the cap.
     lockout: Option<Duration>,
 }
@@ -217,7 +236,8 @@ impl AccountThrottle {
             step,
             known_client,
         };
-        let bucket = self.buckets.entry(key.clone()).or_insert(Bucket {
+        let bucket = self.buckets.entry(key.clone()).or_insert_with(|| Bucket {
+            run: CountRun::next(),
             failures: 0,
             last_attempt: now,
             locked_until: None,
@@ -229,7 +249,8 @@ impl AccountThrottle {
         bucket.last_attempt = now;
         let lockout = limits.lockout_at(bucket.failures);
         bucket.locked_until = lockout.map(|lockout| now + lockout);
-        Ok(AccountAttempt { key, lockout })
+        let run = bucket.run;
+        Ok(AccountAttempt { key, run, lockout })
     }
 
     /// Clears the count `attempt` went to: what it presented was right. A
@@ -247,16 +268,21 @@ impl AccountThrottle {
         });
     }
 
-    /// Takes `attempt` out of its count, with the lockout it started: a
-    /// fault kept it from being checked.
+    /// Takes `attempt` out of its count: a fault kept it from being checked.
+    /// Does nothing once that count was cleared.
+    ///
+    /// A lockout running now ends too, whichever attempt started it. Nothing
+    /// is counted during a lockout, so every attempt in the count was needed
+    /// to reach it.
     pub(crate) fn withdraw(&mut self, attempt: &AccountAttempt) {
         let Some(bucket) = self.buckets.get_mut(&attempt.key) else {
             return;
         };
-        bucket.failures = bucket.failures.saturating_sub(1);
-        if attempt.lockout.is_some() {
-            bucket.locked_until = None;
+        if bucket.run != attempt.run {
+            return;
         }
+        bucket.failures = bucket.failures.saturating_sub(1);
+        bucket.locked_until = None;
         if bucket.failures == 0 {
             self.buckets.remove(&attempt.key);
         }
@@ -314,18 +340,14 @@ impl AccountThrottle {
 
     /// Whose count `account` goes to.
     ///
-    /// Names nobody has are folded exactly as the library folds login names
-    /// and email addresses (trimmed, ASCII letters lowercased). Folding more
-    /// would let one name lock another only when nobody has the other. An
-    /// integration's system may fold more, so its names are lowercased fully.
+    /// An integration's system may fold names more than the library does, so
+    /// its names are lowercased fully; see [`fold_unknown`] for the others.
     fn holder(&self, account: SignInAccount<'_>) -> Holder {
         let slot =
             |provider: &str, name: String| self.slots.hash_one((provider, name)) % NAME_SLOTS;
         match account {
             SignInAccount::User(id) => Holder::User(id),
-            SignInAccount::Unknown(name) => {
-                Holder::Unknown(slot("", name.trim().to_ascii_lowercase()))
-            }
+            SignInAccount::Unknown(name) => Holder::Unknown(slot("", fold_unknown(name))),
             SignInAccount::Integration { provider, username } => {
                 Holder::Integration(slot(provider, username.trim().to_lowercase()))
             }
@@ -353,6 +375,13 @@ impl AccountThrottle {
             !clients.is_empty()
         });
     }
+}
+
+/// `name`, which nobody has, folded exactly as the library folds login names
+/// and email addresses (trimmed, ASCII letters lowercased). Folding more
+/// would let one name lock another only when nobody has the other.
+fn fold_unknown(name: &str) -> String {
+    name.trim().to_ascii_lowercase()
 }
 
 #[cfg(test)]
@@ -429,10 +458,13 @@ mod tests {
     /// The library tells `K` (Kelvin sign) from `k`, so the count must too.
     #[test]
     fn unknown_names_are_folded_as_the_library_folds_them() {
+        // Compared before they are spread over the slots, which two names may
+        // share by chance.
+        assert_eq!(fold_unknown(" FRANK "), "frank");
+        assert_ne!(fold_unknown("fran\u{212A}"), "frank");
         let throttle = AccountThrottle::default();
         let holder = |name| throttle.holder(SignInAccount::Unknown(name));
         assert_eq!(holder(" FRANK "), holder("frank"));
-        assert_ne!(holder("fran\u{212A}"), holder("frank"));
     }
 
     #[test]
@@ -481,6 +513,39 @@ mod tests {
         throttle.forget_user(7);
         throttle.withdraw(&again);
         assert!(throttle.buckets.is_empty());
+    }
+
+    /// An attempt that began before a success and faults after it must not
+    /// take back a miss counted since.
+    #[test]
+    fn a_late_withdrawal_leaves_a_newer_count_alone() {
+        let mut throttle = AccountThrottle::default();
+        let now = Instant::now();
+        let step = SignInStep::Password;
+        let old = throttle.begin(LIMITS, USER, step, "a", now).expect("old");
+        let right = throttle.begin(LIMITS, USER, step, "a", now).expect("right");
+        throttle.succeed(&right);
+        assert!(miss(&mut throttle, step, "a", 5, now).is_some());
+        throttle.withdraw(&old);
+        assert!(throttle.begin(LIMITS, USER, step, "a", now).is_err());
+    }
+
+    /// Four misses do not lock, whichever of five attempts turned out to be
+    /// a fault.
+    #[test]
+    fn withdrawing_any_counted_attempt_ends_the_lockout_it_led_to() {
+        let mut throttle = AccountThrottle::default();
+        let now = Instant::now();
+        let step = SignInStep::Password;
+        miss(&mut throttle, step, "a", 3, now);
+        let fourth = throttle
+            .begin(LIMITS, USER, step, "a", now)
+            .expect("fourth");
+        assert!(miss(&mut throttle, step, "a", 1, now).is_some());
+        assert!(throttle.begin(LIMITS, USER, step, "a", now).is_err());
+        throttle.withdraw(&fourth);
+        let next = throttle.begin(LIMITS, USER, step, "a", now).expect("next");
+        assert!(next.lockout().is_some(), "the four misses still count");
     }
 
     #[test]

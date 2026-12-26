@@ -9,7 +9,7 @@ use bookclerk_integrations::{AttemptOutcome, CountedAttempt, PortalAttempt, Sign
 use bookclerkd_core::account_throttle::{AccountAttempt, SignInAccount, SignInStep};
 
 use crate::api::AppState;
-use crate::auth::{ClientIp, OperatorAuthState};
+use crate::auth::{ClientAttempt, ClientIp, OperatorAuthState};
 
 /// Counts portal sign-ins with the daemon's other ones.
 pub struct PortalSignInGate {
@@ -21,8 +21,10 @@ pub struct PortalSignInGate {
 struct Counted {
     /// The throttle it was counted in.
     auth: Arc<OperatorAuthState>,
-    /// The client's throttle bucket.
-    client_key: String,
+    /// The client's throttle key.
+    client: String,
+    /// The client's counted attempt.
+    client_attempt: ClientAttempt,
     /// The integration account it named, with its count.
     account: Option<IntegrationAttempt>,
 }
@@ -54,14 +56,13 @@ impl SignInGate for PortalSignInGate {
     ) -> Result<Box<dyn CountedAttempt>, Duration> {
         let auth = self.state.auth_snapshot().await;
         let ClientIp(client) = ClientIp::of(request, &self.state).await;
-        let (client_key, account) = match attempt {
+        let (client_attempt, account) = match attempt {
             PortalAttempt::Claim => {
                 let key = claim_throttle_key(&client);
-                auth.begin_login_attempt(&key).await?;
-                (key, None)
+                (auth.begin_login_attempt(&key).await?, None)
             }
             PortalAttempt::Integration { provider, username } => {
-                auth.begin_login_attempt(&client).await?;
+                let client_attempt = auth.begin_login_attempt(&client).await?;
                 let account = SignInAccount::Integration { provider, username };
                 let counted = auth
                     .begin_account_attempt(account, SignInStep::Password, &client)
@@ -71,12 +72,13 @@ impl SignInGate for PortalSignInGate {
                     username: username.to_string(),
                     counted,
                 };
-                (client, Some(account))
+                (client_attempt, Some(account))
             }
         };
         Ok(Box::new(Counted {
             auth,
-            client_key,
+            client,
+            client_attempt,
             account,
         }))
     }
@@ -99,12 +101,10 @@ impl CountedAttempt for Counted {
                         provider: &account.provider,
                         username: &account.username,
                     };
-                    self.auth
-                        .remember_sign_in_client(named, &self.client_key)
-                        .await;
+                    self.auth.remember_sign_in_client(named, &self.client).await;
                 }
             }
         }
-        self.auth.withdraw_login_attempt(&self.client_key).await;
+        self.auth.withdraw_login_attempt(&self.client_attempt).await;
     }
 }

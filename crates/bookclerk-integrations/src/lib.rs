@@ -32,7 +32,7 @@ pub use portal::{
     portal_spa_router, portal_spa_routes, redeem_lose_next_responses, AttemptOutcome, CardIdentity,
     ConnectedAccount, CountedAttempt, ImageSrc, PortalAttempt, PortalState, RawSignInTarget,
     SignInBrowser, SignInBrowserHook, SignInEndHook, SignInGate, SignInRoutes, CLERK_STORES_MOUNT,
-    SIGN_IN_MOUNT,
+    INTEGRATION_SIGN_IN_TIMEOUT, SIGN_IN_MOUNT,
 };
 pub use registry::{IntegrationRegistry, MAX_REGISTERED_INTEGRATIONS};
 pub use tickets::{

@@ -428,17 +428,20 @@ pub(crate) async fn post_login(
     // trying a removed password must not lock its patron out of the web app.
     let auth = state.auth_snapshot().await;
     let key = format!("player:{client}");
-    if let Err(retry_after) = auth.begin_login_attempt(&key).await {
-        let mut res = super::text(StatusCode::TOO_MANY_REQUESTS, "Too Many Requests");
-        res.headers_mut().insert(
-            header::RETRY_AFTER,
-            HeaderValue::from(retry_after.as_secs().max(1)),
-        );
-        return Ok(res);
-    }
+    let attempt = match auth.begin_login_attempt(&key).await {
+        Ok(attempt) => attempt,
+        Err(retry_after) => {
+            let mut res = super::text(StatusCode::TOO_MANY_REQUESTS, "Too Many Requests");
+            res.headers_mut().insert(
+                header::RETRY_AFTER,
+                HeaderValue::from(retry_after.as_secs().max(1)),
+            );
+            return Ok(res);
+        }
+    };
     let result = login_counted(&state, &headers, &request).await;
     if !matches!(&result, Err(err) if err.status() == StatusCode::UNAUTHORIZED) {
-        auth.withdraw_login_attempt(&key).await;
+        auth.withdraw_login_attempt(&attempt).await;
     }
     result
 }
