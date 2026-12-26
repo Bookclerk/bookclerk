@@ -344,6 +344,8 @@ paths = [
     "fuzz/oracles/works_filters_request.rs",
     "fuzz/corpus/preferences_request/**",
     "fuzz/oracles/preferences_request.rs",
+    "fuzz/corpus/oidc_refresh_token/**",
+    "fuzz/oracles/oidc_refresh_token.rs",
     "fuzz/corpus/passkey_claim/**",
     "fuzz/oracles/passkey_claim.rs",
     "fuzz/corpus/queue_entry_request/**",

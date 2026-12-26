@@ -24,7 +24,9 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::{Form, Json};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use bookclerk_library::{hash_token, NewOidcRefreshGrant, OidcAuthCode, OidcRefreshGrant};
+use bookclerk_library::{
+    hash_token, NewOidcRefreshGrant, OidcAuthCode, OidcRefreshGrant, OidcRefreshToken,
+};
 use chrono::{Duration as ChronoDuration, Utc};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -706,53 +708,6 @@ pub async fn token_authorization_code(
     .await
 }
 
-/// A refresh token as clients hold it: `<grant id>.<secret>`.
-///
-/// Every token of one grant shares the grant id, so a token that was already
-/// replaced still names its grant.
-struct RefreshToken {
-    /// The token itself. Never logged.
-    raw: String,
-}
-
-impl RefreshToken {
-    /// The first token of a new grant.
-    fn new() -> Self {
-        Self::with_grant(&Uuid::new_v4().simple().to_string())
-    }
-
-    /// A token of `grant` with a fresh secret.
-    fn with_grant(grant: &str) -> Self {
-        Self {
-            raw: format!("{grant}.{}", Uuid::new_v4().simple()),
-        }
-    }
-
-    /// Reads a token a client presents; `None` when it has another shape.
-    fn parse(raw: &str) -> Option<Self> {
-        let hex = |part: &str| part.len() == 32 && part.bytes().all(|b| b.is_ascii_hexdigit());
-        let (grant, secret) = raw.split_once('.')?;
-        (hex(grant) && hex(secret)).then(|| Self {
-            raw: raw.to_owned(),
-        })
-    }
-
-    /// The grant id.
-    fn grant(&self) -> &str {
-        self.raw.split_once('.').map_or("", |(grant, _)| grant)
-    }
-
-    /// SHA-256 hex of the grant id, as stored.
-    fn grant_hash(&self) -> String {
-        hash_token(self.grant())
-    }
-
-    /// SHA-256 hex of the whole token, as stored.
-    fn token_hash(&self) -> String {
-        hash_token(&self.raw)
-    }
-}
-
 /// The refusal for a refresh token that does not work, whatever the reason.
 fn refresh_token_refused() -> TokenError {
     TokenError::new(
@@ -816,7 +771,7 @@ pub async fn token_refresh(
         .refresh_token
         .as_deref()
         .ok_or_else(|| TokenError::invalid_request("The refresh_token parameter is missing."))?;
-    let used = RefreshToken::parse(refresh).ok_or_else(refresh_token_refused)?;
+    let used = OidcRefreshToken::parse(refresh).ok_or_else(refresh_token_refused)?;
     let library = state.library_snapshot().await;
     let Some(OidcRefreshGrant {
         client_id,
@@ -895,7 +850,7 @@ enum Refresh<'a> {
         session_id: Option<i64>,
     },
     /// In place of the token being used, in the same grant.
-    Replace(&'a RefreshToken),
+    Replace(&'a OidcRefreshToken),
 }
 
 /// Signs access/ID JWTs and, for a client that gets one, stores a refresh
@@ -972,7 +927,7 @@ async fn mint_tokens(
         let expires_at = Utc::now() + ChronoDuration::days(REFRESH_TTL_DAYS);
         let next = match refresh {
             Refresh::New { session_id } => {
-                let next = RefreshToken::new();
+                let next = OidcRefreshToken::new_grant();
                 let stored = library
                     .insert_oidc_refresh_grant(&NewOidcRefreshGrant {
                         grant_hash: &next.grant_hash(),
@@ -994,7 +949,7 @@ async fn mint_tokens(
                 next
             }
             Refresh::Replace(used) => {
-                let next = RefreshToken::with_grant(used.grant());
+                let next = used.successor();
                 let replaced = library
                     .rotate_oidc_refresh_token(
                         &used.grant_hash(),
@@ -1018,7 +973,7 @@ async fn mint_tokens(
                 next
             }
         };
-        Some(next.raw)
+        Some(next.expose().to_owned())
     } else {
         None
     };
@@ -1293,7 +1248,7 @@ pub async fn revoke(
     State(state): State<Arc<AppState>>,
     Form(form): Form<RevokeForm>,
 ) -> StatusCode {
-    if let Some(token) = RefreshToken::parse(&form.token) {
+    if let Some(token) = OidcRefreshToken::parse(&form.token) {
         let library = state.library_snapshot().await;
         let _ = library.revoke_oidc_refresh_grant(&token.grant_hash()).await;
     }

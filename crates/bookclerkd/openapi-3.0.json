@@ -60529,7 +60529,7 @@
             }
           },
           "400": {
-            "description": "`bad_request` when the body is malformed, the password is blank or longer than 1024 bytes, or a second factor is sent for an account without one; `invalid_link` when the link is unknown, used, expired, for an address the account no longer has verified, or for a disabled account.",
+            "description": "`bad_request` when the body is malformed, the password is blank, shorter than 8 characters or longer than 1024 bytes, or a second factor is sent for an account without one; `invalid_link` when the link is unknown, used, expired, for an address the account no longer has verified, or for a disabled account.",
             "content": {
               "application/json": {
                 "schema": {
@@ -60675,7 +60675,7 @@
             }
           },
           "400": {
-            "description": "`bad_request` when the body is malformed, the password is blank or longer than 1024 bytes, or the account has no second factor to recover (finish the reset instead); `invalid_link` when the link is unknown, used, expired, for an address the account no longer has verified, or for a disabled account.",
+            "description": "`bad_request` when the body is malformed, the password is blank, shorter than 8 characters or longer than 1024 bytes, or the account has no second factor to recover (finish the reset instead); `invalid_link` when the link is unknown, used, expired, for an address the account no longer has verified, or for a disabled account.",
             "content": {
               "application/json": {
                 "schema": {
@@ -90247,7 +90247,7 @@
           },
           "password": {
             "type": "string",
-            "description": "The new password: 1 to 1024 bytes after trimming.",
+            "description": "The new password: at least 8 characters and at most 1024 bytes, not\nblank. Used exactly as sent.",
             "example": "new horse battery staple"
           },
           "totp_code": {
@@ -90392,7 +90392,7 @@
           },
           "password": {
             "type": "string",
-            "description": "The password the recovery sets when it completes: 1 to 1024 bytes\nafter trimming.",
+            "description": "The password the recovery sets when it completes: at least 8\ncharacters and at most 1024 bytes, not blank. Used exactly as sent.",
             "example": "new horse battery staple"
           }
         },

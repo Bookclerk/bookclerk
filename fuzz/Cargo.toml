@@ -878,6 +878,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "oidc_refresh_token"
+path = "fuzz_targets/oidc_refresh_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "passkey_claim"
 path = "fuzz_targets/passkey_claim.rs"
 test = false

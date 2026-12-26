@@ -67,11 +67,13 @@ pub use bookclerk_library_schema::{
 };
 pub use bookclerk_secrets::master_key;
 pub use bookclerk_secrets::master_key_recovery;
+pub use oidc_refresh_token::OidcRefreshToken;
 pub use passkey_claim::{
     claimed_passkey, passkey_user_handle, ClaimedPasskey, MAX_CREDENTIAL_ID_BYTES,
 };
 mod named_atomic;
 pub mod notifications;
+mod oidc_refresh_token;
 pub mod operator_token;
 pub mod pacing;
 mod passkey_claim;

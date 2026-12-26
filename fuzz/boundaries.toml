@@ -1002,6 +1002,13 @@ input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.oidc_refresh_token]
+crate = "bookclerk-library"
+boundary = "The refresh token an app presents to POST /oidc/token and POST /oidc/revoke"
+input_from = "anyone who can reach the library"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.passkey_claim]
 crate = "bookclerk-library"
 boundary = "The user handle and credential id of a passkey sign-in with no username, from POST /api/auth/passkeys/login/finish"
