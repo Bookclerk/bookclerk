@@ -27,6 +27,7 @@
 
 import { ApiError, type ConfigNodeView, type WorkSort } from "@/lib/api";
 import type { ClerkCardView } from "@/lib/clerk";
+import { assertPasskey } from "@/lib/webauthn";
 
 /** What a library says about itself, read by this install's daemon. */
 export interface LibraryInfoView {
@@ -128,8 +129,11 @@ export type ConnectionChoiceView =
       /** Why not, when it may not. */
       shared_branch_reason: string | null;
       /** Second factors the user can confirm with (`totp`, `passkey`). */
-      step_up: string[];
+      step_up: StepUpMethod[];
     };
+
+/** A second factor an approval is confirmed with. */
+export type StepUpMethod = "totp" | "passkey";
 
 /** `GET /api/auth/branch-consent`: what the consent page shows. */
 export interface BranchConsentView {
@@ -139,6 +143,13 @@ export interface BranchConsentView {
   branch_name: string;
   /** Where the browser goes back to (the joining install). */
   redirect_origin: string;
+  /** False when that address is another computer (absent from an older library). */
+  redirect_loopback?: boolean;
+  /**
+   * How an Owner or Administrator can confirm approving a branch: empty when they must set up
+   * a second factor first, `null` (or absent, from an older library) when nothing is asked.
+   */
+  branch_step_up?: StepUpMethod[] | null;
   /** False when this library has "Let new branches join" off; consent then refuses. */
   enrollment: boolean;
   /** The signed-in user the branch would belong to. */
@@ -177,8 +188,8 @@ export interface BroughtConnectionsView {
   not_kept: "not_allowed" | "no_owner" | "failed" | null;
 }
 
-/** A fresh second factor for a shared branch consent. */
-export type SharedBranchStepUp =
+/** The fresh second factor that confirms a branch or shared branch approval. */
+export type BranchStepUp =
   | { method: "totp"; code: string }
   | { method: "passkey"; challenge_id: string; credential: Record<string, unknown> };
 
@@ -1041,25 +1052,31 @@ export function answerClerkConsent(
  *
  * @param search - The authorize request (query string).
  * @param approve - True to let the branch join.
- * @param sharedBranch - Set to join as a shared branch instead, with the Owner's step-up proof.
- * @param bringConnections - Send the user's store connections that can travel to the branch.
+ * @param options - How it joins; each is left out of a denial.
+ * @param options.connection - `shared_branch` to join on this library's database instead.
+ * @param options.stepUp - The fresh proof the approval is confirmed with.
+ * @param options.bringConnections - Send the user's store connections that can travel to the
+ *   branch (never with a shared branch).
  * @returns Where to send the browser.
  */
 export function answerBranchConsent(
   search: string,
   approve: boolean,
-  sharedBranch?: { step_up: SharedBranchStepUp },
-  bringConnections = false,
+  options: {
+    connection?: ConnectionType;
+    stepUp?: BranchStepUp | undefined;
+    bringConnections?: boolean;
+  } = {},
 ): Promise<{ redirect: string }> {
+  const sharedBranch = options.connection === "shared_branch";
   return request("/api/auth/branch-consent", {
     method: "POST",
     body: {
       ...authorizeParams(search),
       approve,
-      ...(sharedBranch && approve
-        ? { connection: "shared_branch", step_up: sharedBranch.step_up }
-        : {}),
-      ...(!sharedBranch && approve && bringConnections ? { bring_connections: true } : {}),
+      ...(approve && sharedBranch ? { connection: "shared_branch" } : {}),
+      ...(approve && options.stepUp ? { step_up: options.stepUp } : {}),
+      ...(approve && !sharedBranch && options.bringConnections ? { bring_connections: true } : {}),
     },
   });
 }
@@ -1098,15 +1115,38 @@ export function broughtConnectionsSummary(
 }
 
 /**
- * Begins a passkey step-up for a shared branch consent (Owners only).
+ * Begins a passkey step-up for a branch approval (Owners and Administrators only).
  *
  * @returns The WebAuthn request options and their `challenge_id`.
  */
-export function beginSharedBranchStepUp(): Promise<{
+export function beginBranchStepUp(): Promise<{
   challenge_id: string;
   publicKey: Record<string, unknown>;
 }> {
   return request("/api/auth/branch-consent/step-up", { method: "POST", body: {} });
+}
+
+/**
+ * Proves the signed-in user is really here, to let a branch in.
+ *
+ * @param method - How they chose to confirm.
+ * @param totpCode - The authenticator code they typed, used for `totp`.
+ * @returns The fresh proof to send with the approval or the invite.
+ * @throws {ApiError} `step_up_code` when the code is not six digits.
+ */
+export async function proveBranchStepUp(
+  method: StepUpMethod,
+  totpCode: string,
+): Promise<BranchStepUp> {
+  switch (method) {
+    case "totp": {
+      const code = totpCode.replace(/\s+/g, "");
+      if (!/^\d{6}$/.test(code)) throw new ApiError(0, "not six digits", { code: "step_up_code" });
+      return { method, code };
+    }
+    case "passkey":
+      return { method, ...(await assertPasskey(await beginBranchStepUp())) };
+  }
 }
 
 /** `GET /api/config/shared-branches`: the shared nodes for Settings → Branches. */
@@ -1162,12 +1202,14 @@ export function putBranchSettings(enrollment: boolean): Promise<{ enrollment: bo
 /**
  * Mints a branch invite (shown once).
  *
- * @param body - Who will own the branch (default: the caller) and a label.
+ * @param body - Who will own the branch (default: the caller), a label, and the fresh second
+ *   factor an Owner or Administrator confirms with.
  * @returns The invite record and its URL (show once).
  */
 export function mintBranchInvite(body: {
   user_id?: number;
   label?: string;
+  step_up?: BranchStepUp | undefined;
 }): Promise<MintedBranchInvite> {
   return request("/api/config/node-invites", { method: "POST", body });
 }
@@ -1176,9 +1218,11 @@ export function mintBranchInvite(body: {
  * Outstanding and past branch invites the caller may see (no secrets).
  *
  * @param mine - Only the caller's own, even for an Owner who may see all.
- * @returns The invites.
+ * @returns The invites, and how the caller can confirm making one (`null` when nothing is asked).
  */
-export function listBranchInvites(mine = false): Promise<{ links: BranchInviteView[] }> {
+export function listBranchInvites(
+  mine = false,
+): Promise<{ links: BranchInviteView[]; step_up: StepUpMethod[] | null }> {
   return request(mine ? "/api/config/node-invites?mine=true" : "/api/config/node-invites");
 }
 
@@ -1339,11 +1383,13 @@ export function joinErrorMessage(error: unknown, fallback: string): string {
       case "database_not_shareable":
         return "This library's database can't be shared (SQLite), so servers can only join with their own database.";
       case "step_up_required":
-        return "Confirm with your authenticator code or a passkey to let a shared branch join.";
+        return "Confirm it's you to let this branch join.";
+      case "step_up_code":
+        return "Enter the 6-digit code from your authenticator app.";
       case "step_up_failed":
-        return "That code or passkey did not verify. Try again.";
+        return "That didn't match. Try again.";
       case "step_up_unavailable":
-        return "Joining as a shared branch needs an authenticator app or a passkey on your account.";
+        return "Set up an authenticator app or a passkey on your account first, then start again.";
       case "step_up_locked":
         return "Too many tries. Wait a few minutes, then try again.";
       case "shared_branch_not_offered":

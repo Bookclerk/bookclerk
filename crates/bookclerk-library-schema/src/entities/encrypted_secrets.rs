@@ -22,19 +22,19 @@ pub struct Model {
     pub account_id: Option<String>,
     /// Human-readable or logical name for this row.
     pub name: String,
-    /// Sealing format tag (`sealed-v1`, legacy `json-encrypted`, …).
+    /// Sealing format tag (`sealed-v2`).
     pub format: String,
     /// Encrypted payload bytes for this secret.
     pub ciphertext: Vec<u8>,
-    /// KDF algorithm id for legacy rows (for example `argon2id`).
+    /// KDF algorithm id; unused, since no format derives a key per row.
     pub kdf_algorithm: Option<String>,
-    /// Random salt for legacy Argon2 key derivation.
+    /// KDF salt; unused, as `kdf_algorithm`.
     pub kdf_salt: Option<Vec<u8>>,
-    /// Argon2 memory cost in KiB for legacy rows.
+    /// KDF memory cost in KiB; unused, as `kdf_algorithm`.
     pub kdf_m_cost: Option<i64>,
-    /// Argon2 time cost (iterations) for legacy rows.
+    /// KDF iterations; unused, as `kdf_algorithm`.
     pub kdf_t_cost: Option<i64>,
-    /// Argon2 parallel lane count stored for legacy `json-encrypted` rows.
+    /// KDF parallel lanes; unused, as `kdf_algorithm`.
     pub kdf_p_cost: Option<i64>,
     /// AEAD algorithm id (for example `xchacha20poly1305`).
     pub cipher_algorithm: Option<String>,

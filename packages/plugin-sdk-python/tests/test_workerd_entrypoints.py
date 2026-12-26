@@ -955,6 +955,104 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(PluginError):
             unpack_embedding_vectors(b"\x00" * 6, 2)
 
+    async def test_ai_speech_dispatch_and_samples(self) -> None:
+        """A speech-to-text model reads samples and returns words; samples pack both ways."""
+        from bookclerk_plugin_sdk.workerd import pack_speech_samples, unpack_speech_samples
+
+        class Ears(AiEntrypoint):
+            async def run(self, params: dict) -> dict:
+                samples = unpack_speech_samples(params["input"]["speechToText"]["audio"])
+                return {
+                    "output": {
+                        "speechToText": {
+                            "text": "It",
+                            "words": [{"text": "It", "startMs": 0, "endMs": len(samples)}],
+                            "revision": "r2",
+                        }
+                    }
+                }
+
+        ran = await Ears().bookclerkInvoke(
+            {},
+            "run",
+            {
+                "model": "ears",
+                "input": {"speechToText": {"audio": pack_speech_samples([1, -2, 300])}},
+            },
+        )
+        self.assertEqual(
+            ran["output"]["speechToText"]["words"], [{"text": "It", "startMs": 0, "endMs": 3}]
+        )
+        self.assertEqual(pack_speech_samples([1, -2]), b"\x01\x00\xfe\xff")
+        self.assertEqual(unpack_speech_samples(b"\x01\x00\xfe\xff"), [1, -2])
+        with self.assertRaises(PluginError) as odd:
+            unpack_speech_samples(b"\x00" * 3)
+        self.assertEqual(odd.exception.code, "invalid_params")
+        with self.assertRaises(PluginError) as wide:
+            pack_speech_samples([40000])
+        self.assertEqual(wide.exception.code, "invalid_params")
+
+    async def test_ai_binding_runs_speech_models(self) -> None:
+        """``env.AI`` sends audio as bytes with its language and hints and reads the words."""
+        from bookclerk_plugin_sdk.workerd import AiBinding
+
+        class _AiStub:
+            def __init__(self) -> None:
+                self.calls: list[tuple] = []
+
+            async def run(self, model: str, request: dict) -> dict:
+                self.calls.append((model, request))
+                if model == "@ears/ears":
+                    return {"text": "", "words": [], "model": model, "revision": "r2"}
+                return {
+                    "text": "It was",
+                    "words": [{"text": "It", "startMs": 0, "endMs": 80}],
+                    "language": "en",
+                    "confidence": 93,
+                    "model": "@ears/ears",
+                    "revision": "r2",
+                }
+
+        stub = _AiStub()
+        ai = AiBinding(_Settled(stub))
+        heard = await ai.run(
+            "@library/speech-to-text", audio=[1, -2], language="en", hints=["Winston Smith"]
+        )
+        self.assertEqual(
+            heard,
+            {
+                "text": "It was",
+                "words": [{"text": "It", "startMs": 0, "endMs": 80}],
+                "model": "@ears/ears",
+                "revision": "r2",
+                "language": "en",
+                "confidence": 93,
+            },
+        )
+        silent = await ai.run("@ears/ears", audio=b"\x01\x00")
+        self.assertEqual(silent, {"text": "", "words": [], "model": "@ears/ears", "revision": "r2"})
+        self.assertEqual(
+            stub.calls,
+            [
+                (
+                    "@library/speech-to-text",
+                    {"audio": b"\x01\x00\xfe\xff", "language": "en", "hints": ["Winston Smith"]},
+                ),
+                ("@ears/ears", {"audio": b"\x01\x00", "hints": []}),
+            ],
+        )
+        for bad in (
+            {"audio": "abc"},
+            {"audio": 7},
+            {"audio": b"\x00\x00", "hints": "Winston"},
+            {"audio": b"\x00\x00", "hints": [7]},
+            {"audio": b"\x00\x00", "text": "both"},
+        ):
+            with self.assertRaises(PluginError) as ctx:
+                await ai.run("@ears/ears", **bad)
+            self.assertEqual(ctx.exception.code, "invalid_params")
+        self.assertEqual(len(stub.calls), 2)
+
     async def test_ai_binding_wraps_the_granted_stub(self) -> None:
         """``env.AI`` forwards runs in the adapter's shape and refuses a run without a model."""
         from bookclerk_plugin_sdk.workerd import AiBinding

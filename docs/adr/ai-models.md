@@ -1,6 +1,6 @@
 # ADR: Models run in plugins and are called through one `AI` binding
 
-- **Status:** Accepted; the runtime and tokenizer of the first-party model plugin, and which models it offers, are superseded by [The embedder in Rust](rust-embedder.md)
+- **Status:** Accepted; the runtime and tokenizer of the first-party model plugin, and which models it offers, are superseded by [The embedder in Rust](rust-embedder.md); [Transcripts](transcripts.md) adds the speech-to-text task
 - **Date:** 2026-11-21
 - **Related:** [Plugin Workers RPC on workerd](plugin-workers-rpc-workerd.md),
   [Plugin capabilities](plugin-capabilities-v3.md),

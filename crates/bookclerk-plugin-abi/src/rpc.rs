@@ -11993,6 +11993,7 @@ mod tests {
                         role: crate::AiTextRole::Document,
                     }],
                 },
+                speech_to_text: Default::default(),
             },
         }
     }
@@ -12007,6 +12008,7 @@ mod tests {
                     revision: "rev-1".into(),
                     fallbacks: vec![0],
                 },
+                speech_to_text: Default::default(),
             },
             model: model.map(str::to_owned),
         }
@@ -12027,6 +12029,8 @@ mod tests {
                     dimensions: Some(2),
                     max_tokens: Some(16),
                     languages: vec!["en".into()],
+                    max_audio_ms: None,
+                    word_times: false,
                 }],
             })
         }

@@ -23,6 +23,7 @@ import {
   listSharedBranches,
   looksLikeBranchInvite,
   parseJoinCallback,
+  proveBranchStepUp,
   windowEntryFormats,
   setLinkKeepCopies,
   windowEntryIsYours,
@@ -345,14 +346,13 @@ describe("answerBranchConsent", () => {
 
   it("asks to bring connections only with a branch approval", async () => {
     const fetchMock = stubFetch();
-    await answerBranchConsent(AUTHORIZE, true, undefined, true);
-    await answerBranchConsent(AUTHORIZE, false, undefined, true);
-    await answerBranchConsent(
-      AUTHORIZE,
-      true,
-      { step_up: { method: "totp", code: "123456" } },
-      true,
-    );
+    await answerBranchConsent(AUTHORIZE, true, { bringConnections: true });
+    await answerBranchConsent(AUTHORIZE, false, { bringConnections: true });
+    await answerBranchConsent(AUTHORIZE, true, {
+      connection: "shared_branch",
+      stepUp: { method: "totp", code: "123456" },
+      bringConnections: true,
+    });
     const bodies = fetchMock.mock.calls.map((call) => JSON.parse(String(call[1].body)));
     expect(bodies[0].bring_connections).toBe(true);
     expect(bodies[1]).not.toHaveProperty("bring_connections");
@@ -362,14 +362,23 @@ describe("answerBranchConsent", () => {
   it("sends a shared_branch approval with its step-up, and never on a denial", async () => {
     const fetchMock = stubFetch();
     const stepUp = { method: "totp" as const, code: "123456" };
-    await answerBranchConsent(AUTHORIZE, true, { step_up: stepUp });
+    await answerBranchConsent(AUTHORIZE, true, { connection: "shared_branch", stepUp });
     const body = JSON.parse(String(fetchMock.mock.calls[0][1].body));
     expect(body.connection).toBe("shared_branch");
     expect(body.step_up).toEqual(stepUp);
-    await answerBranchConsent(AUTHORIZE, false, { step_up: stepUp });
+    await answerBranchConsent(AUTHORIZE, false, { connection: "shared_branch", stepUp });
     const denied = JSON.parse(String(fetchMock.mock.calls[1][1].body));
     expect(denied.approve).toBe(false);
     expect(denied).not.toHaveProperty("step_up");
+  });
+
+  it("confirms a branch approval without asking for a shared branch", async () => {
+    const fetchMock = stubFetch();
+    const stepUp = { method: "totp" as const, code: "654321" };
+    await answerBranchConsent(AUTHORIZE, true, { connection: "branch", stepUp });
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1].body));
+    expect(body).not.toHaveProperty("connection");
+    expect(body.step_up).toEqual(stepUp);
   });
 });
 
@@ -702,6 +711,22 @@ describe("replacedCardSummary", () => {
     );
     expect(replacedCardSummary({ card_removed: false, library_signed_out: false })).toMatch(
       /could not be removed here/,
+    );
+  });
+});
+
+describe("proveBranchStepUp", () => {
+  it("sends a six-digit code without its spaces", async () => {
+    await expect(proveBranchStepUp("totp", " 492 817 ")).resolves.toEqual({
+      method: "totp",
+      code: "492817",
+    });
+  });
+
+  it("refuses anything else before asking the library", async () => {
+    const refused = await proveBranchStepUp("totp", "49281").catch((err: unknown) => err);
+    expect(joinErrorMessage(refused, "fallback")).toBe(
+      "Enter the 6-digit code from your authenticator app.",
     );
   });
 });

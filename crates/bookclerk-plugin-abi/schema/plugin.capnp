@@ -85,6 +85,10 @@ const maxRefreshedCredentialBytes :UInt32 = 65536;
 const maxEventCursorBytes :UInt32 = 512;
 # Maximum plugin / account identifier length (bytes).
 const maxIdentifierBytes :UInt32 = 64;
+# Maximum length (bytes) of an `Identifier.value` in the replies the host
+# checks (`MetadataEditions`, `WantedTitles`): a source id's 64-byte label,
+# a colon and 128 bytes of value.
+const maxExternalIdBytes :UInt32 = 193;
 # Maximum `[triggers] crons` source length (bytes), as in `ScheduledController.cron`.
 const maxCronBytes :UInt32 = 128;
 # Maximum granted config payload size (bytes).
@@ -275,6 +279,21 @@ const maxAiEmbedTextBytes :UInt32 = 16384;
 const maxAiEmbedDimensions :UInt32 = 4096;
 # Most language tags on one `AiModel`.
 const maxAiLanguages :UInt32 = 64;
+# Samples per second of the audio in an `AiSpeechToTextInput`.
+const aiSpeechSampleRateHz :UInt32 = 16000;
+# Longest audio in one `AiSpeechToTextInput`, in bytes: 60 seconds of
+# 16-bit samples at `aiSpeechSampleRateHz`.
+const maxAiSpeechAudioBytes :UInt32 = 1920000;
+# Most hints in one `AiSpeechToTextInput`.
+const maxAiSpeechHints :UInt32 = 64;
+# Longest hint in an `AiSpeechToTextInput`, in UTF-8 bytes.
+const maxAiSpeechHintBytes :UInt32 = 128;
+# Longest `AiSpeechToTextOutput.text`, in UTF-8 bytes.
+const maxAiSpeechTextBytes :UInt32 = 16384;
+# Most words in one `AiSpeechToTextOutput`.
+const maxAiSpeechWords :UInt32 = 1024;
+# Longest `AiSpeechWord.text`, in UTF-8 bytes.
+const maxAiSpeechWordBytes :UInt32 = 128;
 # Most entries in `MetadataFileRenderParams.audioFiles`.
 const maxMetadataAudioFiles :UInt32 = 4096;
 # Longest `KvNamespace` key in UTF-8 bytes.
@@ -957,7 +976,7 @@ struct Bindings {
   # granted.
   webhooks @14 :Webhooks;
   # `HOST_ENV`: the `[capabilities.host_env]` names the operator approved,
-  # each with the value of the host variable `BOOKCLERK_PLUGIN_<ID>_<NAME>`;
+  # each with the value of the host variable `BOOKCLERK_PLUGIN_<ID>__<NAME>`;
   # a name whose variable is unset (or longer than `maxHostEnvValueBytes`)
   # is left out. Sorted by `key`; empty when none is declared or approved.
   hostEnv @15 :List(HostValue);
@@ -3359,6 +3378,13 @@ enum IdentifierScheme {
   # Global catalog id of a work (`W` and 26 Crockford base32 characters);
   # names the work, not an edition.
   catalogWork @7;
+  # Any other source's id of an edition, as `label:value`
+  # (`librivox:47`); strong. The label is one the plugin declares under
+  # `[source_ids]`, so a new source needs no scheme of its own.
+  sourceEdition @8;
+  # Any other source's id of a work, as `label:value`; names the work, not
+  # an edition.
+  sourceWork @9;
 }
 
 # One external identifier a storefront or metadata provider reports.
@@ -5647,6 +5673,8 @@ struct WriteDataPointsReply {
 enum AiTask {
   # Turns each text into one vector; similar texts get nearby vectors.
   textEmbeddings @0;
+  # Writes down the words spoken in a stretch of audio.
+  speechToText @1;
 }
 
 # What a text is to an embedding model. Some models embed a search query
@@ -5674,8 +5702,15 @@ struct AiModel {
   # Text embeddings: tokens read from one text; the rest is cut off.
   maxTokens @4 :UInt32 $optional;
   # BCP 47 tags of the languages the model is loaded for, at most
-  # `maxAiLanguages`; empty when it has no language packs.
+  # `maxAiLanguages`; empty when it has no language packs. For speech to
+  # text, the languages the model transcribes; empty when it does not say.
   languages @5 :List(Text);
+  # Speech to text: longest audio one run takes, in milliseconds, at most
+  # the length `maxAiSpeechAudioBytes` holds. A caller cuts longer audio
+  # into pieces.
+  maxAudioMs @6 :UInt32 $optional;
+  # Speech to text: whether a reply carries `AiSpeechToTextOutput.words`.
+  wordTimes @7 :Bool;
 }
 
 # Success payload of `AiModels.models`.
@@ -5724,11 +5759,61 @@ struct AiTextEmbeddingsOutput {
   fallbacks @3 :List(UInt32);
 }
 
+# Input of the `speechToText` task: one stretch of audio.
+struct AiSpeechToTextInput {
+  # The audio: one channel of signed 16-bit little-endian samples at
+  # `aiSpeechSampleRateHz`. At least one sample, a whole number of
+  # samples, at most `maxAiSpeechAudioBytes` and no longer than the
+  # model's `AiModel.maxAudioMs`.
+  audio @0 :Data;
+  # BCP 47 tag of the language spoken, when the caller knows it. Empty
+  # lets the model decide. A model may ignore it.
+  language @1 :Text $optional;
+  # Names and unusual words likely to be spoken (an author, a character),
+  # to help the model spell them. At most `maxAiSpeechHints`, each 1 to
+  # `maxAiSpeechHintBytes` bytes with no control character. A model may
+  # ignore them.
+  hints @2 :List(Text);
+}
+
+# One word of an `AiSpeechToTextOutput`, with when it was spoken.
+struct AiSpeechWord {
+  # The word as written, with any punctuation attached to it: 1 to
+  # `maxAiSpeechWordBytes` bytes, no control character.
+  text @0 :Text;
+  # When the word starts, in milliseconds from the start of the audio.
+  startMs @1 :UInt32;
+  # When the word ends, in milliseconds from the start of the audio; not
+  # before `startMs` and not after the end of the audio.
+  endMs @2 :UInt32;
+}
+
+# Output of the `speechToText` task.
+struct AiSpeechToTextOutput {
+  # What was said, as one line: at most `maxAiSpeechTextBytes` bytes, no
+  # control character. Empty when the audio holds no speech.
+  text @0 :Text;
+  # The words of `text` in spoken order, at most `maxAiSpeechWords`, with
+  # start times that never go back. Empty when the model's
+  # `AiModel.wordTimes` is false.
+  words @1 :List(AiSpeechWord);
+  # BCP 47 tag of the language the model wrote; empty when it does not
+  # say.
+  language @2 :Text $optional;
+  # `AiModel.revision` of the model that wrote the text.
+  revision @3 :Text;
+  # How sure the model is of the text, 1 (a guess) to 100 (certain); absent
+  # when the model gives no figure.
+  confidence @4 :UInt32 $optional;
+}
+
 # Input to one model run: one field per `AiTask`, and exactly one is set
 # (the others are null). A new task appends a field.
 struct AiInput {
   # `textEmbeddings` task.
   textEmbeddings @0 :AiTextEmbeddingsInput;
+  # `speechToText` task.
+  speechToText @1 :AiSpeechToTextInput;
 }
 
 # Output of one model run: one field per `AiTask`, and exactly one is set
@@ -5736,6 +5821,8 @@ struct AiInput {
 struct AiOutput {
   # `textEmbeddings` task.
   textEmbeddings @0 :AiTextEmbeddingsOutput;
+  # `speechToText` task.
+  speechToText @1 :AiSpeechToTextOutput;
 }
 
 # Params of `AiModels.run` and `AiRunner.run`.

@@ -33,7 +33,9 @@
 //! A job pinned to one node ([`JobPayload::node_id`]) has no instances to
 //! re-resolve. The sweep fails it as unroutable once that node's last
 //! heartbeat is older than the grace period (or it never sent one), so a
-//! removed or long-stopped node does not keep its queued work forever.
+//! removed or long-stopped node does not keep its queued work forever. The
+//! sweeping node itself is running, whatever its last heartbeat says: after
+//! a long stop its first sweep can come before its first heartbeat.
 //!
 //! A grace period on a wall-clock stamp was chosen over counting consecutive
 //! unsettled sweeps because sweeps run both on a timer and on every
@@ -110,7 +112,8 @@ impl RequirementsSweepReport {
 /// required, so the caller must pass a set that does not depend on what the
 /// sweeping node has installed, and must not sweep with a set it could not
 /// read. `grace` is normally [`REQUIREMENTS_GRACE`]; `now` is the sweep's
-/// clock.
+/// clock. `sweeper` is the node running the sweep: jobs pinned to it are
+/// never failed for its silence.
 ///
 /// # Errors
 ///
@@ -118,6 +121,7 @@ impl RequirementsSweepReport {
 /// failure keep their writes.
 pub async fn sweep_job_requirements(
     store: &LibraryStore,
+    sweeper: &str,
     node_bound_plugin_keys: &BTreeSet<String>,
     grace: Duration,
     now: DateTime<Utc>,
@@ -144,7 +148,9 @@ pub async fn sweep_job_requirements(
             }
             if let Some(node_id) = job.payload.node_id.as_deref() {
                 report.examined += 1;
-                if sweep_pinned(store, &job, node_id, now_ms, grace_ms, &mut report).await? {
+                if node_id != sweeper
+                    && sweep_pinned(store, &job, node_id, now_ms, grace_ms, &mut report).await?
+                {
                     continue;
                 }
                 // A live pin still has its requirements reconciled below.

@@ -6753,6 +6753,9 @@ def _write_ai_model(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("maxTokens") is not None:
         s.set_u32(2, v["maxTokens"])
     s.set_text_list(2, v["languages"])
+    if v.get("maxAudioMs") is not None:
+        s.set_u32(3, v["maxAudioMs"])
+    s.set_bool(16, v["wordTimes"])
 
 
 def _read_ai_model(s: _StructReader, caps: _CapTable) -> Any:
@@ -6761,6 +6764,7 @@ def _read_ai_model(s: _StructReader, caps: _CapTable) -> Any:
         "task": _from_ord(A.AI_TASKS, s.get_u16(0), "AiTask"),
         "revision": s.get_text(1),
         "languages": s.get_text_list(2),
+        "wordTimes": s.get_bool(16),
     }
     dimensions = s.get_u32(1)
     if not (dimensions == 0):
@@ -6768,6 +6772,9 @@ def _read_ai_model(s: _StructReader, caps: _CapTable) -> Any:
     max_tokens = s.get_u32(2)
     if not (max_tokens == 0):
         out["maxTokens"] = max_tokens
+    max_audio_ms = s.get_u32(3)
+    if not (max_audio_ms == 0):
+        out["maxAudioMs"] = max_audio_ms
     return out
 
 
@@ -6868,46 +6875,123 @@ _ai_text_embeddings_output_codec = _Codec(1, 3, _write_ai_text_embeddings_output
 """Wire codec for ``AiTextEmbeddingsOutput`` (1 data words, 3 pointers)."""
 
 
+def _write_ai_speech_to_text_input(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_data(0, v["audio"])
+    if v.get("language") is not None:
+        s.set_text(1, v["language"])
+    s.set_text_list(2, v["hints"])
+
+
+def _read_ai_speech_to_text_input(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "audio": s.get_data(0),
+        "hints": s.get_text_list(2),
+    }
+    language = s.get_text(1)
+    if not (language == ""):
+        out["language"] = language
+    return out
+
+
+_ai_speech_to_text_input_codec = _Codec(0, 3, _write_ai_speech_to_text_input, _read_ai_speech_to_text_input)
+"""Wire codec for ``AiSpeechToTextInput`` (0 data words, 3 pointers)."""
+
+
+def _write_ai_speech_word(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["text"])
+    s.set_u32(0, v["startMs"])
+    s.set_u32(1, v["endMs"])
+
+
+def _read_ai_speech_word(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "text": s.get_text(0),
+        "startMs": s.get_u32(0),
+        "endMs": s.get_u32(1),
+    }
+
+
+_ai_speech_word_codec = _Codec(1, 1, _write_ai_speech_word, _read_ai_speech_word)
+"""Wire codec for ``AiSpeechWord`` (1 data words, 1 pointers)."""
+
+
+def _write_ai_speech_to_text_output(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["text"])
+    items = s.init_struct_list(1, len(v["words"]), 1, 1)
+    for item, elem in zip(items, v["words"], strict=True):
+        _ai_speech_word_codec.write(item, elem, caps)
+    if v.get("language") is not None:
+        s.set_text(2, v["language"])
+    s.set_text(3, v["revision"])
+    if v.get("confidence") is not None:
+        s.set_u32(0, v["confidence"])
+
+
+def _read_ai_speech_to_text_output(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "text": s.get_text(0),
+        "words": [_ai_speech_word_codec.read(item, caps) for item in s.get_struct_list(1, 1, 1)],
+        "revision": s.get_text(3),
+    }
+    language = s.get_text(2)
+    if not (language == ""):
+        out["language"] = language
+    confidence = s.get_u32(0)
+    if not (confidence == 0):
+        out["confidence"] = confidence
+    return out
+
+
+_ai_speech_to_text_output_codec = _Codec(1, 4, _write_ai_speech_to_text_output, _read_ai_speech_to_text_output)
+"""Wire codec for ``AiSpeechToTextOutput`` (1 data words, 4 pointers)."""
+
+
 def _write_ai_input(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("textEmbeddings") is not None:
         _ai_text_embeddings_input_codec.write(s.init_struct(0, 0, 1), v["textEmbeddings"], caps)
+    if v.get("speechToText") is not None:
+        _ai_speech_to_text_input_codec.write(s.init_struct(1, 0, 3), v["speechToText"], caps)
 
 
 def _read_ai_input(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "textEmbeddings": _ai_text_embeddings_input_codec.read(s.get_struct(0, 0, 1), caps),
+        "speechToText": _ai_speech_to_text_input_codec.read(s.get_struct(1, 0, 3), caps),
     }
 
 
-_ai_input_codec = _Codec(0, 1, _write_ai_input, _read_ai_input)
-"""Wire codec for ``AiInput`` (0 data words, 1 pointers)."""
+_ai_input_codec = _Codec(0, 2, _write_ai_input, _read_ai_input)
+"""Wire codec for ``AiInput`` (0 data words, 2 pointers)."""
 
 
 def _write_ai_output(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("textEmbeddings") is not None:
         _ai_text_embeddings_output_codec.write(s.init_struct(0, 1, 3), v["textEmbeddings"], caps)
+    if v.get("speechToText") is not None:
+        _ai_speech_to_text_output_codec.write(s.init_struct(1, 1, 4), v["speechToText"], caps)
 
 
 def _read_ai_output(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "textEmbeddings": _ai_text_embeddings_output_codec.read(s.get_struct(0, 1, 3), caps),
+        "speechToText": _ai_speech_to_text_output_codec.read(s.get_struct(1, 1, 4), caps),
     }
 
 
-_ai_output_codec = _Codec(0, 1, _write_ai_output, _read_ai_output)
-"""Wire codec for ``AiOutput`` (0 data words, 1 pointers)."""
+_ai_output_codec = _Codec(0, 2, _write_ai_output, _read_ai_output)
+"""Wire codec for ``AiOutput`` (0 data words, 2 pointers)."""
 
 
 def _write_ai_run_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(0, v["model"])
     if v.get("input") is not None:
-        _ai_input_codec.write(s.init_struct(1, 0, 1), v["input"], caps)
+        _ai_input_codec.write(s.init_struct(1, 0, 2), v["input"], caps)
 
 
 def _read_ai_run_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "model": s.get_text(0),
-        "input": _ai_input_codec.read(s.get_struct(1, 0, 1), caps),
+        "input": _ai_input_codec.read(s.get_struct(1, 0, 2), caps),
     }
 
 
@@ -6917,14 +7001,14 @@ _ai_run_params_codec = _Codec(0, 2, _write_ai_run_params, _read_ai_run_params)
 
 def _write_ai_run_ok(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("output") is not None:
-        _ai_output_codec.write(s.init_struct(0, 0, 1), v["output"], caps)
+        _ai_output_codec.write(s.init_struct(0, 0, 2), v["output"], caps)
     if v.get("model") is not None:
         s.set_text(1, v["model"])
 
 
 def _read_ai_run_ok(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
-        "output": _ai_output_codec.read(s.get_struct(0, 0, 1), caps),
+        "output": _ai_output_codec.read(s.get_struct(0, 0, 2), caps),
     }
     model = s.get_text(1)
     if not (model == ""):

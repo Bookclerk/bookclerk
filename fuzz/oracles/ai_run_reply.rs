@@ -2,28 +2,41 @@
 //! `bookclerk-plugin-abi` corpus replay test
 //! (`docs/adr/untrusted-input-fuzzing.md`).
 //!
-//! A model plugin answers the host on its `ai` entrypoint. Byte 0 modulo 2
+//! A model plugin answers the host on its `ai` entrypoint. Byte 0 modulo 3
 //! picks what the rest is:
 //!
-//! - 0: a reply to `AiModels.run`. Byte 1 modulo 65 is the number of texts
-//!   the host sent, bytes 2 and 3 are the vector length the model listed
-//!   (little-endian), and the rest is an unpacked `AiRunReply` message. The
-//!   model's listed revision is [`REVISION`].
+//! - 0: a reply to a text-embedding `AiModels.run`. Byte 1 modulo 65 is the
+//!   number of texts the host sent, bytes 2 and 3 are the vector length the
+//!   model listed (little-endian), and the rest is an unpacked `AiRunReply`
+//!   message. The model's listed revision is [`REVISION`].
 //! - 1: a reply to `AiModels.models`, an unpacked `AiModelsReply` message.
+//! - 2: a reply to a speech-to-text `AiModels.run`. Bit 0 of byte 1 says
+//!   whether the model listed word times, bytes 2 and 3 are the length of
+//!   the audio the host sent in milliseconds (little-endian, modulo
+//!   60,001), and the rest is an unpacked `AiRunReply` message.
 //!
 //! The invariants:
 //!
 //! - decoding and checking never panic;
-//! - [`check_run_output`] accepts a reply exactly when the independent
-//!   restatement below finds it names no model, carries the listed vector
-//!   length and revision, holds exactly one vector of finite numbers per
-//!   text, and lists fallbacks that ascend strictly inside the input;
+//! - [`check_run_output`] accepts a text-embedding reply exactly when the
+//!   independent restatement below finds it names no model, carries no
+//!   speech output, carries the listed vector length and revision, holds
+//!   exactly one vector of finite numbers per text, and lists fallbacks
+//!   that ascend strictly inside the input;
 //! - an accepted reply splits into that many vectors of that length, and
 //!   packing them gives the reply's bytes back;
+//! - it accepts a speech-to-text reply exactly when the restatement finds
+//!   it names no model, carries no vectors, carries the listed revision,
+//!   one line of text of at most 16 KiB, a well-formed language if any, a
+//!   confidence of at most 100 if any, and at most 1024 words, none unless
+//!   the model listed word times and the text is not empty, each of 1 to
+//!   128 bytes on one line, ending no earlier than it starts and no later
+//!   than the audio, and starting no earlier than the word before it;
 //! - [`check_models`] accepts a listing exactly when the restatement finds
 //!   at most 64 models, each id once and well formed, with a printable
-//!   revision, well-formed languages listed once, a vector length from 1 to
-//!   4096 and a token limit above zero;
+//!   revision, well-formed languages listed once and, by task, a vector
+//!   length from 1 to 4096 with a token limit above zero, or an audio limit
+//!   from 1 to 60,000 milliseconds;
 //! - an accepted reply or listing round-trips through the codec.
 
 use bookclerk_plugin_abi::ai::{
@@ -32,7 +45,8 @@ use bookclerk_plugin_abi::ai::{
     pack_embedding_vectors,
 };
 use bookclerk_plugin_abi::{
-    AiEmbedText, AiInput, AiModel, AiModelList, AiRunOk, AiTask, AiTextEmbeddingsInput, AiTextRole,
+    AiEmbedText, AiInput, AiModel, AiModelList, AiRunOk, AiSpeechToTextInput, AiSpeechToTextOutput,
+    AiTask, AiTextEmbeddingsInput, AiTextEmbeddingsOutput, AiTextRole,
 };
 
 /// Largest input worth decoding: 64 vectors of 4096 numbers and room for
@@ -51,6 +65,17 @@ const LANGUAGES: usize = 64;
 /// Longest model id: the 192-byte name cap less `@`, a 32-byte plugin id
 /// and `/`.
 const MODEL_ID: usize = 158;
+/// Longest audio of one run in milliseconds: what `maxAiSpeechAudioBytes`
+/// holds at 16,000 16-bit samples a second.
+const AUDIO_MS: u32 = 60_000;
+/// Bytes of audio in one millisecond: 16 samples of 2 bytes.
+const BYTES_PER_MS: usize = 32;
+/// Transcript cap in bytes (`maxAiSpeechTextBytes`).
+const TRANSCRIPT: usize = 16_384;
+/// Word count cap (`maxAiSpeechWords`).
+const WORDS: usize = 1_024;
+/// Word cap in bytes (`maxAiSpeechWordBytes`).
+const WORD: usize = 128;
 
 /// Runs the invariants on one input.
 ///
@@ -64,11 +89,111 @@ pub fn check(data: &[u8]) {
     let Some((selector, rest)) = data.split_first() else {
         return;
     };
-    if selector % 2 == 0 {
-        check_run(rest);
-    } else {
-        check_listing(rest);
+    match selector % 3 {
+        0 => check_run(rest),
+        1 => check_listing(rest),
+        _ => check_speech_run(rest),
     }
+}
+
+/// Checks a reply to a speech-to-text run.
+fn check_speech_run(data: &[u8]) {
+    let [flags, low, high, message @ ..] = data else {
+        return;
+    };
+    let word_times = flags & 1 == 1;
+    let audio_ms = u32::from(u16::from_le_bytes([*low, *high])) % (AUDIO_MS + 1);
+    let Ok(Ok(reply)) = decode_ai_run_reply_bytes(message) else {
+        return;
+    };
+    let model = AiModel {
+        model_id: "seed".into(),
+        task: AiTask::SpeechToText,
+        revision: REVISION.into(),
+        dimensions: None,
+        max_tokens: None,
+        languages: Vec::new(),
+        max_audio_ms: Some(AUDIO_MS),
+        word_times,
+    };
+    let bytes = usize::try_from(audio_ms).unwrap_or(0) * BYTES_PER_MS;
+    let input = AiInput {
+        text_embeddings: AiTextEmbeddingsInput::default(),
+        speech_to_text: AiSpeechToTextInput {
+            audio: vec![0; bytes],
+            language: None,
+            hints: Vec::new(),
+        },
+    };
+    let accepted = check_run_output(&model, &input, &reply).is_ok();
+    assert_eq!(
+        accepted,
+        expected_speech(audio_ms, word_times, &reply),
+        "audio {audio_ms} ms word times {word_times} reply {reply:?}"
+    );
+    if !accepted {
+        return;
+    }
+    let bytes = encode_ai_run_reply_bytes(&Ok(reply.clone()))
+        .unwrap_or_else(|err| panic!("encode an accepted reply: {err}"));
+    let again = decode_ai_run_reply_bytes(&bytes)
+        .unwrap_or_else(|err| panic!("decode an encoded reply: {err}"))
+        .unwrap_or_else(|err| panic!("an encoded reply became an error: {err:?}"));
+    assert_eq!(again.output, reply.output);
+    assert!(check_run_output(&model, &input, &again).is_ok());
+}
+
+/// Whether `c` is a control character, restated as the two ranges of the
+/// Unicode `Cc` category.
+fn control(c: char) -> bool {
+    matches!(u32::from(c), 0x00..=0x1f | 0x7f..=0x9f)
+}
+
+/// Whether a reply carries no speech-to-text output.
+fn no_speech(output: &AiSpeechToTextOutput) -> bool {
+    output.text.is_empty()
+        && output.words.is_empty()
+        && output.language.is_none()
+        && output.revision.is_empty()
+        && output.confidence.is_none()
+}
+
+/// Whether a reply carries no text-embedding output.
+fn no_vectors(output: &AiTextEmbeddingsOutput) -> bool {
+    output.dimensions == 0
+        && output.vectors.is_empty()
+        && output.revision.is_empty()
+        && output.fallbacks.is_empty()
+}
+
+/// The independent restatement of every rule on a speech-to-text reply.
+fn expected_speech(audio_ms: u32, word_times: bool, reply: &AiRunOk) -> bool {
+    let output = &reply.output.speech_to_text;
+    let unnamed = reply.model.as_deref().unwrap_or("").is_empty();
+    let text_ok = output.text.len() <= TRANSCRIPT && !output.text.chars().any(control);
+    let language_ok = output.language.as_deref().is_none_or(language);
+    let confidence_ok = output.confidence.is_none_or(|c| c <= 100);
+    let listed_ok = output.words.is_empty() || (word_times && !output.text.is_empty());
+    let each = output.words.iter().all(|word| {
+        (1..=WORD).contains(&word.text.len())
+            && !word.text.chars().any(control)
+            && word.start_ms <= word.end_ms
+            && word.end_ms <= audio_ms
+    });
+    let ordered = output
+        .words
+        .windows(2)
+        .all(|pair| pair[0].start_ms <= pair[1].start_ms);
+    unnamed
+        && no_vectors(&reply.output.text_embeddings)
+        && output.revision == REVISION
+        && text_ok
+        && language_ok
+        && confidence_ok
+        && listed_ok
+        && output.words.len() <= WORDS
+        && each
+        && ordered
 }
 
 /// Checks a reply to a run.
@@ -88,6 +213,8 @@ fn check_run(data: &[u8]) {
         dimensions: Some(listed),
         max_tokens: Some(512),
         languages: Vec::new(),
+        max_audio_ms: None,
+        word_times: false,
     };
     let input = AiInput {
         text_embeddings: AiTextEmbeddingsInput {
@@ -98,6 +225,7 @@ fn check_run(data: &[u8]) {
                 })
                 .collect(),
         },
+        speech_to_text: Default::default(),
     };
     let accepted = check_run_output(&model, &input, &reply).is_ok();
     assert_eq!(
@@ -143,7 +271,13 @@ fn expected_run(texts: usize, listed: u32, reply: &AiRunOk) -> bool {
             .fallbacks
             .iter()
             .all(|index| u64::from(*index) < u64::try_from(texts).unwrap_or(u64::MAX));
-    unnamed && length_ok && revision_ok && count_ok && finite && fallbacks_ok
+    unnamed
+        && no_speech(&reply.output.speech_to_text)
+        && length_ok
+        && revision_ok
+        && count_ok
+        && finite
+        && fallbacks_ok
 }
 
 /// Checks a reply to a listing.
@@ -205,6 +339,9 @@ fn expected_listing(list: &AiModelList) -> bool {
                     .is_some_and(|d| (1..=DIMENSIONS).contains(&d))
                     && model.max_tokens.is_some_and(|t| t != 0)
             }
+            AiTask::SpeechToText => model
+                .max_audio_ms
+                .is_some_and(|ms| (1..=AUDIO_MS).contains(&ms)),
         };
         model_id(&model.model_id) && revision && languages && facts
     });

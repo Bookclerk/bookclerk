@@ -1934,6 +1934,13 @@ pub enum JobKind {
     /// whose destinations it reads; it runs only on a node that holds the
     /// library database.
     FileProbe,
+    /// Fingerprint the audio files on one node's destinations that have no
+    /// current acoustic fingerprint (`file_fingerprint`): each file's audio
+    /// is decoded by the confined media worker and its print stored
+    /// (`docs/adr/audio-fingerprints.md`). Pinned by
+    /// [`JobPayload::node_id`] to the node whose destinations it reads; it
+    /// runs only on a node that holds the library database.
+    FileFingerprint,
     /// Place the ISBNs of store feed entries under their works
     /// (`edition_lookup`): asks the metadata providers'
     /// `MetadataProvider.editions` about the due rows of the lookup queue,
@@ -1964,7 +1971,7 @@ pub enum JobKind {
 impl JobKind {
     /// Every kind, in declaration order; the SQL plans derive their kind
     /// lists from it so a new kind cannot be left unclaimable.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::Scan,
         Self::Acquire,
         Self::ListenSync,
@@ -1986,6 +1993,7 @@ impl JobKind {
         Self::NotifySend,
         Self::ChapterAlign,
         Self::FileProbe,
+        Self::FileFingerprint,
         Self::EditionLookup,
         Self::PassageLookup,
         Self::PersonLookup,
@@ -2018,6 +2026,7 @@ impl JobKind {
             Self::NotifySend => "notify_send",
             Self::ChapterAlign => "chapter_align",
             Self::FileProbe => "file_probe",
+            Self::FileFingerprint => "file_fingerprint",
             Self::EditionLookup => "edition_lookup",
             Self::PassageLookup => "passage_lookup",
             Self::PersonLookup => "person_lookup",
@@ -2051,6 +2060,7 @@ impl JobKind {
             "notify_send" => Some(Self::NotifySend),
             "chapter_align" => Some(Self::ChapterAlign),
             "file_probe" => Some(Self::FileProbe),
+            "file_fingerprint" => Some(Self::FileFingerprint),
             "edition_lookup" => Some(Self::EditionLookup),
             "passage_lookup" => Some(Self::PassageLookup),
             "person_lookup" => Some(Self::PersonLookup),
@@ -2107,6 +2117,11 @@ impl JobKind {
                 // download, and than a convert to another copy.
                 if let Some(copy) = payload.convert.as_ref() {
                     key.push_str(&format!(":convert={copy}"));
+                }
+                // A fill copies stored books and downloads nothing, so it
+                // must not stand in for a download, nor a download for it.
+                if payload.copies_only {
+                    key.push_str(":copies=1");
                 }
                 // A pinned acquire runs only that instance's plugin, so it
                 // must not stand in for an unpinned one or another pin.
@@ -2246,6 +2261,11 @@ impl JobKind {
             // One queued or running probe walk per node.
             Self::FileProbe => format!(
                 "file_probe:node={}",
+                payload.node_id.as_deref().unwrap_or("-")
+            ),
+            // One queued or running fingerprint walk per node.
+            Self::FileFingerprint => format!(
+                "file_fingerprint:node={}",
                 payload.node_id.as_deref().unwrap_or("-")
             ),
             // One queued or running sync per work and store account: the
@@ -2527,6 +2547,15 @@ pub struct JobPayload {
     /// made from the edition's recorded files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub convert: Option<bookclerk_config::OutputCopy>,
+    /// For [`JobKind::Acquire`]: only give each destination the stored books
+    /// it lacks, from a copy another destination holds (an administrator's
+    /// fill). No store is asked, so the job is never paced, and a title
+    /// with nothing stored is not visited.
+    ///
+    /// Run only by nodes that hold the library database, since the copies
+    /// are made from the edition's recorded files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub copies_only: bool,
     /// For a pinned Discover fetch, the parent job that apportioned the calls
     /// and this instance's share. Old pins without an allowance spend zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2655,6 +2684,7 @@ impl Default for JobPayload {
             branch_request: None,
             ingest_batch: None,
             convert: None,
+            copies_only: false,
             storefront_allowance: None,
             notify_delivery: None,
             account_mail: None,

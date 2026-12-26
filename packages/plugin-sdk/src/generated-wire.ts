@@ -12560,6 +12560,10 @@ export const AiModelCodec: StructCodec<T.AiModel> = {
       s.setUint32(2, v.maxTokens ?? 0);
     }
     s.setTextList(2, v.languages ?? []);
+    if (v.maxAudioMs !== undefined) {
+      s.setUint32(3, v.maxAudioMs ?? 0);
+    }
+    s.setBool(16, v.wordTimes ?? false);
   },
   read(s, caps) {
     void caps;
@@ -12568,6 +12572,7 @@ export const AiModelCodec: StructCodec<T.AiModel> = {
       task: fromOrd(A.AI_TASKS, s.getUint16(0), "AiTask"),
       revision: s.getText(1),
       languages: s.getTextList(2),
+      wordTimes: s.getBool(16),
     };
     const dimensionsValue = s.getUint32(1);
     if (!(dimensionsValue === 0)) {
@@ -12576,6 +12581,10 @@ export const AiModelCodec: StructCodec<T.AiModel> = {
     const maxTokensValue = s.getUint32(2);
     if (!(maxTokensValue === 0)) {
       out.maxTokens = maxTokensValue;
+    }
+    const maxAudioMsValue = s.getUint32(3);
+    if (!(maxAudioMsValue === 0)) {
+      out.maxAudioMs = maxAudioMsValue;
     }
     return out;
   },
@@ -12717,41 +12726,146 @@ export const AiTextEmbeddingsOutputCodec: StructCodec<T.AiTextEmbeddingsOutput> 
 };
 
 /**
- * Wire codec for `AiInput` (0 data words, 1 pointers).
+ * Wire codec for `AiSpeechToTextInput` (0 data words, 3 pointers).
  *
  * @internal
  */
-export const AiInputCodec: StructCodec<T.AiInput> = {
+export const AiSpeechToTextInputCodec: StructCodec<T.AiSpeechToTextInput> = {
   dataWords: 0,
-  pointerCount: 1,
+  pointerCount: 3,
   write(s, v, caps) {
-    if (v.textEmbeddings != null) {
-      AiTextEmbeddingsInputCodec.write(s.initStruct(0, 0, 1), v.textEmbeddings, caps);
+    void caps;
+    s.setData(0, v.audio ?? EMPTY_BYTES);
+    if (v.language !== undefined) {
+      s.setText(1, v.language ?? "");
     }
+    s.setTextList(2, v.hints ?? []);
   },
   read(s, caps) {
+    void caps;
+    const out: T.AiSpeechToTextInput = {
+      audio: s.getData(0),
+      hints: s.getTextList(2),
+    };
+    const languageValue = s.getText(1);
+    if (!(languageValue === "")) {
+      out.language = languageValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `AiSpeechWord` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AiSpeechWordCodec: StructCodec<T.AiSpeechWord> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.text ?? "");
+    s.setUint32(0, v.startMs ?? 0);
+    s.setUint32(1, v.endMs ?? 0);
+  },
+  read(s, caps) {
+    void caps;
     return {
-      textEmbeddings: AiTextEmbeddingsInputCodec.read(s.getStruct(0, 0, 1), caps),
+      text: s.getText(0),
+      startMs: s.getUint32(0),
+      endMs: s.getUint32(1),
     };
   },
 };
 
 /**
- * Wire codec for `AiOutput` (0 data words, 1 pointers).
+ * Wire codec for `AiSpeechToTextOutput` (1 data words, 4 pointers).
+ *
+ * @internal
+ */
+export const AiSpeechToTextOutputCodec: StructCodec<T.AiSpeechToTextOutput> = {
+  dataWords: 1,
+  pointerCount: 4,
+  write(s, v, caps) {
+    s.setText(0, v.text ?? "");
+    {
+      const list = v.words ?? [];
+      const items = s.initStructList(1, list.length, 1, 1);
+      for (let i = 0; i < items.length; i++) {
+        AiSpeechWordCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    if (v.language !== undefined) {
+      s.setText(2, v.language ?? "");
+    }
+    s.setText(3, v.revision ?? "");
+    if (v.confidence !== undefined) {
+      s.setUint32(0, v.confidence ?? 0);
+    }
+  },
+  read(s, caps) {
+    const out: T.AiSpeechToTextOutput = {
+      text: s.getText(0),
+      words: s.getStructList(1, 1, 1).map((item) => AiSpeechWordCodec.read(item, caps)),
+      revision: s.getText(3),
+    };
+    const languageValue = s.getText(2);
+    if (!(languageValue === "")) {
+      out.language = languageValue;
+    }
+    const confidenceValue = s.getUint32(0);
+    if (!(confidenceValue === 0)) {
+      out.confidence = confidenceValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `AiInput` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const AiInputCodec: StructCodec<T.AiInput> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    if (v.textEmbeddings != null) {
+      AiTextEmbeddingsInputCodec.write(s.initStruct(0, 0, 1), v.textEmbeddings, caps);
+    }
+    if (v.speechToText != null) {
+      AiSpeechToTextInputCodec.write(s.initStruct(1, 0, 3), v.speechToText, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      textEmbeddings: AiTextEmbeddingsInputCodec.read(s.getStruct(0, 0, 1), caps),
+      speechToText: AiSpeechToTextInputCodec.read(s.getStruct(1, 0, 3), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for `AiOutput` (0 data words, 2 pointers).
  *
  * @internal
  */
 export const AiOutputCodec: StructCodec<T.AiOutput> = {
   dataWords: 0,
-  pointerCount: 1,
+  pointerCount: 2,
   write(s, v, caps) {
     if (v.textEmbeddings != null) {
       AiTextEmbeddingsOutputCodec.write(s.initStruct(0, 1, 3), v.textEmbeddings, caps);
+    }
+    if (v.speechToText != null) {
+      AiSpeechToTextOutputCodec.write(s.initStruct(1, 1, 4), v.speechToText, caps);
     }
   },
   read(s, caps) {
     return {
       textEmbeddings: AiTextEmbeddingsOutputCodec.read(s.getStruct(0, 1, 3), caps),
+      speechToText: AiSpeechToTextOutputCodec.read(s.getStruct(1, 1, 4), caps),
     };
   },
 };
@@ -12767,13 +12881,13 @@ export const AiRunParamsCodec: StructCodec<T.AiRunParams> = {
   write(s, v, caps) {
     s.setText(0, v.model ?? "");
     if (v.input != null) {
-      AiInputCodec.write(s.initStruct(1, 0, 1), v.input, caps);
+      AiInputCodec.write(s.initStruct(1, 0, 2), v.input, caps);
     }
   },
   read(s, caps) {
     return {
       model: s.getText(0),
-      input: AiInputCodec.read(s.getStruct(1, 0, 1), caps),
+      input: AiInputCodec.read(s.getStruct(1, 0, 2), caps),
     };
   },
 };
@@ -12788,7 +12902,7 @@ export const AiRunOkCodec: StructCodec<T.AiRunOk> = {
   pointerCount: 2,
   write(s, v, caps) {
     if (v.output != null) {
-      AiOutputCodec.write(s.initStruct(0, 0, 1), v.output, caps);
+      AiOutputCodec.write(s.initStruct(0, 0, 2), v.output, caps);
     }
     if (v.model !== undefined) {
       s.setText(1, v.model ?? "");
@@ -12796,7 +12910,7 @@ export const AiRunOkCodec: StructCodec<T.AiRunOk> = {
   },
   read(s, caps) {
     const out: T.AiRunOk = {
-      output: AiOutputCodec.read(s.getStruct(0, 0, 1), caps),
+      output: AiOutputCodec.read(s.getStruct(0, 0, 2), caps),
     };
     const modelValue = s.getText(1);
     if (!(modelValue === "")) {

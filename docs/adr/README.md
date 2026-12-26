@@ -67,6 +67,9 @@ a later change supersedes one, its **Status** says so.
   stream.
 - [Cover fingerprints](cover-fingerprints.md): a 64-bit perceptual hash
   of every processed cover, stored per image and found by band lookups.
+- [Audio fingerprints](audio-fingerprints.md): an acoustic fingerprint of
+  every stored audio file, computed in the background from the media
+  worker's decoded samples.
 - [Patron scopes and linked sign-in](patron-scopes.md): which part of the
   library a Member sees, and how a linked server's permissions and
   suspensions follow one authority.
@@ -119,6 +122,9 @@ a later change supersedes one, its **Status** says so.
 - [The embedder in Rust](rust-embedder.md): the embedder plugin runs one
   8-bit model with a Rust runtime and a Rust tokenizer, without C or C++,
   to use less time and memory.
+- [Transcripts](transcripts.md): speech to text is a task of the `ai`
+  entrypoint, served by an optional plugin and run by a background job;
+  a transcript stays with its audio, and only vectors leave the library.
 - [Genre vocabulary](genre-vocabulary.md): one curated vocabulary in four
   facets; plugins send store labels and ladders unchanged, and the host
   matches them.
@@ -134,8 +140,10 @@ a later change supersedes one, its **Status** says so.
   `env.DISCOVER`.
 - [Open stores](open-stores.md): a store whose titles are free needs no
   accounts, and a patron adds them one at a time.
+- [Sealed values](sealed-values.md): a sealed secret opens only in the row
+  it was stored in, and older formats are refused.
 - [Plugin host values](plugin-host-values.md): a plugin reads host
-  variables (only under `BOOKCLERK_PLUGIN_<ID>_`) and files read-only,
+  variables (only under `BOOKCLERK_PLUGIN_<ID>__`) and files read-only,
   never inside a protected folder, through consent, and the host reads
   them for it.
 - [Copy sources](copy-sources.md): every copy into storage goes through
