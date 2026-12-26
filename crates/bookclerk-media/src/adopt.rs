@@ -43,7 +43,8 @@ pub(crate) enum Adoption {
 ///
 /// Dropped before [`Self::take`] (the job failed, never started or was
 /// cancelled), it removes the folder with what was written, except that a
-/// file edited in place goes back where the caller had it.
+/// file edited in place goes back where the caller had it. One that cannot
+/// go back stays in the folder it is in, which the log names.
 #[derive(Debug)]
 pub(crate) struct StagedFile {
     /// The folder the worker writes in; removed when dropped.
@@ -70,7 +71,7 @@ impl StagedFile {
         };
         // Looked at only in a folder the worker cannot reach, where it
         // cannot swap the file afterwards. What is refused goes with it.
-        let taken = new_staging(parent)?;
+        let mut taken = new_staging(parent)?;
         let candidate = taken.path().join(name);
         match std::fs::rename(self.staging.path().join(name), &candidate) {
             Ok(()) => {}
@@ -80,9 +81,13 @@ impl StagedFile {
         if !std::fs::symlink_metadata(&candidate)?.is_file() {
             return Err(missing());
         }
-        std::fs::rename(&candidate, &self.output)?;
+        let moved = std::fs::rename(&candidate, &self.output);
+        if let (Err(err), true) = (&moved, self.owed) {
+            taken.disable_cleanup(true);
+            warn_kept(&self.output, &candidate, err);
+        }
         self.owed = false;
-        Ok(())
+        Ok(moved?)
     }
 }
 
@@ -91,14 +96,32 @@ impl Drop for StagedFile {
         if !self.owed {
             return;
         }
-        if let Err(err) = self.take() {
-            tracing::warn!(
+        match self.take() {
+            Ok(()) => {}
+            // Still owed: it never left the job's folder.
+            Err(MediaError::Io(err)) if self.owed => {
+                self.staging.disable_cleanup(true);
+                let name = self.output.file_name().unwrap_or_default();
+                warn_kept(&self.output, &self.staging.path().join(name), &err);
+            }
+            Err(err) => tracing::warn!(
                 path = %self.output.display(),
                 error = %err,
                 "could not put back a file a media job was to edit"
-            );
+            ),
         }
     }
+}
+
+/// Logs that the caller's file for `output` could not go back there and is
+/// left at `kept`.
+fn warn_kept(output: &Path, kept: &Path, err: &std::io::Error) {
+    tracing::warn!(
+        path = %output.display(),
+        kept = %kept.display(),
+        error = %err,
+        "could not put back a file a media job was to edit; it is kept where it is"
+    );
 }
 
 /// Creates an empty folder in `parent` (itself created when missing),

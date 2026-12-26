@@ -436,12 +436,10 @@ impl Run<'_> {
         self.check_cancelled()?;
         let disk_full = || outcome(member.member_no, MemberOutcome::Failed, "disk_full");
         let floor = uploads.free_disk_floor();
-        if staging::below_floor(self.files_dir, member.size, floor) {
+        let room = staging::above_floor(self.files_dir, floor);
+        let Some(disk) = staging::room_for(room, member.size, floor) else {
             return Ok(Err(disk_full()));
-        }
-        // With no floor to keep, a disk that cannot be read is no reason to
-        // refuse; the write itself fails when it is full.
-        let disk = staging::above_floor(self.files_dir, floor).unwrap_or(u64::MAX);
+        };
         // What the drop folder holds is the operator's, not a person's quota.
         let staged = match self.batch.source {
             IngestSource::Upload => staged_bytes(self.library, self.batch.user_id).await?,

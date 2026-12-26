@@ -228,24 +228,9 @@ async fn a_silent_worker_is_stopped_at_its_deadline() {
     assert!(left_in(&dir.path().join("out")).is_empty());
 }
 
-/// A fix-up in place is asked for when there is no room for a second copy of
-/// the audio: the worker gets the very file, in its own folder, not a job
-/// that makes it copy one.
-#[tokio::test]
-async fn a_file_tagged_in_place_is_moved_and_never_copied() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let pool = pool_running(
-        dir.path(),
-        "case \"$job\" in *\"\\\"input\\\":\\\"$out\\\"\"*) ;; *) exit 1 ;; esac\n\
-         printf ' tagged' >> \"$out\"\n\
-         printf '{\"status\":\"ok\",\"result\":\"file\",\"output\":\"%s\"}' \"$out\"",
-    );
-    let folder = dir.path().join("out");
-    std::fs::create_dir(&folder).expect("mkdir");
-    let audio = folder.join("book.m4b");
-    std::fs::write(&audio, "audio").expect("audio");
-    let before = std::fs::metadata(&audio).expect("metadata").ino();
-    let fixup = |path: PathBuf| MediaJob::Fixup {
+/// A fix-up of the file at `path` in place.
+fn fixup(path: PathBuf) -> MediaJob {
+    MediaJob::Fixup {
         request: Box::new(FixupRequest {
             input: path.clone(),
             output: path,
@@ -268,7 +253,26 @@ async fn a_file_tagged_in_place_is_moved_and_never_copied() {
             tool: None,
             keep_album: false,
         }),
-    };
+    }
+}
+
+/// A fix-up in place is asked for when there is no room for a second copy of
+/// the audio: the worker gets the very file, in its own folder, not a job
+/// that makes it copy one.
+#[tokio::test]
+async fn a_file_tagged_in_place_is_moved_and_never_copied() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pool = pool_running(
+        dir.path(),
+        "case \"$job\" in *\"\\\"input\\\":\\\"$out\\\"\"*) ;; *) exit 1 ;; esac\n\
+         printf ' tagged' >> \"$out\"\n\
+         printf '{\"status\":\"ok\",\"result\":\"file\",\"output\":\"%s\"}' \"$out\"",
+    );
+    let folder = dir.path().join("out");
+    std::fs::create_dir(&folder).expect("mkdir");
+    let audio = folder.join("book.m4b");
+    std::fs::write(&audio, "audio").expect("audio");
+    let before = std::fs::metadata(&audio).expect("metadata").ino();
     pool.run(fixup(audio.clone())).await.expect("fixup");
     assert_eq!(
         std::fs::read_to_string(&audio).expect("read"),
@@ -301,4 +305,24 @@ async fn a_file_tagged_in_place_is_moved_and_never_copied() {
     let done = pool.run(fixup(missing)).await;
     assert!(matches!(done, Err(MediaError::Io(_))), "{done:?}");
     assert_eq!(left_in(&folder), ["book.m4b"]);
+}
+
+/// The caller's file is never deleted because it could not go back.
+#[test]
+fn a_file_that_cannot_go_back_is_kept() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let audio = dir.path().join("book.m4b");
+    std::fs::write(&audio, "audio").expect("audio");
+    let (_, adoption) = crate::adopt::stage(fixup(audio.clone())).expect("stage");
+    assert!(!audio.exists(), "moved to be edited");
+    // A folder in its place refuses the move back.
+    std::fs::create_dir(&audio).expect("mkdir");
+    drop(adoption);
+    let kept: Vec<PathBuf> = left_in(dir.path())
+        .into_iter()
+        .map(|name| dir.path().join(name).join("book.m4b"))
+        .filter(|path| path.is_file())
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(std::fs::read(&kept[0]).expect("kept"), b"audio");
 }

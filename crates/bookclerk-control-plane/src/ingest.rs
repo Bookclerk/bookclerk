@@ -16,11 +16,12 @@ use crate::column_read::SelectColumnExt;
 use std::fmt;
 
 use bookclerk_archive::{EntryPath, FoldedNames};
-use bookclerk_plugin_abi::DbValue;
+use bookclerk_plugin_abi::{DbValue, TypedDbStatement};
 use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _, QueryOrder as _, QuerySelect};
 use serde::{Deserialize, Serialize};
 
+use super::account_links::lock_slot_statements;
 use super::batch::{self, int, text, text_opt};
 use super::member_controls::{control_guard, ControlGuard, MemberControl};
 use crate::entities::{ingest_batches, ingest_members};
@@ -563,6 +564,14 @@ pub async fn staged_bytes(store: &LibraryStore, user_id: i64) -> Result<u64> {
     }
 }
 
+/// Takes `user_id`'s staging quota for the rest of the host batch: a second
+/// batch that starts with these waits for the first, and its next statement
+/// then counts what the first staged. Without them, two on PostgreSQL would
+/// each miss the bytes the other has not committed yet.
+fn hold_quota(user_id: i64) -> Vec<TypedDbStatement> {
+    lock_slot_statements(&format!("ingest-quota:{user_id}"))
+}
+
 /// Inserts a batch's member rows, as many per host batch as the database
 /// plugin's statement and byte limits admit ([`write_member_rows`]), each
 /// guarded on the batch still being open.
@@ -690,22 +699,22 @@ pub async fn create_upload_batch(
             "quota",
         )?),
     ]);
+    let mut statements = hold_quota(user_id);
+    let created = statements.len();
+    statements.push(batch::exec(
+        &format!(
+            "INSERT INTO ingest_batches (id, user_id, node_id, source, intake_instance, \
+             state, file_count, declared_bytes, created_at, updated_at) \
+             SELECT ?, ?, ?, 'upload', NULL, 'open', ?, ?, ?, ? \
+             WHERE {} AND {STAGED_BYTES_SQL} + ? <= ?",
+            ControlGuard::SQL
+        ),
+        binds,
+    ));
     let reply = store
-        .execute_host_batch(batch::request(
-            &format!("ingest-create-{id}"),
-            vec![batch::exec(
-                &format!(
-                    "INSERT INTO ingest_batches (id, user_id, node_id, source, intake_instance, \
-                     state, file_count, declared_bytes, created_at, updated_at) \
-                     SELECT ?, ?, ?, 'upload', NULL, 'open', ?, ?, ?, ? \
-                     WHERE {} AND {STAGED_BYTES_SQL} + ? <= ?",
-                    ControlGuard::SQL
-                ),
-                binds,
-            )],
-        ))
+        .execute_host_batch(batch::request(&format!("ingest-create-{id}"), statements))
         .await?;
-    if batch::rows_affected(&reply, 0) == 0 {
+    if batch::rows_affected(&reply, created) == 0 {
         // Something changed since the reads: say which.
         if control_guard(store, user_id, MemberControl::Upload)
             .await?
@@ -1274,7 +1283,9 @@ pub async fn settle_expansion(
         parent.clone(),
         text(id.as_str()),
     ];
+    let mut statements = Vec::new();
     if let Some(quota) = quota {
+        statements = hold_quota(quota.user_id);
         sql.push_str(&format!(" AND {STAGED_BYTES_SQL} - size <= ?"));
         binds.extend([
             int(quota.user_id),
@@ -1285,13 +1296,15 @@ pub async fn settle_expansion(
             )?),
         ]);
     }
+    let settled = statements.len();
+    statements.push(batch::exec(&sql, binds));
     let reply = store
         .execute_host_batch(batch::request(
             &format!("ingest-settle-{id}-{parent_no}-{now}"),
-            vec![batch::exec(&sql, binds)],
+            statements,
         ))
         .await?;
-    if batch::rows_affected(&reply, 0) > 0 {
+    if batch::rows_affected(&reply, settled) > 0 {
         return Ok(true);
     }
     store

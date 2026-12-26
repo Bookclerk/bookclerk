@@ -9,6 +9,7 @@ use bookclerk_resolve::{
     Abridgement, Entitlement, ExpressionKind, Holder, HoldingDraft, IdentifierScheme, Listing,
     ListingDraft, MediaKind, WorkKind,
 };
+use sea_orm::ConnectionTrait as _;
 
 /// An upload member at `path` of `size` bytes.
 fn spec(path: &str, size: u64) -> MemberSpec {
@@ -634,5 +635,114 @@ async fn a_large_manifest_writes_its_members_in_few_batches() {
         .await
         .unwrap();
         assert_eq!(stored, 250, "{name}");
+    }
+}
+
+/// While another upload's admission is still uncommitted, neither a second
+/// admission nor a settling archive decides: each waits for it and then
+/// counts its bytes, so together they never pass the quota. PostgreSQL
+/// would otherwise run them side by side, blind to one another.
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_admission_and_settlement_never_pass_the_quota_together() {
+    let Ok(url) = std::env::var("BOOKCLERK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    if url.trim().is_empty() {
+        return;
+    }
+    let db_name = format!("ingest_{}", uuid::Uuid::new_v4().as_simple());
+    let admin = sea_orm::Database::connect(url.as_str()).await.unwrap();
+    admin
+        .execute_raw(sea_orm::Statement::from_string(
+            admin.get_database_backend(),
+            format!("CREATE DATABASE {db_name}"),
+        ))
+        .await
+        .unwrap();
+    // The server's own address, with any `?options` kept.
+    let (base, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
+    let (server, _) = base.trim_end_matches('/').rsplit_once('/').unwrap();
+    let target = format!("{server}/{db_name}?{query}");
+    let db = sea_orm::Database::connect(target.as_str()).await.unwrap();
+    crate::apply_host_schema(&db).await.unwrap();
+    let store = LibraryStore::from_connection(db).with_in_process_sql();
+    // One connection, so the transaction below stays on it.
+    let mut options = sea_orm::ConnectOptions::new(target);
+    options.max_connections(1);
+    let other = sea_orm::Database::connect(options).await.unwrap();
+    let quota = UploadQuota {
+        max_file_bytes: 100,
+        max_staged_bytes: 100,
+    };
+    for settles in [false, true] {
+        let user = store
+            .create_user(UserRole::Owner, Some(&format!("Olu {settles}")), None)
+            .await
+            .unwrap();
+        // 10 bytes of archive, 50 beside it and 40 unpacked from it.
+        let specs = [spec("a.zip", 10), spec("b.mp3", 50)];
+        let batch = create_upload_batch(&store, user.id, "node-a", &specs, quota)
+            .await
+            .unwrap()
+            .unwrap();
+        for (member, size) in [(0, 10), (1, 50)] {
+            assert!(record_received(&store, &batch.id, member, size)
+                .await
+                .unwrap());
+        }
+        if settles {
+            assert!(mark_committed(&store, &batch.id, "job-1").await.unwrap());
+            assert!(start_batch(&store, &batch.id, "job-1").await.unwrap());
+            let entry = ExpandedEntry {
+                path: "a/1.mp3".into(),
+                size: 40,
+                outcome: MemberOutcome::Pending,
+                reason: None,
+            };
+            add_expanded_members(&store, &batch.id, 0, &[entry])
+                .await
+                .unwrap();
+        }
+        // Another node admits 40 bytes and has not committed yet.
+        let (id, user_id) = (IngestBatchId::new(), user.id);
+        let slot = format!("ingest-quota:{user_id}");
+        let now = stamp(Utc::now());
+        other
+            .execute_unprepared(&format!(
+                "BEGIN; \
+                 INSERT INTO bookclerk_slots (slot_key, bump) VALUES ('{slot}', 0) \
+                 ON CONFLICT DO NOTHING; \
+                 UPDATE bookclerk_slots SET bump = bump + 1 WHERE slot_key = '{slot}'; \
+                 INSERT INTO ingest_batches (id, user_id, node_id, source, state, file_count, \
+                 declared_bytes, created_at, updated_at) VALUES ('{}', {user_id}, 'node-b', \
+                 'upload', 'open', 1, 40, '{now}', '{now}');",
+                id.as_str()
+            ))
+            .await
+            .unwrap();
+        let decide = async {
+            if settles {
+                let quota = StagingQuota {
+                    user_id,
+                    max_staged_bytes: 100,
+                };
+                settle_expansion(&store, &batch.id, 0, Some(quota), "archive_too_large")
+                    .await
+                    .unwrap()
+            } else {
+                create_upload_batch(&store, user_id, "node-a", &[spec("c.mp3", 40)], quota)
+                    .await
+                    .unwrap()
+                    .is_ok()
+            }
+        };
+        let commit = async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            other.execute_unprepared("COMMIT").await.unwrap();
+        };
+        let (fits, ()) = tokio::join!(decide, commit);
+        assert!(!fits, "settles {settles}: the other upload was not counted");
+        assert!(staged_bytes(&store, user_id).await.unwrap() <= 100);
     }
 }

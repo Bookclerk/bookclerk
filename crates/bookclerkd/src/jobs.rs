@@ -1292,6 +1292,8 @@ pub async fn run_acquire(
                     .await?
                     .cooldown_until
                     .unwrap_or(started_at);
+                // The run ends here, so this is the ledger's last chance too.
+                record_pending(&library, &unrecorded, job_id.as_deref(), starter).await;
                 return Err(slowed_down(&book, until, ok, matched, failed).into());
             }
             let result = if mode.pdf_only {
@@ -1363,6 +1365,8 @@ pub async fn run_acquire(
                     // Final: a retry of this unpaced job would ask the
                     // store again through the cool-down; only a new request
                     // from a person may.
+                    // The run ends here, so this is the ledger's last chance too.
+                    record_pending(&library, &unrecorded, job_id.as_deref(), starter).await;
                     return Err(slowed_down(&book, until, ok, matched, failed).into());
                 }
                 held.insert(
@@ -1455,23 +1459,7 @@ pub async fn run_acquire(
     // Last chance for ledger rows that could not be written during the run:
     // a download the ledger does not know would let the next run exceed
     // the budget, so the run fails rather than end quietly short.
-    let mut lost = 0usize;
-    for (key, starts) in &unrecorded {
-        for (download_id, started_at) in starts {
-            if !record_download(
-                &library,
-                key,
-                download_id,
-                *started_at,
-                job_id.as_deref(),
-                starter,
-            )
-            .await
-            {
-                lost += 1;
-            }
-        }
-    }
+    let lost = record_pending(&library, &unrecorded, job_id.as_deref(), starter).await;
     if lost > 0 {
         anyhow::bail!("could not record {lost} download(s) against their account's pace; {detail}");
     }
@@ -1713,6 +1701,29 @@ async fn convert_titles(
 /// A store download whose ledger row is not written yet: its identity,
 /// kept for every later try, and when it started.
 type UnrecordedDownload = (DownloadId, DateTime<Utc>);
+
+/// Writes the downloads a run could not record when they happened, before
+/// the run ends.
+///
+/// # Returns
+///
+/// How many are still not written; each failure is logged.
+async fn record_pending(
+    library: &bookclerk_library::LibraryStore,
+    pending: &std::collections::BTreeMap<(String, String), Vec<UnrecordedDownload>>,
+    job_id: Option<&str>,
+    starter: DownloadStarter,
+) -> usize {
+    let mut lost = 0usize;
+    for (key, starts) in pending {
+        for (download_id, started_at) in starts {
+            if !record_download(library, key, download_id, *started_at, job_id, starter).await {
+                lost += 1;
+            }
+        }
+    }
+    lost
+}
 
 /// Writes one download to the account's ledger, trying three times.
 ///

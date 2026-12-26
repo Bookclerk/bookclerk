@@ -91,7 +91,28 @@ pub(crate) async fn staged_batches(files_dir: &Path) -> std::io::Result<Vec<Inge
 /// * `extra` - Bytes about to be written.
 /// * `floor_percent` - The `uploads.free_disk_floor_percent` setting.
 pub(crate) fn below_floor(files_dir: &Path, extra: u64, floor_percent: u8) -> bool {
-    floor_percent > 0 && above_floor(files_dir, floor_percent).is_none_or(|room| extra > room)
+    room_for(above_floor(files_dir, floor_percent), extra, floor_percent).is_none()
+}
+
+/// How many bytes may be written, judged from one reading of the disk, so a
+/// second one cannot answer differently in between.
+///
+/// # Arguments
+///
+/// * `room` - What [`above_floor`] answered.
+/// * `least` - Bytes there must be room for.
+/// * `floor_percent` - The `uploads.free_disk_floor_percent` setting.
+///
+/// # Returns
+///
+/// The room, or `None` when there is less than `least` or the disk could
+/// not be read. A floor of 0 refuses nothing: with no floor to keep, the
+/// write itself fails when the disk is full.
+pub(crate) fn room_for(room: Option<u64>, least: u64, floor_percent: u8) -> Option<u64> {
+    if floor_percent == 0 {
+        return Some(room.unwrap_or(u64::MAX));
+    }
+    room.filter(|room| least <= *room)
 }
 
 /// How many more bytes the disk holding `files_dir` takes before less than
@@ -347,5 +368,10 @@ mod tests {
         assert!(below_floor(&gone, 0, 1));
         assert!(!below_floor(&gone, 0, 0));
         assert_eq!(above_floor(&gone, 1), None);
+        assert_eq!(room_for(None, 0, 1), None);
+        assert_eq!(room_for(None, 5, 0), Some(u64::MAX));
+        assert_eq!(room_for(Some(4), 5, 1), None);
+        assert_eq!(room_for(Some(5), 5, 1), Some(5));
+        assert_eq!(room_for(Some(4), 5, 0), Some(4));
     }
 }
