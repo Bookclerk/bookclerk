@@ -4,7 +4,7 @@ Needs chat-server.sh running. `phrases`: three short things a patron might type 
 names; data/phrases.jsonl, and data/phrases-dev.jsonl from val.jsonl, whose authors no run trains on. `translate`: English
 descriptions in one of the catalog's larger other languages; data/translated.jsonl. `blurbs`: a store-style
 description and one sentence of Gutenberg books, from every other sampled passage; data/blurbs.jsonl. Resumable by chunks."""
-import collections, concurrent.futures, itertools, json, os, random, re, sys, time, urllib.request
+import collections, concurrent.futures, itertools, json, os, random, re, sys, time, urllib.error, urllib.request
 what, n, nd = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]) if len(sys.argv) > 3 else 0
 LANGS = {"ger": "German", "spa": "Spanish", "fre": "French", "ita": "Italian", "por": "Portuguese", "dut": "Dutch", "pol": "Polish", "rus": "Russian", "swe": "Swedish", "jpn": "Japanese", "chi": "Chinese", "ara": "Arabic", "ind": "Indonesian", "hin": "Hindi", "tur": "Turkish", "cze": "Czech"}
 DROP = set(json.load(open("data/drop-authors.json")))
@@ -30,6 +30,9 @@ def one(p, t, m):  # chat-server.sh serves the model on this machine only
     for k in range(4):
         try:
             with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:18080/v1/chat/completions", json.dumps(d).encode(), {"Content-Type": "application/json"}), timeout=600) as r: return json.load(r)["choices"][0]["message"]["content"].strip()
+        except urllib.error.HTTPError as e:
+            if e.code == 400: return ""  # longer than a slot; counted as the wrong shape
+            last = e; time.sleep(5 * (k + 1))
         except OSError as e: last = e; time.sleep(5 * (k + 1))
     raise SystemExit(f"the chat server does not answer: {last}")
 pool = concurrent.futures.ThreadPoolExecutor(int(os.environ.get("SEQS", "8")))
@@ -80,7 +83,7 @@ def blurbs():
     with open("data/blurbs.jsonl", "a") as o:
         for i in range(0, len(Q), 160):
             Y = [X[g] for g in Q[i:i + 160]]; L = [{"en": "English", "eng": "English"}.get(d["lang"], d["lang"] if d["lang"] and len(d["lang"]) > 3 else "the language of the passages") for d in Y]
-            for d, a in zip(Y, ask([BL.format(l, "\n\n".join(p[:600] for p in d["passages"][::2])) for d, l in zip(Y, L)], SamplingParams(temperature=0.7, top_p=0.95, max_tokens=420))):
+            for d, a in zip(Y, ask([BL.format(l, "\n\n".join(p[:600 if l == "English" else 400] for p in d["passages"][::2])) for d, l in zip(Y, L)], SamplingParams(temperature=0.7, top_p=0.95, max_tokens=420))):
                 p = [x.strip(" *#") for x in a.split("\n") if x.strip(" *#-")]; t = norm(d["title"].split(":")[0].split(";")[0]); c["books"] += 1
                 if len(p) < 2 or not 40 <= len(" ".join(p[1:]).split()) <= 220 or not 8 <= len(p[0].split()) <= 45: c["wrong shape"] += 1; continue
                 if len(t) > 6 and t in norm(a): c["has the title"] += 1; continue

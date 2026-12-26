@@ -594,3 +594,20 @@ place of 1. The first model to clear the bar, by little on genre and in one run:
 | own book | 49.2 | 46.6 | 48.8 (44.6 to 53.0) | |
 | own book, first five | 72.3 | 73.0 | 74.1 (70.5 to 77.8) | |
 | 8-bit, least cosine of the 64 texts | 0.9922 | | 0.9935 | one layer left in full precision |
+
+**First run with blurbs** (`b-ws1-wo03`: `--ws 1 --wself 1 --wo 0.3`, 3,119
+blurbs written, about 2,150 of them for training; the writer stopped there on a
+text longer than its slot, since fixed). 95% intervals over authors:
+
+| Own book found first | old books, real description | old books, blurb | old books, one sentence | library |
+| --- | --- | --- | --- | --- |
+| stock Bekko | 41.9 (39.3 to 44.7) | 22.2 (19.0 to 25.5) | 12.1 | 49.2 (45.1 to 53.2) |
+| Harrier 0.6b, the teacher | 45.9 (43.4 to 48.4) | 34.9 (31.6 to 38.2) | 22.6 | 51.6 |
+| `s-wx1-wa3-self1` | 44.1 (41.4 to 47.1) | 31.0 (27.3 to 34.5) | 13.5 | 38.2 (34.1 to 42.2) |
+| `final-q4h06-best-1m` | 42.7 (39.8 to 45.7) | 27.0 (23.6 to 30.3) | 12.6 | 37.8 (33.9 to 42.0) |
+| `final-q4h06-second-1m` | 46.2 (43.3 to 49.3) | 31.3 (27.9 to 34.6) | 16.2 | 43.1 (38.9 to 47.3) |
+| `b-ws1-wo03` | 52.6 (50.0 to 55.4) | 44.0 (40.4 to 47.3) | 20.5 | 47.0 (42.9 to 51.2) |
+
+The gain on old books by unseen authors does not reach the modern library: the
+same settings without blurbs (`o-ws1`) get 46.6 there. The run also misses the
+bar on genre (five-book 53.4) and on the same work en→es (93.7).
