@@ -33,7 +33,7 @@ import {
   type EditionData,
   type PersonData,
   type RecordingData,
-  type WorkAudioData,
+  type AudioEditionData,
 } from "./records.ts";
 import { FACTS_GENERATION_PATTERN, parseFactFiles } from "./wikidata-facts.ts";
 
@@ -334,7 +334,7 @@ export async function librivoxEntries(
   // Kept whole or not at all: a cut list would end the book early.
   if (chapterJson !== undefined && new TextEncoder().encode(chapterJson).length <= RECORD_BYTES)
     out.push({ key, name: chapterJson, kind: RECORD_KINDS.librivoxChapters, cid: edition });
-  const link = JSON.stringify({ audio: identifiers } satisfies WorkAudioData);
+  const link = JSON.stringify({ audio: identifiers } satisfies AudioEditionData);
   if (work !== undefined)
     out.push({
       key: recordKey(work),

@@ -180,10 +180,14 @@ for await (const book of entities(books)) {
 for (const entity of linked.values()) await add(entity, "person");
 if (catalog !== undefined && catalogGeneration !== undefined) {
   const claimed = translations.works();
-  const read = await workEditions(catalog, catalogGeneration, claimed);
-  const links = await translations.links((key) => read.get(key)?.languages);
+  const wanted = new Set([...claimed, ...(await translations.originals())]);
+  const { editions, recorded } = await workEditions(catalog, catalogGeneration, wanted);
+  const links = await translations.links(
+    (key) => editions.get(key)?.languages,
+    (key) => recorded.has(key),
+  );
   for (const link of links) byId.add(translationEntries(link));
-  const audio = links.filter((l) => read.get(recordKey(l.work))?.audio === true).length;
+  const audio = links.filter((l) => editions.get(recordKey(l.work))?.audio === true).length;
   const originals = new Set(links.map((l) => recordKey(l.original))).size;
   console.log(
     `${claimed.size} works claimed as translations, ${links.length} linked to ${originals} originals, ${audio} of them with an audiobook ISBN or ASIN`,

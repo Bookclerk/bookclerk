@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Publisher workflow selects bookclerk-plugin-tools from Cargo metadata."""
+"""Publisher workflow checks its inputs and picks its packaging from Cargo metadata."""
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import unittest
 from pathlib import Path
@@ -64,6 +65,41 @@ class PublisherToolDetectionTests(unittest.TestCase):
             ]
         }
         self.assertEqual(detect(metadata), 1)
+
+
+class PublisherInputTests(unittest.TestCase):
+    """The first step refuses any input that is more than a plain word."""
+
+    VALID = {
+        "PKG": "bookclerk-plugin-integration-echo",
+        "PLUGIN_ID": "echo",
+        "KIND": "integration",
+        "PLUGIN_TOML": "plugins/echo/plugin.toml",
+        "VERSION": "",
+        "TOOLCHAIN": "1.100.0",
+    }
+
+    def check(self, **changed: str) -> int:
+        doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+        steps = [step for job in doc["jobs"].values() for step in job.get("steps") or []]
+        step = next(step for step in steps if step.get("name") == "Check the inputs")
+        self.assertEqual(set(step["env"]), set(self.VALID))
+        env = {**os.environ, **self.VALID, **changed}
+        return subprocess.run(
+            ["bash", "-c", step["run"]], env=env, capture_output=True, check=False
+        ).returncode
+
+    def test_plain_words_pass(self) -> None:
+        self.assertEqual(self.check(), 0)
+        self.assertEqual(self.check(VERSION="1.2.3-rc.1+build", PLUGIN_TOML="./plugin.toml"), 0)
+
+    def test_anything_a_shell_or_option_parser_reads_is_refused(self) -> None:
+        for bad in ("--config=x", "$(id)", "a;b", "a b", "a\nb", "a`id`", "'a'", "a\\b", "é"):
+            for name in self.VALID:
+                with self.subTest(name=name, value=bad):
+                    self.assertEqual(self.check(**{name: bad}), 1)
+        for name in set(self.VALID) - {"VERSION"}:
+            self.assertEqual(self.check(**{name: ""}), 1, name)
 
 
 if __name__ == "__main__":

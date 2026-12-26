@@ -142,3 +142,24 @@ const CODES: ReadonlyMap<string, string> = new Map([
 export function languageCode(name: string): string | undefined {
   return CODES.get(name);
 }
+
+/** Codes that say no single language is known: undetermined, several, none, uncoded. */
+const NO_LANGUAGE: ReadonlySet<string> = new Set(["und", "mul", "zxx", "mis"]);
+
+/** Codes records use for a language CODES gives another code. */
+const ALIASES: ReadonlyMap<string, string> = new Map([
+  ["cmn", "chi"],
+  ["nob", "nor"],
+  ["nno", "nor"],
+]);
+
+/**
+ * The one code languages are compared by.
+ *
+ * @param code - A record's language code.
+ * @returns The code languageCode gives that language, or undefined for a
+ *   code that names no language.
+ */
+export function comparedLanguage(code: string): string | undefined {
+  return NO_LANGUAGE.has(code) ? undefined : (ALIASES.get(code) ?? code);
+}

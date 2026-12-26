@@ -15,6 +15,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from constants import UnsafeConstant, check_constant  # noqa: E402
+
 CONST_LINE_RE = re.compile(
     r'^(export\s+const\s+(?P<name>DEFAULT_BASE_URL|OAUTH_TOKEN_PATH|LIBRARY_PATH|'
     r'DOWNLOAD_MANIFEST_PATH|PACKAGED_M4B_PATH|APP_VER|USER_AGENT_VALUE)\s*=\s*)'
@@ -45,7 +48,11 @@ def suggested_from_report(report: dict) -> dict[str, str]:
 
 
 def rewrite(client_file: Path, updates: dict[str, str]) -> tuple[str, list[str]]:
-    """The file's text with the tracked constants rewritten, and what changed."""
+    """The file's text with the tracked constants rewritten, and what changed.
+
+    Raises:
+        UnsafeConstant: When a new value may not be written (``constants.py``).
+    """
     text = client_file.read_text(encoding="utf-8")
     changed: list[str] = []
 
@@ -54,6 +61,10 @@ def rewrite(client_file: Path, updates: dict[str, str]) -> tuple[str, list[str]]
         old = match.group("value")
         if name not in updates or updates[name] == old:
             return match.group(0)
+        try:
+            check_constant(old, updates[name])
+        except UnsafeConstant as err:
+            raise UnsafeConstant(f"{name}: {err}: {updates[name]!r}") from err
         changed.append(f"{name}: {old!r} -> {updates[name]!r}")
         # group(1) is the `export const NAME = ` prefix (includes named name group).
         return f'{match.group(1)}"{updates[name]}";'
@@ -96,8 +107,12 @@ def main(argv: list[str] | None = None) -> int:
 
     # Both files change together or not at all: a module that drifted from
     # its source is refused before anything is written.
-    client_text, changed = rewrite(client_ts, updates)
-    module_text, module_changed = rewrite(module_js, updates)
+    try:
+        client_text, changed = rewrite(client_ts, updates)
+        module_text, module_changed = rewrite(module_js, updates)
+    except UnsafeConstant as err:
+        print(f"error: refusing to write {err}", file=sys.stderr)
+        return 2
     if module_changed != changed:
         print(f"error: {module_js} differs from {client_ts}; rebuild the guest", file=sys.stderr)
         return 2

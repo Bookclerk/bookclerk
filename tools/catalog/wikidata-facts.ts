@@ -28,7 +28,14 @@ import {
   openLibraryWorkId,
   type CatalogId,
 } from "./ids.ts";
-import { LINK_NAME, RECORD_BYTES, RECORD_KINDS, recordKey, type SeriesData } from "./records.ts";
+import {
+  LINK_NAME,
+  RECORD_BYTES,
+  RECORD_KINDS,
+  recordKey,
+  type EditionMediaData,
+  type SeriesData,
+} from "./records.ts";
 import type { MediaKind } from "./ol-dump.ts";
 import { EDITION_EXTERNAL, type ExternalId, type WikidataEntity } from "./wikidata-dump.ts";
 import type { PlotFact } from "./wikipedia-plot.ts";
@@ -344,32 +351,48 @@ export interface CatalogJoins {
   readonly workOf?: (edition: string) => Uint8Array | undefined;
 }
 
+/** The catalog's works and editions a book entity stands for, by record key. */
+export interface CatalogIds {
+  /** Ids of the works it names. */
+  readonly works: Map<string, Uint8Array>;
+  /** Ids of the editions it names or its ISBNs belong to. */
+  readonly editions: Map<string, Uint8Array>;
+  /** The identifiers that lead to each edition, as [scheme, value]. */
+  readonly names: Map<string, [string, string][]>;
+}
+
 /**
  * The catalog's works and editions a book entity stands for: the works it
  * names, and the editions it names or its ISBNs belong to.
  *
  * @param entity - A book.
  * @param joins - Lookups in the catalog.
- * @returns Their ids, by record key.
+ * @returns Their ids.
  */
 export async function catalogIdsOf(
   entity: WikidataEntity,
   joins: CatalogJoins,
-): Promise<{ works: Map<string, Uint8Array>; editions: Map<string, Uint8Array> }> {
+): Promise<CatalogIds> {
   const works = new Map<string, Uint8Array>();
   const editions = new Map<string, Uint8Array>();
+  // The identifiers that lead to each edition, for the audio ones.
+  const names = new Map<string, [string, string][]>();
+  const addEdition = (cid: Uint8Array, scheme: string, value: string): void => {
+    const key = recordKey(cid);
+    editions.set(key, cid);
+    names.set(key, [...(names.get(key) ?? []), [scheme, value]]);
+  };
   for (const id of entity.identifiers) {
     if (id.scheme === "isbn") {
-      for (const cid of joins.editionsOf?.(id.value) ?? []) editions.set(recordKey(cid), cid);
+      for (const cid of joins.editionsOf?.(id.value) ?? []) addEdition(cid, id.scheme, id.value);
     } else if (id.scheme === "olid" && id.value.endsWith("W")) {
       const cid = (await openLibraryWorkId(id.value)).bytes;
       works.set(recordKey(cid), cid);
     } else if (id.scheme === "olid" && id.value.endsWith("M")) {
-      const cid = (await openLibraryEditionId(id.value)).bytes;
-      editions.set(recordKey(cid), cid);
+      addEdition((await openLibraryEditionId(id.value)).bytes, id.scheme, id.value);
     }
   }
-  return { works, editions };
+  return { works, editions, names };
 }
 
 /**
@@ -428,7 +451,7 @@ export async function recordEntries(
     }
     return out;
   }
-  const { works, editions } = await catalogIdsOf(entity, joins);
+  const { works, editions, names } = await catalogIdsOf(entity, joins);
   if (works.size === 0 && editions.size === 0) return out;
   const series: { id: CatalogId; qid: string; name: string }[] = [];
   for (const s of entity.series) {
@@ -471,6 +494,19 @@ export async function recordEntries(
     const work = joins.workOf?.(key);
     if (work === undefined || work.length !== 16) continue;
     const workKey = recordKey(work);
+    // The work lists its audio editions; the edition's carrier corrects it.
+    if (facts.format !== undefined) {
+      const media: EditionMediaData =
+        facts.format === "audio"
+          ? { audio: names.get(key) ?? [], media: facts.format }
+          : { media: facts.format };
+      out.push({
+        key: workKey,
+        name: JSON.stringify(media),
+        kind: RECORD_KINDS.workEditionMedia,
+        cid,
+      });
+    }
     if (!works.has(workKey) && !reached.has(workKey))
       reached.set(workKey, { cid: work, edition: cid });
   }

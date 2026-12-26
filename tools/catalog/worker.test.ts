@@ -38,7 +38,7 @@ import {
   parseManifest,
   RECORD_GROUPS_PER_PREFIX,
 } from "./storage.ts";
-import { rng } from "./test-support/fuzz.ts";
+import { rng, seed } from "./test-support/fuzz.ts";
 import { memoryBucket } from "./test-support/memory-bucket.ts";
 import type { CatalogBucket } from "./bucket.ts";
 import { factEntries, factFilePath, FACTS_MANIFEST_KEY } from "./wikidata-facts.ts";
@@ -51,6 +51,7 @@ import worker, {
   NAMES_PATH,
   readCapped,
   RECORDS_PATH,
+  SESSION_PATH,
   MCP_PATH,
   VECTORS_PATH,
   type Deps,
@@ -438,6 +439,43 @@ describe("worker", () => {
     assert.equal(streamed.headers.get("content-length"), null);
     assert.equal((await handle(streamed, env(), deps)).status, 413);
     assert.ok(sent < 100, `read ${sent} chunks`);
+  });
+
+  it("signs a plugin in and takes the token it gave", async () => {
+    // The corpus seed was signed at this time.
+    const at: Deps = { ...deps, now: () => 1_796_800_000 };
+    const signIn = (body: string, type = "application/json"): Promise<Response> =>
+      handle(
+        new Request(`https://api.bookclerk.app${SESSION_PATH}`, {
+          method: "POST",
+          headers: { "content-type": type },
+          body,
+        }),
+        env(),
+        at,
+      );
+    const signed = seed("session_request", "signed.json");
+    const answer = await signIn(signed);
+    assert.equal(answer.status, 200);
+    assert.equal(answer.headers.get("cache-control"), "no-store");
+    const { token, tier, expires_in } = (await answer.json()) as Record<string, unknown>;
+    assert.equal(tier, "basic");
+    assert.equal(expires_in, 3600);
+    const found = await handle(
+      lookupRequest({ prefixes: ["12345"] }, `Bearer ${String(token)}`),
+      env(),
+      at,
+    );
+    assert.equal(found.status, 200);
+
+    const refused = await signIn(seed("session_request", "wrong_signature.json"));
+    assert.equal(refused.status, 403);
+    assert.deepEqual(await refused.json(), { error: "signature" });
+    const malformed = await signIn("{}");
+    assert.equal(malformed.status, 400);
+    assert.deepEqual(await malformed.json(), { error: "shape" });
+    assert.equal((await signIn(signed, "text/plain")).status, 415);
+    assert.equal((await signIn(signed + " ".repeat(2000))).status, 413);
   });
 
   it("reads an empty body as empty text", async () => {

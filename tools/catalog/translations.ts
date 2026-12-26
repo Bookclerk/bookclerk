@@ -121,21 +121,33 @@ export class Translations {
     return new Set(this.claims.keys());
   }
 
+  /** Record keys of every work some claim names as an original. */
+  async originals(): Promise<Set<string>> {
+    const out = new Set<string>();
+    for (const { claims } of this.claims.values())
+      for (const { original } of claims)
+        out.add(recordKey((await openLibraryWorkId(original)).bytes));
+    return out;
+  }
+
   /**
    * The links nothing speaks against. A work that claims tie to two
    * originals (a collection), that is its own original, or that also has an
    * edition in the original's language (a second copy of the original, or a
-   * mix) gets none, nor does one whose editions' languages are unknown.
+   * mix) gets none, nor does one whose editions' languages are unknown or
+   * whose original the catalog has no record of.
    *
    * An original is never a translation itself: a translation made from a
    * translation is linked to the first text, and works whose claims run in
    * a circle get no link.
    *
    * @param languages - Codes of a work's editions' languages, by record key.
+   * @param has - Whether the catalog has a work's record, by record key.
    * @returns The links, in the order of their works' keys.
    */
   async links(
     languages: (work: string) => ReadonlySet<string> | undefined,
+    has: (work: string) => boolean,
   ): Promise<TranslationLink[]> {
     const steps = new Map<string, TranslationLink & { readonly from: ReadonlySet<string> }>();
     for (const [key, { work, claims }] of this.claims) {
@@ -162,7 +174,7 @@ export class Translations {
           last = next;
           continue;
         }
-        if (foreign(languages(key), last.from))
+        if (has(at) && foreign(languages(key), last.from))
           out.push({ work: step.work, original: last.original, item: step.item });
         break;
       }

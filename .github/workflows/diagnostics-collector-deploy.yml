@@ -15,12 +15,13 @@
 #   DIAGNOSTICS_B2_BUCKET_ID
 #
 # Member dashboard (optional; off until all three are set, see
-# docs/server/diagnostics.md#member-dashboard). The automation GitHub App signs
-# organization members in and reads diagnostics issues; the Worker narrows
-# every token it mints to read-only:
-#   AUTOMATION_APP_CLIENT_ID      → Worker GITHUB_APP_CLIENT_ID
-#   AUTOMATION_APP_CLIENT_SECRET  → Worker GITHUB_APP_CLIENT_SECRET
-#   AUTOMATION_APP_PRIVATE_KEY    → Worker GITHUB_APP_PRIVATE_KEY
+# docs/server/diagnostics.md#member-dashboard). A GitHub App of its own signs
+# organization members in and reads diagnostics issues. Never the automation
+# App: its key can write to the repository, so it stays out of a Worker
+# reachable from the internet:
+#   DASHBOARD_APP_CLIENT_ID      → Worker GITHUB_APP_CLIENT_ID
+#   DASHBOARD_APP_CLIENT_SECRET  → Worker GITHUB_APP_CLIENT_SECRET
+#   DASHBOARD_APP_PRIVATE_KEY    → Worker GITHUB_APP_PRIVATE_KEY
 # Sealed CI reports (docs/adr/sealed-ci-reports.md): the deploy creates the
 # Worker secret SEALED_REPORTS_KEY when it is missing; no GitHub secret
 # holds it.
@@ -65,14 +66,24 @@ concurrency:
   group: diagnostics-collector-deploy
   cancel-in-progress: false
 
+# No job here may restore or save a cache
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: none
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    outputs:
+      # Set only when the collector URL variable must be written: DOMAIN readers
+      # derive theirs, so only a workers.dev one is stored.
+      store: ${{ steps.route.outputs.mode == 'workers_dev' && steps.url.outputs.url != vars.DIAGNOSTICS_COLLECTOR_BASE_URL && steps.url.outputs.url || '' }}
     defaults:
       run:
         working-directory: tools/diagnostics-collector
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Require deploy secrets
         env:
@@ -96,8 +107,6 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .tool-versions
-          cache: npm
-          cache-dependency-path: tools/diagnostics-collector/package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -197,13 +206,13 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          APP_CLIENT_ID: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
-          APP_CLIENT_SECRET: ${{ secrets.AUTOMATION_APP_CLIENT_SECRET }}
-          APP_PRIVATE_KEY: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
+          APP_CLIENT_ID: ${{ secrets.DASHBOARD_APP_CLIENT_ID }}
+          APP_CLIENT_SECRET: ${{ secrets.DASHBOARD_APP_CLIENT_SECRET }}
+          APP_PRIVATE_KEY: ${{ secrets.DASHBOARD_APP_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           if [ -z "$APP_CLIENT_ID" ] || [ -z "$APP_CLIENT_SECRET" ] || [ -z "$APP_PRIVATE_KEY" ]; then
-            echo "::notice::Member dashboard stays off: set AUTOMATION_APP_CLIENT_ID, AUTOMATION_APP_CLIENT_SECRET and AUTOMATION_APP_PRIVATE_KEY to turn it on"
+            echo "::notice::Member dashboard stays off: set DASHBOARD_APP_CLIENT_ID, DASHBOARD_APP_CLIENT_SECRET and DASHBOARD_APP_PRIVATE_KEY to turn it on (a Worker that already has its App secrets keeps them)"
             exit 0
           fi
           jq -n '{GITHUB_APP_CLIENT_ID: env.APP_CLIENT_ID, GITHUB_APP_CLIENT_SECRET: env.APP_CLIENT_SECRET, GITHUB_APP_PRIVATE_KEY: env.APP_PRIVATE_KEY}' \
@@ -248,25 +257,36 @@ jobs:
           echo "::error::$URL/health did not answer after deploy"
           exit 1
 
-      # Only the workers.dev URL needs storing; DOMAIN readers derive theirs.
-      - name: Check whether the collector URL variable needs writing
-        id: record
-        if: steps.route.outputs.mode == 'workers_dev'
+  # Stores the workers.dev URL with the automation App. A job of its own, with
+  # no checkout: the deploy job runs npm packages, which must never share a
+  # runner with the App key
+  # (docs/contributing/automation.md#where-the-app-key-may-be-used).
+  store-url:
+    name: Store the collector URL
+    needs: deploy
+    if: needs.deploy.outputs.store != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check the URL
+        id: check
         env:
-          URL: ${{ steps.url.outputs.url }}
-          CURRENT: ${{ vars.DIAGNOSTICS_COLLECTOR_BASE_URL }}
+          URL: ${{ needs.deploy.outputs.store }}
           HAS_APP: ${{ secrets.AUTOMATION_APP_CLIENT_ID != '' && secrets.AUTOMATION_APP_PRIVATE_KEY != '' }}
         run: |
           set -euo pipefail
-          if [ "$CURRENT" = "$URL" ]; then
-            echo "DIAGNOSTICS_COLLECTOR_BASE_URL is already $URL"
-            echo "write=false" >> "$GITHUB_OUTPUT"
-          elif [ "$HAS_APP" = true ]; then
-            echo "write=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::Set the collector URL by hand: gh variable set DIAGNOSTICS_COLLECTOR_BASE_URL --repo $GITHUB_REPOSITORY --body $URL"
-            echo "write=false" >> "$GITHUB_OUTPUT"
+          # <worker name>.<account subdomain>.workers.dev; the deploy job's
+          # answer is checked again here, where it is about to be trusted.
+          workers_dev_re='^https://[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$'
+          if [[ ! "$URL" =~ $workers_dev_re ]]; then
+            echo "::error::Not a workers.dev URL"
+            exit 1
           fi
+          if [ "$HAS_APP" != true ]; then
+            echo "::warning::Set the collector URL by hand: gh variable set DIAGNOSTICS_COLLECTOR_BASE_URL --repo $GITHUB_REPOSITORY --body $URL"
+          fi
+          echo "write=$HAS_APP" >> "$GITHUB_OUTPUT"
 
       # The installation-token API has no Variables permission to request
       # (only listed permissions can be narrowed to), so the token carries the
@@ -274,16 +294,16 @@ jobs:
       # when the job ends.
       - name: Mint variable-write token
         id: app-token
-        if: steps.record.outputs.write == 'true'
+        if: steps.check.outputs.write == 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
           private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
 
       - name: Store the collector URL
-        if: steps.record.outputs.write == 'true'
+        if: steps.check.outputs.write == 'true'
         env:
-          URL: ${{ steps.url.outputs.url }}
+          URL: ${{ needs.deploy.outputs.store }}
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail

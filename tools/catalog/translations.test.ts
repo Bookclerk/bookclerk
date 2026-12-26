@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { formatId, openLibraryWorkId } from "./ids.ts";
-import { languageCode } from "./languages.ts";
+import { comparedLanguage, languageCode } from "./languages.ts";
 import { recordAnswers, recordKey } from "./records.ts";
 import {
   translationClaim,
@@ -68,11 +68,13 @@ async function work(n: number): Promise<Uint8Array> {
  *
  * @param claims - The claims; originals are French.
  * @param languages - Codes of each work's editions' languages, English by default.
+ * @param missing - A work the catalog has no record of.
  * @returns The links.
  */
 async function settle(
   claims: readonly (readonly [number, number, number])[],
   languages: Readonly<Record<number, readonly string[]>> = {},
+  missing?: number,
 ): Promise<TranslationLink[]> {
   const all = new Translations();
   const spoken = new Map<string, Set<string>>();
@@ -86,7 +88,11 @@ async function settle(
     all.add(claim, [id]);
     spoken.set(recordKey(id), new Set(languages[translated] ?? ["eng"]));
   }
-  return all.links((key) => spoken.get(key));
+  const absent = missing === undefined ? undefined : recordKey(await work(missing));
+  return all.links(
+    (key) => spoken.get(key),
+    (key) => key !== absent,
+  );
 }
 
 describe("translation claims", () => {
@@ -131,6 +137,9 @@ describe("translation claims", () => {
   it("knows the variants of a language as one", () => {
     assert.equal(languageCode("British English"), languageCode("English"));
     assert.equal(languageCode("Klingon"), undefined);
+    assert.equal(comparedLanguage("cmn"), languageCode("Mandarin"));
+    assert.equal(comparedLanguage("fre"), "fre");
+    assert.equal(comparedLanguage("und"), undefined);
   });
 });
 
@@ -163,6 +172,8 @@ describe("translation links", () => {
     // An edition in the original's language, or none with a known language.
     assert.deepEqual(await settle([[2, 1, 10]], { 2: ["eng", "fre"] }), []);
     assert.deepEqual(await settle([[2, 1, 10]], { 2: [] }), []);
+    // An original the catalog has no record of.
+    assert.deepEqual(await settle([[2, 1, 10]], {}, 1), []);
     // The translation already sits in the original's work.
     assert.deepEqual(await settle([[1, 1, 10]]), []);
   });

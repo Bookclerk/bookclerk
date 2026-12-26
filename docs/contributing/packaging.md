@@ -70,11 +70,15 @@ proposes bumps:
    cooldown as Dependabot's `cooldown.default-days: 7` in
    `.github/dependabot.yml`. It writes `workerd-pin.json`, then
    regenerates `pin.rs` and the SDK stubs.
-2. The job installs `capnproto` (needed to compile `schema/plugin.capnp`),
-   rebuilds `bookclerk-workerd`, runs `cargo ensure-workerd`, then runs
-   `scripts/test-workerd-echo.sh` against the Echo workerd example guests.
-3. It opens `deps/workerd-pin` with the automation App token and turns on
-   auto-merge, so the merge queue lands it once its required checks pass
+2. The `test` job makes the same bump, installs `capnproto` (needed to
+   compile `schema/plugin.capnp`), rebuilds `bookclerk-workerd`, runs
+   `cargo ensure-workerd`, then runs `scripts/test-workerd-echo.sh` against
+   the Echo workerd example guests. It runs a binary nobody has reviewed
+   yet, so it holds no secret and hands nothing on.
+3. The `publish` job makes the bump once more with
+   `scripts/ci/workerd-bump.sh` and stops unless the resulting git tree is
+   the one step 1 chose. It then opens `deps/workerd-pin` with the
+   automation App token and turns on auto-merge, so the merge queue lands it once its required checks pass
    (see [Automation App](automation.md#automation-app)).
 
 To check by hand, without writing anything:
@@ -271,8 +275,9 @@ an older commit. The amd64 runners keep their own 4 GiB of swap.
 
 The workflow runs:
 
-- nightly when `main` has moved (an image whose `sha-` tag exists is not
-  rebuilt);
+- nightly when `main` has moved (an image already published from that
+  commit, with [provenance](#provenance-and-permissions) that proves it, is
+  not rebuilt);
 - on a published release whose commit is on `main` (see
   [release tags](#release-tags));
 - on `main` pushes that change the Dev Container's inputs;
@@ -293,9 +298,20 @@ registry. To check one, replace `<owner>` with the repository's owner:
 gh attestation verify oci://ghcr.io/<owner>/bookclerk:edge --owner <owner>
 ```
 
-If the attest job fails, re-running the workflow attests the published
-index without rebuilding it.
+The workflow signs only what the same run built. A tag in the registry can
+be moved by anyone who can write to the packages, so the jobs hand each
+other digests instead: each build job passes on the digest it pushed, the
+publish job joins those, and the attest job signs the index the publish job
+made. An image already in the registry counts as published only when its
+attestation names this workflow, the commit and a GitHub-hosted runner.
+Without one it is built again, and a release never puts its version tags on
+it.
 
+If the attest job fails, use **Re-run failed jobs** within a day, while the
+run's digests are kept. A later run finds no provenance and builds the
+image again.
+
+The image and installer builds restore no [cache](ci.md#who-may-write-the-cache).
 Only the push jobs hold `packages: write`. Only the attest job holds
 `id-token: write` and `attestations: write`.
 

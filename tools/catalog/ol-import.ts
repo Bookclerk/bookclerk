@@ -67,6 +67,7 @@ import {
   descriptionJson,
   editionData,
   LINK_NAME,
+  audioEditionJson,
   personData,
   RECORD_KINDS,
   recordJson,
@@ -642,7 +643,8 @@ async function lineRows(line: string, skipped: SkipCounts): Promise<LineRows | u
       out.rows.push({ key: await indexKey(id), scheme: rowCode(id), cid: names });
   }
   const authors = await Promise.all(record.authors.map(openLibraryPersonId));
-  const json = recordJson(editionData(record, workId, authors));
+  const data = editionData(record, workId, authors);
+  const json = recordJson(data);
   if (json !== undefined)
     out.records.push({ key: recordKey(cid), name: json, kind: RECORD_KINDS.edition, cid });
   pushDescription(out, record.description, RECORD_KINDS.editionDescription, cid);
@@ -655,6 +657,15 @@ async function lineRows(line: string, skipped: SkipCounts): Promise<LineRows | u
     kind: RECORD_KINDS.editionOf,
     cid,
   });
+  // Audio editions also carry their identifiers there (records.ts).
+  const audio = audioEditionJson(data);
+  if (audio !== undefined)
+    out.records.push({
+      key: recordKey(workCid),
+      name: audio,
+      kind: RECORD_KINDS.audioEdition,
+      cid,
+    });
   const titles = [record.title];
   if (record.subtitle !== undefined) titles.push(`${record.title} ${record.subtitle}`);
   await pushNames(out, "title", titles, workCid);

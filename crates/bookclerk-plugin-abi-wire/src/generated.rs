@@ -731,6 +731,12 @@ pub enum IdentifierScheme {
     HardcoverBook,
     /// Hardcover edition id (decimal); strong.
     HardcoverEdition,
+    /// Global catalog id of an edition (`E` and 26 Crockford base32
+    /// characters); strong.
+    CatalogEdition,
+    /// Global catalog id of a work (`W` and 26 Crockford base32 characters);
+    /// names the work, not an edition.
+    CatalogWork,
 }
 
 impl IdentifierScheme {
@@ -744,6 +750,8 @@ impl IdentifierScheme {
             Self::OpenLibraryWork => "openLibraryWork",
             Self::HardcoverBook => "hardcoverBook",
             Self::HardcoverEdition => "hardcoverEdition",
+            Self::CatalogEdition => "catalogEdition",
+            Self::CatalogWork => "catalogWork",
         }
     }
 
@@ -757,6 +765,8 @@ impl IdentifierScheme {
             "openLibraryWork" => Some(Self::OpenLibraryWork),
             "hardcoverBook" => Some(Self::HardcoverBook),
             "hardcoverEdition" => Some(Self::HardcoverEdition),
+            "catalogEdition" => Some(Self::CatalogEdition),
+            "catalogWork" => Some(Self::CatalogWork),
             _ => None,
         }
     }
@@ -771,6 +781,8 @@ impl From<IdentifierScheme> for plugin_capnp::IdentifierScheme {
             IdentifierScheme::OpenLibraryWork => Self::OpenLibraryWork,
             IdentifierScheme::HardcoverBook => Self::HardcoverBook,
             IdentifierScheme::HardcoverEdition => Self::HardcoverEdition,
+            IdentifierScheme::CatalogEdition => Self::CatalogEdition,
+            IdentifierScheme::CatalogWork => Self::CatalogWork,
         }
     }
 }
@@ -784,6 +796,8 @@ impl From<plugin_capnp::IdentifierScheme> for IdentifierScheme {
             plugin_capnp::IdentifierScheme::OpenLibraryWork => Self::OpenLibraryWork,
             plugin_capnp::IdentifierScheme::HardcoverBook => Self::HardcoverBook,
             plugin_capnp::IdentifierScheme::HardcoverEdition => Self::HardcoverEdition,
+            plugin_capnp::IdentifierScheme::CatalogEdition => Self::CatalogEdition,
+            plugin_capnp::IdentifierScheme::CatalogWork => Self::CatalogWork,
         }
     }
 }
@@ -5536,7 +5550,7 @@ pub struct MetadataEditionGroup {
     /// The asked identifier this group answers, as the host sent it.
     #[serde(default)]
     pub identifier: Identifier,
-    /// Identifiers naming the work (an Open Library work id); empty when the
+    /// Identifiers naming the work (an Open Library or catalog work id); empty when the
     /// provider knows the identifier but not its work. At most
     /// `maxMetadataGroupIdentifiers`.
     #[serde(default)]

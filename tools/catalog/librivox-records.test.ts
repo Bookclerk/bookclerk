@@ -235,7 +235,12 @@ describe("LibriVox records", () => {
     const workId = formatId({ kind: "work", bytes: work });
     // The author is Open Library's, so LibriVox adds no record of them.
     assert.equal(answers.size, 4);
-    assert.deepEqual(answers.get(workId), { id: workId, type: "work", editions: [edition] });
+    assert.deepEqual(answers.get(workId), {
+      id: workId,
+      type: "work",
+      editions: [edition],
+      audio: [{ id: edition, identifiers: [["librivox", "47"]] }],
+    });
     assert.deepEqual(answers.get(reader)?.data, { name: "Reader One", alternateNames: [] });
     assert.equal(answers.get(reader)?.source, "librivox");
     const got = answers.get(edition);
