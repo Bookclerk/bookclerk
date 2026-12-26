@@ -414,6 +414,22 @@ languages; 3,216 are held out by author. 139,693 works without a description of
 their own gain one this way, 79,352 of them of 200 characters or more: 8% on
 top of the 1,657,918 usable works. Many of those are reports and theses.
 
+As a goal on 100,000 books with the chosen settings, one description against
+the other (`--ws`), half of the time without the title:
+
+| Weight | own book | against none | library genre | library series | test, five-book | series, Wikidata | other description found | same work en→es |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| none | 38.2 (34.1 to 42.2) | | 35.8 (33.2 to 38.6) | 93.1 (90.5 to 95.4) | 56.5 | 73.3 | 78.8 | 97.4 |
+| 0.3 | 44.6 (40.2 to 48.6) | +6.4 (3.7 to 9.4) | 34.8 (32.2 to 37.5) | 94.6 (92.3 to 96.7) | 55.7 | 75.3 | 80.4 | 97.5 |
+| 1 | 46.6 (42.4 to 50.6) | +8.4 (5.1 to 11.6) | 35.1 (32.5 to 37.7) | 94.1 (91.5 to 96.4) | 55.3 | 77.2 | 80.6 | 97.2 |
+| stock Bekko | 49.2 (45.1 to 53.2) | +11.0 (7.3 to 14.7) | 28.4 (26.2 to 30.7) | 95.4 (93.1 to 97.2) | 43.1 | 79.8 | 78.9 | 98.4 |
+
+This does more for "a description finds its own book" than Gutenberg's text
+does, and costs less: about a point of genre, within the spread of two seeds.
+Within the first five answers it equals stock (73.0 and 72.3). **Weight 1 goes
+into the second 1,000,000-book run** (`night2.sh`), which was to be Qwen3 4B
+alone; the two teacher choices were equal at 300,000 books.
+
 ## The chosen settings on 300,000 books, and the shipped 8-bit form
 
 Both teachers, pairs 1, anchor 3 on general text, anchor 1 on the book texts,
