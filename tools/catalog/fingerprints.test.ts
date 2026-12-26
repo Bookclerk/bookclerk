@@ -459,6 +459,27 @@ describe("the fold", () => {
     );
   });
 
+  it("queues the subjects witnessed before the queue existed, by its migration", async () => {
+    const print = await randomPrint(9);
+    await witness("isbn:9780261102217#0/1", print, "k1", "k2");
+    await witness("isbn:9780261102224#0/1", print, "k1");
+    await db.prepare("DELETE FROM fold_queue").run();
+    // The statement of migrations/0002_fold.sql that fills the new queue.
+    const schema = (bindings as unknown as { INTAKE_SCHEMA: string }).INTAKE_SCHEMA;
+    const backfill = schema
+      .replaceAll(/^--.*$/gm, "")
+      .split(";")
+      .map((text) => text.trim())
+      .find((text) => text.startsWith("INSERT INTO fold_queue"));
+    assert.ok(backfill !== undefined);
+    await db.prepare(backfill).run();
+    assert.deepEqual(await queued(), {
+      "isbn:9780261102217#0/1": 0,
+      "isbn:9780261102224#0/1": 0,
+    });
+    assert.equal((await fold()).prints, 1);
+  });
+
   it("leaves a print whose keys are new, or alone, unpublished", async () => {
     await key("young1", 10);
     await key("young2", 10);

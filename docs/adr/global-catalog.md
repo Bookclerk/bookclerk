@@ -990,7 +990,8 @@ books and says nothing about which book a clip is from.
 3. Reads the queue of subjects that are due, 900 at a time, and applies
    the vesting rule to each. The intake queues a subject in the same
    write as each witness, and as each verdict on two of its prints, so a
-   run reads what changed and never the whole witness table.
+   run reads what changed and never the whole witness table. The migration
+   that adds the queue fills it with the subjects witnessed before it.
 4. Reads each newly vested print from the inbox, checks its digest and
    copies it to `fingerprints/prints/`. A print it cannot read is left
    for a later run.

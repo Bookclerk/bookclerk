@@ -34,3 +34,8 @@ CREATE TABLE fold_queue (
 
 -- The fold reads the queue in the order subjects fall due.
 CREATE INDEX fold_queue_due ON fold_queue (due_day, subject);
+
+-- Witnesses recorded before the queue existed: each of their subjects is
+-- due at once, as if queued on the day of its last witness.
+INSERT INTO fold_queue (subject, due_day, queued_day, version)
+SELECT subject, 0, MAX(witnessed_day), 0 FROM fingerprint_witnesses GROUP BY subject;
