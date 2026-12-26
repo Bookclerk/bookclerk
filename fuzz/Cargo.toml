@@ -263,6 +263,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "cookie_write"
+path = "fuzz_targets/cookie_write.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "output_copies"
 path = "fuzz_targets/output_copies.rs"
 test = false

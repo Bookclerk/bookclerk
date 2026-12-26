@@ -673,6 +673,13 @@ input_from = "storage"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.cookie_write]
+crate = "bookclerk-config"
+boundary = "The method, path and Cookie, Origin, Referer and Host headers that decide whether a state-changing request may use a session cookie"
+input_from = "anyone who can reach the library, and any site a signed-in person visits"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.output_copies]
 crate = "bookclerk-config"
 boundary = "A library's extra copies as an operator sends them: the copies array of PUT /api/config/domains/core.output and the stored core.output document"
