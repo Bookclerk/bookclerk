@@ -99,6 +99,9 @@ a later change supersedes one, its **Status** says so.
 - [Master key store](master-key-store.md): the library key can live in
   the OS keychain, `master.key` then only points at it, and recovery
   copies replace copying the file.
+- [Local operator access](local-operator-access.md): one key per purpose,
+  and what a program on the same computer must prove before it gets or uses
+  operator access.
 - [Ingress plugins](ingress-plugins.md): one action gives an install a
   stable public address, through relay or dynamic DNS plugins.
 - [Notifications](notifications.md): the host routes events into send
@@ -138,6 +141,8 @@ a later change supersedes one, its **Status** says so.
   books, downloads and holdings and asks for downloads through
   `env.LIBRARY`, and searches the stores and reads recommendations through
   `env.DISCOVER`.
+- [Open stores](open-stores.md): a store whose titles are free needs no
+  accounts, and a patron adds them one at a time.
 - [Sealed values](sealed-values.md): a sealed secret opens only in the row
   it was stored in, and older formats are refused.
 - [Plugin host values](plugin-host-values.md): a plugin reads host

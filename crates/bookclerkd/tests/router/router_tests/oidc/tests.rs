@@ -17,6 +17,7 @@ async fn pkce_happy_path_and_operator_rejected() {
     use crate::api::AppState;
     use crate::auth::OperatorAuthState;
 
+    let _dek = test_dek().await;
     let library = LibraryStore::from_connection(
         bookclerk_plugin_database_sqlite::open_memory()
             .await
@@ -49,6 +50,7 @@ async fn pkce_happy_path_and_operator_rejected() {
         reload_lock: Mutex::new(()),
         listen_reload: Arc::new(Notify::new()),
         last_bound_listen: RwLock::new(None),
+        bound_addrs: RwLock::default(),
         tray: RwLock::new(None),
         tray_handoff: Mutex::new(None),
         deployment_runtime: std::sync::OnceLock::new(),
@@ -193,6 +195,14 @@ async fn pkce_happy_path_and_operator_rejected() {
     assert!(json.contains("refresh_token"));
 }
 
+/// Installs the shared test key, which seals the signing key, and keeps
+/// other tests from replacing it while the guard lives.
+async fn test_dek() -> tokio::sync::MutexGuard<'static, ()> {
+    let guard = bookclerkd_core::test_support::process_dek_lock().await;
+    bookclerk_library::master_key::ensure_shared_test_dek();
+    guard
+}
+
 async fn oidc_test_state() -> (Arc<AppState>, bookclerk_library::LibraryStore) {
     use bookclerk_config::{Config, ListenAddrs};
     use bookclerk_integrations::IntegrationRegistry;
@@ -235,6 +245,7 @@ async fn oidc_test_state() -> (Arc<AppState>, bookclerk_library::LibraryStore) {
         reload_lock: Mutex::new(()),
         listen_reload: Arc::new(Notify::new()),
         last_bound_listen: RwLock::new(None),
+        bound_addrs: RwLock::default(),
         tray: RwLock::new(None),
         tray_handoff: Mutex::new(None),
         deployment_runtime: std::sync::OnceLock::new(),
@@ -347,6 +358,7 @@ async fn set_abs_base_url(library: &bookclerk_library::LibraryStore, base_url: &
 
 #[tokio::test]
 async fn plugin_oidc_sync_skips_uninstalled_and_starts_disabled() {
+    let _dek = test_dek().await;
     let (state, library) = oidc_test_state().await;
     sync_plugin_oidc_clients_with(&state, &[]).await.unwrap();
     assert!(library
@@ -491,6 +503,7 @@ async fn disabled_client_cannot_authorize() {
     use bookclerk_library::UserRole;
     use tower::ServiceExt;
 
+    let _dek = test_dek().await;
     let (state, library) = oidc_test_state().await;
     library
         .insert_oidc_client(
@@ -542,6 +555,7 @@ async fn plugin_client_redirects_are_read_only_and_cannot_be_deleted() {
     use axum::http::Request;
     use tower::ServiceExt;
 
+    let _dek = test_dek().await;
     let (state, library) = oidc_test_state().await;
     library
         .upsert_plugin_oidc_client(
@@ -610,6 +624,7 @@ async fn token_errors_are_rfc6749_json() {
     use axum::http::Request;
     use tower::ServiceExt;
 
+    let _dek = test_dek().await;
     let (state, _library) = oidc_test_state().await;
     let app = crate::api::router(state, None);
     for (body, content_type, status, error) in [
@@ -693,6 +708,7 @@ async fn token_checks_answer_their_rfc6749_codes() {
 
     const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
     const REDIRECT: &str = "https://player.example/callback";
+    let _dek = test_dek().await;
     let (state, library) = oidc_test_state().await;
     let scopes = [String::from("openid")];
     let uris = [String::from(REDIRECT)];
@@ -863,6 +879,7 @@ async fn client_create_returns_secret_once_and_list_omits_it() {
     use axum::http::Request;
     use tower::ServiceExt;
 
+    let _dek = test_dek().await;
     let (state, _library) = oidc_test_state().await;
     let app = crate::api::router(state, None);
     let create = app
@@ -938,6 +955,7 @@ async fn mint_tokens_honors_refresh_flag_and_email_scope() {
     use chrono::Duration as ChronoDuration;
     use tower::ServiceExt;
 
+    let _dek = test_dek().await;
     let (state, library) = oidc_test_state().await;
     library
         .insert_oidc_client(
@@ -1155,6 +1173,7 @@ async fn insert_profile_client(library: &bookclerk_library::LibraryStore, client
 async fn id_token_and_userinfo_omit_profile_claims_the_user_lacks() {
     use bookclerk_library::UserRole;
 
+    let _dek = test_dek().await;
     let (state, library) = oidc_test_state().await;
     insert_profile_client(&library, "no-names").await;
     let user = library
@@ -1180,6 +1199,7 @@ async fn id_token_and_userinfo_omit_profile_claims_the_user_lacks() {
 async fn id_token_and_userinfo_carry_the_profile_claims_the_user_has() {
     use bookclerk_library::UserRole;
 
+    let _dek = test_dek().await;
     let (state, library) = oidc_test_state().await;
     insert_profile_client(&library, "with-names").await;
     let user = library
@@ -1205,4 +1225,182 @@ async fn id_token_and_userinfo_carry_the_profile_claims_the_user_has() {
             "preferred_username": "sam",
         })
     );
+}
+
+/// Asks userinfo with `token` as the Bearer and returns the status.
+async fn userinfo_status(state: &Arc<AppState>, token: &str) -> axum::http::StatusCode {
+    use tower::ServiceExt;
+    let request = axum::http::Request::builder()
+        .uri("/oidc/userinfo")
+        .header("authorization", format!("Bearer {token}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let app = crate::api::router(state.clone(), None);
+    app.oneshot(request).await.unwrap().status()
+}
+
+#[tokio::test]
+async fn the_operator_token_signs_no_access_token() {
+    use sha2::Digest as _;
+
+    let _dek = test_dek().await;
+    let (state, library) = oidc_test_state().await;
+    let user = library
+        .create_user_with_login(bookclerk_library::UserRole::Member, None, Some("sam"), None)
+        .await
+        .unwrap();
+    // The key tokens were once signed with: anyone who knew or guessed the
+    // operator token could derive it and speak for any user.
+    let operator_token = state.auth_snapshot().await.token.clone();
+    let mut derived = sha2::Sha256::new();
+    derived.update(b"bookclerk-oidc-hs256-v1:");
+    derived.update(operator_token.as_bytes());
+    let claims = serde_json::json!({
+        "sub": user.id.to_string(),
+        "exp": Utc::now().timestamp() + 60,
+        "scope": "openid profile",
+        "token_use": "access",
+    });
+    let forged = jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+        &claims,
+        &jsonwebtoken::EncodingKey::from_secret(&derived.finalize()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        userinfo_status(&state, &forged).await,
+        axum::http::StatusCode::UNAUTHORIZED
+    );
+}
+
+/// Sends `method uri` with no body and returns the status and JSON answer.
+async fn plain(state: &Arc<AppState>, method: &str, uri: &str) -> (u16, serde_json::Value) {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let request = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("accept", "application/json")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let app = crate::api::router(state.clone(), None);
+    let answer = app.oneshot(request).await.unwrap();
+    let status = answer.status().as_u16();
+    let body = answer.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn an_app_can_check_the_tokens_with_the_published_key() {
+    let _dek = test_dek().await;
+    let (state, library) = oidc_test_state().await;
+    let user = library
+        .create_user_with_login(bookclerk_library::UserRole::Member, None, Some("sam"), None)
+        .await
+        .unwrap();
+    library
+        .insert_oidc_client(
+            "abs",
+            None,
+            &["https://abs.example.com/cb".to_owned()],
+            Some("Audiobookshelf"),
+            false,
+            &["openid".to_owned(), "profile".to_owned()],
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+    let tokens = mint_tokens(
+        &state,
+        &axum::http::HeaderMap::new(),
+        "abs",
+        user.id,
+        "openid profile",
+    )
+    .await
+    .unwrap();
+    let tokens = serde_json::to_value(&tokens.0).unwrap();
+    let id_token = tokens["id_token"].as_str().unwrap();
+
+    let (status, discovery) = plain(&state, "GET", "/.well-known/openid-configuration").await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        discovery["id_token_signing_alg_values_supported"],
+        serde_json::json!(["RS256"])
+    );
+    assert!(discovery["jwks_uri"]
+        .as_str()
+        .unwrap()
+        .ends_with("/oidc/jwks"));
+
+    let (status, jwks) = plain(&state, "GET", "/oidc/jwks").await;
+    assert_eq!(status, 200);
+    let jwks: jsonwebtoken::jwk::JwkSet = serde_json::from_value(jwks).unwrap();
+    let header = jsonwebtoken::decode_header(id_token).unwrap();
+    let published = jwks.find(header.kid.as_deref().unwrap()).unwrap();
+    let mut rules = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::RS256);
+    rules.set_audience(&["abs"]);
+    let claims = jsonwebtoken::decode::<serde_json::Value>(
+        id_token,
+        &jsonwebtoken::DecodingKey::from_jwk(published).unwrap(),
+        &rules,
+    )
+    .unwrap()
+    .claims;
+    assert_eq!(claims["sub"], user.id.to_string());
+
+    // The access token is good at userinfo, and an ID token is not one.
+    let access = tokens["access_token"].as_str().unwrap();
+    assert_eq!(userinfo_status(&state, access).await, 200);
+    assert_eq!(userinfo_status(&state, id_token).await, 401);
+
+    // Rotating the operator token signs nobody out.
+    *state.auth.write().await = Arc::new(crate::auth::OperatorAuthState::new(
+        "another-op-token".into(),
+        12,
+        true,
+        5,
+        30,
+    ));
+    assert_eq!(userinfo_status(&state, access).await, 200);
+}
+
+#[tokio::test]
+async fn nobody_is_signed_in_elsewhere_while_operator_auth_is_off() {
+    let _dek = test_dek().await;
+    let (state, library) = oidc_test_state().await;
+    library
+        .insert_oidc_client(
+            "abs",
+            None,
+            &["https://abs.example.com/cb".to_owned()],
+            Some("Audiobookshelf"),
+            false,
+            &["openid".to_owned(), "profile".to_owned()],
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+    *state.auth.write().await = Arc::new(crate::auth::OperatorAuthState::new(
+        String::new(),
+        12,
+        false,
+        5,
+        30,
+    ));
+    let authorize = "/oidc/authorize?client_id=abs&redirect_uri=https%3A%2F%2Fabs.example.com%2Fcb\
+                     &response_type=code&code_challenge=x&code_challenge_method=S256";
+    for uri in [
+        "/.well-known/openid-configuration",
+        "/oidc/jwks",
+        "/oidc/userinfo",
+        authorize,
+    ] {
+        assert_eq!(plain(&state, "GET", uri).await.0, 404, "{uri}");
+    }
 }

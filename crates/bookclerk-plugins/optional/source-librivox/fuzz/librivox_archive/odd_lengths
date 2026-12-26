@@ -1,0 +1,24 @@
+{
+ "files": [
+  {
+   "name": "a.mp3",
+   "length": "0"
+  },
+  {
+   "name": "b.mp3",
+   "length": "1:02:03"
+  },
+  {
+   "name": "c.mp3",
+   "length": 12
+  },
+  {
+   "name": "d.mp3",
+   "length": "1e9"
+  },
+  {
+   "name": "a.mp3",
+   "length": "7"
+  }
+ ]
+}

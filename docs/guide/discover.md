@@ -291,6 +291,8 @@ that page the results follow what you type.
 
 Each recording shows up once, with where to buy it and the best current
 price, even when several stores, or one store under two publishers, sell it.
+A book marked **Free** at LibriVox needs no purchase: open its page and
+choose **Add to library** (see [LibriVox](stores.md#librivox)).
 
 ### Choose how results look
 

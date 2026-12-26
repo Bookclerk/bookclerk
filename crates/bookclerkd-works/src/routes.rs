@@ -104,6 +104,7 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(crate::entity_pages::get_work_entities))
         .routes(routes!(crate::book_pages::get_work_card))
         .routes(routes!(crate::book_pages::get_store_book))
+        .routes(routes!(crate::free_titles::take_title))
         .routes(routes!(crate::book_pages::title_ratings))
         .routes(routes!(crate::entity_pages::browse_library_series))
         .routes(routes!(crate::entity_pages::browse_library_authors))

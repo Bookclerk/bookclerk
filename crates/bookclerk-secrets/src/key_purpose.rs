@@ -26,16 +26,24 @@ pub enum KeyPurpose {
     ClaimPassword,
     /// Signing unsubscribe links.
     Unsubscribe,
+    /// Proving to a program on this computer that the daemon on a loopback
+    /// port is this library's (see [`crate::local_identity`]).
+    LocalIdentity,
+    /// Hashing the client addresses and names the sign-in throttle stores
+    /// (see [`crate::token_hash::sign_in_throttle_tag`]).
+    SignInThrottle,
 }
 
 impl KeyPurpose {
     /// Every purpose, for the test that keeps their info strings apart.
     #[cfg(test)]
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 6] = [
         Self::Sealing,
         Self::ClaimSession,
         Self::ClaimPassword,
         Self::Unsubscribe,
+        Self::LocalIdentity,
+        Self::SignInThrottle,
     ];
 
     /// The HKDF info string. Changing one invalidates everything made with
@@ -46,6 +54,8 @@ impl KeyPurpose {
             Self::ClaimSession => b"bookclerk/claim-session/v1",
             Self::ClaimPassword => b"bookclerk/claim-password/v1",
             Self::Unsubscribe => b"bookclerk/unsubscribe/v1",
+            Self::LocalIdentity => b"bookclerk/local-identity/v1",
+            Self::SignInThrottle => b"bookclerk/sign-in-throttle/v1",
         }
     }
 }

@@ -843,7 +843,7 @@ HOLDING_ACCESSS: tuple[str, ...] = ("unspecified", "available", "ended")
 Ordinal-ordered ``HoldingAccess`` wire names (index = Cap'n Proto ordinal).
 """
 
-FETCHED_FILE_ROLES: tuple[str, ...] = ("unspecified", "part", "whole", "cover", "catalogRecord", "annotations", "archive")
+FETCHED_FILE_ROLES: tuple[str, ...] = ("unspecified", "part", "whole", "cover", "catalogRecord", "annotations", "archive", "companionPdf")
 """What one fetched file is to the edition it belongs to.
 
 Ordinal-ordered ``FetchedFileRole`` wire names (index = Cap'n Proto ordinal).

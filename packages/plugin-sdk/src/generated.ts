@@ -2940,6 +2940,18 @@ export interface CatalogCapabilities {
    * declare it.
    */
   wantedTitles: boolean;
+  /**
+   * True when every title the store lists is free to download and needs no
+   * sign-in (public-domain recordings, a publisher's giveaways): the host
+   * calls `fetchTitle` for it with empty `credentials`. The host lets a
+   * patron add such a title to the library straight from its catalog record
+   * (`catalogDetail`, so `detailByProductId` must be true too), and keeps it
+   * under an account of its own making that holds no sign-in. Only valid with
+   * `portalAuthMode = none`; the store then counts as one that sells, so its
+   * titles are listed, priced (`priceCents = 0`) and shown on its feeds'
+   * shelves like any store's.
+   */
+  openTitles: boolean;
 }
 
 /** The scale a store rates titles on. */
@@ -3703,7 +3715,10 @@ export interface FetchOptions {
   widevineCdmProvider?: string;
   /** When true, download a cover image alongside audio. */
   downloadCover: boolean;
-  /** When true, download a companion PDF when the store exposes one. */
+  /**
+   * When true, hand back the title's companion PDF as a `companionPdf` file
+   * when the store has one.
+   */
   downloadPdf: boolean;
   /** Cover image size request (`500`, `1215`, or `native`). */
   coverSize: string;
@@ -8361,14 +8376,15 @@ export interface PlainFetch {
   mediaKind: MediaKind;
   /**
    * The title's files, streamed: the edition's ordered `part`s or one
-   * `whole` file, plus an optional `cover`, at most `maxFetchedFiles`.
+   * `whole` file, plus an optional `cover` and the other single files of
+   * `FetchedFileRole`, at most `maxFetchedFiles`.
    */
   files: FetchedStream[];
   /** Chapter markers; empty when unknown. */
   chapters: ChapterMarker[];
   /**
-   * Companion PDF download URL when the store exposes one; the host
-   * downloads it itself.
+   * Retired: hosts ignore it and never fetch an address a guest names. Hand
+   * the PDF back as a `companionPdf` file.
    * Omitted when absent (wire zero value).
    */
   pdfUrl?: string;

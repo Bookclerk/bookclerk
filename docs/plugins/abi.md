@@ -1636,7 +1636,7 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | `scan` | Returns one page of one account's library (see [Paged scans](#paged-scans)). Params carry `pluginDataDir`, `accountId`, filters, that account's host-injected `credential` (`{ accountId, credentials, refreshKeptElsewhere }`, the credentials as opaque JSON bytes; **no** library database path), `cursor` and `syncToken`. The reply is a `ScanPage` of `books[]` records (see [Book records](#book-records)); the host stores them with `source` forced to the plugin id |
 | `searchCatalog` | `{ query, region, limit, page, sort, field }` → `CatalogHit[]` (see [Book records](#book-records)). A `limit` of `0` means the storefront's default page of 20 hits; an empty query returns `[]` |
 | `catalogDetail` | `{ productId, isbn? }` → `{ found, hit }`: the full record for one product (description, narrators, runtime, genres). The host calls it only on a store that declares `detailByProductId` (for its own product ids) or `detailByIsbn` (which also answers a bare ISBN, sent in both fields) |
-| `fetchTitle` | The host injects `credentials` from `encrypted_secrets` (and `refreshKeptElsewhere`; see [Refreshed credentials](#refreshed-credentials)). The plugin returns a `PlainFetch` of **plain** files (DRM guests decrypt before returning) as streamed bodies, never paths (see [Streamed fetches](#streamed-fetches)): `mediaKind`, the carrier it fetched, which must be in its declared [`fetches`](#declaring-media); `files`, at most `maxFetchedFiles` (512), each `{ key, role, body, startOffset, size?, validator?, contentType?, title?, durationMs? }` with `key` a stable name of 1 to 64 bytes of `[a-z0-9-]` that no other file repeats and that is not a Windows device name (`con`, `prn`, `aux`, `nul`, `com0`-`com9`, `lpt0`-`lpt9`) and `role` `part` (ordered pieces), `whole` (the edition in one file, such as an M4B), `cover`, `catalogRecord` (the store's own record of the title as JSON, sent when `fetch.saveMetadataJson` asks, stored as `<name>.metadata.json`) `annotations` (the account's clips and bookmarks as JSON, sent when `fetch.downloadClipsBookmarks` asks, stored as `<name>.clips.json`) or `archive` (a ZIP or tar of parts as the store hands it out: the host expands it in the confined media worker under the fetch's byte budget, and its audio entries, in entry-name order and titled by file name, become `part`s in its place, except that an archive that is the reply's only audio and holds a single M4B gives that M4B as the `whole` file, keeping its chapters; other entries are dropped, and so is a video with no audio track (a trailer named `.mkv` or `.webm`), and an archive with no audio, or with an audio entry the worker refused (corrupt, too large, unwritable), fails the fetch; operating-system bookkeeping files such as `__MACOSX/` are ignored); a bad or repeated key refuses the whole reply; `chapters`; `chapterKind`, what those markers are (`chapters` for the book's own chapters, `tracks` for track or file markers, `unknown` when the store does not say), which decides how the host ranks them against other chapter sources; an optional `pdfUrl`; and `leadInCutMs` and `tailCutMs`, the milliseconds of the store's own timeline the plugin cut from the start and end of the audio it returns (a brand intro and outro), 0 when it cut nothing: the host records them with each copy it stores and shifts listening positions by them in [store sync](../server/stores.md#store-sync), and ignores either one over ten minutes. A reply lists `part`s (and `archive`s) or one `whole` file, never both, and at most one `cover`, `catalogRecord` and `annotations` file. `fetch.retainAaxFile` is retired: hosts always send `false`. The host acquires audio editions only today. When the store throttles the account, fail with `rate_limited` (and `details.retryAfterMs` when the store said how long): the host pauses automatic downloads on that account (see [`[acquire]`](manifest.md#acquire-download-pace)). A native Rust storefront whose store reports throttling only in words can test the refusal text with `bookclerk_storefront::is_throttle_reason` |
+| `fetchTitle` | The host injects `credentials` from `encrypted_secrets` (and `refreshKeptElsewhere`; see [Refreshed credentials](#refreshed-credentials)). The plugin returns a `PlainFetch` of **plain** files (DRM guests decrypt before returning) as streamed bodies, never paths (see [Streamed fetches](#streamed-fetches)): `mediaKind`, the carrier it fetched, which must be in its declared [`fetches`](#declaring-media); `files`, at most `maxFetchedFiles` (512), each `{ key, role, body, startOffset, size?, validator?, contentType?, title?, durationMs? }` with `key` a stable name of 1 to 64 bytes of `[a-z0-9-]` that no other file repeats and that is not a Windows device name (`con`, `prn`, `aux`, `nul`, `com0`-`com9`, `lpt0`-`lpt9`) and `role` `part` (ordered pieces), `whole` (the edition in one file, such as an M4B), `cover`, `catalogRecord` (the store's own record of the title as JSON, sent when `fetch.saveMetadataJson` asks, stored as `<name>.metadata.json`) `annotations` (the account's clips and bookmarks as JSON, sent when `fetch.downloadClipsBookmarks` asks, stored as `<name>.clips.json`), `companionPdf` (the PDF that comes with the title, sent when `fetch.downloadPdf` asks; see [Companion PDFs](#companion-pdfs)) or `archive` (a ZIP or tar of parts as the store hands it out: the host expands it in the confined media worker under the fetch's byte budget, and its audio entries, in entry-name order and titled by file name, become `part`s in its place, except that an archive that is the reply's only audio and holds a single M4B gives that M4B as the `whole` file, keeping its chapters; other entries are dropped, and so is a video with no audio track (a trailer named `.mkv` or `.webm`), and an archive with no audio, or with an audio entry the worker refused (corrupt, too large, unwritable), fails the fetch; operating-system bookkeeping files such as `__MACOSX/` are ignored); a bad or repeated key refuses the whole reply; `chapters`; `chapterKind`, what those markers are (`chapters` for the book's own chapters, `tracks` for track or file markers, `unknown` when the store does not say), which decides how the host ranks them against other chapter sources; and `leadInCutMs` and `tailCutMs`, the milliseconds of the store's own timeline the plugin cut from the start and end of the audio it returns (a brand intro and outro), 0 when it cut nothing: the host records them with each copy it stores and shifts listening positions by them in [store sync](../server/stores.md#store-sync), and ignores either one over ten minutes. A reply lists `part`s (and `archive`s) or one `whole` file, never both, and at most one `cover`, `catalogRecord`, `annotations` and `companionPdf` file. `pdfUrl` is retired: the host ignores it and never requests an address a plugin names. `fetch.retainAaxFile` is retired: hosts always send `false`. The host acquires audio editions only today. When the store throttles the account, fail with `rate_limited` (and `details.retryAfterMs` when the store said how long): the host pauses automatic downloads on that account (see [`[acquire]`](manifest.md#acquire-download-pace)). A native Rust storefront whose store reports throttling only in words can test the refusal text with `bookclerk_storefront::is_throttle_reason` |
 | `purchaseHint` | Purchase link and, when `withPrice` is set, the live price of one title. `null` when the store does not sell it. `lookup` says how the host names the title (see [Price lookups](#price-lookups)) |
 | `purchaseHints` | The same for several titles in one call (`{ queries }`, one answer per query in order). The default in every SDK asks `purchaseHint` for each query, four at a time, those with a product id first, and stops starting lookups after 4 s, answering `null` for the rest, so the host's batch gets what the store managed; a store whose catalog prices many products per request (Audible's `products?asins=` takes fifty, Chirp's GraphQL takes aliased ids) overrides it to make one request, so a page of Discover cards costs one call per store |
 | `qualityOffers` | `{ accountId, credentials?, sourceConfig, titleIds, fetch, refreshKeptElsewhere }` → `{ offers, refreshedCredentials? }`: which stream the account would download for each title today, without downloading (see [Quality offers](#quality-offers)). The host calls it only on a store that declares `catalog.qualityOffers` |
@@ -2033,6 +2033,12 @@ and enrichment by declaring it:
   ISBN or ASIN (see [Price lookups](#price-lookups)). The host never sends
   an identifier lookup a store has not declared.
 
+- **Open titles.** Set `catalog.openTitles` in `describe()` when every
+  title your catalog lists is free to take with no sign-in, as public
+  domain recordings are (see [Open stores](#open-stores)). The host
+  honours it only beside `portalAuthMode = none` and
+  `catalog.detailByProductId`.
+
 All default to off. The first-party storefronts declare them as follows:
 Audible ranks its hits, prices exact ASINs and lists series (by series
 ASIN) and authors (by author ASIN), Libro.fm answers ISBN and product
@@ -2040,7 +2046,29 @@ detail lookups and prices exact ISBNs, GraphicAudio answers product detail
 lookups and lists series (by the path of the series page), and Chirp lists
 series (by slug) and publishes its top and free deals as two `deals`
 feeds. All four answer title searches
-with records and declare related lists.
+with records and declare related lists. LibriVox is an open store: it ranks
+its hits, answers product detail lookups, publishes its newest recordings
+as a feed and declares open titles.
+
+#### Open stores
+
+An open store gives every title away and has no accounts: LibriVox's
+public domain recordings are the first-party example. It declares
+`portalAuthMode = none`, `catalog.detailByProductId` and
+`catalog.openTitles`, and implements `searchCatalog`, `catalogDetail`,
+`purchaseHint` (a price of zero with the label `Free`) and `fetchTitle`.
+
+- Accounts never offers it, and no scan asks it for anything: `login`,
+  `listAccounts` and `scan` can refuse as `unsupported`.
+- A book's page shows **Add to library** for an edition it lists.
+  `POST /api/store-books/take` reads the title again with `catalogDetail`,
+  records it as held for free and queues its download. An answer whose
+  product id is not the one asked for adds nothing.
+- `fetchTitle` is called as for any store, with an account id the host made
+  up for that patron and no credentials. Don't expect either to mean
+  anything to your store.
+- Fail with `rate_limited` when the source asks you to slow down. The host
+  then waits as it does for any store.
 
 #### Series and people listings
 
@@ -2136,7 +2164,8 @@ with `rate_limited` when the source throttles. The SDK defaults fail
 with `unsupported`.
 
 A storefront can publish feeds and nothing else: a **catalog-only**
-storefront. It answers `portalAuthMode = none` in `describe()`, so the
+storefront (one with no sign-in whose books can be taken is an
+[open store](#open-stores) instead). It answers `portalAuthMode = none` in `describe()`, so the
 Accounts page does not offer it and the sign-in routes refuse it (it never
 holds an account to scan or fetch from). Discover still names it among its
 stores, with its brand, and a patron can hide it in Preferences
@@ -2488,6 +2517,29 @@ rest of that reply wait however long that file takes, until the host opens
 each one or lets it go: a host that drops a file unopened (its drain
 failed, was cancelled or ended early) releases it at once, and a body that
 fails to open drops the rest of its reply, since the drain ends there.
+
+#### Companion PDFs
+
+The plugin downloads a title's PDF itself, so the request is made under
+its own [network grant](manifest.md) and with its own knowledge of the
+store. When `fetch.downloadPdf` is set, return the PDF as one file with
+the role `companionPdf`, last in the list. The host keeps it only when its
+first 1,024 bytes hold a PDF's `%PDF-` marker, and stores it for the
+destinations that keep companion PDFs.
+
+The PDF never costs the book. When its body fails, takes longer than ten
+minutes, is too large for the cache budget or is not a PDF, or when
+fetching, expanding or packaging the audio needs its room in the cache,
+the host keeps the other files, records the PDF as failed and asks for it
+again with the next acquire. A `rate_limited`
+error from its body still pauses the account. When the PDF cannot be
+fetched, give the file a body that throws the reason rather than leave
+the file out: a reply without one says the title has no PDF.
+
+Start the download when the host opens the body, not before you return the
+reply. The host opens it after it has the audio. While `fetchTitle` still
+runs, everything in the plugin's own temporary folder counts toward the
+cache budget, so a PDF saved there first can end the whole fetch.
 
 The test kits drain a reply like the host and can cut one file mid-way to
 exercise a resume: `drainTestFetch` (TypeScript), `drain_fetch` (Python)

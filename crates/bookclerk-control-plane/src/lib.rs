@@ -62,6 +62,7 @@ mod destination_filters;
 mod download_requests;
 mod library_links;
 mod observability;
+mod open_titles;
 use bookclerk_library::config_documents::documents;
 mod enrollment;
 mod identity;
@@ -227,19 +228,19 @@ pub use enrollment::{
 };
 pub use identity::{
     current_process_incarnation, encode_node_identity_file, install_node_identity, list_node_ids,
-    list_nodes, load_node, load_or_create_node_identity, node_identity_path, node_target,
-    BranchRelationship, NodeIdentity, NodeKind, NodeRecord, NODE_IDENTITY_FILE,
+    list_nodes, load_node, load_or_create_node_identity, node_identity, node_identity_path,
+    node_target, BranchRelationship, NodeIdentity, NodeKind, NodeRecord, NODE_IDENTITY_FILE,
 };
 pub use ingest::{
     add_expanded_members, batch_exists, batch_members, cancel_batch, create_intake_batch,
     create_upload_batch, delete_finished_before, final_batches_on, finish_batch,
     first_active_owner, idle_upload_batches, load_batch, load_member, mark_committed,
     parse_upload_manifest, parse_upload_offset, patron_holding_id, record_ingest_acquired,
-    record_received, review_items, set_member_outcomes, staged_bytes, start_batch, user_batches,
-    CreateRefusal, ExpandedEntry, IngestBatch, IngestBatchId, IngestMember, IngestSource,
-    IngestState, IntakeRef, ManifestError, ManifestFile, MemberOutcome, MemberSpec, OutcomeUpdate,
-    ReviewItem, Sha256Hex, UploadManifest, UploadQuota, MAX_BATCH_FILES, MAX_INTAKE_REF_BYTES,
-    MAX_REASON_BYTES,
+    record_received, review_items, set_member_outcomes, settle_expansion, staged_bytes,
+    start_batch, user_batches, CreateRefusal, ExpandedEntry, IngestBatch, IngestBatchId,
+    IngestMember, IngestSource, IngestState, IntakeRef, ManifestError, ManifestFile, MemberOutcome,
+    MemberSpec, OutcomeUpdate, ReviewItem, Sha256Hex, StagingQuota, UploadManifest, UploadQuota,
+    MAX_BATCH_FILES, MAX_INTAKE_REF_BYTES, MAX_REASON_BYTES,
 };
 pub use ingress::{
     accept_reported_origin, activate_ingress, deactivate_ingress, ingress_settings,
@@ -337,6 +338,7 @@ pub use node_status::{
 pub use observability::{
     load_observability_settings, replace_observability_settings, ObservabilityReplace,
 };
+pub use open_titles::{open_store_account, parse_take_title, TakeTitleAsk, TakeTitleBody};
 pub use output::{
     import_output_if_absent, is_output_setting_key, load_output, overlay_output,
     portable_output_seed, replace_output, OutputReplace, OutputSettingsV1,

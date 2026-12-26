@@ -19,10 +19,11 @@ cargo dev --optional
 ```
 
 `cargo dev` builds Bookclerk and starts it. `--optional` adds the store
-plugins for Audible, Libro.fm, Chirp and GraphicAudio.
+plugins for Audible, Libro.fm, Chirp, GraphicAudio and LibriVox.
 
 The first build takes a while. When it finishes, Bookclerk keeps running in
-that terminal, and your library is at <http://localhost:8787>.
+that terminal. Open [your library](http://localhost:8787) in a browser on the
+same computer, at `http://localhost:8787`.
 
 Your library, settings and downloads live in the `BookclerkFiles` folder
 inside the checkout. To run Bookclerk as a service, with Docker or on
@@ -84,6 +85,8 @@ store.
 - **Libro.fm, Chirp and GraphicAudio** ask for your email and password for
   that store. Bookclerk stores the password encrypted and never shows it
   again.
+- **LibriVox** has nothing to connect: its public domain books are free to
+  [add from Discover](stores.md#librivox).
 
 More about each store is on [Stores](stores.md).
 
