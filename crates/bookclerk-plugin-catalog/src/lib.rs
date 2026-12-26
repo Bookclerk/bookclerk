@@ -51,10 +51,11 @@ pub use extract::{
     MAX_ARCHIVE_BYTES,
 };
 pub use identity::{
-    is_first_party_database_adapter, is_first_party_destination, is_platform_plugin_key,
-    platform_artifact, platform_artifact_for_key, plugin_key_short_name, ArtifactIdentity,
-    PlatformArtifact, PlatformNetwork, PluginInstallIdentity, PluginKey, PluginProvenance,
-    ProvenanceScheme, CRATES_IO_INDEX, FIRST_PARTY_DATABASE_ADAPTERS, FIRST_PARTY_DESTINATIONS,
+    first_party_model_plugin, is_first_party_database_adapter, is_first_party_destination,
+    is_platform_plugin_key, platform_artifact, platform_artifact_for_key, plugin_key_short_name,
+    ArtifactIdentity, PlatformArtifact, PlatformNetwork, PluginInstallIdentity, PluginKey,
+    PluginProvenance, ProvenanceScheme, CRATES_IO_INDEX, FIRST_PARTY_DATABASE_ADAPTERS,
+    FIRST_PARTY_DESTINATIONS, FIRST_PARTY_MODEL_PLUGINS, FIRST_PARTY_MODEL_REGISTRY,
     PLATFORM_ARTIFACTS, PLATFORM_PRODUCT, PLUGIN_KEY_FS_ID_HEX_CHARS,
 };
 pub use install::{

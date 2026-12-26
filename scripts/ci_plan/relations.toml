@@ -620,10 +620,13 @@ paths = ["crates/bookclerk-sentencepiece/tests/fixtures/**"]
 
 [[test_input]]
 package = "bookclerk-plugin-e2e"
-# The staged suite installs the embedder's tiny model (shared through `#[path]`).
+# The staged suite installs the embedder's and the transcriber's tiny
+# models (shared through `#[path]`).
 paths = [
     "crates/bookclerk-plugins/platform/ai-embedder/tests/support/**",
     "crates/bookclerk-plugins/platform/ai-embedder/tests/fixtures/**",
+    "crates/bookclerk-plugins/optional/ai-transcriber/tests/support/**",
+    "crates/bookclerk-plugins/optional/ai-transcriber/tests/fixtures/**",
     "crates/bookclerk-sentencepiece/tests/fixtures/**",
 ]
 
@@ -645,11 +648,13 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-plugin-host"
-# The model delivery tests read the embedder package's manifest and model
-# list.
+# The model delivery tests read the embedder and transcriber packages'
+# manifests and model lists.
 paths = [
     "crates/bookclerk-plugins/platform/ai-embedder/plugin.toml",
     "crates/bookclerk-plugins/platform/ai-embedder/models.json",
+    "crates/bookclerk-plugins/optional/ai-transcriber/plugin.toml",
+    "crates/bookclerk-plugins/optional/ai-transcriber/models.json",
 ]
 
 [[test_input]]
@@ -660,8 +665,8 @@ paths = ["crates/bookclerk-plugins/platform/media-download/modules/*.js"]
 [[test_input]]
 package = "bookclerk-plugin-catalog"
 # The oracles are shared with the replay tests through `#[path]`; the model
-# fetch test also holds the embedder's model list to the pins the pack
-# builder checks.
+# fetch test also holds the embedder's and the transcriber's model lists to
+# the pins the pack builder checks.
 paths = [
     "fuzz/corpus/artifact_url/**",
     "fuzz/oracles/artifact_url.rs",
@@ -669,6 +674,8 @@ paths = [
     "fuzz/oracles/model_fetch.rs",
     "crates/bookclerk-plugins/platform/ai-embedder/models.json",
     "crates/bookclerk-plugins/platform/ai-embedder/plugin.toml",
+    "crates/bookclerk-plugins/optional/ai-transcriber/models.json",
+    "crates/bookclerk-plugins/optional/ai-transcriber/plugin.toml",
     "scripts/model-packs/models.json",
 ]
 

@@ -1203,7 +1203,7 @@ artifacts = ["bookclerk"]
 
 [targets.model_pack]
 crate = "bookclerk-model-pack"
-boundary = "Embedding model files in the embedder plugin's data directory: the model description (model.json) and the token-row packs"
+boundary = "Model files in a model plugin's data directory: an embedding or speech model description (model.json) and the token-row packs"
 input_from = "store"
 side = "guest"
 artifacts = ["bookclerk"]
@@ -1224,7 +1224,7 @@ artifacts = ["bookclerk"]
 
 [targets.model_fetch]
 crate = "bookclerk-plugin-catalog"
-boundary = "What the host parses while it downloads an embedding model: the registry's token reply and the plugin package's model list (models.json)"
+boundary = "What the host parses while it downloads a model for a model plugin: the registry's token reply and the plugin package's model list (models.json)"
 input_from = "store"
 side = "host"
 artifacts = ["bookclerk"]

@@ -1,0 +1,26 @@
+api_version = 3
+id = "transcriber"
+name = "Transcripts"
+description = "Turns audiobook audio into text on this computer, for transcripts, subtitles and search by what a book says."
+version = "0.1.0"
+logo = "assets/logo.svg"
+runtime = "native"
+command = "./bookclerk-plugin-ai-transcriber"
+entrypoints = ["ai"]
+
+[ai]
+serves = ["speechToText"]
+
+[[settings]]
+key = "model"
+label = "Model"
+type = "enum"
+default = "parakeet-tdt-v3"
+required = true
+values = [{ id = "parakeet-tdt-v3", label = "Parakeet" }]
+description = "The model that turns speech into text. Each node downloads the chosen model once, about 660 MB, and the plugin needs about 2.3 GB of memory to run it."
+
+[capabilities.network]
+mode = "deny"
+
+[vars]

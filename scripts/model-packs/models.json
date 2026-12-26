@@ -30,6 +30,127 @@
         "model_json_sha256": "4fe507f857f23f564702cb87f264884c32f1125239de708c32ce10c0fe25f0cd",
         "manifest_sha256": "1a6e80f7b46ef32e59d87b2e00171e6250f9f70287e488477b50448d6ecc15ca"
       }
+    },
+    "parakeet-tdt-v3": {
+      "kind": "speech",
+      "license": "CC-BY-4.0",
+      "encoder": {
+        "repository": "istupakov/parakeet-tdt-0.6b-v3-onnx",
+        "revision": "14bad591109f9512ad41f964d38c55b3c5d4a67e",
+        "path": "encoder-model.int8.onnx",
+        "bytes": 636386400,
+        "sha256": "9aae7296cc0207f48dab8f983a8a359ec21cf7bdc224d0e70af1a817681cc441"
+      },
+      "decoder": {
+        "repository": "istupakov/parakeet-tdt-0.6b-v3-onnx",
+        "revision": "14bad591109f9512ad41f964d38c55b3c5d4a67e",
+        "path": "decoder_joint-model.int8.onnx",
+        "bytes": 23543873,
+        "sha256": "4a4a463225c6fb65618ce2d26b4a38e825a372a170b7dcbc1cd23a3e6d6dc5b0"
+      },
+      "vocabulary": {
+        "repository": "istupakov/parakeet-tdt-0.6b-v3-onnx",
+        "revision": "14bad591109f9512ad41f964d38c55b3c5d4a67e",
+        "path": "vocab.txt",
+        "bytes": 93939,
+        "sha256": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"
+      },
+      "features_graph": {
+        "repository": "istupakov/parakeet-tdt-0.6b-v3-onnx",
+        "revision": "14bad591109f9512ad41f964d38c55b3c5d4a67e",
+        "path": "nemo128.onnx",
+        "bytes": 138778,
+        "sha256": "52a876971ab68a567d3654ae5790234601146ca2808381204e00fdc5b99a3c07"
+      },
+      "recordings": [
+        {
+          "repository": "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+          "revision": "1b9656b62082e659d631466eedad15e7fa75b2e0",
+          "path": "test_wavs/de.wav",
+          "bytes": 121388,
+          "sha256": "36d3c4845b9808a1656a2a2e92d884590e2db94389e6fe559643291ae0cd3710"
+        },
+        {
+          "repository": "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+          "revision": "1b9656b62082e659d631466eedad15e7fa75b2e0",
+          "path": "test_wavs/en.wav",
+          "bytes": 184608,
+          "sha256": "148b936b43ce7c546a866e64da059f0458aee2d65e617f16e9d94f06e8d99ed6"
+        },
+        {
+          "repository": "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+          "revision": "1b9656b62082e659d631466eedad15e7fa75b2e0",
+          "path": "test_wavs/es.wav",
+          "bytes": 235052,
+          "sha256": "49fd2cfa4b62db7068143c582b35de9d31ec2733495ece3611105131d21de06c"
+        },
+        {
+          "repository": "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+          "revision": "1b9656b62082e659d631466eedad15e7fa75b2e0",
+          "path": "test_wavs/fr.wav",
+          "bytes": 219180,
+          "sha256": "b59be4349b92d344fb903677165eaf4694025d1ab119c608726ecbcb3164b528"
+        }
+      ],
+      "languages": [
+        "bg",
+        "cs",
+        "da",
+        "de",
+        "el",
+        "en",
+        "es",
+        "et",
+        "fi",
+        "fr",
+        "hr",
+        "hu",
+        "it",
+        "lt",
+        "lv",
+        "mt",
+        "nl",
+        "pl",
+        "pt",
+        "ro",
+        "ru",
+        "sk",
+        "sl",
+        "sv",
+        "uk"
+      ],
+      "max_audio_ms": 60000,
+      "word_times": true,
+      "features": {
+        "mel_bins": 128,
+        "fft_samples": 512,
+        "window_samples": 400,
+        "hop_samples": 160,
+        "preemphasis_milli": 970
+      },
+      "encoder_io": {
+        "features_input": "audio_signal",
+        "length_input": "length",
+        "output": "outputs",
+        "width": 1024,
+        "stride": 8
+      },
+      "decoder_io": {
+        "frame_input": "encoder_outputs",
+        "token_input": "targets",
+        "token_length_input": "target_length",
+        "state_inputs": ["input_states_1", "input_states_2"],
+        "output": "outputs",
+        "state_outputs": ["output_states_1", "output_states_2"],
+        "state_layers": 2,
+        "state_width": 640,
+        "durations": [0, 1, 2, 3, 4],
+        "max_symbols_per_frame": 10
+      },
+      "pack": {
+        "model_json_sha256": "94c3e4333cd9619dcba841e07b59a87b14d243962d264801d281531e8018daa7",
+        "manifest_sha256": "9a27ed06a25097150aa33af0520826997babd570e4406edf696b1cc05ad565a7"
+      }
     }
   }
 }
