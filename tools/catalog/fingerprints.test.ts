@@ -579,7 +579,7 @@ describe("the fold", () => {
     );
   });
 
-  it("leaves out a print it cannot read and publishes it on a later run", async () => {
+  it("leaves out a print it cannot read and publishes it on a later day", async () => {
     const lost = await randomPrint(1);
     const kept = await randomPrint(2);
     await witness("isbn:1#0/1", lost, "k1", "k2");
@@ -587,11 +587,16 @@ describe("the fold", () => {
     objects.delete(inboxKey(lost.digest));
     const first = await fold();
     assert.equal(first.prints, 1);
-    assert.deepEqual(await queued(), { "isbn:1#0/1": 0 });
-    objects.set(inboxKey(lost.digest), (await randomPrint(9)).body);
-    assert.equal((await fold()).stopped, "nothing");
+    // Due again tomorrow, behind what is due now, not at the head of every run.
+    assert.deepEqual(await queued(), { "isbn:1#0/1": TODAY + 1 });
     objects.set(inboxKey(lost.digest), lost.body);
-    const second = await fold();
+    assert.equal((await fold()).stopped, "nothing");
+    // Another print's bytes under its name are not the print either.
+    objects.set(inboxKey(lost.digest), (await randomPrint(9)).body);
+    assert.equal((await fold(NOW + 86_400)).stopped, "nothing");
+    assert.deepEqual(await queued(), { "isbn:1#0/1": TODAY + 2 });
+    objects.set(inboxKey(lost.digest), lost.body);
+    const second = await fold(NOW + 2 * 86_400);
     assert.equal(second.prints, 1);
     assert.equal(second.layer, "l00000001");
   });

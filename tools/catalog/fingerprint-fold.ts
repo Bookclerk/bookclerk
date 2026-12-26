@@ -179,7 +179,10 @@ async function sweepAsks(db: D1Database, now: number): Promise<number> {
 type Outcome =
   /** Nothing more can vest until a new witness queues the subject again. */
   | "drop"
-  /** A print waits on its keys' weights or on a verdict: look again tomorrow. */
+  /**
+   * A print waits on its keys' weights or on a verdict, or its bytes could
+   * not be read: look again tomorrow.
+   */
   | "tomorrow"
   /** A vested print did not fit this run: stay due. */
   | "keep";
@@ -545,7 +548,9 @@ export async function foldFingerprints(deps: FoldDeps): Promise<FoldResult> {
   const found = await walk(db, today);
 
   // Publish each print to be indexed; one whose bytes cannot be read, or
-  // are not the print the intake recorded, is left out and tried again.
+  // are not the print the intake recorded, is left out and tried again
+  // tomorrow. Not at once: it would take its place in every run's bounds
+  // ahead of the prints that can be published.
   const loaded: { digest: string; hashes: Uint32Array }[] = [];
   for (const digest of found.index) {
     const size = found.sizes.get(digest);
@@ -558,10 +563,10 @@ export async function foldFingerprints(deps: FoldDeps): Promise<FoldResult> {
       parsed.hashes.length !== size ||
       base64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))) !== digest
     ) {
-      // Its subjects stay due, so the next run tries the print again.
       for (const subject of found.subjects.get(digest) ?? []) {
         const entry = found.outcomes.get(subject);
-        if (entry !== undefined) entry.outcome = "keep";
+        // A subject with another print that did not fit stays due for it.
+        if (entry !== undefined && entry.outcome !== "keep") entry.outcome = "tomorrow";
       }
       found.subjects.delete(digest);
       continue;

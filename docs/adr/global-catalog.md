@@ -994,14 +994,15 @@ books and says nothing about which book a clip is from.
    that adds the queue fills it with the subjects witnessed before it.
 4. Reads each newly vested print from the inbox, checks its digest and
    copies it to `fingerprints/prints/`. A print it cannot read is left
-   for a later run.
+   out and tried again the next day, so that it does not take its place
+   in every run's bounds ahead of the prints that can be published.
 5. Writes the layer's postings and its prints file, takes the lease
    again, and then adds the layer to the manifest.
 6. Records each published pair of print and subject in the database
    (`fingerprint_folded`, `tools/catalog/migrations/0002_fold.sql`) and
    settles the queue: a subject where nothing more can vest leaves it, one
-   whose print waits on its keys' weights or on a verdict is due again
-   the next day, and one whose print did not fit the run stays due.
+   whose print waits on its keys' weights or on a verdict, or could not
+   be read, is due again the next day, and one whose print did not fit the run stays due.
 
 The pairs are recorded last, so a run that dies after the manifest is
 written publishes them again in the next layer rather than losing them. A
