@@ -83125,6 +83125,7 @@
           "notify_send",
           "chapter_align",
           "file_probe",
+          "file_fingerprint",
           "edition_lookup",
           "passage_lookup",
           "person_lookup",
@@ -104611,7 +104612,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Narrators of the work's editions, by name.",
+            "description": "Narrators of the recordings the library holds, by name.",
             "example": [
               "George Guidall"
             ]

@@ -25,7 +25,7 @@ use super::library_model::find_chunked_paged;
 use super::store_entities::{StoreEntityKey, StoreEntityKindKey, StoreEntityProfile};
 use super::LibraryStore;
 use crate::entities::{
-    contributor_identifiers, contributors, credits, editions, entity_merges, expressions, series,
+    contributor_identifiers, contributors, credits, editions, entity_merges, expressions, holdings, series,
     series_entries, series_identifiers, store_entities, store_listings, title_requests,
 };
 use crate::error::{LibraryError, Result};
@@ -1305,7 +1305,7 @@ impl LibraryStore {
                             .filter(
                                 credits::Column::Role.is_in(role.credit_roles().iter().copied()),
                             )
-                            .filter(credited_on_held(scope))
+                            .filter(credited_on_held(role, scope))
                     },
                 )
                 .await?;
@@ -1410,14 +1410,37 @@ fn series_of_held(scope: Option<&WorkScope>) -> SelectStatement {
         .to_owned()
 }
 
+/// The recordings with a listing somebody holds, as a subquery.
+fn held_recordings() -> SelectStatement {
+    let held_listings = Query::select()
+        .column(holdings::Column::ListingId)
+        .from(holdings::Entity)
+        .to_owned();
+    let held_editions = Query::select()
+        .column(store_listings::Column::EditionId)
+        .from(store_listings::Entity)
+        .and_where(store_listings::Column::Id.in_subquery(held_listings))
+        .to_owned();
+    Query::select()
+        .column(editions::Column::ExpressionId)
+        .from(editions::Entity)
+        .and_where(editions::Column::Id.in_subquery(held_editions))
+        .to_owned()
+}
+
 /// A credit on a held work inside `scope`, on one of its recordings, or on
-/// one of those recordings' editions.
-fn credited_on_held(scope: Option<&WorkScope>) -> Condition {
-    let recordings = Query::select()
+/// one of those recordings' editions. A narrator counts only for the
+/// recordings the library holds, as in the works index's filter values: a
+/// store also lists others, such as a translation.
+fn credited_on_held(role: PersonRole, scope: Option<&WorkScope>) -> Condition {
+    let mut recordings = Query::select()
         .column(expressions::Column::Id)
         .from(expressions::Entity)
         .and_where(expressions::Column::WorkId.in_subquery(held_works_in_scope(scope)))
         .to_owned();
+    if role == PersonRole::Narrator {
+        recordings.and_where(expressions::Column::Id.in_subquery(held_recordings()));
+    }
     let editions = Query::select()
         .column(editions::Column::Id)
         .from(editions::Entity)
@@ -1448,6 +1471,6 @@ pub(super) fn people_of_held(role: PersonRole, scope: Option<&WorkScope>) -> Sel
         .column(credits::Column::ContributorId)
         .from(credits::Entity)
         .and_where(credits::Column::Role.is_in(role.credit_roles().iter().copied()))
-        .cond_where(credited_on_held(scope))
+        .cond_where(credited_on_held(role, scope))
         .to_owned()
 }

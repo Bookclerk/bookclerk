@@ -241,6 +241,19 @@ test("search uses the app API with an honest user agent", async () => {
   assert.equal(fake?.seen[0]?.query.get("page"), "1");
 });
 
+test("search ranks its hits for relevance, and for no other sort", async () => {
+  const rows = [
+    row(9781427201447, "Dune", "Frank Herbert"),
+    row(9781427201448, "Dune Messiah", "Frank Herbert"),
+  ];
+  serve({ search: { dune: page(rows) } });
+  const ranks = async (over: Partial<SearchCatalogParams>): Promise<(number | undefined)[]> =>
+    (await searchCatalog(BASE, { ...search("dune", 5), ...over })).map((hit) => hit.rankHint);
+  assert.deepEqual(await ranks({}), [1, 2]);
+  assert.deepEqual(await ranks({ page: 3 }), [11, 12]);
+  assert.deepEqual(await ranks({ sort: "popularity" }), [undefined, undefined]);
+});
+
 test("search with a zero limit returns the default page", async () => {
   const rows = Array.from({ length: 25 }, (_, i) =>
     row(9781427201400 + i, `Dune ${i}`, "Frank Herbert"),

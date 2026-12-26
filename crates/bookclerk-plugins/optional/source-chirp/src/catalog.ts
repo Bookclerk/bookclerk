@@ -77,6 +77,24 @@ export function languageFetchLimit(limit: number, filtered: boolean): number {
 }
 
 /**
+ * Gives each hit of a relevance search its place in Chirp's own order, so
+ * catalog search can put them among the other stores' instead of after
+ * them. Chirp has no other order to ask for: for any other sort the hits
+ * stay unranked.
+ *
+ * @param params - The host's search.
+ * @param limit - Hits per page.
+ * @param hits - The page's hits, in the store's order.
+ * @returns The same hits.
+ */
+function ranked(params: SearchCatalogParams, limit: number, hits: CatalogHit[]): CatalogHit[] {
+  if (params.sort !== "relevance") return hits;
+  const before = (Math.max(1, params.page) - 1) * limit;
+  for (const [index, hit] of hits.entries()) hit.rankHint = before + index + 1;
+  return hits;
+}
+
+/**
  * Catalog search: a series page for a series search, else typeahead (first
  * page only) topped up with full search results, filtered by language.
  *
@@ -94,7 +112,11 @@ export async function searchCatalog(
   const preferred = params.language === undefined ? undefined : normalizeLanguage(params.language);
   const fetchLimit = languageFetchLimit(limit, preferred !== undefined);
   const keep = (hits: CatalogHit[]): CatalogHit[] =>
-    hits.filter((hit) => languageMatches(hit.language, preferred)).slice(0, limit);
+    ranked(
+      params,
+      limit,
+      hits.filter((hit) => languageMatches(hit.language, preferred)).slice(0, limit),
+    );
   if (params.field === "series") {
     const catalog = await client.resolveSeriesCatalog(q).catch(() => undefined);
     if (catalog !== undefined) {

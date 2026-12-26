@@ -1270,3 +1270,10 @@ boundary = "What a patron sends about their store sync and reviews: the review o
 input_from = "signed-in patron"
 side = "host"
 artifacts = ["bookclerk"]
+
+[targets.fingerprint_segment]
+crate = "bookclerk-fingerprint"
+boundary = "One stored segment of an audio fingerprint, as the database plugin hands it back (and, later, as another library or the catalog sends it)"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]

@@ -181,8 +181,9 @@ async fn run_token(
         }
         TokenCommand::Rotate => {
             let mut reload_error: Option<String> = None;
-            // A stored token that is refused (too short, say) is one to
-            // replace; only the running daemon can't be told with it.
+            // Rotating is the way out of a stored token this build refuses
+            // (too short, or sealed so it can't be read), so one only costs
+            // the reload.
             let old_bearer = match resolve_operator_token(config, store.db(), false).await {
                 Ok(old) => old.map(|(token, _)| token),
                 Err(err) => {

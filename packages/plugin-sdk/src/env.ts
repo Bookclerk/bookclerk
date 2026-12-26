@@ -788,7 +788,7 @@ export interface BookclerkEnv {
   NETWORK?: NetworkGrant;
   /**
    * `[capabilities.host_env]`: values the operator set on the host as
-   * `BOOKCLERK_PLUGIN_<ID>_<NAME>` and approved, keyed by `<NAME>`. A name
+   * `BOOKCLERK_PLUGIN_<ID>__<NAME>` and approved, keyed by `<NAME>`. A name
    * whose variable is unset is absent.
    */
   HOST_ENV?: Readonly<Record<string, string>>;
