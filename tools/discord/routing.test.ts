@@ -13,7 +13,7 @@ import {
   UNUSED_MS,
   type Routing,
 } from "./routing.ts";
-import { emptyRouting, ID, link } from "./test-support/bot.ts";
+import { emptyRouting, ID, link, pair } from "./test-support/bot.ts";
 
 /** The clock. */
 let now = 0;
@@ -86,11 +86,11 @@ describe("Routing", () => {
   });
 
   it("pairs a server with one library at a time", async () => {
-    assert.equal(await routing.pair(ID.guild, "a", "c1"), true);
-    assert.equal(await routing.pair(ID.guild, "b", "c2"), false);
+    assert.equal(await pair(routing, ID.guild, "a", "c1"), true);
+    assert.equal(await pair(routing, ID.guild, "b", "c2"), false);
     await routing.block(ID.guild);
     assert.equal((await routing.pairing(ID.guild))?.blockedUntil, now + BLOCK_MS);
-    assert.equal(await routing.pair(ID.guild, "a", "c3"), true);
+    assert.equal(await pair(routing, ID.guild, "a", "c3"), true);
     assert.deepEqual(await routing.pairing(ID.guild), {
       library: "a",
       name: "Library A",
@@ -137,13 +137,26 @@ describe("Routing", () => {
 
   it("deletes everything that belongs to a library with it", async () => {
     await link(routing, ID.user, "a");
-    await routing.pair(ID.guild, "a", "c1");
+    await pair(routing, ID.guild, "a", "c1");
     await routing.addCode("a", "patron", "h");
     await routing.removeLibrary("a");
     assert.deepEqual(await routing.librariesOf(ID.user), []);
     assert.equal(await routing.pairing(ID.guild), undefined);
     assert.equal(await routing.peekCode("h"), undefined);
     assert.equal(await routing.addCode("b", "patron", "h"), true);
+  });
+
+  it("pairs only while the request waits", async () => {
+    await routing.requestPair(ID.guild, "a");
+    assert.equal(await routing.endPairRequest(ID.guild), true);
+    assert.equal(await routing.endPairRequest(ID.guild), false);
+    assert.equal(await routing.pair(ID.guild, "a", "c1"), false);
+    await routing.requestPair(ID.guild, "a");
+    await routing.requestPair(ID.guild, "b");
+    assert.equal(await routing.pair(ID.guild, "a", "c1"), false);
+    now += RESERVE_MS;
+    await routing.purge();
+    assert.equal(await routing.pair(ID.guild, "b", "c1"), false);
   });
 
   it("finds libraries that stayed away", async () => {

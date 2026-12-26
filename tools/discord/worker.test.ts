@@ -21,6 +21,7 @@ import {
   ID,
   interact,
   link,
+  pair,
   SHUT,
   sign,
   testEnv,
@@ -385,6 +386,18 @@ describe("asking a library", () => {
     assert.match((await sent()).body.content, /no recommendations/);
   });
 
+  it("never stores what was searched for", async () => {
+    const library = await linked();
+    await type("search", { query: "a private wish" });
+    const ask = await library.next();
+    assert.deepEqual(ask["question"], { kind: "search", query: "a private wish" });
+    await runInDurableObject(bindings.LIBRARIES.getByName(library.id), async (_object, state) => {
+      const kept = JSON.stringify([...(await state.storage.list())]);
+      assert.match(kept, /"kind":"search"/);
+      assert.doesNotMatch(kept, /private wish/);
+    });
+  });
+
   it("tries again when the answer comes before Discord has the note", async () => {
     const library = await linked();
     let tries = 0;
@@ -410,7 +423,7 @@ describe("asking a library", () => {
     await linked("One");
     await new Promise((done) => setTimeout(done, 2));
     const two = await linked("Two");
-    await routing.pair(ID.guild, two.id, ID.channel);
+    await pair(routing, ID.guild, two.id, ID.channel);
     await type("recommend", {}, MEMBER);
     await two.answer({ kind: "refused", reason: "not_allowed" });
     assert.match((await sent()).body.content, /may not do this/);
@@ -509,11 +522,40 @@ describe("a paired server", () => {
     assert.equal((await type("unpair", {}, MANAGER)).data?.content, TEXT.notPaired);
   });
 
+  it("stays unpaired when that was asked before the library agreed", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    await pair(routing, ID.guild, library.id, "old");
+    const press = async (): Promise<string> => {
+      await interact(3, { custom_id: await typeCode(library, "pair", MANAGER) }, MANAGER);
+      return String((await library.next())["nonce"]);
+    };
+    const agree = async (nonce: string): Promise<string> => {
+      library.send({ type: "answer", nonce, answer: { kind: "done" } });
+      return (await sent()).body.content;
+    };
+    const unpaired = { type: "unpaired", guild: ID.guild };
+    const move = await press();
+    assert.equal((await type("unpair", {}, MANAGER)).data?.content, TEXT.unpaired);
+    assert.deepEqual(await library.next(), unpaired);
+    assert.equal(await agree(move), TEXT.cancelled);
+    assert.deepEqual(await library.next(), unpaired);
+    // The same with nothing paired yet.
+    const first = await press();
+    assert.equal((await type("unpair", {}, MANAGER)).data?.content, TEXT.unpaired);
+    assert.equal(await agree(first), TEXT.cancelled);
+    assert.deepEqual(await library.next(), unpaired);
+    assert.equal(await routing.pairing(ID.guild), undefined);
+    // Two answers for the same library pair it once.
+    const [one, two] = [await press(), await press()];
+    assert.match(await agree(one), /is paired with/);
+    assert.match(await agree(two), /is paired with/);
+  });
+
   it("stays with the first of two libraries that race for it", async () => {
     const library = await (await FakeLibrary.register()).connect();
     await routing.addLibrary("first", { name: "First", secretHash: "h" });
     await interact(3, { custom_id: await typeCode(library, "pair", MANAGER) }, MANAGER);
-    await routing.pair(ID.guild, "first", "c");
+    await pair(routing, ID.guild, "first", "c");
     await library.answer({ kind: "done" });
     assert.equal((await sent()).body.content, TEXT.alreadyPaired);
     assert.deepEqual(await library.next(), { type: "unpaired", guild: ID.guild });
@@ -526,7 +568,7 @@ describe("a paired server", () => {
     const library = await (await FakeLibrary.register()).connect();
     const refused = { type: "refused", id: "p1", reason: "not_paired" };
     assert.deepEqual(await library.request(ADDED), refused);
-    await routing.pair(ID.guild, library.id, ID.channel);
+    await pair(routing, ID.guild, library.id, ID.channel);
     assert.deepEqual(await library.request(ADDED), { type: "done", id: "p1" });
     const post = await sent();
     assert.equal(post.line, `POST /channels/${ID.channel}/messages`);
@@ -553,7 +595,7 @@ describe("a paired server", () => {
 
   it("limits how often one library posts", async () => {
     const library = await (await FakeLibrary.register()).connect();
-    await routing.pair(ID.guild, library.id, ID.channel);
+    await pair(routing, ID.guild, library.id, ID.channel);
     const ends = new Set<unknown>();
     for (let i = 0; i < 12; i++) ends.add((await library.request(ADDED))["reason"]);
     assert.deepEqual(ends, new Set([undefined, "later"]));
@@ -561,7 +603,7 @@ describe("a paired server", () => {
 
   it("stops trying a channel that refuses it, and unpairs one that is gone", async () => {
     const library = await (await FakeLibrary.register()).connect();
-    await routing.pair(ID.guild, library.id, ID.channel);
+    await pair(routing, ID.guild, library.id, ID.channel);
     const reason = async (): Promise<unknown> => (await library.request(ADDED))["reason"];
     discord = fakeDiscord(() => new Response("{}", { status: 429 }));
     assert.equal(await reason(), "later");
@@ -569,7 +611,7 @@ describe("a paired server", () => {
     assert.equal(await reason(), "forbidden");
     assert.equal(await reason(), "forbidden");
     assert.equal(discord.length, 1);
-    await routing.pair(ID.guild, library.id, ID.channel);
+    await pair(routing, ID.guild, library.id, ID.channel);
     discord = fakeDiscord(() => new Response('{"code":10003}', { status: 404 }));
     assert.equal(await reason(), "not_paired");
     assert.equal(await routing.pairing(ID.guild), undefined);

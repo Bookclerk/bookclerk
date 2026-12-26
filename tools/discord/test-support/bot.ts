@@ -364,6 +364,25 @@ export class FakeLibrary {
 }
 
 /**
+ * Pairs a server with a library that agreed.
+ *
+ * @param routing - The routing database.
+ * @param guild - Server id.
+ * @param library - Library id.
+ * @param channel - Channel id.
+ * @returns Whether it is paired with it now.
+ */
+export async function pair(
+  routing: Routing,
+  guild: string,
+  library: string,
+  channel: string,
+): Promise<boolean> {
+  await routing.requestPair(guild, library);
+  return routing.pair(guild, library, channel);
+}
+
+/**
  * Links a person to a library that agreed.
  *
  * @param routing - The routing database.

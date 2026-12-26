@@ -68,8 +68,18 @@ export interface Asked {
   readonly channel?: string;
 }
 
+/**
+ * What is kept of a question while it waits: what its answer settles. The
+ * words of a search and a person's name are sent on and never stored.
+ */
+type Pending =
+  | { readonly kind: "search" | "recommend" | "link" }
+  | { readonly kind: "pair"; readonly guild: string };
+
 /** A question waiting for its answer. */
-interface Waiting extends Asked {
+interface Waiting extends Omit<Asked, "question"> {
+  /** What its answer settles. */
+  readonly question: Pending;
   /** When it is given up, Unix milliseconds. */
   readonly until: number;
 }
@@ -171,8 +181,11 @@ export class LibrarySocket extends DurableObject<Env> {
     if (waiting.size >= MAX_WAITING) return "busy";
     const nonce = encodeBase64Url(crypto.getRandomValues(new Uint8Array(16)));
     const until = Date.now() + ANSWER_MS;
-    await this.ctx.storage.put<Waiting>(WAITING + nonce, { ...asked, until });
-    if (!this.#send({ type: "ask", nonce, user: asked.user, question: asked.question })) {
+    const { question, ...where } = asked;
+    const kept: Pending =
+      question.kind === "pair" ? { kind: "pair", guild: question.guild } : { kind: question.kind };
+    await this.ctx.storage.put<Waiting>(WAITING + nonce, { ...where, question: kept, until });
+    if (!this.#send({ type: "ask", nonce, user: asked.user, question })) {
       await this.ctx.storage.delete(WAITING + nonce);
       return "offline";
     }
@@ -332,9 +345,13 @@ export class LibrarySocket extends DurableObject<Env> {
           return refusedMessage("failed");
         if (await routing.pair(question.guild, id, waiting.channel))
           return linkedMessage("server", name);
-        // Another library got there first: the library must not think it won.
+        const current = (await routing.pairing(question.guild))?.library;
+        // A newer request for the same library was settled already.
+        if (current === id) return linkedMessage("server", name);
+        // Another library got there first, or the server was unpaired while
+        // this one decided: it must not think it won.
         await this.tell(id, { type: "unpaired", guild: question.guild });
-        return message(TEXT.alreadyPaired);
+        return message(current === undefined ? TEXT.cancelled : TEXT.alreadyPaired);
       }
     }
   }

@@ -14,7 +14,7 @@ export const MAX_CODES = 100;
 export const MAX_LINKS = 10;
 
 /**
- * How long a link holds its place while the library decides, in
+ * How long a link or a pairing waits while the library decides, in
  * milliseconds; longer than the library has to answer.
  */
 export const RESERVE_MS = 60 * 1000;
@@ -166,14 +166,15 @@ export class Routing {
   }
 
   /**
-   * Deletes codes and waiting links that have run out, and registrations
-   * nobody ever used.
+   * Deletes codes, waiting links and waiting pairings that have run out,
+   * and registrations nobody ever used.
    */
   async purge(): Promise<void> {
     const now = this.#now();
     await this.#db.batch([
       this.#db.prepare("DELETE FROM codes WHERE expires_at <= ?").bind(now),
       this.#db.prepare("DELETE FROM links WHERE waits_until BETWEEN 1 AND ?").bind(now),
+      this.#db.prepare("DELETE FROM pair_requests WHERE waits_until <= ?").bind(now),
       this.#db
         .prepare("DELETE FROM libraries WHERE seen_at IS NULL AND created_at < ?")
         .bind(now - UNUSED_MS),
@@ -369,25 +370,61 @@ export class Routing {
   }
 
   /**
-   * Pairs a server with a library, or moves the same library's posts to
-   * another channel.
+   * Notes that a library is asked to be paired with a server, for
+   * {@link RESERVE_MS}. It replaces the server's request before.
+   *
+   * @param guild - Server id.
+   * @param library - Library id.
+   */
+  async requestPair(guild: string, library: string): Promise<void> {
+    await this.#db
+      .prepare(
+        "INSERT OR REPLACE INTO pair_requests SELECT ?1, id, ?3 FROM libraries WHERE id = ?2",
+      )
+      .bind(guild, library, this.#now() + RESERVE_MS)
+      .run();
+  }
+
+  /**
+   * Ends a server's request that waits for its library.
+   *
+   * @param guild - Server id.
+   * @returns Whether there was one.
+   */
+  async endPairRequest(guild: string): Promise<boolean> {
+    const { meta } = await this.#db
+      .prepare("DELETE FROM pair_requests WHERE guild_id = ?")
+      .bind(guild)
+      .run();
+    return meta.changes === 1;
+  }
+
+  /**
+   * Completes a request of {@link requestPair}: pairs the server with the
+   * library, or moves the same library's posts to another channel.
    *
    * @param guild - Server id.
    * @param library - Library id.
    * @param channel - Channel id.
-   * @returns False when the server is paired with another library.
+   * @returns False when the request was ended or replaced while the library
+   *   decided, or the server is paired with another library.
    */
   async pair(guild: string, library: string, channel: string): Promise<boolean> {
-    const { meta } = await this.#db
-      .prepare(
-        `INSERT INTO pairings (guild_id, library_id, channel_id)
-         SELECT ?1, id, ?3 FROM libraries WHERE id = ?2
-         ON CONFLICT (guild_id) DO UPDATE SET channel_id = ?3, blocked_until = 0
-         WHERE library_id = ?2`,
-      )
-      .bind(guild, library, channel)
-      .run();
-    return meta.changes === 1;
+    const [paired] = await this.#db.batch([
+      this.#db
+        .prepare(
+          `INSERT INTO pairings (guild_id, library_id, channel_id)
+           SELECT guild_id, library_id, ?3 FROM pair_requests
+           WHERE guild_id = ?1 AND library_id = ?2
+           ON CONFLICT (guild_id) DO UPDATE SET channel_id = ?3, blocked_until = 0
+           WHERE library_id = ?2`,
+        )
+        .bind(guild, library, channel),
+      this.#db
+        .prepare("DELETE FROM pair_requests WHERE guild_id = ? AND library_id = ?")
+        .bind(guild, library),
+    ]);
+    return paired?.meta.changes === 1;
   }
 
   /**

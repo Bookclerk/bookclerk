@@ -216,6 +216,7 @@ async function confirm(
     return replace(TEXT.tooManyLibraries);
   const library = await routing.takeCode(codeHash, kind);
   if (library === undefined) return replace(TEXT.badCode);
+  if (question.kind === "pair") await routing.requestPair(question.guild, library);
   context.later(ask(context, origin, library, question));
   return { type: RESPONSE.deferredUpdate };
 }
@@ -286,9 +287,11 @@ export async function onCommand(
       if (refusal !== undefined || origin.server === undefined)
         return say(refusal ?? TEXT.serverOnly);
       const { guild } = origin.server;
+      // Also one that still waits for its library.
+      const waited = await routing.endPairRequest(guild);
       const library = (await routing.pairing(guild))?.library;
       if (library === undefined || !(await routing.unpair(guild, library)))
-        return say(TEXT.notPaired);
+        return say(waited ? TEXT.unpaired : TEXT.notPaired);
       context.later(objectOf(env, library).tell(library, { type: "unpaired", guild }));
       return say(TEXT.unpaired);
     }

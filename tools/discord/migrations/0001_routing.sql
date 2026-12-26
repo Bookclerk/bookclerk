@@ -51,6 +51,19 @@ CREATE TABLE pairings (
 
 CREATE INDEX pairings_library ON pairings (library_id);
 
+-- A server's pairing that waits for the library to agree. /unpair deletes
+-- it, so the library's answer cannot pair the server afterwards.
+CREATE TABLE pair_requests (
+  -- Discord server id. A newer request replaces the one before.
+  guild_id TEXT PRIMARY KEY,
+  library_id TEXT NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
+  -- When it is given up, Unix ms.
+  waits_until INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX pair_requests_library ON pair_requests (library_id);
+CREATE INDEX pair_requests_expiry ON pair_requests (waits_until);
+
 -- A linking code waiting to be typed in Discord.
 CREATE TABLE codes (
   -- SHA-256 of the code, base64url.
