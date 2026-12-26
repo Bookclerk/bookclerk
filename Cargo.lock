@@ -1765,7 +1765,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
- "zbus 6.6.0",
+ "zbus 6.7.0",
 ]
 
 [[package]]
@@ -1897,6 +1897,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "url",
  "utoipa",
  "utoipa-axum",
  "uuid",
@@ -1925,7 +1926,7 @@ dependencies = [
  "tokio",
  "uuid",
  "windows-native-keyring-store",
- "zbus 6.6.0",
+ "zbus 6.7.0",
  "zeroize",
 ]
 
@@ -2276,6 +2277,7 @@ dependencies = [
 name = "bookclerk-plugin-catalog"
 version = "0.1.0"
 dependencies = [
+ "bookclerk-archive",
  "bookclerk-model-pack",
  "bookclerk-plugin-manifest",
  "bookclerk-plugin-sdk",
@@ -2449,6 +2451,7 @@ dependencies = [
  "futures",
  "hex",
  "libc",
+ "rustix 1.1.6",
  "sea-orm",
  "serde",
  "serde_json",
@@ -2605,6 +2608,7 @@ version = "0.1.0"
 dependencies = [
  "landlock",
  "libc",
+ "notify",
  "rand 0.10.5",
  "rappct",
  "seccompiler",
@@ -2779,7 +2783,7 @@ dependencies = [
  "tracing",
  "tray-icon 0.28.0",
  "winit",
- "zbus 6.6.0",
+ "zbus 6.7.0",
 ]
 
 [[package]]
@@ -3396,9 +3400,9 @@ dependencies = [
 
 [[package]]
 name = "capnpc"
-version = "0.28.3"
+version = "0.28.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0793ed0d261b5dfe4e7cf0a36a32f6123858bcf09dc57c22b8cc001253d2745"
+checksum = "eba8f5505fa5dce43300577f92200faf06a5b65fe98df207678d873d0adec1e3"
 dependencies = [
  "capnp",
 ]
@@ -3458,9 +3462,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.14.0"
+version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2c83b047f9bcb5587644e37662f4d130495e397921920a78a9f7508bb9f9fc9"
+checksum = "6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915"
 dependencies = [
  "find-msvc-tools",
  "jobserver",
@@ -8044,7 +8048,7 @@ dependencies = [
  "futures-channel",
  "serde",
  "trait-variant",
- "zbus 6.6.0",
+ "zbus 6.7.0",
 ]
 
 [[package]]
@@ -8196,7 +8200,7 @@ dependencies = [
  "mac-notification-sys",
  "serde",
  "tauri-winrt-notification",
- "zbus 6.6.0",
+ "zbus 6.7.0",
 ]
 
 [[package]]
@@ -15012,9 +15016,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "6.6.0"
+version = "6.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e0ea2f1a9da0558d47969ca08a4bb5397aa0a2d1e700e599c72f2064b2c0abe"
+checksum = "2a8c461d636f331358562cc0c05910b6d63ab7303b60924a0700519c8897b12e"
 dependencies = [
  "async-trait",
  "bitflags 2.13.2",
@@ -15023,19 +15027,18 @@ dependencies = [
  "hex",
  "libc",
  "ordered-stream",
- "rustix 1.1.6",
  "serde",
  "serde_repr",
- "socket2",
  "tokio",
  "tracing",
  "uds_windows",
  "uuid",
  "windows-sys 0.61.2",
  "winnow",
- "zbus_macros 6.6.0",
+ "zbus_macros 6.8.0",
  "zbus_utils",
  "zcheapstr",
+ "zocket",
  "zruntime",
 ]
 
@@ -15056,9 +15059,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "6.6.0"
+version = "6.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6101224e3a5ff01f23f19510837e30aae926060869781b79f7b230203420c26"
+checksum = "1dfa059ddc1df07102fa4990cce0fa04b784ed11da0633e4ef77b0fdf088b9e8"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -15196,9 +15199,9 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "9.9.0"
+version = "9.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
+checksum = "9fffaf455379727f22cc7e9c3cbb53957829e61d7d92d8462d626e7f9114d304"
 dependencies = [
  "constant_time_eq 0.6.1",
  "crc32fast",
@@ -15210,7 +15213,7 @@ dependencies = [
  "memchr",
  "nix 0.32.0",
  "typed-path",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "zeroize",
  "zopfli",
 ]

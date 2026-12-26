@@ -24,12 +24,18 @@ env:
   RUST_BACKTRACE: "1"
   RUST_LIB_BACKTRACE: "0"
 
+# These jobs restore main's caches and never save one
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: read
+
 jobs:
   proptest:
     name: proptest (256 cases)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Tool versions shared with the Dev Container and rust-toolchain.toml
       # (docs/contributing/ci.md#tool-versions).
@@ -89,6 +95,8 @@ jobs:
           --health-retries 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Tool versions shared with the Dev Container and rust-toolchain.toml
       # (docs/contributing/ci.md#tool-versions).

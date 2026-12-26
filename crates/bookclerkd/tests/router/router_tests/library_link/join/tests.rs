@@ -715,7 +715,8 @@ async fn an_empty_install_joins_as_a_shared_branch_and_takes_the_librarys_bootst
         authorize_url.contains("shared_branch_offer=1"),
         "{authorize_url}"
     );
-    let back = consent(&owner_state, owner_user, authorize_url, true).await;
+    let confirmed = json!({ "step_up": totp(&secret) });
+    let back = consent_with(&owner_state, owner_user, authorize_url, true, confirmed).await;
     assert!(!back.contains_key("connection"));
     let (status, _, tampered) = call(
         &host,

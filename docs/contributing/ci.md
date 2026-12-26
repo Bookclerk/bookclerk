@@ -482,8 +482,8 @@ suite on Windows and macOS. Each is saved by one job on `main` and restored by t
   compiles a `debug` check.
 
 Three workflows outside CI only restore one of these, under CI's exact
-compiler environment: the SQL-v1 property tests and the workerd pin bump
-restore `debug`, and the small-VPS calibration restores `release`. The
+compiler environment and with `cache-mode: read`: the SQL-v1 property tests
+and the test job of the workerd pin bump restore `debug`, and the small-VPS calibration restores `release`. The
 contract test compares their environment with CI's, because one variable
 more or less gives a key nothing ever saves.
 
@@ -504,6 +504,37 @@ stop missing their cache. GitHub Team lets the repository raise that limit
 above the included 10 GB (Settings > Actions > General > Cache settings),
 billed for the storage above it; the limit is about 25 GB since
 20 November 2026, so the `debug-tests` caches fit beside the others.
+
+#### Who may write the cache
+
+A cache decides what the jobs that restore it run. `actions/cache` unpacks
+an archive wherever its paths point, so whoever can save one entry on `main`
+can put a file of their choice into every later run that reads it. Every
+workflow therefore says what its jobs may do with
+[`cache-mode`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#cache-mode),
+which GitHub enforces on the run's cache token:
+
+| Mode | Used by |
+| --- | --- |
+| None set (`main` reads and writes; a pull request or merge group writes only for itself) | CI, CodeQL's analysis, the docs build, the model pack build and the Rust mutation run |
+| `write` | `desktop-debs` in `images-publish.yml`, which runs only `apt` |
+| `read` | Jobs that build with `main`'s caches and must not change them, such as the test of a new workerd |
+| `none` | Everything else |
+
+Two rules follow, and `CiTrustTests` in
+[`scripts/tests/test_ci_contract.py`](../../scripts/tests/test_ci_contract.py)
+checks both:
+
+1. A job on `main` that runs code nobody has reviewed (a pull request's
+   merge commit, a new release of a tool, a downloaded app) may not write
+   the cache. That is why the [visual recheck](ui/visual-testing.md#rechecks-after-main-moves)
+   has no cache.
+2. A job outside CI that holds a secret, or whose token can write, restores
+   none. So the published images, installers and Worker deploys build
+   everything from scratch, and never install a `.deb` file from a cache.
+
+A new workflow starts with `cache-mode: none`. Add a job to the test's lists
+only when it needs the cache, and only when what it runs is on `main`.
 
 #### Restoring and saving
 
@@ -977,6 +1008,10 @@ major: a TypeScript major, like a Node.js major, moves by hand, because it
 can break peer ranges and compiler options, and one directory's failed
 `npm install` would hold back every tool's bump that day.
 For Rust it also rewrites `rust-toolchain.toml`. It
+runs in three jobs: `bump` picks the releases and rewrites the pins, `lock`
+runs npm and the tests without a secret, and `publish`, which holds the
+[App key](automation.md#where-the-app-key-may-be-used), applies the pins and
+the lockfiles as data. It
 opens one pull request for every tool due that day, on the
 `deps/tool-versions` branch, with the
 [automation App](automation.md#automation-app), and turns on auto-merge. Dependabot ignores the uv image, Node.js majors, and
@@ -1038,13 +1073,16 @@ are only what the fetching system lacked, so it also checks that every
 requested package ends up installed; a set cached before a runner image
 dropped one of them falls back to apt instead of passing.
 
-Only `main` saves, so a pull request can't plant packages that another run
-installs. The package sets:
+Only `main` saves, and only from the jobs that
+[may write the cache](#who-may-write-the-cache), so a pull request can't
+plant packages that another run installs. Jobs that publish or deploy
+pass `cache: "false"`: they restore none and always fetch from apt, which
+checks each package against the archive's signature. The package sets:
 
 | Set | Where | Packages |
 | --- | --- | --- |
 | `capnproto` | Every Linux job that needs only the Cap'n Proto compiler, through [`.github/actions/install-capnproto`](../../.github/actions/install-capnproto/action.yml) | `capnproto` |
-| `desktop` | The [desktop job](#desktop-job) and the desktop packages' Linux leg (whose nightly run on `main` seeds it, since `main`'s build-only push skips the desktop job) | `capnproto`, the WebKitGTK development files and `libfuse2` |
+| `desktop` | The [desktop job](#desktop-job), and the desktop packages' Linux leg, which fetches it from apt. The nightly `desktop-debs` job of `images-publish.yml` caches it, since `main`'s build-only push skips the desktop job | `capnproto`, the WebKitGTK development files and `libfuse2` |
 | `envelope` | The [small-VPS envelope](#small-vps-envelope)'s `ubuntu` container | The list in `scripts/bench/envelope-container.sh` |
 
 The envelope installs inside a container, so the action fetches its set
@@ -1368,8 +1406,9 @@ The job's checks are selected by path, with no Rust toolchain:
   `npm run lint` (oxlint) and `npm test` in
   `tools/diagnostics-collector`. Selected by its folder.
 - **`demo_test`**: `npm run typecheck` (strict `tsc --noEmit`),
-  `npm run lint` (oxlint) and `npm test` in `tools/demo`.
-  Selected by its folder.
+  `npm run lint` (oxlint) and `npm test` in `tools/demo`. The tests of
+  the launch page's check widget run in the runner's Chrome and reach no
+  other host. Selected by its folder.
 - **`catalog_test`**: `npm run typecheck` (strict `tsc --noEmit`),
   `npm run lint` (oxlint) and `npm test` in `tools/catalog`, the global
   catalog Worker. Selected by its folder.
@@ -1718,7 +1757,10 @@ every area in full,
 that run's coverage and runs `scripts/coverage_gate.py --ratchet` on `main`
 once `main` contains the commit that run measured. It waits up to five minutes
 for that commit to land and skips the run if it does not. Only code already on
-`main` runs in the job, because the job also holds the automation App token:
+`main` runs. The jobs that read the coverage and check the areas file hold no
+secret; a third one, `publish`, holds the App key and gets only the areas
+file (see
+[Where the App key may be used](automation.md#where-the-app-key-may-be-used)):
 
 1. Each floor rises to the area's measured coverage rounded down, less one
    point, so noise does not fail a run.

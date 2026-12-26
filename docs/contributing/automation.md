@@ -254,6 +254,37 @@ token only when it has something to write, scoped to the permissions that
 step needs. Commits are made through the API (`sign-commits`), so they are
 signed and attributed to the App.
 
+### Where the App key may be used
+
+A job that names a secret has it in the runner's memory from its first step,
+whichever step uses it, and any program the job runs can read that memory.
+The App key can write to the repository, so a job that names it runs only
+this repository's own scripts from `main` and a short list of pinned GitHub
+actions. It installs nothing, runs no package manager, compiler or
+container, restores no [cache](ci.md#who-may-write-the-cache), and never
+checks out pull request code. Work that needs any of that happens in an
+earlier job without the key, which hands its result on:
+
+| Workflow | Job without the key | What the job with the key takes |
+| --- | --- | --- |
+| `workerd-pin-bump.yml` | `test` builds and runs the new workerd | Nothing. `publish` makes the bump again and checks it is the same git tree |
+| `tool-versions-bump.yml` | `lock` runs npm and the tests | The pins as a patch from `bump`, and the lockfiles of the bumped directories |
+| `coverage-floors.yml` | `check` installs the test tools | The areas file from `ratchet` |
+| The three API probes | `probe` runs apkeep and jadx on a store's app | The report. Each constant in it is checked again before it is written |
+| `osv-remediate.yml`, `osv-advisories.yml` | `bump` and `analyze` run package managers and build scripts | Sealed or fixed-form reports; the alerts come from a job of their own |
+| `cflite-batch.yml` | `triage` runs the fuzzers on the crashes | The findings as strictly checked JSON |
+| `demo-deploy.yml`, `diagnostics-collector-deploy.yml` | `deploy` runs Wrangler | The workers.dev URL, checked again |
+
+Every checkout sets `persist-credentials: false`, so no later step finds a
+token in `.git/config`. Where another job of the run could replace a file on
+its way, it passes by artifact id instead of by name, or sealed, and the job
+that reads it checks it again. `CiTrustTests` in
+`scripts/tests/test_ci_contract.py` checks these rules for every workflow.
+
+The diagnostics dashboard needs an App that can sign members in, inside a
+Worker. It uses `DASHBOARD_APP_*` secrets of its own, never this App's key
+(see [Diagnostics](../server/diagnostics.md#member-dashboard)).
+
 ### Setup
 
 1. Give the App these repository permissions, then accept the new
@@ -292,8 +323,8 @@ signed and attributed to the App.
      permission, or both. `diagnostics-collector-deploy.yml` stores the
      workers.dev collector URL when `DOMAIN` is unset, organization first
      and repository as the fallback. That token can't be narrowed, because
-     the token API has no Variables permission to request, so the job mints
-     it only for the one write.
+     the token API has no Variables permission to request, so a job of its
+     own (`store-url`) mints it only for the one write.
 
    > [!NOTE]
    > Grant and accept a permission before merging a workflow change that
@@ -328,7 +359,9 @@ workflows passed. The `Maintainer review` check makes sure someone with
 write access has read the change before it can merge:
 
 - A pull request passes when its author has write access to the
-  repository, or is Dependabot or the automation App.
+  repository, or is Dependabot or the automation App. Those two are
+  recognized by account id and account type as well as by login
+  (`BOT_ALLOWLIST` in `scripts/cla_check.py`).
 - Any other author's pull request passes only once someone with write
   access, other than the author, approves its **current head commit**, and
   no such reviewer's latest review asks for changes. Every push needs a
@@ -352,6 +385,11 @@ write access has read the change before it can merge:
   can't block it.
 - Merge groups pass: every pull request in one already passed the check to
   enter the queue.
+
+[`.github/CODEOWNERS`](../../.github/CODEOWNERS) also asks the owner of
+`.github/`, `.clusterfuzzlite/`, `scripts/` and `packaging/` to review a
+pull request that changes them. It only asks: the ruleset doesn't require a
+code owner's approval, and the check above is what holds a merge back.
 
 The check needs the approval to be on the head commit, so it never trusts
 an approval given before a later push. When it doesn't update after you
@@ -460,12 +498,16 @@ upstream, stays an open alert for a maintainer.
 
 A bump is published only once it is known to pass:
 
-1. **`bump`** commits the bump locally and seals it, with the pull request
+1. **`alerts`** holds the [App key](#where-the-app-key-may-be-used). It
+   reads the open alerts and hands them on sealed with
+   `OSV_REMEDIATION_BUNDLE_KEY`.
+2. **`bump`**, which runs the package managers and never sees the App key,
+   opens them, commits the bump locally and seals it, with the pull request
    body, using `OSV_REMEDIATION_BUNDLE_KEY`
    (`scripts/osv-remediation-bundle.sh`). Anyone can download the
    artifacts of a public repository, so the bump never travels in the
    clear.
-2. **`verify`** calls `ci.yml` with `private-head: true`. Every CI job
+3. **`verify`** calls `ci.yml` with `private-head: true`. Every CI job
    opens the sealed bundle right after checkout
    (`.github/actions/osv-remediation-head`), checks that the bump changes
    only `Cargo.lock`, `package-lock.json` and `uv.lock` files, and tests it
@@ -473,7 +515,7 @@ A bump is published only once it is known to pass:
    jobs use Homebrew's, and other runners the first `openssl` on `PATH`
    (on Windows that is Git's own, already 4.x). As in the merge queue, caches aren't saved, cargo output is
    quiet, and the first failed job cancels the run.
-3. **`publish`** runs only when that `CI Gate` passed. It pushes
+4. **`publish`** runs only when that `CI Gate` passed. It pushes
    `deps/osv-remediation` and opens the pull request ready for review,
    skipping the draft stage because the suite has already passed. It turns
    on auto-merge, so the merge queue lands it as soon as the pull request's
@@ -651,20 +693,21 @@ the fix is on `main`, or sets the range when a release ships the code.
 
 ### Jobs and the verdict report
 
-Three jobs keep secrets away from third-party build code:
+Four jobs keep secrets away from third-party build code:
 
 1. **`fetch`** mints a read-only App token (code scanning, Dependabot and
    repository advisories) for one step. That step reads the alerts, their
    records on api.osv.dev, the newest release and the advisories on
-   record, then revokes the token. The job then computes the closures from
-   the lockfiles and `cargo metadata` (which runs no build script), and
-   decides on call analysis. Its output leaves the job sealed with
+   record, then revokes the token. Its output leaves the job sealed with
    `OSV_REMEDIATION_BUNDLE_KEY`.
-2. **`analyze`** has no secrets and no token. It builds the web UI
+2. **`plan`** has that passphrase but not the App key. It computes the
+   closures from the lockfiles and `cargo metadata` (which runs no build
+   script), decides on call analysis, and seals its output the same way.
+3. **`analyze`** has no secrets and no token. It builds the web UI
    (`npm ci --ignore-scripts`) and, when planned, the shipped binaries. Its
    output names no advisory (the bundled packages and a truncated SHA-256
    of every function in each binary), so it travels unsealed.
-3. **`file`** builds nothing. It mints an advisory-write token, files the
+4. **`file`** builds nothing. It mints an advisory-write token, files the
    drafts and writes the verdict report.
 
 The verdict report records every decision:
@@ -750,7 +793,10 @@ before it; the deploy that follows the publish corrects that. If
 `site-deploy` fails, the site keeps serving the docs commit of its last
 deploy until one succeeds.
 
-Any docs commit can also be read by its id, at `/docs/v/<commit>/<path>`.
+Any commit the docs repository published (reachable from its `main` or a
+release tag) can also be read by its id, at `/docs/v/<commit>/<path>`.
+`site-deploy` bakes the list of those commits too, since GitHub also serves
+commits that were only pushed to a fork.
 
 ### The tree
 
@@ -1071,6 +1117,11 @@ since its redirect URI is registered with Hardcover; without either, its
 deploy posts a notice and deploys nothing (see
 [`tools/link/README.md`](../../tools/link/README.md)).
 
+These jobs hold deploy credentials, so they restore no
+[cache](ci.md#who-may-write-the-cache) and never see the automation App's
+key. In workers.dev mode the deploy job passes the Worker's URL to a second
+job, `store-url`, which checks it again and stores it with the App's token.
+
 After each deploy, a step reads the startup time Cloudflare measured from
 wrangler's output and writes it to the run summary, with a warning past
 500 ms (Cloudflare's limit is 1000 ms). See
@@ -1239,7 +1290,7 @@ work on either plan.
    [First deploy of a new Worker](#first-deploy-of-a-new-worker)), so the
    staging deploys are made by hand rather than by the workflows. Deploy
    the demo with `--var MAX_LIVE_SESSIONS:0` so it starts no containers.
-   Without the automation App's secrets the diagnostics dashboard stays
+   Without the `DASHBOARD_APP_*` secrets the diagnostics dashboard stays
    off, and its root answers with JSON. Once each Worker answers, turn its
    workers.dev and preview URLs off again (**Settings > Domains & Routes**),
    so nothing is served twice before the cutover.

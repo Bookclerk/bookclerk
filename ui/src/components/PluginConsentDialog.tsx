@@ -547,7 +547,8 @@ export function PluginConsentDialog({
   const knownBindings = uniqueValues([
     ...(limits.known_bindings ?? []),
     ...request.bindings,
-    ...(existing?.bindings ?? []),
+    // Not what the plugin no longer asks for: a binding it dropped or renamed is not offered.
+    ...(existing?.bindings ?? []).filter((binding) => request.bindings.includes(binding)),
   ]);
   const titleId = useId();
   /** Exclusive accordion — one advanced section at a time, OAuth-style. */
@@ -617,7 +618,13 @@ export function PluginConsentDialog({
         (request.ownUserAgentHosts ?? []).includes(host),
       ),
     );
-    setBindings(initialList(request.bindings, existing?.bindings));
+    // A binding the plugin no longer asks for would make the approval fail. One it adds is not
+    // ticked: nothing records a refused binding, so it may be one the operator turned off.
+    setBindings(
+      initialList(request.bindings, existing?.bindings).filter((binding) =>
+        request.bindings.includes(binding),
+      ),
+    );
     setHostFileTargets({ ...(existing?.hostFileTargets ?? {}) });
     setBucketTargets({ ...(existing?.bucketTargets ?? {}) });
     setCompatibilityFlags(initialList(request.compatibilityFlags, existing?.compatibilityFlags));

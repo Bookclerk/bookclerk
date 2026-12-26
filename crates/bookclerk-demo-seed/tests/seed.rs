@@ -9,16 +9,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bookclerk_control_plane::branch_title_counts;
 use bookclerk_demo_seed::{
-    best_match, clear_install_files, committed_records, deploy_on_node, distinct_records, lookups,
-    merge_records, parse_mode, parse_records, queue_visitor_fetch, records_json, search_query,
-    seed, seed_visitor, JobLimits, Lookup, Mode, SeedReport, Seeded, StoreRecords, VisitorSeeded,
+    begin_seed, best_match, clear_install_files, committed_records, deploy_on_node,
+    distinct_records, finish_seed, lookups, merge_records, parse_mode, parse_records,
+    pending_records, queue_visitor_fetch, records_json, search_query, seed, seed_visitor,
+    JobLimits, Lookup, Mode, SeedReport, SeedStart, Seeded, StoreRecords, VisitorSeeded,
     SAMPLE_BRANCH, SAMPLE_LOGIN, STOREFRONTS, VISITOR_LOGIN, VISITOR_PASSWORD_ENV,
 };
 use bookclerk_library::entities::{editions, nodes, store_listings, works};
 use bookclerk_library::{AcquireStatus, DiscoverSubject, JobKind, LibraryStore, UserRole};
 use bookclerk_source::records::{self, CreditRole, IdentifierScheme};
 use bookclerk_source::CatalogHit;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter};
 
 /// Plugin keys the test pretends the storefronts were enrolled under.
 fn plugin_keys() -> BTreeMap<&'static str, String> {
@@ -51,10 +52,16 @@ async fn seeds_a_member_with_books_wishlist_and_an_offline_branch() {
     let keys = plugin_keys();
     let now = chrono::Utc::now();
 
-    let Seeded::Wrote(report) = seed(&store, "library", &keys, &StoreRecords::new(), now)
-        .await
-        .unwrap()
-    else {
+    let Seeded::Wrote(report) = seed(
+        &store,
+        SeedStart::Fresh,
+        "library",
+        &keys,
+        &StoreRecords::new(),
+        now,
+    )
+    .await
+    .unwrap() else {
         panic!("a fresh library should be seeded");
     };
     assert_eq!(
@@ -117,9 +124,16 @@ async fn seeds_a_member_with_books_wishlist_and_an_offline_branch() {
     assert_eq!(store.count_owners().await.unwrap(), 0);
 
     assert_eq!(
-        seed(&store, "library", &keys, &StoreRecords::new(), now)
-            .await
-            .unwrap(),
+        seed(
+            &store,
+            SeedStart::Fresh,
+            "library",
+            &keys,
+            &StoreRecords::new(),
+            now
+        )
+        .await
+        .unwrap(),
         Seeded::AlreadySeeded
     );
     assert_eq!(
@@ -130,6 +144,131 @@ async fn seeds_a_member_with_books_wishlist_and_an_offline_branch() {
             .len(),
         22
     );
+}
+
+/// Everything a seed writes that a second pass over it could double.
+async fn seeded_rows(store: &LibraryStore) -> [usize; 6] {
+    let sam = store
+        .get_user_by_login_name(SAMPLE_LOGIN)
+        .await
+        .unwrap()
+        .unwrap();
+    let identity = store
+        .ensure_local_portal_identity(sam.id, None)
+        .await
+        .unwrap();
+    let counts = branch_title_counts(store, SAMPLE_BRANCH).await.unwrap();
+    [
+        store
+            .all_acquire_titles(Some("sam@example.com"))
+            .await
+            .unwrap()
+            .iter()
+            .filter(|b| b.status == AcquireStatus::Acquired)
+            .count(),
+        store.list_wishlist(Some(identity.id)).await.unwrap().len(),
+        usize::try_from(counts.shared).unwrap(),
+        editions::Entity::find()
+            .all(store.db())
+            .await
+            .unwrap()
+            .len(),
+        works::Entity::find().all(store.db()).await.unwrap().len(),
+        store_listings::Entity::find()
+            .all(store.db())
+            .await
+            .unwrap()
+            .len(),
+    ]
+}
+
+#[tokio::test]
+async fn an_interrupted_seed_is_finished_from_wherever_it_stopped() {
+    let keys = plugin_keys();
+    let records = committed_records().unwrap();
+    let now = chrono::Utc::now();
+    let whole = tempfile::tempdir().unwrap();
+    let complete = fresh(whole.path()).await;
+    seed(&complete, SeedStart::Fresh, "library", &keys, &records, now)
+        .await
+        .unwrap();
+    let expected = seeded_rows(&complete).await;
+    assert_eq!(expected[..3], [22, 4, 4]);
+
+    // Each table refuses rows past the first few, in the order the seed
+    // reaches them, so the run stops there with everything before it kept.
+    for (table, kept) in [
+        ("accounts", 2),
+        ("account_links", 3),
+        ("holdings", 10),
+        ("title_requests", 2),
+        ("nodes", 0),
+        ("node_credentials", 0),
+        // Sam's own books are held by then: the branch's second title.
+        ("holdings", 23),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = fresh(dir.path()).await;
+        store
+            .db()
+            .execute_unprepared(&format!(
+                "CREATE TRIGGER stop BEFORE INSERT ON {table} \
+                 WHEN (SELECT COUNT(*) FROM {table}) >= {kept} \
+                 BEGIN SELECT RAISE(ABORT, 'stopped'); END"
+            ))
+            .await
+            .unwrap();
+        seed(&store, SeedStart::Fresh, "library", &keys, &records, now)
+            .await
+            .expect_err(table);
+        store
+            .db()
+            .execute_unprepared("DROP TRIGGER stop")
+            .await
+            .unwrap();
+
+        assert!(
+            matches!(
+                seed(&store, SeedStart::Resume, "library", &keys, &records, now)
+                    .await
+                    .unwrap(),
+                Seeded::Wrote(_)
+            ),
+            "{table}"
+        );
+        assert_eq!(seeded_rows(&store).await, expected, "stopped at {table}");
+    }
+
+    // Finishing a run that had in fact written everything adds nothing.
+    seed(
+        &complete,
+        SeedStart::Resume,
+        "library",
+        &keys,
+        &records,
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(seeded_rows(&complete).await, expected);
+}
+
+#[test]
+fn an_unfinished_seed_keeps_its_records_beside_the_library() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(pending_records(dir.path()).unwrap().is_none());
+    let records = committed_records().unwrap();
+    begin_seed(dir.path(), &records).unwrap();
+    let kept = pending_records(dir.path()).unwrap().unwrap();
+    assert_eq!(
+        records_json(&kept).unwrap(),
+        records_json(&records).unwrap()
+    );
+    finish_seed(dir.path()).unwrap();
+    assert!(pending_records(dir.path()).unwrap().is_none());
+    // Nothing is left behind, and finishing twice is fine.
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    finish_seed(dir.path()).unwrap();
 }
 
 /// Queue limits for the visitor tests.
@@ -228,6 +367,7 @@ async fn leaves_out_the_titles_of_a_storefront_that_is_not_enrolled() {
 
     let Seeded::Wrote(report) = seed(
         &store,
+        SeedStart::Fresh,
         "library",
         &keys,
         &StoreRecords::new(),
@@ -411,10 +551,16 @@ async fn writes_the_store_record_when_there_is_one() {
             ..hit("9781549140396", "Circe", "Madeline Miller")
         },
     );
-    let Seeded::Wrote(report) = seed(&store, "library", &keys, &records, chrono::Utc::now())
-        .await
-        .unwrap()
-    else {
+    let Seeded::Wrote(report) = seed(
+        &store,
+        SeedStart::Fresh,
+        "library",
+        &keys,
+        &records,
+        chrono::Utc::now(),
+    )
+    .await
+    .unwrap() else {
         panic!("a fresh library should be seeded");
     };
     assert_eq!((report.books, report.branch_titles), (22, 4));

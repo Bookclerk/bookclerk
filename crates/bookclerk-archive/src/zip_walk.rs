@@ -6,7 +6,7 @@ use zip::{CompressionMethod, ZipArchive};
 
 use crate::report::{RefusalReason, StopReason};
 use crate::sink::Sink;
-use crate::walk::{Copied, Walker};
+use crate::walk::{is_executable, Copied, Walker};
 
 /// `S_IFMT`: the file-type bits of a Unix mode.
 const S_IFMT: u32 = 0o170_000;
@@ -46,28 +46,32 @@ pub(crate) fn walk<R: Read + Seek, S: Sink>(reader: R, walker: &mut Walker, sink
         if !walker.count_entry() {
             return;
         }
-        let (raw, name, kind, compressed, encrypted, method_ok) = match archive.by_index_raw(index)
-        {
-            Ok(file) => (
-                file.name_raw().to_vec(),
-                file.name().ok().map(|name| name.into_owned()),
-                kind_of(file.is_dir(), file.is_symlink(), file.unix_mode()),
-                file.compressed_size(),
-                file.encrypted(),
-                matches!(
-                    file.compression(),
-                    CompressionMethod::Stored
-                        | CompressionMethod::Deflated
-                        | CompressionMethod::Deflate64
+        let (raw, name, kind, mode, compressed, encrypted, method_ok) =
+            match archive.by_index_raw(index) {
+                Ok(file) => (
+                    file.name_raw().to_vec(),
+                    file.name().ok().map(|name| name.into_owned()),
+                    kind_of(file.is_dir(), file.is_symlink(), file.unix_mode()),
+                    file.unix_mode(),
+                    file.compressed_size(),
+                    file.encrypted(),
+                    matches!(
+                        file.compression(),
+                        CompressionMethod::Stored
+                            | CompressionMethod::Deflated
+                            | CompressionMethod::Deflate64
+                    ),
                 ),
-            ),
-            Err(_) => {
-                walker.report.refuse(b"", RefusalReason::Corrupt);
+                Err(_) => {
+                    walker.report.refuse(b"", RefusalReason::Corrupt);
+                    continue;
+                }
+            };
+        match kind {
+            Kind::Dir => {
+                walker.folder(sink, &raw, name.as_deref());
                 continue;
             }
-        };
-        match kind {
-            Kind::Dir => continue,
             Kind::Link => {
                 walker.report.refuse(&raw, RefusalReason::Link);
                 continue;
@@ -101,7 +105,8 @@ pub(crate) fn walk<R: Read + Seek, S: Sink>(reader: R, walker: &mut Walker, sink
             }
         };
         let allowance = walker.limits.ratio_allowance(compressed);
-        match walker.copy(sink, &raw, &path, file, allowance) {
+        let executable = mode.is_some_and(is_executable);
+        match walker.copy(sink, &raw, &path, file, allowance, executable) {
             Copied::Written | Copied::Refused => {}
             Copied::Stop => return,
         }

@@ -2772,6 +2772,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
             state: "open",
           },
         ],
+        step_up: ["totp", "passkey"],
       },
     }),
     "GET /api/auth/branch-consent": () => ({
@@ -2779,6 +2780,8 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         library_name: "Robin's library",
         branch_name: "Sam's desktop",
         redirect_origin: "https://sam-desktop.example.org",
+        redirect_loopback: false,
+        branch_step_up: ["totp", "passkey"],
         enrollment: true,
         user: { id: 1, display_name: "Robin Reader" },
         connection: {

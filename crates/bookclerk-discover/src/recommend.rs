@@ -1203,8 +1203,8 @@ impl TasteProfile {
     }
 }
 
-/// How the reason of a title ranked up for sitting near the taste's seed
-/// works starts. The seeds are books finished, rated or held and open
+/// The reason of a title ranked up for sitting near the taste's seed works,
+/// as a card shows it. The seeds are books finished, rated or held and open
 /// wishes, so it names both. Shelves find such titles by it.
 pub(crate) const SIMILAR_REASON: &str = "similar to your books and wishes";
 
@@ -1463,7 +1463,7 @@ fn score_work_against_taste(
 
     if let Some(similar) = similar {
         score += similar.score;
-        reasons.push(format!("{SIMILAR_REASON} (sim {:.2})", similar.similarity));
+        reasons.push(String::from(SIMILAR_REASON));
         push_shelf_category(&mut categories, "similar_taste");
     }
 

@@ -90,7 +90,9 @@ third-party binary.
    raising plugin never learns where they went. A raise is handed to the
    router, which turns it into jobs. A patron-audience raise must name a
    patron inside the invocation's account scope, and raises are
-   rate-limited per instance. Nothing stops a plugin with a network grant
+   rate-limited per plugin on each computer. An Administrator approves
+   each type (`notify:<type>`) with the rest of the plugin's request.
+   Nothing stops a plugin with a network grant
    from posting to a chat service itself, so the manifest check flags a
    plugin that is not a notifier but asks for known notification hosts,
    and its consent screen says it can send messages outside Bookclerk.

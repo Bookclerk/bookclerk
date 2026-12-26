@@ -112,6 +112,25 @@ export function languageName(code: string, locale?: string): string {
 }
 
 /**
+ * A language as a store writes it, for reading: a code's name
+ * ({@link languageName}), or the store's own word with a capital
+ * (`english` -> `English`).
+ *
+ * @param language - The store's language, if any.
+ * @param locale - The reader's locale.
+ * @returns The name, or `null` for none.
+ */
+export function writtenLanguage(
+  language: string | null | undefined,
+  locale?: string,
+): string | null {
+  const written = language?.trim();
+  if (!written) return null;
+  if (/^[a-z]{2,3}(-|$)/i.test(written)) return languageName(written, locale);
+  return written.charAt(0).toLocaleUpperCase(locale) + written.slice(1);
+}
+
+/**
  * The label to show beside a title when its recording is not the usual one
  * (anything but an unabridged narration), so a dramatised or abridged wish
  * reads differently from the narrated book. With `withLanguage`, the

@@ -298,7 +298,9 @@ While it is on, a branch can join with a sign-in (**Join a library**).
 
 Any active user can mint a branch invite for themselves, with **Add a
 branch** or `POST /api/config/node-invites`. The operator or an Owner can
-mint one for any active user. An invite is shown once and never cached.
+mint one for any active user. A signed-in Owner or Administrator confirms
+each one with a [second factor](branches.md#confirming-a-trusted-branch).
+An invite is shown once and never cached.
 
 ```sh
 bookclerk nodes invite --user riley --ttl 24h

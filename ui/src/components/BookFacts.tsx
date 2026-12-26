@@ -4,7 +4,7 @@ import { splitGenres, splitMetaList, storeLabel } from "@/lib/catalogTitle";
 import { useOpenEntity } from "@/lib/entityNav";
 import { formatDate, formatDuration } from "@/lib/libraryFilters";
 import { inAppClick } from "@/lib/links";
-import { languageName } from "@/lib/recording";
+import { languageName, writtenLanguage } from "@/lib/recording";
 import { pathForEntity, type EntityRoute } from "@/lib/routes";
 import type { TitleDetail } from "@/lib/titleDetail";
 
@@ -278,10 +278,7 @@ export function BookFacts({
       <Fact label={(detail.languages?.length ?? 0) > 1 ? "Languages" : "Language"}>
         {detail.languages?.length
           ? detail.languages.map((code) => languageName(code)).join(", ")
-          : // A store may write the name itself.
-            detail.language && /^[a-z]{2,3}(-|$)/i.test(detail.language)
-            ? languageName(detail.language)
-            : detail.language}
+          : writtenLanguage(detail.language)}
       </Fact>
       <Fact label="Kind">
         {detail.content_kind

@@ -103,6 +103,10 @@ concurrency:
   group: demo-deploy
   cancel-in-progress: false
 
+# No job here may restore or save a cache
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: none
+
 jobs:
   deploy:
     # A publish run started by a pull request (a dry run, nothing pushed) or
@@ -112,6 +116,10 @@ jobs:
       || (github.event.workflow_run.event != 'pull_request'
       && github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
+    outputs:
+      # Set only when the demo URL variable must be written: DOMAIN readers
+      # derive theirs, so only a workers.dev one is stored.
+      store: ${{ steps.route.outputs.mode == 'workers_dev' && steps.url.outputs.url != vars.DEMO_URL && steps.url.outputs.url || '' }}
     timeout-minutes: 120
     defaults:
       run:
@@ -411,8 +419,6 @@ jobs:
         if: steps.gate.outputs.deploy == 'true'
         with:
           node-version-file: .tool-versions
-          cache: npm
-          cache-dependency-path: tools/demo/package-lock.json
 
       - name: Install dependencies
         if: steps.gate.outputs.deploy == 'true'
@@ -665,25 +671,36 @@ jobs:
           printf 'Worker deployment: %s. Runtime: %s. Seed: %s. Elapsed runner time: %dm %ds.\n' \
             "$DEPLOY_RESULT" "$runtime" "$seed" "$((elapsed / 60))" "$((elapsed % 60))" >> "$GITHUB_STEP_SUMMARY"
 
-      # Only the workers.dev URL needs storing; DOMAIN readers derive theirs.
-      - name: Check whether the demo URL variable needs writing
-        id: record
-        if: steps.gate.outputs.deploy == 'true' && steps.route.outputs.mode == 'workers_dev'
+  # Stores the workers.dev URL with the automation App. A job of its own, with
+  # no checkout: the deploy job runs npm packages, which must never share a
+  # runner with the App key
+  # (docs/contributing/automation.md#where-the-app-key-may-be-used).
+  store-url:
+    name: Store the demo URL
+    needs: deploy
+    if: needs.deploy.outputs.store != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check the URL
+        id: check
         env:
-          URL: ${{ steps.url.outputs.url }}
-          CURRENT: ${{ vars.DEMO_URL }}
+          URL: ${{ needs.deploy.outputs.store }}
           HAS_APP: ${{ secrets.AUTOMATION_APP_CLIENT_ID != '' && secrets.AUTOMATION_APP_PRIVATE_KEY != '' }}
         run: |
           set -euo pipefail
-          if [ "$CURRENT" = "$URL" ]; then
-            echo "DEMO_URL is already $URL"
-            echo "write=false" >> "$GITHUB_OUTPUT"
-          elif [ "$HAS_APP" = true ]; then
-            echo "write=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::Set the demo URL by hand: gh variable set DEMO_URL --repo $GITHUB_REPOSITORY --body $URL"
-            echo "write=false" >> "$GITHUB_OUTPUT"
+          # <worker name>.<account subdomain>.workers.dev; the deploy job's
+          # answer is checked again here, where it is about to be trusted.
+          workers_dev_re='^https://[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$'
+          if [[ ! "$URL" =~ $workers_dev_re ]]; then
+            echo "::error::Not a workers.dev URL"
+            exit 1
           fi
+          if [ "$HAS_APP" != true ]; then
+            echo "::warning::Set the demo URL by hand: gh variable set DEMO_URL --repo $GITHUB_REPOSITORY --body $URL"
+          fi
+          echo "write=$HAS_APP" >> "$GITHUB_OUTPUT"
 
       # The installation-token API has no Variables permission to request
       # (only listed permissions can be narrowed to), so the token carries the
@@ -691,16 +708,16 @@ jobs:
       # when the job ends.
       - name: Mint variable-write token
         id: app-token
-        if: steps.record.outputs.write == 'true'
+        if: steps.check.outputs.write == 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
           private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
 
       - name: Store the demo URL
-        if: steps.record.outputs.write == 'true'
+        if: steps.check.outputs.write == 'true'
         env:
-          URL: ${{ steps.url.outputs.url }}
+          URL: ${{ needs.deploy.outputs.store }}
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail

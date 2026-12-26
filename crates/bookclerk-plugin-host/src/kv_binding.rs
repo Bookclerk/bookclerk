@@ -3,7 +3,7 @@
 //!
 //! The guest never chooses the plugin key or namespace: both come from the
 //! manifest row and the spawned identity, and the row is granted only when
-//! the operator grant carries the `plugin_kv` binding token. The namespace's
+//! the operator grant carries its own `kv:<BINDING>` token. The namespace's
 //! `max_value_bytes` and `max_keys` are enforced by the library store, so a
 //! native and a workerd guest see the same refusals. Values live in the
 //! library: an instance moved to another host reads its own keys.
@@ -19,13 +19,10 @@ use bookclerk_plugin_abi::{
 use bookclerk_plugin_manifest::{KvNamespaceManifest, PluginManifest};
 use chrono::{DateTime, TimeZone, Utc};
 
-use crate::consent::{grant_has_binding, PluginGrant};
+use crate::consent::PluginGrant;
 
 /// Plugin ABI result (the wire error the guest receives).
 type Result<T> = std::result::Result<T, PluginError>;
-
-/// Grant token that authorizes every `[[kv_namespaces]]` row of a plugin.
-pub const KV_GRANT_BINDING: &str = "plugin_kv";
 
 /// Host-owned facts a session needs before it can hand a guest its KV
 /// bindings: the library store plus the granted rows.
@@ -40,8 +37,8 @@ pub struct KvNamespaces {
 }
 
 impl KvNamespaces {
-    /// Builds the KV hook for `plugin_key`, or `None` when the manifest
-    /// declares no row or the grant lacks [`KV_GRANT_BINDING`].
+    /// Builds the KV hook for `plugin_key` over the rows the grant approves
+    /// by name ([`PluginGrant::allows_kv`]), or `None` when it approves none.
     #[must_use]
     pub fn new(
         store: LibraryStore,
@@ -49,13 +46,16 @@ impl KvNamespaces {
         manifest: &PluginManifest,
         grant: &PluginGrant,
     ) -> Option<Self> {
-        if manifest.kv_namespaces.is_empty() || !grant_has_binding(grant, KV_GRANT_BINDING) {
-            return None;
-        }
-        Some(Self {
+        let rows: Vec<KvNamespaceManifest> = manifest
+            .kv_namespaces
+            .iter()
+            .filter(|row| grant.allows_kv(row.binding_name()))
+            .cloned()
+            .collect();
+        (!rows.is_empty()).then(|| Self {
             store,
             plugin_key: plugin_key.to_string(),
-            rows: manifest.kv_namespaces.clone(),
+            rows,
         })
     }
 
@@ -310,8 +310,16 @@ max_keys = 2
     async fn namespaces_follow_manifest_and_grant() {
         let store = memory_store().await;
         assert!(KvNamespaces::new(store.clone(), "demo", &manifest(), &grant(&[])).is_none());
-        let hook =
-            KvNamespaces::new(store, "demo", &manifest(), &grant(&["plugin_kv"])).expect("granted");
+        let one = KvNamespaces::new(
+            store.clone(),
+            "demo",
+            &manifest(),
+            &grant(&["kv:CURSORS", "plugin_kv"]),
+        )
+        .expect("one granted");
+        assert_eq!(one.binding_names(), ["CURSORS"]);
+        let hook = KvNamespaces::new(store, "demo", &manifest(), &grant(&["kv:KV", "kv:CURSORS"]))
+            .expect("granted");
         assert_eq!(hook.binding_names(), ["KV", "CURSORS"]);
         let namespaces = hook.namespaces();
         assert_eq!(namespaces[0].0, "KV");
