@@ -43,6 +43,7 @@ mod capacity;
 mod guest_ipc;
 mod link;
 mod platform;
+mod session;
 mod spawn_diag;
 mod spawn_path;
 mod spec;
@@ -74,6 +75,7 @@ pub use link::{
     duplicate_owned_handle, write_pipe_without_completion_port,
 };
 pub use platform::BACKEND;
+pub use session::start_in_new_session;
 
 /// Linux session-cgroup constructor used by the plugin host.
 #[cfg(target_os = "linux")]
@@ -160,10 +162,9 @@ pub enum NetPolicy {
     /// macOS the ones the policy's socket directories allow, on Linux all but
     /// datagram ones (see [`Policy::unix_socket_dirs`] for which it reaches).
     /// Workerd on Windows has no Unix sockets, so there its bridge listens on
-    /// loopback inside the AppContainer: the container gets
-    /// `privateNetworkClientServer` (needed for that loopback bind) and no
-    /// `internetClient`. That capability also opens the local network on
-    /// Windows; see `docs/internals/guest-jail.md`.
+    /// loopback inside the AppContainer. That needs no network capability, so
+    /// the container gets none and reaches neither the internet nor the local
+    /// network.
     LocalIpc,
 }
 
@@ -197,6 +198,8 @@ pub struct Policy {
     unix_socket_dirs: Option<Vec<PathBuf>>,
     /// Linux cgroup v2 leaf to join instead of creating `bookclerk-<pid>`.
     cgroup_dir: Option<PathBuf>,
+    /// Whether macOS file-system change notifications are reachable.
+    file_events: bool,
 }
 
 /// Number of logical CPUs visible to this process (at least 1).
@@ -446,6 +449,7 @@ impl Policy {
             cpu_rate: CpuRate::Unspecified,
             unix_socket_dirs: None,
             cgroup_dir: None,
+            file_events: false,
         }
     }
 
@@ -576,6 +580,24 @@ impl Policy {
     pub fn cgroup_dir(mut self, dir: Option<PathBuf>) -> Self {
         self.cgroup_dir = dir;
         self
+    }
+
+    /// Allow file-system change notifications on macOS (default: refused).
+    ///
+    /// There they come from a system service that reports the names of changed
+    /// files anywhere the user can see, not only in the allowlist, so grant it
+    /// only to a process that watches a folder. Linux and Windows notify through
+    /// the folder itself, which the allowlist already governs, and ignore this.
+    #[must_use]
+    pub fn file_events(mut self, allow: bool) -> Self {
+        self.file_events = allow;
+        self
+    }
+
+    /// Whether macOS file-system change notifications are allowed.
+    #[must_use]
+    pub fn file_events_allowed(&self) -> bool {
+        self.file_events
     }
 
     /// Explicit Unix-socket directories, or `None` for the writable-path default.

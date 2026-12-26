@@ -77,6 +77,16 @@ as immutable generations plus hourly delta files:
 - taste-signal neighbours, recomputed in batch from an inbox prefix in
   the same bucket.
 
+Each set of files has a top-level prefix and a manifest of its own, so
+one source's rebuild never rewrites another's. Beside the sets described
+below (`index/`, `names/`, `records/`, `vectors/` and `wikidata/`), these
+names are reserved for sets that are designed and not built: `fingerprints/`
+(a recording's audio fingerprint, keyed by its digest), `postings/` (the
+index from fingerprint hashes to recordings), `sketches/` and
+`sketch-postings/` (hashed transcript sketches and their index),
+`content-vectors/` and `window-vectors/` (vectors made from a
+recording's transcript, by fingerprint digest).
+
 The Worker reads them with range requests over B2's native API, through
 Backblaze's TypeScript SDK (`@backblaze-labs/b2-sdk`, pinned while it is
 pre-1.0) and [hyparquet](https://github.com/hyparam/hyparquet), a
@@ -173,13 +183,45 @@ Alternatives considered:
   month as query usage, about $40 a month for one model at 10 million
   works, against cents for files.
 
+### Sign-in
+
+A plugin gets its token from `POST /catalog/v1/session`, the one POST route
+that takes none. There is no account, no email and no CAPTCHA:
+
+```json
+{"v": 1, "key": "<Ed25519 public key>", "at": 1796800000, "nonce": 81234, "sig": "<signature>"}
+```
+
+- The plugin signs the text
+  `bookclerk-catalog-session:v1:<route address>:<key>:<at>:<nonce>`. The
+  address in it keeps one catalog from using a sign-in made for another.
+- The SHA-256 of that text must start with 18 zero bits, about 260,000
+  tries or a second of work in `workerd`. The work covers the time, so it
+  cannot be done ahead and hoarded; the Worker accepts a time within five
+  minutes of its own.
+- The answer is a `basic` token for an hour,
+  `{"token", "tier", "expires_in"}`. Its key id is the SHA-256 of the
+  public key. A malformed body answers 400, and a stale time, missing work
+  or bad signature answers 403, each with an `error` naming which.
+- The Worker stores nothing. The same body sent again gets a token for the
+  same key id and so shares its rate limit.
+
+Reading needs no standing, so the plugin makes a new key pair for every
+sign-in, which is when its token ends or the host has put the idle plugin
+to sleep, and keeps neither key: the Worker cannot link one hour's reads to
+the next hour's, and the library holds no secret for them. A second of
+work is a brake on minting keys, not proof of a separate person. The
+per-IP rule above stays the defence against a flood, and contributing
+will need a lasting key registered with more work (see
+[Contributions, trust and access](#contributions-trust-and-access)).
+
 ### Identifier index
 
 Identifiers are normalized to one spelling before anything else touches
 them: ISBN-10s become ISBN-13s and both check digits are verified, OCLC
 numbers lose their `ocm`/`ocn`/`(OCoLC)` prefixes and leading zeros, LCCNs
-follow the Library of Congress normalization, and Open Library keys and
-ASINs keep one case.
+follow the Library of Congress normalization, Open Library keys and
+ASINs keep one case, and a LibriVox book id is its digits.
 
 The index key is the first 16 bytes of SHA-256 over `scheme:value`. Rows
 (key, scheme, catalog id) are sorted by key and split into 4,096 files by
@@ -194,6 +236,39 @@ holds each row group's key range, so a reader:
 Nodes send the first 20 bits of each key, never the key or the
 identifier. The Worker answers with every row under that prefix (about 100) and the node keeps the one that matches, so the Worker learns a set
 of about 100 identifiers, not which one a library holds.
+
+One prefix hides a book; several prefixes about the same book would not,
+because the Worker holds the links between them. The edition whose key is
+in one bucket and whose work is in another is usually the only such
+edition. So the `catalog` plugin follows two rules:
+
+- It asks by one identifier of a book at a time, and by another only when
+  the first is unknown. Later calls for the same book's plot or author
+  repeat the lookup's requests instead of reading that one record alone.
+- Before it reads the record behind a row, it cuts the answered rows of
+  the same kind (identifiers of editions, or titles) into
+  fixed runs of at least four, in key order, and reads the records, works
+  and authors of the whole run. Every row of a run leads to the same
+  requests, so repeated lookups do not narrow it down. Across one book's
+  steps the Worker can tell the run, not the book in it. A bucket with
+  fewer than four rows is read whole, so there the cover is smaller.
+
+Placing many books at once (`editions`) sends all their prefixes
+together, each with its whole run. If two of them were one book, that
+request would show both of its runs. The host only asks this about the
+entries of public lists, never about what a library holds.
+
+Two cases stay weaker. A person whom no known book leads to is read alone,
+by the id an earlier answer gave. And a book searched by its title because
+it had no ISBN, then asked for by an ASIN the catalog does know, goes out
+in two different runs that share only that book.
+
+The rules hide a book from what one book's requests say. They do not hide
+a pattern across books: a Worker that kept requests and compared them, by
+key within an hour or by IP address for longer, could notice that two
+runs share an author and infer both books. So the Worker keeps and logs
+no requests, and that part is a promise about the service rather than a
+property of the protocol.
 
 ### Name index
 
@@ -306,6 +381,49 @@ edition's description, or a link between look-alike works). A work
 lists its editions through link entries because imported editions keep
 ids of their own, outside their work's bucket.
 
+An entry is one source's statement about one record, and its kind names
+the source (`RECORD_SOURCES` in `records.ts`): the kinds above are Open
+Library's; Wikidata's facts about a work, an edition and a person, a
+series, a series' link to one of its works and the format of a work's
+edition are Wikidata's; a work's or
+edition's plot and a person's bio are Wikipedia's. Three more codes (22 to 24) are kept for vested
+contributed claims, and four (26 to 29) for what audio fingerprints show
+about recordings: two editions holding the same recording, the map of
+positions between them, a segment that recurs across recordings, and a
+partial overlap, which is kept apart so it never counts as merge
+evidence. No record kind reuses a name kind's code. Each source's import writes and replaces only its own
+kinds, in files of its own, so a new Open Library dump or a new Wikidata
+pass never rewrites what another source said, and a statement keeps its
+source's terms. A record a reader sees is those statements joined on the
+catalog id.
+
+- One pure function, `resolveRecord`, folds a record's statements into
+  single values, so the order sources were imported in cannot change the
+  result and every reader (the Worker's answers, the embedding texts, a
+  node) agrees. Wikidata leads for what it curates per book: genres, series and their
+  order, the first publication date, and an edition's format. Open
+  Library's subjects follow Wikidata's genres, and its series statements
+  and dates are used where Wikidata has none. Each resolved value names
+  its source, and the answer still carries every source's statement
+  (`data`, `wikidata`, `plot`), so a node's own claim resolver can rank
+  them its own way.
+- A work's audio editions are listed twice: as links like every edition,
+  and as entries of their own under the work with the edition's
+  identifiers (kind 30, at most 16 a work), returned as the work's
+  `audio`. A node that knows a print edition learns which recordings the
+  book has from the work's record alone. Reading each linked edition to
+  find the audio ones would take a request or more for every book, and
+  the runs of cover multiply that. Only audio editions carry the entry,
+  so it adds next to nothing to the files. Wikidata's format corrects the
+  list as it corrects an edition's own: its import files the format of
+  each edition it describes under the work too (kind 36), an edition it
+  calls print or ebook leaves `audio`, and one only it calls audio joins.
+- A series is a record of its own (`{"name", "qid"}`), under an id
+  derived from its Wikidata id (`wd:Q…`) as imported records derive theirs
+  from Open Library keys. It lists its works through link entries, capped
+  like a work's editions, and a work's Wikidata facts name each series'
+  catalog id.
+
 - An edition record holds its title and subtitle, publishers, date,
   print, ebook or audio, pages, its work's and authors' catalog ids,
   series statements as written and split into series name and place
@@ -340,7 +458,11 @@ ids of their own, outside their work's bucket.
   whose prefixes are the first 20 bits of catalog ids. The Worker answers
   with every record under each prefix, links folded into their works'
   `editions` (and descriptions and look-alike links into theirs), so like a lookup it learns a hundred or so records a node
-  may want, not which one. Each prefix reads at most two row groups, a
+  may want, not which one. It reads the same prefix from Wikidata's
+  record files when that import has published any, joins their entries
+  onto the records (`wikidata`, `plot`, a series' `works`) and adds
+  `resolved`; the answer's `sources` names the Wikidata generation read.
+  Each prefix reads at most two row groups of each source's files, a
   budget of its own, so its answer does not depend on the other prefixes
   in the batch. The answer's `truncated` lists any prefix whose read
   stopped at that budget with records possibly left unread.
@@ -361,9 +483,21 @@ out like the record files: sorted by work id as 32 hex digits, row groups
 of 256 rows, each row the key, the vector quantized to int8 (one byte a
 dimension) and a 32-bit scale that turns the bytes back into floats.
 
-- `scripts/export-texts.ts` writes each work's text (title, up to four
-  authors' names, up to eight subjects) in id order from a generation's
-  record files. The embedding job writes `{"id", "vector"}` lines in the
+- `scripts/export-texts.ts` writes each work's text in id order from a
+  generation's record files joined with the other sources' record files
+  (Wikidata's). The text is built as a library builds the text of its own
+  works (`embed_text` in `bookclerk-discover`, which `embedText` in
+  `work-texts.ts` must equal and whose test cases it replays): the title,
+  a genre line (the first eight resolved genres, Wikidata's before Open
+  Library's subjects), and the description in pieces of up to 1,600
+  characters, with the genre line again as the book's kind; authors and
+  series stand in only when a work has neither genres nor a description.
+  A work with no description takes its Wikipedia plot in that place. The
+  vectors are computed with a model nodes run (Bekko by default) from
+  these texts, so a catalog vector sits where a library's own vector of
+  the same book would and a library can use it instead of computing one.
+  The embedding job embeds each piece and the genre line, combines them
+  as `KindPlan` does and writes `{"id", "vector"}` lines in the
   same order, and `scripts/pack-vectors.ts` packs them into files of up
   to 60,000 rows and prints the model's manifest entry.
 - The vector set has its own manifest, `vectors/manifest.json` (each
@@ -479,6 +613,11 @@ editions' runs. It runs in these phases:
 5. **Publish.** The manifest is rewritten to name the new generation and
    list its files, then the scratch objects are deleted.
 
+The first generation is built on a workstation instead, to seed the
+bucket: `scripts/import-local.ts` runs the same steps over downloaded
+dumps and a folder laid out like the bucket, whose files are then
+uploaded, the manifest last.
+
 A first step claims the generation for its Workflow instance through
 the `CatalogClaims` Durable Object, which records a claim only if none
 exists (`claims/<generation>.json`, kept after the import, with a copy in
@@ -519,7 +658,8 @@ to 150 GB gzip) through the same resumable decoder and keeps only
 book-related items: those with an Open Library ID (P648) or an ISBN (P212,
 P957), and the people and series they link to. It adds what Open Library
 is weak on: series and their order (P179, P1545), Wikipedia articles,
-authority ids for people (VIAF P214, ISNI P213), awards (P166), genres
+authority ids for people (VIAF P214, ISNI P213), their pen names
+(P742), awards (P166), genres
 (P136) and original publication dates (P577).
 
 `wikidata-dump.ts` reads the dump's lines. A book is an item with an ISBN
@@ -527,7 +667,8 @@ or an Open Library edition or work id; an author's Open Library id makes
 a person, not a book. Each entity keeps its English (or multilingual)
 label, English Wikipedia title, instance-of classes, identifiers,
 authors, series with their ordinals, genres, awards, the earliest
-publication date at the precision given, VIAF ids and ISNIs, and for an
+publication date at the precision given, VIAF ids, ISNIs and pen
+names, and for an
 edition item its format (print, ebook or audio, from P437, when every
 format it names agrees) and page count (P1104); deprecated statements
 are dropped. For an ISBN that both imports describe, a reader takes
@@ -536,8 +677,34 @@ sometimes lists an ebook's ISBN on a print edition. The first pass keeps books, 
 the people, series, genres and awards they link to, which `entityIdHint`
 finds without parsing the line.
 
-The import does not join Wikidata to catalog ids. `wikidata-facts.ts`
-files each book's facts under the index key of every ISBN and Open
+`wikidata-facts.ts` files each entity twice. Imported records derive
+their catalog ids from Open Library keys, so an entity that names an Open
+Library id joins the catalog without a lookup: `recordEntries` files a
+book's facts under the catalog id of each Open Library work and edition
+it names (and, when the pack is given a catalog generation on disk, of
+each edition the identifier index holds for one of its ISBNs), a person's under each author id, the book's plot as an entry of
+its own, and a record and work links for each series the second pass
+labelled (see [Records](#records)). These record files sit under
+`wikidata/<generation>/records/` and the manifest lists them as
+`records`. Without a catalog generation to join, an entity known only by
+ISBN is not filed there, since its catalog id is only in the identifier
+index.
+
+Wikidata often describes a book on an item that carries an ISBN or an
+edition id, while what it says (genres, series, authors, awards) holds
+for the work. So the pack also files those facts under each such
+edition's work, read from the edition's record, as a kind of their own:
+without the edition's date, format and page count, and naming the
+edition. A reader takes them only when the work has no facts stated
+about itself, and of several the one with the smallest Wikidata id. The
+plot of such an item's article is carried to the work the same way,
+marked as coming from an edition, and a reader shows it only when the
+work's own article gave none; of several plots of the same standing it
+shows the first by article title. An
+ISBN the index lists on more than eight editions is joined to the first
+eight.
+
+`factEntries` also files each book's facts under the index key of every ISBN and Open
 Library edition and work id it carries, and each person's under their
 Open Library author ids, with the labels of a book's authors, series,
 genres and awards written into its facts. The facts files use the record
@@ -560,14 +727,23 @@ exact revision (`https://en.wikipedia.org/w/index.php?title=…&oldid=…`)
 and credit it. A plot fetch that fails partway leaves the plots read so
 far; the facts are packed with those.
 
+The same script in its `bios` mode reads the introduction of each linked
+person's article, the text before its first heading, and the pack files
+it as the person's bio: an entry of its own under the person's catalog
+id, with the same title, revision and licence. An introduction under 200
+characters is dropped, and a long one keeps as many whole leading
+paragraphs as fit in 8,000 bytes. The records route answers it as the
+person's `bio`.
+
 Since the keys are index keys, the facts share the identifier index's
 20-bit prefixes: `POST /catalog/v1/facts` takes the same body as the
 lookup and answers every identifier's facts under each prefix, so a node
 that knows an identifier reads its facts with one more request and the
 Worker still learns only the prefix. As with records, each prefix reads
 at most two row groups and 500 entries of its own, and `truncated` lists
-any prefix cut short. Turning the facts into claims on
-catalog records waits for the claims layer.
+any prefix cut short. A node that holds only an ISBN reads facts this
+way; the records route carries the same facts for a record with an Open
+Library id.
 
 The dump inflates to about 1.5 TB of JSON lines, about 94,000 decoding
 steps of 16 MB, far past one Workflow instance's 10,000 steps, so the
@@ -643,8 +819,10 @@ accounts corroborate it, and a node's weight ramps up over 30 days and is
 cut when its claims are contradicted. Access tiers follow vested facts
 over 90 days, with no penalty for taking more than giving: the Open
 Library base and a baseline allowance are free to every install, and
-credit raises limits. The catalog plugin has its own Ed25519 key, not the
-node's identity. No IP addresses are stored.
+credit raises limits. A plugin that contributes has its own lasting
+Ed25519 key, not the node's identity, sealed in the library and used only
+to contribute; reads keep the passing keys of [Sign-in](#sign-in). No IP
+addresses are stored.
 
 ### Data and licensing
 
@@ -663,7 +841,8 @@ node's identity. No IP addresses are stored.
   Library's description is the fallback where no store description is
   corroborated; it is CC0 at its source but is served as a description
   entry like the others.
-- Wikipedia plot summaries are stored in the Wikidata facts under
+- Wikipedia plot summaries and people's bios (their articles'
+  introductions) are stored with the Wikidata rows under
   CC BY-SA 4.0, Wikipedia's own licence, with the article title and
   revision for attribution. They are carved out of the terms of service
   like the other descriptions: anyone serving one must credit the
@@ -684,6 +863,26 @@ Nodes reach the catalog through a first-party `catalog` plugin: a
 metadata provider that looks identifiers up and subscribes to edition
 events to contribute what the node has resolved. Its ABI additions land
 in the plugin contract and all three SDKs together.
+
+The read side is built
+(`crates/bookclerk-plugins/optional/metadata-catalog`): `lookup` by ISBN,
+ASIN and Open Library id, `passages` from the plots and `person` from the
+bios. `editions` places up to 50 identifiers under their works in one
+lookup and as many record reads as their runs need, and lists each work's
+audio editions from the work's own record. The host asks for 20 at a time,
+at most seven requests, so the plugin's spacing fits the call's time limit.
+A book whose records the service cut short is left out of the answer, and
+the host keeps the placement it had. A record found by an identifier
+names itself with the `catalogEdition` and `catalogWork` schemes of the
+plugin contract; the host keeps the work's id as a work identifier, so two
+editions the catalog puts under one work join, as they do by an Open
+Library work id. Vectors taken from the catalog come next. `search` answers a title and author through the title's exact key in the
+lookup route, not the names route, which would see the title: the plugin
+reads the works of a run of at least four titles, compares the author
+itself, and returns records without identifiers or person ids, so a match fills
+gaps and never decides that two works, or two people, are one. The plugin ships its own copy of the
+normalization, id and sign-in rules, and
+`tools/catalog/plugin-contract.test.ts` holds the two sides together.
 
 ## Consequences
 

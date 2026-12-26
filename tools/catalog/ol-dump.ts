@@ -275,8 +275,10 @@ function editionIdentifiers(json: Record<string, unknown>, olid: string): Identi
   add("oclc", json["oclc_numbers"]);
   add("lccn", json["lccn"]);
   const ids = json["identifiers"];
-  if (typeof ids === "object" && ids !== null)
+  if (typeof ids === "object" && ids !== null) {
     add("asin", (ids as Record<string, unknown>)["amazon"]);
+    add("librivox", (ids as Record<string, unknown>)["librivox"]);
+  }
   return out;
 }
 

@@ -51092,6 +51092,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "language",
+            "in": "query",
+            "description": "The language to describe, one of the manifest's `languages`; one\nthe copy does not hold reads as left out.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "es"
           }
         ],
         "responses": {
@@ -51101,6 +51111,19 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BookmarksJson"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The language is not 2 or 3 lowercase letters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "language must be 2 or 3 lowercase letters"
                 }
               }
             }
@@ -51304,7 +51327,7 @@
             }
           },
           "400": {
-            "description": "The position is past sixty days, or the title is too long or has control characters. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The position is past sixty days, the title is too long or has control characters, or the language is not 2 or 3 lowercase letters. As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -51542,7 +51565,7 @@
         "tags": [
           "Playback"
         ],
-        "summary": "Changes one of the caller's bookmarks.",
+        "summary": "Changes one of the caller's bookmarks. The answer's place is on the\ntimeline of the language the caller plays, or where the bookmark was\nmade when it has no counterpart there.",
         "operationId": "put_bookmark",
         "parameters": [
           {
@@ -51577,7 +51600,7 @@
             }
           },
           "400": {
-            "description": "The position is past sixty days, or the title is too long or has control characters. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The position is past sixty days, the title is too long or has control characters, or the language is not 2 or 3 lowercase letters. As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -57772,7 +57795,8 @@
         "tags": [
           "Auth"
         ],
-        "summary": "Rate-limits and starts passkey login; records a failure on any error.",
+        "summary": "Rate-limits and starts passkey sign-in, for a named account or, with no\n`login`, for whichever account the passkey that answers belongs to.",
+        "description": "Records a failure on any error. Only a finished sign-in clears the\nclient's failures.",
         "operationId": "login_begin",
         "requestBody": {
           "content": {
@@ -57890,7 +57914,7 @@
                 "schema": {
                   "type": "string"
                 },
-                "example": "Failed to deserialize the JSON body into the target type: missing field `login` at line 1 column 2"
+                "example": "Failed to deserialize the JSON body into the target type: login: invalid type: integer `1`, expected a string at line 1 column 10"
               }
             }
           },
@@ -57945,7 +57969,8 @@
         "tags": [
           "Auth"
         ],
-        "summary": "Verifies the assertion, updates the credential counter, and issues a portal session.",
+        "summary": "Rate-limits and finishes passkey sign-in: verifies the assertion, updates\nthe credential counter, and issues a portal session.",
+        "description": "A sign-in begun with no `login` reads the account from the assertion's\nuser handle, and every way the passkey can fail to be that account's\nanswers the same 401. A refused attempt counts toward the client's\nlockout.",
         "operationId": "login_finish",
         "requestBody": {
           "content": {
@@ -57990,7 +58015,7 @@
             }
           },
           "401": {
-            "description": "The assertion does not verify, or the credential is not one of the challenged user's.",
+            "description": "The assertion does not verify, or the credential is not stored for the challenged user, or, when none was named, for the user its handle names.",
             "content": {
               "application/json": {
                 "schema": {
@@ -58049,6 +58074,21 @@
                   "type": "string"
                 },
                 "example": "Failed to deserialize the JSON body into the target type: missing field `challenge_id` at line 1 column 2"
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts from this client; try later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "too_many_requests",
+                  "message": "Too many requests. Try again shortly.",
+                  "status": 429
+                }
               }
             }
           },
@@ -70472,7 +70512,7 @@
           "Accounts"
         ],
         "summary": "Starts interactive OAuth for an OAuth storefront and returns the browser login URL.",
-        "description": "Once the person finishes in the browser, the account is linked to them\nand a scan of it is queued. The desktop app's window gets an address on\nthis computer to open in the system browser.",
+        "description": "Once the person finishes in the browser, the account is linked to them\nand a scan of it is queued. The URL opens the library's own page, which\nnames the plugin and leads on to its sign-in. The desktop app's window gets an address on\nthis computer to open in the system browser.",
         "operationId": "portal_source_oauth_start",
         "parameters": [
           {
@@ -71622,7 +71662,7 @@
         "tags": [
           "Accounts"
         ],
-        "summary": "Serves the sign-in page at the token's own path, or, for the one-use\npath a clerk opened, leads the browser to where its sign-in starts.",
+        "summary": "Serves the sign-in page at the token's own path, or, for the path a\nstarted sign-in was handed out under, the library's own page that\nintroduces it.",
         "operationId": "portal_sign_in_page",
         "parameters": [
           {
@@ -71637,7 +71677,7 @@
         ],
         "responses": {
           "200": {
-            "description": "A page of the store's sign-in, in a sandbox with no access to the library.",
+            "description": "The library's own page that names the plugin and leads to its sign-in, for the path a started sign-in was handed out under, or a page of the store's sign-in, in a sandbox with no access to the library.",
             "content": {
               "text/html": {
                 "schema": {
@@ -71651,7 +71691,7 @@
             "description": "A redirect within the sign-in, or to the store's own `https://` page."
           },
           "303": {
-            "description": "The one-use path a clerk was given: the way to where the sign-in starts. A second request for it gets 404."
+            "description": "The path was handed out for one use: the browser is sent on to the library's own page, and a second request gets 404."
           },
           "400": {
             "description": "The address is not part of the sign-in.",
@@ -72217,7 +72257,7 @@
           "Clerk sign-in"
         ],
         "summary": "Starts a browser sign-in to a store for the card's person.",
-        "description": "The answer is a path on this library's origin that works once, within two\nminutes: the clerk opens it in the system browser, and the visit leads on\nto the sign-in. The account is linked, and a scan of it queued, as after\na sign-in started on the library's own Accounts page.",
+        "description": "The answer is a path on this library's origin that works once, within two\nminutes: the clerk opens it in the system browser, and the library's own\npage leads on to the sign-in. The account is linked, and a scan of it queued, as after\na sign-in started on the library's own Accounts page.",
         "operationId": "clerk_store_sign_in",
         "requestBody": {
           "content": {
@@ -74493,6 +74533,14 @@
             ],
             "description": "The new note; an empty string clears it.",
             "example": "The storm breaks"
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The language `position_ms` is measured in, and the answer's place is\nto be told in; left out, as for a new bookmark. It alone changes\nnothing.",
+            "example": "en"
           }
         },
         "additionalProperties": false
@@ -74521,9 +74569,17 @@
           "position_ms": {
             "type": "integer",
             "format": "int64",
-            "description": "The marked place, in milliseconds from the edition's start.",
+            "description": "The marked place, in milliseconds from the edition's start, on the\ntimeline of `language`: one made in another language is at the same\npoint of the same chapter.",
             "example": 754000,
             "minimum": 0
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The language `position_ms` is measured in (`en`); null when the\nedition's copy has no choice of languages.",
+            "example": null
           },
           "title": {
             "type": "string",
@@ -74549,7 +74605,7 @@
             "items": {
               "$ref": "#/components/schemas/BookmarkJson"
             },
-            "description": "The caller's bookmarks in the edition, in timeline order."
+            "description": "The caller's bookmarks in the edition, in timeline order, less\nthose with no counterpart in the language listed."
           }
         }
       },
@@ -77828,6 +77884,17 @@
             ],
             "description": "Optional content language code.",
             "example": "en"
+          },
+          "queue_entry": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/QueueEntryRef",
+                "description": "The request-queue entry this wish joins: its `work_id` and\n`recording` as `GET /api/request-queue` answered them. The wish then\nnames that entry's work and edition; when the queue no longer shows\nthe entry, the work is found from the title and identifiers."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -81326,7 +81393,9 @@
           "openlibrary_edition",
           "openlibrary_work",
           "hardcover_book",
-          "hardcover_edition"
+          "hardcover_edition",
+          "catalog_edition",
+          "catalog_work"
         ]
       },
       "ImpersonateRequest": {
@@ -84397,14 +84466,14 @@
       },
       "LoginBegin": {
         "type": "object",
-        "description": "Login-name or email used to start a discoverable-less passkey login.",
-        "required": [
-          "login"
-        ],
+        "description": "Whom a passkey sign-in is for: a named account, or nobody yet.",
         "properties": {
           "login": {
-            "type": "string",
-            "description": "Login name or email looked up before issuing an authentication challenge.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Login name or email of the account whose passkeys may answer. Absent\nor `null` lets any discoverable passkey of this library answer, and\nthe one that does names the account.",
             "example": "dana"
           }
         }
@@ -85712,6 +85781,14 @@
             "type": "string",
             "description": "A note for it, at most 200 bytes, no control characters; empty\nwhen left out.",
             "example": "The storm"
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The language `position_ms` was measured in, one of the manifest's\n`languages`; left out, the one the caller's web player plays the\nedition in now, else the one a new session would play.",
+            "example": "en"
           }
         },
         "additionalProperties": false
@@ -86709,8 +86786,8 @@
         "properties": {
           "url": {
             "type": "string",
-            "description": "The store's login page, bound to this sign-in. Started from the\ndesktop app's window, it is an address on this computer for the\nsystem browser that works once, within two minutes.",
-            "example": "https://www.amazon.com/ap/signin?openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0&…"
+            "description": "The page to open: the library's own, which names the plugin that runs\nthe sign-in and leads on to it. A path on the library's origin, bound\nto this sign-in; started from the desktop app's window, an address on\nthis computer for the system browser that works once, within two\nminutes.",
+            "example": "/api/portal/sign-in/0f1e2d3c4b5a69788796a5b4c3d2e1f0"
           }
         }
       },
@@ -88731,8 +88808,9 @@
               {
                 "attestation": "none",
                 "authenticatorSelection": {
-                  "residentKey": "required",
-                  "userVerification": "preferred"
+                  "requireResidentKey": false,
+                  "residentKey": "preferred",
+                  "userVerification": "required"
                 },
                 "challenge": "k9u2Xo3cZ1Qp7mT4vW8yA2bC5dE6fG7hI8jK9lM0nO1",
                 "excludeCredentials": [],
@@ -90802,7 +90880,7 @@
             "items": {
               "$ref": "#/components/schemas/TrackJson"
             },
-            "description": "The tracks in play order; empty when not playable. A session's\nanswer adds the stream paths."
+            "description": "The tracks in play order, those of `language` when each language\nhas files of its own; empty when not playable. A session's answer\nadds the stream paths."
           },
           "progress": {
             "oneOf": [
@@ -90820,7 +90898,7 @@
             "items": {
               "$ref": "#/components/schemas/BookmarkJson"
             },
-            "description": "The caller's bookmarks, in timeline order."
+            "description": "The caller's bookmarks on the timeline of `language`, in timeline\norder. One made in another language is at the same point of the same\nchapter, and left out when the two languages' chapters do not match."
           },
           "chapters": {
             "type": "array",
@@ -90834,7 +90912,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The languages the caller can choose between (normalized codes,\n`en`), the files' default first: only when this node's copy holds\na stream per language; empty otherwise, and a player shows no\nchoice.",
+            "description": "The languages the caller can choose between (normalized codes,\n`en`), the files' default first: only when this node's copy holds\na stream per language or was written once per language; empty\notherwise, and a player shows no choice.",
             "example": [
               "en",
               "es"
@@ -91582,11 +91660,9 @@
             "example": [
               "config",
               "secrets",
-              "plugin_kv",
               "work_fs",
               "oauth",
-              "sockets",
-              "webhooks"
+              "sockets"
             ]
           }
         }
@@ -91966,7 +92042,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Override approved bindings when set.\n\nEntries are host binding names (`config`, `secrets`, `plugin_kv`,\n`work_fs`, `oauth`) and the manifest tokens the consent request lists\n(`database:<NAME>`, `queue:<BINDING>`, `queue_consumer:<queue>`,\n`cron:<schedule>`, `webhook_respond:<name>`). A manifest token must match one in the request\nexactly; leaving one out narrows the grant.",
+            "description": "Override approved bindings when set.\n\nEntries are host binding names (`config`, `secrets`, `work_fs`,\n`oauth`, `sockets`) and the manifest tokens the consent request lists\n(`database:<NAME>`, `kv:<BINDING>`, `queue:<BINDING>`,\n`queue_consumer:<queue>`, `cron:<schedule>`, `webhook:<name>`,\n`webhook_respond:<name>`, `notify:<type>`). A manifest token must\nmatch one in the request exactly; leaving one out narrows the grant.",
             "example": [
               "config",
               "secrets",
@@ -94940,6 +95016,32 @@
         ],
         "description": "Operator JSON for `GET /api/queues/{name}`."
       },
+      "QueueEntryRef": {
+        "type": "object",
+        "description": "One entry of the shared request queue: its work and the kind of\nrecording its wishes name.\n\nThe work id is never blank, holds no control character and is at most\n[`MAX_QUEUE_ENTRY_WORK_ID_BYTES`] long. Both fields are written as\n`GET /api/request-queue` spells them.",
+        "required": [
+          "work_id"
+        ],
+        "properties": {
+          "work_id": {
+            "type": "string",
+            "description": "The entry's `work_id`.",
+            "example": "5f0c1f0e-6f5b-4a53-9d0c-0d9a3f1b2c4d",
+            "maxLength": 256
+          },
+          "recording": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RecordingTrack",
+                "description": "The entry's `recording`; absent for the entry of wishes that name\nno kind of recording."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "QueueInfo": {
         "type": "object",
         "description": "Operator JSON for one queue on `GET /api/queues`.",
@@ -97877,7 +97979,7 @@
               "string",
               "null"
             ],
-            "description": "The language the session plays, one of `languages`; null when the\nfiles hold one stream each. Read the manifest with this `language`\nfor the chapters it plays.",
+            "description": "The language the session plays, one of `languages`; null when there\nis no choice. Read the manifest with this `language`\nfor the chapters it plays.",
             "example": "es"
           },
           "languages": {

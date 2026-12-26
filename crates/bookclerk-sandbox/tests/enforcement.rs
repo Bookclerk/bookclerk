@@ -446,6 +446,33 @@ fn filesystem_allowlist_blocks_paths_outside_it() {
     );
 }
 
+/// A rule names the directory it was asked for, whatever its name holds, and
+/// not the one whose name is left when punctuation is dropped.
+#[test]
+fn a_directory_with_punctuation_in_its_name_is_the_one_allowed() {
+    if !backend_enforces_filesystem() {
+        eprintln!("skipping: no filesystem confinement on this host");
+        return;
+    }
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let allowed = root.path().join("Books (new); old");
+    let lookalike = root.path().join("Books new old");
+    for dir in [&allowed, &lookalike] {
+        std::fs::create_dir(dir).expect("create dir");
+    }
+    let denied = lookalike.join("master.key");
+    std::fs::write(&denied, b"sealed-dek").expect("write denied file");
+
+    let output = run_helper("filesystem", &allowed, &denied);
+    assert!(
+        output.status.success(),
+        "helper failed\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
 #[test]
 fn network_denied_policy_blocks_ip_sockets() {
     if !backend_enforces_filesystem() {

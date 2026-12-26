@@ -14,11 +14,75 @@ use sha2::{Digest, Sha256};
 
 use bookclerk_plugin_sdk::{Result, SdkError};
 
+/// What the names of the files that carry a plugin's license terms start
+/// with, folded.
+const LICENSE_NAMES: [&str; 5] = [
+    "license",
+    "licence",
+    "copying",
+    "notice",
+    "third-party-notices",
+];
+
+/// Whether a file name is one a license, a notice or a list of third-party
+/// notices has: a word of [`LICENSE_NAMES`] in any case, alone, with a
+/// `-suffix` (`LICENSE-MIT`), or with a `.md`, `.txt` or `.rst` extension.
+fn is_license_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    LICENSE_NAMES
+        .iter()
+        .filter_map(|word| name.strip_prefix(word))
+        .any(|rest| match rest.strip_prefix('-') {
+            Some(suffix) => {
+                !suffix.is_empty()
+                    && suffix
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+            }
+            None => matches!(rest, "" | ".md" | ".txt" | ".rst"),
+        })
+}
+
+/// Lists the license files at the top of a plugin directory, which
+/// [`package_plugin`] puts in the archive.
+///
+/// # Arguments
+///
+/// * `plugin_dir` - Directory containing `plugin.toml`.
+///
+/// # Returns
+///
+/// Their names, sorted; empty when the plugin has none.
+///
+/// # Errors
+///
+/// Returns [`SdkError`] when the directory cannot be read or one of the files
+/// is a symlink.
+pub fn license_files(plugin_dir: &Path) -> Result<Vec<String>> {
+    let root = trusted_plugin_root(plugin_dir)?;
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(&root).map_err(SdkError::from)? {
+        let entry = entry.map_err(SdkError::from)?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !is_license_name(&name) {
+            continue;
+        }
+        if require_existing_source_under(&root, Path::new(&name))?.is_file() {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
 /// Packages a plugin directory into `out_dir` as a `.tar.gz` plus `SHA256SUMS`.
 ///
 /// Native guests include the binary named by `command` (mode `0755` on Unix)
 /// and name the archive with the host target triple. Workerd guests copy the
-/// `modules_dir` tree and use a `-workerd` archive stem. Existing
+/// `modules_dir` tree and use a `-workerd` archive stem. Both include the
+/// plugin's own [`license_files`]. Existing
 /// `SHA256SUMS` lines for the same archive name are replaced.
 ///
 /// # Arguments
@@ -34,7 +98,8 @@ use bookclerk_plugin_sdk::{Result, SdkError};
 /// # Errors
 ///
 /// Returns [`SdkError`] when the manifest is invalid, required binaries /
-/// modules are missing, or archive / checksum I/O fails.
+/// modules are missing, the native binary and a license file would have the
+/// same name in the archive, or archive / checksum I/O fails.
 pub fn package_plugin(plugin_dir: &Path, out_dir: &Path) -> Result<PathBuf> {
     // Operator-selected root: resolve once so a symlinked plugin directory is
     // allowed; only manifest-derived children are constrained below.
@@ -72,6 +137,11 @@ pub fn package_plugin(plugin_dir: &Path, out_dir: &Path) -> Result<PathBuf> {
         }
     }
 
+    let licenses = license_files(&root)?;
+    for name in &licenses {
+        std::fs::copy(root.join(name), staging.join(name)).map_err(SdkError::from)?;
+    }
+
     let archive_stem = match manifest.runtime {
         PluginRuntimeKind::Native => {
             let cmd = manifest
@@ -95,6 +165,17 @@ pub fn package_plugin(plugin_dir: &Path, out_dir: &Path) -> Result<PathBuf> {
                 .file_name()
                 .ok_or_else(|| SdkError::message("binary name"))?
                 .to_os_string();
+            // The binary is packed at the archive's top, beside the licenses.
+            if let Some(name) = licenses.iter().find(|name| bin_name == name.as_str()) {
+                let license = root.join(name).canonicalize().map_err(SdkError::from)?;
+                if license != src.canonicalize().map_err(SdkError::from)? {
+                    return Err(SdkError::message(format!(
+                        "the native binary {} and the license file {name} would have the same \
+                         name in the archive; rename the binary",
+                        src.display()
+                    )));
+                }
+            }
             let dest = join_under_root(&staging, &bin_name)?;
             std::fs::copy(&src, &dest).map_err(SdkError::from)?;
             #[cfg(unix)]
@@ -643,6 +724,102 @@ mode = "deny"
             "export default class P {}\n",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn package_carries_the_plugins_license_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = dir.path().join("plugin");
+        write_minimal_workerd_plugin(&plugin);
+        assert!(license_files(&plugin).unwrap().is_empty());
+        std::fs::create_dir(plugin.join("licenses")).unwrap();
+        for name in ["LICENSE-MIT", "THIRD-PARTY-NOTICES.txt", "license.ts"] {
+            std::fs::write(plugin.join(name), name).unwrap();
+        }
+        let names = ["LICENSE-MIT", "THIRD-PARTY-NOTICES.txt"];
+        assert_eq!(license_files(&plugin).unwrap(), names);
+
+        let archive = package_plugin(&plugin, &dir.path().join("dist")).unwrap();
+        let packed = std::process::Command::new("tar")
+            .arg("-tzf")
+            .arg(&archive)
+            .output()
+            .unwrap();
+        let packed = String::from_utf8(packed.stdout).unwrap();
+        for name in names {
+            assert!(packed.contains(name), "{packed}");
+        }
+        assert!(!packed.contains("license.ts"), "{packed}");
+
+        std::os::unix::fs::symlink("LICENSE-MIT", plugin.join("COPYING")).unwrap();
+        let err = package_plugin(&plugin, &dir.path().join("dist")).unwrap_err();
+        assert!(err.to_string().contains("symlink"), "{err}");
+    }
+
+    #[test]
+    fn a_native_binary_never_replaces_a_license_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = dir.path().join("plugin");
+        std::fs::create_dir_all(plugin.join("bin")).unwrap();
+        let manifest = |command: &str| {
+            format!(
+                "api_version = 3\nid = \"native_notice\"\nversion = \"0.0.1\"\n\
+                 runtime = \"native\"\ncommand = \"{command}\"\nentrypoints = [\"cli\"]\n\
+                 [capabilities.network]\nmode = \"deny\"\n"
+            )
+        };
+        std::fs::write(plugin.join("NOTICE"), "terms").unwrap();
+        std::fs::write(plugin.join("bin/NOTICE"), "#!/bin/sh\n").unwrap();
+        std::fs::write(plugin.join("plugin.toml"), manifest("bin/NOTICE")).unwrap();
+        let out = dir.path().join("dist");
+        let err = package_plugin(&plugin, &out).unwrap_err();
+        assert!(err.to_string().contains("rename the binary"), "{err}");
+        assert!(!out.join("SHA256SUMS").exists());
+
+        // One file that is both is packed once, and stays executable.
+        std::fs::write(plugin.join("plugin.toml"), manifest("./NOTICE")).unwrap();
+        let archive = package_plugin(&plugin, &out).unwrap();
+        let unpacked = dir.path().join("unpacked");
+        std::fs::create_dir(&unpacked).unwrap();
+        let status = std::process::Command::new("tar")
+            .arg("-xzf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&unpacked)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let mode = std::fs::metadata(unpacked.join("NOTICE"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o111, 0o111);
+    }
+
+    #[test]
+    fn license_names_are_told_from_other_files() {
+        for name in [
+            "LICENSE",
+            "Licence.md",
+            "COPYING.txt",
+            "NOTICE",
+            "license-apache-2.0.txt",
+            "third-party-notices.rst",
+        ] {
+            assert!(is_license_name(name), "{name}");
+        }
+        for name in [
+            "licenses",
+            "license.key",
+            "license-",
+            "license-a b",
+            "LICENSE_KEY",
+            "README.md",
+            "noticeboard.md",
+        ] {
+            assert!(!is_license_name(name), "{name}");
+        }
     }
 
     #[test]

@@ -50,6 +50,7 @@ const PATTERN: Readonly<Record<Scheme, (v: string) => boolean>> = {
   lccn: (v) => /^[a-z]{0,3}\d{8,10}$/.test(v),
   olid: (v) => /^OL[1-9]\d{0,9}[MWA]$/.test(v),
   asin: (v) => /^[A-Z0-9]{10}$/.test(v),
+  librivox: (v) => /^[1-9][0-9]{0,8}$/.test(v),
 };
 
 /**

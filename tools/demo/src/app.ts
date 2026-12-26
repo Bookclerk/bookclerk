@@ -7,7 +7,12 @@
 
 import { CACHE_CONTROL } from "./cache-control.ts";
 import { classify } from "./routes.ts";
-import { routedSession, type SignInPageStore } from "./sign-in-pages.ts";
+import {
+  loadsDocument,
+  routedSession,
+  SIGN_IN_PAGE_COOKIE,
+  type SignInPageStore,
+} from "./sign-in-pages.ts";
 import {
   admit,
   claimSignInPage,
@@ -775,7 +780,7 @@ export async function handle(
     return request.method === "POST" ? start(request, url, env, deps) : redirect("/");
   }
   const token = configured(env) ? readSessionToken(request.headers.get("Cookie")) : null;
-  let id = token && configured(env) ? await sessionId(env, token) : null;
+  const id = token && configured(env) ? await sessionId(env, token) : null;
 
   if (path === "/_demo/wait") {
     return id
@@ -806,17 +811,30 @@ export async function handle(
     return json({ error: "Not found." }, 404);
   }
 
-  // An id implies a configured env; the second test only tells tsc so.
-  if (configured(env)) {
-    id = await routedSession(signInPages(env), path, id, Math.floor(deps.now() / 1000));
-  }
-  if (!id || !configured(env)) {
+  const routed = configured(env)
+    ? await routedSession(signInPages(env), {
+        path,
+        id,
+        document: loadsDocument(request.headers),
+        proofs: cookiePairs(request.headers.get("Cookie"))
+          .filter(([name]) => name === SIGN_IN_PAGE_COOKIE)
+          .map(([, value]) => value),
+        now: Math.floor(deps.now() / 1000),
+        prove: (tokenHash, opener) =>
+          hmacHex(env.SESSION_KEY, `sign-in-page|${tokenHash}|${opener}`),
+      })
+    : null;
+  // A route implies a configured env; the second test only tells tsc so.
+  if (!routed || !configured(env)) {
     if (path === "/" && request.method === "GET") {
       return htmlResponse(await launch(env, deps), 200);
     }
     return isNavigation(request) ? redirect("/") : json({ error: "Start the demo first." }, 401);
   }
-  return proxy(request, url, env, deps, id);
+  const answer = await proxy(request, url, env, deps, routed.id);
+  if (routed.cookie !== null && !answer.webSocket)
+    answer.headers.append("Set-Cookie", routed.cookie);
+  return answer;
 }
 
 /**

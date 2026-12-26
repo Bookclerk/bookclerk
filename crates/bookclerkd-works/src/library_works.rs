@@ -709,6 +709,10 @@ pub(crate) enum IdentifierSchemeJson {
     HardcoverBook,
     /// Hardcover edition id (decimal).
     HardcoverEdition,
+    /// Global catalog id of the edition (`E…`).
+    CatalogEdition,
+    /// Global catalog id of the work (`W…`).
+    CatalogWork,
 }
 
 impl From<IdentifierScheme> for IdentifierSchemeJson {
@@ -720,6 +724,8 @@ impl From<IdentifierScheme> for IdentifierSchemeJson {
             IdentifierScheme::OpenLibraryWork => Self::OpenlibraryWork,
             IdentifierScheme::HardcoverBook => Self::HardcoverBook,
             IdentifierScheme::HardcoverEdition => Self::HardcoverEdition,
+            IdentifierScheme::CatalogEdition => Self::CatalogEdition,
+            IdentifierScheme::CatalogWork => Self::CatalogWork,
         }
     }
 }

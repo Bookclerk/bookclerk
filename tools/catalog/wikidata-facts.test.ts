@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { indexKey } from "./identifiers.ts";
-import { RECORD_BYTES, RECORD_KINDS, recordKey } from "./records.ts";
+import { formatId, openLibraryPersonId, openLibraryWorkId } from "./ids.ts";
+import { RECORD_BYTES, RECORD_KINDS, recordAnswers, recordKey } from "./records.ts";
 import { seed } from "./test-support/fuzz.ts";
 import { parseBookLine, parseEntityLine, type WikidataEntity } from "./wikidata-dump.ts";
 import {
@@ -14,8 +15,12 @@ import {
   factEntries,
   factFilePath,
   factJson,
+  factRecordPath,
   parseFactManifest,
   personFacts,
+  recordEntries,
+  wikidataSeriesId,
+  type BookFacts,
 } from "./wikidata-facts.ts";
 
 /**
@@ -52,6 +57,8 @@ describe("Wikidata facts", () => {
     assert.equal(facts.qid, "Q892");
     assert.deepEqual(facts.viaf, tolkien.viaf);
     assert.deepEqual(facts.isni, tolkien.isni);
+    assert.equal(facts.pseudonyms, undefined);
+    assert.deepEqual(personFacts({ ...tolkien, pseudonyms: ["Oxymore"] }).pseudonyms, ["Oxymore"]);
   });
 
   it("files a book under each identifier and a person under their author id", async () => {
@@ -152,11 +159,196 @@ describe("Wikidata facts", () => {
     );
   });
 
+  it("files a book's and a person's rows under their catalog ids", async () => {
+    const book = parseBookLine(seed("wikidata_line", "book.txt").trim());
+    assert.ok(book);
+    const tolkien = entity("person.txt");
+    const saga: WikidataEntity = { ...tolkien, qid: "Q190192", label: "Middle-earth" };
+    const linked = new Map([[saga.qid, saga]]);
+    const plot = {
+      text: "What happens. ".repeat(20).trim(),
+      article: "A",
+      revision: "7",
+      licence: "CC-BY-SA-4.0",
+    } as const;
+    const entries = await recordEntries(
+      book,
+      "book",
+      linked,
+      new Map([[book.wikipedia ?? "", plot]]),
+    );
+    const work = (await openLibraryWorkId("OL27448W")).bytes;
+    const series = await wikidataSeriesId("Q190192");
+    assert.deepEqual(
+      entries.map((e) => [e.key, e.kind]),
+      [
+        [recordKey(work), RECORD_KINDS.workFacts],
+        [recordKey(work), RECORD_KINDS.workPlot],
+        [recordKey(series.bytes), RECORD_KINDS.seriesWork],
+        [recordKey(series.bytes), RECORD_KINDS.series],
+      ],
+    );
+    // Read back beside nothing else, they answer as the work and its series.
+    const [a, b] = recordAnswers(entries);
+    const answers = a?.type === "work" ? [a, b] : [b, a];
+    assert.equal(answers[0]?.id, formatId({ kind: "work", bytes: work }));
+    assert.deepEqual(answers[0]?.plot, plot);
+    assert.deepEqual(answers[0]?.resolved?.series, [
+      { value: { id: formatId(series), name: "Middle-earth", place: "2" }, source: "wikidata" },
+    ]);
+    assert.deepEqual(answers[1], {
+      id: formatId(series),
+      type: "series",
+      data: { name: "Middle-earth", qid: "Q190192" },
+      works: [formatId({ kind: "work", bytes: work })],
+    });
+    // A person goes under their author id; a book known only by ISBN nowhere.
+    const people = await recordEntries(tolkien, "person", linked);
+    const person = (await openLibraryPersonId("OL26320A")).bytes;
+    assert.deepEqual(
+      people.map((e) => [e.key, e.kind, JSON.parse(e.name).qid]),
+      [[recordKey(person), RECORD_KINDS.personFacts, "Q892"]],
+    );
+    const isbnOnly = { ...book, identifiers: book.identifiers.filter((i) => i.scheme === "isbn") };
+    assert.deepEqual(await recordEntries(isbnOnly, "book", linked), []);
+    assert.deepEqual(await recordEntries(book, "person", linked), []);
+    // A person's bio is an entry of its own, read back on their record.
+    const bio = {
+      ...plot,
+      text: "Tolkien was a writer. ".repeat(12).trim(),
+      article: "J. R. R. Tolkien",
+    };
+    const withBio = await recordEntries(
+      tolkien,
+      "person",
+      linked,
+      new Map(),
+      {},
+      new Map([[tolkien.wikipedia ?? "", bio]]),
+    );
+    assert.deepEqual(
+      withBio.map((e) => e.kind),
+      [RECORD_KINDS.personFacts, RECORD_KINDS.personBio],
+    );
+    assert.deepEqual(recordAnswers(withBio)[0]?.bio, bio);
+  });
+
+  it("joins a book's ISBN to the catalog's editions and carries the facts to their work", async () => {
+    const book = parseBookLine(seed("wikidata_line", "book.txt").trim());
+    assert.ok(book);
+    const isbnOnly = { ...book, identifiers: book.identifiers.filter((i) => i.scheme === "isbn") };
+    const edition = new Uint8Array(16).fill(7);
+    const work = new Uint8Array(16).fill(9);
+    const joins = {
+      editionsOf: (isbn: string) => (isbn === "9780618640157" ? [edition] : []),
+      workOf: (key: string) => (key === recordKey(edition) ? work : undefined),
+    };
+    const entries = await recordEntries(isbnOnly, "book", new Map(), new Map(), joins);
+    assert.deepEqual(
+      entries.map((e) => [e.key, e.kind]),
+      [
+        [recordKey(edition), RECORD_KINDS.editionFacts],
+        [recordKey(work), RECORD_KINDS.workEditionFacts],
+      ],
+    );
+    // An edition's carrier is also filed under its work, with the
+    // identifiers that led to it when it is a recording.
+    for (const [format, data] of [
+      ["audio", { audio: [["isbn", "9780618640157"]], media: "audio" }],
+      ["ebook", { media: "ebook" }],
+    ] as const) {
+      const filed = await recordEntries(
+        { ...isbnOnly, format },
+        "book",
+        new Map(),
+        new Map(),
+        joins,
+      );
+      const media = filed.filter((e) => e.kind === RECORD_KINDS.workEditionMedia);
+      assert.deepEqual(
+        media.map((e) => [e.key, e.cid, JSON.parse(e.name)]),
+        [[recordKey(work), edition, data]],
+      );
+    }
+    // A plot carried to that work is marked as coming from an edition.
+    const article = "The Fellowship of the Ring (edition)";
+    const long = {
+      text: "A long enough plot summary to be kept by the parser. ".repeat(5).trim(),
+      article,
+      revision: "7",
+      licence: "CC-BY-SA-4.0" as const,
+    };
+    const withPlot = await recordEntries(
+      { ...isbnOnly, wikipedia: article },
+      "book",
+      new Map(),
+      new Map([[article, long]]),
+      joins,
+    );
+    const plots = withPlot.filter(
+      (e) => e.kind === RECORD_KINDS.workPlot || e.kind === RECORD_KINDS.editionPlot,
+    );
+    assert.deepEqual(
+      plots.map((e) => [e.kind, (JSON.parse(e.name) as { via?: string }).via]),
+      [
+        [RECORD_KINDS.editionPlot, undefined],
+        [RECORD_KINDS.workPlot, "edition"],
+      ],
+    );
+    // The work's copy names the edition and leaves the edition's own date out.
+    const carried = JSON.parse(entries[1]?.name ?? "{}") as BookFacts;
+    assert.equal(carried.edition, formatId({ kind: "edition", bytes: edition }));
+    assert.equal(carried.published, undefined);
+    assert.equal((JSON.parse(entries[0]?.name ?? "{}") as BookFacts).published, "1954-07-29");
+    // A work the entity names itself is not given a second, carried copy.
+    const named = (await openLibraryWorkId("OL27448W")).bytes;
+    const both = await recordEntries(book, "book", new Map(), new Map(), {
+      ...joins,
+      workOf: () => named,
+    });
+    assert.deepEqual(
+      both.map((e) => e.kind),
+      [RECORD_KINDS.workFacts, RECORD_KINDS.editionFacts],
+    );
+    // A reader takes carried facts only where none are stated about the work,
+    // and of several the one with the smallest Wikidata id, in any order.
+    const key = recordKey(work);
+    const facts = (qid: string, extra: object = {}): string =>
+      JSON.stringify({
+        qid,
+        authors: [],
+        series: [],
+        genres: [{ qid: "Q1", label: qid }],
+        awards: [],
+        ...extra,
+      });
+    const carriedRows = [
+      { key, name: facts("Q30", { edition: "x" }), kind: RECORD_KINDS.workEditionFacts, cid: work },
+      { key, name: facts("Q4", { edition: "y" }), kind: RECORD_KINDS.workEditionFacts, cid: work },
+    ];
+    for (const rows of [carriedRows, [...carriedRows].reverse()])
+      assert.equal(recordAnswers(rows)[0]?.wikidata?.qid, "Q4");
+    const direct = { key, name: facts("Q99"), kind: RECORD_KINDS.workFacts, cid: work };
+    assert.equal(recordAnswers([...carriedRows, direct])[0]?.wikidata?.qid, "Q99");
+    assert.equal(recordAnswers([direct, ...carriedRows])[0]?.resolved?.genres?.[0]?.value, "Q99");
+  });
+
   it("validates manifests", () => {
     const file = { path: factFilePath("wd-1", 1001), first: "00", size: 10 };
     assert.equal(file.path, "wikidata/wd-1/001-001.parquet");
     const ok = { version: 1, generation: "wd-1", files: [file] };
-    assert.deepEqual(parseFactManifest(ok), { generation: "wd-1", files: [file] });
+    assert.deepEqual(parseFactManifest(ok), { generation: "wd-1", files: [file], records: [] });
+    const record = { path: factRecordPath("wd-1", 2), first: "0a", size: 7 };
+    assert.equal(record.path, "wikidata/wd-1/records/000-002.parquet");
+    assert.deepEqual(parseFactManifest({ ...ok, records: [record] }), {
+      generation: "wd-1",
+      files: [file],
+      records: [record],
+    });
+    // A record file outside the records folder, or a facts file inside it, is refused.
+    assert.equal(parseFactManifest({ ...ok, records: [file] }), undefined);
+    assert.equal(parseFactManifest({ ...ok, files: [record] }), undefined);
+    assert.equal(parseFactManifest({ ...ok, records: {} }), undefined);
     assert.equal(parseFactManifest({ ...ok, version: 2 }), undefined);
     assert.equal(parseFactManifest({ ...ok, generation: "WD" }), undefined);
     assert.equal(parseFactManifest([]), undefined);

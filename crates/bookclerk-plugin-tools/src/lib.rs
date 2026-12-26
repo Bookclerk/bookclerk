@@ -26,7 +26,7 @@ pub use check::{
     check_main_module_source, check_plugin, entrypoint_export_class, sync_embed, MainModuleLanguage,
 };
 pub use cli::run as run_tools_cli;
-pub use package::package_plugin;
+pub use package::{license_files, package_plugin};
 pub use profiles::{
     detect_test_runner, kit_binary, test_plugin, TestRunner, KIT_BINARY_ENV, KIT_PROFILE_ENV,
     TEST_DATABASE_PROFILES,

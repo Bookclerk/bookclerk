@@ -48,6 +48,7 @@ use bookclerk_sandbox::{Enforcement, NetPolicy, Spec};
 
 use crate::discover::{DiscoveredPlugin, StateScope};
 use crate::manifest::JailNetworkNeed;
+use crate::no_follow::{walk, EntryKind, Unreadable, WalkError, WalkLimits};
 use crate::spawn_plan::{GuestRuntimeKind, SpawnPlan};
 use crate::{PluginError, PluginGrant, PluginRuntimeKind, Result};
 
@@ -179,48 +180,39 @@ pub(crate) const PLUGIN_STATE_BUDGET_BYTES: u64 =
 /// over its disk budget.
 const DISPOSABLE_CACHE_DIR: &str = ".cache";
 
-/// Shallow recursive size used for availability budgets (best-effort).
-///
-/// Uses `symlink_metadata` so a guest cannot force the host to walk outside
-/// `data/` / `tmp/` via directory symlinks.
-fn dir_size_bytes(root: &Path) -> std::io::Result<u64> {
-    let mut total = 0u64;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        if !dir.starts_with(root) {
-            continue;
-        }
-        for entry in std::fs::read_dir(&dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if !path.starts_with(root) {
-                continue;
-            }
-            let meta = std::fs::symlink_metadata(&path)?;
-            let ft = meta.file_type();
-            if ft.is_symlink() {
-                // Count the symlink node itself; do not follow.
-                total = total.saturating_add(meta.len());
-            } else if ft.is_dir() {
-                stack.push(path);
-            } else {
-                total = total.saturating_add(meta.len());
-            }
-        }
-    }
-    Ok(total)
-}
+/// How much of a plugin's state folder the host measures before a spawn. A
+/// tree past it counts as over any budget.
+const STATE_WALK: WalkLimits = WalkLimits {
+    entries: 1_000_000,
+    depth: 128,
+};
 
-/// [`dir_size_bytes`] of a state directory, counting a missing one as empty.
+/// Size of a state directory; a missing one is empty, and a link counts as
+/// itself, never as what it points at.
+///
+/// # Returns
+///
+/// The bytes, or `None` when the tree is past [`STATE_WALK`].
 ///
 /// # Errors
 ///
 /// Returns an error naming the directory when it cannot be measured.
-fn state_dir_bytes(plugin_id: &str, dir: &Path) -> Result<u64> {
-    match dir_size_bytes(dir) {
-        Ok(n) => Ok(n),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(0),
-        Err(err) => Err(PluginError::message(format!(
+fn state_dir_bytes(plugin_id: &str, dir: &Path) -> Result<Option<u64>> {
+    let mut total = 0u64;
+    let walked = walk(
+        dir,
+        STATE_WALK,
+        Unreadable::FailsUnlessGone,
+        |_, stat| match stat.kind {
+            EntryKind::Folder => {}
+            EntryKind::File | EntryKind::Other => total = total.saturating_add(stat.len),
+        },
+    );
+    match walked {
+        Ok(()) => Ok(Some(total)),
+        Err(WalkError::TooLarge) => Ok(None),
+        Err(WalkError::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => Ok(Some(0)),
+        Err(WalkError::Io(err)) => Err(PluginError::message(format!(
             "could not measure plugin `{plugin_id}` state directory {}: {err}",
             dir.display()
         ))),
@@ -283,8 +275,9 @@ pub(crate) fn ensure_plugin_state_within_budget_limit(
     limit_bytes: u64,
 ) -> Result<()> {
     for dir in [data, scratch] {
+        let over = |used: Option<u64>| used.is_none_or(|bytes| bytes > limit_bytes);
         let mut used = state_dir_bytes(plugin_id, dir)?;
-        if used > limit_bytes && dir == data && clear_disposable_cache(plugin_id, data) {
+        if over(used) && dir == data && clear_disposable_cache(plugin_id, data) {
             tracing::warn!(
                 plugin = %plugin_id,
                 path = %dir.display(),
@@ -294,7 +287,11 @@ pub(crate) fn ensure_plugin_state_within_budget_limit(
             );
             used = state_dir_bytes(plugin_id, dir)?;
         }
-        if used > limit_bytes {
+        if over(used) {
+            let size = used.map_or_else(
+                || "too large a tree to measure".to_owned(),
+                |bytes| format!("{bytes} bytes"),
+            );
             tracing::error!(
                 plugin = %plugin_id,
                 path = %dir.display(),
@@ -303,7 +300,7 @@ pub(crate) fn ensure_plugin_state_within_budget_limit(
                 "plugin state directory exceeds host disk budget"
             );
             return Err(PluginError::message(format!(
-                "plugin `{plugin_id}` state directory {} is {used} bytes \
+                "plugin `{plugin_id}` state directory {} is {size} \
                  (limit {limit_bytes}); clear it before reload",
                 dir.display()
             )));
@@ -1213,6 +1210,9 @@ fn build_spec_with_grant(
         inherit_handles: Vec::new(),
         cgroup_dir,
         unix_socket_dirs,
+        // The plugin that holds the output root watches it; no other one does.
+        file_events: role != JailRole::Gateway
+            && local_storage_write_root(plugin, local_output_root).is_some(),
     }
 }
 
@@ -1760,25 +1760,36 @@ entrypoints = ["{entrypoint}"]
     }
 
     fn sqlite_plugin_at(files: &Path) -> DiscoveredPlugin {
-        let key = bookclerk_plugin_catalog::PluginKey::platform(
+        platform_plugin_at(
+            files,
             "bookclerk-plugin-database-sqlite",
             "sqlite",
+            "databaseAdapter",
         )
-        .unwrap();
+    }
+
+    /// A native plugin installed under `files` with a platform receipt, so the
+    /// host treats it as the verified first-party artifact.
+    fn platform_plugin_at(
+        files: &Path,
+        package: &str,
+        id: &str,
+        entrypoint: &str,
+    ) -> DiscoveredPlugin {
+        let key = bookclerk_plugin_catalog::PluginKey::platform(package, id).unwrap();
         let root = files.join("plugins").join(key.fs_id());
         std::fs::create_dir_all(&root).expect("platform plugin dir");
-        let plugin =
-            plugin_with_entrypoint(&root, "sqlite", JailNetworkNeed::None, "databaseAdapter");
+        let plugin = plugin_with_entrypoint(&root, id, JailNetworkNeed::None, entrypoint);
         bookclerk_plugin_catalog::stamp_platform_receipt(
             &plugin.root,
             files,
-            "bookclerk-plugin-database-sqlite",
+            package,
             &plugin.manifest,
             "0.0.0",
         )
-        .expect("stamp platform sqlite");
+        .expect("stamp platform plugin");
         DiscoveredPlugin::try_new(plugin.manifest, plugin.root, plugin.command, Some(files))
-            .expect("stamped platform sqlite")
+            .expect("stamped platform plugin")
     }
 
     /// Diagnostic-transport plan: the jail execs the native command itself.
@@ -1966,6 +1977,52 @@ entrypoints = ["{entrypoint}"]
                 bookclerk_plugin_catalog::PluginProvenance::LocalDevelopment
             );
         }
+    }
+
+    /// The folder watcher needs a service that reports file names from the whole
+    /// disk, so only the guest that holds the output root gets it.
+    #[test]
+    fn only_the_guest_that_holds_the_output_root_gets_file_events() {
+        let files = tempfile::tempdir().expect("tempdir");
+        let install = tempfile::tempdir().expect("tempdir");
+        let helpers = tempfile::tempdir().expect("tempdir");
+        let session = tempfile::tempdir().expect("tempdir");
+        let config = config_at(files.path());
+        let output_root = files.path().join("books");
+        let local = platform_plugin_at(
+            files.path(),
+            "bookclerk-plugin-destination-local",
+            "local",
+            "storage",
+        );
+        let alias =
+            plugin_with_entrypoint(install.path(), "local", JailNetworkNeed::None, "storage");
+        let sqlite = sqlite_plugin_at(files.path());
+        let granted = |plugin: &DiscoveredPlugin, role: JailRole, root: Option<&Path>| {
+            let spec = build_spec_with_grant(
+                plugin,
+                &fronted(plugin, helpers.path()),
+                &config,
+                &plugin_data_dir(&config, plugin).unwrap(),
+                &plugin_scratch_dir(&config, plugin).unwrap(),
+                Some(session.path()),
+                role,
+                Enforcement::Required,
+                None,
+                None,
+                None,
+                root,
+            );
+            assert_eq!(spec.file_events, spec.writes.contains(&output_root));
+            spec.file_events
+        };
+        let root = Some(output_root.as_path());
+        assert!(granted(&local, JailRole::Guest, root));
+        assert!(granted(&local, JailRole::Combined, root));
+        assert!(!granted(&local, JailRole::Gateway, root));
+        assert!(!granted(&local, JailRole::Guest, None));
+        assert!(!granted(&alias, JailRole::Guest, root));
+        assert!(!granted(&sqlite, JailRole::Guest, root));
     }
 
     #[test]

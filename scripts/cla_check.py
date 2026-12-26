@@ -11,7 +11,7 @@ Who must sign: the pull request author, the GitHub account linked to every
 commit, and every account a commit credits with a ``Co-authored-by:`` line,
 maintainers and organization members included. People are matched by
 numeric account id, never by name. The only exemptions are tools: the bot
-accounts in ``BOT_ALLOWLIST``, recognized by their API account type and
+accounts in ``BOT_ALLOWLIST``, recognized by their API account type, id and
 login, which no human account can take, and the accounts GitHub links to an
 AI coding assistant's address in ``ASSISTANT_EMAILS``. A commit not linked to any account fails the
 check, since nobody can sign for it. A co-author whose email matches no
@@ -55,6 +55,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -110,9 +111,15 @@ MAX_BRANCH_RULES = 200
 #: A ruleset rule type, such as ``non_fast_forward``.
 RULE_TYPE = re.compile(r"[a-z][a-z_]{0,63}", re.ASCII)
 
-#: Bot accounts exempt from signing. Only API accounts of type ``Bot`` match,
-#: and ``[bot]`` logins cannot be registered by people.
-BOT_ALLOWLIST = frozenset({"dependabot[bot]", "bookclerk[bot]", "github-actions[bot]"})
+#: Bot accounts exempt from signing, with their account ids. Only an API
+#: account of type ``Bot`` with both the login and the id matches: an App can
+#: be renamed or deleted and its name taken by another, but an id is never
+#: used twice.
+BOT_ALLOWLIST: Mapping[str, int] = {
+    "dependabot[bot]": 49699333,
+    "bookclerk[bot]": 333113714,
+    "github-actions[bot]": 41898282,
+}
 
 #: Commit author addresses of AI coding assistants. A commit may be authored
 #: by an assistant or credit one with a ``Co-authored-by:`` line; the account
@@ -890,7 +897,7 @@ def parse_branch_rules(raw: bytes) -> frozenset[str]:
 
 def is_exempt(account: Account) -> bool:
     """Whether ``account`` is one of the bots that need not sign."""
-    return account.type is AccountType.BOT and account.login in BOT_ALLOWLIST
+    return account.type is AccountType.BOT and BOT_ALLOWLIST.get(account.login) == account.id
 
 
 def required_signers(pull: PullRequest, commits: list[Commit]) -> list[Account]:

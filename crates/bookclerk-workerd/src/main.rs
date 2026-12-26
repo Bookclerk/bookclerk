@@ -900,8 +900,8 @@ fn bridge_rpc_socket(
 /// reports the port it got ([`ListenSpec::ReportedTcp`]). Reserving a port
 /// here and releasing it for workerd to rebind raced every other bind on the
 /// host and failed with `WSAEACCES` (10013) whenever another security context
-/// took the port in between (issue #781). The AppContainer's
-/// `privateNetworkClientServer` capability covers the in-jail loopback bind.
+/// took the port in between (issue #781). Loopback inside the AppContainer
+/// needs no network capability.
 ///
 /// # Arguments
 ///

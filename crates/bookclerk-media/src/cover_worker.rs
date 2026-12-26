@@ -430,6 +430,7 @@ pub(crate) fn pathless_spec(label: &str, confinement: Confinement) -> Spec {
         inherit_handles: Vec::new(),
         cgroup_dir: None,
         unix_socket_dirs: None,
+        file_events: false,
     }
 }
 

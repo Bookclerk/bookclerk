@@ -665,6 +665,8 @@ get more than it declared.
 syscall numbers, so the syscall layer reports "not applicable" rather
 than a gap. The `(deny default)` profile already refuses `exec` and
 anything not listed.
+[The macOS profile](../internals/guest-jail.md#the-macos-profile) says what
+it lists.
 
 **Windows can't confine a running process**; AppContainer isolation is
 granted at `CreateProcess`. So on Windows the pool launches the worker

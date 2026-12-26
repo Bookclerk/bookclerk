@@ -2,6 +2,11 @@
 // (docs/adr/global-catalog.md#wikidata-import).
 //
 // Usage: node scripts/fetch-plots.ts <books.jsonl> <plots.jsonl>
+//        node scripts/fetch-plots.ts <linked.jsonl> <bios.jsonl> bios
+//
+// In `bios` mode it takes the people (instances of Q5) of the filter's
+// second pass and keeps each article's introduction, the text before its
+// first heading, in the same {"title", "plot"} lines.
 //
 // Takes the distinct article titles of filter-wikidata.ts's books, asks
 // Wikipedia's action API for each one's plain text, one request at a
@@ -18,7 +23,10 @@ import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { WikidataEntity } from "../wikidata-dump.ts";
-import { parseArticleReply, plotFact, plotUrl, titleOk } from "../wikipedia-plot.ts";
+import { bioFact, parseArticleReply, plotFact, plotUrl, titleOk } from "../wikipedia-plot.ts";
+
+/** Wikidata's class of human beings. */
+const HUMAN = "Q5";
 
 /** Who is asking, as Wikimedia's User-Agent policy wants: name, site and contact. */
 const USER_AGENT = "Bookclerk-Catalog/1 (https://bookclerk.app; contact@bookclerk.app)";
@@ -44,9 +52,13 @@ const TIMEOUT = 30_000;
 /** Largest reply read, in bytes: a long article's plain text is under 1 MB. */
 const MAX_REPLY = 4 * 1024 * 1024;
 
-const [booksPath, outPath] = process.argv.slice(2);
+const [booksPath, outPath, mode] = process.argv.slice(2);
 if (booksPath === undefined || outPath === undefined)
   throw new Error("usage: fetch-plots.ts <books.jsonl> <plots.jsonl>");
+if (mode !== undefined && mode !== "bios") throw new Error("the only mode is `bios`");
+
+/** Whether people's introductions are fetched instead of books' plots. */
+const bios = mode === "bios";
 
 /**
  * Reads a `Retry-After` header: delay seconds or an HTTP date.
@@ -84,10 +96,11 @@ async function bodyOf(response: Response): Promise<string | undefined> {
  *   when the article could not be read.
  */
 async function read(title: string): Promise<ReturnType<typeof plotFact> | null | undefined> {
+  const wanted = bios ? bioFact : plotFact;
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     let response: Response;
     try {
-      response = await fetch(plotUrl(title), {
+      response = await fetch(plotUrl(title, bios), {
         headers: { "user-agent": USER_AGENT },
         redirect: "error",
         signal: AbortSignal.timeout(TIMEOUT),
@@ -122,7 +135,7 @@ async function read(title: string): Promise<ReturnType<typeof plotFact> | null |
     // An API error or a reply that is not JSON counts as a failed article;
     // a missing page or one without a plot section is read, with no plot.
     if (reply.kind === "error") return undefined;
-    return plotFact(reply) ?? null;
+    return wanted(reply) ?? null;
   }
   return undefined;
 }
@@ -133,7 +146,9 @@ for await (const line of createInterface({
   crlfDelay: Infinity,
 })) {
   if (line.trim() === "") continue;
-  const title = (JSON.parse(line) as WikidataEntity).wikipedia;
+  const entity = JSON.parse(line) as WikidataEntity;
+  if (bios && !entity.instanceOf.includes(HUMAN)) continue;
+  const title = entity.wikipedia;
   if (titleOk(title)) titles.add(title);
 }
 
@@ -159,4 +174,4 @@ for (const title of titles) {
   await sleep(PAUSE);
 }
 await new Promise<void>((resolve) => out.end(resolve));
-console.log(`${asked} articles, ${found} plots`);
+console.log(`${asked} articles, ${found} ${bios ? "bios" : "plots"}`);

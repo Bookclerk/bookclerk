@@ -74,6 +74,8 @@ pub mod models;
 pub mod plugin_databases;
 pub mod proxy_txn;
 #[doc(hidden)]
+pub mod queue_entry_ref;
+#[doc(hidden)]
 pub mod recording_track;
 #[doc(hidden)]
 pub mod schema_state;
@@ -191,6 +193,7 @@ pub use proxy_txn::{
     is_txn_broken, note_begin_failed, note_commit_failed, query_rows_seen, take_txn_fault,
     txn_broken_err, AtomicInterruptKind, AtomicInterruptPhase, ExecBudget,
 };
+pub use queue_entry_ref::{QueueEntryRef, QueueEntryRefError, MAX_QUEUE_ENTRY_WORK_ID_BYTES};
 pub use recording_track::{RecordingKind, RecordingTrack};
 pub use typed_atomic_exec::TypedAtomicExec;
 

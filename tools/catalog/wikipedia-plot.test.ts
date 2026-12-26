@@ -6,9 +6,14 @@ import { describe, it } from "vitest";
 
 import { seed } from "./test-support/fuzz.ts";
 import {
+  MAX_BIO_BYTES,
   MAX_PLOT_BYTES,
   MIN_PLOT_CHARS,
+  PLOT_LICENCE,
+  bioFact,
+  introSection,
   parseArticleReply,
+  parseBioFact,
   parsePlotFact,
   plotFact,
   plotPermalink,
@@ -125,5 +130,27 @@ describe("Wikipedia plots", () => {
       assert.equal(parsePlotFact(bad), undefined, JSON.stringify(bad));
     assert.ok(titleOk("Empire of Silence"));
     assert.ok(!titleOk(5));
+  });
+
+  it("keeps an article's introduction as a bio", () => {
+    const first = "Ann Author (born 1950) is a novelist. ".repeat(8).trim();
+    const second = "She lives in Leeds.";
+    const extract = `${first}\n\n\n  ${second}  \n\n== Early life ==\nBorn in York.\n`;
+    const text = `${first}\n\n${second}`;
+    assert.equal(introSection(extract), text);
+    // Short introductions are dropped; long ones keep their leading paragraphs whole.
+    assert.equal(introSection("Ann Author is a novelist.\n== Life =="), undefined);
+    const long = `${first}\n\n${"x".repeat(MAX_BIO_BYTES)}`;
+    assert.equal(introSection(long), first);
+    assert.equal(introSection("y".repeat(MAX_BIO_BYTES + 1)), undefined);
+    const fact = bioFact({ kind: "article", title: "Ann Author", revision: "12", extract });
+    assert.deepEqual(fact, { text, article: "Ann Author", revision: "12", licence: PLOT_LICENCE });
+    assert.deepEqual(parseBioFact(JSON.parse(JSON.stringify(fact))), fact);
+    assert.equal(parseBioFact({ ...fact, text: `${text}\n== Works ==\nMore` }), undefined);
+    assert.equal(parseBioFact({ ...fact, text: ` ${text}` }), undefined);
+    assert.equal(parseBioFact({ ...fact, licence: "CC0-1.0" }), undefined);
+    assert.equal(bioFact({ kind: "none" }), undefined);
+    assert.ok(plotUrl("Ann Author", true).includes("exintro=1"));
+    assert.ok(!plotUrl("Ann Author").includes("exintro"));
   });
 });

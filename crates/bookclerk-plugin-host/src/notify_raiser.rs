@@ -9,7 +9,8 @@
 //! name a patron who holds the store account the invocation is scoped to,
 //! so a plugin can only notify the people whose account it is working for;
 //! an invocation without an account (the operator's) cannot raise one.
-//! Raises are rate-limited per session ([`RAISES_PER_MINUTE`]).
+//! Only types the operator approved (`notify:<type>`) are raised, and raises
+//! are rate-limited per plugin ([`RAISES_PER_MINUTE`]).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -23,13 +24,14 @@ use bookclerk_plugin_abi::{
     NotifyRaised, PluginError,
 };
 
-use crate::call_window::CallWindow;
+use crate::call_window::{CallWindow, MeteredBinding};
+use crate::consent::PluginGrant;
 use crate::PluginManifest;
 
 /// Plugin ABI result (the wire error the guest receives).
 type Result<T> = std::result::Result<T, PluginError>;
 
-/// Raises one session may make in a rolling minute.
+/// Raises one plugin may make in a rolling minute, over all its sessions.
 pub const RAISES_PER_MINUTE: usize = 30;
 
 /// What the manifest declares about one type.
@@ -52,35 +54,39 @@ pub struct NotifyOutbox {
     plugin_id: String,
     /// Canonical plugin key the store accounts are keyed by.
     plugin_key: String,
-    /// Declared types by unqualified id.
+    /// Declared and approved types by unqualified id.
     types: Arc<BTreeMap<String, DeclaredType>>,
     /// Queue limits the send jobs are admitted under.
     limits: NotifyQueueLimits,
-    /// Raise times shared by every open of the session.
+    /// Raise times shared by every open of the session, and by every session
+    /// of the plugin once [`Self::sharing_calls`] was asked.
     window: CallWindow,
 }
 
 impl NotifyOutbox {
-    /// Builds the hook, or `None` when the manifest declares no types (the
-    /// guest then sees no `NOTIFY` binding).
+    /// Builds the hook over the declared types the grant approves, or `None`
+    /// when there are none (the guest then sees no `NOTIFY` binding).
     ///
     /// # Arguments
     ///
     /// * `store` - The library notifications are routed in.
     /// * `plugin_key` - Canonical plugin key (the store accounts' key).
     /// * `manifest` - The plugin's manifest.
+    /// * `grant` - The covering operator grant.
     /// * `limits` - The `[jobs]` queue limits.
     #[must_use]
     pub fn new(
         store: LibraryStore,
         plugin_key: &str,
         manifest: &PluginManifest,
+        grant: &PluginGrant,
         limits: NotifyQueueLimits,
     ) -> Option<Self> {
         let types: BTreeMap<String, DeclaredType> = manifest
             .notifications
             .types
             .iter()
+            .filter(|t| grant.allows_notify_type(&t.id))
             .map(|t| {
                 (
                     t.id.clone(),
@@ -103,6 +109,15 @@ impl NotifyOutbox {
             limits,
             window: CallWindow::new(RAISES_PER_MINUTE),
         })
+    }
+
+    /// Counts the raises with every other session of the plugin on this
+    /// computer, so opening more sessions raises no more.
+    #[must_use]
+    pub(crate) fn sharing_calls(mut self) -> Self {
+        self.window =
+            CallWindow::of_plugin(&self.plugin_key, MeteredBinding::Notify, RAISES_PER_MINUTE);
+        self
     }
 
     /// Raiser bound to one `PluginWorker.open` invocation (its account
@@ -130,7 +145,7 @@ impl OutboxNotificationRaiser {
     /// # Errors
     ///
     /// * `invalid_params` for a raise the message rules refuse, a type the
-    ///   manifest does not declare, or a patron that does not match the
+    ///   manifest does not declare or the operator did not approve, or a patron that does not match the
     ///   type's audience.
     /// * `forbidden` for a patron outside the invocation's account scope.
     async fn notification(&self, params: NotifyRaiseParams) -> Result<NewNotification> {
@@ -141,7 +156,8 @@ impl OutboxNotificationRaiser {
             .get(&params.notification_type)
             .ok_or_else(|| {
                 PluginError::invalid_params(format!(
-                    "notification type `{}` is not declared in [[notifications.types]]",
+                    "notification type `{}` is not declared in [[notifications.types]] or not \
+                     approved",
                     params.notification_type
                 ))
             })?;
@@ -256,6 +272,14 @@ impl NotificationRaiser for OutboxNotificationRaiser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::consent::consent_request_alias;
+
+    /// The hook for the demo plugin declaring `types`, all approved.
+    fn outbox(store: LibraryStore, types: &str) -> Option<NotifyOutbox> {
+        let manifest = manifest(types);
+        let grant = consent_request_alias(&manifest);
+        NotifyOutbox::new(store, "demo", &manifest, &grant, LIMITS)
+    }
     use bookclerk_plugin_abi::{NotificationField, PluginErrorCode};
 
     /// An empty in-memory library.
@@ -330,14 +354,13 @@ title = "New episode"
     #[tokio::test]
     async fn no_declared_type_means_no_binding() {
         let store = memory_store().await;
-        assert!(NotifyOutbox::new(store, "demo", &manifest(""), LIMITS).is_none());
+        assert!(outbox(store, "").is_none());
     }
 
     #[tokio::test]
     async fn a_declared_type_is_stamped_by_the_host_and_stored() {
         let store = memory_store().await;
-        let outbox = NotifyOutbox::new(store.clone(), "demo", &manifest(TYPES), LIMITS)
-            .expect("declared types");
+        let outbox = outbox(store.clone(), TYPES).expect("declared types");
         let raiser = outbox.raiser(&invocation(""));
         let raised = raiser
             .raise(raise("sync_failed", None))
@@ -361,7 +384,7 @@ title = "New episode"
     #[tokio::test]
     async fn undeclared_types_and_misplaced_patrons_are_refused() {
         let store = memory_store().await;
-        let outbox = NotifyOutbox::new(store, "demo", &manifest(TYPES), LIMITS).unwrap();
+        let outbox = outbox(store, TYPES).unwrap();
         let raiser = outbox.raiser(&invocation("acct-1"));
         let err = raiser.raise(raise("other", None)).await.unwrap_err();
         assert_eq!(err.code, PluginErrorCode::InvalidParams);
@@ -377,7 +400,7 @@ title = "New episode"
     #[tokio::test]
     async fn a_patron_outside_the_invocations_account_is_forbidden() {
         let store = memory_store().await;
-        let outbox = NotifyOutbox::new(store, "demo", &manifest(TYPES), LIMITS).unwrap();
+        let outbox = outbox(store, TYPES).unwrap();
         // The operator's invocation has no account, so no patron is in scope.
         let err = outbox
             .raiser(&invocation(""))
@@ -398,7 +421,7 @@ title = "New episode"
     #[tokio::test]
     async fn raises_past_the_window_are_rate_limited() {
         let store = memory_store().await;
-        let outbox = NotifyOutbox::new(store, "demo", &manifest(TYPES), LIMITS).unwrap();
+        let outbox = outbox(store, TYPES).unwrap();
         for _ in 0..RAISES_PER_MINUTE {
             outbox
                 .raiser(&invocation(""))
