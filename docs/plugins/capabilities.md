@@ -42,6 +42,11 @@ tcp = [{ host = "api.example.com", ports = [443] }]
 | `deny` | Sibling guest jail `NetPolicy::Deny`; no socket proxy grants | OS jail `LocalIpc` (no IP socket); no host egress link; isolate `globalOutbound` → blocked |
 | `outbound` | Sibling guest jail still `Deny`; TCP via `bookclerk_plugin_sdk::connect` → multiplexed CONNECT on the inherited `fd:`/`handle:` link | Isolate `globalOutbound` → egress worker; `fetch()` and `connect()` share one `EgressPolicy`; the launcher relays each as a tunnel the host checks and dials |
 
+> [!NOTE]
+> On macOS a native plugin can't use the system's certificate check, the
+> keychain or a terminal. Use the SDK's TLS, or bundle root certificates. See
+> [the macOS profile](../internals/guest-jail.md#the-macos-profile).
+
 ### Network rules
 
 - `capabilities.network.domains` is the **fetch** allowlist (workerd
