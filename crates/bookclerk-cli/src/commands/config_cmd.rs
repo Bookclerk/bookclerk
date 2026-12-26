@@ -36,6 +36,12 @@ pub enum ConfigCommand {
         bare: bool,
     },
     /// Set a configuration value and write `config.toml`.
+    ///
+    /// Secrets are refused, since other users of this machine can read a
+    /// command's arguments: set `auth.password` through
+    /// `BOOKCLERK_AUTH_PASSWORD_FILE`, `BOOKCLERK_AUTH_PASSWORD` or
+    /// `[auth].password` in `config.toml`, then run
+    /// `bookclerk config master-key wrap`.
     Set {
         /// Dotted key (`library.auto_acquire`) or classic name (`AutoDownloadEpisodes`).
         key: String,
@@ -240,6 +246,7 @@ pub async fn run(
                 .copied()
                 .unwrap_or(key.as_str())
                 .to_string();
+            refuse_secret_argument(&dotted, &value)?;
             if dotted.starts_with("events.") {
                 return set_events_setting(config, &dotted, &value, format).await;
             }
@@ -255,17 +262,7 @@ pub async fn run(
             apply_setting_overrides(&mut cfg, &[(&dotted, value.as_str())]);
             let path = cfg.paths().config_file.clone();
             cfg.write_toml_file(&path)?;
-            // Setting auth.password should wrap BCK1 immediately (same as wrap CLI).
-            if dotted == "auth.password" {
-                if let Some(pw) = cfg.auth_password() {
-                    wrap_master_key(&cfg.paths().files_dir, &pw)?;
-                }
-            }
-            let new_value = if dotted == "auth.password" {
-                String::from("***")
-            } else {
-                lookup(&cfg, &dotted).unwrap_or_else(|| value.clone())
-            };
+            let new_value = lookup(&cfg, &dotted).unwrap_or_else(|| value.clone());
             let payload = serde_json::json!({
                 "key": dotted,
                 "value": new_value,
@@ -1058,7 +1055,7 @@ fn safe_events_load_error(err: &anyhow::Error) -> String {
         chain.push_str(": ");
         chain.push_str(&cause.to_string());
     }
-    let scrubbed = redact_credential_urls(&bookclerk_config::redact_str(&chain));
+    let scrubbed = bookclerk_config::redact_str(&chain);
     format!("database unavailable: {scrubbed}")
 }
 
@@ -1077,34 +1074,45 @@ fn document_not_imported(err: &anyhow::Error) -> bool {
     )
 }
 
-/// Replaces `scheme://user:password@host` userinfo.
+/// Refuses a secret given to `config set`: arguments show in the process
+/// list and stay in the shell's history.
 ///
-/// Runs after [`bookclerk_config::redact_str`], so a URL that was not registered
-/// as an exact secret still cannot print its password.
-fn redact_credential_urls(input: &str) -> String {
-    let mut out = String::new();
-    let mut rest = input;
-    while let Some(marker) = rest.find("://") {
-        let after = marker + 3;
-        out.push_str(&rest[..after]);
-        let tail = &rest[after..];
-        let end = tail
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ','))
-            .unwrap_or(tail.len());
-        let authority = &tail[..end];
-        if let Some(at) = authority.find('@') {
-            let userinfo = &authority[..at];
-            if userinfo.contains(':') {
-                out.push_str(bookclerk_config::REDACTED);
-                out.push('@');
-                rest = &tail[at + 1..];
-                continue;
-            }
-        }
-        rest = tail;
+/// # Arguments
+///
+/// * `dotted` - The setting's dotted key, aliases already resolved.
+/// * `value` - The value given for it.
+///
+/// # Errors
+///
+/// Returns an error, without the value, when the setting is a secret or the
+/// value is a connection URL with a password in it.
+fn refuse_secret_argument(dotted: &str, value: &str) -> anyhow::Result<()> {
+    match dotted {
+        "auth.password" => anyhow::bail!(
+            "auth.password is not accepted on the command line, where other users of this \
+             machine can read it. Set {MASTER_KEY_AUTH_PASSWORD_ENV}, \
+             BOOKCLERK_AUTH_PASSWORD_FILE or [auth].password in config.toml, then run \
+             `bookclerk config master-key wrap`"
+        ),
+        "database.postgres.url" if url_carries_password(value) => anyhow::bail!(
+            "a connection URL with a password is not accepted on the command line, where other \
+             users of this machine can read it. Put the URL in a file only this user can read \
+             and set database.postgres.url_file to its path"
+        ),
+        _ => Ok(()),
     }
-    out.push_str(rest);
-    out
+}
+
+/// Whether `url` holds a password: in its userinfo, or in a parameter such as
+/// `password` or `sslpassword`.
+fn url_carries_password(url: &str) -> bool {
+    !bookclerk_config::url_passwords(url).is_empty()
+        || url.to_ascii_lowercase().contains("password=")
+        // The driver decodes parameter names, so `%70assword` is one too.
+        || url.split_once('?').is_some_and(|(_, query)| {
+            url::form_urlencoded::parse(query.as_bytes())
+                .any(|(name, _)| name.to_ascii_lowercase().ends_with("password"))
+        })
 }
 
 /// Loads `core.events` without importing a missing document.
@@ -1426,6 +1434,54 @@ mod tests {
         run_master_key(command, config, format, &mut |_| {
             Ok(zeroize::Zeroizing::new(answer.clone()))
         })
+    }
+
+    #[tokio::test]
+    async fn config_set_refuses_secrets_on_the_command_line() {
+        let _scope = KeyStoreScope::new();
+        let dir = tempfile::tempdir().expect("tempdir");
+        bookclerk_library::install_master_key(dir.path(), &[5u8; 32], None).expect("install");
+        let config = key_config(dir.path(), None);
+        for (key, value) in [
+            ("auth.password", "typed-on-argv-1"),
+            (
+                "database.postgres.url",
+                "postgres://book:typed-on-argv-1@db/library",
+            ),
+            (
+                "database.postgres.url",
+                "postgres://db/library?sslmode=require&password=typed-on-argv-1",
+            ),
+        ] {
+            let err = run(
+                ConfigCommand::Set {
+                    key: key.into(),
+                    value: value.into(),
+                },
+                &config,
+                OutputFormat::Text,
+            )
+            .await
+            .expect_err("a secret on argv");
+            assert!(!err.to_string().contains("typed-on-argv"), "{err}");
+            assert!(!config.paths().config_file.exists(), "{key} was written");
+        }
+        assert_eq!(
+            inspect_master_key(dir.path()).expect("inspect"),
+            Some(MasterKeyFormat::Raw)
+        );
+        // A URL without a password still goes in.
+        refuse_secret_argument("database.postgres.url", "postgres://book@db:5432/library")
+            .expect("no secret in it");
+        for url in [
+            "postgres://book:wh?t@db/library",
+            "postgres://book:wh/t@db/library",
+            "postgres://book@db/library?sslkey=k&sslpassword=x",
+            "postgres://db/library?sslmode=require&%70assword=x",
+            "postgres://db/library?password%3d=x&passwor%64=x",
+        ] {
+            refuse_secret_argument("database.postgres.url", url).expect_err("a password in it");
+        }
     }
 
     #[test]

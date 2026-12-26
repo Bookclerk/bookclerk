@@ -687,6 +687,16 @@ paths = [
     "fuzz/oracles/archive_extract.rs",
     "fuzz/corpus/archive_report/**",
     "fuzz/oracles/archive_report.rs",
+    "fuzz/corpus/native_backup/**",
+    "fuzz/oracles/native_backup.rs",
+]
+
+[[test_input]]
+package = "bookclerk-migrate"
+# The libation_db oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/libation_db/**",
+    "fuzz/oracles/libation_db.rs",
 ]
 
 [[test_input]]

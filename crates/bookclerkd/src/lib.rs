@@ -690,6 +690,8 @@ async fn start_host(config: Config, mode: HostMode) -> anyhow::Result<HostParts>
             }
         }
     };
+    // After the open, which closes a files folder it has just put a key in.
+    bookclerk_config::warn_if_open_to_others(&paths);
     assemble_host(opened, mode).await
 }
 

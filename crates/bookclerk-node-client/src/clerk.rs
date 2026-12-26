@@ -263,8 +263,8 @@ impl ExchangedCard {
 /// malformed or names another library.
 pub async fn exchange_clerk_code(redeem: &ClerkRedeem<'_>) -> Result<ExchangedCard, JoinError> {
     let endpoint = OwnerEndpoint::new(redeem.origin, redeem.spki_pin)?;
-    bookclerk_config::register_secret(redeem.code);
-    bookclerk_config::register_secret(redeem.verifier);
+    bookclerk_config::register_temporary_secret(redeem.code);
+    bookclerk_config::register_temporary_secret(redeem.verifier);
     let body = Zeroizing::new(
         serde_json::to_vec(&ClerkTokenRequest {
             code: redeem.code.to_string(),
@@ -292,7 +292,7 @@ pub async fn exchange_clerk_code(redeem: &ClerkRedeem<'_>) -> Result<ExchangedCa
     }
     let parsed = parse_clerk_token_answer(&answer)
         .ok_or_else(|| JoinError::Record("malformed library card answer".into()))?;
-    bookclerk_config::register_secret(&parsed.token);
+    bookclerk_config::register_temporary_secret(&parsed.token);
     let card = LibraryCard::new(parsed.token).map_err(|err| JoinError::Record(err.to_string()))?;
     if parsed.library_id != redeem.library_id {
         return Err(JoinError::Record(
@@ -329,7 +329,7 @@ pub async fn end_clerk_session(
     spki_pin: Option<&str>,
     card: &LibraryCard,
 ) -> bool {
-    bookclerk_config::register_secret(card.expose());
+    bookclerk_config::register_temporary_secret(card.expose());
     let endpoint = match OwnerEndpoint::new(origin, spki_pin) {
         Ok(endpoint) => endpoint,
         Err(err) => {

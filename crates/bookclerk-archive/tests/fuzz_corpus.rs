@@ -1,5 +1,5 @@
-//! Replays the checked-in `archive_extract` and `archive_report` fuzz
-//! corpora in PR CI (no libFuzzer required), so an archive that once broke
+//! Replays the checked-in `archive_extract`, `archive_report` and
+//! `native_backup` fuzz corpora in PR CI (no libFuzzer required), so an archive that once broke
 //! the walk, or a worker report that once fooled the host, stays handled
 //! (`docs/adr/untrusted-input-fuzzing.md`).
 //!
@@ -14,6 +14,9 @@ use bookclerk_archive::fixtures::{gzip, tar_of, tar_with_lying_size, zip_of, Tar
 
 #[path = "../../../fuzz/oracles/archive_extract.rs"]
 mod archive_extract_oracle;
+
+#[path = "../../../fuzz/oracles/native_backup.rs"]
+mod native_backup_oracle;
 
 #[path = "../../../fuzz/oracles/archive_report.rs"]
 mod archive_report_oracle;
@@ -141,6 +144,59 @@ fn extract_seeds() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+/// The generated `native_backup` seeds, as the tar inside a backup: a good
+/// one, and ones with a name, a type or a structure an import must refuse.
+/// `whole.tar.gz` is the good one as an export writes it.
+fn backup_seeds() -> Vec<(&'static str, Vec<u8>)> {
+    let good = [
+        TarEntry::File("manifest.json", br#"{"format_version":1}"#),
+        TarEntry::File("config.toml", b"[database]\n"),
+        TarEntry::File("library.db", b"SQLite format 3"),
+        TarEntry::File("plugins/echo/plugin.toml", b"id = \"echo\"\n"),
+        TarEntry::Dir("cache/"),
+        TarEntry::File("cache/covers/a.jpg", b"cover"),
+        TarEntry::File("plugin-databases/echo/NOTES.db-wal", b"wal"),
+    ];
+    let after = |last: TarEntry<'_>| tar_of(&[good[1], last]);
+    let whole = tar_of(&good);
+    let mut long_name = tar_of(&[TarEntry::File("././@LongLink", &[b'a'; 300]), good[1]]);
+    // A GNU long-name record is an entry of type `L`; the checksum grows by
+    // as much as the type byte did.
+    let sum: u32 = {
+        long_name[156] = b'L';
+        long_name[148..156].fill(b' ');
+        long_name[..512].iter().map(|byte| u32::from(*byte)).sum()
+    };
+    long_name[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    vec![
+        ("good.tar", whole.clone()),
+        ("whole.tar.gz", gzip(&whole)),
+        ("master_key.tar", after(TarEntry::File("master.key", b"k"))),
+        (
+            "program.tar",
+            after(TarEntry::File("plugins/a/guest", b"x")),
+        ),
+        ("escape.tar", after(TarEntry::File("../config.toml", b"x"))),
+        (
+            "link.tar",
+            after(TarEntry::Symlink("cache/l", "/etc/passwd")),
+        ),
+        (
+            "hard_link.tar",
+            after(TarEntry::HardLink("cache/l", "library.db")),
+        ),
+        (
+            "case.tar",
+            tar_of(&[
+                TarEntry::File("cache/a", b"1"),
+                TarEntry::File("cache/A", b"2"),
+            ]),
+        ),
+        ("long_name.tar", long_name),
+        ("cut.tar", whole[..1300].to_vec()),
+    ]
+}
+
 /// The generated `archive_report` seeds: a good report and reports that
 /// lie about paths, sizes, totals and clashes.
 fn report_seeds() -> Vec<(&'static str, Vec<u8>)> {
@@ -218,4 +274,21 @@ fn seeds_reach_the_refusals_they_were_built_for() {
     let lying = walk("lying_size.tar.gz");
     assert_eq!(lying.stopped, Some(StopReason::TotalExceeded));
     assert!(lying.written.is_empty(), "{:?}", lying.written);
+}
+
+#[test]
+fn fuzz_corpus_native_backup_holds_invariants() {
+    // Here, so that no replay reads a seed while it is written anew.
+    for (name, bytes) in backup_seeds() {
+        seed("native_backup", name, &bytes);
+    }
+    for path in corpus_files("native_backup") {
+        let restored = native_backup_oracle::check(&std::fs::read(&path).expect("read"));
+        let name = path.file_name().expect("name").to_string_lossy();
+        if name.starts_with("good") {
+            assert_eq!(restored.expect("accepted").len(), 6);
+        } else {
+            assert_eq!(restored, None, "{name}");
+        }
+    }
 }

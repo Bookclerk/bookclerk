@@ -1909,7 +1909,13 @@ go back to that library under the job's lease instead, and are never
 stored on the member's computer.
 
 The host registers the renewed values for log redaction as it receives
-them. A plugin should still never log them.
+them. A plugin should still never log them. In credentials that are a JSON
+object, every string under a name that says it is a secret, such as `token`,
+`password` or `api_key`, is registered. Under any other name a string is
+registered unless it is plainly words, an e-mail address or a link, and never
+under a name that describes the account or the store, such as `email`,
+`username`, `region`, `url` or `expires_at`. Name a secret as one. A setting
+the manifest declares secret is registered whole, whatever it holds.
 
 Implement **`refreshCredentials`** when the store's sign-in expires, and
 above all when each renewal replaces the refresh token: two calls that

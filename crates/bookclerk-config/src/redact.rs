@@ -4,212 +4,24 @@
 //! not configurable — secrets must never leave the process in cleartext logs.
 //!
 //! Strategy (strongest first):
-//! 1. **Exact values** registered from config/env/auth (passwords, OAuth tokens, AWS keys)
+//! 1. **Exact values** in the [`crate::secret_registry`]: configuration and
+//!    process credentials, everything the host seals or unseals, and what
+//!    people type while it is in use, in their common encodings too
 //! 2. Sensitive **field-name** denylist
-//! 3. **Pattern** matching for shapes we know even when not yet registered
+//! 3. **Pattern** matching for shapes we know even when not yet registered,
+//!    such as `Basic` and `Bearer` credentials and the user name and password
+//!    in a URL
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::sync::{Mutex, OnceLock};
 
 use regex::Regex;
 use tracing::field::{Field, Visit};
 
+use crate::secret_registry::{register_secret, secret_ranges};
+
 /// Replacement token used wherever a secret or sensitive value is scrubbed.
 pub const REDACTED: &str = "[REDACTED]";
-
-/// Minimum length for exact-value registration (avoids wiping short common strings).
-const MIN_SECRET_LEN: usize = 6;
-
-/// Process-wide set of registered secret strings (and encoded variants).
-fn exact_secrets() -> &'static Mutex<BTreeSet<String>> {
-    static CELL: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
-    CELL.get_or_init(|| Mutex::new(BTreeSet::new()))
-}
-
-/// Register a known secret so it is always scrubbed from logs and diagnostics.
-///
-/// Call this whenever a passphrase, OAuth token, AWS key, etc. enters process
-/// memory. Values shorter than 6 characters are ignored.
-///
-/// Also registers common encodings (percent-encoding, `+` for spaces) so a secret
-/// cannot slip through via URL/query embedding.
-pub fn register_secret(value: impl AsRef<str>) {
-    let trimmed = value.as_ref().trim();
-    if trimmed.len() < MIN_SECRET_LEN {
-        return;
-    }
-    let Ok(mut guard) = exact_secrets().lock() else {
-        return;
-    };
-    insert_secret_variants(&mut guard, trimmed);
-}
-
-/// Registers one secret value given as bytes, when it is UTF-8 text.
-///
-/// A JSON credential (a token bundle) also registers each string inside
-/// it, at any depth, since a log quotes the token field rather than the
-/// whole document. Bytes that are not UTF-8 register nothing: the text
-/// scrubber can never see them in a log line.
-pub fn register_secret_bytes(value: &[u8]) {
-    let Ok(text) = std::str::from_utf8(value) else {
-        return;
-    };
-    register_secret(text);
-    if let Ok(document) = serde_json::from_str::<serde_json::Value>(text) {
-        register_json_strings(&document);
-    }
-}
-
-/// Registers every string in `value`, at any depth.
-fn register_json_strings(value: &serde_json::Value) {
-    match value {
-        serde_json::Value::String(text) => register_secret(text),
-        serde_json::Value::Array(items) => items.iter().for_each(register_json_strings),
-        serde_json::Value::Object(fields) => fields.values().for_each(register_json_strings),
-        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {}
-    }
-}
-
-/// Forget a secret [`register_secret`] registered, with its encoded forms,
-/// once nothing in the process holds it any more (a short-lived bearer
-/// token whose holder was dropped), so per-request credentials do not pile
-/// up in the registry every log line is checked against. Lines captured
-/// while it was registered were scrubbed then. Only for values unique to
-/// one holder: the registry keeps no count, so a value two holders share
-/// would stop being scrubbed for both.
-pub fn unregister_secret(value: impl AsRef<str>) {
-    let trimmed = value.as_ref().trim();
-    if trimmed.len() < MIN_SECRET_LEN {
-        return;
-    }
-    let mut variants = BTreeSet::new();
-    insert_secret_variants(&mut variants, trimmed);
-    let Ok(mut guard) = exact_secrets().lock() else {
-        return;
-    };
-    guard.retain(|secret| !variants.contains(secret));
-}
-
-/// Secrets scrubbed only while someone holds them ([`hold_secret`]), encoded
-/// variants included, with how many holders each has.
-fn held_secrets() -> &'static Mutex<BTreeMap<String, usize>> {
-    static CELL: OnceLock<Mutex<BTreeMap<String, usize>>> = OnceLock::new();
-    CELL.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
-
-/// A secret that is scrubbed from logs and diagnostics until this is
-/// dropped; made by [`hold_secret`].
-#[must_use = "the secret is scrubbed only while this is held"]
-pub struct HeldSecret {
-    /// The value and its encoded forms; empty for one too short to scrub.
-    variants: BTreeSet<String>,
-}
-
-impl fmt::Debug for HeldSecret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("HeldSecret(..)")
-    }
-}
-
-impl Drop for HeldSecret {
-    fn drop(&mut self) {
-        let Ok(mut held) = held_secrets().lock() else {
-            return;
-        };
-        for variant in &self.variants {
-            if let Some(holders) = held.get_mut(variant) {
-                *holders = holders.saturating_sub(1);
-                if *holders == 0 {
-                    held.remove(variant);
-                }
-            }
-        }
-    }
-}
-
-/// Scrubs `value` like [`register_secret`], but only until the answer is
-/// dropped. For a value that anyone can send, such as the password of a
-/// sign-in attempt: registered for good, those would pile up, and a stranger
-/// could choose words to blank out of the logs. Holders are counted, and a
-/// value that is also registered stays so.
-///
-/// # Arguments
-///
-/// * `value` - The secret. Fewer than 6 characters are not scrubbed.
-pub fn hold_secret(value: impl AsRef<str>) -> HeldSecret {
-    let trimmed = value.as_ref().trim();
-    let mut variants = BTreeSet::new();
-    if trimmed.len() >= MIN_SECRET_LEN {
-        insert_secret_variants(&mut variants, trimmed);
-    }
-    if let Ok(mut held) = held_secrets().lock() {
-        for variant in &variants {
-            *held.entry(variant.clone()).or_default() += 1;
-        }
-    }
-    HeldSecret { variants }
-}
-
-/// Inserts `raw` plus percent-encoded and `+`-for-space forms into the set.
-fn insert_secret_variants(guard: &mut BTreeSet<String>, raw: &str) {
-    guard.insert(raw.to_string());
-    // Percent-encode (keep unreserved chars) — catches query-string embedding.
-    let pct = percent_encode_minimal(raw);
-    if pct.len() >= MIN_SECRET_LEN && pct != raw {
-        guard.insert(pct);
-    }
-    // Form-encoding often uses + for spaces.
-    if raw.contains(' ') {
-        let plus = raw.replace(' ', "+");
-        if plus.len() >= MIN_SECRET_LEN {
-            guard.insert(plus.clone());
-            let pct_plus = percent_encode_minimal(&plus);
-            if pct_plus.len() >= MIN_SECRET_LEN {
-                guard.insert(pct_plus);
-            }
-        }
-    }
-}
-
-/// Percent-encodes bytes that are not RFC 3986 unreserved (query-safe form).
-fn percent_encode_minimal(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() * 2);
-    for b in input.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char);
-            }
-            _ => {
-                let _ = write!(out, "%{b:02X}");
-            }
-        }
-    }
-    out
-}
-
-/// True if `haystack` still contains any registered exact secret (post-redaction check).
-#[must_use]
-pub fn contains_registered_secret(haystack: &str) -> bool {
-    let registered = exact_secrets()
-        .lock()
-        .is_ok_and(|secrets| secrets.iter().any(|s| haystack.contains(s.as_str())));
-    registered
-        || held_secrets()
-            .lock()
-            .is_ok_and(|secrets| secrets.keys().any(|s| haystack.contains(s.as_str())))
-}
-
-/// Register several secrets at once.
-pub fn register_secrets<I, S>(values: I)
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    for v in values {
-        register_secret(v);
-    }
-}
 
 /// Register secrets commonly present in the process environment / config.
 ///
@@ -234,14 +46,6 @@ pub fn register_secrets_from_env() {
     }
 }
 
-/// Test helper: clear the exact-secret registry.
-#[cfg(test)]
-pub fn clear_registered_secrets() {
-    if let Ok(mut guard) = exact_secrets().lock() {
-        guard.clear();
-    }
-}
-
 /// Serialize tests that mutate the process-wide exact-secret registry.
 ///
 /// Registration is global so parallel tests that `clear`/`register` can race;
@@ -254,25 +58,16 @@ pub fn secrets_registry_test_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Replaces registered secrets with [`REDACTED`], longest match first.
+/// Replaces every range a registered secret covers with [`REDACTED`].
 fn redact_exact_values(input: &str) -> String {
-    // Always locked in this order.
-    let registered = exact_secrets().lock().ok();
-    let held = held_secrets().lock().ok();
-    // Longest first so a token that is a prefix of another still fully redacts.
-    let mut secrets: Vec<&str> = registered
-        .iter()
-        .flat_map(|secrets| secrets.iter())
-        .chain(held.iter().flat_map(|secrets| secrets.keys()))
-        .map(String::as_str)
-        .collect();
-    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    let mut out = input.to_string();
-    for secret in secrets {
-        if out.contains(secret) {
-            out = out.replace(secret, REDACTED);
-        }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = 0;
+    for range in secret_ranges(input) {
+        out.push_str(&input[rest..range.start]);
+        out.push_str(REDACTED);
+        rest = range.end;
     }
+    out.push_str(&input[rest..]);
     out
 }
 
@@ -373,7 +168,77 @@ pub fn redact_str(input: &str) -> String {
     for re in secret_patterns() {
         out = re.replace_all(&out, REDACTED).into_owned();
     }
-    out
+    redact_url_userinfo(&redact_basic_credentials(&out))
+}
+
+/// Replaces the credential after `Basic`, when it looks like base64 rather
+/// than a word: it holds a digit, an uppercase letter or padding. `Basic
+/// settings` stays readable, except in an `Authorization` header.
+///
+/// # Panics
+///
+/// If the compiled regex is invalid (static pattern).
+fn redact_basic_credentials(input: &str) -> String {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r#"(?i)\b((Authorization["']?\s*[:=]\s*["']?)?Basic(?:\s|%20|\+)+)([A-Za-z0-9+/_\-]{4,}(?:=|%3D){0,2})"#)
+            .expect("basic credential regex")
+    });
+    re.replace_all(input, |caps: &regex::Captures| {
+        let encoded = caps.get(2).is_some()
+            || caps[3].contains(|c: char| c.is_ascii_digit() || c.is_ascii_uppercase() || c == '=');
+        if encoded {
+            format!("{}{REDACTED}", &caps[1])
+        } else {
+            caps[0].to_owned()
+        }
+    })
+    .into_owned()
+}
+
+/// Replaces the user name and password in every `scheme://user:password@host`,
+/// and keeps the scheme and the host: a driver's error quotes the connection
+/// URL, often rewritten so that no registered value matches it. With a
+/// password in it, everything up to the last `@` goes, since people don't
+/// escape the `/`, `?`, `#` or `@` in one.
+///
+/// `name:1234/text@` is a password with a `/` in it or a port and a path. On
+/// a web address it is read as the path, where an `@` is common; anywhere
+/// else, such as on a database or a queue, as the password.
+///
+/// # Panics
+///
+/// If the compiled regex is invalid (static pattern).
+fn redact_url_userinfo(input: &str) -> String {
+    static WITH_PASSWORD: OnceLock<Regex> = OnceLock::new();
+    static RE: OnceLock<Regex> = OnceLock::new();
+    if !input.contains("://") {
+        return input.to_owned();
+    }
+    let with_password = WITH_PASSWORD.get_or_init(|| {
+        Regex::new(r##"(?i)\b([a-z][a-z0-9+.\-]*://)([^\s/?#"<>:@]*:[^\s"<>]*)@"##)
+            .expect("URL password regex")
+    });
+    let input = with_password.replace_all(input, |caps: &regex::Captures| {
+        let is_web = ["http://", "https://", "ws://", "wss://"]
+            .iter()
+            .any(|scheme| caps[1].eq_ignore_ascii_case(scheme));
+        // An `@` after a `?` or a `#` is part of a query, as in
+        // `postgres://host:5432/db?application_name=a@b`.
+        let may_be_path = is_web || caps[2].contains(['?', '#', '[']);
+        if !may_be_path || crate::secret_registry::userinfo_password(&caps[2]).is_some() {
+            format!("{}{REDACTED}@", &caps[1])
+        } else {
+            caps[0].to_owned()
+        }
+    });
+    let re = RE.get_or_init(|| {
+        Regex::new(r##"(?i)\b([a-z][a-z0-9+.\-]*://)[^\s/?#"<>]*@"##).expect("URL userinfo regex")
+    });
+    re.replace_all(&input, |caps: &regex::Captures| {
+        format!("{}{REDACTED}@", &caps[1])
+    })
+    .into_owned()
 }
 
 /// Redact a field value: sensitive names are fully replaced; others are scrubbed.
@@ -724,6 +589,7 @@ impl<W: std::io::Write> Drop for RedactingWriter<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::secret_registry::{clear_registered_secrets, contains_registered_secret};
 
     #[test]
     fn sensitive_field_names() {
@@ -747,29 +613,6 @@ mod tests {
         let out = redact_str("using super-unique-passphrase-xyz for auth");
         assert!(!out.contains("super-unique-passphrase-xyz"));
         assert!(out.contains(REDACTED));
-        clear_registered_secrets();
-    }
-
-    #[test]
-    fn a_held_secret_is_redacted_until_its_last_holder_drops_it() {
-        let _lock = secrets_registry_test_lock();
-        clear_registered_secrets();
-        let line = "refused: p@ss word/leak and p%40ss%20word%2Fleak";
-        let clean = format!("refused: {REDACTED} and {REDACTED}");
-        let one = hold_secret("p@ss word/leak");
-        let other = hold_secret("p@ss word/leak");
-        assert_eq!(redact_str(line), clean);
-        assert!(contains_registered_secret(line));
-        drop(one);
-        assert_eq!(redact_str(line), clean);
-        drop(other);
-        assert_eq!(redact_str(line), line);
-        assert!(!contains_registered_secret(line));
-
-        // Letting go of a value does not forget one that is registered.
-        register_secret("p@ss word/leak");
-        drop(hold_secret("p@ss word/leak"));
-        assert_eq!(redact_str(line), clean);
         clear_registered_secrets();
     }
 
@@ -882,6 +725,51 @@ mod tests {
         let out = redact_str(s);
         assert!(!out.contains("eyJhbGciOiJIUzI1NiJ9"));
         assert!(!out.contains("AKIAIOSFODNN7EXAMPLE"));
+    }
+
+    #[test]
+    fn redacts_basic_credentials_but_not_the_word() {
+        let out = redact_str("Authorization: Basic dXNlcjpodW50ZXIy next=1");
+        assert_eq!(out, "Authorization: Basic [REDACTED] next=1");
+        // `j:j`, which encodes to nothing but lowercase letters.
+        assert_eq!(
+            redact_str(r#""proxy-authorization": "Basic ajpq""#),
+            r#""proxy-authorization": "Basic [REDACTED]""#
+        );
+        assert_eq!(redact_str("Basic settings saved"), "Basic settings saved");
+    }
+
+    #[test]
+    fn redacts_url_credentials_and_keeps_the_host() {
+        for (url, shown) in [
+            (
+                "postgres://book:s3cr3tpw@db.example:5432/x",
+                "postgres://[REDACTED]@db.example:5432/x",
+            ),
+            // No user name, no password, and an unescaped `@` in it.
+            ("redis://:pw@cache/0", "redis://[REDACTED]@cache/0"),
+            ("https://tok3n@host/", "https://[REDACTED]@host/"),
+            ("amqp://a:p@ss@host/", "amqp://[REDACTED]@host/"),
+            // Characters people should have escaped.
+            ("amqp://a:p/s?s#x@host/", "amqp://[REDACTED]@host/"),
+            ("amqp://a:p@s/s@host/", "amqp://[REDACTED]@host/"),
+            // It starts like a port, which a path would follow.
+            ("amqp://a:1234/secret@host/", "amqp://[REDACTED]@host/"),
+        ] {
+            assert_eq!(
+                redact_str(&format!("connect {url} failed")),
+                format!("connect {shown} failed")
+            );
+        }
+        // An address in the path or the query is not a credential.
+        for plain in [
+            "GET https://host:8080/a?mail=x@example.com",
+            "GET https://[::1]:8080/a?mail=x@example.com",
+            "GET https://registry:4873/@scope/package",
+            "open postgres://host:5432/db?application_name=a@b",
+        ] {
+            assert_eq!(redact_str(plain), plain);
+        }
     }
 
     #[test]

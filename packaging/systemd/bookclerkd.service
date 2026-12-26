@@ -26,9 +26,36 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-# Creates /var/lib/bookclerk for the service's user and lets it write there.
+# No capability, now or after a program with one is run.
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+# The kernel's settings, modules, log and clock, and this computer's name.
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+# No disks, no other hardware, and no other user's processes in /proc.
+PrivateDevices=true
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+# Left out on purpose:
+# - ProtectControlGroups: with Delegate=yes, each plugin session gets a cgroup
+#   of its own that holds it to its memory, CPU and process limits.
+# - MemoryDenyWriteExecute: workerd compiles JavaScript as it runs.
+# - RestrictNamespaces and SystemCallFilter: the plugin and media helpers set
+#   their own, stricter ones, and a filter here would have to allow for both.
+# - UMask=0077: books in a folder outside /var/lib/bookclerk are shared with
+#   media servers that run as other users. Bookclerk closes the files that
+#   hold secrets itself.
+# Creates /var/lib/bookclerk for the service's user, closed to every other,
+# and lets it write there.
 StateDirectory=bookclerk
-StateDirectoryMode=0750
+StateDirectoryMode=0700
 # Decrypt/encode/fixup/split are native Rust — no ffmpeg binary required.
 # Widevine L3 CDMs auto-provision (Android auth); optional BYO .wvd under Accounts/.
 # Auth password: LoadCredentialEncrypted=bookclerk-auth-password (read from
@@ -38,7 +65,6 @@ StateDirectoryMode=0750
 # instead (older systemd): pipe `bookclerk config master-key credential` into
 # `systemd-creds encrypt --name=bookclerk-master-key - <file>` and add:
 #LoadCredentialEncrypted=bookclerk-master-key
-# auth.allow_plaintext=true for unprotected tokens.
 
 [Install]
 WantedBy=multi-user.target

@@ -147,8 +147,8 @@ impl AccessCode {
     /// Registers both spellings of the code with log redaction, so it never
     /// shows in logs or in a later diagnostics report.
     fn register_redaction(&self) {
-        crate::redact::register_secret(&self.0);
-        crate::redact::register_secret(self.display());
+        crate::register_secret(&self.0);
+        crate::register_secret(self.display());
     }
 }
 

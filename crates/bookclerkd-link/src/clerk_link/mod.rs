@@ -555,7 +555,6 @@ impl ClerkReader {
         let Some((endpoint, card, signed_in_at)) = self.dial_target().await? else {
             return Ok(SessionEnd::Inactive);
         };
-        bookclerk_config::register_secret(card.expose());
         let socket = tokio::select! {
             socket = endpoint.connect_clerk_socket(card.expose()) => socket,
             _ = shutdown.changed() => return Ok(SessionEnd::Shutdown),

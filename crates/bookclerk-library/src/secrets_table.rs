@@ -277,7 +277,7 @@ pub async fn delete_secrets_for_account(
         .exec(db)
         .await
         .map_err(LibraryError::Orm)?;
-    cache_invalidate_account(account_id);
+    forget_deleted_account(provider, secret_account_type::INTEGRATION, account_id);
     Ok(())
 }
 
@@ -294,10 +294,21 @@ pub async fn delete_secret(
     account_id: Option<&str>,
     name: &str,
 ) -> Result<()> {
-    delete_secret_on(db, kind, provider, account_type, account_id, name).await
+    delete_secret_on(db, kind, provider, account_type, account_id, name).await?;
+    forget_deleted_key(&cache_key_parts(
+        kind,
+        provider,
+        account_type,
+        account_id,
+        name,
+    ));
+    Ok(())
 }
 
 /// Delete a secret by composite key on an open connection or transaction.
+///
+/// Log redaction keeps the value: the transaction may still roll back and
+/// leave the row in place.
 ///
 /// # Errors
 ///
@@ -638,6 +649,35 @@ mod tests {
         .await
         .unwrap();
         assert!(result.is_none());
+    }
+
+    /// A delete that may still roll back keeps the value redacted; one that is
+    /// final lets it go.
+    #[tokio::test]
+    async fn only_a_final_delete_ends_redaction() {
+        const SECRET: &str = "rollback-secret-4c81";
+        let _dek = setup_dek().await;
+        let db = bookclerk_plugin_database_sqlite::open_memory()
+            .await
+            .unwrap();
+        let (kind, owner) = (secret_kind::S3, secret_account_type::OPERATOR);
+        let rec =
+            build_sealed_record(SECRET.as_bytes(), kind, "s3", owner, "rollback", "key").unwrap();
+        upsert_secret(&db, &rec).await.unwrap();
+        let is_kept = || {
+            // Ends the hour a value lingers after its row is gone.
+            bookclerk_config::unregister_secret(SECRET);
+            bookclerk_config::contains_registered_secret(SECRET)
+        };
+
+        delete_secret_on(&db, kind, Some("s3"), owner, Some("rollback"), "key")
+            .await
+            .unwrap();
+        assert!(is_kept());
+        delete_secret(&db, kind, Some("s3"), owner, Some("rollback"), "key")
+            .await
+            .unwrap();
+        assert!(!is_kept());
     }
 
     #[tokio::test]

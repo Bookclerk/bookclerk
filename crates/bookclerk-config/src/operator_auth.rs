@@ -5,7 +5,7 @@
 //! `BOOKCLERK_OPERATOR_TOKEN` env override.
 
 use crate::error::{ConfigError, Result};
-use crate::redact::register_secret;
+use crate::register_secret;
 
 /// How an operator token was resolved from env (config-layer only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -10,6 +10,10 @@ pub enum MigrateError {
     #[error("source classic Libation Files not found or incomplete: {0}")]
     Source(String),
 
+    /// A native backup is damaged, or holds something a backup may not.
+    #[error("can't import this backup: {0}")]
+    Backup(#[from] bookclerk_archive::BackupError),
+
     /// Failure while importing or exporting settings.
     #[error("settings import error: {0}")]
     Settings(String),

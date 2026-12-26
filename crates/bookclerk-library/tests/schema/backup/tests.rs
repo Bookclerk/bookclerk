@@ -2325,6 +2325,39 @@ fn extract_creates_parents_for_nested_members_without_directory_entries() {
     assert!(out.join("manifests/rp.json").is_file());
 }
 
+/// The archive says 0644; the copy of the library it holds is private anyway.
+#[cfg(unix)]
+#[test]
+fn extracted_and_stored_objects_are_private() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("point.tar.gz");
+    {
+        let file = std::fs::File::create(&archive).unwrap();
+        let enc = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut builder = tar::Builder::new(enc);
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_size(4);
+        header.set_mode(0o644);
+        builder
+            .append_data(&mut header, "objects/ab/cdef", b"data".as_slice())
+            .unwrap();
+        builder.finish().unwrap();
+    }
+    let out = dir.path().join("out");
+    extract_backup_archive(&archive, &out).unwrap();
+    assert_eq!(mode(&out), 0o700);
+    assert_eq!(mode(&out.join("objects/ab")), 0o700);
+    assert_eq!(mode(&out.join("objects/ab/cdef")), 0o600);
+
+    let files_dir = dir.path().join("files");
+    BackupRepository::open(&files_dir).unwrap();
+    assert_eq!(mode(&files_dir.join("backups")), 0o700);
+}
+
 #[test]
 fn extract_rejects_parent_dir() {
     let dir = tempfile::tempdir().unwrap();

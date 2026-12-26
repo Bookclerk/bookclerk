@@ -256,7 +256,7 @@ fn postgres_target(config: &Config) -> PluginResult<bookclerk_config::ConnectedP
             "the configured PostgreSQL connection could not be read: {err}"
         ))
     })?;
-    bookclerk_config::register_secret(url.as_str());
+    bookclerk_config::register_secret_url(url.as_str());
     // The guest that connects has no log of its own.
     if let Some(warning) = bookclerk_db_exec::pg_transport::PgTransport::from_url(&url)
         .ok()

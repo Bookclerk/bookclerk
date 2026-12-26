@@ -858,7 +858,7 @@ async fn sign_in_with_password(
         return Err(PortalError::bad("the password is too long"));
     }
     // Before anything that could quote it in a log or an error.
-    bookclerk_config::register_secret(&password);
+    let _typed = bookclerk_config::hold_secret(&password);
 
     let source_id = source.id();
     let plugin_key = source.plugin_key().to_string();
