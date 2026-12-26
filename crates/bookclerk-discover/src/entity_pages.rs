@@ -245,9 +245,8 @@ pub async fn store_product_card(
     match answer.await {
         Ok(Ok(Some(hit))) => {
             let listing = catalog_listing(store.plugin_key(), region, &hit, Utc::now());
-            let candidate = crate::candidates::hit_to_candidate(store.id(), hit);
             Some(StoreProduct {
-                card: listed_card(candidate, region),
+                card: catalog_hit_card(store.id(), hit, region),
                 listing,
             })
         }
@@ -261,6 +260,26 @@ pub async fn store_product_card(
             None
         }
     }
+}
+
+/// The card of a product as its store described it.
+///
+/// # Arguments
+///
+/// * `store_id` - The storefront's id.
+/// * `hit` - The store's catalog record.
+/// * `region` - Marketplace the card's store link is for (`us`, `uk`, …).
+///
+/// # Returns
+///
+/// The card, with no score and no work id.
+#[must_use]
+pub fn catalog_hit_card(
+    store_id: &str,
+    hit: bookclerk_source::CatalogHit,
+    region: &str,
+) -> Recommendation {
+    listed_card(crate::candidates::hit_to_candidate(store_id, hit), region)
 }
 
 /// What the books a patron is missing from a series cost together.

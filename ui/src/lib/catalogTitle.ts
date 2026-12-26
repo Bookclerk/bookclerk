@@ -342,6 +342,8 @@ export function storeLabel(source: string): string {
       return "Chirp";
     case "graphicaudio":
       return "GraphicAudio";
+    case "librivox":
+      return "LibriVox";
     default:
       return store;
   }
