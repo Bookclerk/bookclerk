@@ -202,14 +202,43 @@ All values are percentages. Each run is scored once, after its last epoch.
 - **What got worse:** finding the same book by its title in another language
   (77.6 to 82.6 for stock, 64.6 to 74.2 for the Qwen3 4B and paired runs), and
   matching a book's English and Spanish introductions (98.4 to 86.9 and 91.5).
-  The paired teacher loses least of the Qwen3 4B runs. Candidate fix, not
-  tried: a term that keeps translated titles together.
+  The paired teacher loses least of the Qwen3 4B runs. See the next section
+  for the remedies.
 - Vectors cut to 128 numbers lose at most 1.1 points after training; stock
   loses 3.9.
 - Books and training steps grow together here, so "more books" also means
   "more steps".
 - The two Wikidata-genre runs ran out of memory and are queued again. Only
   1,758 of the 300,000 books have such genres.
+
+## Keeping other languages
+
+Training on mostly English books costs the student cross-language matching.
+Three remedies were tried on 100,000 books with both teachers (`screen.sh`):
+
+- **anchor**: stay close to stock Bekko on general text in many languages;
+- **pairs**: the same work's title or description in two languages, from the
+  catalog, pulled together (`pairs.py`; test works left out);
+- **balance**: at most about half of each batch in English.
+
+| Run | same-genre, five-book | one book | titles en→de, es, fr | Wikipedia en, es, fr, de | en→de, en→es | same work en→es |
+| --- | --- | --- | --- | --- | --- | --- |
+| stock Bekko | 43.1 | 30.3 | 77.6, 82.6, 78.5 | 30.2, 25.0, 20.8, 19.5 | 21.6, 27.5 | 98.4 |
+| no remedy | 55.4 | 42.0 | 68.9, 72.9, 70.8 | 53.8, 43.1, 43.3, 33.1 | 39.8, 48.8 | 91.5 |
+| anchor 1 | 57.6 | 42.6 | 70.7, 77.0, 71.3 | 52.2, 42.9, 43.3, 32.7 | 40.2, 49.1 | 92.3 |
+| anchor 3 | 57.4 | 42.5 | 72.8, 77.0, 72.2 | 52.4, 43.4, 43.3, 33.1 | 40.2, 48.8 | 93.0 |
+| anchor 10 | 56.5 | 42.3 | 72.8, 77.9, 74.4 | 52.7, 43.5, 42.4, 33.7 | 40.5, 49.0 | 93.5 |
+| pairs 0.3 | 56.2 | 42.4 | 76.7, 82.6, 77.4 | 53.2, 41.9, 42.4, 32.1 | 40.8, 48.0 | 92.5 |
+| pairs 1 | 56.5 | 42.3 | 77.0, 84.3, 77.1 | 53.0, 41.7, 42.9, 32.7 | 41.0, 48.1 | 92.7 |
+| balance | 56.7 | 42.6 | 71.3, 73.3, 70.8 | 52.7, 41.7, 41.6, 32.0 | 38.8, 48.3 | 92.1 |
+| 300,000 books, no remedy | 57.0 | 42.7 | 69.5, 74.2, 69.9 | 53.8, 45.2, 43.8, 33.4 | 41.2, 50.7 | 91.5 |
+| 300,000 books, pairs 1 | 56.8 | 42.6 | 75.5, 83.4, 76.0 | 54.0, 43.6, 44.8, 34.6 | 41.8, 49.2 | 93.8 |
+
+Two seeds of one setting differed by 1.6 points on the five-book test, so
+the genre differences between remedies are noise. Pairs bring titles back to
+about 2.5 points of stock Bekko or better for no measurable loss of genre.
+Matching the introduction of the same work across languages stays about 5
+points under stock.
 
 ## Full text, on Project Gutenberg books
 
@@ -257,7 +286,50 @@ large-v3-turbo. The text stays on the machine that makes it. If the tests show
 that it helps the model, it joins the training corpus in the owner's dedicated
 private bucket (owner's decision, 25 December); it is never distributed.
 
-- Reading only the exact bytes of each window took 34 MB and 19 downloads a
-  book (6 books); letting ffmpeg seek through the file took 168 MB and 40.
-- 129 books an hour on an RTX 4060 with the seeking version (9 books).
-- One file in the library is cut off and cannot be sampled.
+- 545 of 546 books done; one file is cut off and cannot be sampled. 8,709
+  windows, at 139 books an hour on an RTX 4060 with the exact-bytes reader.
+- 20.6 GB read in all, early tests included; about 30 MB and 18 downloads a
+  book.
+- Whisper got the title, authors, series and narrators as a hint. Windows with
+  few words, hint text or long repeats were transcribed again without hints
+  (68 of 8,709): 27 got better text, 41 stayed. One of 11 dropped windows came
+  back.
+
+## The owner's library as a test
+
+545 books, 419 with a fine tag (a tag on at most 15% of the books), 390 in a
+series with another book. Genre: the share of the 10 nearest books by other
+authors that share a fine tag (chance 7.4). Series: how often the nearest book
+is of the same series. Own book: how often a description's nearest content
+vector (the mean of the book's passage vectors) is its own book. Brackets are
+95% intervals over books.
+
+| Model, 300,000 books | genre | series, nearest | own book |
+| --- | --- | --- | --- |
+| stock Bekko | 28.4 (26.2 to 30.7) | 95.4 (93.1 to 97.2) | 49.2 |
+| Harrier 270m student | 34.4 | 79.7 | 23.1 |
+| Harrier 0.6b student | 35.4 | 82.1 | 33.2 |
+| Qwen3 4B student | 37.2 | 79.5 | 16.0 |
+| both teachers | 36.8 | 80.3 | 23.3 |
+| both teachers, pairs 1 | 36.4 | 82.8 | |
+| Harrier 0.6b, the teacher | 37.3 | 95.9 | 51.6 |
+| Qwen3 4B, the teacher | 39.1 (36.4 to 41.9) | 89.5 | |
+
+Every student gains 6 to 9 points of genre over stock (intervals clear of
+zero) and loses 13 to 16 points of series and half or more of its ability to
+match a description to its own text. The teachers do not have that loss, so it
+comes from the training. The likely cause: a random batch almost never holds two
+books of one series, so nothing teaches the student to keep them together. Two
+remedies are being tried: batches with groups of books by one author, and an
+anchor to stock Bekko on the book texts themselves (`screen2.sh`).
+
+Teachers with and without eight passages of 500 characters:
+
+| Teacher | description | description and passages | passages only |
+| --- | --- | --- | --- |
+| Harrier 0.6b, genre | 37.3 | 36.8 (-1.6 to +0.8) | 30.2 |
+| Qwen3 4B, genre | 39.1 | 36.9 (-3.6 to -0.8) | 33.2 |
+| both, genre | 40.1 | 37.9 (-3.6 to -0.9) | 34.2 |
+| both, series | 95.6 | 97.4 | 85.6 |
+
+Passages do not help genre here; for Qwen3 4B they cost a little.
