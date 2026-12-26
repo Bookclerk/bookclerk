@@ -205,7 +205,8 @@ Some boundaries need more than a cell:
   JavaScript ([egress bridge User-Agent rule](#egress-bridge-user-agent-rule)).
 - **`abi_decode`** goes through `read_any_message`, and
   **`abi_roundtrip`** through `roundtrip_any_message`.
-- **`guest_sql_authz`** lowers each policy as the SQLite adapter lowers it.
+- **`guest_sql_authz`** lowers each policy as the SQLite and the PostgreSQL
+  adapter lower it.
 - **`mux_peer`** covers `Open`, `Data`, `Close` and `Window` frames, their
   lengths and their ids.
 
@@ -1354,8 +1355,14 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   the policy, and SQLite compiles every admitted `CREATE` and `DROP`
   statement, except where the refusal depends on the tables that exist
   (a missing table, a name already taken) or on SQLite's own depth
-  limits. The shared oracle is `fuzz/oracles/guest_sql_authz.rs`,
-  replayed from `bookclerk-library`.
+  limits. The statement as the PostgreSQL adapter lowers it is also read
+  by PostgreSQL's own lexical rules (`fuzz/oracles/sql_words.rs`: escape and
+  dollar-quoted strings, nested comments, line ends): it may hold no word
+  that SQLite's rules don't find in the guest's text, apart from those the
+  lowering writes. The shared oracle is `fuzz/oracles/guest_sql_authz.rs`,
+  replayed from `bookclerk-library`. The `postgres` check also runs the
+  admitted seeds on a real server, under a role that holds only the
+  policy's grants.
 - **`mux_peer`**: the link settles within a bound once the peer's bytes
   end, delivers no more than the peer sent, accepts no more streams than
   the peer could open, and leaves no task behind. The shared oracle is
