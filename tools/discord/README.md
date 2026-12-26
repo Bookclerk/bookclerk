@@ -87,7 +87,8 @@ real WebSocket. They reach no other host.
 2. Create the D1 database, put its id in `wrangler.toml` and apply
    `migrations/`.
 3. Turn on both ways to install the application, to a server and to a
-   person's own account, and register `COMMANDS` (`commands.ts`) with
+   person's own account. The server install asks for View Channel, Send
+   Messages and Embed Links. Then register `COMMANDS` (`commands.ts`) with
    Discord's bulk overwrite call.
 4. Deploy, then set the interactions endpoint in Discord's developer portal
    to `/v1/interactions`. Discord checks it with good and bad signatures.

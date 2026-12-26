@@ -21,6 +21,8 @@ export type AsRead = { readonly type: string } & Readonly<Record<string, unknown
 
 /** The parsers of the hosted bot that the tests hold the plugin against. */
 interface BotParsers {
+  /** Where covers may come from. */
+  readonly COVER_HOSTS: readonly string[];
   /** Reads a message from a library. */
   readonly parseFrame: (text: string) => AsRead | undefined;
   /** Reads a registration. */
@@ -73,6 +75,10 @@ export class FakeSocket {
   readonly raw: string[] = [];
   /** The heartbeat the plugin asked for. */
   heartbeat: unknown;
+  /** The code the plugin closed it with. */
+  closed: number | undefined;
+  /** What the next `send` throws. */
+  broken: Error | undefined;
 
   /**
    * Takes a message as the bot would.
@@ -80,8 +86,21 @@ export class FakeSocket {
    * @param text - The message.
    */
   send(text: string): Promise<void> {
+    const { broken } = this;
+    this.broken = undefined;
+    if (broken !== undefined) return Promise.reject(broken);
     this.raw.push(text);
     this.sent.push(BOT.parseFrame(text));
+    return Promise.resolve();
+  }
+
+  /**
+   * Notes the close.
+   *
+   * @param code - The close code.
+   */
+  close(code: number): Promise<void> {
+    this.closed = code;
     return Promise.resolve();
   }
 

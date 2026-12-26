@@ -21,6 +21,16 @@ export const MAX_FRAME = 16 * 1024;
 /** Most books in one answer or post. */
 export const MAX_BOOKS = 10;
 
+/** The image servers the bot shows covers from; a test compares the lists. */
+export const COVER_HOSTS: readonly string[] = [
+  "assets.hardcover.app",
+  "covers.libro.fm",
+  "covers.openlibrary.org",
+  "img.chirpbooks.com",
+  "m.media-amazon.com",
+  "www.graphicaudio.net",
+];
+
 /** One book as the bot shows it. */
 export interface Book {
   /** The title. */
@@ -33,7 +43,7 @@ export interface Book {
   readonly series?: string;
   /** Running time in minutes. */
   readonly minutes?: number;
-  /** Public address of its cover. The bot shows only those of known stores. */
+  /** Address of its cover, on one of {@link COVER_HOSTS}. */
   readonly cover?: string;
 }
 

@@ -96,8 +96,15 @@ async function open(line, signIn) {
         protocols: [PROTOCOL],
         headers: { Authorization: `Bearer ${signIn.library}.${signIn.secret}` },
     });
-    await socket.setHeartbeat({ intervalMs: HEARTBEAT_MS, message: PING, acks: [PONG] });
-    await socket.send(write({ type: "hello", name: line.name }));
+    try {
+        await socket.setHeartbeat({ intervalMs: HEARTBEAT_MS, message: PING, acks: [PONG] });
+        await socket.send(write({ type: "hello", name: line.name }));
+    }
+    catch (error) {
+        // Without its heartbeat a dead connection would look open for good.
+        await socket.close(1011, "not set up");
+        throw error;
+    }
     return socket;
 }
 /**

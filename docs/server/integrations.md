@@ -289,7 +289,9 @@ Someone who uses two libraries links both and picks a default. To end a link, ch
 1. Open the plugin's page under **Settings → Plugins** and choose **Get a
    code** under **Connect to this library**.
 2. In the server's channel for new books, type `/pair` and the code. This
-   takes Discord's **Manage Server** permission.
+   takes Discord's **Manage Server** permission. The bot itself needs **View
+   Channel**, **Send Messages** and **Embed Links** in that channel. A library
+   can have up to 10 servers.
 3. To have new books posted there, turn on `post_new_books`:
 
    ```sh

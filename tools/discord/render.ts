@@ -294,6 +294,10 @@ export const TEXT = {
   tooManyTries: "Too many tries. Wait a minute, then try again.",
   serverOnly: "Use this in the server channel where new books should be posted.",
   managersOnly: "Only someone with the Manage Server permission can do that.",
+  cannotPost:
+    "I can't post new books in this channel. Give me View Channel, Send Messages and Embed Links here, then try again.",
+  tooManyServers:
+    "That library already posts in as many servers as the bot allows. Disconnect one first.",
   alreadyPaired: "This server is already paired with a library. Use `/unpair` first.",
   notPaired: "This server is not paired with a library.",
   unpaired: "This server is no longer paired. Nothing more will be posted here.",

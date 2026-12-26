@@ -248,7 +248,13 @@ describe("interaction", () => {
     // Bits 3 and 5, by division instead of a mask.
     const bits = BigInt(permissions);
     const canManage = (bits / 8n) % 2n === 1n || (bits / 32n) % 2n === 1n;
-    return { ...from, server: { guild, channel, canManage } };
+    const own = at(json, "app_permissions");
+    let canPost = false;
+    if (typeof own === "string" && own.length >= 1 && own.length <= 30 && !/[^0-9]/.test(own)) {
+      const has = (bit: bigint): boolean => (BigInt(own) / bit) % 2n === 1n;
+      canPost = has(8n) || (has(1024n) && has(2048n) && has(16384n));
+    }
+    return { ...from, server: { guild, channel, canManage, canPost } };
   }
 
   it("reads exactly who did what and where", () => {
@@ -258,6 +264,8 @@ describe("interaction", () => {
       '"guild_id":null,',
       '"global_name":"",',
       '"permissions":"8",',
+      '"app_permissions":"8",',
+      '"app_permissions":"3072",',
       '"name":"search",',
       "cancel",
       "pair:",

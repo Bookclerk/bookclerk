@@ -8,9 +8,9 @@ import { test, type TestContext } from "node:test";
 import { TEST_DATABASE_PROFILES } from "@bookclerk/plugin-sdk/testkit";
 import type { HostWebSocket } from "@bookclerk/plugin-sdk/workerd";
 import { BOT_HOST, sha256 } from "../src/connection.ts";
-import { MAX_BOOKS, PING, PONG, write } from "../src/frames.ts";
+import { COVER_HOSTS, MAX_BOOKS, PING, PONG, write } from "../src/frames.ts";
 import * as guest from "../src/guest.ts";
-import { GIVE_UP_MS, MAX_LOOKUPS } from "../src/posts.ts";
+import { describe, GIVE_UP_MS, MAX_LOOKUPS, MAX_SENDS } from "../src/posts.ts";
 import {
   book,
   BOT,
@@ -111,9 +111,31 @@ each("registers once, connects, and keeps its secret to itself", async (w) => {
 
   // After a restart of the bot it signs in again as the same library.
   w.sockets.length = 0;
-  await guest.onClose(w.state, w.ctx);
+  await guest.onClose(w.state, w.ctx, 1006);
   assert.equal(w.registrations.length, 1);
   assert.equal(w.opened.length, 2);
+
+  // Turned away: coming back at once would push another computer out.
+  w.sockets.length = 0;
+  await guest.onClose(w.state, w.ctx, 1008);
+  assert.equal(w.opened.length, 2);
+  await guest.onSchedule(w.state, w.ctx);
+  assert.equal(w.opened.length, 3);
+});
+
+each("does not keep a connection it could not set up", async (w, t) => {
+  t.mock.method(console, "warn", () => undefined);
+  const made = w.ctx.sockets.connect;
+  const sockets = {
+    ...w.ctx.sockets,
+    connect: async (...args: Parameters<typeof made>) => {
+      const socket = await made(...args);
+      socketOf(w).broken = new Error("gone");
+      return socket;
+    },
+  };
+  await guest.start(w.state, w.with({ sockets }));
+  assert.equal(socketOf(w).closed, 1011);
 });
 
 each("tries again later when the bot cannot be reached", async (w, t) => {
@@ -151,7 +173,7 @@ each("registers again when the bot has forgotten the library", async (w) => {
   await w.store.addServer(ID.guild);
   w.sockets.length = 0;
   w.refusals.push(new HostError("unavailable", "the server refused the socket with HTTP 401"));
-  await guest.onClose(w.state, w.ctx);
+  await guest.onClose(w.state, w.ctx, 1006);
   const after = await w.store.signIn();
   assert.notEqual(after?.library, before?.library);
   assert.notEqual(after?.secret, before?.secret);
@@ -204,16 +226,32 @@ each("links a person by the code they confirmed", async (w) => {
   await ask(w, { ...link, name: "\u200b" }, "q3");
   assert.equal((w.calls.at(-1)?.[1] as { label: string }).label, "Discord");
 
-  // Too late: the bot did not link them, so the library must not either.
+  // Too late: the bot did not link them, so the library must not either. A
+  // link from before stays, since the bot has it too.
+  await bot(w, { type: "late", nonce: "q3" });
   assert.ok(w.links.has(ID.user));
-  await bot(w, { type: "late", nonce: "q3" });
+  await bot(w, { type: "late", nonce: "q1" });
   assert.ok(!w.links.has(ID.user));
-  await bot(w, { type: "late", nonce: "q3" });
+  await bot(w, { type: "late", nonce: "q1" });
   assert.equal(w.calls.filter(([name]) => name === "unlink").length, 1);
 
   await ask(w, link, "q4");
   await bot(w, { type: "unlinked", user: ID.user });
   assert.ok(!w.links.has(ID.user));
+
+  // The connection broke before the bot heard of it.
+  socketOf(w).broken = new Error("closed");
+  await assert.rejects(ask(w, link, "q5"), /closed/);
+  assert.ok(!w.links.has(ID.user));
+
+  // Whom the host refuses now is linked anew, and stays.
+  const { patrons } = w.ctx;
+  const refusing = { ...patrons, linked: () => Promise.reject(new HostError("forbidden")) };
+  const frame = JSON.stringify({ type: "ask", nonce: "q6", user: ID.user, question: link });
+  const ctx = w.with({ patrons: refusing as unknown as NonNullable<guest.Context["patrons"]> });
+  await guest.onMessage(ctx, socketOf(w) as unknown as HostWebSocket, frame);
+  await bot(w, { type: "late", nonce: "q6" });
+  assert.ok(w.links.has(ID.user));
 });
 
 each("says why a code did not link", async (w) => {
@@ -257,6 +295,12 @@ each("connects and disconnects a server", async (w) => {
   await ask(w, pair, "q2");
   await bot(w, { type: "unpaired", guild: ID.guild });
   assert.deepEqual(await w.store.servers(), []);
+
+  // Moved to another channel, too late: the bot still has the old one.
+  await ask(w, pair, "q3");
+  await ask(w, pair, "q4");
+  await bot(w, { type: "late", nonce: "q4" });
+  assert.deepEqual(await w.store.servers(), [ID.guild]);
 });
 
 each("searches as the patron, and shows the first matches", async (w) => {
@@ -294,6 +338,25 @@ each("recommends each book once, from the first shelves that hold any", async (w
   assert.equal(titles.length, 10);
   assert.deepEqual(titles.slice(0, 4), ["Everywhere", "s1 1", "s2 1", "s2 2"]);
   assert.equal(new Set(titles).size, 10);
+
+  // A shelf that ended since is passed over, and what was found counts.
+  const shelves = (failing: string, error: Error): Partial<guest.Context> => {
+    const real = w.ctx.discover?.shelves;
+    assert.ok(real);
+    const get: typeof real.get = (params) =>
+      params.shelfId === failing ? Promise.reject(error) : real.get(params);
+    return { discover: { shelves: { list: (id) => real.list(id), get } } };
+  };
+  const recommended = async (change: Partial<guest.Context>): Promise<unknown> => {
+    const question = { kind: "recommend" };
+    const text = JSON.stringify({ type: "ask", nonce: "q", user: ID.user, question });
+    await guest.onMessage(w.with(change), socketOf(w) as unknown as HostWebSocket, text);
+    const { answer } = socketOf(w).sent.at(-1) as unknown as { answer: Record<string, unknown> };
+    return Array.isArray(answer["books"]) ? answer["books"].length : answer["reason"];
+  };
+  assert.equal(await recommended(shelves("s1", new HostError("not_found"))), 10);
+  assert.equal(await recommended(shelves("s2", new HostError("rate_limited"))), 2);
+  assert.equal(await recommended(shelves("s1", new HostError("rate_limited"))), "failed");
 });
 
 each("refuses what an administrator or the host does not allow", async (w) => {
@@ -447,6 +510,66 @@ each("keeps new books while the library cannot say what they are", async (w) => 
   await guest.onAcquired(w.ctx, { editionId: "e1" });
   await assert.rejects(guest.onSchedule(w.state, w.ctx), { code: "unavailable" });
   assert.deepEqual(await w.store.fresh(), ["e1"]);
+  // Discord does not lose the library over it.
+  w.sockets.length = 0;
+  await assert.rejects(guest.onSchedule(w.state, w.ctx), { code: "unavailable" });
+  assert.equal(w.sockets.length, 1);
+});
+
+each("looks at every new book, also after many that were posted before", async (w) => {
+  await guest.start(w.state, w.ctx);
+  await w.store.addServer(ID.guild);
+  const acquire = async (from: number, count: number): Promise<void> => {
+    for (let n = from; n < from + count; n++) {
+      w.books.set(`e${String(n)}`, book(n));
+      await guest.onAcquired(w.ctx, { editionId: `e${String(n)}` });
+    }
+  };
+  await acquire(100, MAX_LOOKUPS);
+  await guest.onSchedule(w.state, w.ctx);
+  const [first] = await w.store.posts(1);
+  await bot(w, { type: "done", id: first?.id });
+  const { length } = socketOf(w).sent;
+  await acquire(100, MAX_LOOKUPS);
+  await acquire(200, 1);
+  await guest.onSchedule(w.state, w.ctx);
+  assert.deepEqual(await w.store.fresh(), ["e200"]);
+  await guest.onSchedule(w.state, w.ctx);
+  const posts = socketOf(w).sent.slice(length) as unknown as { books: { title: string }[] }[];
+  assert.deepEqual(
+    posts.map((post) => post.books[0]?.title),
+    ["Book 200"],
+  );
+});
+
+test("sends no private cover address to the bot", () => {
+  assert.deepEqual(COVER_HOSTS, BOT.COVER_HOSTS);
+  const [edition] = book(1).editions;
+  assert.ok(edition);
+  for (const coverUrl of [
+    "https://media.home.example/a.jpg?token=abc",
+    "https://covers.libro.fm.home.example/a.jpg",
+    `https://covers.libro.fm/${"a".repeat(500)}`,
+  ])
+    assert.ok(!("cover" in describe(book(1, { editions: [{ ...edition, coverUrl }] }), "e1")));
+});
+
+each("lets a server that refuses its posts hold up no other", async (w) => {
+  await guest.start(w.state, w.ctx);
+  await w.store.queue(
+    [],
+    [],
+    Array.from({ length: MAX_SENDS + 1 }, (_, at) => ({
+      id: `p${String(at).padStart(2, "0")}`,
+      guild: at < MAX_SENDS ? ID.guild : "300000000000000002",
+      body: write({ type: "added", id: `p${String(at)}`, guild: ID.guild, books: [], more: 0 }),
+    })),
+    NOW,
+  );
+  await guest.onSchedule(w.state, w.ctx);
+  assert.equal(socketOf(w).raw.length, 2 + MAX_SENDS);
+  await guest.onSchedule(w.state, w.with({ now: () => NOW + 900_000 }));
+  assert.match(socketOf(w).raw[2 + MAX_SENDS] ?? "", new RegExp(`"p${String(MAX_SENDS)}"`));
 });
 
 each("gives a post up after a day", async (w) => {

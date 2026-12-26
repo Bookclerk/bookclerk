@@ -10,7 +10,7 @@
 import type { HostWebSocket, LibraryBinding, LibraryBooks } from "@bookclerk/plugin-sdk/workerd";
 import { codeOf, namesOf, titleOf } from "./answers.ts";
 import { sha256 } from "./connection.ts";
-import { MAX_BOOKS, write, type Book, type RequestRefusal } from "./frames.ts";
+import { COVER_HOSTS, MAX_BOOKS, write, type Book, type RequestRefusal } from "./frames.ts";
 import { oneLine } from "./settings.ts";
 import type { Post, Store } from "./store.ts";
 
@@ -39,6 +39,19 @@ const MAX_COVER = 500;
 const MAX_MINUTES = 100_000;
 
 /**
+ * Whether the bot would show a cover. No other address is sent to it: one
+ * from a private source can name a server or hold a token.
+ *
+ * @param cover - The address the host gave.
+ * @returns True for an address on one of {@link COVER_HOSTS}.
+ */
+function isShown(cover: string): boolean {
+  return (
+    cover.length <= MAX_COVER && COVER_HOSTS.some((host) => cover.startsWith(`https://${host}/`))
+  );
+}
+
+/**
  * A new book as the bot takes it.
  *
  * @param book - The book.
@@ -59,7 +72,7 @@ export function describe(book: LibraryBook, edition: string): Book {
     ...(narrators.length > 0 ? { narrators } : {}),
     ...(series === "" ? {} : { series }),
     ...(minutes !== undefined && minutes > 0 && minutes <= MAX_MINUTES ? { minutes } : {}),
-    ...(cover !== undefined && cover.length <= MAX_COVER ? { cover } : {}),
+    ...(cover !== undefined && isShown(cover) ? { cover } : {}),
   };
 }
 
@@ -85,6 +98,7 @@ export async function gather(
   }
   const works = new Set<string>();
   const books: Book[] = [];
+  // Only the first are looked up; whether the rest is new shows next time.
   const looked = editions.slice(0, MAX_LOOKUPS);
   for (const editionId of looked) {
     let book: LibraryBook;
@@ -109,7 +123,8 @@ export async function gather(
       posts.push({ id, guild, body: write({ type: "added", id, guild, books, more }) });
     }
   }
-  await store.queue(editions, [...works], posts, now);
+  // The rest is counted in a post, or waits for the next round without one.
+  await store.queue(posts.length > 0 ? editions : looked, [...works], posts, now);
 }
 
 /**
@@ -124,13 +139,21 @@ export async function tidy(store: Store, now: number): Promise<void> {
 }
 
 /**
- * Sends the posts the bot has not confirmed yet.
+ * Sends the posts the bot has not confirmed yet, those that wait longest
+ * for a try first, so that a server that refuses its posts holds up no other.
  *
  * @param store - The plugin's database.
  * @param socket - The connection to the bot.
+ * @param now - Unix milliseconds.
  */
-export async function send(store: Store, socket: HostWebSocket): Promise<void> {
-  for (const post of await store.posts(MAX_SENDS)) await socket.send(post.body);
+export async function send(store: Store, socket: HostWebSocket, now: number): Promise<void> {
+  const posts = await store.posts(MAX_SENDS);
+  if (posts.length === 0) return;
+  await store.tried(
+    posts.map((post) => post.id),
+    now,
+  );
+  for (const post of posts) await socket.send(post.body);
 }
 
 /**

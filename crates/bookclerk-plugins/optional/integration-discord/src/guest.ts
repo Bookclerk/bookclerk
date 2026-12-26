@@ -109,15 +109,21 @@ export async function start(state: GuestState, ctx: Context): Promise<void> {
   await socket?.send(write({ type: "hello", name: ctx.settings.libraryName }));
 }
 
+/** The close code with which the bot turns a connection away. */
+const TURNED_AWAY = 1008;
+
 /**
  * A socket closed: opens another at once, so that a restart of the bot goes
- * unnoticed.
+ * unnoticed. One the bot turned away, such as with too many computers
+ * connected, waits for the next round, or they would push each other out
+ * without end.
  *
  * @param state - The isolate's state.
  * @param ctx - The bindings.
+ * @param code - The close code.
  */
-export async function onClose(state: GuestState, ctx: Context): Promise<void> {
-  await tryConnection(state, ctx);
+export async function onClose(state: GuestState, ctx: Context, code: number): Promise<void> {
+  if (code !== TURNED_AWAY) await tryConnection(state, ctx);
 }
 
 /**
@@ -145,10 +151,14 @@ export async function onAcquired(ctx: Context, payload: unknown): Promise<void> 
 export async function onSchedule(state: GuestState, ctx: Context): Promise<void> {
   const store = new Store(ctx.db);
   await tidy(store, ctx.now());
-  if (ctx.settings.postNewBooks) await gather(store, ctx.library, ctx.now());
-  else await store.clearFresh();
-  const socket = await tryConnection(state, ctx);
-  if (socket !== undefined && ctx.settings.postNewBooks) await send(store, socket);
+  try {
+    if (ctx.settings.postNewBooks) await gather(store, ctx.library, ctx.now());
+    else await store.clearFresh();
+  } finally {
+    // Also when the books can't be read, or Discord would lose the library.
+    const socket = await tryConnection(state, ctx);
+    if (socket !== undefined && ctx.settings.postNewBooks) await send(store, socket, ctx.now());
+  }
 }
 
 /**
@@ -210,7 +220,13 @@ export async function onMessage(
       const desk = { patrons, library, discover, store, now: ctx.now() };
       const { nonce, user, question } = frame;
       const reply = await answer(desk, nonce, user, question);
-      await socket.send(write({ type: "answer", nonce, answer: reply }));
+      try {
+        await socket.send(write({ type: "answer", nonce, answer: reply }));
+      } catch (error) {
+        // The bot never heard of it, so it links nothing and says nothing.
+        await takeBack(ctx, nonce);
+        throw error;
+      }
       return;
     }
     case "unlinked":

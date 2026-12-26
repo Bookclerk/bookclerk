@@ -13,6 +13,9 @@ export const MAX_CODES = 100;
 /** Most libraries one person may link. */
 export const MAX_LINKS = 10;
 
+/** Most servers one library may post in, as many as it may post to a minute. */
+export const MAX_SERVERS = 10;
+
 /**
  * How long a link or a pairing waits while the library decides, in
  * milliseconds; longer than the library has to answer.
@@ -424,6 +427,20 @@ export class Routing {
       .bind(guild)
       .first<Pairing>();
     return row ?? undefined;
+  }
+
+  /**
+   * How many servers a library is paired with.
+   *
+   * @param library - Library id.
+   * @returns The count.
+   */
+  async serversOf(library: string): Promise<number> {
+    const count = await this.#db
+      .prepare("SELECT COUNT(*) AS n FROM pairings WHERE library_id = ?")
+      .bind(library)
+      .first<number>("n");
+    return count ?? 0;
   }
 
   /**

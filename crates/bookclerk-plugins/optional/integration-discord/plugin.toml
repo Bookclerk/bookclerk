@@ -104,6 +104,8 @@ supports_suspend = false
 
 [[queues.consumers]]
 queue = "link-codes"
+# With the delays in `src/index.ts`, retried for the ten minutes a code works.
+max_retries = 15
 
 [link_codes]
 queue = "link-codes"

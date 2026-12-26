@@ -5,6 +5,7 @@
  */
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { mock, test, type TestContext } from "node:test";
 import { BOT_HOST } from "../src/connection.ts";
 import { STATE_BINDING } from "../src/store.ts";
@@ -29,7 +30,7 @@ class Entrypoint {
 mock.module("@bookclerk/plugin-sdk/workerd", {
   namedExports: { BookclerkEntrypoint: Entrypoint, RemoteLibraryEntrypoint: Entrypoint },
 });
-const { default: Plugin, RemoteLibrary } = await import("../src/index.ts");
+const { codeDelay, default: Plugin, RemoteLibrary } = await import("../src/index.ts");
 
 /**
  * A world, its bindings as the isolate gets them, and the clock and the
@@ -66,6 +67,7 @@ async function isolate(t: TestContext): Promise<{ w: World; env: never }> {
  */
 function message(body: unknown, outcomes: unknown[]): unknown {
   return {
+    attempts: 1,
     json: () => body,
     ack: () => outcomes.push("ack"),
     retry: (options: unknown) => outcomes.push(options),
@@ -87,7 +89,7 @@ test("starts, says whether it is connected, and connects again after a close", a
   assert.equal((await remote.health()).ok, true);
   assert.equal(w.opened.length, 1);
   w.sockets.length = 0;
-  await new Plugin({} as never, env).webSocketClose();
+  await new Plugin({} as never, env).webSocketClose({} as never, 1006);
   assert.equal(w.opened.length, 2);
 });
 
@@ -113,6 +115,12 @@ test("a code that does not reach the bot is delivered again soon", async (t) => 
   await plugin.queue({ messages: [message(made, outcomes)] } as never);
   assert.deepEqual(outcomes, [{ delaySeconds: 5, reason: "the bot was not reached" }, "ack"]);
   assert.equal(w.sockets[0]?.sent.at(-1)?.type, "code");
+  // The retries `plugin.toml` allows last as long as a code does.
+  const manifest = readFileSync(new URL("../plugin.toml", import.meta.url), "utf8");
+  const retries = Number(/^max_retries = (\d+)$/m.exec(manifest)?.[1]);
+  const delays = Array.from({ length: retries }, (_, at) => codeDelay(at + 1));
+  assert.deepEqual(delays.slice(0, 6), [5, 10, 20, 40, 60, 60]);
+  assert.ok(delays.reduce((sum, delay) => sum + delay, 0) >= 600);
 });
 
 test("a message from the bot is answered on its socket", async (t) => {

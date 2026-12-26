@@ -135,6 +135,8 @@ export interface From {
   readonly user?: string;
   /** Permission bits; present means it is sent in the test server. */
   readonly permissions?: string;
+  /** Permission bits of the bot there; all it needs by default. */
+  readonly bot?: string;
 }
 
 /** The first answer to an interaction, as the tests read it. */
@@ -179,6 +181,8 @@ export async function interact(
           guild_id: ID.guild,
           channel_id: ID.channel,
           member: { user, permissions: from.permissions },
+          // View Channel, Send Messages, Embed Links.
+          app_permissions: from.bot ?? "19456",
         }),
   });
   const response = await call(

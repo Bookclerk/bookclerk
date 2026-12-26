@@ -17,7 +17,7 @@ const TABLES = [
     // Works that were posted, so that a second download posts nothing.
     "CREATE TABLE IF NOT EXISTS discord_announced (work TEXT NOT NULL PRIMARY KEY)",
     // Posts the bot has not confirmed yet, one per server.
-    "CREATE TABLE IF NOT EXISTS discord_posts (id TEXT NOT NULL PRIMARY KEY, guild TEXT NOT NULL, body TEXT NOT NULL, at_ms INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS discord_posts (id TEXT NOT NULL PRIMARY KEY, guild TEXT NOT NULL, body TEXT NOT NULL, at_ms INTEGER NOT NULL, tried_ms INTEGER NOT NULL)",
     // Links and connections the bot may still call too late.
     "CREATE TABLE IF NOT EXISTS discord_agreed (nonce TEXT NOT NULL PRIMARY KEY, kind TEXT NOT NULL, who TEXT NOT NULL, at_ms INTEGER NOT NULL)",
 ];
@@ -225,20 +225,31 @@ export class Store {
     async queue(editions, works, posts, now) {
         const each = (sql, rows) => rows.length === 0 ? [] : [this.#db.prepare(sql).bindEach(rows).asRun()];
         await this.#db.batch([
-            ...each("INSERT OR IGNORE INTO discord_posts (id, guild, body, at_ms) VALUES (?, ?, ?, ?)", posts.map((post) => [text(post.id), text(post.guild), text(post.body), int(now)])),
+            ...each("INSERT OR IGNORE INTO discord_posts (id, guild, body, at_ms, tried_ms) VALUES (?, ?, ?, ?, 0)", posts.map((post) => [text(post.id), text(post.guild), text(post.body), int(now)])),
             ...each("INSERT OR IGNORE INTO discord_announced (work) VALUES (?)", works.map((work) => [text(work)])),
             ...each("DELETE FROM discord_fresh WHERE edition = ?", editions.map((edition) => [text(edition)])),
         ]);
     }
     /**
-     * Posts the bot has not confirmed, the oldest first.
+     * Posts the bot has not confirmed: the untried first, then the ones tried
+     * longest ago.
      *
      * @param limit - Most posts.
      * @returns The posts.
      */
     async posts(limit) {
-        const rows = await this.#read(this.#sql("SELECT id, guild, body FROM discord_posts ORDER BY at_ms, id LIMIT ?", int(limit)), "id", "guild", "body");
+        const rows = await this.#read(this.#sql("SELECT id, guild, body FROM discord_posts ORDER BY tried_ms, at_ms, id LIMIT ?", int(limit)), "id", "guild", "body");
         return rows.map(([id = "", guild = "", body = ""]) => ({ id, guild, body }));
+    }
+    /**
+     * Notes that posts are being sent.
+     *
+     * @param ids - The posts, at least one.
+     * @param now - Unix milliseconds.
+     */
+    async tried(ids, now) {
+        const update = this.#db.prepare("UPDATE discord_posts SET tried_ms = ? WHERE id = ?");
+        await this.#db.batch([update.bindEach(ids.map((id) => [int(now), text(id)])).asRun()]);
     }
     /**
      * The server a post is for.

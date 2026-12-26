@@ -30,9 +30,11 @@ is in the [Discord bot ADR](../../../../docs/adr/discord-bot.md), and setup in
   that is, every time, and looks books up as that patron.
 - An acquired book is noted, and every 15 minutes the noted books become one
   post per connected server. A post is sent until the Worker confirms it, for
-  at most a day.
-- A link or a server that was agreed to after the Worker stopped waiting is
-  taken back, so both sides agree.
+  at most a day. The posts that wait longest for a try go first.
+- A new link or server that the Worker did not hear of in time is taken back,
+  so both sides agree.
+- A cover's address is sent only when it is on one of the image servers the
+  Worker shows covers from.
 - Nothing someone typed is logged.
 
 ## Develop

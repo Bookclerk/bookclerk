@@ -59,7 +59,7 @@ learn it, and posting it in a server must be the patron's own choice.
 6. **Several libraries.** A person may link up to 10 and choose a default.
    In a paired server, a command goes to that server's library if the person
    linked it. A server is paired with one library, and one library may pair
-   several servers.
+   up to 10, which is as many as it can post to in a minute.
 7. **Libraries send facts, the Worker writes messages.** A library sends
    titles, names, running times and counts. Every such word is reduced to
    one line of plain text with all punctuation escaped, mentions are off in

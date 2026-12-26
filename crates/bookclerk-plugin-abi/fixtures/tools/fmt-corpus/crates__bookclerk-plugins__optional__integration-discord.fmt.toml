@@ -106,7 +106,7 @@ description = "Post books added to the library in every server connected to it."
 queue = "link-codes"
 max_batch_size = 10
 max_batch_timeout = 5
-max_retries = 3
+max_retries = 15
 retry_delay = 0
 
 [link_codes]

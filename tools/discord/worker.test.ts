@@ -12,7 +12,7 @@ import { MAX_INTERACTION, parseInteraction } from "./interactions.ts";
 import { sha256 } from "./library-key.ts";
 import { MAX_NOTICES, MAX_SOCKETS, MAX_WAITING } from "./library.ts";
 import { TEXT } from "./render.ts";
-import { ABANDONED_MS, MAX_LINKS, type Routing } from "./routing.ts";
+import { ABANDONED_MS, MAX_LINKS, MAX_SERVERS, type Routing } from "./routing.ts";
 import {
   call,
   emptyRouting,
@@ -542,6 +542,11 @@ describe("a paired server", () => {
     assert.equal((await type("pair", { code: "x" })).data?.content, TEXT.serverOnly);
     assert.equal((await type("pair", { code: "x" }, MEMBER)).data?.content, TEXT.managersOnly);
     const button = await typeCode(library, "pair", MANAGER);
+    // Cards would be left out of the posts without a word.
+    const mute = { ...MANAGER, bot: "3072" };
+    assert.equal((await type("pair", { code: "x" }, mute)).data?.content, TEXT.cannotPost);
+    const muted = await interact(3, { custom_id: button }, mute);
+    assert.equal(muted.data?.content, TEXT.cannotPost);
     const sneaky = await interact(3, { custom_id: button }, MEMBER);
     assert.equal(sneaky.data?.content, TEXT.managersOnly);
     assert.equal((await interact(3, { custom_id: button }, MANAGER)).data?.content, TEXT.asking);
@@ -562,6 +567,17 @@ describe("a paired server", () => {
     assert.equal((await type("unpair", {}, MANAGER)).data?.content, TEXT.unpaired);
     assert.deepEqual(await library.next(), { type: "unpaired", guild: ID.guild });
     assert.equal((await type("unpair", {}, MANAGER)).data?.content, TEXT.notPaired);
+  });
+
+  it("posts for a library in no more servers than it can post to in a minute", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    for (let n = 0; n < MAX_SERVERS; n++) await pair(routing, `g${String(n)}`, library.id, "c");
+    const button = await typeCode(library, "pair", MANAGER);
+    const refused = await interact(3, { custom_id: button }, MANAGER);
+    assert.equal(refused.data?.content, TEXT.tooManyServers);
+    // The code still works once there is room.
+    await routing.unpair("g0", library.id);
+    assert.equal((await interact(3, { custom_id: button }, MANAGER)).data?.content, TEXT.asking);
   });
 
   it("stays unpaired when that was asked before the library agreed", async () => {

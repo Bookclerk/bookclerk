@@ -8,7 +8,7 @@
  */
 import { codeOf, namesOf, titleOf } from "./answers.js";
 import { sha256 } from "./connection.js";
-import { MAX_BOOKS, write } from "./frames.js";
+import { COVER_HOSTS, MAX_BOOKS, write } from "./frames.js";
 import { oneLine } from "./settings.js";
 /** Editions looked up for one round of posts; the rest is only counted. */
 export const MAX_LOOKUPS = 40;
@@ -24,6 +24,16 @@ const MAX_SERIES = 100;
 const MAX_COVER = 500;
 /** Longest running time the bot takes, in minutes. */
 const MAX_MINUTES = 100_000;
+/**
+ * Whether the bot would show a cover. No other address is sent to it: one
+ * from a private source can name a server or hold a token.
+ *
+ * @param cover - The address the host gave.
+ * @returns True for an address on one of {@link COVER_HOSTS}.
+ */
+function isShown(cover) {
+    return (cover.length <= MAX_COVER && COVER_HOSTS.some((host) => cover.startsWith(`https://${host}/`)));
+}
 /**
  * A new book as the bot takes it.
  *
@@ -43,7 +53,7 @@ export function describe(book, edition) {
         ...(narrators.length > 0 ? { narrators } : {}),
         ...(series === "" ? {} : { series }),
         ...(minutes !== undefined && minutes > 0 && minutes <= MAX_MINUTES ? { minutes } : {}),
-        ...(cover !== undefined && cover.length <= MAX_COVER ? { cover } : {}),
+        ...(cover !== undefined && isShown(cover) ? { cover } : {}),
     };
 }
 /**
@@ -65,6 +75,7 @@ export async function gather(store, library, now) {
     }
     const works = new Set();
     const books = [];
+    // Only the first are looked up; whether the rest is new shows next time.
     const looked = editions.slice(0, MAX_LOOKUPS);
     for (const editionId of looked) {
         let book;
@@ -93,7 +104,8 @@ export async function gather(store, library, now) {
             posts.push({ id, guild, body: write({ type: "added", id, guild, books, more }) });
         }
     }
-    await store.queue(editions, [...works], posts, now);
+    // The rest is counted in a post, or waits for the next round without one.
+    await store.queue(posts.length > 0 ? editions : looked, [...works], posts, now);
 }
 /**
  * Gives up on old posts, and forgets agreements that can't come too late any
@@ -106,13 +118,19 @@ export async function tidy(store, now) {
     await store.forgetBefore(now - GIVE_UP_MS, now - AGREED_MS);
 }
 /**
- * Sends the posts the bot has not confirmed yet.
+ * Sends the posts the bot has not confirmed yet, those that wait longest
+ * for a try first, so that a server that refuses its posts holds up no other.
  *
  * @param store - The plugin's database.
  * @param socket - The connection to the bot.
+ * @param now - Unix milliseconds.
  */
-export async function send(store, socket) {
-    for (const post of await store.posts(MAX_SENDS))
+export async function send(store, socket, now) {
+    const posts = await store.posts(MAX_SENDS);
+    if (posts.length === 0)
+        return;
+    await store.tried(posts.map((post) => post.id), now);
+    for (const post of posts)
         await socket.send(post.body);
 }
 /**

@@ -10,8 +10,11 @@ const MAX_WORDS = 200;
 const MAX_NAMES = 5;
 /** Matches counted for a search. */
 const MAX_FOUND = 50;
-/** Shelves read for one answer. */
-const MAX_SHELVES = 3;
+/**
+ * Shelves read for one answer. The host allows a plugin 20 such calls a
+ * minute, over all patrons.
+ */
+const MAX_SHELVES = 2;
 /** Longest label the host takes for a linked account, in UTF-8 bytes. */
 const MAX_LABEL_BYTES = 128;
 /**
@@ -102,7 +105,19 @@ async function recommend(desk, patron) {
     for (const { shelfId } of some.slice(0, MAX_SHELVES)) {
         if (found.size >= MAX_BOOKS)
             break;
-        const page = await shelves.get({ patronId: patron, shelfId, limit: MAX_BOOKS });
+        let page;
+        try {
+            page = await shelves.get({ patronId: patron, shelfId, limit: MAX_BOOKS });
+        }
+        catch (error) {
+            // A new ranking can end a shelf. After another failure, some books are
+            // better than none.
+            if (codeOf(error) === "not_found")
+                continue;
+            if (found.size > 0)
+                break;
+            throw error;
+        }
         for (const book of page.books.map(listed)) {
             const key = JSON.stringify([book.title, book.authors]);
             if (found.size < MAX_BOOKS && !found.has(key))
@@ -129,9 +144,33 @@ export function labelOf(name) {
     return label.trim() === "" ? "Discord" : label.trim();
 }
 /**
+ * Whether agreeing to a question would add something. A person or a server
+ * that is there already stays when the bot does not get the answer, since
+ * the bot has them too.
+ *
+ * @param desk - The bindings.
+ * @param patrons - Who is linked.
+ * @param question - The question.
+ * @param user - Discord id of the person.
+ * @returns What would be new, or `undefined`.
+ */
+async function added(desk, patrons, question, user) {
+    if (question.kind === "pair") {
+        const known = (await desk.store.servers()).includes(question.guild);
+        return known ? undefined : { kind: "pair", who: question.guild };
+    }
+    try {
+        return (await patrons.linked(user)) === undefined ? { kind: "link", who: user } : undefined;
+    }
+    catch {
+        // Linked to someone the host refuses now, such as a disabled patron.
+        return undefined;
+    }
+}
+/**
  * Uses a code up: links the person who confirmed it, or connects their
- * server. What was agreed to is written down, so that it can be taken back
- * when the bot says the answer came too late.
+ * server. What that adds is written down first, so that it can be taken back
+ * when the bot does not get the answer in time.
  *
  * @param desk - The bindings.
  * @param nonce - The question's nonce.
@@ -140,26 +179,29 @@ export function labelOf(name) {
  * @returns Agreed, or that the code does not work.
  */
 async function redeem(desk, nonce, user, question) {
-    if (desk.patrons === undefined)
+    const { patrons, store } = desk;
+    if (patrons === undefined)
         return refused("failed");
     const { code: codeHash } = question;
+    const agreed = await added(desk, patrons, question, user);
+    if (agreed !== undefined)
+        await store.agree(nonce, agreed, desk.now);
     try {
         if (question.kind === "link") {
-            await desk.patrons.redeemCode({
+            await patrons.redeemCode({
                 kind: "patron",
                 codeHash,
                 externalId: user,
                 label: labelOf(question.name),
             });
-            await desk.store.agree(nonce, { kind: "link", who: user }, desk.now);
         }
         else {
-            await desk.patrons.redeemCode({ kind: "library", codeHash });
-            await desk.store.addServer(question.guild);
-            await desk.store.agree(nonce, { kind: "pair", who: question.guild }, desk.now);
+            await patrons.redeemCode({ kind: "library", codeHash });
+            await store.addServer(question.guild);
         }
     }
     catch (error) {
+        await store.takeAgreed(nonce);
         if (codeOf(error) === "not_found")
             return refused("expired");
         throw error;

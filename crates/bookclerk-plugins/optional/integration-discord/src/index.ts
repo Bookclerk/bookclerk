@@ -21,8 +21,16 @@ import * as guest from "./guest.ts";
 import { readSettings } from "./settings.ts";
 import { migrationsFor } from "./store.ts";
 
-/** Seconds before a code the bot did not get is sent again. */
-const CODE_RETRY_SECONDS = 5;
+/**
+ * Seconds before a code the bot did not get is sent again. The code is on
+ * someone's screen now, so the first tries come fast.
+ *
+ * @param attempts - How often it was delivered, at least once.
+ * @returns 5 seconds, doubled each time up to a minute.
+ */
+export function codeDelay(attempts: number): number {
+  return Math.min(60, 5 * 2 ** Math.min(attempts - 1, 4));
+}
 
 /** What the isolate keeps between calls. */
 const STATE: guest.GuestState = { opening: undefined };
@@ -101,8 +109,10 @@ export default class DiscordPlugin extends BookclerkEntrypoint<Env> {
         await guest.onCode(STATE, contextOf(this.env), message.json());
         message.ack();
       } catch {
-        // The code is on someone's screen now, so it cannot wait long.
-        message.retry({ delaySeconds: CODE_RETRY_SECONDS, reason: "the bot was not reached" });
+        message.retry({
+          delaySeconds: codeDelay(message.attempts),
+          reason: "the bot was not reached",
+        });
       }
     }
   }
@@ -122,9 +132,14 @@ export default class DiscordPlugin extends BookclerkEntrypoint<Env> {
     await guest.onMessage(contextOf(this.env), ws, message);
   }
 
-  /** Opens the connection again after it closed. */
-  override async webSocketClose(): Promise<void> {
-    await guest.onClose(STATE, contextOf(this.env));
+  /**
+   * Opens the connection again after it closed.
+   *
+   * @param _ws - The socket.
+   * @param code - The close code.
+   */
+  override async webSocketClose(_ws: HostWebSocket, code: number): Promise<void> {
+    await guest.onClose(STATE, contextOf(this.env), code);
   }
 
   /**

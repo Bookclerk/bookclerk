@@ -15,6 +15,15 @@ export const PONG = '{"type":"pong"}';
 export const MAX_FRAME = 16 * 1024;
 /** Most books in one answer or post. */
 export const MAX_BOOKS = 10;
+/** The image servers the bot shows covers from; a test compares the lists. */
+export const COVER_HOSTS = [
+    "assets.hardcover.app",
+    "covers.libro.fm",
+    "covers.openlibrary.org",
+    "img.chirpbooks.com",
+    "m.media-amazon.com",
+    "www.graphicaudio.net",
+];
 /** Every {@link RequestRefusal}. */
 const REFUSALS = [
     "code",
