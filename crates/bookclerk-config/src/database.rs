@@ -775,7 +775,7 @@ mod tests {
             );
             assert!(out.starts_with("postgres://u:p%40@db/lib?application_name=x&"));
             // A shared branch stores the URL, which must hold no whitespace.
-            assert!(!out.contains(char::is_whitespace), "{out}");
+            assert!(!out.contains(char::is_whitespace));
             // Reading the result again changes nothing.
             assert_eq!(inline_postgres_root_cert(&out, None).unwrap(), out);
         }
