@@ -481,7 +481,7 @@ mod tests {
             cover_path: None,
             chapters: Vec::new(),
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
-            pdf_url: None,
+            companion_pdf: None,
             store_records: Default::default(),
             timeline_cut: Default::default(),
         }

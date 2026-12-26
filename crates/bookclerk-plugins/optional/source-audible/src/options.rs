@@ -83,6 +83,8 @@ pub struct DownloadOptions {
     pub save_metadata_json: bool,
     /// Hand back the account's clips and bookmarks as an `annotations` file.
     pub download_clips_bookmarks: bool,
+    /// Hand back the title's PDF as a `companionPdf` file when it has one.
+    pub download_pdf: bool,
 }
 
 impl Default for DownloadOptions {
@@ -99,6 +101,7 @@ impl Default for DownloadOptions {
             download_speed_limit_kbps: 0,
             save_metadata_json: false,
             download_clips_bookmarks: false,
+            download_pdf: false,
         }
     }
 }
@@ -128,6 +131,7 @@ impl DownloadOptions {
             download_speed_limit_kbps: fetch.download_speed_limit_kbps,
             save_metadata_json: fetch.save_metadata_json,
             download_clips_bookmarks: fetch.download_clips_bookmarks,
+            download_pdf: fetch.download_pdf,
         }
     }
 }
@@ -176,6 +180,7 @@ mod tests {
             download_speed_limit_kbps: 512,
             save_metadata_json: true,
             download_clips_bookmarks: true,
+            download_pdf: true,
             ..FetchOptions::default()
         };
         let options = DownloadOptions::from_host(&fetch, &json!({"bitrate": "normal"}));
@@ -193,6 +198,7 @@ mod tests {
                 download_speed_limit_kbps: 512,
                 save_metadata_json: true,
                 download_clips_bookmarks: true,
+                download_pdf: true,
             }
         );
     }

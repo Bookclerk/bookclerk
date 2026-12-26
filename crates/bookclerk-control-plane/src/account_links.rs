@@ -46,23 +46,28 @@ pub fn account_slot(plugin_key: &str, account_id: &str) -> String {
 }
 
 /// Statements that take the account's write lock for the rest of the
+/// batch ([`lock_slot_statements`]).
+pub(super) fn lock_account_statements(plugin_key: &str, account_id: &str) -> Vec<TypedDbStatement> {
+    lock_slot_statements(&account_slot(plugin_key, account_id))
+}
+
+/// Statements that take the write lock named `slot` for the rest of the
 /// batch: insert the slot row when missing, then bump it.
 ///
 /// The row is never deleted: a batch waiting on the bump must find the
 /// row the holder bumped, or two later batches could run unserialized.
-pub(super) fn lock_account_statements(plugin_key: &str, account_id: &str) -> Vec<TypedDbStatement> {
-    let slot = account_slot(plugin_key, account_id);
+pub(super) fn lock_slot_statements(slot: &str) -> Vec<TypedDbStatement> {
     vec![
         batch::exec(
             "INSERT OR IGNORE INTO bookclerk_slots (slot_key, bump) \
              SELECT ?, 0 WHERE NOT EXISTS (\
                 SELECT 1 FROM bookclerk_slots WHERE slot_key = ?\
              )",
-            vec![text(&slot), text(&slot)],
+            vec![text(slot), text(slot)],
         ),
         batch::exec(
             "UPDATE bookclerk_slots SET bump = bump + 1 WHERE slot_key = ?",
-            vec![text(&slot)],
+            vec![text(slot)],
         ),
     ]
 }
