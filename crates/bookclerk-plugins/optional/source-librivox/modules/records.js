@@ -162,7 +162,7 @@ export function catalogHit(book, origin) {
         workKind: "book",
         expressionKind: expression,
         mediaKind: "audio",
-        identifiers: [],
+        identifiers: [{ scheme: "sourceEdition", value: `librivox:${book.id}` }],
         credits: [
             ...credits(book.authors, "author", "author", MAX_WRITERS),
             ...credits(book.translators, "translator", "author", MAX_WRITERS),

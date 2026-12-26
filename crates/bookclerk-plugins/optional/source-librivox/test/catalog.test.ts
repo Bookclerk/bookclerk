@@ -170,6 +170,7 @@ test("details carry everything LibriVox says about a free book", async () => {
   assert.equal(hit.title, "The Count of Monte Cristo");
   assert.equal(hit.subtitle, "Version 4 dramatic reading");
   assert.equal(hit.expressionKind, "dramatisation");
+  assert.deepEqual(hit.identifiers, [{ scheme: "sourceEdition", value: "librivox:9845" }]);
   assert.equal(hit.priceCents, 0n);
   assert.equal(hit.priceLabel, "Free");
   assert.equal(hit.lengthMinutes, 121n);

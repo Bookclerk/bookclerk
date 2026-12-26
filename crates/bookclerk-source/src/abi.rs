@@ -331,6 +331,13 @@ mod tests {
             work_kind: records::WorkKind::Book,
             expression_kind: records::ExpressionKind::Narration,
             credits: vec![credit],
+            identifiers: records::identifier(
+                records::IdentifierScheme::SourceEdition,
+                "librivox:86",
+                None,
+            )
+            .into_iter()
+            .collect(),
             length_minutes: Some(990),
             cover_url: Some("http://plain.example/a.jpg".into()),
             ..CatalogHit::default()
@@ -340,7 +347,13 @@ mod tests {
         assert_eq!(title.book.authors.as_deref(), Some("Jane Austen"));
         assert_eq!(title.book.account_id, "acct");
         assert_eq!(title.entitlement, bookclerk_resolve::Entitlement::Free);
-        assert_eq!(title.listing.unwrap().key.product_id, "86");
+        let listing = title.listing.unwrap();
+        assert_eq!(listing.key.product_id, "86");
+        let ids: Vec<&str> = listing
+            .edition_identifiers()
+            .map(|id| id.value.as_str())
+            .collect();
+        assert_eq!(ids, ["librivox:86"], "the source's own id is kept");
         assert_eq!(title.cover_url, None, "only https covers are served");
         for refused in [
             CatalogHit {

@@ -68,6 +68,10 @@ works = ["book"]
 lists = ["audio"]
 fetches = ["audio"]
 
+# Each recording is reported by LibriVox's own number, as other plugins do.
+[source_ids]
+editions = ["librivox"]
+
 # Pace for downloads Bookclerk starts itself. The recordings are served by
 # the Internet Archive, a charity, so they are fetched gently.
 [acquire]

@@ -82,6 +82,9 @@ works = ["book"]
 lists = ["audio"]
 fetches = ["audio"]
 
+[source_ids]
+editions = ["librivox"]
+
 [acquire]
 downloads_per_day = 50
 min_gap_seconds = 60
