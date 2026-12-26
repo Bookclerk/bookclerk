@@ -82,8 +82,8 @@ fn document(bytes: &[u8]) {
 
 /// Checks a frozen document as a database row would hand it over.
 fn frozen(bytes: &[u8]) {
-    let revision = ThemeRevision::parse(&hex::encode(Sha256::digest(bytes)))
-        .expect("a SHA-256 is a revision");
+    let revision =
+        ThemeRevision::parse(&hex::encode(Sha256::digest(bytes))).expect("a SHA-256 is a revision");
     let Ok(theme) = Theme::from_json(bytes, &revision, |_| Some(LOGO.to_vec())) else {
         return;
     };
@@ -212,7 +212,14 @@ fn readable(mode: &str) {
         0.2126 * r + 0.7152 * g + 0.0722 * b
     };
     for text in ["ink", "teal-text", "brick-text"] {
-        for surface in ["paper", "bar", "card", "card-mid", "card-strong", "parchment"] {
+        for surface in [
+            "paper",
+            "bar",
+            "card",
+            "card-mid",
+            "card-strong",
+            "parchment",
+        ] {
             let (a, b) = (luminance(color(text)), luminance(color(surface)));
             let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
             // A hair under, for the two formulas' rounding.

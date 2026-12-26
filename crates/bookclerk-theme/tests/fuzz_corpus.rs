@@ -4,6 +4,8 @@
 //!
 //! `UPDATE_FUZZ_SEEDS=1` rewrites the generated seeds; without it the test
 //! fails when a generated seed no longer matches its file.
+// Test code: a failed assertion or a missing file is the test failing.
+#![allow(clippy::missing_panics_doc, clippy::expect_used, clippy::unwrap_used)]
 
 use std::path::{Path, PathBuf};
 
@@ -63,8 +65,14 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("logo", input(1, &logo)),
         ("logo_trailing_bytes", input(1, &trailing)),
         ("logo_checksum_corrected", input(2, &broken_sum)),
-        ("frozen_classic", input(3, Theme::classic().to_json().as_bytes())),
-        ("frozen_spaced", input(3, format!(" {}", Theme::classic().to_json()).as_bytes())),
+        (
+            "frozen_classic",
+            input(3, Theme::classic().to_json().as_bytes()),
+        ),
+        (
+            "frozen_spaced",
+            input(3, format!(" {}", Theme::classic().to_json()).as_bytes()),
+        ),
     ]
 }
 
@@ -101,9 +109,7 @@ fn the_good_seeds_are_accepted() {
                 ThemeSource::parse(file).is_ok()
             }
             "logo" => Logo::new(file.to_vec()).is_ok(),
-            "logo_checksum_corrected" | "logo_trailing_bytes" => {
-                Logo::new(file.to_vec()).is_err()
-            }
+            "logo_checksum_corrected" | "logo_trailing_bytes" => Logo::new(file.to_vec()).is_err(),
             "document_css_in_color" | "document_css_in_font" | "document_logo_outside" => {
                 ThemeSource::parse(file).is_err()
             }

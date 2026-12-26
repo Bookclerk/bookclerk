@@ -1,5 +1,7 @@
 //! Keeps what other packages take from this crate current, and runs the
 //! cases the TypeScript and Python checks share.
+// Test code: a failed assertion or a missing file is the test failing.
+#![allow(clippy::missing_panics_doc, clippy::expect_used, clippy::unwrap_used)]
 
 use std::path::PathBuf;
 

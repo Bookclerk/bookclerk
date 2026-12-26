@@ -1389,8 +1389,8 @@ Base statements use `CREATE TABLE/INDEX IF NOT EXISTS`. The tables are
 `plugin_databases` and `bookclerk_schema_migrations`, plus the library
 model tables below.
 
-`theme_revisions` holds each look the library uses or used in the last 30
-days, by the SHA-256 of its document, and `theme_logos` its PNGs. The choice is
+`theme_revisions` holds the look the library uses and those it replaced, for at
+least 30 days, by the SHA-256 of its document, and `theme_logos` its PNGs. The choice is
 the `core.theme` library document (see [The library's look](look.md)).
 
 `catalog_intake` holds store work a route accepted and the `intake_drain`

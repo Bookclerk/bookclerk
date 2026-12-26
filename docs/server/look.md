@@ -47,7 +47,8 @@ The web app and email use only that copy. So:
 - **A theme that can't be read** is replaced by the classic look until you
   choose again. The Look page says so, and the log has the reason.
 
-A copy that is no longer used is removed after 30 days.
+A copy that is no longer used is kept for at least 30 days, then removed the
+next time somebody chooses a look.
 
 ## When a theme is refused
 
