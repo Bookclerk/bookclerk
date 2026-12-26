@@ -22,6 +22,7 @@ use bookclerk_library::LibraryError;
 use bookclerk_plugin_host::{available_themes, use_theme, AvailableTheme, PluginError};
 use bookclerk_theme::{Logo, LogoSlot, Theme, ThemeRevision};
 use serde::{Deserialize, Serialize};
+use utoipa::openapi::schema::{ObjectBuilder, SchemaType, Type};
 
 use crate::api::AppState;
 use crate::cache_policy::{image_response, IMMUTABLE_ASSET, REVALIDATE};
@@ -43,7 +44,7 @@ pub(crate) struct ThemeJson {
     logos: Option<ThemeLogosJson>,
     /// Every value of the theme, in the shape of a package's `theme.json`
     /// with nothing left out and each logo as its SHA-256.
-    #[schema(value_type = Object)]
+    #[schema(schema_with = document_schema)]
     document: serde_json::Value,
 }
 
@@ -98,6 +99,32 @@ impl From<LogoSlotName> for LogoSlot {
 fn document(theme: &Theme) -> serde_json::Value {
     // `to_json` writes an object, so this never takes the default.
     serde_json::from_str(&theme.to_json()).unwrap_or_default()
+}
+
+/// Schema of a whole theme, with the classic look as its example.
+fn document_schema() -> utoipa::openapi::schema::Schema {
+    theme_schema(Type::Object.into(), "")
+}
+
+/// [`document_schema`], or `null` for a theme that can't be used.
+fn optional_document_schema() -> utoipa::openapi::schema::Schema {
+    theme_schema(
+        SchemaType::from_iter([Type::Object, Type::Null]),
+        " `null` when the theme can't be used.",
+    )
+}
+
+/// An object schema of type `kind` whose description ends with `note`.
+fn theme_schema(kind: SchemaType, note: &str) -> utoipa::openapi::schema::Schema {
+    ObjectBuilder::new()
+        .schema_type(kind)
+        .description(Some(format!(
+            "Every value of the theme, in the shape of a package's `theme.json` with nothing \
+             left out and each logo as its SHA-256.{note}"
+        )))
+        .examples([document(&Theme::classic())])
+        .build()
+        .into()
 }
 
 /// Describes `theme` to a page.
@@ -173,7 +200,7 @@ pub(crate) async fn get_theme_css(
     path = "/api/theme/logos/{revision}/{slot}",
     params(
         ("revision" = String, Path, description = "The theme's `revision`."),
-        ("slot" = LogoSlotName, Path, description = "Which logo."),
+        ("slot" = inline(LogoSlotName), Path, description = "Which logo."),
     ),
     responses(
         (status = 200, description = "The logo.", content((crate::openapi::BinaryBody = "image/png"))),
@@ -208,7 +235,7 @@ pub(crate) struct ThemesResponse {
     selected: Option<SelectedThemeJson>,
     /// Every value of the classic look, for a preview, in the shape of
     /// [`ThemeJson::document`].
-    #[schema(value_type = Object)]
+    #[schema(schema_with = document_schema)]
     classic: serde_json::Value,
     /// Every installed theme, by name.
     themes: Vec<AvailableThemeJson>,
@@ -256,7 +283,7 @@ pub(crate) struct AvailableThemeJson {
     problem: Option<String>,
     /// Every value of it, for a preview, in the shape of
     /// [`ThemeJson::document`]; `null` when it can't be used.
-    #[schema(value_type = Option<Object>)]
+    #[schema(schema_with = optional_document_schema)]
     document: Option<serde_json::Value>,
     /// Its logo for light surfaces as a `data:` address; `null` without one.
     #[schema(example = "data:image/png;base64,iVBORw0KGgo=")]
