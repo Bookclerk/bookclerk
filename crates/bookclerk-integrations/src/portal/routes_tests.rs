@@ -1057,6 +1057,72 @@ async fn the_sync_switch_refuses_a_store_with_nothing_to_sync_before_writing() {
     assert!(stored.enabled, "the refused request changed nothing");
 }
 
+/// The device-service question appears once a download asked it, its owner
+/// answers it, and signing the account out forgets the answer.
+#[tokio::test]
+async fn only_the_owner_answers_the_widevine_device_question() {
+    const KEY: &str = "test:source-libro";
+    const ACCOUNT: &str = "reader@example.com";
+    let (app, library, cookie) = harness(stores()).await;
+    let route = "/sources/libro/connections/reader@example.com/widevine-device";
+    let unasked = format!("{route}?question=none");
+    let allow = || Some(json!({"enabled": true}));
+    let (status, _, body) = call(&app, "POST", &unasked, Some(&cookie), allow()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body,
+        json!({"error": "account not linked to this identity"})
+    );
+    let login = "/sources/libro/login";
+    let (status, _, body) = call(&app, "POST", login, Some(&cookie), Some(credentials())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _, body) = call(&app, "POST", &unasked, Some(&cookie), allow()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "nothing was asked: {body}");
+
+    let service = bookclerk_library::CdmService::Url("https://u:key@cdm.example/x?k=1".into());
+    library
+        .ask_cdm_consent(KEY, ACCOUNT, &service)
+        .await
+        .unwrap();
+    let (_, _, body) = call(&app, "GET", "/connections", Some(&cookie), None).await;
+    let question = library
+        .cdm_consent(KEY, ACCOUNT)
+        .await
+        .unwrap()
+        .unwrap()
+        .question
+        .as_str()
+        .to_owned();
+    assert_eq!(
+        body["connections"][0]["widevine_device"],
+        json!({"question": question, "answer": "asked", "service_host": "cdm.example"})
+    );
+    let shown = format!("{route}?question={question}");
+    let (status, _, _) = call(&app, "POST", &shown, None, allow()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // A page that showed another question answers nothing.
+    for stale in [route.to_owned(), format!("{route}?question=old")] {
+        let (status, _, body) = call(&app, "POST", &stale, Some(&cookie), allow()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(!library
+            .cdm_service_allowed(KEY, ACCOUNT, &service)
+            .await
+            .unwrap());
+    }
+    let (status, _, body) = call(&app, "POST", &shown, Some(&cookie), allow()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["answer"], "allowed");
+    assert!(library
+        .cdm_service_allowed(KEY, ACCOUNT, &service)
+        .await
+        .unwrap());
+
+    let revoke = "/sources/libro/connections/reader@example.com/revoke";
+    let (status, _, body) = call(&app, "POST", revoke, Some(&cookie), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(library.cdm_consent(KEY, ACCOUNT).await.unwrap().is_none());
+}
+
 /// A person turns the checks of their own account off and on; a stranger's
 /// or a revoked account is refused and stays as it was.
 #[tokio::test]
