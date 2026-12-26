@@ -381,6 +381,30 @@ No genre gain is measurable at this library's size; the series gain is small
 but clear of zero. The Gutenberg books showed +1.3 for genre (0.8 to 1.8) with
 four times as many books, an effect this library may be too small to show.
 
+## A description finds its own book's text
+
+A further goal on 100,000 books, with the chosen settings: a book's description
+against the mean of three of its own Gutenberg passages, other books of the
+batch as wrong answers, never two by one author (`--wo`). 2,372 books, scored on
+the owner's library, which shares no book or author with them.
+
+| Weight | own book | against none | library genre | library series | test, five-book | Wikipedia genre, en | same work en→es |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| none | 38.2 (34.3 to 42.2) | | 35.8 | 93.1 | 56.5 | 51.3 | 97.4 |
+| 0.3 | 42.8 (38.5 to 47.0) | +4.6 (1.3 to 8.1) | 35.3 | 93.1 | 54.4 | 49.1 | 96.3 |
+| 1 | 40.2 (36.0 to 44.4) | +2.0 (-1.3 to 5.5) | 34.3 | 91.8 | 53.2 | 47.8 | 95.8 |
+| 1, second run | 40.7 (36.5 to 45.0) | +2.6 (-0.9 to 5.9) | 34.1 | 93.3 | 53.3 | 48.4 | 95.2 |
+| 1, and passages with each other | 40.0 (36.0 to 44.2) | +1.8 (-1.3 to 5.1) | 33.7 | 93.1 | 52.4 | 45.1 | 95.9 |
+| 3 | 39.6 (35.4 to 43.7) | +1.5 (-2.0 to 5.0) | 33.5 | 92.3 | 52.2 | 46.4 | 96.4 |
+| stock Bekko | 49.2 (45.1 to 53.2) | +11.0 (7.3 to 14.7) | 28.4 | 95.4 | 43.1 | 30.2 | 98.4 |
+
+Only the lowest weight helps the modern library clearly, by about 5 of the 11
+points to stock, and it costs about 2 points of genre. More weight fits the old
+books more closely and transfers less. The second run at weight 1 and the one with passages were meant
+to use the books LibriVox has a summary of as well (`fetch_lv.py`,
+`fetch_own.py`), but the file they read was empty; `own4.sh` runs that again
+with 7,100 books at weights 0.3 and 0.1.
+
 ## Second descriptions
 
 The catalog has 2,096,770 descriptions of single editions, for 1,675,761
