@@ -175,6 +175,12 @@ describe("translation doubts", () => {
       parent: "Q404",
       originals: [],
     });
+    // Several originals: it says nothing of any one of them.
+    const { editionOf: _, ...collection } = edition;
+    assert.equal(translationClaim({ ...collection, editionOfSeveral: true }, linked), undefined);
+    assert.deepEqual(translationDoubt({ ...collection, editionOfSeveral: true }, linked), {
+      originals: [],
+    });
     // The original's own language, or no original named: no translation.
     assert.equal(translationDoubt({ ...edition, languages: ["Q150"] }, linked), undefined);
     assert.equal(translationDoubt(original, linked), undefined);
@@ -183,10 +189,10 @@ describe("translation doubts", () => {
   it("links no work that is doubted, nor one to it", async () => {
     const claim = translationClaim(edition, linked);
     assert.ok(claim !== undefined);
-    const linksWith = async (about: number, parent: string, originals: string[]) => {
+    const linksWith = async (about: number, parent: string | undefined, originals: string[]) => {
       const all = new Translations();
       all.add(claim, [await work(2)]);
-      all.doubt({ parent, originals }, [await work(about)]);
+      all.doubt({ ...(parent === undefined ? {} : { parent }), originals }, [await work(about)]);
       return (
         await all.links(
           () => new Set(["eng"]),
@@ -196,6 +202,7 @@ describe("translation doubts", () => {
     };
     assert.equal(await linksWith(2, "Q7", ["OL9W"]), 0);
     assert.equal(await linksWith(1, "Q7", []), 0);
+    assert.equal(await linksWith(2, undefined, []), 0);
     // An unsure item of the same original, or of the work's own, says nothing new.
     assert.equal(await linksWith(2, "Q191838", ["OL1W"]), 1);
     assert.equal(await linksWith(1, "Q191838", ["OL1W"]), 1);

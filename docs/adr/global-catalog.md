@@ -728,7 +728,8 @@ other languages:
   apart.
 - **Translations** (see [Translations](#translations)). An item's languages (P407; a work's own is its
   original language), its translators (P655) and the work it is an
-  edition or translation of (P629, only when it names one).
+  edition or translation of (P629, only when it names one; one that names several is marked, and
+  makes no translation link).
 
 `wikidata-facts.ts` files each entity twice. Imported records derive
 their catalog ids from Open Library keys, so an entity that names an Open

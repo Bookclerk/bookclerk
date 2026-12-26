@@ -215,6 +215,7 @@ function check(line: string, label: string): void {
   assert.deepEqual(e.translators, some(firstDistinct(items("P655"))), `${label}: translators`);
   const parents = firstDistinct(items("P629"));
   assert.equal(e.editionOf, parents.length === 1 ? parents[0] : undefined, `${label}: edition of`);
+  assert.equal(e.editionOfSeveral === true, parents.length > 1, `${label}: of several`);
   const external = Object.entries(EXTERNAL_IDS).flatMap(([scheme, p]) => {
     const valid = scheme === "librarythingAuthor" ? /^[a-z0-9][a-z0-9-]{0,63}$/ : /^[1-9]\d{0,8}$/;
     const strings = valuesOf(claims, p).filter((x): x is string => typeof x === "string");

@@ -110,8 +110,8 @@ export function translationClaim(
 
 /** What an item says of an original when it makes no claim. */
 export interface TranslationDoubt {
-  /** The item of the original. */
-  readonly parent: string;
+  /** The item of the original; absent when it names several. */
+  readonly parent?: string;
   /** The original's Open Library work ids. */
   readonly originals: readonly string[];
 }
@@ -122,13 +122,15 @@ export interface TranslationDoubt {
  *
  * @param entity - A book item without a translationClaim.
  * @param linked - Entities of the second pass, by id.
- * @returns The work it names, or undefined when it names none or shares a
+ * @returns The work it names, no work in particular when it names several,
+ *   or undefined when it names none or shares a
  *   known language with it, and so is no translation.
  */
 export function translationDoubt(
   entity: WikidataEntity,
   linked: ReadonlyMap<string, WikidataEntity>,
 ): TranslationDoubt | undefined {
+  if (entity.editionOfSeveral === true) return { originals: [] };
   if (entity.editionOf === undefined) return undefined;
   const parent = linked.get(entity.editionOf);
   const from = parent === undefined ? undefined : languagesOf(parent, linked);
@@ -216,7 +218,7 @@ export class Translations {
     for (const [key, doubts] of this.doubts) {
       const claimed = new Set(this.claims.get(key)?.claims.map((c) => c.parent));
       for (const { parent, originals } of doubts) {
-        if (claimed.has(parent)) continue;
+        if (parent !== undefined && claimed.has(parent)) continue;
         const own = await Promise.all(originals.map((olid) => openLibraryWorkId(olid)));
         if (!own.some(({ bytes }) => recordKey(bytes) === key)) out.add(key);
       }

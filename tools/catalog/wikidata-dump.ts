@@ -74,6 +74,8 @@ export interface WikidataEntity {
   readonly translators?: readonly string[];
   /** The work an edition or translation is of (P629), when it names one. */
   readonly editionOf?: string;
+  /** Set when P629 names several works, so none in particular. */
+  readonly editionOfSeveral?: true;
   /** Its numbers on other book sites (EXTERNAL_IDS), when it has any. */
   readonly external?: readonly ExternalId[];
 }
@@ -438,6 +440,7 @@ export function parseEntityLine(line: string): WikidataParse {
     ...(languages.length === 0 ? {} : { languages }),
     ...(translators.length === 0 ? {} : { translators }),
     ...(editionOf === undefined ? {} : { editionOf }),
+    ...(works.length > 1 ? { editionOfSeveral: true } : {}),
     ...(external.length === 0 ? {} : { external }),
   };
   return { ok: true, entity };
