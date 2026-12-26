@@ -11,7 +11,6 @@
 //! The token travels only in request bodies, so no log or history of the
 //! server or a proxy holds it.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -20,6 +19,7 @@ use axum::Json;
 use bookclerk_library::{
     LibraryError, PatronLinkBody, PatronLinkRemoval, PatronLinkToken, PluginChangeKind,
 };
+use bookclerkd_core::plugin_names::PluginNames;
 use serde::{Deserialize, Serialize};
 
 use crate::api::AppState;
@@ -71,49 +71,6 @@ async fn patron(state: &AppState, headers: &HeaderMap) -> Result<i64, ApiError> 
         }
         Err(refusal) => Err(refusal.into()),
     }
-}
-
-/// The names of the plugins installed here, by plugin key.
-///
-/// One that is not installed here (removed, or running on another node)
-/// is missing, and is shown by its key.
-async fn plugin_names(state: &AppState) -> BTreeMap<String, String> {
-    let config = state.config.read().await.clone();
-    if config.paths.is_none() {
-        return BTreeMap::new();
-    }
-    let found = bookclerk_config::task::spawn_blocking(move || {
-        bookclerk_plugin_host::discover_plugins(&config)
-    })
-    .await;
-    match found {
-        Ok(Ok(plugins)) => plugins
-            .iter()
-            .map(|plugin| {
-                let manifest = &plugin.manifest;
-                (
-                    plugin.plugin_key().canonical().to_owned(),
-                    manifest.name.clone().unwrap_or_else(|| manifest.id.clone()),
-                )
-            })
-            .collect(),
-        Ok(Err(err)) => {
-            tracing::warn!(error = %err, "plugin discovery failed");
-            BTreeMap::new()
-        }
-        Err(err) => {
-            tracing::warn!(error = %err, "plugin discovery stopped");
-            BTreeMap::new()
-        }
-    }
-}
-
-/// The name shown for `plugin_key`.
-fn name_of(names: &BTreeMap<String, String>, plugin_key: &str) -> String {
-    names
-        .get(plugin_key)
-        .cloned()
-        .unwrap_or_else(|| plugin_key.to_owned())
 }
 
 /// An outside account linked to the caller.
@@ -205,15 +162,15 @@ pub async fn get_connected_services(
         .map_err(|err| failed(ROUTE, &err))?;
     // Most patrons have neither; reading every package can wait for one.
     let names = if links.is_empty() && changes.is_empty() {
-        BTreeMap::new()
+        PluginNames::default()
     } else {
-        plugin_names(&state).await
+        PluginNames::load(&state, &library).await
     };
     Ok(Json(ConnectedServices {
         accounts: links
             .into_iter()
             .map(|link| ConnectedAccount {
-                plugin_name: name_of(&names, &link.plugin_key),
+                plugin_name: names.name_of(&link.plugin_key),
                 plugin_key: link.plugin_key,
                 external_id: link.external_id,
                 label: link.label,
@@ -223,7 +180,7 @@ pub async fn get_connected_services(
         changes: changes
             .into_iter()
             .map(|change| PluginChangeView {
-                plugin_name: name_of(&names, &change.plugin_key),
+                plugin_name: names.name_of(&change.plugin_key),
                 plugin_key: change.plugin_key,
                 kind: change.kind,
                 title: change.title,
@@ -312,7 +269,9 @@ pub async fn post_pending_link(
         .await
         .map_err(|err| failed(ROUTE, &err))?;
     Ok(Json(PendingLinkView {
-        plugin_name: name_of(&plugin_names(&state).await, &pending.plugin_key),
+        plugin_name: PluginNames::load(&state, &library)
+            .await
+            .name_of(&pending.plugin_key),
         plugin_key: pending.plugin_key,
         label: pending.label,
         display_name: user.and_then(|user| user.display_name),

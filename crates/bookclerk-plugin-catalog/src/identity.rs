@@ -19,6 +19,7 @@
 //! `id = "sqlite"` does not receive platform defaults. `receipt.json` is
 //! metadata; it cannot manufacture platform authority.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::path::{Component, Path};
 use std::str::FromStr;
@@ -613,6 +614,55 @@ fn parsed_package(canonical: &str) -> Option<String> {
     }
 }
 
+/// What a plugin key calls its plugin when nothing else names it: the package,
+/// or the last folder of a `path:` key. A folder's own path is never part of
+/// it.
+///
+/// Reads any text, since stored rows also hold plugin ids and keys written by
+/// older versions.
+///
+/// # Arguments
+///
+/// * `reference` - A canonical plugin key, or anything else.
+///
+/// # Returns
+///
+/// The short name; `reference` itself when it is not a plugin key.
+#[must_use]
+pub fn plugin_key_short_name(reference: &str) -> Cow<'_, str> {
+    let Some((scheme, rest)) = reference.trim().split_once(':') else {
+        return Cow::Borrowed(reference);
+    };
+    let Some(scheme) = ProvenanceScheme::parse(scheme) else {
+        return Cow::Borrowed(reference);
+    };
+    let (source, package) = rest.split_once('#').unwrap_or((rest, ""));
+    if !package.is_empty() {
+        return Cow::Borrowed(package);
+    }
+    let last = source
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default();
+    // `path:file:///` has no folder to name.
+    if last.is_empty() || last.ends_with(':') {
+        return Cow::Borrowed("plugin");
+    }
+    match scheme {
+        // The folder is written as a file address, with its spaces encoded.
+        // It may be another system's, so it is not read as a path of this one.
+        ProvenanceScheme::Path => percent_encoding::percent_decode_str(last)
+            .decode_utf8()
+            .unwrap_or(Cow::Borrowed(last)),
+        ProvenanceScheme::Cargo
+        | ProvenanceScheme::Npm
+        | ProvenanceScheme::Pypi
+        | ProvenanceScheme::Registry
+        | ProvenanceScheme::Platform => Cow::Borrowed(last),
+    }
+}
+
 /// Splits `rest` on the single `#` into `(index_url, package)`.
 fn split_index_package<'a>(s: &'a str, expected: &str) -> Result<(&'a str, &'a str)> {
     let (index, package) = s
@@ -814,6 +864,26 @@ fn path_to_file_url(root: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_name_never_holds_a_folder() {
+        for (key, name) in [
+            ("path:file:///opt/bookclerk/plugins/audible", "audible"),
+            ("path:file:///home/me/my%20plugins/an%20echo/", "an echo"),
+            ("path:file:///C:/plugins/shop%231", "shop#1"),
+            ("path:file:///srv/50%", "50%"),
+            ("path:/srv/libro#libro", "libro"),
+            ("path:file:///", "plugin"),
+            ("platform:bookclerk/discord-bot", "discord-bot"),
+            ("npm:https://registry.npmjs.org/#@me/shop", "@me/shop"),
+            ("registry:file:///srv/index.json#me/shop", "me/shop"),
+            ("audible", "audible"),
+            ("host:discover", "host:discover"),
+            ("local:discord", "local:discord"),
+        ] {
+            assert_eq!(plugin_key_short_name(key), name, "{key}");
+        }
+    }
 
     #[test]
     fn platform_keys_are_stable_and_distinct_from_path() {

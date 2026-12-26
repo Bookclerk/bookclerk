@@ -191,11 +191,12 @@ function dumpText(count: number, seed: number): string {
         rand() < 0.2
           ? `,"series":["${rand() < 0.5 ? "Common Series ;" : word()}","v. ${n % 9}"]`
           : "";
+      const format = n % 11 === 0 ? `,"physical_format":"Audio CD"` : "";
       const works =
         rand() < 0.1 ? "" : `"works":[{"key":"/works/OL${1 + Math.floor(rand() * 50)}W"}],`;
       const authors =
         rand() < 0.3 ? `"authors":[{"key":"/authors/OL${1 + Math.floor(rand() * 40)}A"}],` : "";
-      const body = `{"title":"${title}"${subtitle}${series},${works}${authors}"lccn":["${n}"]${isbn}}`;
+      const body = `{"title":"${title}"${subtitle}${series},${works}${authors}"lccn":["${n}"]${isbn}${format}}`;
       lines.push(`/type/edition\t/books/OL${n}M\t2\t2020-01-01\t${body}`);
     }
   }
@@ -306,6 +307,14 @@ async function expectedRecords(text: string): Promise<NameEntry[]> {
       const data = editionData(r, work, await persons(r.authors));
       out.push({ key: recordKey(cid), name: JSON.stringify(data), kind: 1, cid });
       if (work !== undefined) out.push({ key: recordKey(work.bytes), name: "~", kind: 4, cid });
+      // A recording also hands its identifiers to its work.
+      if (work !== undefined && r.media === "audio")
+        out.push({
+          key: recordKey(work.bytes),
+          name: JSON.stringify({ audio: data.identifiers }),
+          kind: 30,
+          cid,
+        });
     }
   }
   // Two to four look-alikes each link to the others.
@@ -513,7 +522,7 @@ describe("Open Library import", () => {
     for (const set of ["names", "sounds"] as const)
       assert.deepEqual(await publishedNames(store, set), expectedSets[set], set);
     const records = await expectedRecords(text + authors + works);
-    assert.ok(records.some((e) => e.kind === 4) && records.some((e) => e.kind === 3));
+    assert.ok([3, 4, 30].every((kind) => records.some((e) => e.kind === kind)));
     assert.equal(records.filter((e) => e.kind === 7).length, 6, "three look-alikes link");
     assert.ok(records.some((e) => e.kind === 5 && e.name.includes("About\\nwork")));
     assert.ok(names.includes("look-alike works 0") && names.includes("plan works"));

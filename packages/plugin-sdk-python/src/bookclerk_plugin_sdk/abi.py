@@ -127,6 +127,8 @@ IdentifierScheme = Literal[
     "hardcoverEdition",
     "catalogEdition",
     "catalogWork",
+    "sourceEdition",
+    "sourceWork",
 ]
 """Scheme of an external identifier. The scheme fixes whether the id names a
 work or an edition, and whether it is strong (unique) or weak (shared).

@@ -322,7 +322,8 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   a string setting with `network` carries `default_port`, and a destination
   derived from a network setting's default has a host and a nonzero port.
   Only an observability store takes `data_points`, and a store never takes
-  `tail`. The consent scopes parse back from their names and cover every
+  `tail`, and a `[source_ids]` label is 1 to 64 lower-case letters, digits,
+  `-` or `_` and not reserved. The consent scopes parse back from their names and cover every
   event the manifest subscribes to and sends, once per publisher it names,
   with a reason for each required one. That oracle is
   `fuzz/oracles/plugin_scopes.rs`, replayed from
@@ -730,7 +731,7 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   `MAX_METADATA_GROUP_IDENTIFIERS` work and other identifiers and
   `MAX_METADATA_GROUP_EDITIONS` editions, each edition with a carrier the
   request allows, at least one identifier and no NaN or infinite
-  rating, and every identifier a trimmed value of 1 to 64 bytes with no
+  rating, and every identifier a trimmed value of 1 to 193 bytes with no
   control character. An accepted reply round-trips through the codec and
   is accepted again. The shared oracle is
   `fuzz/oracles/metadata_editions_reply.rs`, replayed from

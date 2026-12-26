@@ -27,7 +27,9 @@ pub mod normalize;
 mod resolve;
 
 pub use bookclerk_language::normalize_language;
-pub use identifiers::{normalize_identifier, IdentifierKey};
+pub use identifiers::{
+    is_source_label, normalize_identifier, IdentifierKey, RESERVED_SOURCE_LABELS,
+};
 pub use kinds::{
     Abridgement, CreditRole, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme, Level,
     MediaKind, Strength, WorkKind,

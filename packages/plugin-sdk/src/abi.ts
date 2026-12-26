@@ -86,6 +86,13 @@ export const MAX_EVENT_CURSOR_BYTES = 512 as const;
 /** Maximum plugin / account identifier length (bytes). */
 export const MAX_IDENTIFIER_BYTES = 64 as const;
 
+/**
+ * Maximum length (bytes) of an `Identifier.value` in the replies the host
+ * checks (`MetadataEditions`, `WantedTitles`): a source id's 64-byte label,
+ * a colon and 128 bytes of value.
+ */
+export const MAX_EXTERNAL_ID_BYTES = 193 as const;
+
 /** Maximum `[triggers] crons` source length (bytes), as in `ScheduledController.cron`. */
 export const MAX_CRON_BYTES = 128 as const;
 
@@ -927,7 +934,7 @@ export type MediaKind = (typeof MEDIA_KINDS)[number];
  *
  * Ordinal-ordered `IdentifierScheme` wire names (index = Cap'n Proto ordinal).
  */
-export const IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition", "catalogEdition", "catalogWork"] as const;
+export const IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition", "catalogEdition", "catalogWork", "sourceEdition", "sourceWork"] as const;
 
 /** Union of `IDENTIFIER_SCHEMES` wire names. */
 export type IdentifierScheme = (typeof IDENTIFIER_SCHEMES)[number];

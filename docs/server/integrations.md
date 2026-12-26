@@ -445,7 +445,7 @@ otherwise takes three.
 
 | Plugin | Answers | Reaches |
 | --- | --- | --- |
-| `catalog` | Lookups by ISBN, ASIN or Open Library edition or work id; the audio editions of a book in a bestseller list; searches by title and author; English plot summaries; English biographies of authors | `api.bookclerk.app` |
+| `catalog` | Lookups by ISBN, ASIN, Open Library, Hardcover or LibriVox id, or any other source's own id of an edition or work; the audio editions of a book in a bestseller list; searches by title and author; English plot summaries; English biographies of authors | `api.bookclerk.app` |
 
 It is built so that looking a book up does not tell the catalog which
 book it is:
