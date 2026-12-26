@@ -576,3 +576,21 @@ words and one sentence for each Gutenberg book, written by Gemma 4 12B (Apache
 Training and tests pair a blurb only with the passages it was not written from.
 About 3,300 an hour on the RTX 5070, six at a time; 5% are dropped, mostly for
 holding the title.
+
+**Closer to stock, with second descriptions** (100,000 books, `gap.sh`):
+`g-ws1-self3` is `--ws 1` with the anchor to stock on the book texts at 3 in
+place of 1. The first model to clear the bar, by little on genre and in one run:
+
+| Measure | stock | `--ws 1 --wself 1` | `--ws 1 --wself 3` | against stock |
+| --- | --- | --- | --- | --- |
+| test, five-book | 43.2 | 55.3 | 55.5 (53.5 to 57.1) | +12.1 (10.8 to 13.4) |
+| series, Wikidata | 79.7 | 77.2 | 79.8 (77.0 to 81.9) | -0.1 (-1.9 to 1.6) |
+| titles en→de, es, fr | 77.6, 82.6, 78.5 | 77.6, 84.7, 78.5 | 78.5, 84.6, 79.0 | +0.9, +1.9, +0.5 |
+| same work en→es | 98.4 | 97.2 | 97.6 (96.3 to 98.5) | -0.9 (-1.9 to 0.0) |
+| description, other language | 63.5 | 64.6 | 64.9 (60.1 to 69.4) | +1.3 (-1.3 to 4.3) |
+| Wikipedia genre en | 30.1 | 49.8 | 48.6 (46.3 to 51.0) | +18.5 (17.0 to 20.0) |
+| library genre | 28.4 | 35.1 | 33.6 (30.9 to 36.4) | |
+| library series | 95.4 | 94.1 | 95.4 (93.3 to 97.4) | |
+| own book | 49.2 | 46.6 | 48.8 (44.6 to 53.0) | |
+| own book, first five | 72.3 | 73.0 | 74.1 (70.5 to 77.8) | |
+| 8-bit, least cosine of the 64 texts | 0.9922 | | 0.9935 | one layer left in full precision |
