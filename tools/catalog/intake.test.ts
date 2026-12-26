@@ -437,6 +437,32 @@ describe("intake store", () => {
     assert.deepEqual(await rows(db, "SELECT same FROM fingerprint_comparisons"), [{ same: 1 }]);
   });
 
+  it("reaches a verdict that failed at upload when the print is offered again", async () => {
+    const inner = memoryBucket();
+    const first = await randomPrint(70);
+    const twin = await twinOf(first);
+    await answerOffers(db, inner, "a", [offerOf(first, "900")], NOW);
+    await takePrint(db, inner, "a", first.digest, first.body, first.hashes, NOW);
+    await answerOffers(db, inner, "b", [offerOf(twin, "900")], NOW);
+    const failing: typeof inner = {
+      ...inner,
+      get: () => Promise.reject(new Error("storage is away")),
+    };
+    // The upload is taken although the other print could not be read.
+    assert.equal(await takePrint(db, failing, "b", twin.digest, twin.body, twin.hashes, NOW), true);
+    assert.deepEqual(await rows(db, "SELECT * FROM fingerprint_comparisons"), []);
+    // Offered again while storage is still away: answered all the same.
+    assert.deepEqual(await answerOffers(db, failing, "b", [offerOf(twin, "900")], NOW), [
+      "counted",
+    ]);
+    assert.deepEqual(await rows(db, "SELECT * FROM fingerprint_comparisons"), []);
+    assert.deepEqual(
+      await answerOffers(db, inner, "b", [offerOf(twin, "900"), offerOf(twin, "900")], NOW),
+      ["counted", "counted"],
+    );
+    assert.deepEqual(await rows(db, "SELECT same FROM fingerprint_comparisons"), [{ same: 1 }]);
+  });
+
   it("answers each offer of a batch, also when they repeat", async () => {
     const bucket = memoryBucket();
     const held = await randomPrint(30);

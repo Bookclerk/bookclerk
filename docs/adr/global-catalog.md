@@ -907,7 +907,9 @@ many keys or subjects name it.
 
 **Same recording.** When a print arrives, or a print the catalog holds is
 offered for a subject it was not filed under, the Worker compares it with
-the other prints of its subjects and records each verdict once. Two prints are
+the other prints of its subjects and records each verdict once. A verdict
+that cannot be reached, because the other print could not be read, does
+not fail the upload; it is tried again when either print is next offered. Two prints are
 the same recording when their lengths agree within one percent and fewer
 than 20 percent of their bits differ at the best of nine alignments (up to
 four hashes either way). Measured over 993 books, re-encoded copies differ

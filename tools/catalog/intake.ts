@@ -307,19 +307,23 @@ export async function answerOffers(
   const known = await witnessed(db, offers.flatMap(offerSubjects));
 
   const writes: D1PreparedStatement[] = [];
-  // Held prints that joined a subject, each with the subjects it joined.
+  // Held prints this key offered, each with the subjects it was offered
+  // for: the ones it joins now and the ones the key witnessed before. The
+  // second kind is how a verdict that failed to be reached is tried again.
   const joined = new Map<string, string[]>();
   // The asks to write, one per digest however many offers name it.
   const asks = new Map<string, Offer>();
   const answers = offers.map((offer): OfferAnswer => {
     const subjects = offerSubjects(offer);
     const { open, mine } = openSubjects(known, keyId, offer.digest, subjects);
+    if (held.has(offer.digest) && (open.length > 0 || mine > 0)) {
+      const into = joined.get(offer.digest);
+      if (into === undefined) joined.set(offer.digest, [...subjects]);
+      else into.push(...subjects);
+    }
     if (open.length === 0) return mine > 0 ? "counted" : "full";
     if (held.has(offer.digest)) {
-      let into = joined.get(offer.digest);
-      if (into === undefined) joined.set(offer.digest, (into = []));
       for (const subject of open) {
-        into.push(subject);
         note(known, subject, offer.digest, keyId);
         writes.push(witnessStatement(db, subject, offer.digest, keyId, offer.durationMs, now));
       }
@@ -357,7 +361,16 @@ export async function answerOffers(
       const parsed = bytes === undefined ? undefined : parsePrint(bytes);
       return parsed?.ok === true ? parsed.hashes : undefined;
     };
-    await compare(db, bucket, digest, held.get(digest) ?? 0, load, await peers(db, digest, into));
+    // The answers stand whether or not a verdict can be reached now: a
+    // failed read is tried again when the print is next offered.
+    await compare(
+      db,
+      bucket,
+      digest,
+      held.get(digest) ?? 0,
+      load,
+      await peers(db, digest, into),
+    ).catch(() => undefined);
   }
   return answers;
 }
@@ -433,7 +446,9 @@ export async function takePrint(
     hashes.length,
     async () => hashes,
     await peers(db, digest, open),
-  );
+    // The print is taken whether or not its verdicts can be reached now: a
+    // failed read of another print is tried again when it is next offered.
+  ).catch(() => undefined);
   return true;
 }
 
