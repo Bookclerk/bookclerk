@@ -259,7 +259,7 @@ function checkRange(start: unknown, length: unknown, maxBytes: number): BodyRang
 export function completeLength(headers: Headers, range: BodyRange): number | undefined {
   if (headers.get("content-encoding")) return undefined;
   const match = /^bytes ([0-9]{1,15})-([0-9]{1,15})\/([0-9]{1,15})$/i.exec(
-    headers.get("content-range")?.trim() ?? "",
+    headers.get("content-range") ?? "",
   );
   if (match === null) return undefined;
   const [first, last, total] = match.slice(1).map(Number) as [number, number, number];

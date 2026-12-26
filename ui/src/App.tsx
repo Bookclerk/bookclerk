@@ -55,7 +55,13 @@ import {
 } from "@/lib/routes";
 import { EntityNavContext } from "@/lib/entityNav";
 import { canListenAs } from "@/lib/desktop";
-import { SERVER_CAN_ALL, ServerCanContext, serverCanOf } from "@/lib/serverCan";
+import {
+  SERVER_CAN_ALL,
+  ServerCanContext,
+  onServerChange,
+  serverCanOf,
+  withServerCan,
+} from "@/lib/serverCan";
 import { showActivityNav, showObservabilityNav, showStatusNav } from "@/lib/nav";
 import { announceReturn, announceSessionChange, onSessionChange } from "@/lib/sessionSync";
 import { setPricesVisible } from "@/lib/pricesVisible";
@@ -246,6 +252,29 @@ export default function App() {
   }, [session]);
   // One value while the session stands, so its readers are not all drawn again.
   const serverCan = useMemo(() => (session ? serverCanOf(session) : SERVER_CAN_ALL), [session]);
+  // Asked again when a setting changed, and once after a sign-in, whose
+  // answer does not say.
+  const serverCanUnknown = session !== null && session.acquires_books === undefined;
+  useEffect(() => {
+    if (auth !== "authed") return;
+    let latest = 0;
+    const ask = () => {
+      const asked = ++latest;
+      void authMe()
+        .then((me) => {
+          if (asked === latest) setSession((s) => (s ? withServerCan(s, me) : s));
+        })
+        .catch(() => {
+          /* the next request notices */
+        });
+    };
+    if (serverCanUnknown) ask();
+    const stop = onServerChange(ask);
+    return () => {
+      latest = -1;
+      stop();
+    };
+  }, [auth, serverCanUnknown]);
   // Join a library pages own their URL until they hand over to the app.
   const [join, setJoin] = useState(() => {
     restoreApproveReturn();

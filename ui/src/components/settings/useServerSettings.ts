@@ -7,6 +7,7 @@ import {
   type SettingsUpdate,
 } from "@/lib/api";
 import { useKeyChanged, useLatest, useLoadOn } from "@/lib/hooks";
+import { announceServerChange } from "@/lib/serverCan";
 
 /** How long the server may take to answer before the page says so. */
 const ANSWER_TIMEOUT_MS = 10_000;
@@ -144,6 +145,7 @@ export function useServerSettings(enabled: boolean, onSessionExpired: () => void
         );
         setSettings(answer);
         setNotice(done ?? null);
+        announceServerChange();
         return true;
       } catch (err) {
         if (isApiError(err) && err.status === 401) {

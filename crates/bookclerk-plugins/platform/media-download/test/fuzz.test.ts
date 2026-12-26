@@ -22,6 +22,10 @@
  * kinds against an oracle written from the documented lists of accepted
  * types and RFC 9110's media-type syntax; mutated `media` values must be
  * refused unless they name a kind.
+ *
+ * A `206` answer's `Content-Range` decides whether its body is the range the
+ * host asked for. `fuzz/content-range/` seeds it, checked against an oracle
+ * written from RFC 9110's `bytes` range grammar with exact integers.
  */
 
 import assert from "node:assert/strict";
@@ -34,6 +38,7 @@ import {
   MAX_REDIRECTS,
   checkParams,
   checkUrl,
+  completeLength,
   fetchOne,
   headerValueOk,
   maybeAudio,
@@ -78,6 +83,9 @@ const HEADERS = corpus("header");
 
 /** Seeds for an answer's `Content-Type`: audio, images, CDN aliases and error pages. */
 const CONTENT_TYPES = corpus("content-type");
+
+/** Seeds for a `206` answer's `Content-Range`. */
+const CONTENT_RANGES = corpus("content-range");
 
 /** Fragments a mutation splices in: URL syntax, address forms and odd text. */
 const FRAGMENTS: readonly string[] = [
@@ -563,5 +571,123 @@ test("media accepts only the kinds the ABI names", () => {
     } else {
       assert.throws(() => checkParams(params), DownloadFailure, where);
     }
+  }
+});
+
+/** The range the `Content-Range` checks ask for: bytes 2 to 5. */
+const RANGE = { start: 2, length: 4 };
+
+/** Fragments a `Content-Range` mutation splices in. */
+const RANGE_FRAGMENTS: readonly string[] = [
+  "bytes",
+  " ",
+  "\t",
+  "\u00a0",
+  "-",
+  "/",
+  "*",
+  "=",
+  ",",
+  "+",
+  "0",
+  "2",
+  "5",
+  "6",
+  "1e3",
+  "0x2",
+  "9007199254740993",
+];
+
+/** Decimal digits, for {@link rangeOracle}. */
+const DIGITS = "0123456789";
+
+/**
+ * The range oracle: the complete length a `Content-Range` states for
+ * {@link RANGE}. Written from RFC 9110's `range-resp`: the unit `bytes`
+ * without ASCII case, one space, `first "-" last "/" complete`, each only
+ * digits, read as exact integers. The fetcher takes at most 15 digits, which
+ * a number holds exactly.
+ *
+ * @param value - The header as `Headers` holds it, or `null`.
+ * @returns The complete length, or `undefined` when the answer is not
+ *   exactly the range asked for.
+ */
+function rangeOracle(value: string | null): number | undefined {
+  if (value === null || value.slice(0, 6).toLowerCase() !== "bytes ") return undefined;
+  const [span, complete, ...more] = value.slice(6).split("/");
+  const [first, last, ...extra] = (span ?? "").split("-");
+  if (more.length > 0 || extra.length > 0) return undefined;
+  const numbers: bigint[] = [];
+  for (const text of [first, last, complete]) {
+    if (text === undefined || text === "" || text.length > 15) return undefined;
+    if ([...text].some((ch) => !DIGITS.includes(ch))) return undefined;
+    numbers.push(BigInt(text));
+  }
+  const [from, to, size] = numbers as [bigint, bigint, bigint];
+  return from === 2n && to === 5n && size > to ? Number(size) : undefined;
+}
+
+/**
+ * Checks one `Content-Range`: what `completeLength` reads, and `fetchOne`
+ * keeping a `206` body exactly when the oracle allows it, and never a `200`.
+ *
+ * @param value - The `Content-Range` as sent.
+ * @param where - How to reproduce it, for the failure message.
+ */
+async function checkContentRange(value: string, where: string): Promise<void> {
+  let headers: Headers;
+  try {
+    headers = new Headers({ "content-range": value, "content-type": "audio/mp4" });
+  } catch {
+    return; // `fetch` can never hand the fetcher such a header.
+  }
+  const held = headers.get("content-range");
+  const label = `${where}: ${JSON.stringify(held)}`;
+  const want = rangeOracle(held);
+  assert.equal(completeLength(headers, RANGE), want, label);
+  for (const status of [206, 200]) {
+    let asked: string | null = null;
+    const fetch: Fetch = (_url, init) => {
+      asked = new Headers(init.headers).get("range");
+      return Promise.resolve(new Response(new Uint8Array([1, 2, 3, 4]), { status, headers }));
+    };
+    const { sink: into, keys } = sink();
+    const answer = await fetchOne(
+      { fetch, version: VERSION },
+      "https://a.example/sample",
+      0,
+      4,
+      into,
+      {},
+      "audio",
+      RANGE,
+    );
+    const kept = status === 206 ? want : undefined;
+    assert.equal(asked, "bytes=2-5", label);
+    assert.equal(answer.stored, kept !== undefined, `${label} ${status}`);
+    assert.equal(answer.completeLength, kept, `${label} ${status}`);
+    assert.equal(keys.length, answer.stored ? 1 : 0, `${label} ${status}`);
+  }
+}
+
+test("content ranges replay their corpus against the oracle", async () => {
+  for (const [i, value] of CONTENT_RANGES.entries()) {
+    await checkContentRange(value, `range seed ${i}`);
+  }
+});
+
+test("content ranges agree with the oracle when mutated", async () => {
+  const rand = prng(SEED ^ 0x3c6ef372);
+  const rounds = Math.max(1, Math.floor(ITERATIONS / 3));
+  for (let i = 0; i < rounds; i++) {
+    let value = pick(CONTENT_RANGES, rand);
+    for (let n = 1 + Math.floor(rand() * 3); n > 0; n--) {
+      const at = Math.floor(rand() * (value.length + 1));
+      value =
+        rand() < 0.6
+          ? value.slice(0, at) + pick(RANGE_FRAGMENTS, rand) + value.slice(at)
+          : value.slice(0, at) + value.slice(at + 1 + Math.floor(rand() * 3));
+    }
+    await checkContentRange(value, `FUZZ_SEED=${SEED} iteration ${i}`);
   }
 });

@@ -170,7 +170,7 @@ function checkRange(start, length, maxBytes) {
 export function completeLength(headers, range) {
     if (headers.get("content-encoding"))
         return undefined;
-    const match = /^bytes ([0-9]{1,15})-([0-9]{1,15})\/([0-9]{1,15})$/i.exec(headers.get("content-range")?.trim() ?? "");
+    const match = /^bytes ([0-9]{1,15})-([0-9]{1,15})\/([0-9]{1,15})$/i.exec(headers.get("content-range") ?? "");
     if (match === null)
         return undefined;
     const [first, last, total] = match.slice(1).map(Number);
