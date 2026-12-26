@@ -26,6 +26,7 @@
 pub(crate) mod bookmark_places;
 pub mod chapter_align;
 pub mod destinations;
+pub mod file_fingerprints;
 pub mod file_probes;
 pub mod intake;
 pub mod library_chapters;

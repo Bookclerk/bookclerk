@@ -63,7 +63,7 @@ DYNAMIC: dict[tuple[str, str], tuple[str, ...]] = {
     ("crates/bookclerk-desktop/src/window.rs", "name"): (),
     # The database settings under BOOKCLERK_DATABASE_.
     ("crates/bookclerk-node-client/src/shared_branch.rs", "name"): (),
-    # A plugin's consented host values, always BOOKCLERK_PLUGIN_<ID>_*.
+    # A plugin's consented host values, always BOOKCLERK_PLUGIN_<ID>__*.
     ("crates/bookclerk-plugin-host/src/host_grants.rs", "variable"): (),
     ("crates/bookclerk-plugin-host/src/host_paths.rs", "var"): (
         "ProgramData",

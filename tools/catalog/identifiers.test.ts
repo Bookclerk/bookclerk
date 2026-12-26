@@ -45,7 +45,7 @@ describe("normalize", () => {
     assert.equal(normalize("asin", "B00ABC123"), undefined);
     assert.deepEqual(normalize("librivox", " 4711 "), { scheme: "librivox", value: "4711" });
     assert.equal(normalize("librivox", "0471"), undefined);
-    assert.equal(normalize("librivox", "1234567890"), undefined);
+    assert.equal(normalize("librivox", "1234567890123"), undefined);
     assert.equal(normalize("asin", "B00\u00dfABCDE"), undefined);
   });
 

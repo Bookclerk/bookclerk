@@ -18,6 +18,35 @@ import { namedEntity } from "./html-entities.js";
 /** Joins a name and its suffix ("Martin King, Jr."). */
 export const NAME_SEPARATOR = ", ";
 
+/**
+ * Labels no source id may carry: each names a kind of identifier that has a
+ * scheme of its own.
+ */
+export const RESERVED_SOURCE_LABELS: readonly string[] = [
+  "asin",
+  "catalog",
+  "hardcover",
+  "isbn",
+  "lccn",
+  "oclc",
+  "olid",
+  "openlibrary",
+];
+
+/** Labels whose values are numbers: digits without a leading zero. */
+const NUMBERED_SOURCE_LABELS: readonly string[] = [
+  "goodreads",
+  "gutenberg",
+  "librarything",
+  "librivox",
+];
+
+/** The length and characters of a source id's label. */
+export const SOURCE_LABEL = /^[a-z0-9_-]{1,64}$/;
+
+/** Longest value of a source id, in UTF-8 bytes. */
+const MAX_SOURCE_VALUE_BYTES = 128;
+
 /** Pieces that finish the name before them instead of starting a new one. */
 const NAME_SUFFIXES = new Set([
   "jr",
@@ -235,12 +264,13 @@ export function identifier(
 /**
  * An identifier in the form the library compares: ASINs upper-cased, ISBNs
  * without separators and as ISBN-13 when they are a valid ISBN-10, catalog
- * ids upper-cased.
+ * ids upper-cased. A source id is `label:value`, its value kept but for
+ * Unicode composition (NFC).
  *
  * @param scheme - The identifier's scheme.
  * @param raw - The value as the store gave it.
- * @returns The normalized value, or `undefined` when blank or a catalog id
- *   that is not in its form.
+ * @returns The normalized value, or `undefined` when blank or a catalog or
+ *   source id that is not in its form.
  */
 export function normalizeIdentifier(scheme: IdentifierScheme, raw: string): string | undefined {
   const value = trim(raw);
@@ -268,8 +298,31 @@ export function normalizeIdentifier(scheme: IdentifierScheme, raw: string): stri
       if (out[0] !== letter || !/^.[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(out)) return undefined;
       break;
     }
+    case "sourceEdition":
+    case "sourceWork":
+      return sourceId(value);
   }
   return out === "" ? undefined : out;
+}
+
+/**
+ * A source id, `label:value`, in its one spelling.
+ *
+ * @param raw - The id, without space around it.
+ * @returns The id, or `undefined` when its label is reserved or has another
+ *   form, or its value is blank, longer than 128 bytes, holds a control
+ *   character, or is not a number where the label's ids are numbers.
+ */
+function sourceId(raw: string): string | undefined {
+  const colon = raw.indexOf(":");
+  if (colon < 0) return undefined;
+  const label = raw.slice(0, colon);
+  if (!SOURCE_LABEL.test(label) || RESERVED_SOURCE_LABELS.includes(label)) return undefined;
+  const value = trim(raw.slice(colon + 1)).normalize("NFC");
+  if (value === "" || /\p{Cc}/u.test(value)) return undefined;
+  if (new TextEncoder().encode(value).length > MAX_SOURCE_VALUE_BYTES) return undefined;
+  if (NUMBERED_SOURCE_LABELS.includes(label) && !/^[1-9][0-9]{0,11}$/.test(value)) return undefined;
+  return `${label}:${value}`;
 }
 
 /**

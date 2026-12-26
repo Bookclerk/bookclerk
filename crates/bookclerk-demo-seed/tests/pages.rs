@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bookclerk_demo_seed::pages::{fill_pages, FillPagesReport};
-use bookclerk_demo_seed::{covers, seed, seed_visitor, StoreRecords, VisitorSeeded};
+use bookclerk_demo_seed::{covers, seed, seed_visitor, SeedStart, StoreRecords, VisitorSeeded};
 use bookclerk_library::entities::{
     contributor_identifiers, contributors, store_entities, store_listings,
 };
@@ -169,9 +169,16 @@ async fn seeded(dir: &std::path::Path) -> LibraryStore {
     .into_iter()
     .collect();
     let keys = BTreeMap::from([("audible", AUDIBLE_KEY.to_string())]);
-    seed(&store, "library", &keys, &records, chrono::Utc::now())
-        .await
-        .expect("seed");
+    seed(
+        &store,
+        SeedStart::Fresh,
+        "library",
+        &keys,
+        &records,
+        chrono::Utc::now(),
+    )
+    .await
+    .expect("seed");
     store
 }
 

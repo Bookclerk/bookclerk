@@ -19,11 +19,13 @@ import fixtureWorks from "../../crates/bookclerk-plugins/optional/metadata-catal
 import { importSecret, verifyToken } from "./access.ts";
 import {
   compareBytes,
-  indexKey,
   INDEX_SHARDS,
+  indexKey,
   indexShard,
   normalize,
+  rowCode,
   SCHEMES,
+  SOURCE_CODES,
 } from "./identifiers.ts";
 import { formatId, openLibraryPersonId, openLibraryWorkId, parseId } from "./ids.ts";
 import { MAX_LOOKUPS } from "./lookup-request.ts";
@@ -342,6 +344,16 @@ describe("the catalog plugin's client", () => {
           recordKey(await indexKey(theirs)),
         );
     }
+    const librivox = normalize("librivox", " 47 ");
+    assert.ok(librivox !== undefined);
+    const ours = plugin.normalizeSource("librivox: 47");
+    assert.equal(ours, `librivox:${librivox.value}`);
+    assert.deepEqual(plugin.SOURCE_SCHEMES, SOURCE_CODES);
+    assert.equal(rowCode(librivox), SOURCE_CODES.edition);
+    assert.equal(
+      await plugin.indexKey({ scheme: "source", level: "edition", value: ours }),
+      recordKey(await indexKey(librivox)),
+    );
     const work = await openLibraryWorkId("OL21745884W");
     assert.equal(await plugin.openLibraryCatalogId("W", "OL21745884W"), formatId(work));
     const person = await openLibraryPersonId("OL7234434A");

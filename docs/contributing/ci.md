@@ -1406,8 +1406,9 @@ The job's checks are selected by path, with no Rust toolchain:
   `npm run lint` (oxlint) and `npm test` in
   `tools/diagnostics-collector`. Selected by its folder.
 - **`demo_test`**: `npm run typecheck` (strict `tsc --noEmit`),
-  `npm run lint` (oxlint) and `npm test` in `tools/demo`.
-  Selected by its folder.
+  `npm run lint` (oxlint) and `npm test` in `tools/demo`. The tests of
+  the launch page's check widget run in the runner's Chrome and reach no
+  other host. Selected by its folder.
 - **`catalog_test`**: `npm run typecheck` (strict `tsc --noEmit`),
   `npm run lint` (oxlint) and `npm test` in `tools/catalog`, the global
   catalog Worker. Selected by its folder.

@@ -157,12 +157,13 @@ fn repeat_keys(job: &JobRecord, plain_ids: &BTreeSet<String>) -> BTreeSet<String
 }
 
 /// True for the plain download of a book: no repeat of a stored one, no
-/// companion PDF, no converted copy.
+/// companion PDF, no converted copy, no fill of the destinations.
 fn is_plain_download(job: &JobRecord) -> bool {
     job.kind == JobKind::Acquire
         && !job.payload.force
         && !job.payload.pdf_only
         && job.payload.convert.is_none()
+        && !job.payload.copies_only
 }
 
 /// The editions that job title ids name, by the id as the jobs hold it.

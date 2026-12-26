@@ -67,7 +67,8 @@ patron, and it must not let anyone there claim to be someone else.
    on**, so it cannot publish a patron's words. A lookup says that a review
    exists, never what it says.
 10. **Calls are limited** to 120 a minute for `ACTIVITY` and 60 for
-    `PATRONS`, per plugin session.
+    `PATRONS`, for the plugin on each computer that runs it. The sessions of
+    one plugin share the minute, so opening more of them asks no more.
 
 Store plugins keep their handlers. The host calls those when it syncs, and
 they need no scope of this kind.

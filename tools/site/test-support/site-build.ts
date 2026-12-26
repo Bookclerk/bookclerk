@@ -3,7 +3,7 @@
 // docs shell to worker.test.ts, which runs inside the Workers runtime and
 // cannot read the host's files itself.
 
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
@@ -11,7 +11,7 @@ import type { TestProject } from "vitest/node";
 
 import { build } from "../build.ts";
 import type { DocsShell } from "../render.ts";
-import { ENV } from "./build-env.ts";
+import { DOCS_HISTORY, ENV } from "./build-env.ts";
 
 /** The build worker.test.ts serves, as `inject("siteBuild")` returns it. */
 export interface SiteBuild {
@@ -50,7 +50,9 @@ function walk(dir: string): string[] {
 export default function setup(project: TestProject): () => void {
   const root = mkdtempSync(join(tmpdir(), "bookclerk-site-worker-"));
   const dist = join(root, "dist");
-  build(ENV, dist, join(root, "docs-shell.json"));
+  const history = join(root, "docs-history.txt");
+  writeFileSync(history, `${DOCS_HISTORY.join("\n")}\n`);
+  build({ ...ENV, SITE_DOCS_HISTORY_FILE: history }, dist, join(root, "docs-shell.json"));
   const files = Object.fromEntries(
     walk(dist).map((path) => [relative(dist, path), readFileSync(path).toString("base64")]),
   );

@@ -445,7 +445,7 @@ otherwise takes three.
 
 | Plugin | Answers | Reaches |
 | --- | --- | --- |
-| `catalog` | Lookups by ISBN, ASIN or Open Library edition or work id; the audio editions of a book in a bestseller list; searches by title and author; English plot summaries; English biographies of authors | `api.bookclerk.app` |
+| `catalog` | Lookups by ISBN, ASIN, Open Library, Hardcover or LibriVox id, or any other source's own id of an edition or work; the audio editions of a book in a bestseller list; searches by title and author; English plot summaries; English biographies of authors | `api.bookclerk.app` |
 
 It is built so that looking a book up does not tell the catalog which
 book it is:
@@ -825,6 +825,14 @@ it on.
 - Its redirect URIs are read-only. They are built from the plugin's
   `base_url` plus Audiobookshelf's callback path,
   `/auth/openid/callback`, not from Bookclerk's own port.
+- Saving another `base_url` keeps the client on. If a plugin update changes
+  the callback path, or the setting the address comes from, Bookclerk turns the client off, and you turn it on
+  again after you check the new redirect URIs. The same happens when the
+  client gets its first redirect URI after you turned it on, so set
+  `base_url` first.
+- Only the plugin that first declared a client ID keeps it. Another plugin
+  that declares the same one is skipped, with a warning in the log. When two
+  plugins declare a client ID nobody has yet, neither gets it.
 
 ### Point Audiobookshelf at Bookclerk
 

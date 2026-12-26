@@ -1,7 +1,10 @@
 # ADR: Control plane — bootstrap, host identity, and database configuration
 
 - **Status:** Accepted for Phase 0, Phase 1, and Phase 2; Phase 3 decided and
-  implemented (Refs #192). Backend changes now use an
+  implemented (Refs #192). The `sealed-v1` format named under *Secret root*
+  is superseded (2026-12-25) by the `sealed-v2` of
+  [Sealed values](sealed-values.md): a key is checked against any sealed
+  row, and a row in an older format is refused. Backend changes now use an
   [offline cutover](../server/database.md#switch-backends), superseding the
   live database swap on config reload described below. The live socket's change detection (count and
   newest-stamp reads per poll) is superseded by per-topic counters
@@ -1765,7 +1768,12 @@ the handed credentials only. There is no in-process fallback.
   store's clips needs the store; it is left to an acquire on a node that
   runs the store, and a branch is not sent to fetch it. Each copy is recorded
   in `edition_copies`, so a failed one is retried by a later run, and no
-  copy counts toward an account's pace (#689).
+  copy counts toward an account's pace (#689). An administrator's fill
+  (`POST /api/library/fill`, `bookclerk library fill`) does the same as a
+  durable job, for the library's own titles and the ones only a branch
+  shares: it takes the work lock one title at a time, checkpoints its place,
+  and records neither the title nor the copy as failed when it cannot make
+  one, since a later acquire of either may ask the store (#321).
 - **Upload names.** The primary key must also carry an audio extension;
   its stem may change extension from the planned one, since a better copy
   may change the format (#314). In a folder several titles share, two
@@ -1930,7 +1938,9 @@ names are unchanged.
 - **Invites in the UI.** "Add a branch" (User management, and each user's
   own menu) mints an enrollment link and shows it once (`Cache-Control:
   no-store`, never in stored SPA state or logs), with outstanding invites
-  and Revoke; the join wizard's "I have an invite" tab POSTs a pasted link
+  and Revoke. An Owner's or Administrator's session confirms minting one
+  with a fresh second factor, as approving a branch does. The join wizard's
+  "I have an invite" tab POSTs a pasted link
   to the daemon, which keeps nothing. This reverses "secrets do not pass
   through the SPA" for links only; the fragment, hash-only storage,
   single use, expiry and revocation all hold.
@@ -1992,8 +2002,11 @@ shared node and branch node.
 - **Fresh step-up.** Approving as a shared branch needs a second factor verified in
   that request: a TOTP code, or a user-verified passkey assertion for a
   challenge from `POST /api/auth/branch-consent/step-up` (kind
-  `shared_branch_step_up`). Wrong codes are throttled like sign-in. An Owner with
+  `branch_consent_step_up`). Wrong codes are throttled like sign-in. An Owner with
   neither factor is refused (`step_up_unavailable`) with how to set one up.
+  Approving an ordinary branch asks an Owner or Administrator for the same,
+  since `node_trust` gives their branch every patron's work. A Member's branch
+  runs only their own work and needs no step-up.
   Consent and redeem run under the node API transport policy (TLS, or
   loopback only when both ends are on one machine).
 - **The code is bound to the type.** A shared branch code is stored with scope

@@ -50,11 +50,11 @@ const PATTERN: Readonly<Record<string, (v: string) => boolean>> = {
   lccn: (v) => /^[a-z]{0,3}\d{8,10}$/.test(v),
   olid: (v) => /^OL[1-9]\d{0,9}[MWA]$/.test(v),
   asin: (v) => /^[A-Z0-9]{10}$/.test(v),
-  librivox: (v) => /^[1-9][0-9]{0,8}$/.test(v),
-  gutenberg: (v) => /^[1-9][0-9]{0,8}$/.test(v),
-  goodreads: (v) => /^[1-9][0-9]{0,8}$/.test(v),
-  librarything: (v) => /^[1-9][0-9]{0,8}$/.test(v),
-  hardcover: (v) => /^[1-9][0-9]{0,8}$/.test(v),
+  librivox: (v) => /^[1-9][0-9]{0,11}$/.test(v),
+  gutenberg: (v) => /^[1-9][0-9]{0,11}$/.test(v),
+  goodreads: (v) => /^[1-9][0-9]{0,11}$/.test(v),
+  librarything: (v) => /^[1-9][0-9]{0,11}$/.test(v),
+  hardcover: (v) => /^[1-9][0-9]{0,11}$/.test(v),
 };
 
 /** A label no import knows, whose ids are only trimmed and capped. */

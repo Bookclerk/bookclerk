@@ -752,6 +752,7 @@ async fn a_request_waits_for_an_offline_branch_and_ends_once_it_is_revoked() {
         let sweep = |store: LibraryStore| async move {
             crate::sweep_job_requirements(
                 &store,
+                "node-sweeper",
                 &std::collections::BTreeSet::new(),
                 std::time::Duration::from_secs(60),
                 Utc::now() + chrono::Duration::days(1),

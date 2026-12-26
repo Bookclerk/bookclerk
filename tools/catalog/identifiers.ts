@@ -216,7 +216,7 @@ export function normalizeAsin(raw: string): string | undefined {
 }
 
 /**
- * Normalizes an id that is a plain number, up to nine digits without
+ * Normalizes an id that is a plain number, up to 12 digits without
  * leading zeros: a LibriVox recording, a Project Gutenberg ebook, a
  * Goodreads book (an edition) or a LibraryThing work.
  *
@@ -225,7 +225,7 @@ export function normalizeAsin(raw: string): string | undefined {
  */
 export function normalizeNumber(raw: string): string | undefined {
   const s = raw.trim();
-  return /^[1-9]\d{0,8}$/.test(s) ? s : undefined;
+  return /^[1-9]\d{0,11}$/.test(s) ? s : undefined;
 }
 
 /**

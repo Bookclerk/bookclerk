@@ -92,6 +92,8 @@ plugin = "sqlite"   # sqlite | postgres
 # job declared. See docs/server/media.md.
 [media]
 # Reloadable: a change applies to new jobs and the previous pool drains.
+# Fingerprint stored audio in the background (one full read of each file).
+# fingerprints = true
 # Concurrent codec jobs. 0 derives one per core, capped at 8.
 workers = 0
 # required    — refuse media work when the jail does not engage (default)

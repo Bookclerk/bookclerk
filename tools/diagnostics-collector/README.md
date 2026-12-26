@@ -41,8 +41,11 @@ sample there and an entry in `visual/pages.ts`, which also lists the building
 blocks (cards, tables, forms) screenshotted on their own.
 
 With D1 enabled, `/submit` returns 201 after queue admission. When its UTC
-quota is full it returns 429. The uploaded B2 object remains eligible for
-the scheduled recovery sweep, which uses its own allowance.
+quota is full it returns 429 and stores nothing. An upload that loses a race
+for the last place also gets 429, and its B2 object remains eligible for
+the scheduled recovery sweep, which uses its own allowance. `/submit` and
+`/checkin` also limit each network's requests a minute
+([Sender limits](../../docs/server/diagnostics.md#sender-limits)).
 
 Each `/submit` is assigned a **`report_id` UUID**; the B2 object is
 `diagnostics/<version>/<report_id>.json`. Triage issues list these IDs

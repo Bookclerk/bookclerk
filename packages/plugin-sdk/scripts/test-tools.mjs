@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { WORKERD_PIN_COMPAT_DATE } from "../dist/tools/validate.js";
+import { hostEnvVariable, WORKERD_PIN_COMPAT_DATE } from "../dist/tools/validate.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const cli = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist/cli.js");
@@ -1591,5 +1591,35 @@ console.log("ok materialize rejects disk-only python even with both flags");
     process.exit(1);
   }
   console.log(`ok toml-exact fuzz against smol-toml (${JSON.stringify(counts)})`);
+}
+// Two underscores after the id: an id never holds two in a row, so no two
+// plugins read one variable.
+{
+  const s3 = hostEnvVariable("s3", "AWS_SECRET_ACCESS_KEY");
+  const other = hostEnvVariable("s3_aws", "SECRET_ACCESS_KEY");
+  if (s3 !== "BOOKCLERK_PLUGIN_S3__AWS_SECRET_ACCESS_KEY" || s3 === other) {
+    console.error("FAIL host variables", s3, other);
+    process.exit(1);
+  }
+  console.log("ok host variables stay apart");
+}
+// Protected names stay protected in user folders that may have moved.
+{
+  const { isValidHostFilePath } = await import("../dist/tools/validate.js");
+  for (const [hostPath, valid] of [
+    ["xdg-config/gh/hosts.yml", false],
+    ["xdg-data/keyrings", false],
+    ["xdg-cache/Google/Chrome/x", false],
+    ["xdg-config", true],
+    ["xdg-config/rclone", true],
+    ["xdg-data/gh", true],
+    ["xdg-documents/gh", true],
+  ]) {
+    if (isValidHostFilePath(hostPath) !== valid) {
+      console.error("FAIL host file path", hostPath, "expected valid:", valid);
+      process.exit(1);
+    }
+  }
+  console.log("ok host file paths in moved user folders");
 }
 console.log("tools conformance passed");

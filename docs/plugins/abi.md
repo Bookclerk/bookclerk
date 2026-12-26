@@ -438,8 +438,8 @@ The rules:
 - **Scope.** The guest never chooses the plugin key or namespace; both
   come from the manifest row and the spawned identity. Two rows are
   separate stores unless they name the same `namespace`.
-- **Consent.** Declaring any row adds the `plugin_kv` binding token to the
-  consent request. Without it, no `env.<BINDING>` appears.
+- **Consent.** Each row adds its own `kv:<BINDING>` token to the consent
+  request. Without it, that `env.<BINDING>` does not appear.
 - **Limits.** Keys are 1–512 UTF-8 bytes (`MAX_KV_KEY_BYTES`), metadata is
   JSON of at most 1 KiB (`MAX_KV_METADATA_BYTES`), and a value is at most
   the row's `max_value_bytes` (`payload_too_large` otherwise). A `put` of a
@@ -1030,11 +1030,11 @@ await env.WEBHOOKS.ack("b2-events", { acks: messages.map((m) => m.leaseId) });
   can pull at once. The host doesn't start a sleeping guest for it. A
   storage plugin's feed is read on the next destination sync pass, which
   a stored request brings forward.
-- **Consent.** Declaring any row adds the `webhooks` token to the grant.
-  The binding is handed only to a deployed instance whose grant has it,
-  and only for the rows its manifest declares. Without the token a
-  `respond = true` row answers 503 and the plugin is not called, even when
-  a URL from an earlier grant still exists.
+- **Consent.** Each row adds its own `webhook:<name>` token to the consent
+  request. The binding and the public route serve only the rows approved:
+  a request for another is not found, even when a URL from an earlier
+  grant still exists, and `env.WEBHOOKS` fails with `not_found` for its
+  name. A plugin with none of its webhooks approved does not start.
 
 ### Answering a webhook
 
@@ -1138,7 +1138,7 @@ strings:
 
 | Binding | Wire field | Keys | Values |
 | --- | --- | --- | --- |
-| `HOST_ENV` | `Bindings.hostEnv` | The `[capabilities.host_env]` names | The value of `BOOKCLERK_PLUGIN_<ID>_<NAME>` on the host |
+| `HOST_ENV` | `Bindings.hostEnv` | The `[capabilities.host_env]` names | The value of `BOOKCLERK_PLUGIN_<ID>__<NAME>` on the host |
 | `HOST_FILES` | `Bindings.hostFiles` | The path as the manifest writes it, even when the operator points it elsewhere (a folder's files as `<folder>/<file>`) | The file's UTF-8 contents |
 
 ```ts
@@ -1663,6 +1663,9 @@ demo).
    random bits), and `origin`, the library's public origin when the
    operator pinned one (empty otherwise). An empty `path` means the host
    cannot serve a browser sign-in (the CLI); fail with `unsupported`.
+   Before the person sees any of the plugin's pages, the host shows one of
+   its own that names the plugin and says never to enter a Bookclerk
+   password there; its button leads to `url`.
 2. The guest answers `{ sessionId, url }`. `url` is a path under `path`
    to serve its own pages there (Audible proxies Amazon's sign-in this
    way), or the provider's own `https://` page when the provider redirects
@@ -2353,7 +2356,7 @@ records. Both describe a title in structured fields, following the
 | `workKind` | `book` or `podcast`. A podcast record that sets `parentProductId` is an episode of that show; one without it is the show |
 | `expressionKind` | `text`, `narration`, `dramatisation`, `graphic` (comics, graphic novels) or `originalAudio` (podcast episodes, lectures and other audio that reads no text). A full-cast production is a `dramatisation`. A translation is not a kind: set `language` and credit the translator |
 | `mediaKind` | `audio`, `ebook` (any downloadable document: EPUB, PDF, CBZ) or `print`. Whether the host acquires an edition depends on the storefront's [`fetches`](#declaring-media) and on what the host supports, not on this field alone |
-| `identifiers` | `{ scheme, value, marketplace? }` entries. `scheme` is `isbn` (ISBN-10 or ISBN-13), `asin` (set `marketplace`), `openLibraryEdition`, `openLibraryWork`, `hardcoverBook`, `hardcoverEdition`, `catalogEdition` or `catalogWork` (ids of the [global catalog](../adr/global-catalog.md#catalog-ids)). The host trims each value, upper-cases ASINs and catalog ids, and turns a valid ISBN-10 into its ISBN-13 |
+| `identifiers` | `{ scheme, value, marketplace? }` entries. `scheme` is `isbn` (ISBN-10 or ISBN-13), `asin` (set `marketplace`), `openLibraryEdition`, `openLibraryWork`, `hardcoverBook`, `hardcoverEdition`, `catalogEdition` or `catalogWork` (ids of the [global catalog](../adr/global-catalog.md#catalog-ids)), or `sourceEdition` or `sourceWork` for [any other source's ids](#source-ids). The host trims each value, upper-cases ASINs and catalog ids, and turns a valid ISBN-10 into its ISBN-13 |
 | `credits` | `{ name, role, level, storeContributorId? }` entries in billing order, one person or body per entry. Set `storeContributorId` to the store's own id for the person (an Audible author ASIN) when the store gives one: the host keys the person by it and lists their books by it (see [Series and people listings](#series-and-people-listings)). `role` is `author` (the default), `narrator`, `translator`, `editor`, `illustrator`, `publisher`, `host`, `cast` or `adaptor`. Set `level` to `roleDefault` unless the credit sits somewhere unusual: by default authors and adaptors credit the work, narrators, translators, hosts and cast the expression, and editors, illustrators and publishers the edition |
 | `seriesEntries` | `{ name, position?, storeSeriesId? }` entries, one per series the work belongs to. `position` is the label as the store prints it (`1`, `2.5`, `1-3`). Set `storeSeriesId` to the store's own id for the series (an Audible series ASIN, a Chirp series slug) when it has one; the SDKs' `seriesEntries` helper takes it as its third argument. The host removes a trailing edition marker and the word "Series" from `name` (`King and Maxwell (abridged)` and `King & Maxwell Series` are stored as `King and Maxwell` and `King & Maxwell`), and matches series with `&` read as `and`, so send the name as the store prints it |
 | `parentProductId` | The show's product id, on a podcast episode. Only podcasts keep it |
@@ -2387,6 +2390,27 @@ names, send one credit per name; split a display string such as
 > with no `storeSeriesId` is filed under the show named by
 > `parentProductId`. Ebook and print scan records are not stored yet, and
 > records with an unspecified kind are never stored.
+
+#### Source ids
+
+An id that only one source gives out, such as a LibriVox number, goes in
+`identifiers` as `sourceEdition` (it names an edition) or `sourceWork` (it
+names a work). The value is `label:value`, for example `librivox:47`:
+
+- The label names the source and is declared in `plugin.toml` under
+  [`[source_ids]`](manifest.md#source_ids-a-sources-own-ids). The host
+  drops and logs an id whose label is not declared for its level.
+- The value is trimmed and compared exactly, upper and lower case
+  included. It is at most 128 bytes with no control characters, and is
+  kept in Unicode's composed form (NFC).
+- `librivox`, `gutenberg`, `goodreads` and `librarything` values are 1 to
+  12 digits without a leading zero.
+
+Both schemes identify as firmly as an ISBN: two records with the same label
+and value are the same edition, or editions of the same work, whichever
+plugins reported them. A work's `sourceWork` ids are kept when a metadata provider
+fills the work in, as its Open Library and catalog ids are. Send only a public catalogue's ids, never one that
+belongs to an account or an order.
 
 ### Streamed fetches
 
@@ -2480,7 +2504,7 @@ no store product id or price, because nothing is sold.
 
 The host refuses an `editions` reply that has more groups than it asked
 identifiers, a group for an identifier it did not ask or for one asked
-twice, an invalid identifier (1 to 64 bytes once trimmed, no control
+twice, an invalid identifier (1 to 193 bytes once trimmed, no control
 characters), more than `MAX_METADATA_GROUP_EDITIONS` (64) editions or
 `MAX_METADATA_GROUP_IDENTIFIERS` (512) identifiers in a group, an
 edition with no identifiers or of a media kind it did not ask for, or an
@@ -2913,7 +2937,9 @@ For a complete notifier, see the first-party `webhook` plugin under
 ### Raising notifications
 
 A plugin that declares [`[[notifications.types]]`](manifest.md#notificationstypes-notifications-a-plugin-raises)
-gets an `env.NOTIFY` binding with one method, `raise`. The host routes
+gets an `env.NOTIFY` binding with one method, `raise`, for the types an
+Administrator approved (`notify:<type>` on the consent request); with none
+approved there is no binding. The host routes
 each raise by the administrators' rules and each patron's preferences;
 the plugin never learns where it went.
 
@@ -2939,13 +2965,13 @@ await env.NOTIFY.raise({
 - `groupKey`, `alertAction` and `alertKey` follow the message rules.
 
 `raise` answers the host's `notificationId`, or `invalid_params` for an
-undeclared type or a malformed raise, `forbidden` for a patron outside
-the scope, and `rate_limited` past the per-session raise budget.
+undeclared or unapproved type or a malformed raise, `forbidden` for a patron
+outside the scope, and `rate_limited` past the raise budget.
 Python authors call `env.NOTIFY.raise_(...)` with snake-case keywords.
 Native guests receive the binding as `Bindings.notify`.
 The binding is handed to the instance's entrypoint calls (not to
-stream copies). A plugin may raise at most 30 notifications a minute per
-session (one per store account the instance works for).
+stream copies). A plugin may raise at most 30 notifications a minute on
+each computer that runs it, over all its sessions.
 
 ### What patrons do (`env.ACTIVITY`)
 
@@ -3008,8 +3034,8 @@ Entries carry `patronId` only when the row's `identity` was approved, and
 without it a `patronId` filter is `forbidden`. They are
 ordered by what they are about, which says nothing about whose they are.
 
-**Limits.** 120 calls a minute per plugin session, lookups and changes
-together, then `rate_limited`.
+**Limits.** 120 calls a minute for the plugin on each computer that runs it,
+over all its sessions, lookups and changes together, then `rate_limited`.
 
 Python has the same parts with snake-case names
 (`env.ACTIVITY.progress.set_position(...)`). Native guests receive the
@@ -3052,7 +3078,8 @@ if (!patronId) {
   }`. It needs `patrons:read`.
 - `label` is at most 128 bytes, without control, invisible or
   text-direction characters.
-- 60 calls a minute per plugin session, then `rate_limited`.
+- 60 calls a minute for the plugin on each computer, over all its sessions,
+  then `rate_limited`.
 
 Using links is up to you. A plugin that can tell its patrons apart in
 another way can call `env.ACTIVITY` with their ids directly.
@@ -3110,8 +3137,9 @@ branches and patrons have, and whether each can still be downloaded. Entries
 carry `patronId` only when the row's `identity` was approved, and without it
 a `patronId` filter is `forbidden`.
 
-**Limits.** Pages hold at most 200 entries (the default), and a session can
-make 120 calls a minute, then `rate_limited`. Finding books by words, asking
+**Limits.** Pages hold at most 200 entries (the default), and a plugin can
+make 120 calls a minute on each computer, over all its sessions, then
+`rate_limited`. Finding books by words, asking
 for downloads and everything in `env.DISCOVER` need the running library, and
 answer `unavailable` when it is not there yet.
 
@@ -3144,8 +3172,8 @@ const shelves = await env.DISCOVER?.shelves?.list(patronId);
   `env.ACTIVITY.wishlist.add`. A plugin that also has `library.books:read`
   gets `workId` when the library knows the book.
 - No answer carries a price, a link, or why a book was recommended.
-- Pages hold at most 48 books. A session can make 20 calls a minute, since a
-  search asks every store.
+- Pages hold at most 48 books. A plugin can make 20 calls a minute on each
+  computer, over all its sessions, since a search asks every store.
 
 Python has the same methods with snake-case names. Native guests receive the
 `Discover` capability as `Bindings.discover`.
@@ -3290,9 +3318,12 @@ settings, secrets, summary })`; in Python, `ProvisioningEntrypoint` and
 Export `ai` to serve models: the plugin loads them, the host and other
 plugins call them by name (see the [model plugins ADR](../adr/ai-models.md)).
 `[ai].serves` in [`plugin.toml`](manifest.md#ai-models) declares the tasks.
-**Text embeddings** (`textEmbeddings`) is the only task today: a model
-turns each text into a vector, and texts with similar meaning get nearby
-vectors.
+There are two tasks:
+
+- **Text embeddings** (`textEmbeddings`): a model turns each text into a
+  vector, and texts with similar meaning get nearby vectors.
+- **Speech to text** (`speechToText`): a model writes down what is said
+  in a stretch of audio (see the [transcripts ADR](../adr/transcripts.md)).
 
 The typed methods on `AiModels` and `AiEntrypoint` are:
 
@@ -3303,10 +3334,16 @@ The typed methods on `AiModels` and `AiEntrypoint` are:
 | `run` | `({ model, input })` → `{ output }`. Run one model on one input; `model` is the plugin's own model id |
 
 A listed model has a `modelId` (`[a-z0-9][a-z0-9._-]*`, at most 158
-bytes), a `task`, a `revision` and, for text embeddings, `dimensions`
-(numbers per vector, 1 to `MAX_AI_EMBED_DIMENSIONS`, 4096), `maxTokens`
-and the `languages` it has loaded. Callers name it
-`@<plugin id>/<model id>`.
+bytes), a `task`, a `revision`, the `languages` it has loaded and the
+facts of its task:
+
+- for text embeddings, `dimensions` (numbers per vector, 1 to
+  `MAX_AI_EMBED_DIMENSIONS`, 4096) and `maxTokens`;
+- for speech to text, `maxAudioMs` (the longest audio one run may carry,
+  1 to 60,000 milliseconds) and `wordTimes` (whether a reply carries the
+  time of each word).
+
+Callers name it `@<plugin id>/<model id>`.
 
 > [!IMPORTANT]
 > Vectors are comparable only within one revision. Change `revision`
@@ -3349,7 +3386,7 @@ export class Ai extends AiEntrypoint<Env> {
     };
   }
 
-  async run({ model, input }: AiRunParams): Promise<AiRunOk> {
+  async run({ model, input }: AiRunParams): Promise<AiRunResult> {
     if (model !== "tiny") throw new PluginError("not_found", `no model ${model}`);
     const vectors = input.textEmbeddings.texts.map(({ text }) => embed(text));
     return {
@@ -3371,6 +3408,52 @@ export class Ai extends AiEntrypoint<Env> {
 > with word-hash vectors. The first-party model plugin and Discover on
 > model vectors come next.
 
+#### Speech-to-text models
+
+The input of a speech-to-text run is `speechToText`:
+
+- `audio`: one channel of signed 16-bit little-endian samples at
+  `AI_SPEECH_SAMPLE_RATE_HZ` (16,000 a second). At least one sample, at
+  most `MAX_AI_SPEECH_AUDIO_BYTES` (1,920,000, which is 60 seconds) and no
+  longer than the model's `maxAudioMs`. `unpackSpeechSamples` reads it.
+  The caller decodes and cuts the audio; a model never receives a file.
+- `language`: a BCP 47 tag of the language spoken, when the caller knows
+  it.
+- `hints`: up to `MAX_AI_SPEECH_HINTS` (64) names and unusual words
+  likely to be said, each one line of at most `MAX_AI_SPEECH_HINT_BYTES`
+  (128). Use them as a prompt or to boost phrases, or ignore them.
+
+The output is `speechToText`:
+
+- `text`: what was said, as one line of at most `MAX_AI_SPEECH_TEXT_BYTES`
+  (16 KiB) with no control character. Audio with no speech is an empty
+  text, not an error.
+- `revision`, the same as the listing.
+- `words`: only from a model that lists `wordTimes`, each word of the
+  text with `startMs` and `endMs` from the start of the audio. At most
+  `MAX_AI_SPEECH_WORDS` (1024) words of at most `MAX_AI_SPEECH_WORD_BYTES`
+  (128); a word ends no earlier than it starts and no later than the
+  audio, and starts never go back.
+- `language`, when the model says which language it wrote, and
+  `confidence` from 1 (a guess) to 100 (certain), when it gives a figure.
+
+The host refuses a listing whose speech model has no `maxAudioMs`. A
+reply that breaks a rule above, or that carries vectors beside the text,
+fails the run as `unavailable`.
+
+```ts
+async run({ model, input }: AiRunParams): Promise<AiRunResult> {
+  if (model !== "ears") throw new PluginError("not_found", `no model ${model}`);
+  const { audio, language, hints } = input.speechToText;
+  const heard = transcribe(unpackSpeechSamples(audio), language, hints);
+  return {
+    output: {
+      speechToText: { text: heard.text, words: heard.words, revision: "sha256:0123abcd" },
+    },
+  };
+}
+```
+
 ### Calling models
 
 A plugin that lists tasks under [`[ai].calls`](manifest.md#ai-models) gets
@@ -3385,9 +3468,10 @@ const out = await env.AI.run("@library/text-embeddings", {
 // out.shape = [2, 384]; out.data[0] is the first vector
 ```
 
-- The model is `@<plugin id>/<model id>`, or the alias
-  `@library/text-embeddings` for the library's text-embedding model, so a
-  caller need not know which plugin is installed.
+- The model is `@<plugin id>/<model id>`, or a task alias for the model
+  the library chose (`@library/text-embeddings`,
+  `@library/speech-to-text`), so a caller need not know which plugin is
+  installed. An alias takes only its own task's input.
 - `text` is one text or a batch; `role` is `document` (the default) or
   `query`.
 - The answer has `shape`, `data` (one `number[]` per text), the full
@@ -3401,11 +3485,33 @@ budget, `deadline_exceeded` after 30 seconds, and `unavailable` when the
 model plugin failed or answered wrongly. A plugin cannot call a model it
 serves itself.
 
-A plugin instance may send 240 texts a minute through `AI`. That is
-enough to embed a search query or a handful of new items; work over a
-whole library belongs to the host's jobs.
+A speech-to-text run takes `audio` in place of `text`:
 
-Python authors call `await env.AI.run(model, text=[...], role="query")`.
+```ts
+const heard = await env.AI.run("@library/speech-to-text", {
+  audio: samples, // Int16Array at 16 kHz, one channel, at most 60 seconds
+  language: "en",
+  hints: ["Winston Smith", "Oceania"],
+});
+// heard.text = "Winston Smith walked home."; heard.words[0].startMs = 80
+```
+
+- `audio` is an `Int16Array` of samples, or a `Uint8Array` of their
+  little-endian bytes. Audio longer than the model's `maxAudioMs` is
+  refused with `invalid_params`, so cut long audio into stretches; about
+  25 seconds at a pause works well.
+- `language` and `hints` are optional, and a model may ignore them.
+- The answer has `text`, `words` (empty when the model lists no word
+  times), the full `model` name that ran and its `revision`, and
+  `language` and `confidence` when the model states them.
+
+A plugin instance may send 240 items a minute through `AI`: each text
+counts as one, and so does each run of audio. That is enough to embed a
+search query, a handful of new items or a short clip; work over a whole
+library belongs to the host's jobs.
+
+Python authors call `await env.AI.run(model, text=[...], role="query")`
+or `await env.AI.run(model, audio=samples, language="en", hints=[...])`.
 Native guests receive the binding as `Bindings.ai` and send `AiRunParams`.
 
 ### Observability destinations
@@ -4155,7 +4261,10 @@ Workers database binding):
 - **PostgreSQL:** one database per binding (`pb_` plus 32 hex of the
   `(plugin, binding)` digest; 35 ≤ 63 characters), created on first use
   (`CREATEDB` required). This is a separate database, not a schema on the
-  library database, so plugin SQL can't see host tables.
+  library database, so plugin SQL can't see host tables. Every binding
+  opens with the library's own role; there is no role per plugin, so
+  operators should give Bookclerk
+  [a role without superuser rights](../server/database.md#the-postgresql-role).
 - **Third-party adapters:** advertise `DbCapabilities.pluginDatabases` and
   the backup flags they can actually provide (`consistentBackupRead`,
   `atomicUnitRestore`). The host opens plugin bindings through the active

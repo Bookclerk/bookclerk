@@ -109,6 +109,12 @@ const UPKEEP: Record<string, JobWords> = {
     "Inspected stored files",
     "Inspecting stored files",
   ),
+  file_fingerprint: words(
+    "Fingerprint stored audio",
+    "Fingerprinting stored audio",
+    "Fingerprinted stored audio",
+    "Fingerprinting stored audio",
+  ),
   edition_lookup: words(
     "Match editions to books",
     "Matching editions to books",
@@ -176,7 +182,8 @@ function sentence(text: string): string {
 }
 
 /**
- * Words for a download, a companion PDF or a new copy of a book.
+ * Words for a download, a companion PDF, a new copy of a book or a copy for
+ * the destinations that lack it.
  *
  * @param job - The acquire job.
  * @returns The row's words.
@@ -187,6 +194,16 @@ function acquireWords(job: JobInfo): JobWords {
     const format = job.convert.split(":")[0]?.toUpperCase();
     const copy = `a copy of ${book ?? "a book"} as ${format}`;
     return words(`Make ${copy}`, `Making ${copy}`, `Made ${copy}`, `Making ${copy}`);
+  }
+  if (job.copies_only) {
+    const books = book ?? "stored books";
+    const where = "to the destinations missing " + (book ? "it" : "them");
+    return words(
+      `Copy ${books} ${where}`,
+      `Copying ${books} ${where}`,
+      `Copied ${books} ${where}`,
+      `Copying ${books} ${where}`,
+    );
   }
   if (job.pdf_only) {
     const pdf = book ? `the PDF of ${book}` : "every missing PDF";
@@ -279,7 +296,9 @@ function wordsFor(job: JobInfo): JobWords {
  *   for another kind of job or one that does not say.
  */
 function downloaded(job: JobInfo): { stored: number; failed: number } | null {
-  if (job.kind !== "acquire" || job.convert || job.status !== "succeeded") return null;
+  if (job.kind !== "acquire" || job.convert || job.copies_only || job.status !== "succeeded") {
+    return null;
+  }
   const result = job.progress ?? "";
   if (result === "nothing to acquire") return { stored: 0, failed: 0 };
   const count = (name: string) => {
