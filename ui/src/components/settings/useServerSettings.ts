@@ -98,8 +98,10 @@ export function useServerSettings(enabled: boolean, onSessionExpired: () => void
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const expired = useLatest(onSessionExpired);
-  // Counts reads and changes. A read that something newer overtook says
-  // what the server had before it, so its answer is dropped.
+  // Counts reads, and changes both when they start and when they are done. A
+  // read that something newer overtook, or that began while a change was
+  // being saved, may say what the server had before it, so its answer is
+  // dropped.
   const turn = useRef(0);
 
   const read = useCallback(async () => {
@@ -158,6 +160,7 @@ export function useServerSettings(enabled: boolean, onSessionExpired: () => void
           action(),
           "The server took too long to answer. Refresh to see whether the change was saved.",
         );
+        turn.current += 1;
         setSettings(answer);
         setNotice(done ?? null);
         return true;

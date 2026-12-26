@@ -4503,6 +4503,69 @@ test("a fill starts from Activity or a storage plugin's page, once confirmed", a
   expect(problems.filter((one) => !one.includes("409"))).toEqual([]);
 });
 
+test("a setting saved while a storage plugin starts is not undone by a late read", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  await serveSamples(page, "operator");
+  let folder = "/srv/audiobooks";
+  /** Resolves when its `open` is called. */
+  const gate = () => {
+    let open = () => {};
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    return { open, opened };
+  };
+  const saving = gate();
+  const saved = gate();
+  const late = gate();
+  let during = false;
+  await page.route("**/api/settings", async (route) => {
+    const sample = answer("operator", "GET", "/api/settings")!.json as {
+      plugins: { id: string; deployment?: object | null; settings: object[] }[];
+    };
+    const plugins = sample.plugins.map((one) =>
+      one.id === "local"
+        ? {
+            ...one,
+            deployment: { ...one.deployment, status: "materialized" },
+            settings: one.settings.map((option) => ({ ...option, value: folder })),
+          }
+        : one,
+    );
+    // The first read during the save answers last, with the old folder.
+    if (during) {
+      during = false;
+      saving.open();
+      await late.opened;
+    }
+    await route.fulfill({ json: { ...sample, plugins } });
+  });
+  await page.route("**/api/config/plugin-instances/local-default/config", async (route) => {
+    if (route.request().method() === "PUT") {
+      during = true;
+      await saved.opened;
+      folder = "/srv/books";
+    }
+    await route.fulfill({
+      json: { plugin_instance_id: "local-default", revision: 1, settings: {}, secrets: {} },
+    });
+  });
+  await page.goto(APP_ORIGIN + "/settings/plugins/local");
+  await expect(page.getByText("They can be copied here once it runs")).toBeVisible();
+  const row = page.locator("details").filter({ hasText: "Folder" });
+  await row.locator("summary").click();
+  await row.getByLabel("Folder", { exact: true }).fill("/srv/books");
+  await row.getByRole("button", { name: "Save" }).click();
+  await saving.opened;
+  saved.open();
+  await expect(row.locator("summary")).toContainText("/srv/books");
+  const answered = page.waitForResponse("**/api/settings");
+  late.open();
+  await answered;
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+  await expect(row.locator("summary")).toContainText("/srv/books", { timeout: 1 });
+});
+
 test("Activity repeats a failed download, answers a delivery and opens what failed", async ({
   page,
 }, testInfo) => {
