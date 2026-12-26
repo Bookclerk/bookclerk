@@ -778,6 +778,10 @@ async fn assemble_host(
         hooks: std::sync::OnceLock::new(),
     });
     daemon_hooks::install(&state);
+    // Before the first reconcile, so every guest starts with its databases.
+    if let Some(database) = state.database_registry.read().await.active() {
+        state.deployment_runtime().set_plugin_databases(database);
+    }
     state.covers.record_fingerprints_in(state.library.clone());
 
     // Only a listening daemon serves a public address: the ingress host is

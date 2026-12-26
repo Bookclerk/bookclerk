@@ -22,7 +22,7 @@ mod store_download;
 pub use database::{
     backup_adapter_id, database_connect_bindings, load_external_database, migrate_database_plugin,
     migrate_library_schema, open_library_store, open_library_store_for_plugin, DatabaseRegistry,
-    ExternalDatabase, MigrationPreviewError,
+    ExternalDatabase, MigrationPreviewError, PluginDatabases,
 };
 pub(crate) use destination::{
     spawn_deployed_storage, spawn_deployed_storage_with, SpawnedDestination,

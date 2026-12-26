@@ -678,8 +678,9 @@ the machine, since an S3 or R2 destination sends them to that service.
 Third-party (and newly installed) plugins need an explicit permission
 grant before **enable**, and again before **every external spawn**.
 Privileged delivery also checks individual bindings: spawn `config`,
-host-injected secrets, `work_fs` (jail `tmp` and streams), and the
-browser sign-in route (`oauth`).
+host-injected secrets, and the browser sign-in route (`oauth`).
+`work_fs` says a native plugin keeps files in its own jail folders; the
+host hands out no store for it, and a workerd plugin can't declare it.
 
 ### Approving in Settings
 

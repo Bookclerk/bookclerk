@@ -51,11 +51,46 @@ use crate::{PluginError, Result};
 ///
 /// `GuestDatabase` trait objects are `?Send`, so named plugin database
 /// bindings cross into the vat task as factories and are constructed on the
-/// vat thread just before the per-job `PluginWorker.open`. The factory
-/// receives the job cancel flag and the host lease deadline so binding
-/// execute can abort and cap `deadlineUnixMs`.
+/// vat thread just before each `PluginWorker.open`. The factory receives the
+/// session's or the job's cancel flag and the host lease deadline (`0` for
+/// none), so binding execute can abort and cap `deadlineUnixMs`.
 pub type GuestDatabaseFactory =
     Arc<dyn Fn(Arc<AtomicBool>, u64) -> Arc<dyn bookclerk_plugin_sdk::GuestDatabase> + Send + Sync>;
+
+/// One session's `[[databases]]`, by binding name.
+///
+/// Shared between the session and its vat: the databases are opened with the
+/// running guest's migrations, so they arrive after the vat has started and
+/// before the session takes its first call. Unset means none.
+#[derive(Clone, Default)]
+struct SessionDatabases(Arc<std::sync::OnceLock<Vec<(String, GuestDatabaseFactory)>>>);
+
+impl SessionDatabases {
+    /// Hands `opened` to every later `open`. Only the first call counts.
+    fn set(&self, opened: Vec<(String, GuestDatabaseFactory)>) {
+        let _ = self.0.set(opened);
+    }
+
+    /// The databases bound to one open's `cancel` flag and deadline.
+    ///
+    /// # Arguments
+    ///
+    /// * `cancel` - Raised, every later statement is refused as cancelled.
+    /// * `deadline_unix_ms` - Latest any statement may run until, in Unix
+    ///   milliseconds; `0` sets no limit.
+    fn bindings(
+        &self,
+        cancel: &Arc<AtomicBool>,
+        deadline_unix_ms: u64,
+    ) -> Vec<(String, Arc<dyn bookclerk_plugin_sdk::GuestDatabase>)> {
+        self.0
+            .get()
+            .into_iter()
+            .flatten()
+            .map(|(name, open)| (name.clone(), open(Arc::clone(cancel), deadline_unix_ms)))
+            .collect()
+    }
+}
 
 /// Type-erased typed call executed on the vat thread against one opened
 /// named entrypoint `S` (or the open / missing-entrypoint error).
@@ -196,8 +231,6 @@ enum Work {
         cancel: Arc<AtomicBool>,
         /// Durable fenced progress (library row + lease identity).
         progress: Option<(bookclerk_library::LibraryStore, bookclerk_library::JobFence)>,
-        /// Named plugin-owned database bindings (constructed on the vat thread).
-        databases: Vec<(String, GuestDatabaseFactory)>,
         /// Reply channel.
         reply: oneshot::Sender<Result<bookclerk_plugin_sdk::JobOutcome>>,
     },
@@ -860,6 +893,13 @@ pub struct SessionServices {
     /// the covering grant has its `bucket:<BINDING>` token and the operator
     /// mapped it to a destination and prefix; `None` never exposes a bucket.
     pub buckets: Option<Arc<dyn crate::BucketBackends>>,
+    /// The active database plugin, behind `[[databases]]` bindings.
+    ///
+    /// The session opens a binding only when the manifest declares it and
+    /// the covering grant has its `database:<NAME>` token, and hands it to
+    /// every `open`. An approved database that cannot be opened fails the
+    /// spawn. `None` never exposes a database.
+    pub databases: Option<crate::PluginDatabases>,
 }
 
 impl SessionServices {
@@ -876,6 +916,7 @@ impl SessionServices {
             origin: None,
             webhooks: None,
             buckets: None,
+            databases: None,
         }
     }
 
@@ -892,6 +933,7 @@ impl SessionServices {
             origin: None,
             webhooks: None,
             buckets: None,
+            databases: None,
         }
     }
 
@@ -911,6 +953,7 @@ impl SessionServices {
             origin: None,
             webhooks: None,
             buckets: None,
+            databases: None,
         }
     }
 }
@@ -957,6 +1000,9 @@ pub struct PluginSession {
     source_ids: bookclerk_plugin_manifest::SourceIdsManifest,
     /// Covering operator grant.
     grant: crate::PluginGrant,
+    /// The plugin's own databases, shared with the vat; set once, before
+    /// [`Self::spawn_with`] returns.
+    databases: SessionDatabases,
     /// Guest TMPDIR.
     scratch: std::path::PathBuf,
     /// Private pathname-socket directory for this native guest.
@@ -1071,6 +1117,7 @@ impl PluginSession {
             ));
         };
         let plan = SpawnPlan::resolve(plugin, services.spawn_transport)?;
+        let databases = services.databases.clone();
         let spawned = crate::spawn_stdio::spawn_stdio_guest(
             plugin,
             &plan,
@@ -1080,7 +1127,23 @@ impl PluginSession {
             services.local_output_root.as_deref(),
         )
         .await?;
-        Self::connect_spawned(spawned, plugin, &plan, account_id, services, config).await
+        let session =
+            Self::connect_spawned(spawned, plugin, &plan, account_id, services, config).await?;
+        // Opened before anyone holds the session, so its first `open`
+        // already carries them. The guest supplies their migrations, so it
+        // has to be running.
+        if let Some(databases) = databases {
+            let opened = databases
+                .open_granted(config, &plugin.manifest, &session)
+                .await?;
+            session.databases.set(opened);
+        } else if !crate::granted_database_bindings(session.grant()).is_empty() {
+            tracing::debug!(
+                plugin_id = %session.id(),
+                "plugin starts without its approved databases: this spawn serves none"
+            );
+        }
+        Ok(session)
     }
 
     /// Connects Cap'n Proto over the spawned stdio and negotiates `describe`.
@@ -1189,6 +1252,9 @@ impl PluginSession {
         // `[[metrics.datasets]]` need the declared row and the
         // `metrics:<BINDING>` token.
         let datasets = crate::metrics_dataset::HostDatasets::new(&id, &manifest, &grant);
+        // `[[databases]]` need the running guest's migrations: `spawn_with`
+        // fills this once describe has succeeded.
+        let databases = SessionDatabases::default();
         let host = crate::HostGrants::granted(&manifest, &grant, &spawned.files_dir).map(|host| {
             host.with_state_files(crate::host_paths::state_files(config.paths()))
                 .with_scratch(crate::host_paths::scratch_folders(config))
@@ -1247,6 +1313,7 @@ impl PluginSession {
         let (ready_tx, mut ready_rx) =
             oneshot::channel::<Result<(PluginDescribe, ScalarLimits, Vec<String>)>>();
         let vat_account = account_id.to_string();
+        let vat_databases = databases.clone();
         let shutdown_stop = Arc::clone(&stop);
         let authority_fence = {
             let _epoch = crate::authority::lock_grant_epoch();
@@ -1311,6 +1378,7 @@ impl PluginSession {
                         kv,
                         buckets,
                         datasets,
+                        databases: vat_databases,
                         sockets,
                         notify,
                         activity,
@@ -1383,6 +1451,7 @@ impl PluginSession {
             describe: desc,
             source_ids: plugin.manifest.source_ids.clone().unwrap_or_default(),
             grant,
+            databases,
             scratch,
             #[cfg(unix)]
             guest_ipc_dir,
@@ -1691,6 +1760,9 @@ impl PluginSession {
     /// When `progress` is set, reports are persisted with
     /// `LibraryStore::set_job_progress`; a lost fence surfaces as cancellation.
     ///
+    /// The job's own `PluginWorker.open` carries the plugin's approved
+    /// databases, bound to the job's cancel flag and lease deadline.
+    ///
     /// # Errors
     ///
     /// Returns a plugin error when the handler fails or the fence is lost.
@@ -1701,27 +1773,6 @@ impl PluginSession {
         to: &str,
         cancel: Arc<AtomicBool>,
         progress: Option<(bookclerk_library::LibraryStore, bookclerk_library::JobFence)>,
-    ) -> Result<bookclerk_plugin_sdk::JobOutcome> {
-        self.stream_copy_with_databases(lease, from, to, cancel, progress, Vec::new())
-            .await
-    }
-
-    /// [`Self::stream_copy_with_cancel`] with named plugin database bindings.
-    ///
-    /// Each `(name, factory)` pair becomes an isolated `GuestDatabase` on the
-    /// per-job `PluginWorker.open` bindings; factories run on the vat thread.
-    ///
-    /// # Errors
-    ///
-    /// Returns a plugin error when the handler fails or the fence is lost.
-    pub async fn stream_copy_with_databases(
-        &self,
-        lease: JobInvocationLease,
-        from: &str,
-        to: &str,
-        cancel: Arc<AtomicBool>,
-        progress: Option<(bookclerk_library::LibraryStore, bookclerk_library::JobFence)>,
-        databases: Vec<(String, GuestDatabaseFactory)>,
     ) -> Result<bookclerk_plugin_sdk::JobOutcome> {
         if !self.grant.allows_job("stream_copy") {
             return Err(PluginError::message(
@@ -1736,7 +1787,6 @@ impl PluginSession {
             },
             cancel,
             progress,
-            databases,
             reply,
         })
         .await
@@ -3974,6 +4024,10 @@ struct PrimaryState {
     buckets: Option<crate::HostBuckets>,
     /// `[[metrics.datasets]]` hook; `None` when no dataset is granted.
     datasets: Option<crate::metrics_dataset::HostDatasets>,
+    /// `[[databases]]` the plugin was approved for.
+    databases: SessionDatabases,
+    /// The session's fence, which its databases stop at too.
+    session_cancel: Arc<AtomicBool>,
     /// `SOCKETS` broker; `None` unless `[sockets]` is declared and granted.
     sockets: Option<crate::SocketBroker>,
     /// `NOTIFY` hook; `None` when no type is declared.
@@ -4010,6 +4064,8 @@ struct BindingHooks {
     buckets: Option<crate::HostBuckets>,
     /// `[[metrics.datasets]]` hook.
     datasets: Option<crate::metrics_dataset::HostDatasets>,
+    /// `[[databases]]`, filled once the guest runs.
+    databases: SessionDatabases,
     /// `SOCKETS` broker.
     sockets: Option<crate::SocketBroker>,
     /// `NOTIFY` hook; `None` when no type is declared.
@@ -4033,8 +4089,9 @@ struct BindingHooks {
 }
 
 impl PrimaryState {
-    /// Fresh state before the first `open`.
-    fn new(hooks: BindingHooks) -> Self {
+    /// Fresh state before the first `open`; `session_cancel` is the session's
+    /// fence.
+    fn new(hooks: BindingHooks, session_cancel: Arc<AtomicBool>) -> Self {
         Self {
             open: None,
             beside: BesideStubs::default(),
@@ -4043,6 +4100,8 @@ impl PrimaryState {
             kv: hooks.kv,
             buckets: hooks.buckets,
             datasets: hooks.datasets,
+            databases: hooks.databases,
+            session_cancel,
             sockets: hooks.sockets,
             notify: hooks.notify,
             activity: hooks.activity,
@@ -4114,6 +4173,13 @@ impl PrimaryState {
             .as_ref()
             .map(crate::metrics_dataset::HostDatasets::bindings)
             .unwrap_or_default()
+    }
+
+    /// `[[databases]]` bindings for the session's own open: they stop at the
+    /// session's fence and carry no deadline of their own, since one open
+    /// serves many calls.
+    fn database_bindings(&self) -> Vec<(String, Arc<dyn bookclerk_plugin_sdk::GuestDatabase>)> {
+        self.databases.bindings(&self.session_cancel, 0)
     }
 
     /// Queue producer bindings for `invocation`, when any are granted.
@@ -4228,6 +4294,7 @@ async fn primary_entrypoints<'a>(
                     kv: primary.kv_bindings(),
                     buckets: primary.bucket_bindings(),
                     metrics_datasets: primary.dataset_bindings(),
+                    databases: primary.database_bindings(),
                     sockets: primary.sockets_binding(),
                     ai: primary.ai_binding(),
                     notify: primary.notify_for(&invocation),
@@ -5487,7 +5554,7 @@ fn vat_thread(
                     }
                 };
                 let host_grants = hooks.host.clone();
-                let mut primary = PrimaryState::new(hooks);
+                let mut primary = PrimaryState::new(hooks, Arc::clone(&session_cancel));
                 // Requests that found no usable open go through the loop,
                 // which opens the guest and then answers them.
                 let (reopen_tx, mut reopen_rx) = mpsc::unbounded_channel::<Admitted<Work>>();
@@ -5786,11 +5853,11 @@ fn vat_thread(
                             spec,
                             cancel,
                             progress,
-                            databases,
                             reply,
                         } => {
-                            let host_deadline = lease.deadline_unix_ms;
-                            let job_cancel = Arc::clone(&cancel);
+                            let databases = primary
+                                .databases
+                                .bindings(&cancel, lease.deadline_unix_ms);
                             let dest = match with_session(
                                 &session_cancel,
                                 &mut child,
@@ -5839,12 +5906,7 @@ fn vat_thread(
                                     spec,
                                     cancel,
                                     progress,
-                                    databases
-                                        .into_iter()
-                                        .map(|(name, factory)| {
-                                            (name, factory(Arc::clone(&job_cancel), host_deadline))
-                                        })
-                                        .collect(),
+                                    databases,
                                 ) => out,
                             };
                             record_outcome(&call_span, &out);

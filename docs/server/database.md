@@ -803,6 +803,10 @@ bookclerk plugins db drop <plugin> [binding]
 `drop` deletes the database itself (the SQLite file or `DROP DATABASE`),
 then the registry row. Unknown adapters fail closed.
 
+> [!IMPORTANT]
+> A running plugin keeps its databases open. Stop Bookclerk before you drop
+> one. The plugin makes a new, empty database when it next starts.
+
 For plugin authors, see
 [ABI → Isolated plugin database bindings](../plugins/abi.md#isolated-plugin-database-bindings).
 

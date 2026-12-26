@@ -106,7 +106,7 @@ returns to complete, raises to reject, or calls `job.suspend(...)` or
 ## The `env` bindings
 
 Granted bindings arrive on `self.env` per invocation: `CONFIG`,
-`SECRETS`, `EVENTS`, `WORK_FS`, and one entry per `[[databases]]`
+`SECRETS`, `EVENTS`, and one entry per `[[databases]]`
 binding. `EVENTS` follows the generated `EventPublisher` protocol:
 `await env.EVENTS.publish(event)` and `await env.EVENTS.read(request)` take
 the ABI request dicts and return the reply unions, `{"ok": ...}` or
