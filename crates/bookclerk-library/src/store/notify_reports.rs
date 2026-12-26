@@ -9,7 +9,7 @@
 //! Reports are scoped to the notifier instance that makes them: a message
 //! is looked up only among the ones that instance sent. Each event id is
 //! applied once, in the same batch as its effect, and a report only ever
-//! raises what is known ([`outranked_by`]), so repeats and reports out of
+//! raises what is known (`outranked_by`), so repeats and reports out of
 //! order change nothing whichever node handles them.
 
 use std::collections::BTreeMap;
