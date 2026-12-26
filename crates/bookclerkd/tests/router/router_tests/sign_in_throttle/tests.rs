@@ -388,7 +388,12 @@ async fn a_burst_of_guesses_is_held_to_the_cap() {
         .get(&StatusCode::UNAUTHORIZED)
         .copied()
         .unwrap_or_default();
-    assert!(checked <= CAP, "{checked} passwords were checked");
+    assert!(
+        (1..=CAP).contains(&checked),
+        "{checked} passwords were checked"
+    );
+    let locked = answers.get(&StatusCode::TOO_MANY_REQUESTS).copied();
+    assert_eq!(checked + locked.unwrap_or_default(), CAP * 4, "{answers:?}");
 }
 
 /// One IPv6 network counts as one client: its hosts can pick any of 2^64

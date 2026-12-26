@@ -2085,6 +2085,7 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
     // slashes before matching. Every response, branded errors included, is
     // closed to other origins (`cross_origin`). Trace outermost.
     let app = app
+        .layer(middleware::from_fn(finish_credential_checks))
         .layer(middleware::from_fn(api_timeout_middleware))
         .layer(middleware::from_fn(http_error::brand_error_responses))
         .layer(middleware::from_fn(crate::cache_policy::apply))

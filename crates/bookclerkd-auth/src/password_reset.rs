@@ -565,6 +565,50 @@ pub async fn post_password_reset_passkey(
     }
 }
 
+/// The refusal of a second factor of another kind than the account asks
+/// for, or of none where it asks for one.
+///
+/// # Arguments
+///
+/// * `required` - What the account asks for.
+/// * `sent` - What the request carries.
+///
+/// # Returns
+///
+/// `None` when `sent` is of a kind that can be checked.
+fn factor_misfit(required: ResetFactor, sent: &ResetSecondFactor) -> Option<Response> {
+    match (required, sent) {
+        (ResetFactor::None, ResetSecondFactor::None)
+        | (ResetFactor::Totp, ResetSecondFactor::Totp(_))
+        | (ResetFactor::Passkey, ResetSecondFactor::Passkey { .. })
+        | (ResetFactor::Totp | ResetFactor::Passkey, ResetSecondFactor::RecoveryCode(_)) => None,
+        (ResetFactor::Totp, ResetSecondFactor::None | ResetSecondFactor::Passkey { .. }) => {
+            Some(json_auth_error(
+                StatusCode::UNAUTHORIZED,
+                "second_factor_required",
+                "Enter the code from your authenticator app.",
+            ))
+        }
+        (ResetFactor::Passkey, ResetSecondFactor::None | ResetSecondFactor::Totp(_)) => {
+            Some(json_auth_error(
+                StatusCode::UNAUTHORIZED,
+                "second_factor_required",
+                "Confirm with one of your passkeys.",
+            ))
+        }
+        (
+            ResetFactor::None,
+            ResetSecondFactor::Totp(_)
+            | ResetSecondFactor::Passkey { .. }
+            | ResetSecondFactor::RecoveryCode(_),
+        ) => Some(json_auth_error(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "This account has no second factor; send none.",
+        )),
+    }
+}
+
 /// Finishes a reset: checks the account's second factor when it has one,
 /// uses the link up, sets the password, signs every device out and mails
 /// a password-changed notice to the verified address.
@@ -627,6 +671,9 @@ pub async fn post_password_reset_finish(
             "That second factor is not right. Try again.",
         )
     };
+    if let Some(refusal) = factor_misfit(required, &finish.second_factor) {
+        return refusal;
+    }
     // Hashed before the second factor is checked, so that nothing that can
     // wait stands between using a code up and what it is for.
     let Ok(hash) = hash_new_password(&finish.password).await else {
@@ -698,32 +745,15 @@ pub async fn post_password_reset_finish(
                 }
             }
         }
-        (ResetFactor::Totp, ResetSecondFactor::None | ResetSecondFactor::Passkey { .. }) => {
-            return json_auth_error(
-                StatusCode::UNAUTHORIZED,
-                "second_factor_required",
-                "Enter the code from your authenticator app.",
-            )
-        }
-        (ResetFactor::Passkey, ResetSecondFactor::None | ResetSecondFactor::Totp(_)) => {
-            return json_auth_error(
-                StatusCode::UNAUTHORIZED,
-                "second_factor_required",
-                "Confirm with one of your passkeys.",
-            )
-        }
-        (
+        // Refused above, before the password was hashed.
+        (ResetFactor::Totp, ResetSecondFactor::None | ResetSecondFactor::Passkey { .. })
+        | (ResetFactor::Passkey, ResetSecondFactor::None | ResetSecondFactor::Totp(_))
+        | (
             ResetFactor::None,
             ResetSecondFactor::Totp(_)
             | ResetSecondFactor::Passkey { .. }
             | ResetSecondFactor::RecoveryCode(_),
-        ) => {
-            return json_auth_error(
-                StatusCode::BAD_REQUEST,
-                "bad_request",
-                "This account has no second factor; send none.",
-            )
-        }
+        ) => return wrong_factor(),
     }
     // Leaves the code usable for another try, once it is certain that the
     // password was not set with it.

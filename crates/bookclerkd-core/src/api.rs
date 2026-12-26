@@ -264,6 +264,51 @@ pub async fn api_timeout_middleware(req: Request, next: Next) -> Response {
     }
 }
 
+/// Runs a request that signs someone in, or checks a password or code, to
+/// its end even when the caller hangs up or its deadline passes. The attempt
+/// is counted before it is checked, so a handler that is dropped half way
+/// would leave an attempt counted that nobody checked.
+///
+/// # Arguments
+///
+/// * `req` - Any request; one [`checks_credentials`] does not name passes
+///   straight through.
+/// * `next` - The rest of the router.
+///
+/// # Returns
+///
+/// The handler's answer.
+///
+/// # Panics
+///
+/// Panics when the handler did, as it would without this layer.
+#[doc(hidden)]
+pub async fn finish_credential_checks(req: Request, next: Next) -> Response {
+    if !checks_credentials(req.method(), req.uri().path()) {
+        return next.run(req).await;
+    }
+    match bookclerk_config::task::spawn(next.run(req)).await {
+        Ok(res) => res,
+        Err(err) => match err.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            // The runtime is shutting down.
+            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        },
+    }
+}
+
+/// Whether [`finish_credential_checks`] covers a request: every change under
+/// `/api/auth/`, the portal's sign-ins and a player app's.
+#[doc(hidden)]
+pub fn checks_credentials(method: &axum::http::Method, path: &str) -> bool {
+    !method.is_safe()
+        && (path.starts_with("/api/auth/")
+            || matches!(
+                path,
+                "/api/portal/redeem" | "/api/portal/login/integration" | "/player/login"
+            ))
+}
+
 /// True for a host's streamed file upload, `PUT
 /// /api/node/v1/uploads/{upload_id}/files/{index}`, the one request that
 /// runs without the API deadline ([`api_timeout_middleware`]).

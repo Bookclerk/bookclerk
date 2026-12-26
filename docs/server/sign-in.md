@@ -120,14 +120,16 @@ takes it.
 
 ### Too many failed sign-ins
 
-Failed sign-ins are counted twice, and either count can lock sign-in for a
-while. A locked route answers `429` with a `Retry-After` header and checks
-nothing.
+Failed passwords and authenticator codes are counted twice, for the client
+and for the account, and either count can lock sign-in for a while. Failed
+passkeys, claim tickets, recovery codes and player passwords count for the
+client only. A locked route answers `429` with a `Retry-After` header and
+checks nothing.
 
 | Count | Covers | Lockout |
 | --- | --- | --- |
 | Per client | Every attempt from one address: passwords, authenticator codes, passkeys, integration sign-ins. Password-reset links, claim tickets and player passwords each have a count of their own | `login_lockout_secs` (60 seconds) after `login_max_failures` (5) misses |
-| Per account | Every attempt at one account, from any address, apart for its password by login name, its password by email address, its authenticator code and the code on a reset link | The same at first. It doubles each time another `login_max_failures` misses are reached, up to an hour (or `login_lockout_secs`, if that is longer) |
+| Per account | Every attempt at one account, from any address, apart for its password by login name, its password by email address, its authenticator code and the authenticator code entered to finish a password reset | The same at first. It doubles each time another `login_max_failures` misses are reached, up to an hour (or `login_lockout_secs`, if that is longer) |
 
 - **A client** is an IPv4 address, or the `/64` network of an IPv6 address.
   Behind a proxy, list it in `daemon.trusted_proxies` (see

@@ -151,6 +151,17 @@ pub(crate) fn totp(secret: &str) -> Value {
     json!({ "method": "totp", "code": crate::totp::current_test_code(secret) })
 }
 
+/// Lets `user` confirm with the authenticator code they last used, as they
+/// could with the next one half a minute later.
+pub(crate) async fn next_code(state: &Arc<AppState>, user: i64) {
+    let now = chrono::Utc::now().timestamp().unsigned_abs() / 30;
+    let auth = state.auth_snapshot().await;
+    // The latest first: releasing one step uses the one before it up.
+    for step in (now - 3..=now + 1).rev() {
+        auth.release_code_step(user, step).await;
+    }
+}
+
 /// Recent audit actions.
 async fn audit_actions(store: &LibraryStore) -> Vec<String> {
     store
@@ -349,6 +360,7 @@ async fn a_code_is_bound_to_the_connection_type_chosen_at_consent() {
         .await,
     );
 
+    next_code(&state, owner).await;
     // A shared branch approval redeemed as a branch: refused too.
     let (status, answer) =
         consent(&app, &v, true, Some("shared_branch"), Some(totp(&secret))).await;
@@ -364,6 +376,7 @@ async fn a_code_is_bound_to_the_connection_type_chosen_at_consent() {
         .await,
     );
 
+    next_code(&state, owner).await;
     // A branch redeemed as a branch, then retried as a shared branch.
     let v = verifier('c');
     let (_, answer) = consent(&app, &v, true, Some("branch"), Some(totp(&secret))).await;

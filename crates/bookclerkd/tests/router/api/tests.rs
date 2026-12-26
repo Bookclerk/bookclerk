@@ -76,6 +76,39 @@ fn portal_sign_ins_end_before_their_api_deadline() {
     assert!(budget >= wait + std::time::Duration::from_secs(8));
 }
 
+/// A sign-in whose caller hangs up is still finished, so its attempt is
+/// settled; any other request stops with its caller.
+#[tokio::test(start_paused = true)]
+async fn a_dropped_sign_in_still_finishes() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tower::ServiceExt as _;
+
+    for (path, finishes) in [
+        ("/api/auth/password", true),
+        ("/api/portal/redeem", true),
+        ("/player/login", true),
+        ("/api/library/scan", false),
+    ] {
+        let finished = Arc::new(AtomicBool::new(false));
+        let done = finished.clone();
+        let app = axum::Router::new()
+            .fallback(move || async move {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                done.store(true, Ordering::SeqCst);
+            })
+            .layer(axum::middleware::from_fn(super::finish_credential_checks));
+        let request = axum::http::Request::post(path)
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let dropped = tokio::time::timeout(Duration::from_secs(1), app.oneshot(request)).await;
+        assert!(dropped.is_err(), "{path}");
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(finished.load(Ordering::SeqCst), finishes, "{path}");
+    }
+}
+
 /// Sample routes outlast the media worker's own limit, and the
 /// title-sample lookup outlasts its store calls.
 #[test]
