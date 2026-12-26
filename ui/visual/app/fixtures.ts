@@ -888,6 +888,7 @@ function workDetail(id: string) {
           {
             id: `l-${b.id}`,
             plugin_key: folderKey(b.store),
+            store: b.store,
             marketplace: "us",
             product_id: `p-${b.edition}`,
             url: null,
@@ -924,6 +925,7 @@ function workDetail(id: string) {
     store_genres: [
       {
         plugin_key: folderKey(b.store),
+        store: b.store,
         labels: ["Literature & Fiction > Classics", "Literature & Fiction > Literary Fiction"],
       },
       { plugin_key: null, labels: ["Fiction", "Sea Stories"] },
