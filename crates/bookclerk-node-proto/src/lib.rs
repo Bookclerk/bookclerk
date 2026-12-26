@@ -193,7 +193,7 @@ pub use invite::{
     InviteToken, INVITE_TOKEN_PREFIX, MAX_INVITE_TOKEN_BYTES,
 };
 pub use join::{
-    is_branch_name, is_branch_redirect_uri, is_library_name, parse_oauth_enroll, pkce_challenge,
+    is_branch_name, is_branch_redirect_uri, is_library_name, parse_branch_enroll, pkce_challenge,
     OAuthEnrollAnswer, OAuthEnrollRequest, OwnerInfo, AUTHORIZE_PATH, BRANCH_CLIENT_ID,
     BRANCH_CODE_TTL_SECS, BRANCH_SCOPE, ENROLL_OAUTH_PATH, INFO_PATH, JOIN_CALLBACK_PATH,
     MAX_BRANCH_NAME_BYTES, MAX_LIBRARY_NAME_BYTES,

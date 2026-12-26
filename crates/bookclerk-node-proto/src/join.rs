@@ -149,7 +149,7 @@ impl<'de> Deserialize<'de> for OAuthEnrollRequest {
 ///
 /// Returns the reader's error for anything but one object with exactly the
 /// fields of [`OAuthEnrollRequest`], each written once.
-pub fn parse_oauth_enroll(body: &[u8]) -> serde_json::Result<OAuthEnrollRequest> {
+pub fn parse_branch_enroll(body: &[u8]) -> serde_json::Result<OAuthEnrollRequest> {
     serde_json::from_slice(body)
 }
 

@@ -9,7 +9,7 @@
 //! - `t`: an invite token or link somebody pasted ([`parse_invite_token`]).
 //! - `i`: the body of `POST /api/node/v1/enroll` ([`parse_invite_enroll`]).
 //! - `o`: the body of `POST /api/node/v1/enroll/oauth`
-//!   ([`parse_oauth_enroll`]).
+//!   ([`parse_branch_enroll`]).
 //! - `l`: the library's `GET /api/node/v1/info` ([`OwnerInfo`]).
 //! - anything else: the library's answer to a sign-in join
 //!   ([`OAuthEnrollAnswer`]), signed for one fixed library and node.
@@ -28,7 +28,7 @@
 //! - no `Debug` text shows a secret, a code or a verifier.
 
 use bookclerk_node_proto::{
-    parse_invite_enroll, parse_invite_token, parse_oauth_enroll, sign_enroll_answer,
+    parse_branch_enroll, parse_invite_enroll, parse_invite_token, sign_enroll_answer,
     ConnectionType, EnrollAnswerContext, LibraryKey, OAuthEnrollAnswer, OwnerInfo,
     MAX_INVITE_TOKEN_BYTES,
 };
@@ -171,7 +171,7 @@ fn oauth_request(body: &[u8]) -> bool {
         ];
         Some((text, connection(fields.get("connection"))?))
     });
-    let got = parse_oauth_enroll(body);
+    let got = parse_branch_enroll(body);
     assert_eq!(got.is_ok(), expected.is_some(), "{shown}");
     let (Ok(got), Some((text, connection))) = (got, expected) else {
         return false;

@@ -70,7 +70,7 @@ use bookclerk_control_plane::{
 };
 use bookclerk_library::{hash_token, LibraryError, UserStatus};
 use bookclerk_node_proto::{
-    canonical_origin, is_branch_name, parse_oauth_enroll, pkce_challenge, seal_account_bundle,
+    canonical_origin, is_branch_name, parse_branch_enroll, pkce_challenge, seal_account_bundle,
     seal_shared_branch_bootstrap, AccountBundle, ConnectionType, EnrollAnswerContext, LibraryKey,
     OAuthEnrollAnswer, OwnerInfo, SecretValue, SharedBranchBootstrap, SharedBranchDatabase, StepUp,
     ACCOUNT_BUNDLE_VERSION, BRANCH_CLIENT_ID, BRANCH_CODE_TTL_SECS,
@@ -223,7 +223,7 @@ pub async fn post_enroll_oauth(State(state): State<Arc<AppState>>, request: Requ
         Ok(body) => body,
         Err(refused) => return refused,
     };
-    let Ok(body) = parse_oauth_enroll(&body) else {
+    let Ok(body) = parse_branch_enroll(&body) else {
         return enroll_error(StatusCode::BAD_REQUEST, "invalid enroll request");
     };
     let (Some(sign_public_key), Some(box_public_key)) =
