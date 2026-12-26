@@ -24,8 +24,6 @@ const RESPONSE = {
   message: 4,
   /** "Thinking", replaced later. */
   deferred: 5,
-  /** Keep the button's message for now, and replace it later. */
-  deferredUpdate: 6,
   /** Replace the button's message. */
   update: 7,
 } as const;
@@ -223,7 +221,8 @@ async function confirm(
       ? await routing.requestPair(question.guild, library, origin.server.channel)
       : await routing.requestLink(origin.user.id, library);
   context.later(ask(context, origin, library, question, request));
-  return { type: RESPONSE.deferredUpdate };
+  // Without the buttons: "Cancel" could not call the question back.
+  return replace(TEXT.asking);
 }
 
 /**

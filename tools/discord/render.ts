@@ -232,6 +232,7 @@ export const TEXT = {
   tooManyLibraries: "You have linked as many libraries as the bot allows. `/unlink` one first.",
   whichLibrary: "No linked library has that name or number. `/libraries` lists yours.",
   forgotten: "Done. The bot has deleted everything it kept about you.",
+  asking: "Asking the library…",
   cancelled: "Nothing was changed.",
   replaced: "Nothing was changed: a newer code was confirmed.",
   offline: "That library is offline right now. Try again later.",

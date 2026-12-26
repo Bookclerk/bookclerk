@@ -226,7 +226,10 @@ describe("linking", () => {
     const [confirm] = shown.data?.components?.[0]?.components ?? [];
     const press = (): ReturnType<typeof interact> =>
       interact(3, { custom_id: confirm?.custom_id ?? "" });
-    assert.equal((await press()).type, 6);
+    // The buttons go away at once, so nobody cancels what is under way.
+    const asking = await press();
+    assert.equal(asking.data?.content, TEXT.asking);
+    assert.deepEqual(asking.data.components, []);
     const ask = await library.answer({ kind: "done" });
     assert.equal(ask.user, ID.user);
     assert.deepEqual(ask.question, { kind: "link", code: hash, name: "A Reader" });
@@ -277,7 +280,7 @@ describe("linking", () => {
     await vi.waitFor(async () => assert.equal(await stub.connected(), false));
     assert.equal((await interact(3, { custom_id: button })).data?.content, TEXT.offline);
     await library.connect();
-    assert.equal((await interact(3, { custom_id: button })).type, 6);
+    assert.equal((await interact(3, { custom_id: button })).data?.content, TEXT.asking);
     await library.answer({ kind: "done" });
     assert.match((await sent()).body.content, /is linked to/);
   });
@@ -520,7 +523,7 @@ describe("a paired server", () => {
     const button = await typeCode(library, "pair", MANAGER);
     const sneaky = await interact(3, { custom_id: button }, MEMBER);
     assert.equal(sneaky.data?.content, TEXT.managersOnly);
-    assert.equal((await interact(3, { custom_id: button }, MANAGER)).type, 6);
+    assert.equal((await interact(3, { custom_id: button }, MANAGER)).data?.content, TEXT.asking);
     const { question } = await library.answer({ kind: "done" });
     assert.equal(question.kind === "pair" && question.guild, ID.guild);
     assert.match((await sent()).body.content, /is paired with/);
