@@ -57,6 +57,7 @@ fn run() -> Result<(), String> {
     let mut reads: Vec<PathBuf> = Vec::new();
     let mut writes: Vec<PathBuf> = Vec::new();
     let mut deny_reads: Vec<PathBuf> = Vec::new();
+    let mut canonical: Vec<PathBuf> = Vec::new();
     let mut signal: Option<PathBuf> = None;
     let mut temp_roundtrip = false;
     let mut spawn_child = false;
@@ -100,6 +101,11 @@ fn run() -> Result<(), String> {
             "--deny-read" => {
                 deny_reads.push(PathBuf::from(
                     args.next().ok_or("--deny-read needs a path")?,
+                ));
+            }
+            "--canonicalize" => {
+                canonical.push(PathBuf::from(
+                    args.next().ok_or("--canonicalize needs a path")?,
                 ));
             }
             "--signal" => {
@@ -209,6 +215,16 @@ fn run() -> Result<(), String> {
         }));
     }
 
+    let mut canonical_results = Vec::new();
+    for path in &canonical {
+        canonical_results.push(serde_json::json!({
+            "path": path.display().to_string(),
+            "resolved": bookclerk_sandbox::canonicalize(path)
+                .ok()
+                .map(|real| real.display().to_string()),
+        }));
+    }
+
     let mut temp_ok = None;
     if temp_roundtrip {
         let dir = temp
@@ -247,6 +263,7 @@ fn run() -> Result<(), String> {
         "reads": read_results,
         "writes": write_results,
         "deny_reads": deny_results,
+        "canonical": canonical_results,
         "temp_roundtrip_ok": temp_ok,
         "child_pid": child_pid,
     });

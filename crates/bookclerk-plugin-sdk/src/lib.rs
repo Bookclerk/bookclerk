@@ -66,6 +66,10 @@ pub mod tail;
 pub mod testkit;
 pub mod workerd;
 
+/// Resolves links as [`std::fs::canonicalize`] does, and also works in the
+/// Windows jail, where the standard function fails for every path. A native
+/// plugin that checks a path stays in its folder uses this one.
+pub use bookclerk_paths::canonicalize;
 pub use bookclerk_plugin_abi::genre_labels;
 pub use bookclerk_plugin_abi::{GenreLabel, GenreLabelPiece};
 #[cfg(feature = "db")]

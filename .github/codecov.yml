@@ -92,6 +92,7 @@ component_management:
       paths:
         - crates/bookclerk-jail/
         - crates/bookclerk-sandbox/
+        - crates/bookclerk-paths/
         - crates/bookclerk-workerd/
         - crates/bookclerk-plugin-host/
         - crates/bookclerk-plugin-abi/

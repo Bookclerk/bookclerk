@@ -803,9 +803,11 @@ async fn reconcile_one(
             }
         }
         SpawnHealth::SpawnFailed { detail } => {
+            log_start_failure(&plugin_key, &detail, existing.as_ref(), &incarnation);
             note(DeploymentStatus::Error, detail, None).await;
         }
         SpawnHealth::HealthFailed { detail } => {
+            log_start_failure(&plugin_key, &detail, existing.as_ref(), &incarnation);
             note(
                 DeploymentStatus::Error,
                 detail,
@@ -923,6 +925,32 @@ async fn record_observation(
             error = %err,
             "deployment observation upsert failed; retrying next tick"
         );
+    }
+}
+
+/// Logs why a guest did not start, once: the same failure is stored again on
+/// every retry, and a plugin that never starts would fill the log.
+///
+/// # Arguments
+///
+/// * `plugin_key` - The plugin that did not start.
+/// * `detail` - Why, as the observation records it.
+/// * `existing` - The node's observation from before this attempt.
+/// * `incarnation` - This process's incarnation id.
+fn log_start_failure(
+    plugin_key: &PluginKey,
+    detail: &str,
+    existing: Option<&DeploymentObservation>,
+    incarnation: &str,
+) {
+    let detail = bounded_observation_detail(&bookclerk_config::redact_str(detail));
+    let known = existing.is_some_and(|existing| {
+        existing.status == DeploymentStatus::Error
+            && existing.incarnation == incarnation
+            && existing.detail == detail
+    });
+    if !known {
+        tracing::warn!(plugin = plugin_key.canonical(), %detail, "plugin did not start");
     }
 }
 

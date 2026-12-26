@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use async_trait::async_trait;
+use bookclerk_paths::canonicalize;
 use bytes::Bytes;
 use sha2::Digest;
 use tokio::fs;
@@ -113,7 +114,7 @@ impl LocalFsBackend {
             }
         }
         std::fs::create_dir_all(&root)?;
-        let root = std::fs::canonicalize(&root).map_err(StorageError::Io)?;
+        let root = canonicalize(&root).map_err(StorageError::Io)?;
         if !prefix.is_empty() {
             let prefix_rel = prefix.trim_end_matches('/');
             let prefix_dir = root.join(prefix_rel);
@@ -138,7 +139,7 @@ impl LocalFsBackend {
                 }
             }
             std::fs::create_dir_all(&prefix_dir)?;
-            let prefix_canon = std::fs::canonicalize(&prefix_dir).map_err(StorageError::Io)?;
+            let prefix_canon = canonicalize(&prefix_dir).map_err(StorageError::Io)?;
             if !prefix_canon.starts_with(&root) {
                 return Err(StorageError::InvalidKey(prefix));
             }
@@ -306,11 +307,8 @@ impl LocalFsBackend {
         }
         let path = self.root.join(&full);
         refuse_links(&self.root, &full, key)?;
-        let canonical_root = self
-            .root
-            .canonicalize()
-            .unwrap_or_else(|_| self.root.clone());
-        if let Ok(canonical) = path.canonicalize() {
+        let canonical_root = canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
+        if let Ok(canonical) = canonicalize(&path) {
             if !canonical.starts_with(&canonical_root) {
                 return Err(StorageError::InvalidKey(key.into()));
             }
@@ -340,7 +338,7 @@ impl LocalFsBackend {
         let mut suffix = Vec::new();
         let mut cursor = path.clone();
         loop {
-            match cursor.canonicalize() {
+            match canonicalize(&cursor) {
                 Ok(canon) => {
                     if !canon.starts_with(&canonical_root) {
                         return Err(StorageError::InvalidKey(key.into()));

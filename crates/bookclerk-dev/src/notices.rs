@@ -1,7 +1,7 @@
 //! The license files every Bookclerk package carries (`cargo package-notices`):
 //! the project's `LICENSE` and `TRADEMARK.md`, and `THIRD-PARTY-NOTICES.txt`,
 //! which names the third-party software in the package with its license texts.
-//! The same list goes into [`crate::sbom`]'s `SBOM.cdx.json`, for programs.
+//! The same list goes into `sbom`'s `SBOM.cdx.json`, for programs.
 //!
 //! The crates come from Cargo's own dependency graph, for the packages and
 //! features the build used, and their texts from the crates' sources. The npm
