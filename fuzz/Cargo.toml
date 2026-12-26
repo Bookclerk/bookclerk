@@ -43,7 +43,7 @@ bookclerk-mp4 = { path = "../crates/bookclerk-mp4" }
 bookclerk-workerd = { path = "../crates/bookclerk-workerd" }
 bookclerk-plugin-sdk = { path = "../crates/bookclerk-plugin-sdk", features = ["http"] }
 # content_coding holds the SDK's streaming decoders to whole-buffer readers.
-brotli-decompressor = "5"
+brotli-decompressor = "6"
 flate2 = "1"
 bookclerk-resolve = { path = "../crates/bookclerk-resolve" }
 bookclerk-node-proto = { path = "../crates/bookclerk-node-proto" }
