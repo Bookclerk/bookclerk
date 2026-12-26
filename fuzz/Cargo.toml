@@ -48,6 +48,7 @@ flate2 = "1"
 bookclerk-resolve = { path = "../crates/bookclerk-resolve" }
 bookclerk-node-proto = { path = "../crates/bookclerk-node-proto" }
 bookclerk-cover = { path = "../crates/bookclerk-cover" }
+bookclerk-fingerprint = { path = "../crates/bookclerk-fingerprint" }
 bookclerk-tags = { path = "../crates/bookclerk-tags" }
 bookclerk-genres = { path = "../crates/bookclerk-genres" }
 bookclerk-model-pack = { path = "../crates/bookclerk-model-pack" }
@@ -1299,6 +1300,13 @@ bench = false
 [[bin]]
 name = "event_consent"
 path = "fuzz_targets/event_consent.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fingerprint_segment"
+path = "fuzz_targets/fingerprint_segment.rs"
 test = false
 doc = false
 bench = false

@@ -67,6 +67,9 @@ a later change supersedes one, its **Status** says so.
   stream.
 - [Cover fingerprints](cover-fingerprints.md): a 64-bit perceptual hash
   of every processed cover, stored per image and found by band lookups.
+- [Audio fingerprints](audio-fingerprints.md): an acoustic fingerprint of
+  every stored audio file, computed in the background from the media
+  worker's decoded samples.
 - [Patron scopes and linked sign-in](patron-scopes.md): which part of the
   library a Member sees, and how a linked server's permissions and
   suspensions follow one authority.

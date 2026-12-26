@@ -3878,4 +3878,49 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         r"CREATE INDEX IF NOT EXISTS idx_plugin_patron_changes_recent
         ON plugin_patron_changes(user_id, changed_at)",
     ),
+    // The acoustic fingerprint of a stored audio file's stream
+    // (`docs/adr/audio-fingerprints.md`): `algorithm` names how it was made
+    // (`chromaprint-1`), `hashes` counts its 32-bit hashes, `duration_ms` is
+    // the audio they cover and `digest` the lowercase hex SHA-256 that names
+    // the print. `written_at` is the file row's when the audio was read: the
+    // print describes the file only while the two match. `status` is `ok`
+    // for a print, whose hashes are the row's `segments` segment rows, and
+    // `unreadable` for audio the media worker could not decode (no hashes,
+    // an empty digest), kept so the walk does not decode the file again.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS edition_file_fingerprints (
+        destination TEXT NOT NULL,
+        storage_key TEXT NOT NULL,
+        stream_index INTEGER NOT NULL CHECK (stream_index >= 0 AND stream_index < 32),
+        written_at TEXT NOT NULL,
+        algorithm TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('ok', 'unreadable')),
+        hashes INTEGER NOT NULL CHECK (hashes >= 0),
+        segments INTEGER NOT NULL CHECK (segments >= 0),
+        duration_ms INTEGER NOT NULL CHECK (duration_ms >= 0),
+        digest TEXT NOT NULL,
+        computed_at TEXT NOT NULL,
+        PRIMARY KEY (destination, storage_key, stream_index),
+        FOREIGN KEY(destination, storage_key) REFERENCES edition_files(destination, storage_key) ON DELETE CASCADE
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_edition_file_fingerprints_digest
+        ON edition_file_fingerprints(digest)",
+    ),
+    // A print's hashes, in segments of at most 2,048 (`seq` from 0), each
+    // in Chromaprint's compressed encoding (`bookclerk_fingerprint::segment`,
+    // under 25 KiB). Segments are written before their print's row, so rows
+    // here without one are an unfinished write the next one replaces.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS edition_file_fingerprint_segments (
+        destination TEXT NOT NULL,
+        storage_key TEXT NOT NULL,
+        stream_index INTEGER NOT NULL CHECK (stream_index >= 0 AND stream_index < 32),
+        seq INTEGER NOT NULL CHECK (seq >= 0),
+        data BLOB NOT NULL,
+        PRIMARY KEY (destination, storage_key, stream_index, seq),
+        FOREIGN KEY(destination, storage_key) REFERENCES edition_files(destination, storage_key) ON DELETE CASCADE
+    )",
+    ),
 ];

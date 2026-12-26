@@ -251,6 +251,7 @@ export const NAV: NavSpec[] = [
       "adr/edition-chapters",
       "adr/audio-streams",
       "adr/cover-fingerprints",
+      "adr/audio-fingerprints",
       "adr/patron-scopes",
       "adr/storage-destinations",
       "adr/uploads-and-ingest",
