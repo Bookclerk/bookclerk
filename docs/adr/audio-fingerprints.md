@@ -86,8 +86,10 @@ closing marks). All of them need a print of every stored file first.
    acquire lock: the `written_at` stamp covers a file replaced under it.
    Audio the worker cannot decode is recorded as `unreadable` and not
    read again until the file is rewritten. A file that could not be
-   fetched is left for a later pass, and after a whole pass over the
-   files that got nothing done the node waits a day.
+   fetched, whose read stalls for two minutes or that takes more than
+   half an hour is left for a later pass, and a cancelled job stops
+   within seconds even in the middle of a file. After a whole pass over
+   the files that got nothing done the node waits a day.
 
 7. **On by default, and local.** `media.fingerprints` turns the walk
    off. Prints stay in the library database in this step; a later step

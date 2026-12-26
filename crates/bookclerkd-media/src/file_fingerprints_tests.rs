@@ -163,6 +163,30 @@ async fn the_walk_fingerprints_probed_audio() {
     );
     assert!(!idle(), "a slice that ran out of time is continued");
 
+    // A file whose read stalls, or takes too long, is left for later.
+    let destinations = owner_destinations(&state).await.expect("destinations");
+    let heard = unprinted()
+        .await
+        .into_iter()
+        .find(|file| file.storage_key == "Heard/Heard.wav")
+        .expect("unprinted");
+    for (chunk, file) in [
+        (Duration::ZERO, FILE_TIMEOUT),
+        (CHUNK_TIMEOUT, Duration::ZERO),
+    ] {
+        let limits = Limits {
+            ctx: None,
+            library: &library,
+            chunk,
+            file,
+        };
+        let printed = print_one(&pool, &library, &destinations[0], &heard, &limits)
+            .await
+            .expect("print");
+        assert_eq!(printed, Printed::Skipped);
+    }
+    assert_eq!(unprinted().await.len(), 2);
+
     // A slice continues after the last file the one before handled, and a
     // pass that reaches the end starts the next from the first file.
     keep_pass(Pass {

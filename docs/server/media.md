@@ -433,7 +433,8 @@ job makes it:
 
 Only the first audio stream of a file is fingerprinted. A file the
 worker cannot decode is marked unreadable and is read again only after
-it is rewritten. A file that could not be fetched is tried again on a
+it is rewritten. A file that could not be fetched, or whose read stalls
+for two minutes or takes more than half an hour, is tried again on a
 later pass, and does not hold back the files after it; when a whole pass
 over the files gets nothing done, the node waits a day.
 

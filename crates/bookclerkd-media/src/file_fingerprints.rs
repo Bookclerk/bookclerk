@@ -21,7 +21,9 @@
 //! still carries the `written_at` the walk read, so a file replaced while
 //! it was decoded keeps no print of the old bytes. Audio the worker cannot
 //! decode is recorded as unreadable and not read again until the file is
-//! rewritten; a file that could not be fetched is left for a later walk.
+//! rewritten; a file that could not be fetched, or whose read stalls or
+//! takes more than half an hour, is left for a later walk. A cancelled job
+//! stops within seconds, in the middle of a file too.
 //! A slice that ends with files left remembers where it stopped, and the
 //! next continues from there, so files that keep failing at the front of
 //! the order cannot hold the rest back. When a whole pass over the files
@@ -64,6 +66,20 @@ const SETTLE: Duration = Duration::from_secs(60 * 60);
 /// Decoded chunks that may wait for the recorder before the reader of the
 /// worker's stream pauses.
 const CHUNK_QUEUE: usize = 4;
+
+/// How long the walk waits for the worker's next decoded chunk before it
+/// leaves the file for later: a stalled fetch or worker must not hold the
+/// job.
+const CHUNK_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How long one file may take before the walk leaves it for later. Decoding
+/// runs hundreds of times faster than the audio plays, so only a very slow
+/// destination comes near it.
+const FILE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// How often the walk asks the library, while it reads one file, whether
+/// the job was cancelled.
+const CANCEL_POLL: Duration = Duration::from_secs(10);
 
 /// Claim priority of a walk: below the default of 0, so anything else
 /// waiting is claimed first.
@@ -243,6 +259,8 @@ enum Printed {
     Moved,
     /// There is no confined media worker: no file can be decoded.
     NoWorker,
+    /// The job was cancelled while the file was read.
+    Cancelled,
 }
 
 /// Why a file's audio gave no print.
@@ -254,6 +272,20 @@ enum Unprinted {
     Transient(String),
     /// There is no confined media worker.
     NoWorker,
+    /// The job was cancelled while the file was read.
+    Cancelled,
+}
+
+/// The limits one file is read under.
+struct Limits<'a> {
+    /// The running job, when there is one to cancel.
+    ctx: Option<&'a JobExecCtx>,
+    /// Where a cancel request is read from.
+    library: &'a LibraryStore,
+    /// Longest wait for one decoded chunk.
+    chunk: Duration,
+    /// Longest time for the whole file.
+    file: Duration,
 }
 
 impl From<MediaError> for Unprinted {
@@ -286,9 +318,16 @@ struct Recorded {
 ///
 /// # Errors
 ///
-/// [`Unprinted`] for audio that cannot be decoded or fetched, and for a
-/// missing worker.
-async fn record(pool: &MediaPool, size: u64, source: StoredFile) -> Result<Recorded, Unprinted> {
+/// [`Unprinted`] for audio that cannot be decoded or fetched in the time
+/// `limits` allow, for a missing worker and for a cancelled job.
+async fn record(
+    pool: &MediaPool,
+    size: u64,
+    source: StoredFile,
+    limits: &Limits<'_>,
+) -> Result<Recorded, Unprinted> {
+    let started = Instant::now();
+    let mut polled = started;
     let mut stream = pool.open_pcm(size, 0, source).await?;
     let header = stream.header();
     // The recorder is not `Send` and takes about a millisecond a chunk,
@@ -310,7 +349,34 @@ async fn record(pool: &MediaPool, size: u64, source: StoredFile) -> Result<Recor
     let mut frames = 0_u64;
     let per_frame = u64::from(header.channels.max(1));
     let mut failed = None;
-    while let Some(chunk) = stream.next_chunk().await {
+    loop {
+        if limits.ctx.is_some_and(JobExecCtx::is_cancelled) {
+            failed = Some(Unprinted::Cancelled);
+            break;
+        }
+        if polled.elapsed() >= CANCEL_POLL {
+            polled = Instant::now();
+            if job_cancelled(limits.ctx, limits.library).await {
+                failed = Some(Unprinted::Cancelled);
+                break;
+            }
+        }
+        if started.elapsed() >= limits.file {
+            failed = Some(Unprinted::Transient(
+                "the file took too long to read".to_owned(),
+            ));
+            break;
+        }
+        let chunk = match tokio::time::timeout(limits.chunk, stream.next_chunk()).await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => break,
+            Err(_) => {
+                failed = Some(Unprinted::Transient(
+                    "the media worker sent no audio in time".to_owned(),
+                ));
+                break;
+            }
+        };
         match chunk {
             Ok(chunk) => {
                 frames += u64::try_from(chunk.len()).unwrap_or(u64::MAX) / per_frame;
@@ -326,6 +392,8 @@ async fn record(pool: &MediaPool, size: u64, source: StoredFile) -> Result<Recor
         }
     }
     drop(chunks);
+    // Ends the worker's stream, so a stalled one does not outlive the file.
+    drop(stream);
     let print = recording
         .await
         .map_err(|err| Unprinted::Transient(format!("the recorder stopped: {err}")))?;
@@ -353,6 +421,7 @@ async fn print_one(
     library: &LibraryStore,
     destination: &OwnerDestination,
     file: &UnprintedFile,
+    limits: &Limits<'_>,
 ) -> bookclerk_library::Result<Printed> {
     let key = file.storage_key.as_str();
     let size = match destination.backend.head(key).await {
@@ -367,9 +436,10 @@ async fn print_one(
         backend: destination.backend.clone_box(),
         key: key.to_owned(),
     };
-    let recorded = match record(pool, size, source).await {
+    let recorded = match record(pool, size, source, limits).await {
         Ok(recorded) => recorded,
         Err(Unprinted::NoWorker) => return Ok(Printed::NoWorker),
+        Err(Unprinted::Cancelled) => return Ok(Printed::Cancelled),
         Err(Unprinted::Transient(reason)) => {
             debug!(destination = %destination.id, key, reason, "could not fingerprint a stored file");
             return Ok(Printed::Skipped);
@@ -465,6 +535,12 @@ async fn walk_file_fingerprints(
     let library = state.library_snapshot().await;
     let destinations = owner_destinations(state).await?;
     let ids = destination_ids(&destinations);
+    let limits = Limits {
+        ctx,
+        library: &library,
+        chunk: CHUNK_TIMEOUT,
+        file: FILE_TIMEOUT,
+    };
     let mut pass = take_pass();
     let mut totals = Totals::default();
     let ending = 'walk: loop {
@@ -495,7 +571,7 @@ async fn walk_file_fingerprints(
                 pass.after = here;
                 continue;
             };
-            let printed = match print_one(pool, &library, destination, file).await {
+            let printed = match print_one(pool, &library, destination, file, &limits).await {
                 Ok(printed) => printed,
                 Err(error) => {
                     // The next slice starts again at this file.
@@ -509,6 +585,11 @@ async fn walk_file_fingerprints(
                 Printed::Skipped => totals.skipped += 1,
                 Printed::Moved => totals.moved += 1,
                 Printed::NoWorker => break 'walk "no confined media worker",
+                Printed::Cancelled => {
+                    // The next walk starts again at this file.
+                    keep_pass(pass);
+                    anyhow::bail!("cancelled");
+                }
             }
             pass.after = here;
         }
