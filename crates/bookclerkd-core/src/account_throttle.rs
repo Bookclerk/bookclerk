@@ -7,7 +7,7 @@
 //!
 //! An account's lockout doubles each time it is reached again, up to
 //! [`MAX_LOCKOUT`], and the count is kept until a success or
-//! [`QUIET_PERIOD`] without a miss. Six-digit codes need that: at a fixed
+//! [`SIGN_IN_QUIET_PERIOD`] without a miss. Six-digit codes need that: at a fixed
 //! lockout of a minute, someone who knows the password would find a valid
 //! code within weeks.
 //!
@@ -15,37 +15,44 @@
 //! that has completed a sign-in to the account before therefore keeps a
 //! count of its own, which strangers' misses do not touch.
 //!
-//! Everything is in memory: a restart forgets the counts and the known
-//! clients.
+//! Counts, known clients and used authenticator codes are kept in the library
+//! database ([`bookclerk_library::SignInCount`]), so all hosts of one library
+//! share them and a restart keeps them. When the database cannot count an
+//! attempt, the attempt is refused ([`AccountRefusal::Unavailable`]).
 
 use std::collections::hash_map::RandomState;
-use std::collections::HashMap;
 use std::hash::BuildHasher as _;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use bookclerk_library::master_key::{require_master_key, MasterKey};
+use bookclerk_library::token_hash::sign_in_throttle_tag;
+use bookclerk_library::{
+    LibraryStore, SignInAccountKey, SignInClientKey, SignInCount, SignInCountKey,
+    SIGN_IN_QUIET_PERIOD,
+};
+use chrono::{DateTime, Utc};
+use tokio::sync::{Mutex, MutexGuard};
+use tracing::warn;
 
 /// Longest an account stays locked, however often the lockout is reached
 /// (a longer configured first lockout is kept as it is).
 pub const MAX_LOCKOUT: Duration = Duration::from_secs(60 * 60);
 
-/// How long after its last miss an account's count is forgotten.
-pub const QUIET_PERIOD: Duration = Duration::from_secs(24 * 60 * 60);
-
-/// How long a client stays known to an account after its last completed
-/// sign-in.
-const KNOWN_CLIENT_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-
-/// Most clients remembered for one account; the one unused longest goes
-/// first.
-const MAX_KNOWN_CLIENTS: usize = 32;
-
 /// Counts shared by all login names that belong to nobody, and as many again
-/// by all integration accounts, so made-up names cannot fill the memory.
+/// by all integration accounts, so made-up names cannot fill the database.
 const NAME_SLOTS: u64 = 4096;
 
-/// Names one run of a count, from its first miss until it is cleared or
-/// starts over. An attempt withdrawn late then leaves a newer run alone. A
-/// right answer clears the count whichever run it is in.
+/// Locks that make attempts on this host take turns, spread over accounts.
+const TURNS: usize = 64;
+
+/// Times an attempt is counted again because another host changed the count
+/// meanwhile. Attempts on one host take turns, so only other hosts can.
+const MAX_COUNT_TRIES: usize = 16;
+
+/// Names one run of a client's count, from its first miss until it is
+/// cleared or starts over. An attempt withdrawn late then leaves a newer run
+/// alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CountRun(u64);
 
@@ -104,6 +111,25 @@ impl SignInStep {
             Self::ResetSecondFactor => "reset_second_factor",
         }
     }
+
+    /// The step's name in the database, one for each count.
+    const fn stored(self) -> &'static str {
+        match self {
+            Self::Password => "password",
+            Self::PasswordByEmail => "password_by_email",
+            Self::SecondFactor => "second_factor",
+            Self::ResetSecondFactor => "reset_second_factor",
+        }
+    }
+}
+
+/// Why an attempt was not let through. It must not be checked then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountRefusal {
+    /// The account is locked for this much longer (at least a second).
+    Locked(Duration),
+    /// The library database could not count the attempt.
+    Unavailable,
 }
 
 /// Lockout limits, from `[daemon.auth]`.
@@ -116,57 +142,14 @@ pub(crate) struct Limits {
 }
 
 impl Limits {
-    /// The lockout that starts when the count reaches `failures`, if any:
-    /// one starts at every multiple of the cap, each twice the last.
-    fn lockout_at(self, failures: u32) -> Option<Duration> {
-        let max = self.max_failures.max(1);
-        if failures == 0 || !failures.is_multiple_of(max) {
-            return None;
-        }
-        let doublings = failures / max - 1;
-        let factor = 1_u32.checked_shl(doublings).unwrap_or(u32::MAX);
-        Some(
-            self.first_lockout
-                .saturating_mul(factor)
-                .min(MAX_LOCKOUT.max(self.first_lockout)),
-        )
+    /// How long the lockout is that follows `lockouts` earlier ones: each is
+    /// twice the last.
+    fn lockout_after(self, lockouts: u32) -> Duration {
+        let factor = 1_u32.checked_shl(lockouts).unwrap_or(u32::MAX);
+        self.first_lockout
+            .saturating_mul(factor)
+            .min(MAX_LOCKOUT.max(self.first_lockout))
     }
-}
-
-/// Whose count a bucket holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Holder {
-    /// A first-party user, by `users.id`.
-    User(i64),
-    /// One of the [`NAME_SLOTS`] shared by names nobody has.
-    Unknown(u64),
-    /// One of the [`NAME_SLOTS`] shared by integration accounts.
-    Integration(u64),
-}
-
-/// Which count an attempt goes to.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct BucketKey {
-    /// The account the attempt names.
-    holder: Holder,
-    /// The step the attempt is for.
-    step: SignInStep,
-    /// The client, when the account knows it; `None` is the count all
-    /// other clients share.
-    known_client: Option<String>,
-}
-
-/// Consecutive misses of one [`BucketKey`].
-#[derive(Debug)]
-struct Bucket {
-    /// Which run of the count this is.
-    run: CountRun,
-    /// Attempts counted since the last success.
-    failures: u32,
-    /// When the last of them was counted.
-    last_attempt: Instant,
-    /// When the current lockout ends, when there is one.
-    locked_until: Option<Instant>,
 }
 
 /// An admitted attempt. It is already counted as a miss: settle it as
@@ -175,9 +158,11 @@ struct Bucket {
 #[must_use = "an attempt stays counted as a miss until it is settled"]
 pub struct AccountAttempt {
     /// The count it went to.
-    key: BucketKey,
+    key: SignInCountKey,
+    /// The step it is for.
+    step: SignInStep,
     /// The run of the count it was added to.
-    run: CountRun,
+    run: String,
     /// The lockout it started, when it reached the cap.
     lockout: Option<Duration>,
 }
@@ -191,18 +176,24 @@ impl AccountAttempt {
     }
 }
 
-/// The per-account counts and the clients each account knows.
-#[derive(Debug, Default)]
+/// Counts sign-in attempts per account in the library database.
+#[derive(Debug)]
 pub(crate) struct AccountThrottle {
-    /// Keys the hash that spreads names over the shared slots, so nobody
-    /// outside can tell which names share one.
-    slots: RandomState,
-    /// Misses by account, step and known client.
-    buckets: HashMap<BucketKey, Bucket>,
-    /// Clients that completed a sign-in, by account, with when they last did.
-    known_clients: HashMap<Holder, HashMap<String, Instant>>,
-    /// The time step of the last authenticator code accepted, by user id.
-    code_steps: HashMap<i64, u64>,
+    /// Attempts at one account on this host take turns, so a burst does not
+    /// spend its tries on overtaking itself. The database alone keeps the
+    /// counts right.
+    turns: Vec<Mutex<()>>,
+    /// Spreads accounts over [`Self::turns`].
+    spread: RandomState,
+}
+
+impl Default for AccountThrottle {
+    fn default() -> Self {
+        Self {
+            turns: std::iter::repeat_with(Mutex::default).take(TURNS).collect(),
+            spread: RandomState::new(),
+        }
+    }
 }
 
 impl AccountThrottle {
@@ -211,6 +202,7 @@ impl AccountThrottle {
     ///
     /// # Arguments
     ///
+    /// * `library` - The library that keeps the counts.
     /// * `limits` - The configured lockout.
     /// * `account` - The account the attempt names.
     /// * `step` - The step it is for.
@@ -219,162 +211,233 @@ impl AccountThrottle {
     ///
     /// # Errors
     ///
-    /// Returns the time left (at least a second) while the account is
-    /// locked; the attempt is not counted then and must not be checked.
-    pub(crate) fn begin(
-        &mut self,
+    /// Returns the time left while the account is locked, or that the
+    /// library could not count the attempt; it must not be checked then.
+    pub(crate) async fn begin(
+        &self,
+        library: &LibraryStore,
         limits: Limits,
         account: SignInAccount<'_>,
         step: SignInStep,
         client: &str,
-        now: Instant,
-    ) -> Result<AccountAttempt, Duration> {
-        self.prune(now);
-        let holder = self.holder(account);
-        let known_client = self.known_client(holder, client, now);
-        let key = BucketKey {
-            holder,
-            step,
-            known_client,
+        now: DateTime<Utc>,
+    ) -> Result<AccountAttempt, AccountRefusal> {
+        let unavailable = |err: bookclerk_library::LibraryError| {
+            warn!(error = %err, "a sign-in attempt could not be counted");
+            AccountRefusal::Unavailable
         };
-        let bucket = self.buckets.entry(key.clone()).or_insert_with(|| Bucket {
-            run: CountRun::next(),
-            failures: 0,
-            last_attempt: now,
-            locked_until: None,
-        });
-        if let Some(until) = bucket.locked_until.filter(|until| now < *until) {
-            return Err((until - now).max(Duration::from_secs(1)));
+        let dek = require_master_key(None).map_err(|err| {
+            warn!(error = %err, "a sign-in attempt could not be counted");
+            AccountRefusal::Unavailable
+        })?;
+        let account = account_key(&dek, account);
+        let _turn = self.turn(&account).await;
+        let client = client_key(&dek, client);
+        let known = library
+            .knows_sign_in_client(&account, &client, now)
+            .await
+            .map_err(unavailable)?;
+        let key = SignInCountKey {
+            account,
+            step: step.stored(),
+            known_client: known.then_some(client),
+        };
+        for _ in 0..MAX_COUNT_TRIES {
+            let read = library.sign_in_count(&key).await.map_err(unavailable)?;
+            let (next, lockout) =
+                count_attempt(read.as_ref(), limits, now).map_err(AccountRefusal::Locked)?;
+            if library
+                .store_sign_in_count(&key, read.as_ref(), &next)
+                .await
+                .map_err(unavailable)?
+            {
+                return Ok(AccountAttempt {
+                    key,
+                    step,
+                    run: next.run,
+                    lockout,
+                });
+            }
         }
-        bucket.failures = bucket.failures.saturating_add(1);
-        bucket.last_attempt = now;
-        let lockout = limits.lockout_at(bucket.failures);
-        bucket.locked_until = lockout.map(|lockout| now + lockout);
-        let run = bucket.run;
-        Ok(AccountAttempt { key, run, lockout })
+        warn!("a sign-in attempt could not be counted: other hosts kept changing the count");
+        Err(AccountRefusal::Unavailable)
     }
 
     /// Clears the count `attempt` went to: what it presented was right. A
-    /// right password clears both password counts.
-    pub(crate) fn succeed(&mut self, attempt: &AccountAttempt) {
-        self.buckets.remove(&attempt.key);
-        let other = match attempt.key.step {
-            SignInStep::Password => SignInStep::PasswordByEmail,
-            SignInStep::PasswordByEmail => SignInStep::Password,
-            SignInStep::SecondFactor | SignInStep::ResetSecondFactor => return,
+    /// right password clears both password counts. A failure is logged; the
+    /// attempt then stays counted.
+    pub(crate) async fn succeed(&self, library: &LibraryStore, attempt: &AccountAttempt) {
+        let mut keys = vec![attempt.key.clone()];
+        let other = match attempt.step {
+            SignInStep::Password => Some(SignInStep::PasswordByEmail),
+            SignInStep::PasswordByEmail => Some(SignInStep::Password),
+            SignInStep::SecondFactor | SignInStep::ResetSecondFactor => None,
         };
-        self.buckets.remove(&BucketKey {
-            step: other,
+        keys.extend(other.map(|step| SignInCountKey {
+            step: step.stored(),
             ..attempt.key.clone()
-        });
+        }));
+        if let Err(err) = library.clear_sign_in_counts(&keys).await {
+            warn!(error = %err, "a sign-in count could not be cleared");
+        }
     }
 
     /// Takes `attempt` out of its count: a fault kept it from being checked.
-    /// Does nothing once that count was cleared.
+    /// Does nothing once that count was cleared. A failure is logged; the
+    /// attempt then stays counted.
     ///
     /// A lockout running now ends too, whichever attempt started it. Nothing
     /// is counted during a lockout, so every attempt in the count was needed
     /// to reach it.
-    pub(crate) fn withdraw(&mut self, attempt: &AccountAttempt) {
-        let Some(bucket) = self.buckets.get_mut(&attempt.key) else {
-            return;
-        };
-        if bucket.run != attempt.run {
-            return;
-        }
-        bucket.failures = bucket.failures.saturating_sub(1);
-        bucket.locked_until = None;
-        if bucket.failures == 0 {
-            self.buckets.remove(&attempt.key);
+    pub(crate) async fn withdraw(&self, library: &LibraryStore, attempt: &AccountAttempt) {
+        let withdrawn = library
+            .withdraw_sign_in_attempt(&attempt.key, &attempt.run)
+            .await;
+        if let Err(err) = withdrawn {
+            warn!(error = %err, "a sign-in attempt could not be taken back");
         }
     }
 
-    /// Whether an authenticator code of time step `step` is new for
-    /// `user_id`; it is then used up, with every earlier one.
-    pub(crate) fn use_code_step(&mut self, user_id: i64, step: u64) -> bool {
-        match self.code_steps.get(&user_id) {
-            Some(last) if step <= *last => false,
-            Some(_) | None => {
-                self.code_steps.insert(user_id, step);
-                true
-            }
-        }
-    }
-
-    /// Makes the code of time step `step`, the last one `user_id` used,
-    /// usable again: what it was for failed. Earlier codes stay used up.
-    pub(crate) fn release_code_step(&mut self, user_id: i64, step: u64) {
-        if let Some(last) = self.code_steps.get_mut(&user_id) {
-            if *last == step {
-                *last = step.saturating_sub(1);
-            }
-        }
-    }
-
-    /// Remembers that `client` completed a sign-in to `account`.
-    pub(crate) fn remember_client(
-        &mut self,
+    /// Remembers that `client` completed a sign-in to `account`. A failure
+    /// is logged; the client then shares the strangers' count.
+    pub(crate) async fn remember_client(
+        &self,
+        library: &LibraryStore,
         account: SignInAccount<'_>,
         client: &str,
-        now: Instant,
+        now: DateTime<Utc>,
     ) {
-        let holder = self.holder(account);
-        let clients = self.known_clients.entry(holder).or_default();
-        clients.insert(client.to_string(), now);
-        if clients.len() > MAX_KNOWN_CLIENTS {
-            let oldest = clients
-                .iter()
-                .min_by_key(|(_, last)| **last)
-                .map(|(client, _)| client.clone());
-            if let Some(oldest) = oldest {
-                clients.remove(&oldest);
-            }
+        let remembered = async {
+            let dek = require_master_key(None)?;
+            library
+                .remember_sign_in_client(
+                    &account_key(&dek, account),
+                    &client_key(&dek, client),
+                    now,
+                )
+                .await
+        };
+        if let Err(err) = remembered.await {
+            warn!(error = %err, "a signed-in client could not be remembered");
         }
     }
 
-    /// Forgets every count and known client of `user_id`.
-    pub(crate) fn forget_user(&mut self, user_id: i64) {
-        self.buckets
-            .retain(|key, _| key.holder != Holder::User(user_id));
-        self.known_clients.remove(&Holder::User(user_id));
-    }
-
-    /// Whose count `account` goes to.
-    ///
-    /// An integration's system may fold names more than the library does, so
-    /// its names are lowercased fully; see [`fold_unknown`] for the others.
-    fn holder(&self, account: SignInAccount<'_>) -> Holder {
-        let slot =
-            |provider: &str, name: String| self.slots.hash_one((provider, name)) % NAME_SLOTS;
-        match account {
-            SignInAccount::User(id) => Holder::User(id),
-            SignInAccount::Unknown(name) => Holder::Unknown(slot("", fold_unknown(name))),
-            SignInAccount::Integration { provider, username } => {
-                Holder::Integration(slot(provider, username.trim().to_lowercase()))
-            }
+    /// Forgets every count and known client of `user_id`. A failure is
+    /// logged; lockouts then run out by themselves.
+    pub(crate) async fn forget_user(&self, library: &LibraryStore, user_id: i64) {
+        let account = SignInAccountKey::user(user_id);
+        if let Err(err) = library.forget_sign_in_account(&account).await {
+            warn!(user_id, error = %err, "an account's sign-in counts could not be cleared");
         }
     }
 
-    /// `client` when `holder` knows it.
-    fn known_client(&self, holder: Holder, client: &str, now: Instant) -> Option<String> {
-        self.known_clients
-            .get(&holder)?
-            .get(client)
-            .filter(|last| now.saturating_duration_since(**last) < KNOWN_CLIENT_TTL)
-            .map(|_| client.to_string())
+    /// Waits for this host's turn to count an attempt at `account`.
+    async fn turn(&self, account: &SignInAccountKey) -> MutexGuard<'_, ()> {
+        let turns = self.turns.len() as u64;
+        let index = usize::try_from(self.spread.hash_one(account) % turns).unwrap_or(0);
+        self.turns[index].lock().await
     }
+}
 
-    /// Drops counts whose lockout is over and quiet period has passed, and
-    /// clients unused for too long.
-    fn prune(&mut self, now: Instant) {
-        self.buckets.retain(|_, bucket| {
-            bucket.locked_until.is_some_and(|until| now < until)
-                || now.saturating_duration_since(bucket.last_attempt) < QUIET_PERIOD
-        });
-        self.known_clients.retain(|_, clients| {
-            clients.retain(|_, last| now.saturating_duration_since(*last) < KNOWN_CLIENT_TTL);
-            !clients.is_empty()
-        });
+/// What a count becomes when an attempt is added to it at `now`.
+///
+/// The hosts of a library may be configured with different caps, so a
+/// lockout starts once the misses since the last one reach the cap of the
+/// host that counts, not at a multiple of it that another host may skip.
+///
+/// Their clocks may differ too. A lockout that seems to last longer than it
+/// was made for still holds, or asking a host whose clock is behind would
+/// end it. Only one that is off by more than [`SIGN_IN_QUIET_PERIOD`] was
+/// written by a clock that is plainly wrong; the account is not kept locked
+/// until then.
+///
+/// # Arguments
+///
+/// * `count` - The count as read; `None` when nothing is counted.
+/// * `limits` - The configured lockout.
+/// * `now` - The current time.
+///
+/// # Returns
+///
+/// The next count and the lockout it starts, if any.
+///
+/// # Errors
+///
+/// Returns the time left (at least a second) while the count is locked.
+fn count_attempt(
+    count: Option<&SignInCount>,
+    limits: Limits,
+    now: DateTime<Utc>,
+) -> Result<(SignInCount, Option<Duration>), Duration> {
+    let new_run = || uuid::Uuid::new_v4().to_string();
+    let live = count.filter(|count| now - count.last_attempt < SIGN_IN_QUIET_PERIOD);
+    let (run, before, lockouts) = match (live, count.and_then(|count| count.locked_until)) {
+        (_, Some(until)) if until > now && !is_implausible(count, until, now) => {
+            let left = (until - now).to_std().unwrap_or_default();
+            return Err(left.max(Duration::from_secs(1)));
+        }
+        (Some(count), Some(_)) => (new_run(), 0, count.lockouts.saturating_add(1)),
+        (Some(count), None) => (count.run.clone(), count.failures, count.lockouts),
+        (None, _) => (new_run(), 0, 0),
+    };
+    let failures = before.saturating_add(1);
+    let lockout = (failures >= limits.max_failures.max(1)).then(|| limits.lockout_after(lockouts));
+    let locked_until = lockout.map(|lockout| {
+        chrono::Duration::from_std(lockout)
+            .ok()
+            .and_then(|lockout| now.checked_add_signed(lockout))
+            .unwrap_or(DateTime::<Utc>::MAX_UTC)
+    });
+    let next = SignInCount {
+        run,
+        failures,
+        lockouts,
+        last_attempt: now,
+        locked_until,
+    };
+    Ok((next, lockout))
+}
+
+/// Whether the clock that wrote `count`'s lockout was more than
+/// [`SIGN_IN_QUIET_PERIOD`] ahead of `now`.
+fn is_implausible(count: Option<&SignInCount>, until: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    count.is_some_and(|count| until - now > (until - count.last_attempt) + SIGN_IN_QUIET_PERIOD)
+}
+
+/// The account `account` counts for in the database.
+///
+/// Names share slots by a keyed hash, so nobody outside can tell which names
+/// share one. An integration's system may fold names more than the library
+/// does, so its names are lowercased fully; see [`fold_unknown`] for the
+/// others.
+fn account_key(dek: &MasterKey, account: SignInAccount<'_>) -> SignInAccountKey {
+    let slot = |parts: &[&str]| {
+        let [a, b, c, d, e, f, g, h, ..] = sign_in_throttle_tag(dek, parts);
+        u64::from_be_bytes([a, b, c, d, e, f, g, h]) % NAME_SLOTS
+    };
+    match account {
+        SignInAccount::User(id) => SignInAccountKey::user(id),
+        SignInAccount::Unknown(name) => {
+            SignInAccountKey::name_slot(slot(&["name", &fold_unknown(name)]))
+        }
+        SignInAccount::Integration { provider, username } => {
+            let username = username.trim().to_lowercase();
+            SignInAccountKey::integration_slot(slot(&["integration", provider, &username]))
+        }
+    }
+}
+
+/// The client `client` as the database names it.
+fn client_key(dek: &MasterKey, client: &str) -> SignInClientKey {
+    SignInClientKey::from_tag(sign_in_throttle_tag(dek, &["client", client]))
+}
+
+/// Makes an authenticator code that was used up usable again
+/// ([`LibraryStore::release_sign_in_code_step`]), when what it was for could
+/// not be completed. A failure is logged; the next code works in any case.
+pub async fn release_code_step(library: &LibraryStore, user_id: i64, step: u64) {
+    if let Err(err) = library.release_sign_in_code_step(user_id, step).await {
+        warn!(user_id, error = %err, "an authenticator code could not be released");
     }
 }
 
@@ -388,6 +451,7 @@ fn fold_unknown(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{ensure_process_dek, process_dek_lock};
 
     /// The shipped defaults.
     const LIMITS: Limits = Limits {
@@ -396,64 +460,186 @@ mod tests {
     };
     const USER: SignInAccount<'static> = SignInAccount::User(7);
 
-    /// Misses `count` times in a row and answers the last one's lockout.
-    fn miss(
-        throttle: &mut AccountThrottle,
-        step: SignInStep,
-        client: &str,
-        count: u32,
-        now: Instant,
-    ) -> Option<Duration> {
-        let mut last = None;
-        for _ in 0..count {
-            last = throttle
-                .begin(LIMITS, USER, step, client, now)
-                .expect("admitted")
-                .lockout();
-        }
-        last
+    /// A time to count from.
+    fn start() -> DateTime<Utc> {
+        DateTime::from_timestamp(1_798_000_000, 0).expect("in range")
     }
 
-    #[test]
-    fn lockouts_double_up_to_the_longest() {
-        let mut throttle = AccountThrottle::default();
-        let mut now = Instant::now();
+    /// An empty library, and hosts that count attempts in it.
+    struct Fixture {
+        library: LibraryStore,
+        /// The host the plain helpers count on.
+        host: AccountThrottle,
+        /// Another host of the same library.
+        other: AccountThrottle,
+        /// Keeps the master key as it is while the test runs.
+        _dek: tokio::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Fixture {
+        async fn new() -> Self {
+            let dek = process_dek_lock().await;
+            ensure_process_dek();
+            let library = LibraryStore::from_connection(
+                bookclerk_plugin_database_sqlite::open_memory()
+                    .await
+                    .expect("sqlite memory"),
+            );
+            Self {
+                library,
+                host: AccountThrottle::default(),
+                other: AccountThrottle::default(),
+                _dek: dek,
+            }
+        }
+
+        async fn begin(
+            &self,
+            step: SignInStep,
+            client: &str,
+            now: DateTime<Utc>,
+        ) -> Result<AccountAttempt, AccountRefusal> {
+            self.host
+                .begin(&self.library, LIMITS, USER, step, client, now)
+                .await
+        }
+
+        /// Misses `count` times in a row, on both hosts in turn, and
+        /// answers the last one's lockout.
+        async fn miss(
+            &self,
+            step: SignInStep,
+            client: &str,
+            count: u32,
+            now: DateTime<Utc>,
+        ) -> Option<Duration> {
+            let mut last = None;
+            for i in 0..count {
+                let host = if i % 2 == 0 { &self.host } else { &self.other };
+                last = host
+                    .begin(&self.library, LIMITS, USER, step, client, now)
+                    .await
+                    .expect("admitted")
+                    .lockout();
+            }
+            last
+        }
+
+        async fn locked(&self, step: SignInStep, client: &str, now: DateTime<Utc>) -> bool {
+            matches!(
+                self.begin(step, client, now).await,
+                Err(AccountRefusal::Locked(_))
+            )
+        }
+    }
+
+    #[tokio::test]
+    async fn lockouts_double_up_to_the_longest() {
+        let on = Fixture::new().await;
+        let step = SignInStep::SecondFactor;
+        let mut now = start();
         for minutes in [1, 2, 4, 8, 16, 32, 60, 60, 60] {
             let lockout = Duration::from_secs(minutes * 60);
-            let started = miss(&mut throttle, SignInStep::SecondFactor, "a", 5, now);
-            assert_eq!(started, Some(lockout));
-            let left = throttle
-                .begin(LIMITS, USER, SignInStep::SecondFactor, "b", now)
-                .expect_err("locked for every client");
-            assert_eq!(left, lockout);
+            assert_eq!(on.miss(step, "a", 5, now).await, Some(lockout));
+            let left = on.begin(step, "b", now).await.expect_err("locked for all");
+            assert_eq!(left, AccountRefusal::Locked(lockout));
             now += lockout;
         }
         // A huge count neither overflows nor shortens the lockout.
-        assert_eq!(LIMITS.lockout_at(u32::MAX), Some(MAX_LOCKOUT));
+        assert_eq!(LIMITS.lockout_after(u32::MAX), MAX_LOCKOUT);
         // A longer configured lockout is not cut.
         let long = Limits {
             max_failures: 1,
             first_lockout: MAX_LOCKOUT * 2,
         };
-        assert_eq!(long.lockout_at(1), Some(MAX_LOCKOUT * 2));
+        assert_eq!(long.lockout_after(0), MAX_LOCKOUT * 2);
+        // Nor does one no clock can reach fail.
+        let endless = Limits {
+            max_failures: 1,
+            first_lockout: Duration::MAX,
+        };
+        let (count, _) = count_attempt(None, endless, now).expect("counted");
+        assert!(count_attempt(Some(&count), endless, now).is_err());
     }
 
     /// Pausing just under the cap must not start the count over.
+    #[tokio::test]
+    async fn misses_add_up_until_the_quiet_period_is_over() {
+        let on = Fixture::new().await;
+        let step = SignInStep::Password;
+        assert_eq!(on.miss(step, "a", 4, start()).await, None);
+        let later = start() + SIGN_IN_QUIET_PERIOD - chrono::Duration::seconds(1);
+        assert!(on.miss(step, "a", 1, later).await.is_some());
+        let quiet = later + SIGN_IN_QUIET_PERIOD;
+        assert_eq!(on.miss(step, "a", 4, quiet).await, None);
+    }
+
+    /// Asking a host whose clock is behind must not end a lockout; one
+    /// written by a clock that is days ahead must not last that long.
     #[test]
-    fn misses_add_up_until_the_quiet_period_is_over() {
-        let mut throttle = AccountThrottle::default();
-        let start = Instant::now();
-        assert_eq!(
-            miss(&mut throttle, SignInStep::Password, "a", 4, start),
-            None
-        );
-        let later = start + QUIET_PERIOD - Duration::from_secs(1);
-        assert!(miss(&mut throttle, SignInStep::Password, "a", 1, later).is_some());
-        let quiet = later + QUIET_PERIOD;
-        assert_eq!(
-            miss(&mut throttle, SignInStep::Password, "a", 4, quiet),
-            None
-        );
+    fn a_lockout_holds_when_clocks_differ() {
+        let one = Limits {
+            max_failures: 1,
+            ..LIMITS
+        };
+        let (count, lockout) = count_attempt(None, one, start()).expect("counted");
+        assert_eq!(lockout, Some(LIMITS.first_lockout));
+        let left = |secs| {
+            let now = start() + chrono::Duration::seconds(secs);
+            count_attempt(Some(&count), one, now).err()
+        };
+        assert_eq!(left(0), Some(Duration::from_secs(60)));
+        assert_eq!(left(59), Some(Duration::from_secs(1)));
+        assert_eq!(left(60), None);
+        assert_eq!(left(-90), Some(Duration::from_secs(150)));
+        assert_eq!(left(-14 * 3600), Some(Duration::from_secs(14 * 3600 + 60)));
+        assert_eq!(left(-25 * 3600), None);
+    }
+
+    /// Hosts with different caps lock at the lower one at the latest when it
+    /// is that host's turn, whatever order the guesses take.
+    #[test]
+    fn hosts_with_different_caps_cannot_be_played_off() {
+        let cap = |max_failures| Limits {
+            max_failures,
+            ..LIMITS
+        };
+        let mut count = None;
+        // Multiples of three go to the host with five, and the other way
+        // round.
+        let mut locked_at = None;
+        for guess in 1..=15_u32 {
+            let limits = if guess.is_multiple_of(3) {
+                cap(5)
+            } else {
+                cap(3)
+            };
+            let (next, lockout) =
+                count_attempt(count.as_ref(), limits, start()).expect("not locked yet");
+            if lockout.is_some() {
+                locked_at = Some(guess);
+                break;
+            }
+            count = Some(next);
+        }
+        assert_eq!(locked_at, Some(4));
+    }
+
+    /// Attempts that begin at once on several hosts are all counted.
+    #[tokio::test]
+    async fn attempts_at_once_are_held_to_the_cap() {
+        let on = Fixture::new().await;
+        let step = SignInStep::Password;
+        let mut attempts = Vec::new();
+        for i in 0..20 {
+            let host = if i % 2 == 0 { &on.host } else { &on.other };
+            attempts.push(host.begin(&on.library, LIMITS, USER, step, "a", start()));
+        }
+        let admitted = futures::future::join_all(attempts).await;
+        assert_eq!(admitted.iter().filter(|begun| begun.is_ok()).count(), 5);
+        assert!(!admitted
+            .iter()
+            .any(|begun| matches!(begun, Err(AccountRefusal::Unavailable))));
     }
 
     /// The library tells `K` (Kelvin sign) from `k`, so the count must too.
@@ -463,192 +649,154 @@ mod tests {
         // share by chance.
         assert_eq!(fold_unknown(" FRANK "), "frank");
         assert_ne!(fold_unknown("fran\u{212A}"), "frank");
-        let throttle = AccountThrottle::default();
-        let holder = |name| throttle.holder(SignInAccount::Unknown(name));
-        assert_eq!(holder(" FRANK "), holder("frank"));
+        let dek = MasterKey::from_test_bytes(std::array::from_fn(|i| i.to_le_bytes()[0]));
+        let account = |name| account_key(&dek, SignInAccount::Unknown(name));
+        assert_eq!(account(" FRANK "), account("frank"));
     }
 
-    #[test]
-    fn a_right_password_clears_both_password_counts() {
-        let mut throttle = AccountThrottle::default();
-        let now = Instant::now();
-        miss(&mut throttle, SignInStep::PasswordByEmail, "a", 4, now);
-        let right = throttle
-            .begin(LIMITS, USER, SignInStep::Password, "a", now)
+    #[tokio::test]
+    async fn a_right_password_clears_both_password_counts() {
+        let on = Fixture::new().await;
+        let now = start();
+        on.miss(SignInStep::PasswordByEmail, "a", 4, now).await;
+        let right = on
+            .begin(SignInStep::Password, "a", now)
+            .await
             .expect("admitted");
-        throttle.succeed(&right);
-        assert_eq!(
-            miss(&mut throttle, SignInStep::PasswordByEmail, "a", 4, now),
-            None
-        );
+        on.host.succeed(&on.library, &right).await;
+        let after = on.miss(SignInStep::PasswordByEmail, "a", 4, now).await;
+        assert_eq!(after, None);
     }
 
-    #[test]
-    fn a_released_code_works_again_but_older_ones_do_not() {
-        let mut throttle = AccountThrottle::default();
-        assert!(throttle.use_code_step(7, 100));
-        assert!(!throttle.use_code_step(7, 100));
-        throttle.release_code_step(7, 100);
-        assert!(!throttle.use_code_step(7, 99));
-        assert!(throttle.use_code_step(7, 100));
-        assert!(throttle.use_code_step(7, 101));
-        // A newer code was used meanwhile, so the older one stays used up.
-        throttle.release_code_step(7, 100);
-        assert!(!throttle.use_code_step(7, 101));
-    }
-
-    #[test]
-    fn success_clears_and_a_fault_takes_back_one_attempt() {
-        let mut throttle = AccountThrottle::default();
-        let now = Instant::now();
+    #[tokio::test]
+    async fn success_clears_and_a_fault_takes_back_one_attempt() {
+        let on = Fixture::new().await;
+        let now = start();
         let step = SignInStep::Password;
-        miss(&mut throttle, step, "a", 4, now);
-        let fifth = throttle.begin(LIMITS, USER, step, "a", now).expect("fifth");
+        on.miss(step, "a", 4, now).await;
+        let fifth = on.begin(step, "a", now).await.expect("fifth");
         assert!(fifth.lockout().is_some());
-        throttle.withdraw(&fifth);
-        let again = throttle.begin(LIMITS, USER, step, "a", now).expect("again");
+        on.host.withdraw(&on.library, &fifth).await;
+        let again = on.begin(step, "a", now).await.expect("again");
         assert!(again.lockout().is_some(), "four misses still count");
-        throttle.succeed(&again);
-        assert_eq!(miss(&mut throttle, step, "a", 4, now), None);
-        // Withdrawing after the count was cleared changes nothing.
-        throttle.forget_user(7);
-        throttle.withdraw(&again);
-        assert!(throttle.buckets.is_empty());
+        on.host.succeed(&on.library, &again).await;
+        assert_eq!(on.miss(step, "a", 4, now).await, None);
     }
 
     /// An attempt that began before a success and faults after it must not
     /// take back a miss counted since.
-    #[test]
-    fn a_late_withdrawal_leaves_a_newer_count_alone() {
-        let mut throttle = AccountThrottle::default();
-        let now = Instant::now();
+    #[tokio::test]
+    async fn a_late_withdrawal_leaves_a_newer_count_alone() {
+        let on = Fixture::new().await;
+        let now = start();
         let step = SignInStep::Password;
-        let old = throttle.begin(LIMITS, USER, step, "a", now).expect("old");
-        let right = throttle.begin(LIMITS, USER, step, "a", now).expect("right");
-        throttle.succeed(&right);
-        assert!(miss(&mut throttle, step, "a", 5, now).is_some());
-        throttle.withdraw(&old);
-        assert!(throttle.begin(LIMITS, USER, step, "a", now).is_err());
+        let old = on.begin(step, "a", now).await.expect("old");
+        let right = on.begin(step, "a", now).await.expect("right");
+        on.host.succeed(&on.library, &right).await;
+        assert!(on.miss(step, "a", 5, now).await.is_some());
+        on.host.withdraw(&on.library, &old).await;
+        assert!(on.locked(step, "a", now).await);
     }
 
     /// Four misses do not lock, whichever of five attempts turned out to be
     /// a fault.
-    #[test]
-    fn withdrawing_any_counted_attempt_ends_the_lockout_it_led_to() {
-        let mut throttle = AccountThrottle::default();
-        let now = Instant::now();
+    #[tokio::test]
+    async fn withdrawing_any_counted_attempt_ends_the_lockout_it_led_to() {
+        let on = Fixture::new().await;
+        let now = start();
         let step = SignInStep::Password;
-        miss(&mut throttle, step, "a", 3, now);
-        let fourth = throttle
-            .begin(LIMITS, USER, step, "a", now)
-            .expect("fourth");
-        assert!(miss(&mut throttle, step, "a", 1, now).is_some());
-        assert!(throttle.begin(LIMITS, USER, step, "a", now).is_err());
-        throttle.withdraw(&fourth);
-        let next = throttle.begin(LIMITS, USER, step, "a", now).expect("next");
+        on.miss(step, "a", 3, now).await;
+        let fourth = on.begin(step, "a", now).await.expect("fourth");
+        assert!(on.miss(step, "a", 1, now).await.is_some());
+        assert!(on.locked(step, "a", now).await);
+        on.host.withdraw(&on.library, &fourth).await;
+        let next = on.begin(step, "a", now).await.expect("next");
         assert!(next.lockout().is_some(), "the four misses still count");
     }
 
-    #[test]
-    fn a_known_client_is_not_locked_by_strangers() {
-        let mut throttle = AccountThrottle::default();
-        let now = Instant::now();
+    #[tokio::test]
+    async fn a_known_client_is_not_locked_by_strangers() {
+        let on = Fixture::new().await;
+        let now = start();
         let step = SignInStep::Password;
-        throttle.remember_client(USER, "home", now);
-        miss(&mut throttle, step, "stranger", 5, now);
-        let home = throttle
-            .begin(LIMITS, USER, step, "home", now)
-            .expect("home");
-        throttle.succeed(&home);
+        on.other
+            .remember_client(&on.library, USER, "home", now)
+            .await;
+        on.miss(step, "stranger", 5, now).await;
+        let home = on.begin(step, "home", now).await.expect("home");
+        on.host.succeed(&on.library, &home).await;
         // Its success does not reset the strangers' count.
-        assert!(throttle.begin(LIMITS, USER, step, "other", now).is_err());
+        assert!(on.locked(step, "other", now).await);
         // It has a cap of its own.
-        miss(&mut throttle, step, "home", 5, now);
-        assert!(throttle.begin(LIMITS, USER, step, "home", now).is_err());
-        // It is known to that account only, and for a limited time.
-        assert_eq!(throttle.known_client(Holder::User(8), "home", now), None);
-        assert_eq!(
-            throttle.known_client(Holder::User(7), "home", now + KNOWN_CLIENT_TTL),
-            None
-        );
+        on.miss(step, "home", 5, now).await;
+        assert!(on.locked(step, "home", now).await);
     }
 
-    #[test]
-    fn steps_count_apart_and_forgetting_a_user_clears_them_all() {
-        let mut throttle = AccountThrottle::default();
-        let now = Instant::now();
+    #[tokio::test]
+    async fn steps_count_apart_and_forgetting_a_user_clears_them_all() {
+        let on = Fixture::new().await;
+        let now = start();
         let steps = [
             SignInStep::Password,
+            SignInStep::PasswordByEmail,
             SignInStep::SecondFactor,
             SignInStep::ResetSecondFactor,
         ];
         for step in steps {
-            assert!(miss(&mut throttle, step, "a", 5, now).is_some(), "{step:?}");
+            assert!(on.miss(step, "a", 5, now).await.is_some(), "{step:?}");
         }
-        throttle.forget_user(8);
-        assert_eq!(throttle.buckets.len(), 3);
-        throttle.forget_user(7);
-        assert!(throttle.buckets.is_empty());
-    }
-
-    #[test]
-    fn a_code_is_accepted_once() {
-        let mut throttle = AccountThrottle::default();
-        assert!(throttle.use_code_step(7, 100));
-        assert!(!throttle.use_code_step(7, 100), "the same code again");
-        assert!(!throttle.use_code_step(7, 99), "an older code");
-        assert!(throttle.use_code_step(7, 101));
-        assert!(throttle.use_code_step(8, 100), "another user");
+        on.host.forget_user(&on.library, 8).await;
+        for step in steps {
+            assert!(on.locked(step, "a", now).await, "{step:?}");
+        }
+        on.host.forget_user(&on.library, 7).await;
+        for step in steps {
+            assert!(!on.locked(step, "a", now).await, "{step:?}");
+        }
     }
 
     /// An integration's names, another integration's and the library's own
-    /// count apart.
+    /// count apart, each in a limited number of slots.
     #[test]
-    fn integration_accounts_count_apart() {
-        let mut throttle = AccountThrottle::default();
-        let now = Instant::now();
-        let step = SignInStep::Password;
-        let door = |username| SignInAccount::Integration {
-            provider: "door",
-            username,
+    fn names_share_a_limited_number_of_slots() {
+        let dek = MasterKey::from_test_bytes(std::array::from_fn(|i| i.to_le_bytes()[0]));
+        let door = |username| {
+            let provider = "door";
+            account_key(&dek, SignInAccount::Integration { provider, username })
         };
-        for _ in 0..5 {
-            let _ = throttle.begin(LIMITS, door("Dana"), step, "a", now);
-        }
-        assert!(throttle
-            .begin(LIMITS, door(" dana"), step, "b", now)
-            .is_err());
-        let own = SignInAccount::Unknown("dana");
-        assert!(throttle.begin(LIMITS, own, step, "b", now).is_ok());
-        assert_ne!(throttle.holder(door("dana")), throttle.holder(own));
+        assert_eq!(door(" Dana"), door("dana"));
+        let own = |name: &str| account_key(&dek, SignInAccount::Unknown(name));
+        assert_ne!(door("dana"), own("dana"));
+        let slots: std::collections::HashSet<_> =
+            (0..20_000).map(|i| own(&format!("name-{i}"))).collect();
+        assert!(slots.len() <= usize::try_from(NAME_SLOTS).expect("small"));
     }
 
+    /// The database holds no client address.
     #[test]
-    fn memory_is_bounded() {
-        let mut throttle = AccountThrottle::default();
-        let now = Instant::now();
-        for i in 0..20_000 {
-            let name = format!("name-{i}");
-            let _ = throttle.begin(
-                LIMITS,
-                SignInAccount::Unknown(&name),
-                SignInStep::Password,
-                "a",
-                now,
-            );
-        }
-        let slots = usize::try_from(NAME_SLOTS).expect("small");
-        assert!(throttle.buckets.len() <= slots);
-        for i in 0..100_u64 {
-            throttle.remember_client(USER, &format!("client-{i}"), now + Duration::from_secs(i));
-        }
-        assert_eq!(
-            throttle.known_clients[&Holder::User(7)].len(),
-            MAX_KNOWN_CLIENTS
+    fn a_client_is_stored_as_a_keyed_hash() {
+        let dek = MasterKey::from_test_bytes(std::array::from_fn(|i| i.to_le_bytes()[0]));
+        let stored = format!("{:?}", client_key(&dek, "203.0.113.7"));
+        assert!(!stored.contains("203.0.113.7"), "{stored}");
+        assert_ne!(
+            client_key(&dek, "203.0.113.7"),
+            client_key(&dek, "203.0.113.8")
         );
-        assert!(throttle.known_clients[&Holder::User(7)].contains_key("client-99"));
-        assert!(!throttle.known_clients[&Holder::User(7)].contains_key("client-0"));
-        throttle.prune(now + KNOWN_CLIENT_TTL * 2);
-        assert!(throttle.buckets.is_empty() && throttle.known_clients.is_empty());
+    }
+
+    /// Without the library no attempt can be counted, so none is let
+    /// through.
+    #[tokio::test]
+    async fn an_attempt_that_cannot_be_counted_is_refused() {
+        use sea_orm::ConnectionTrait as _;
+
+        let on = Fixture::new().await;
+        on.library
+            .db()
+            .execute_unprepared("DROP TABLE sign_in_counts")
+            .await
+            .expect("dropped");
+        let refused = on.begin(SignInStep::Password, "a", start()).await;
+        assert!(matches!(refused, Err(AccountRefusal::Unavailable)));
     }
 }

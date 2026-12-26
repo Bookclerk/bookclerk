@@ -113,10 +113,9 @@ show who has an account. A disabled account is told so only after its right
 password.
 
 A code already used to sign in, to reset a password or to approve a shared
-branch is refused; wait for the app to show the next one. Each host
-remembers used codes in memory, so for as long as a code is valid (about a
-minute) another host of the same library, or this one after a restart, still
-takes it.
+branch is refused; wait for the app to show the next one. The library
+database remembers used codes, so no other host of the same library takes it
+either.
 
 ### Too many failed sign-ins
 
@@ -160,7 +159,13 @@ the password.
   security audit log as `sign_in_locked`, with the account, the step and how
   long it lasts. Lockouts of names nobody has and of integration accounts
   are not.
-- Counts are kept in memory by each host. A restart clears them.
+- **Where counts are kept.** Per-account counts and the devices above are in
+  the library database, so every host of a library, such as its
+  [shared branches](branches.md#shared-branches), adds to the same count, and a
+  restart keeps it. Addresses are stored only as keyed hashes. If the
+  database can't count an attempt, the sign-in is refused. Per-client counts,
+  and those for confirming a password or a code while signed in, are in each
+  host's memory; a restart clears them.
 
 Set both numbers in `[daemon.auth]`.
 

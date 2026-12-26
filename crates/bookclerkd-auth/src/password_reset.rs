@@ -38,7 +38,9 @@ use crate::api::AppState;
 use crate::auth::{json_auth_error, too_many_requests, ClientIp};
 use crate::openapi::{Access, RouteGroup};
 use crate::totp::check_admitted_code;
-use bookclerkd_core::account_throttle::{SignInAccount, SignInStep};
+use bookclerkd_core::account_throttle::{
+    release_code_step, AccountRefusal, SignInAccount, SignInStep,
+};
 
 /// The WebAuthn challenge kind of a reset's passkey step.
 #[doc(hidden)]
@@ -688,14 +690,15 @@ pub async fn post_password_reset_finish(
     let mut code_step = None;
     if let ResetSecondFactor::Totp(code) = &finish.second_factor {
         let attempt = match auth
-            .begin_account_attempt(SignInAccount::User(user.id), CODE_STEP, &client)
+            .begin_account_attempt(&library, SignInAccount::User(user.id), CODE_STEP, &client)
             .await
         {
             Ok(attempt) => attempt,
-            Err(retry_after) => return too_many_requests(retry_after),
+            Err(AccountRefusal::Locked(retry_after)) => return too_many_requests(retry_after),
+            Err(AccountRefusal::Unavailable) => return unavailable(),
         };
         let Ok(hash) = hash_new_password(&finish.password).await else {
-            auth.withdraw_account_attempt(&attempt).await;
+            auth.withdraw_account_attempt(&library, &attempt).await;
             return unavailable();
         };
         hashed = Some(hash);
@@ -782,7 +785,7 @@ pub async fn post_password_reset_finish(
     // password was not set with it.
     let release_code = || async {
         if let Some(time_step) = code_step {
-            auth.release_code_step(user.id, time_step).await;
+            release_code_step(&library, user.id, time_step).await;
         }
     };
     // One atomic write sets the password, signs every session out and
@@ -809,7 +812,7 @@ pub async fn post_password_reset_finish(
             return unavailable();
         }
     };
-    auth.clear_account_lockouts(user.id).await;
+    auth.clear_account_lockouts(&library, user.id).await;
     if let Some(address) = user.email.as_deref() {
         crate::account_mail::queue_password_changed(&state, user.id, address).await;
     }

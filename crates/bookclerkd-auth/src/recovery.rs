@@ -418,7 +418,7 @@ async fn completed(state: &AppState, library: &LibraryStore, done: &CompletedRec
     state
         .auth_snapshot()
         .await
-        .clear_account_lockouts(done.notice.user_id)
+        .clear_account_lockouts(library, done.notice.user_id)
         .await;
     send_completed_notice(state, library, &done.notice).await;
 }

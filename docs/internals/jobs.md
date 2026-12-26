@@ -1226,6 +1226,8 @@ visible:
 | `notifications` with their delivery log and inbox rows | 30 days old |
 | Records of sent account mail | 30 days old, once no longer pending |
 | Email-verification and password-reset links | Past `expires_at` |
+| Sign-in counts (`sign_in_counts`) | 24 hours after the last miss, once any lockout is over |
+| Clients an account knows (`sign_in_clients`) | 30 days after their last completed sign-in |
 | Chapter lists (`chapter_lists`, `chapter_list_entries`) | No claim (`metadata_claims.value_digest` or `input_digest`) and no `edition_chapters` row names them, in steps of 16 lists, at most 20 steps a pass; see [Edition chapters](../adr/edition-chapters.md) |
 | Replay receipts (`bookclerk_receipts`) | Past `expires_at` (24 hours after commit), in steps of 500, at most 20 steps a pass; an unresolved `claimed` or `applied` guest claim is kept |
 

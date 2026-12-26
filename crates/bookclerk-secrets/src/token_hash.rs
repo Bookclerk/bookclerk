@@ -31,6 +31,9 @@ const CLAIM_SESSION_MAC_DOMAIN: &[u8] = b"bookclerk-claim-session-v1:";
 /// Domain-separated HMAC-SHA256 label for the invite-password subkey.
 const CLAIM_PASSWORD_SUBKEY_DOMAIN: &[u8] = b"bookclerk-claim-password-subkey-v1";
 
+/// Domain-separated HMAC-SHA256 label for the sign-in throttle's names.
+const SIGN_IN_THROTTLE_DOMAIN: &[u8] = b"bookclerk-sign-in-throttle-v1";
+
 /// Accept a browser-generated claim-redeem nonce.
 ///
 /// The SPA persists a 32-byte random value as 64 hex characters across HTTP
@@ -98,6 +101,32 @@ pub fn derive_claim_password_fingerprint(dek: &MasterKey, nonce: &str, password:
     ))
 }
 
+/// Keyed hash under which the sign-in throttle stores something a caller sent,
+/// such as a client address or a login name.
+///
+/// Every host of a library derives the same value, since they share the DEK,
+/// while whoever only reads the database cannot find the address by trying
+/// all of them.
+///
+/// # Arguments
+///
+/// * `dek` - Process data-encryption key from [`crate::require_master_key`].
+/// * `parts` - What to hash. Their lengths are hashed too, so no two lists
+///   of parts run together into the same input.
+///
+/// # Returns
+///
+/// The 32-byte HMAC-SHA256.
+#[must_use]
+pub fn sign_in_throttle_tag(dek: &MasterKey, parts: &[&str]) -> [u8; 32] {
+    let mut input = Vec::new();
+    for part in parts {
+        input.extend_from_slice(&(part.len() as u64).to_be_bytes());
+        input.extend_from_slice(part.as_bytes());
+    }
+    hmac_sha256(dek.as_bytes(), &[SIGN_IN_THROTTLE_DOMAIN, &input])
+}
+
 /// HMAC-SHA256 over concatenated `parts` with a 32-byte key (process DEK or derived subkey).
 fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     let mut mac = Hmac::<Sha256>::new_from_slice(key)
@@ -156,6 +185,17 @@ mod tests {
             derive_claim_session_token(&other_dek, &ticket_one, &nonce_one),
             a
         );
+    }
+
+    #[test]
+    fn sign_in_throttle_tags_depend_on_the_key_and_on_where_parts_end() {
+        let dek = |seed: u8| {
+            crate::MasterKey::from_test_bytes(std::array::from_fn(|i| seed.wrapping_add(i as u8)))
+        };
+        let tag = sign_in_throttle_tag(&dek(7), &["door", "dana"]);
+        assert_eq!(tag, sign_in_throttle_tag(&dek(7), &["door", "dana"]));
+        assert_ne!(tag, sign_in_throttle_tag(&dek(8), &["door", "dana"]));
+        assert_ne!(tag, sign_in_throttle_tag(&dek(7), &["doord", "ana"]));
     }
 
     #[test]

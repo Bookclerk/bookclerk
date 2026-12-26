@@ -19,17 +19,17 @@ use axum::Json;
 use bookclerk_control_plane::{AdminControl, ScanRequester};
 use bookclerk_integrations::identity_from_session;
 use bookclerk_library::{
-    hash_token, portal_prefs_key, user_prefs_key, PortalIdentity, UserRole, UserStatus,
-    OPERATOR_PREFS_KEY,
+    hash_token, portal_prefs_key, user_prefs_key, LibraryStore, PortalIdentity, UserRole,
+    UserStatus, OPERATOR_PREFS_KEY,
 };
-use chrono::Duration as ChronoDuration;
+use chrono::{Duration as ChronoDuration, Utc};
 use serde::Serialize;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::account_throttle::{
-    AccountAttempt, AccountThrottle, CountRun, Limits, SignInAccount, SignInStep,
+    AccountAttempt, AccountRefusal, AccountThrottle, CountRun, Limits, SignInAccount, SignInStep,
 };
 use crate::api::AppState;
 
@@ -158,9 +158,9 @@ pub struct OperatorAuthState {
     /// Shared with the state a reload replaces, so an attempt that began
     /// before the reload settles in the counts that are in use after it.
     login_attempts: Arc<Mutex<HashMap<String, LoginThrottleBucket>>>,
-    /// Sign-in misses per account, whichever client they come from. Shared
-    /// across reloads like [`Self::login_attempts`].
-    account_throttle: Arc<Mutex<AccountThrottle>>,
+    /// Counts sign-in misses per account in the library, whichever client
+    /// they come from. Shared across reloads like [`Self::login_attempts`].
+    account_throttle: Arc<AccountThrottle>,
 }
 
 impl OperatorAuthState {
@@ -322,10 +322,11 @@ impl OperatorAuthState {
 
     /// Counts an attempt to sign in to `account` as a miss before it is
     /// verified. It adds to the account's count for `step`, whichever client
-    /// it comes from; see [`crate::account_throttle`].
+    /// and host it comes from; see [`crate::account_throttle`].
     ///
     /// # Arguments
     ///
+    /// * `library` - The library that keeps the count.
     /// * `account` - The account the attempt names.
     /// * `step` - The step of signing in it is for.
     /// * `client` - The client's throttle key.
@@ -336,59 +337,58 @@ impl OperatorAuthState {
     ///
     /// # Errors
     ///
-    /// Returns the time left while the account is locked; the attempt must
-    /// not be verified then.
+    /// Returns the time left while the account is locked, or that the
+    /// library could not count the attempt; it must not be verified then.
     pub async fn begin_account_attempt(
         &self,
+        library: &LibraryStore,
         account: SignInAccount<'_>,
         step: SignInStep,
         client: &str,
-    ) -> Result<AccountAttempt, Duration> {
+    ) -> Result<AccountAttempt, AccountRefusal> {
         let limits = Limits {
             max_failures: self.login_max_failures,
             first_lockout: self.login_lockout,
         };
         self.account_throttle
-            .lock()
+            .begin(library, limits, account, step, client, Utc::now())
             .await
-            .begin(limits, account, step, client, Instant::now())
     }
 
     /// Clears the count `attempt` went to, once what it presented was right.
-    pub async fn account_attempt_succeeded(&self, attempt: &AccountAttempt) {
-        self.account_throttle.lock().await.succeed(attempt);
+    pub async fn account_attempt_succeeded(
+        &self,
+        library: &LibraryStore,
+        attempt: &AccountAttempt,
+    ) {
+        self.account_throttle.succeed(library, attempt).await;
     }
 
     /// Takes back `attempt`, which a fault kept from being verified.
-    pub async fn withdraw_account_attempt(&self, attempt: &AccountAttempt) {
-        self.account_throttle.lock().await.withdraw(attempt);
+    pub async fn withdraw_account_attempt(&self, library: &LibraryStore, attempt: &AccountAttempt) {
+        self.account_throttle.withdraw(library, attempt).await;
     }
 
     /// Remembers that `client` completed a sign-in to `account`, so that
     /// strangers' misses do not lock it out of that account.
-    pub async fn remember_sign_in_client(&self, account: SignInAccount<'_>, client: &str) {
+    pub async fn remember_sign_in_client(
+        &self,
+        library: &LibraryStore,
+        account: SignInAccount<'_>,
+        client: &str,
+    ) {
         self.account_throttle
-            .lock()
-            .await
-            .remember_client(account, client, Instant::now());
+            .remember_client(library, account, client, Utc::now())
+            .await;
     }
 
-    /// Whether an authenticator code of time step `step` is new for
-    /// `user_id`. It is then used up, so nobody who saw it can use it again.
-    pub async fn use_code_step(&self, user_id: i64, step: u64) -> bool {
-        self.account_throttle
-            .lock()
-            .await
-            .use_code_step(user_id, step)
-    }
-
-    /// [`Self::use_code_step`] for a confirmation counted under
-    /// `client_key`: a new code also clears that count. Both or neither
-    /// happen when the caller gives up on it, so a request that is dropped
-    /// here has not used the code up for nothing.
+    /// Uses up the authenticator code of a confirmation counted under
+    /// `client_key`; a new code also clears that count. Both happen even when
+    /// the caller gives up on it.
     ///
     /// # Arguments
     ///
+    /// * `library` - The library that remembers used codes.
     /// * `client_key` - The throttle bucket of the confirmation.
     /// * `user_id` - The user whose code it is.
     /// * `step` - The code's time step.
@@ -396,38 +396,39 @@ impl OperatorAuthState {
     /// # Returns
     ///
     /// Whether the code was new.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the library could not tell; the code confirms
+    /// nothing then.
     pub async fn use_confirming_code_step(
         &self,
+        library: &LibraryStore,
         client_key: &str,
         user_id: i64,
         step: u64,
-    ) -> bool {
-        // Both locks are held before anything changes.
-        let mut attempts = self.login_attempts.lock().await;
-        let mut accounts = self.account_throttle.lock().await;
-        let new = accounts.use_code_step(user_id, step);
-        if new {
-            attempts.remove(client_key);
-        }
-        new
-    }
-
-    /// Makes a code [`Self::use_code_step`] used up usable again, when what
-    /// it was for could not be completed.
-    pub async fn release_code_step(&self, user_id: i64, step: u64) {
-        self.account_throttle
-            .lock()
-            .await
-            .release_code_step(user_id, step);
+    ) -> bookclerk_library::Result<bool> {
+        let attempts = Arc::clone(&self.login_attempts);
+        let library = library.clone();
+        let client_key = client_key.to_string();
+        bookclerk_config::task::spawn(async move {
+            let new = library.use_sign_in_code_step(user_id, step).await?;
+            if new {
+                attempts.lock().await.remove(&client_key);
+            }
+            Ok(new)
+        })
+        .await
+        .map_err(|err| bookclerk_library::LibraryError::Unavailable(err.to_string()))?
     }
 
     /// Lifts every lockout of a user whose password was just set: sign-in,
     /// password reset and password re-checks. The clients the account knew
     /// are forgotten too.
-    pub async fn clear_account_lockouts(&self, user_id: i64) {
+    pub async fn clear_account_lockouts(&self, library: &LibraryStore, user_id: i64) {
         self.clear_login_failures(&password_throttle_key(user_id))
             .await;
-        self.account_throttle.lock().await.forget_user(user_id);
+        self.account_throttle.forget_user(library, user_id).await;
     }
 
     /// Drops the client's throttle bucket after a successful login.
@@ -2414,30 +2415,36 @@ pub(crate) mod tests {
         assert!(new.login_throttle_check("client").await.is_none());
     }
 
-    /// A confirmation given up on while it waits for either lock leaves the
-    /// authenticator code usable and the count as it was.
+    /// A confirmation given up on half way still uses the code up and clears
+    /// the count together.
     #[tokio::test]
-    async fn a_dropped_confirmation_does_not_use_the_code_up() {
+    async fn a_dropped_confirmation_is_not_left_half_done() {
+        let library = LibraryStore::from_connection(
+            bookclerk_plugin_database_sqlite::open_memory()
+                .await
+                .expect("sqlite memory"),
+        );
+        let user = library
+            .create_user(bookclerk_library::UserRole::Owner, Some("Morgan"), None)
+            .await
+            .expect("user")
+            .id;
         let auth = OperatorAuthState::new(String::new(), 1, true, 5, 60);
+        let confirm = || auth.use_confirming_code_step(&library, "confirm:7", user, 100);
+        let counted = || async { auth.login_attempts.lock().await.contains_key("confirm:7") };
         let _ = auth.record_login_failure("confirm:7").await;
-        let wait = Duration::from_millis(20);
         {
             let _held = auth.login_attempts.lock().await;
-            let dropped = auth.use_confirming_code_step("confirm:7", 7, 100);
-            assert!(tokio::time::timeout(wait, dropped).await.is_err());
+            let wait = Duration::from_millis(200);
+            assert!(tokio::time::timeout(wait, confirm()).await.is_err());
         }
-        {
-            let _held = auth.account_throttle.lock().await;
-            let dropped = auth.use_confirming_code_step("confirm:7", 7, 100);
-            assert!(tokio::time::timeout(wait, dropped).await.is_err());
+        while counted().await {
+            tokio::task::yield_now().await;
         }
-        assert!(auth.login_attempts.lock().await.contains_key("confirm:7"));
-        assert!(auth.use_confirming_code_step("confirm:7", 7, 100).await);
-        assert!(!auth.login_attempts.lock().await.contains_key("confirm:7"));
 
         // A used code confirms nothing, so it clears nothing.
         let _ = auth.record_login_failure("confirm:7").await;
-        assert!(!auth.use_confirming_code_step("confirm:7", 7, 100).await);
-        assert!(auth.login_attempts.lock().await.contains_key("confirm:7"));
+        assert!(!confirm().await.expect("checked"));
+        assert!(counted().await);
     }
 }

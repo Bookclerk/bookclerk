@@ -126,6 +126,26 @@ pub async fn process_dek_lock() -> tokio::sync::MutexGuard<'static, ()> {
         .await
 }
 
+/// Gives this process a master key when it has none.
+///
+/// Serialized: parallel harness setup must not race on creating/reading a
+/// half-written `master.key` (CI saw `truncated` under `--test-threads>1`).
+///
+/// # Panics
+///
+/// Panics when the key cannot be made; only test setup calls it.
+pub fn ensure_process_dek() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    INIT.call_once(|| {
+        if bookclerk_library::require_master_key(None).is_ok() {
+            return;
+        }
+        let dir = DIR.get_or_init(|| tempfile::tempdir().expect("test master.key dir"));
+        bookclerk_library::configure_master_key(dir.path()).expect("test DEK");
+    });
+}
+
 /// A portal session cookie (`name=value`) for the identity `external` of
 /// `provider`, as a sign-in through that provider would set it.
 ///

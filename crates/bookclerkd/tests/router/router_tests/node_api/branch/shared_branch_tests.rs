@@ -155,10 +155,13 @@ pub(crate) fn totp(secret: &str) -> Value {
 /// could with the next one half a minute later.
 pub(crate) async fn next_code(state: &Arc<AppState>, user: i64) {
     let now = chrono::Utc::now().timestamp().unsigned_abs() / 30;
-    let auth = state.auth_snapshot().await;
+    let library = state.library_snapshot().await;
     // The latest first: releasing one step uses the one before it up.
     for step in (now - 3..=now + 1).rev() {
-        auth.release_code_step(user, step).await;
+        library
+            .release_sign_in_code_step(user, step)
+            .await
+            .expect("released");
     }
 }
 

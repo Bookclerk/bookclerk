@@ -3035,7 +3035,7 @@
             }
           },
           "500": {
-            "description": "The user or password hash could not be read, or the session could not be stored.",
+            "description": "The user or password hash could not be read, the attempt could not be counted, or the session could not be stored.",
             "content": {
               "application/json": {
                 "schema": {
@@ -70646,7 +70646,7 @@
             }
           },
           "503": {
-            "description": "The integration's system did not answer; the attempt does not count.",
+            "description": "The integration's system did not answer, which does not count as a failed attempt, or the library did not.",
             "content": {
               "application/json": {
                 "schema": {
