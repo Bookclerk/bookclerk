@@ -164,6 +164,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_run_counts_its_texts_or_one_for_its_audio() {
+        use bookclerk_plugin_sdk::{AiEmbedText, AiSpeechToTextInput, AiTextEmbeddingsInput};
+        let texts = AiInput {
+            text_embeddings: AiTextEmbeddingsInput {
+                texts: vec![AiEmbedText::default(); 3],
+            },
+            speech_to_text: AiSpeechToTextInput::default(),
+        };
+        assert_eq!(input_items(&texts), 3);
+        let audio = AiInput {
+            text_embeddings: AiTextEmbeddingsInput::default(),
+            speech_to_text: AiSpeechToTextInput {
+                audio: vec![0; 64_000],
+                language: None,
+                hints: vec!["a".into(), "b".into()],
+            },
+        };
+        assert_eq!(input_items(&audio), 1, "two seconds of audio is one item");
+        assert_eq!(input_items(&AiInput::default()), 0);
+    }
+
+    #[test]
     fn the_budget_allows_a_burst_then_refills_at_its_rate() {
         let start = Instant::now();
         let mut budget = Budget::new(start);

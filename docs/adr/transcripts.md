@@ -39,7 +39,7 @@ Parakeet reads 25 European languages and writes punctuation and a time
 for every word. Whisper reads about a hundred languages and takes a
 prompt, which fixes names: with the book's title, authors and narrators
 as a prompt it got 98 % of those names right, against about 90 % without
-and 87 % for Parakeet. This form of Whisper gives no word times.
+and 87 % for Parakeet.
 
 Both make mistakes a job must catch. Parakeet lost 12 words in three
 hours when the audio was cut into 25-second pieces and 109 when cut into
@@ -175,4 +175,7 @@ by the recording's audio fingerprint.
 - The names in a book are right only as often as the hints and the model
   allow. Parakeet gains little from hints, so a library that cares about
   names will want Whisper for those books.
-- Captions come from Parakeet until Whisper gives word times.
+- Whisper writes no word times itself. They are worked out from its
+  attention, which its pack must expose, by an alignment step in the
+  plugin; measured, nine in ten of its word starts fall within 0.2
+  seconds of Parakeet's.
