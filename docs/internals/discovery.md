@@ -2037,9 +2037,11 @@ the work's display title ends in its cover edition's subtitle after a
 colon, the subtitle is taken off and sent as `subtitle`, so "Path of
 Daggers: Book Eight of The Wheel of Time" is listed as "Path of
 Daggers". An example the library holds where the caller may see it is
-`held` and carries its `cover_path`; a wish for a book the library does
-not have is neither. The tile lists each with a small cover to the left
-of its title, and a held one opens that book's page. Every
+`held`; a wish for a book the library does not have is not. Both carry a
+`cover_path` when there is a cover: a held one its Library cover, a wish the
+one on the Wishlist, else its store listings' (in a language the viewer reads,
+where it is sold in one). The tile lists each with a
+small cover to the left of its title, which opens that book's page. Every
 axis's tile is laid out in one cell with only the shown one visible, so
 the tile is as tall as the longest of them and nothing under the chart
 moves as the shown axis changes.
@@ -2811,7 +2813,10 @@ Library current in the navigation.
   library holds that kind of recording (`recording_held`, by the rule that
   meets a wish), so a dramatised edition can be wished for while only the
   narration is held. A stored listing
-  answers first; only a listing nothing has stored asks its store. A book
+  answers first; only a listing nothing has stored asks its store, and the
+  store's answer then joins the [shared listing pool](#shared-listing-pool),
+  which gives the book a work and its authors, narrators and series their
+  pages. An answer the caller's scope refuses is not stored. A book
   outside the caller's scope is not found, like an unknown one.
 - **Free titles.** A store that declares `catalog.openTitles` (LibriVox)
   gives its books away with no sign-in. For an edition of one, the page
@@ -2854,7 +2859,13 @@ stored.
   reads the page of the series or person it merged into
   (`entity_merges`). `GET /api/works/{work_id}/entities` gives a work's
   series, authors and narrators with their ids, so a book's page links
-  each name to its page; a name without one keeps its catalog search.
+  each name to its page, also where a store spells it with other
+  punctuation, accents or middle initials. A book opened from a store
+  search has names with pages once its store's answer is in the pool (see
+  [Book pages](#book-pages)); a name pressed before that waits for it. A
+  name still without a page, as when the store did not answer, keeps its
+  catalog search. A person's page links that search too, since it lists
+  only the books known here and few stores list a person's books whole.
 - **Books.** A series page lists its entries in reading order
   (`series_entries.sort_position`, then the rest); a person page lists the
   works they are credited on in that role (an author also as a podcast's

@@ -9,11 +9,11 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use bookclerk_library::{CatalogListingRecord, LibraryStore};
+use bookclerk_library::{CatalogListing, CatalogListingRecord, LibraryStore};
 use chrono::{DateTime, Utc};
 
 use crate::error::Result;
-use crate::pool::candidate_from_listing;
+use crate::pool::{candidate_from_listing, catalog_listing};
 use crate::recommend::{listed_card, upsert_recommendation, ShelfLanguages};
 use crate::Recommendation;
 
@@ -207,8 +207,17 @@ pub async fn recording_card(
 /// cannot hold a book page open.
 const PRODUCT_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(3500);
 
-/// The card of one store product the shared pool does not hold, asked of
-/// the store itself.
+/// A store's own answer about one product.
+#[derive(Debug, Clone)]
+pub struct StoreProduct {
+    /// The product as a card, from this answer alone.
+    pub card: Recommendation,
+    /// The same answer as the shared listing pool records it.
+    pub listing: CatalogListing,
+}
+
+/// One store product the shared pool does not hold, asked of the store
+/// itself.
 ///
 /// Used by the book page of a title found in a live store search, whose
 /// address names only the store and its product id.
@@ -217,23 +226,30 @@ const PRODUCT_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_mi
 ///
 /// * `store` - The deployed storefront the address names.
 /// * `product_id` - The store's own id for the product.
-/// * `region` - Marketplace the card's store link is for (`us`, `uk`, …).
+/// * `region` - Marketplace the card's store link and the listing are for
+///   (`us`, `uk`, …).
 ///
 /// # Returns
 ///
-/// The card, or `None` when the store has no lookup by product id, does
+/// The product, or `None` when the store has no lookup by product id, does
 /// not know the product, or did not answer in time (logged).
 pub async fn store_product_card(
     store: &dyn bookclerk_source::ContentSource,
     product_id: &str,
     region: &str,
-) -> Option<Recommendation> {
+) -> Option<StoreProduct> {
     if !store.answers_catalog_detail_by_product_id() {
         return None;
     }
     let answer = tokio::time::timeout(PRODUCT_LOOKUP_TIMEOUT, store.catalog_detail(product_id));
     match answer.await {
-        Ok(Ok(Some(hit))) => Some(catalog_hit_card(store.id(), hit, region)),
+        Ok(Ok(Some(hit))) => {
+            let listing = catalog_listing(store.plugin_key(), region, &hit, Utc::now());
+            Some(StoreProduct {
+                card: catalog_hit_card(store.id(), hit, region),
+                listing,
+            })
+        }
         Ok(Ok(None)) => None,
         Ok(Err(err)) => {
             tracing::debug!(source = %store.id(), error = %err, "store product lookup failed");

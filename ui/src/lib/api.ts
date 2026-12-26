@@ -4943,9 +4943,9 @@ export interface TasteRadarExample {
   title: string;
   /** The subtitle taken off `title`, when there was one. */
   subtitle?: string;
-  /** Same-origin path of the work's cover, when it has one. */
+  /** Same-origin path of the work's cover, when it has one; a wish's too. */
   cover_path?: string;
-  /** Whether the library holds the work, so its details can be opened. */
+  /** Whether the library holds the work; a wish for one it lacks is not held. */
   held: boolean;
   /** Why the work is part of the viewer's taste. */
   evidence: TasteEvidence[];

@@ -527,8 +527,8 @@ function AxisSummary({ axis, onOpenWork }: { axis: TasteRadarAxis; onOpenWork?: 
 
 /**
  * One of an axis's nearest books: a small cover, then its title proper
- * (its subtitle is left off). A book the library holds opens its details
- * when `onOpenWork` is given; a wish for one it does not is plain text.
+ * (its subtitle is left off). It opens the book's page when `onOpenWork` is
+ * given, a wish for a book the library does not hold too.
  */
 function NearestBook({
   example,
@@ -543,7 +543,7 @@ function NearestBook({
       <span className="line-clamp-2 min-w-0">{example.title}</span>
     </>
   );
-  if (!example.held || !onOpenWork) {
+  if (!onOpenWork) {
     return <span className="flex items-center gap-2 text-sm text-ink">{body}</span>;
   }
   return (
@@ -626,7 +626,7 @@ export interface TasteRadarProps {
   genres?: string | null;
   /** Synopsis. */
   description?: string | null;
-  /** Opens the details of one of an axis's nearest books the library holds. */
+  /** Opens the page of one of an axis's nearest books. */
   onOpenWork?: OpenWork;
 }
 

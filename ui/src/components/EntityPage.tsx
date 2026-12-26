@@ -58,6 +58,7 @@ import { personSections } from "@/lib/personSections";
 import { languageName, recordingLabel, workForms } from "@/lib/recording";
 import type { EntityRoute } from "@/lib/routes";
 import { useSimilarEntities } from "@/lib/similarEntities";
+import { personSearch, writeStoreSearchAddress } from "@/lib/storeSearchAddress";
 import { titleDetailFromCatalog, type TitleDetail } from "@/lib/titleDetail";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import { playWork, usePlayerState } from "@/lib/webPlayer";
@@ -644,7 +645,19 @@ export function EntityPage({
         {loaded.kind === "series" ? (
           <ol className={booksGridClass}>{books.map(({ card }) => card)}</ol>
         ) : (
-          <PersonBooks page={loaded.page} books={books} />
+          <>
+            <PersonBooks page={loaded.page} books={books} />
+            <p>
+              <a
+                href={`/discover${writeStoreSearchAddress("", personSearch(loaded.kind, loaded.page.name))}`}
+                onClick={openInApp}
+                className="font-semibold text-teal-text hover:underline focus-visible:outline-2 focus-visible:outline-teal"
+              >
+                Search the stores for more {loaded.kind === "authors" ? "by" : "read by"}{" "}
+                {loaded.page.name}
+              </a>
+            </p>
+          </>
         )}
       </>
     );
