@@ -1144,6 +1144,17 @@ fn refused_syscalls(policy: &Policy, abi: ABI) -> Result<SyscallRules, seccompil
     if !policy.exec_allowed() {
         rules.insert(libc::SYS_execve, Vec::new());
         rules.insert(libc::SYS_execveat, Vec::new());
+        // No new process either, only threads: a child could leave its
+        // process group and outlive the kill that ends its parent.
+        let thread = operand(libc::CLONE_THREAD);
+        rules.entry(libc::SYS_clone).or_default().push(rule([(
+            0,
+            SeccompCmpOp::MaskedEq(thread),
+            0,
+        )])?);
+        // Other architectures only have `clone`.
+        #[cfg(target_arch = "x86_64")]
+        rules.extend([(libc::SYS_fork, Vec::new()), (libc::SYS_vfork, Vec::new())]);
     }
     Ok(rules)
 }

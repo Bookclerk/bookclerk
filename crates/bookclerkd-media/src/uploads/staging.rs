@@ -82,8 +82,8 @@ pub(crate) async fn staged_batches(files_dir: &Path) -> std::io::Result<Vec<Inge
 /// True when writing `extra` more bytes would leave the disk holding
 /// `files_dir` with less than `floor_percent` of its size free.
 ///
-/// A disk whose space cannot be read counts as having room: the write
-/// itself still fails when the disk is full.
+/// A disk whose space cannot be read counts as having none: the floor is a
+/// promise this node could not keep. A floor of 0 promises nothing.
 ///
 /// # Arguments
 ///
@@ -91,16 +91,47 @@ pub(crate) async fn staged_batches(files_dir: &Path) -> std::io::Result<Vec<Inge
 /// * `extra` - Bytes about to be written.
 /// * `floor_percent` - The `uploads.free_disk_floor_percent` setting.
 pub(crate) fn below_floor(files_dir: &Path, extra: u64, floor_percent: u8) -> bool {
+    room_for(above_floor(files_dir, floor_percent), extra, floor_percent).is_none()
+}
+
+/// How many bytes may be written, judged from one reading of the disk, so a
+/// second one cannot answer differently in between.
+///
+/// # Arguments
+///
+/// * `room` - What [`above_floor`] answered.
+/// * `least` - Bytes there must be room for.
+/// * `floor_percent` - The `uploads.free_disk_floor_percent` setting.
+///
+/// # Returns
+///
+/// The room, or `None` when there is less than `least` or the disk could
+/// not be read. A floor of 0 refuses nothing: with no floor to keep, the
+/// write itself fails when the disk is full.
+pub(crate) fn room_for(room: Option<u64>, least: u64, floor_percent: u8) -> Option<u64> {
+    if floor_percent == 0 {
+        return Some(room.unwrap_or(u64::MAX));
+    }
+    room.filter(|room| least <= *room)
+}
+
+/// How many more bytes the disk holding `files_dir` takes before less than
+/// `floor_percent` of its size is free; `None` when it is below that
+/// already, or cannot be read.
+///
+/// # Arguments
+///
+/// * `files_dir` - `$BOOKCLERK_FILES_DIR`.
+/// * `floor_percent` - The `uploads.free_disk_floor_percent` setting.
+pub(crate) fn above_floor(files_dir: &Path, floor_percent: u8) -> Option<u64> {
     let probe = if files_dir.exists() {
         files_dir
     } else {
         files_dir.parent().unwrap_or(files_dir)
     };
-    let Some(space) = bookclerk_sandbox::filesystem_space(probe) else {
-        return false;
-    };
+    let space = bookclerk_sandbox::filesystem_space(probe)?;
     let floor = space.total / 100 * u64::from(floor_percent);
-    space.available.saturating_sub(extra) < floor
+    space.available.checked_sub(floor)
 }
 
 /// Members whose bytes a request is writing now, so two requests never
@@ -327,9 +358,20 @@ mod tests {
     fn a_zero_floor_never_blocks() {
         let dir = tempfile::tempdir().unwrap();
         assert!(!below_floor(dir.path(), 0, 0));
-        assert!(
-            below_floor(dir.path(), u64::MAX, 1)
-                || bookclerk_sandbox::filesystem_space(dir.path()).is_none()
-        );
+        assert!(below_floor(dir.path(), u64::MAX, 1));
+    }
+
+    #[test]
+    fn a_disk_that_cannot_be_read_has_no_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("no").join("such").join("folder");
+        assert!(below_floor(&gone, 0, 1));
+        assert!(!below_floor(&gone, 0, 0));
+        assert_eq!(above_floor(&gone, 1), None);
+        assert_eq!(room_for(None, 0, 1), None);
+        assert_eq!(room_for(None, 5, 0), Some(u64::MAX));
+        assert_eq!(room_for(Some(4), 5, 1), None);
+        assert_eq!(room_for(Some(5), 5, 1), Some(5));
+        assert_eq!(room_for(Some(4), 5, 0), Some(4));
     }
 }

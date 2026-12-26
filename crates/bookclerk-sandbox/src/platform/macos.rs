@@ -235,7 +235,11 @@ fn build_profile(policy: &Policy) -> Result<String, SandboxError> {
     let mut out = String::from("(version 1)\n(deny default)\n");
 
     // Process and IPC primitives the Rust runtime and dyld need.
-    out.push_str("(allow process-fork)\n");
+    // A process that may not exec may not fork either: a child could outlive
+    // the kill that ends its parent. Threads need no permission.
+    if policy.exec_allowed() {
+        out.push_str("(allow process-fork)\n");
+    }
     // A process and whatever it starts share one sandbox, so this lets the
     // launcher stop its workerd (`target self` refuses that with EPERM, which
     // left both running after the host died) and reaches nothing outside.
