@@ -130,7 +130,7 @@ the password.
 
 | Count | Covers | Lockout |
 | --- | --- | --- |
-| Per client | Every attempt from one address: passwords, authenticator codes, passkeys, integration sign-ins. Password-reset links, claim tickets and player passwords each have a count of their own. So does asking for a reset link, where every valid request counts | `login_lockout_secs` (60 seconds) after `login_max_failures` (5) misses |
+| Per client | Every attempt from one address: passwords, authenticator codes, passkeys, integration sign-ins. Password-reset links, claim tickets and player passwords each have a count of their own. So does asking for a reset link, where every valid request counts | `login_lockout_secs` (60 seconds) after `login_max_failures` (5) misses within `login_lockout_secs` |
 | Per account | Every attempt at one account, from any address, apart for its password by login name, its password by email address, its authenticator code and the authenticator code entered to finish a password reset | The same at first. It doubles each time another `login_max_failures` misses are reached, up to an hour (or `login_lockout_secs`, if that is longer) |
 
 - **A client** is an IPv4 address, or the `/64` network of an IPv6 address.
@@ -154,9 +154,10 @@ the password.
   from an address that is itself locked, until that lockout ends.
 - **Names nobody has** are counted and locked like real ones, so a lockout
   does not show who has an account.
-- Each lockout of a library account is written to the security audit log as
-  `sign_in_locked`, with the account, the step and how long it lasts.
-  Lockouts of names nobody has and of integration accounts are not.
+- Each lockout of a library account in the table above is written to the
+  security audit log as `sign_in_locked`, with the account, the step and how
+  long it lasts. Lockouts of names nobody has and of integration accounts
+  are not.
 - Counts are kept in memory by each host. A restart clears them.
 
 Set both numbers in `[daemon.auth]`.

@@ -103,14 +103,19 @@ async fn enroll_totp(library: &LibraryStore, user_id: i64) -> String {
     secret
 }
 
-/// A six-digit code that is not the current one.
+/// A six-digit code that the sign-in does not accept now or for the next
+/// minute, codes of the time steps around the current one included.
 fn wrong_code(secret: &str) -> String {
-    let near = crate::totp::current_test_code(secret);
-    ["000000", "111111"]
-        .into_iter()
-        .find(|code| *code != near)
-        .expect("one differs")
-        .to_string()
+    let totp = crate::totp::totp_from_secret(secret, "test").expect("totp");
+    let now = chrono::Utc::now().timestamp().unsigned_abs();
+    (0..1_000_000)
+        .map(|n| format!("{n:06}"))
+        .find(|code| {
+            [now, now + 30, now + 60]
+                .iter()
+                .all(|time| totp.check(code, *time).is_none())
+        })
+        .expect("few codes are accepted")
 }
 
 /// Signs in with the right password and then one authenticator `code`,
@@ -790,4 +795,21 @@ async fn an_authenticator_code_works_once() {
     let replayed = both_steps(&app, "203.0.113.1", &code).await;
     assert_eq!(replayed.status, StatusCode::UNAUTHORIZED);
     assert_eq!(replayed.json["error"], "invalid_code");
+}
+
+/// Two sign-ins that send the same code at once do not both get in.
+#[tokio::test]
+async fn an_authenticator_code_sent_twice_at_once_works_once() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let (_state, app, library) = phase2_harness("op-throttle-replay-once").await;
+    let owner = owner_id(&library).await;
+    let secret = enroll_totp(&library, owner).await;
+    let code = crate::totp::current_test_code(&secret);
+    let (one, other) = tokio::join!(
+        both_steps(&app, "198.51.100.7", &code),
+        both_steps(&app, "203.0.113.1", &code)
+    );
+    let mut statuses = [one.status, other.status];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::UNAUTHORIZED]);
 }

@@ -680,33 +680,26 @@ pub async fn post_password_reset_finish(
     // An authenticator code counts for the account too, so changing address
     // does not buy more guesses. Counted before the password is hashed: a
     // locked account costs no hash.
-    let code_attempt = match &finish.second_factor {
-        ResetSecondFactor::Totp(code) => {
-            match auth
-                .begin_account_attempt(SignInAccount::User(user.id), CODE_STEP, &client)
-                .await
-            {
-                Ok(attempt) => Some((code, attempt)),
-                Err(retry_after) => return too_many_requests(retry_after),
-            }
-        }
-        ResetSecondFactor::None
-        | ResetSecondFactor::Passkey { .. }
-        | ResetSecondFactor::RecoveryCode(_) => None,
-    };
-    // Hashed before the second factor is checked, so that nothing that can
-    // wait stands between using a code up and what it is for.
-    let Ok(hash) = hash_new_password(&finish.password).await else {
-        if let Some((_, attempt)) = &code_attempt {
-            auth.withdraw_account_attempt(attempt).await;
-        }
-        return unavailable();
-    };
-    let mut stored = required.stored();
+    //
+    // The password is hashed before the code is checked, so that nothing
+    // that can wait stands between using the code up and what it is for.
+    let mut hashed = None;
     // The time step of the authenticator code this reset used up.
     let mut code_step = None;
-    if let Some((code, attempt)) = &code_attempt {
-        match check_admitted_code(&auth, &library, &user, code, CODE_STEP, attempt).await {
+    if let ResetSecondFactor::Totp(code) = &finish.second_factor {
+        let attempt = match auth
+            .begin_account_attempt(SignInAccount::User(user.id), CODE_STEP, &client)
+            .await
+        {
+            Ok(attempt) => attempt,
+            Err(retry_after) => return too_many_requests(retry_after),
+        };
+        let Ok(hash) = hash_new_password(&finish.password).await else {
+            auth.withdraw_account_attempt(&attempt).await;
+            return unavailable();
+        };
+        hashed = Some(hash);
+        match check_admitted_code(&auth, &library, &user, code, CODE_STEP, &attempt).await {
             Ok(Some(time_step)) => code_step = Some(time_step),
             Ok(None) => {
                 let _ = auth.record_login_failure(&key).await;
@@ -715,6 +708,7 @@ pub async fn post_password_reset_finish(
             Err(_) => return unavailable(),
         }
     }
+    let mut stored = required.stored();
     match (required, &finish.second_factor) {
         // A code was checked above.
         (ResetFactor::None, ResetSecondFactor::None)
@@ -766,7 +760,7 @@ pub async fn post_password_reset_finish(
                 }
             }
         }
-        // Refused above, before the password was hashed.
+        // Refused above.
         (ResetFactor::Totp, ResetSecondFactor::None | ResetSecondFactor::Passkey { .. })
         | (ResetFactor::Passkey, ResetSecondFactor::None | ResetSecondFactor::Totp(_))
         | (
@@ -776,6 +770,14 @@ pub async fn post_password_reset_finish(
             | ResetSecondFactor::RecoveryCode(_),
         ) => return wrong_factor(),
     }
+    // The other factors are checked first: a wrong one costs no hash.
+    let hash = match hashed {
+        Some(hash) => hash,
+        None => match hash_new_password(&finish.password).await {
+            Ok(hash) => hash,
+            Err(_) => return unavailable(),
+        },
+    };
     // Leaves the code usable for another try, once it is certain that the
     // password was not set with it.
     let release_code = || async {
