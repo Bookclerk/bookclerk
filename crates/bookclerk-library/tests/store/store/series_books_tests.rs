@@ -117,6 +117,19 @@ fn copies_box_sets_and_books_to_come_are_no_books_of_their_own() {
         ]),
         (1, 2)
     );
+    // A set that is not out yet is none of them.
+    assert_eq!(
+        counted(&[
+            Row("The Empyrean Box Set", Some("1-2"), true, None),
+            Row(
+                "The Empyrean Box Set 2",
+                Some("3-4"),
+                false,
+                Some("2027-06-01")
+            ),
+        ]),
+        (1, 1)
+    );
     // Books without a number are each their own.
     assert_eq!(
         counted(&[

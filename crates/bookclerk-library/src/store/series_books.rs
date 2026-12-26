@@ -62,7 +62,8 @@ impl SeriesBooks {
     /// - A box set is no book of its own. One the library holds counts for
     ///   the books at the places it names; it is counted itself only in a
     ///   series that is sold no other way.
-    /// - A book that is not out yet counts once the library holds it.
+    /// - A book or box set that is not out yet counts once the library holds
+    ///   it.
     ///
     /// # Arguments
     ///
@@ -86,6 +87,14 @@ impl SeriesBooks {
             if visible.is_some_and(|ids| !ids.contains(&entry.work_id)) {
                 continue;
             }
+            // Stored dates start with the day, so they compare as text.
+            let announced = work
+                .published_at
+                .as_deref()
+                .is_some_and(|date| date.get(..10).unwrap_or(date) > today);
+            if announced && !work.held {
+                continue;
+            }
             let title = BookTitle::read(&work.title, &self.series.name);
             let place = entry
                 .place_in(language)
@@ -97,14 +106,6 @@ impl SeriesBooks {
                 if work.held {
                     held_sets.push(place);
                 }
-                continue;
-            }
-            // Stored dates start with the day, so they compare as text.
-            let announced = work
-                .published_at
-                .as_deref()
-                .is_some_and(|date| date.get(..10).unwrap_or(date) > today);
-            if announced && !work.held {
                 continue;
             }
             let place = match place {

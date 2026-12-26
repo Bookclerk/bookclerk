@@ -203,13 +203,13 @@ impl BookTitle {
             .next()
             .or_else(|| pieces.first().map(|piece| words(piece).join(" ")))
             .unwrap_or_default();
-        let mut subtitle = named.next().filter(|text| !is_plain_subtitle(text));
+        let mut subtitle = named.next().filter(|text| !is_plain_subtitle(text, &label));
         // The series' name alone is the title of its first book, or a label
         // before the title (`Mistborn: The Final Empire`).
         if !label.is_empty() && name == label {
             if let Some(title) = subtitle.take() {
                 name = title;
-                subtitle = named.next().filter(|text| !is_plain_subtitle(text));
+                subtitle = named.next().filter(|text| !is_plain_subtitle(text, &label));
             }
         }
         Self {
@@ -251,9 +251,38 @@ impl BookTitle {
     }
 }
 
-/// Whether a subtitle only describes the book, as `a novel` does.
-fn is_plain_subtitle(text: &str) -> bool {
-    text.starts_with("a ") || text.starts_with("an ")
+/// Whether a subtitle only says what kind of book it is, as `a novel` and
+/// `a Mistborn novel` do. Any other one may tell two books apart, also when
+/// it starts with an article (`A Beginning`, `An Ending`).
+///
+/// # Arguments
+///
+/// * `text` - The subtitle in the words a title is compared by.
+/// * `label` - The series' name in the same form; empty when it has none.
+fn is_plain_subtitle(text: &str, label: &str) -> bool {
+    /// The kinds of book that stores name this way.
+    const KINDS: [&str; 8] = [
+        "novel",
+        "novella",
+        "novelette",
+        "memoir",
+        "thriller",
+        "mystery",
+        "romance",
+        "short story",
+    ];
+    let Some(kind) = text.strip_prefix("a ").or_else(|| text.strip_prefix("an ")) else {
+        return false;
+    };
+    KINDS.iter().any(|known| {
+        kind == *known
+            || !label.is_empty()
+                && (kind.strip_suffix(known).map(str::trim_end) == Some(label)
+                    || kind
+                        .strip_prefix(known)
+                        .and_then(|rest| rest.strip_prefix(" of "))
+                        .is_some_and(|of| of.strip_prefix("the ").unwrap_or(of) == label))
+    })
 }
 
 #[cfg(test)]
@@ -278,12 +307,27 @@ mod tests {
             "Children of Ruin (Unabridged)",
             "Children of Ruin, Book 2",
             "Children of Ruin: A Novel",
+            "Children of Ruin: A Children of Time Novel",
+            "Children of Ruin: A Novel of Children of Time",
         ] {
             assert!(
                 same("Children of Time", title, "Children of Ruin"),
                 "{title}"
             );
         }
+    }
+
+    #[test]
+    fn a_subtitle_with_an_article_still_tells_two_books_apart() {
+        for series in ["Saga", "The Long War"] {
+            assert!(!same(series, "Saga: A Beginning", "Saga: An Ending"));
+            assert!(!same(series, "Saga: A Love Story", "Saga: A Ghost Story"));
+        }
+        assert!(same(
+            "The Empyrean",
+            "Fourth Wing: A Novel of the Empyrean",
+            "Fourth Wing: A Novel"
+        ));
     }
 
     #[test]
