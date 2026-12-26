@@ -622,6 +622,18 @@ describe("intake store", () => {
     assert.equal((await rows(db, "SELECT * FROM fingerprint_witnesses")).length, 1);
   });
 
+  it("reads a print's verdicts through an index from either side", async () => {
+    const plan = (
+      await rows(
+        db,
+        "EXPLAIN QUERY PLAN SELECT low, high FROM fingerprint_comparisons WHERE low = 'x' OR high = 'x'",
+      )
+    )
+      .map((row) => String(row["detail"]))
+      .join("; ");
+    assert.ok(!plan.includes("SCAN"), plan);
+  });
+
   it("answers each offer of a batch, also when they repeat", async () => {
     const bucket = memoryBucket();
     const held = await randomPrint(30);

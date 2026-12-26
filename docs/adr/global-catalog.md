@@ -935,8 +935,10 @@ is in no published file.
 for which subject, and the comparison verdicts
 (`tools/catalog/migrations/0001_intake.sql`). Times are kept as whole
 days, with one exception: an ask's expiry is kept in seconds, because it
-bounds an hour, and so says when its key last offered until the upload
-or the key's next offer removes the ask. No IP address is stored, and a print is never published with its
+bounds an hour, and so says when its key last offered that print. The
+upload removes the ask. An ask that lapses instead stays until its key
+next offers anything, and for good if the key never returns; sweeping
+those is left to the fold. No IP address is stored, and a print is never published with its
 witnesses. The binding is left out of `wrangler.toml` until the database
 exists; without it the three routes answer 503.
 

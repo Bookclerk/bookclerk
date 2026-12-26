@@ -3,7 +3,9 @@
 -- folded into the bucket. Times are whole days since the Unix epoch, so a
 -- row does not say when in a day a library was awake. The one exception is
 -- an ask's expiry, kept in seconds because it bounds an hour: it says when
--- a key last offered, until the upload or the key's next offer removes it.
+-- a key last offered that print. The upload removes the ask; otherwise it
+-- stays, lapsed, until the key next offers anything, and for good if the
+-- key never does (sweeping those is the fold job's, which is not built).
 
 -- Keys registered to contribute. The id is the SHA-256 of the public key.
 CREATE TABLE contributor_keys (
@@ -57,3 +59,7 @@ CREATE TABLE fingerprint_comparisons (
   same INTEGER NOT NULL,
   PRIMARY KEY (low, high)
 ) WITHOUT ROWID;
+
+-- A print's verdicts are read from either side of the pair; without this
+-- the side that sorts higher would scan every verdict the catalog holds.
+CREATE INDEX fingerprint_comparisons_high ON fingerprint_comparisons (high);
