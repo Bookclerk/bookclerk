@@ -5,7 +5,7 @@
 //! key or entrypoint is missing from the page, or when a test it names is gone.
 
 // Test code: expect and panics on a broken tree are the failure report.
-#![allow(clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic, clippy::missing_panics_doc)]
 
 use std::path::{Path, PathBuf};
 
