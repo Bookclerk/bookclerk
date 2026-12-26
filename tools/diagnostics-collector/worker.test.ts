@@ -689,6 +689,16 @@ describe("GET /report?unfiled=1 against issues closed as duplicates", () => {
         { number: 1220, state: "closed", duplicateOf: 1616 },
         { number: 1616, state: "closed", duplicateOf: 1220 },
       ],
+      [
+        { number: 1220, state: "closed", duplicateOf: 1518 },
+        { number: 1518, state: "closed", duplicateOf: 1616 },
+        { number: 1616, state: "closed", duplicateOf: 1220 },
+      ],
+      [
+        { number: 1220, state: "closed", duplicateOf: 1518 },
+        { number: 1518, state: "closed", duplicateOf: 1616 },
+        { number: 1616, state: "closed", duplicateOf: 1518 },
+      ],
     ]) {
       const db = await setup("0.1.0", issues);
       assert.equal((await linkBySignature(db, [NEW], 5)).size, 0);

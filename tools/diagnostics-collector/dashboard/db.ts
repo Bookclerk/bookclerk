@@ -771,15 +771,16 @@ function signatureHits(count: number): string {
      WHERE ${open})`;
 }
 
-/** Most duplicates followed from one issue to the next. */
+/** Steps from one duplicate to the next at which the issues count as a loop. */
 const MAX_DUPLICATE_STEPS = 8;
 
 /**
  * Common table expressions over {@link signatureHits}, ending in `tracked`:
  * the same columns, with an issue closed as a duplicate replaced by the
- * issue it duplicates (`issues.duplicate_of`), and that one's in turn, up to
- * `MAX_DUPLICATE_STEPS`. An issue stands for itself when the one it
- * duplicates is not a stored diagnostics issue or is the holding issue.
+ * issue it duplicates (`issues.duplicate_of`), and that one's in turn. An
+ * issue stands for itself when the one it duplicates is not a stored
+ * diagnostics issue or is the holding issue, and when following it takes
+ * `MAX_DUPLICATE_STEPS`, as any loop does.
  * Reports a member excluded from the issue reached are left out. Needs
  * `WITH RECURSIVE`.
  *
@@ -796,7 +797,8 @@ function trackedHits(count: number): string {
          JOIN issues n ON n.number = d.duplicate_of AND n.kind <> 'fallback'
        WHERE f.steps < ${MAX_DUPLICATE_STEPS}),
      -- With one MAX(), SQLite reads target from the row that has the maximum.
-     final AS (SELECT issue_number, target, MAX(steps) AS steps FROM follow GROUP BY issue_number),
+     final AS (SELECT issue_number, target, MAX(steps) AS steps FROM follow
+       GROUP BY issue_number HAVING MAX(steps) < ${MAX_DUPLICATE_STEPS}),
      tracked AS (
        SELECT h.report_id, h.version, h.tracked_version, COALESCE(f.target, h.issue_number) AS issue_number
        FROM hits h LEFT JOIN final f ON f.issue_number = h.issue_number
