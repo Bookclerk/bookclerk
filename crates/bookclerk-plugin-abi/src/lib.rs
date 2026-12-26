@@ -131,6 +131,7 @@ mod sdk_wire;
 pub mod settings_schema;
 pub mod sign_in;
 pub mod sockets;
+pub mod source_ids;
 pub mod tail;
 pub mod wanted_titles;
 pub use bookclerk_plugin_abi_sql::sql_desugar;
@@ -187,7 +188,10 @@ pub use db_handles::{
 pub use db_locks::TxnLockName;
 pub use db_notify::{DbCommitNotice, DbNotifications, DbSubscriptionId, SubscriptionChannel};
 pub use db_value::{db_type_from_declared, normalize_db_value_for_column, DbType, DbValue};
-pub use error::{LimitExceeded, PluginError, PluginErrorCode, Result, REFRESH_KEPT_ELSEWHERE};
+pub use error::{
+    LimitExceeded, PluginError, PluginErrorCode, Result, CDM_SERVICE_NOT_ALLOWED,
+    REFRESH_KEPT_ELSEWHERE,
+};
 pub use event_read::{
     is_cursor_event_id, parse_event_read_json, validate_event_read_request, EventCursor,
     EventReadPage, EventReadQuery, EventReadRequest, EventReadStart, MAX_CURSOR_CREATED_AT_BYTES,
@@ -310,10 +314,12 @@ pub use host_values::{
 pub use jobs::{read_all, stream_copy_keys, StreamCopyHandler, StreamCopySpec};
 pub use limits::{
     download_sink_slot, max_download_bytes, ScalarLimits, ACTIVITY_CALLS_PER_MINUTE,
-    DELIVERABILITY_CHECK_DEADLINE_MS, DISCOVER_CALLS_PER_MINUTE, LIBRARY_CALLS_PER_MINUTE,
-    MAX_ACTIVITY_CURSOR_BYTES, MAX_ACTIVITY_ID_BYTES, MAX_ACTIVITY_PAGE, MAX_AI_EMBED_DIMENSIONS,
-    MAX_AI_EMBED_TEXTS, MAX_AI_EMBED_TEXT_BYTES, MAX_AI_LANGUAGES, MAX_AI_MODELS,
-    MAX_AI_MODEL_NAME_BYTES, MAX_AUDIO_BYTES, MAX_CRON_BYTES, MAX_DELIVERABILITY_ADVICE,
+    AI_SPEECH_SAMPLE_RATE_HZ, DELIVERABILITY_CHECK_DEADLINE_MS, DISCOVER_CALLS_PER_MINUTE,
+    LIBRARY_CALLS_PER_MINUTE, MAX_ACTIVITY_CURSOR_BYTES, MAX_ACTIVITY_ID_BYTES, MAX_ACTIVITY_PAGE,
+    MAX_AI_EMBED_DIMENSIONS, MAX_AI_EMBED_TEXTS, MAX_AI_EMBED_TEXT_BYTES, MAX_AI_LANGUAGES,
+    MAX_AI_MODELS, MAX_AI_MODEL_NAME_BYTES, MAX_AI_SPEECH_AUDIO_BYTES, MAX_AI_SPEECH_HINTS,
+    MAX_AI_SPEECH_HINT_BYTES, MAX_AI_SPEECH_TEXT_BYTES, MAX_AI_SPEECH_WORDS,
+    MAX_AI_SPEECH_WORD_BYTES, MAX_AUDIO_BYTES, MAX_CRON_BYTES, MAX_DELIVERABILITY_ADVICE,
     MAX_DELIVERABILITY_CHECKS, MAX_DOWNLOAD_HEADER_BYTES, MAX_DOWNLOAD_URLS,
     MAX_EVENT_CURSOR_BYTES, MAX_EVENT_PAYLOAD_BYTES, MAX_FETCHED_FILES, MAX_FETCH_KEY_BYTES,
     MAX_FETCH_VALIDATOR_BYTES, MAX_GENRE_LABELS, MAX_GENRE_LABEL_PIECES,

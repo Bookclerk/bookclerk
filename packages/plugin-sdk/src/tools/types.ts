@@ -202,7 +202,7 @@ export function envPropertiesFor(m: Manifest): EnvProperty[] {
     props.push({
       name: "HOST_ENV",
       type: `Partial<Record<${names.map((n) => JSON.stringify(n)).join(" | ") || "string"}, string>>`,
-      doc: "`[capabilities.host_env]` values the operator set as `BOOKCLERK_PLUGIN_<ID>_<NAME>` and approved; unset names are absent, and so is the binding when none is set.",
+      doc: "`[capabilities.host_env]` values the operator set as `BOOKCLERK_PLUGIN_<ID>__<NAME>` and approved; unset names are absent, and so is the binding when none is set.",
       optional: true,
     });
   }

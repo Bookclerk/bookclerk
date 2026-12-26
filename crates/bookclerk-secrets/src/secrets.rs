@@ -13,11 +13,13 @@
 //!
 //! ## Algorithms
 //!
-//! - **New writes**: `sealed-v1` — XChaCha20-Poly1305 with the process DEK
-//!   (from `master.key`). No per-row Argon2. No plaintext writes ever.
-//! - **Legacy reads**: `json-encrypted` (Argon2id + BOOKCLERK_AUTH_PASSWORD)
-//!   still decrypted. `json` (plaintext) is migrated on read if master key
-//!   is available, otherwise rejected.
+//! There is one format, `sealed-v2`: XChaCha20-Poly1305 with a key derived
+//! from the process DEK (`master.key`), no per-row Argon2 and no plaintext
+//! writes ever. The row's identity columns are authenticated with the
+//! ciphertext ([`SealedFor::SecretRow`]), so a value copied onto another row
+//! does not open. Every other format is refused, including the `sealed-v1` and
+//! `json-encrypted` of earlier builds, which bound nothing: reading them
+//! would leave the copy open to anyone who can write the format column.
 //!
 //! ## Unseal cache
 //!
@@ -38,17 +40,13 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use argon2::{Algorithm, Argon2, Params as ArgonParams, Version};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use chacha20poly1305::{
-    aead::{Aead, KeyInit},
-    XChaCha20Poly1305, XNonce,
-};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{LibraryError, Result};
-use crate::master_key::{require_master_key, seal_with_dek, unseal_with_dek};
+use crate::master_key::{require_master_key, seal_with_dek, unseal_with_dek, MasterKey};
+use crate::sealed_for::SealedFor;
 
 // ── Secret kinds ────────────────────────────────────────────────────────────
 
@@ -64,7 +62,9 @@ pub mod secret_kind {
     pub const SOURCE_AUTH: &str = "source_auth";
     /// S3 / object-storage credentials.
     pub const S3: &str = "s3";
-    /// Widevine L3 CDM device blob (`kind = widevine`).
+    /// Widevine L3 CDM device blob of older installs. Nothing writes it now
+    /// (an account's CDM is kept inside its [`SOURCE_AUTH`] credentials);
+    /// revoking an account still deletes it.
     pub const WIDEVINE: &str = "widevine";
     /// Daemon HTTP operator API token (Bearer / GUI login).
     pub const OPERATOR_TOKEN: &str = "operator_token";
@@ -123,14 +123,14 @@ pub mod secret_account_type {
 
 // ── Format constants ─────────────────────────────────────────────────────────
 
-/// Format tag for new writes: DEK-sealed XChaCha20-Poly1305 (no per-row Argon2).
-pub const FORMAT_SEALED_V1: &str = "sealed-v1";
+/// The one format tag: DEK-sealed XChaCha20-Poly1305, bound to its row.
+pub const FORMAT_SEALED_V2: &str = "sealed-v2";
 
 // ── Process-wide unseal cache ────────────────────────────────────────────────
 //
-// Plugins call `get` + `unseal_secret` on every title; Argon2 (legacy) and even
-// XChaCha unseal are wasted work when the ciphertext has not changed. Cache
-// plaintext here — keyed by secret identity + ciphertext fingerprint — so
+// Plugins call `get` + `unseal_secret` on every title; unsealing again is
+// wasted work when the ciphertext has not changed. Cache plaintext
+// here — keyed by secret identity + ciphertext fingerprint — so
 // Libro/Chirp/GA/Audible stay cache-unaware. Upsert/delete invalidate.
 
 #[derive(Clone, Eq, PartialEq, Hash)]
@@ -139,12 +139,12 @@ pub const FORMAT_SEALED_V1: &str = "sealed-v1";
 pub struct SecretCacheKey {
     /// Secret kind (`source_auth`, `oidc_client`, `s3`, …).
     kind: String,
-    /// Provider / plugin id, or empty when the row has no provider.
-    provider: String,
+    /// Provider / plugin id, or `None` when the row has no provider.
+    provider: Option<String>,
     /// Ownership namespace (`integration` or `operator`).
     account_type: String,
-    /// Account id, or empty when the row is operator-scoped.
-    account_id: String,
+    /// Account id, or `None` when the row is operator-scoped.
+    account_id: Option<String>,
     /// Logical secret name within that identity.
     name: String,
 }
@@ -167,9 +167,9 @@ fn plaintext_cache() -> &'static Mutex<HashMap<SecretCacheKey, CachedPlaintext>>
 fn cache_key_for(record: &EncryptedSecretRecord) -> SecretCacheKey {
     SecretCacheKey {
         kind: record.kind.clone(),
-        provider: record.provider.clone().unwrap_or_default(),
+        provider: record.provider.clone(),
         account_type: record.account_type.clone(),
-        account_id: record.account_id.clone().unwrap_or_default(),
+        account_id: record.account_id.clone(),
         name: record.name.clone(),
     }
 }
@@ -185,9 +185,9 @@ pub fn cache_key_parts(
 ) -> SecretCacheKey {
     SecretCacheKey {
         kind: kind.to_string(),
-        provider: provider.unwrap_or("").to_string(),
+        provider: provider.map(str::to_string),
         account_type: account_type.to_string(),
-        account_id: account_id.unwrap_or("").to_string(),
+        account_id: account_id.map(str::to_string),
         name: name.to_string(),
     }
 }
@@ -246,7 +246,7 @@ pub fn cache_invalidate_key(key: &SecretCacheKey) {
 #[doc(hidden)]
 pub fn cache_invalidate_account(account_id: &str) {
     if let Ok(mut guard) = plaintext_cache().lock() {
-        guard.retain(|k, _| k.account_id != account_id);
+        guard.retain(|k, _| k.account_id.as_deref() != Some(account_id));
     }
 }
 
@@ -282,22 +282,19 @@ pub struct EncryptedSecretRecord {
     pub account_id: Option<String>,
     /// Human-readable label / file-stem equivalent (e.g. `"alice.audible"`).
     pub name: String,
-    /// Payload format:
-    /// - `"sealed-v1"` — XChaCha20-Poly1305 with process DEK (no per-row Argon2)
-    /// - `"audible-rs-auth"` — sealed-v1 wrapping a plain audible-rs envelope
-    /// - `"json-encrypted"` — legacy: JSON encrypted with Argon2id + XChaCha20-Poly1305
+    /// Payload format; only [`FORMAT_SEALED_V2`] can be unsealed.
     pub format: String,
     /// Encrypted payload bytes for this secret.
     pub ciphertext: Vec<u8>,
-    /// KDF algorithm id for legacy rows (for example `argon2id`).
+    /// KDF algorithm id; unused, since no format derives a key per row.
     pub kdf_algorithm: Option<String>,
-    /// Random salt for legacy Argon2 key derivation.
+    /// KDF salt; unused, as [`Self::kdf_algorithm`].
     pub kdf_salt: Option<Vec<u8>>,
-    /// Argon2 memory cost in KiB for legacy rows.
+    /// KDF memory cost in KiB; unused, as [`Self::kdf_algorithm`].
     pub kdf_m_cost: Option<u32>,
-    /// Argon2 time cost (iterations) for legacy rows.
+    /// KDF iterations; unused, as [`Self::kdf_algorithm`].
     pub kdf_t_cost: Option<u32>,
-    /// Argon2 parallel lane count stored for legacy `json-encrypted` rows.
+    /// KDF parallel lanes; unused, as [`Self::kdf_algorithm`].
     pub kdf_p_cost: Option<u32>,
     /// Cipher algorithm identifier (e.g. `"xchacha20poly1305"`) or `None`.
     pub cipher_algorithm: Option<String>,
@@ -309,118 +306,43 @@ pub struct EncryptedSecretRecord {
     pub updated_at: String,
 }
 
+impl EncryptedSecretRecord {
+    /// The place this row's value belongs, from its identity columns.
+    #[must_use]
+    pub fn sealed_for(&self) -> SealedFor<'_> {
+        SealedFor::SecretRow {
+            kind: &self.kind,
+            provider: self.provider.as_deref(),
+            account_type: &self.account_type,
+            account_id: self.account_id.as_deref(),
+            name: &self.name,
+        }
+    }
+}
+
 // ── Encryption constants ─────────────────────────────────────────────────────
 
-/// Argon2id memory cost in KiB (64 MiB — OWASP minimum). Legacy only.
+/// Argon2id memory cost in KiB (64 MiB — OWASP minimum).
 pub const KDF_M_COST: u32 = 65_536;
-/// Argon2id time cost (iterations). Legacy only.
+/// Argon2id time cost (iterations).
 pub const KDF_T_COST: u32 = 3;
-/// Argon2id parallelism factor. Legacy only.
+/// Argon2id parallelism factor.
 pub const KDF_P_COST: u32 = 1;
-/// KDF algorithm identifier. Legacy only.
+/// KDF algorithm identifier.
 pub const KDF_ALGORITHM: &str = "argon2id";
 /// Cipher algorithm identifier stored alongside ciphertext rows.
 pub const CIPHER_ALGORITHM: &str = "xchacha20poly1305";
-/// Legacy Argon2id salt length in bytes (16).
-const SALT_LEN: usize = 16;
-/// XChaCha20 uses a 192-bit (24-byte) nonce.
-const NONCE_LEN: usize = 24;
-
-// ── Legacy encryption helpers (json-encrypted read / migration) ───────────────
-
-/// Raw output from [`encrypt_secret`] (legacy Argon2id path).
-pub struct EncryptedBlob {
-    /// Random salt for legacy Argon2 key derivation.
-    pub kdf_salt: Vec<u8>,
-    /// AEAD nonce bytes used with `ciphertext`.
-    pub cipher_nonce: Vec<u8>,
-    /// Encrypted payload bytes for this secret.
-    pub ciphertext: Vec<u8>,
-}
-
-/// Derive a 32-byte key from `password` + `salt` using Argon2id (legacy).
-fn derive_key(password: &str, salt: &[u8]) -> Result<[u8; 32]> {
-    let params = ArgonParams::new(KDF_M_COST, KDF_T_COST, KDF_P_COST, Some(32))
-        .map_err(|e| LibraryError::Other(anyhow::anyhow!("argon2 params: {e}")))?;
-    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    let mut key = random_bytes_array::<32>();
-    argon2
-        .hash_password_into(password.as_bytes(), salt, &mut key)
-        .map_err(|e| LibraryError::Other(anyhow::anyhow!("argon2 hash: {e}")))?;
-    Ok(key)
-}
-
-/// Fills an `N`-byte array from the OS CSPRNG (salt and nonce generation).
-fn random_bytes_array<const N: usize>() -> [u8; N] {
-    std::array::from_fn(|_| {
-        rand::RngExt::random::<u8>(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng))
-    })
-}
-
-/// Encrypt `plaintext` with Argon2id key derivation + XChaCha20-Poly1305 (legacy).
-///
-/// Use [`build_sealed_record`] for new writes. This function is retained for
-/// legacy test compat and the json-encrypted migration path.
-///
-/// # Errors
-///
-/// Returns an error when the operation fails.
-pub fn encrypt_secret(plaintext: &[u8], password: &str) -> Result<EncryptedBlob> {
-    let salt = random_bytes_array::<SALT_LEN>().to_vec();
-    let nonce_bytes = random_bytes_array::<NONCE_LEN>().to_vec();
-
-    let key = derive_key(password, &salt)?;
-    let cipher = XChaCha20Poly1305::new_from_slice(&key)
-        .map_err(|e| LibraryError::Other(anyhow::anyhow!("cipher init: {e}")))?;
-    let nonce = XNonce::try_from(nonce_bytes.as_slice())
-        .map_err(|_| LibraryError::Other(anyhow::anyhow!("invalid encryption nonce length")))?;
-    let ciphertext = cipher
-        .encrypt(&nonce, plaintext)
-        .map_err(|_| LibraryError::Other(anyhow::anyhow!("xchacha20poly1305 encryption failed")))?;
-
-    Ok(EncryptedBlob {
-        kdf_salt: salt,
-        cipher_nonce: nonce_bytes,
-        ciphertext,
-    })
-}
-
-/// Decrypt ciphertext using Argon2id + XChaCha20-Poly1305 (legacy `json-encrypted`).
-///
-/// Use [`unseal_secret`] for new reads. This function handles legacy DB rows.
-///
-/// # Errors
-///
-/// Returns an error when the operation fails.
-pub fn decrypt_secret(
-    ciphertext: &[u8],
-    password: &str,
-    kdf_salt: &[u8],
-    cipher_nonce: &[u8],
-) -> Result<Vec<u8>> {
-    let key = derive_key(password, kdf_salt)?;
-    let cipher = XChaCha20Poly1305::new_from_slice(&key)
-        .map_err(|e| LibraryError::Other(anyhow::anyhow!("cipher init: {e}")))?;
-    let nonce = XNonce::try_from(cipher_nonce)
-        .map_err(|_| LibraryError::Other(anyhow::anyhow!("invalid decryption nonce length")))?;
-    let plaintext = cipher.decrypt(&nonce, ciphertext).map_err(|_| {
-        LibraryError::Other(anyhow::anyhow!(
-            "decryption failed — wrong password or corrupted ciphertext"
-        ))
-    })?;
-    Ok(plaintext)
-}
 
 // ── Master-key seal / unseal helpers ─────────────────────────────────────────
 
-/// Build a [`EncryptedSecretRecord`] skeleton sealed with the process DEK.
+/// Builds a row sealed with the process DEK for the identity given here.
 ///
-/// Callers must fill in `kind`, `provider`, `account_type`, `account_id`,
-/// `name`, and timestamps before upserting.
+/// Store the row under exactly this identity: the value does not open under
+/// another one.
 ///
 /// # Errors
 ///
-/// Returns an error when the operation fails.
+/// Returns an error when no master key is configured or sealing fails.
 pub fn build_sealed_record(
     plaintext: &[u8],
     kind: &str,
@@ -430,7 +352,17 @@ pub fn build_sealed_record(
     name: &str,
 ) -> Result<EncryptedSecretRecord> {
     let dek = require_master_key(None)?;
-    let (ciphertext, nonce) = seal_with_dek(plaintext, &dek)?;
+    let (ciphertext, nonce) = seal_with_dek(
+        plaintext,
+        &dek,
+        &SealedFor::SecretRow {
+            kind,
+            provider: Some(provider),
+            account_type,
+            account_id: Some(account_id),
+            name,
+        },
+    )?;
     let now = now_str();
     Ok(EncryptedSecretRecord {
         id: None,
@@ -439,7 +371,7 @@ pub fn build_sealed_record(
         account_type: account_type.to_string(),
         account_id: Some(account_id.to_string()),
         name: name.to_string(),
-        format: FORMAT_SEALED_V1.to_string(),
+        format: FORMAT_SEALED_V2.to_string(),
         ciphertext,
         kdf_algorithm: None,
         kdf_salt: None,
@@ -453,10 +385,10 @@ pub fn build_sealed_record(
     })
 }
 
-/// Unseal a `sealed-v1` record using the process DEK.
+/// Unseals a `sealed-v2` record with the process DEK.
 ///
-/// Also handles legacy `json-encrypted` (using `BOOKCLERK_AUTH_PASSWORD`) and
-/// rejects `json` plaintext.
+/// The record's identity columns are authenticated: a value copied from
+/// another row does not open. Any other format is refused.
 ///
 /// Successful unseals are cached process-wide (keyed by secret identity +
 /// ciphertext fingerprint) so repeated loads during acquire/scan do not
@@ -464,71 +396,45 @@ pub fn build_sealed_record(
 ///
 /// # Errors
 ///
-/// Returns an error when the operation fails.
+/// Returns an error when no master key is configured, or as
+/// [`unseal_secret_with`].
 pub fn unseal_secret(record: &EncryptedSecretRecord) -> Result<Vec<u8>> {
     if let Some(cached) = cache_get(record) {
         return Ok(cached);
     }
-    let plain = unseal_secret_uncached(record)?;
+    let dek = require_master_key(None)?;
+    let plain = unseal_secret_with(record, &dek)?;
     cache_put(record, &plain);
     Ok(plain)
 }
 
-/// Unseals with the process DEK (`sealed-v1`) or legacy password; plaintext `json` fails closed.
-fn unseal_secret_uncached(record: &EncryptedSecretRecord) -> Result<Vec<u8>> {
-    match record.format.as_str() {
-        FORMAT_SEALED_V1 => {
-            let nonce = record.cipher_nonce.as_deref().ok_or_else(|| {
-                LibraryError::Other(anyhow::anyhow!(
-                    "sealed-v1 record {} missing cipher_nonce",
-                    record.name
-                ))
-            })?;
-            let dek = require_master_key(None)?;
-            unseal_with_dek(&record.ciphertext, nonce, &dek)
-        }
-        "json-encrypted" => {
-            let password = read_auth_password_for_legacy(&record.name)?;
-            let salt = record.kdf_salt.as_deref().ok_or_else(|| {
-                LibraryError::Other(anyhow::anyhow!(
-                    "json-encrypted record {} missing kdf_salt",
-                    record.name
-                ))
-            })?;
-            let nonce = record.cipher_nonce.as_deref().ok_or_else(|| {
-                LibraryError::Other(anyhow::anyhow!(
-                    "json-encrypted record {} missing cipher_nonce",
-                    record.name
-                ))
-            })?;
-            decrypt_secret(&record.ciphertext, &password, salt, nonce)
-        }
-        "json" => Err(LibraryError::Other(anyhow::anyhow!(
-            "plaintext secrets are no longer supported — record {} must be migrated to sealed-v1",
-            record.name
-        ))),
-        other => Err(LibraryError::Other(anyhow::anyhow!(
-            "unknown secret format {other:?} for record {}",
-            record.name
-        ))),
+/// Unseals a record with an explicit DEK, bypassing the cache.
+///
+/// # Arguments
+///
+/// * `record` - The row as the database returned it.
+/// * `dek` - The key to try, such as one not yet configured for the process.
+///
+/// # Errors
+///
+/// Returns an error when the record is not `sealed-v2`, has no nonce, or
+/// does not open with `dek` under its own identity.
+pub fn unseal_secret_with(record: &EncryptedSecretRecord, dek: &MasterKey) -> Result<Vec<u8>> {
+    if record.format != FORMAT_SEALED_V2 {
+        return Err(LibraryError::Other(anyhow::anyhow!(
+            "secret {} was sealed by an older Bookclerk (format {:?}) and is not readable; \
+             connect or set it again",
+            record.name,
+            record.format
+        )));
     }
-}
-
-/// Reads the auth password from the environment (`BOOKCLERK_AUTH_PASSWORD`,
-/// `BOOKCLERK_AUTH_PASSWORD_FILE` or the systemd credential) to migrate a
-/// legacy `json-encrypted` row; none fails closed.
-fn read_auth_password_for_legacy(name: &str) -> Result<String> {
-    let env = crate::master_key::AUTH_PASSWORD_ENV;
-    bookclerk_config::auth_password_from_env()
-        .map_err(|e| {
-            LibraryError::Other(anyhow::anyhow!("legacy json-encrypted record {name}: {e}"))
-        })?
-        .ok_or_else(|| {
-            LibraryError::Other(anyhow::anyhow!(
-                "legacy json-encrypted record {name} requires {env} or \
-                 BOOKCLERK_AUTH_PASSWORD_FILE — set one to migrate"
-            ))
-        })
+    let nonce = record.cipher_nonce.as_deref().ok_or_else(|| {
+        LibraryError::Other(anyhow::anyhow!(
+            "{FORMAT_SEALED_V2} record {} missing cipher_nonce",
+            record.name
+        ))
+    })?;
+    unseal_with_dek(&record.ciphertext, nonce, dek, &record.sealed_for())
 }
 
 /// Encode arbitrary bytes as a `b64:`-prefixed string.
@@ -558,38 +464,6 @@ mod tests {
     use super::*;
     use crate::master_key::{configure_master_key, master_key_test_lock};
     use tempfile::tempdir;
-
-    fn test_passphrase(tag: &str) -> String {
-        ["unit-", tag, "-", &std::process::id().to_string()].concat()
-    }
-
-    fn sample_plaintext() -> Vec<u8> {
-        [b"super".as_slice(), b" secret", b" audible token payload"].concat()
-    }
-
-    #[test]
-    fn encrypt_decrypt_roundtrip() {
-        let plaintext = sample_plaintext();
-        let password = test_passphrase("argon2id");
-        let blob = encrypt_secret(&plaintext, &password).unwrap();
-        let recovered = decrypt_secret(
-            &blob.ciphertext,
-            &password,
-            &blob.kdf_salt,
-            &blob.cipher_nonce,
-        )
-        .unwrap();
-        assert_eq!(recovered, plaintext);
-    }
-
-    #[test]
-    fn wrong_password_fails() {
-        let good = test_passphrase("correct");
-        let bad = test_passphrase("wrong");
-        let blob = encrypt_secret(&sample_plaintext(), &good).unwrap();
-        let result = decrypt_secret(&blob.ciphertext, &bad, &blob.kdf_salt, &blob.cipher_nonce);
-        assert!(result.is_err());
-    }
 
     #[test]
     fn dek_identity_change_clears_unseal_cache() {
@@ -627,28 +501,102 @@ mod tests {
         assert_eq!(decoded, bytes);
     }
 
+    /// A copy of a sealed value under any other identity (another kind,
+    /// provider, account namespace, account or name) does not open, so a
+    /// database writer can't have the host hand it to someone else.
     #[test]
-    fn unseal_rejects_json_plaintext() {
-        let rec = EncryptedSecretRecord {
-            id: None,
-            kind: "source_auth".into(),
-            provider: Some("libro".into()),
-            account_type: secret_account_type::INTEGRATION.into(),
-            account_id: Some("alice".into()),
-            name: "alice.libro.auth".into(),
-            format: "json".into(),
-            ciphertext: br#"{"token":"test"}"#.to_vec(),
-            kdf_algorithm: None,
-            kdf_salt: None,
-            kdf_m_cost: None,
-            kdf_t_cost: None,
-            kdf_p_cost: None,
-            cipher_algorithm: None,
-            cipher_nonce: None,
-            created_at: "2024-01-01T00:00:00Z".into(),
-            updated_at: "2024-01-01T00:00:00Z".into(),
-        };
-        let err = unseal_secret(&rec).unwrap_err();
-        assert!(err.to_string().contains("plaintext") || err.to_string().contains("sealed-v1"));
+    fn a_sealed_value_opens_only_under_its_own_identity() {
+        let _dek = master_key_test_lock();
+        clear_plaintext_cache_for_tests();
+        let dir = tempdir().unwrap();
+        configure_master_key(dir.path()).unwrap();
+        let sealed = build_sealed_record(
+            b"victim",
+            secret_kind::OPERATOR_TOKEN,
+            "daemon",
+            secret_account_type::OPERATOR,
+            "default",
+            "operator",
+        )
+        .unwrap();
+        assert_eq!(unseal_secret(&sealed).unwrap(), b"victim");
+        /// One change to a row's identity columns.
+        type Move = fn(&mut EncryptedSecretRecord);
+        let moved: [(&str, Move); 7] = [
+            ("kind", |r| r.kind = secret_kind::PLUGIN_INSTANCE.into()),
+            ("provider", |r| r.provider = Some("evil".into())),
+            ("no provider", |r| r.provider = None),
+            ("account_type", |r| {
+                r.account_type = secret_account_type::PLUGIN_INSTANCE.into();
+            }),
+            ("account_id", |r| r.account_id = Some("other".into())),
+            ("no account_id", |r| r.account_id = None),
+            ("name", |r| r.name = "other".into()),
+        ];
+        for (field, change) in moved {
+            let mut row = sealed.clone();
+            change(&mut row);
+            assert!(unseal_secret(&row).is_err(), "moved to another {field}");
+        }
+        // Bytes can't slide from one field into the next either.
+        let mut shifted = sealed.clone();
+        shifted.account_id = Some("defaultope".into());
+        shifted.name = "rator".into();
+        assert!(unseal_secret(&shifted).is_err());
+        clear_plaintext_cache_for_tests();
+    }
+
+    /// An absent field is not an empty one, and the cache keeps them apart
+    /// as the seal does.
+    #[test]
+    fn a_cached_value_opens_only_under_its_own_identity() {
+        let _dek = master_key_test_lock();
+        clear_plaintext_cache_for_tests();
+        let dir = tempdir().unwrap();
+        configure_master_key(dir.path()).unwrap();
+        let sealed = build_sealed_record(
+            b"cached",
+            secret_kind::SOURCE_AUTH,
+            "",
+            secret_account_type::INTEGRATION,
+            "",
+            "alice.auth",
+        )
+        .unwrap();
+        assert_eq!(unseal_secret(&sealed).unwrap(), b"cached");
+        let mut no_provider = sealed.clone();
+        no_provider.provider = None;
+        assert!(unseal_secret(&no_provider).is_err());
+        let mut no_account = sealed.clone();
+        no_account.account_id = None;
+        assert!(unseal_secret(&no_account).is_err());
+        assert_eq!(unseal_secret(&sealed).unwrap(), b"cached");
+        clear_plaintext_cache_for_tests();
+    }
+
+    /// Formats of earlier builds bound nothing to the row, so they are
+    /// refused rather than read: the format column is as writable as the rest.
+    #[test]
+    fn unseal_refuses_every_other_format() {
+        let _dek = master_key_test_lock();
+        clear_plaintext_cache_for_tests();
+        let dir = tempdir().unwrap();
+        configure_master_key(dir.path()).unwrap();
+        let mut record = build_sealed_record(
+            b"plain",
+            secret_kind::SOURCE_AUTH,
+            "libro",
+            secret_account_type::INTEGRATION,
+            "alice",
+            "alice.libro.auth",
+        )
+        .unwrap();
+        for format in ["sealed-v1", "json-encrypted", "json", ""] {
+            record.format = format.into();
+            let err = unseal_secret(&record).unwrap_err().to_string();
+            assert!(err.contains("older Bookclerk"), "{format}: {err}");
+            assert!(err.contains("alice.libro.auth"), "{format}: {err}");
+        }
+        clear_plaintext_cache_for_tests();
     }
 }

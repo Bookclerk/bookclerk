@@ -37,6 +37,9 @@ plugin = "sqlite"   # sqlite | postgres
 # [database.postgres]
 # PostgreSQL connection URL (contains credentials — prefer url_file in production).
 # url = "postgres://user:password@localhost:5432/bookclerk"
+# A server on another machine needs TLS with a certificate that is checked;
+# add ?sslrootcert=<file> for a private authority, or ?sslmode=disable to go
+# without TLS on a network you trust (docs/server/database.md).
 # url_file = "/run/secrets/postgres_url"
 # Env: BOOKCLERK_DATABASE_POSTGRES_URL / BOOKCLERK_DATABASE_POSTGRES_URL_FILE
 
@@ -92,6 +95,8 @@ plugin = "sqlite"   # sqlite | postgres
 # job declared. See docs/server/media.md.
 [media]
 # Reloadable: a change applies to new jobs and the previous pool drains.
+# Fingerprint stored audio in the background (one full read of each file).
+# fingerprints = true
 # Concurrent codec jobs. 0 derives one per core, capped at 8.
 workers = 0
 # required    — refuse media work when the jail does not engage (default)

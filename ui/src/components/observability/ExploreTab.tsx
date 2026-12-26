@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { ChartCard } from "@/components/observability/Chart";
 import { PartialNotice } from "@/components/observability/PartialNotice";
 import { QueryBuilder } from "@/components/observability/QueryBuilder";
@@ -10,6 +10,7 @@ import {
   type ChartOutcome,
   type ListOutcome,
 } from "@/components/observability/useStoreRead";
+import { PluginNamesContext } from "@/components/usePluginNames";
 import { Button } from "@/components/ui/button";
 import { queryObservability, type ObservabilityPartialNode } from "@/lib/api";
 import { useKeyChanged } from "@/lib/hooks";
@@ -25,6 +26,7 @@ import {
   type PanelUnit,
   type TimeRange,
 } from "@/lib/observability";
+import { NO_PLUGIN_NAMES, type PluginNames } from "@/lib/pluginNames";
 
 /** Most records the list shows. */
 const LIST_ROWS = 200;
@@ -54,12 +56,14 @@ interface Explored {
  * Runs a query: its chart and its newest records, each with its own failure.
  *
  * @param query - The query.
+ * @param names - The plugins' names, for a filter on one.
  * @param range - How far back.
  * @param signal - Ends it.
  * @returns What it shows.
  */
 async function explore(
   query: BuilderState,
+  names: PluginNames,
   range: TimeRange,
   signal: AbortSignal,
 ): Promise<Explored> {
@@ -69,8 +73,8 @@ async function explore(
   const unit: PanelUnit | "value" =
     query.measure === "count" ? "count" : query.measureField === "duration_ns" ? "ms" : "value";
   const [chart, rows] = await Promise.allSettled([
-    queryObservability({ sql: chartSql(query, range), start, max_rows: CHART_ROWS }, signal),
-    queryObservability({ sql: listSql(query), start, max_rows: LIST_ROWS }, signal),
+    queryObservability({ sql: chartSql(query, range, names), start, max_rows: CHART_ROWS }, signal),
+    queryObservability({ sql: listSql(query, names), start, max_rows: LIST_ROWS }, signal),
   ]);
   return {
     title: `${SIGNALS.find((one) => one.id === query.signal)?.label ?? "Records"} over time`,
@@ -121,11 +125,14 @@ export function ExploreTab({
   const [draft, setDraft] = useState(query);
   // Another query came from the address (Back, or a link).
   if (useKeyChanged(asked)) setDraft(query);
+  const names = useContext(PluginNamesContext);
+  // A filter on a plugin finds nothing by its name before the names are read.
+  const waits = names === null && query.filters.some((filter) => filter.field === "plugin");
   // The same query run again still reads again.
   const [runs, setRuns] = useState(0);
   const { value, error, busy } = useStoreRead(
-    active ? `${range.key} ${runs} ${asked}` : null,
-    (signal) => explore(query, range, signal),
+    active && !waits ? `${range.key} ${runs} ${asked}` : null,
+    (signal) => explore(query, names ?? NO_PLUGIN_NAMES, range, signal),
     onExpired,
   );
   const datasets = useStoreRead(

@@ -79,36 +79,6 @@ async fn warn_if_server_is_smaller_than_budget(db: &DatabaseConnection, budget: 
     }
 }
 
-/// TCP host/port a Postgres URL would dial (`None` for Unix-socket URLs).
-///
-/// Query `host` / `hostaddr` / `port` override the URL authority. A `host`
-/// that starts with `/` is a libpq directory for `.s.PGSQL.{port}`.
-#[must_use]
-pub fn postgres_tcp_target(url: &str) -> Option<(String, u16)> {
-    let parsed = url::Url::parse(url).ok()?;
-    let mut host = parsed
-        .host_str()
-        .filter(|h| !h.is_empty())
-        .map(str::to_string);
-    let mut port = parsed.port().unwrap_or(5432);
-    let mut unix_socket = parsed
-        .host_str()
-        .is_some_and(|h| h.starts_with('/') || h.starts_with("%2F") || h.starts_with("%2f"));
-    for (key, value) in parsed.query_pairs() {
-        match &*key {
-            "host" if value.starts_with('/') => unix_socket = true,
-            "host" => host = Some(value.into_owned()),
-            "hostaddr" => host = Some(value.into_owned()),
-            "port" => port = value.parse().ok()?,
-            _ => {}
-        }
-    }
-    if unix_socket {
-        return None;
-    }
-    Some((host?, port))
-}
-
 /// Reject servers older than [`MIN_POSTGRES_MAJOR`] or without UTF8 encoding.
 pub(crate) async fn require_postgres_readiness(
     db: &DatabaseConnection,
@@ -171,27 +141,26 @@ async fn scalar_text(db: &DatabaseConnection, sql: &str) -> std::result::Result<
         .or_else(|_| row.try_get_by_index::<i64>(0).map(|n| n.to_string()))
 }
 
-/// Rewrites the database name in a Postgres URL, preserving query options.
+/// Rewrites the database name in a Postgres URL, preserving query options
+/// except `dbname`, which the driver would open instead.
+///
+/// Text that is not a URL comes back unchanged; no connection accepts it.
 #[must_use]
 pub fn postgres_url_with_database(url: &str, database: &str) -> String {
-    let (base, query) = match url.split_once('?') {
-        Some((base, query)) => (base, Some(query)),
-        None => (url, None),
+    let Ok(mut parsed) = url::Url::parse(url) else {
+        return url.to_string();
     };
-    let trimmed = base.trim_end_matches('/');
-    match trimmed.rfind('/') {
-        Some(slash) => {
-            let head = &trimmed[..slash];
-            match query {
-                Some(q) => format!("{head}/{database}?{q}"),
-                None => format!("{head}/{database}"),
-            }
-        }
-        None => match query {
-            Some(q) => format!("{trimmed}/{database}?{q}"),
-            None => format!("{trimmed}/{database}"),
-        },
+    let kept: Vec<(String, String)> = parsed
+        .query_pairs()
+        .filter(|(key, _)| key != "dbname")
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    parsed.set_path(database);
+    parsed.set_query(None);
+    if !kept.is_empty() {
+        parsed.query_pairs_mut().extend_pairs(&kept);
     }
+    parsed.into()
 }
 
 /// True when `CREATE DATABASE` lost a check-then-create race.
@@ -317,7 +286,7 @@ pub async fn open_staged_schema(
     match budget
         .maintenance(
             url,
-            Some(schema.clone()),
+            Some(quoted_schema(&schema)?),
             bookclerk_plugin_abi::MIN_POOL_CONNECTIONS,
         )
         .await
@@ -640,26 +609,16 @@ mod tests {
     }
 
     #[test]
-    fn postgres_tcp_target_from_ci_url() {
+    fn postgres_url_with_database_leaves_no_other_database_in_the_query() {
+        for query in ["dbname=library", "db%6eame=library&dbname=library"] {
+            assert_eq!(
+                postgres_url_with_database(&format!("postgres://h?{query}"), "pb_echo_db"),
+                "postgres://h/pb_echo_db"
+            );
+        }
         assert_eq!(
-            postgres_tcp_target("postgres://postgres:postgres@localhost:5432/postgres"),
-            Some(("localhost".into(), 5432))
-        );
-        assert_eq!(
-            postgres_tcp_target("postgres://user:pass@127.0.0.1/bookclerk"),
-            Some(("127.0.0.1".into(), 5432))
-        );
-        assert_eq!(
-            postgres_tcp_target("postgres://user@db.example.com:6543/db"),
-            Some(("db.example.com".into(), 6543))
-        );
-        assert_eq!(
-            postgres_tcp_target("postgres:///?host=/var/run/postgresql&port=5432"),
-            None
-        );
-        assert_eq!(
-            postgres_tcp_target("postgres://u@h/db?host=10.0.0.5&port=5433"),
-            Some(("10.0.0.5".into(), 5433))
+            postgres_url_with_database("postgres://h/a?dbname=b&host=%2Frun%2Fpg", "pb_echo_db"),
+            "postgres://h/pb_echo_db?host=%2Frun%2Fpg"
         );
     }
 

@@ -42,6 +42,12 @@ store sign-ins, the operator token and plugin secrets.
 > `bookclerk config master-key export` or Settings → Address and safety.
 > Without the key, sealed values cannot be read.
 
+A sealed value opens only in the row it was stored in, so someone who can
+write the database can't have one plugin handed another's secret. They can
+still change settings, or put back an older value of the same row, so keep
+the database's own credentials safe too. On PostgreSQL, give Bookclerk
+[a role of its own](database.md#the-postgresql-role).
+
 Details: [Database](database.md) and
 [Configuration → Bootstrap files](configuration.md#bootstrap-files).
 
@@ -84,9 +90,25 @@ By default the daemon listens on loopback only (`127.0.0.1:8787` and
    forwarded headers, and sign-in throttling sees only the proxy's
    address. Behind several proxies, list them all: throttling uses the
    rightmost forwarded address that isn't a listed proxy, so a client
-   can't pick its own key by sending a forged `X-Forwarded-For`.
+   can't pick its own key by sending a forged `X-Forwarded-For`. IPv6
+   clients are counted by their `/64` network.
 
 Details: [Operations → Reverse proxy](operations.md#reverse-proxy--tls).
+
+### Reach PostgreSQL over TLS
+
+A library database on another machine is reached over TLS, and by default
+the server's certificate is checked before the password is sent.
+
+- Leave `sslmode` out of the connection URL, or set `verify-full`.
+  `sslmode=require` encrypts but accepts any certificate.
+- `sslmode=disable` sends the password and the library's data unencrypted.
+  Use it only on a network that nobody else is on, such as a Compose
+  project's own network. Bookclerk logs a warning.
+- For a server with its own certificate authority, add
+  `sslrootcert=<file>`.
+
+Details: [Database → TLS](database.md#tls).
 
 ### Branches talk over TLS
 
@@ -157,6 +179,10 @@ integrations that call the API from their own servers are unaffected.
 - **Ask for a second factor** on password sign-ins: **Settings → Signing in**,
   the `require_second_factor` policy. Passkeys and single sign-on are
   other strong options. Details: [Sign-in](sign-in.md).
+- **Know what a lockout covers.** Failed sign-ins are limited per client
+  and per account. Watch the security audit log for `sign_in_locked`: it
+  means someone is guessing at an account. Details:
+  [Too many failed sign-ins](sign-in.md#too-many-failed-sign-ins).
 - **Give people the lowest role that works.** Only Owners and the operator
   manage sign-in options and other Administrators. See
   [Sharing with your household](../guide/sharing.md).
@@ -172,6 +198,10 @@ default:
 - Untrusted audio is decoded only by the confined media worker.
 - When either helper is missing, Bookclerk refuses the work instead of
   running it unconfined.
+
+On Linux, run kernel 6.12 or later where you can and give Bookclerk a user
+of its own. Older kernels leave small gaps in the jail that
+[Managing plugins](plugins.md#kernel-version-on-linux) names.
 
 Details: [Managing plugins → Isolation modes](plugins.md#isolation-modes)
 and [Media worker](media.md).

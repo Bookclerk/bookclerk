@@ -318,6 +318,7 @@ paths = [
     "fuzz/oracles/unsubscribe_token.rs",
     "fuzz/corpus/guest_sql_authz/**",
     "fuzz/oracles/guest_sql_authz.rs",
+    "fuzz/oracles/sql_words.rs",
     "fuzz/corpus/patron_scope_request/**",
     "fuzz/oracles/patron_scope_request.rs",
     "fuzz/corpus/work_split_request/**",
@@ -470,10 +471,13 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-plugin-source-audible"
-# The audible_decrypt oracle is shared with the replay test through `#[path]`.
+# The audible_decrypt and widevine_device oracles are shared with the replay
+# tests through `#[path]`.
 paths = [
     "fuzz/corpus/audible_decrypt/**",
+    "fuzz/corpus/widevine_device/**",
     "fuzz/oracles/audible_decrypt.rs",
+    "fuzz/oracles/widevine_device.rs",
 ]
 
 [[test_input]]
@@ -553,6 +557,14 @@ paths = [
     "fuzz/oracles/diagnostics_lookup_reply.rs",
     "fuzz/corpus/relayed_log_line/**",
     "fuzz/oracles/relayed_log_line.rs",
+]
+
+[[test_input]]
+package = "bookclerk-fingerprint"
+# The segment oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/fingerprint_segment/**",
+    "fuzz/oracles/fingerprint_segment.rs",
 ]
 
 [[test_input]]
@@ -1035,6 +1047,10 @@ build = ["bookclerk-jail"]
 [test_guests.bookclerk-media]
 build = ["bookclerk-media-worker", "bookclerk-jail"]
 
+# The fingerprint walk's test decodes through the PCM worker.
+[test_guests.bookclerkd-media]
+build = ["bookclerk-media-worker", "bookclerk-jail"]
+
 # Extra feature-specific test invocations (the plain `--tests` run uses
 # default features).
 [[feature_tests]]
@@ -1052,6 +1068,7 @@ library_vectors = "bookclerk-library"
 db_guest = "bookclerk-db-guest"
 binding_schema = "bookclerk-plugin-database-postgres"
 adapter_conformance = "bookclerk-plugin-database-postgres"
+cli_export = "bookclerk-cli"
 rpc_like = "bookclerk-plugin-host"
 
 [staged_e2e]

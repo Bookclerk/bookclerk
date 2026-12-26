@@ -21,8 +21,11 @@ pub const MAX_METADATA_GROUP_EDITIONS: usize =
 pub const MAX_METADATA_GROUP_IDENTIFIERS: usize =
     crate::plugin_capnp::MAX_METADATA_GROUP_IDENTIFIERS as usize;
 
-/// Longest identifier value in bytes (`maxIdentifierBytes`).
-const MAX_IDENTIFIER_BYTES: usize = crate::plugin_capnp::MAX_IDENTIFIER_BYTES as usize;
+/// Longest marketplace in bytes (`maxIdentifierBytes`).
+const MAX_MARKETPLACE_BYTES: usize = crate::plugin_capnp::MAX_IDENTIFIER_BYTES as usize;
+
+/// Longest identifier value in bytes (`maxExternalIdBytes`).
+const MAX_VALUE_BYTES: usize = crate::plugin_capnp::MAX_EXTERNAL_ID_BYTES as usize;
 
 /// The part of a group that broke a rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,16 +112,16 @@ impl From<EditionsReplyError> for PluginError {
     }
 }
 
-/// Whether `id` has a value of 1 to `maxIdentifierBytes` bytes with no
+/// Whether `id` has a value of 1 to `maxExternalIdBytes` bytes with no
 /// control characters.
 pub(crate) fn identifier_ok(id: &Identifier) -> bool {
     let value = id.value.trim();
-    (1..=MAX_IDENTIFIER_BYTES).contains(&value.len())
+    (1..=MAX_VALUE_BYTES).contains(&value.len())
         && !value.chars().any(char::is_control)
         && id
             .marketplace
             .as_deref()
-            .is_none_or(|m| m.len() <= MAX_IDENTIFIER_BYTES && !m.chars().any(char::is_control))
+            .is_none_or(|m| m.len() <= MAX_MARKETPLACE_BYTES && !m.chars().any(char::is_control))
 }
 
 /// Whether every identifier in `ids` is valid and there are few enough.
@@ -359,8 +362,14 @@ mod tests {
                 vec![isbn("9780593395561"); MAX_METADATA_GROUP_IDENTIFIERS + 1]),
             Some(EditionsField::OtherIdentifiers)
         );
+        // The longest source id a plugin may report fits.
+        let longest = format!("{}:{}", "a".repeat(64), "b".repeat(128));
         assert_eq!(
-            check(&|g| g.other_identifiers[0].value = "x".repeat(MAX_IDENTIFIER_BYTES + 1)),
+            check(&|g| g.other_identifiers[0].value.clone_from(&longest)),
+            None
+        );
+        assert_eq!(
+            check(&|g| g.other_identifiers[0].value = format!("{longest}b")),
             Some(EditionsField::OtherIdentifiers)
         );
         for rating in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {

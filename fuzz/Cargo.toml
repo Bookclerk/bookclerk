@@ -43,11 +43,12 @@ bookclerk-mp4 = { path = "../crates/bookclerk-mp4" }
 bookclerk-workerd = { path = "../crates/bookclerk-workerd" }
 bookclerk-plugin-sdk = { path = "../crates/bookclerk-plugin-sdk", features = ["http"] }
 # content_coding holds the SDK's streaming decoders to whole-buffer readers.
-brotli-decompressor = "5"
+brotli-decompressor = "6"
 flate2 = "1"
 bookclerk-resolve = { path = "../crates/bookclerk-resolve" }
 bookclerk-node-proto = { path = "../crates/bookclerk-node-proto" }
 bookclerk-cover = { path = "../crates/bookclerk-cover" }
+bookclerk-fingerprint = { path = "../crates/bookclerk-fingerprint" }
 bookclerk-tags = { path = "../crates/bookclerk-tags" }
 bookclerk-genres = { path = "../crates/bookclerk-genres" }
 bookclerk-model-pack = { path = "../crates/bookclerk-model-pack" }
@@ -62,7 +63,8 @@ tempfile = "3"
 bookclerk-config = { path = "../crates/bookclerk-config" }
 bookclerk-intake = { path = "../crates/bookclerk-intake" }
 bookclerk-audible-catalog = { path = "../crates/bookclerk-audible-catalog" }
-# audible_decrypt drives the Audible plugin's progressive decrypt passes.
+# audible_decrypt drives the Audible plugin's progressive decrypt passes,
+# widevine_device its check of provisioned Widevine device files.
 bookclerk-plugin-source-audible = { path = "../crates/bookclerk-plugins/optional/source-audible" }
 bookclerk-library = { path = "../crates/bookclerk-library" }
 bookclerk-search = { path = "../crates/bookclerk-search" }
@@ -983,6 +985,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "widevine_device"
+path = "fuzz_targets/widevine_device.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "audible_catalog"
 path = "fuzz_targets/audible_catalog.rs"
 test = false
@@ -1299,6 +1308,13 @@ bench = false
 [[bin]]
 name = "event_consent"
 path = "fuzz_targets/event_consent.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fingerprint_segment"
+path = "fuzz_targets/fingerprint_segment.rs"
 test = false
 doc = false
 bench = false

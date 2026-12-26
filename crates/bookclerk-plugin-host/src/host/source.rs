@@ -43,6 +43,8 @@ use bookclerk_source::{
 use serde_json::Value;
 use tracing::Instrument;
 
+use bookclerk_library::CdmService;
+
 use super::fetch_drain::FetchDrain;
 use super::scan_pass::{run_pass, PassIo};
 use super::sign_in_refresh::{
@@ -457,6 +459,9 @@ pub struct ExternalSource {
     /// Store credentials a library handed with a job, by account
     /// id. When set they are the only credentials this source uses.
     handed: Option<Arc<HandedCredentials>>,
+    /// For handed credentials, the CDM service each account's owner allowed
+    /// ([`Self::with_handed_cdm_services`]).
+    handed_cdm_services: std::collections::BTreeMap<String, String>,
     /// Where credentials the guest refreshed go for handed credentials (the
     /// owner, over the job's fence); unset, they are dropped with a warning.
     refresh_sink: Option<Arc<dyn RefreshedCredentialSink>>,
@@ -496,6 +501,14 @@ pub trait RefreshedCredentialSink: Send + Sync {
     /// runner tells the owner so it asks that branch to refresh. The
     /// default ignores it.
     fn kept_elsewhere_refused(&self, account_id: &str) {
+        let _ = account_id;
+    }
+
+    /// The guest needed an outside service that hands out Widevine device
+    /// files, which `account_id`'s owner has not allowed: the job fails, and
+    /// its runner tells the owner's library so it asks them. The default
+    /// ignores it.
+    fn cdm_service_refused(&self, account_id: &str) {
         let _ = account_id;
     }
 }
@@ -672,6 +685,80 @@ async fn ask_keeper_to_refresh(
     bookclerk_source::SourceError::Auth(format!(
         "the sign-in for account `{account_id}` has expired and is kept by a branch, \
          which could not be asked to refresh it"
+    ))
+}
+
+/// The CDM service a fetch for `account_id` may use, as the guest is told
+/// (`FetchOptions.widevineCdmProvider`).
+///
+/// # Arguments
+///
+/// * `handed` - For credentials handed with a job, the service each
+///   account's owner allowed; `None` for this install's own accounts.
+/// * `scope` - The library that holds the account.
+/// * `account_id` - The account.
+/// * `setting` - This install's `output.widevine_cdm_provider`.
+///
+/// # Returns
+///
+/// `off` when this install turned the service off, `None` when the
+/// account's owner has not allowed it.
+///
+/// # Errors
+///
+/// Returns the read error.
+async fn allowed_cdm_service(
+    handed: Option<&std::collections::BTreeMap<String, String>>,
+    scope: &SourceScope,
+    account_id: &str,
+    setting: Option<&str>,
+) -> bookclerk_source::Result<Option<String>> {
+    let Some(service) = CdmService::from_setting(setting) else {
+        return Ok(Some("off".into()));
+    };
+    if let Some(handed) = handed {
+        return Ok(handed.get(account_id).cloned());
+    }
+    let allowed = scope
+        .store()
+        .cdm_service_allowed(scope.plugin_key(), account_id, &service)
+        .await?;
+    Ok(allowed.then(|| service.as_wire().to_owned()))
+}
+
+/// Puts the question whether the CDM service may be used to `account_id`'s
+/// owner, after a guest of `plugin` needed it. A failed write is logged:
+/// the next download that needs the service asks again.
+async fn ask_cdm_consent(
+    plugin: &str,
+    scope: &SourceScope,
+    account_id: &str,
+    setting: Option<&str>,
+) {
+    let Some(service) = CdmService::from_setting(setting) else {
+        return;
+    };
+    if let Err(err) = scope
+        .store()
+        .ask_cdm_consent(scope.plugin_key(), account_id, &service)
+        .await
+    {
+        tracing::warn!(
+            plugin,
+            account_id,
+            error = %err,
+            "could not ask the account's owner about the Widevine device service"
+        );
+    }
+}
+
+/// The error a fetch fails with when `account_id`'s owner has not allowed
+/// the CDM service it needs.
+fn cdm_service_error(account_id: &str) -> bookclerk_source::SourceError {
+    bookclerk_source::SourceError::api(format!(
+        "this title needs a Widevine device file, and the owner of account `{account_id}` has \
+         not allowed getting one from an outside service; they can allow it on the Accounts \
+         page, and the title can then be downloaded again"
     ))
 }
 
@@ -1052,6 +1139,7 @@ impl ExternalSource {
             source_config,
             plugin_instance_id: None,
             handed: None,
+            handed_cdm_services: std::collections::BTreeMap::new(),
             refresh_sink: None,
             single_keeper: plugin.manifest.credential_sharing() == CredentialSharing::SingleKeeper,
             serves_storage: plugin.manifest.has_entrypoint(crate::Entrypoint::Storage),
@@ -1141,6 +1229,19 @@ impl ExternalSource {
             })
             .collect();
         self.handed = Some(Arc::new(HandedCredentials(map)));
+        self
+    }
+
+    /// Lets a handed account's fetches use the CDM service its owner
+    /// allowed: `services` maps an account id to the service's wire
+    /// spelling, as the owner's library sent it with the job. An account
+    /// that is missing uses none.
+    #[must_use]
+    pub fn with_handed_cdm_services(
+        mut self,
+        services: std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        self.handed_cdm_services = services;
         self
     }
 
@@ -1247,10 +1348,15 @@ impl ExternalSource {
             cursor: cursor.to_string(),
             sync_token: sync_token.to_string(),
         };
-        self.session
+        let mut page = self
+            .session
             .storefront(move |src| async move { src.scan(params).await })
             .await
-            .map_err(crate::rpc_session::host_err_to_abi)
+            .map_err(crate::rpc_session::host_err_to_abi)?;
+        for book in &mut page.books {
+            self.keep_declared_ids(&mut book.identifiers);
+        }
+        Ok(page)
     }
 
     /// Records the plugin instance id used as this source's registry address.
@@ -1726,8 +1832,7 @@ impl ContentSource for ExternalSource {
             hits: listing
                 .hits
                 .into_iter()
-                .filter(|hit| self.declared_hit(hit))
-                .map(catalog_hit_from_abi)
+                .filter_map(|hit| self.admitted_hit(hit))
                 .collect(),
             next_page: listing.next_page.filter(|n| *n != 0),
             total: listing.total,
@@ -1791,12 +1896,13 @@ impl ContentSource for ExternalSource {
             entries: page
                 .entries
                 .into_iter()
-                .filter(|entry| self.declared_hit(&entry.hit))
-                .map(|entry| bookclerk_source::FeedHit {
-                    rank: entry.rank,
-                    previous_rank: entry.previous_rank,
-                    weeks_on_list: entry.weeks_on_list,
-                    hit: catalog_hit_from_abi(entry.hit),
+                .filter_map(|entry| {
+                    Some(bookclerk_source::FeedHit {
+                        rank: entry.rank,
+                        previous_rank: entry.previous_rank,
+                        weeks_on_list: entry.weeks_on_list,
+                        hit: self.admitted_hit(entry.hit)?,
+                    })
                 })
                 .collect(),
             next_cursor: page.next_cursor.filter(|cursor| !cursor.is_empty()),
@@ -1935,6 +2041,10 @@ impl ContentSource for ExternalSource {
         };
         bookclerk_plugin_abi::validate_wanted_titles(&result, cursor)
             .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
+        for title in &mut result.titles {
+            self.keep_declared_ids(&mut title.identifiers);
+            self.keep_declared_ids(&mut title.other_identifiers);
+        }
         if let Some(refreshed) = result.refreshed_credentials.take() {
             if !sent_credentials.is_empty() && !refreshed.is_empty() {
                 self.keep_refreshed(Some(scope), account_id, &sent_credentials, refreshed)
@@ -2288,13 +2398,22 @@ impl ContentSource for ExternalSource {
         );
         let drain = FetchDrain::new(opts);
         let media = self.session.describe_snapshot().media.clone();
+        let cdm_setting = opts.download.widevine_cdm_provider.as_deref();
+        let mut fetch = bookclerk_plugin_abi::FetchOptions::from(&opts.download);
+        fetch.widevine_cdm_provider = allowed_cdm_service(
+            self.handed.as_ref().map(|_| &self.handed_cdm_services),
+            scope,
+            account_id,
+            cdm_setting,
+        )
+        .await?;
         let mut params = FetchTitleParams {
             plugin_data_dir: self.plugin_data_dir.display().to_string(),
             account_id: account_id.to_string(),
             title_id: title_id.to_string(),
             credentials,
             source_config: ExtensibleConfig::json(&self.source_config),
-            fetch: (&opts.download).into(),
+            fetch,
             refresh_kept_elsewhere: self.refresh_kept_elsewhere(scope, account_id).await?,
             resume: Vec::new(),
         };
@@ -2401,7 +2520,21 @@ impl ContentSource for ExternalSource {
             Err(crate::PluginError::RefreshKeptElsewhere(_)) => {
                 return Err(self.ask_keeper_to_refresh(scope, account_id).await);
             }
-            Err(err) => return Err(bookclerk_source::SourceError::api(err.to_string())),
+            Err(err) => {
+                let message = err.to_string();
+                if crate::rpc_session::host_err_to_abi(err).is_cdm_service_not_allowed() {
+                    match (&self.handed, self.refresh_sink.as_deref()) {
+                        (None, _) => {
+                            ask_cdm_consent(self.id(), scope, account_id, cdm_setting).await;
+                        }
+                        // The owner is asked by the library the job came from.
+                        (Some(_), Some(sink)) => sink.cdm_service_refused(account_id),
+                        (Some(_), None) => {}
+                    }
+                    return Err(cdm_service_error(account_id));
+                }
+                return Err(bookclerk_source::SourceError::api(message));
+            }
         };
         match fetched.outcome {
             Ok(fetch) => Ok(fetch),
@@ -2480,8 +2613,7 @@ impl ContentSource for ExternalSource {
         {
             Ok(hits) => Ok(hits
                 .into_iter()
-                .filter(|hit| self.declared_hit(hit))
-                .map(catalog_hit_from_abi)
+                .filter_map(|hit| self.admitted_hit(hit))
                 .collect()),
             Err(err) => {
                 tracing::warn!(
@@ -2532,8 +2664,7 @@ impl ContentSource for ExternalSource {
         {
             Ok(hits) => Ok(hits
                 .into_iter()
-                .filter(|hit| self.declared_hit(hit))
-                .map(catalog_hit_from_abi)
+                .filter_map(|hit| self.admitted_hit(hit))
                 .collect()),
             Err(err) => {
                 tracing::debug!(
@@ -2561,8 +2692,7 @@ impl ContentSource for ExternalSource {
         match call {
             Ok(hits) => Ok(hits
                 .into_iter()
-                .filter(|hit| self.declared_hit(hit))
-                .map(catalog_hit_from_abi)
+                .filter_map(|hit| self.admitted_hit(hit))
                 .collect()),
             Err(crate::PluginError::RateLimited { retry_after, .. }) => {
                 Err(bookclerk_source::SourceError::RateLimited(retry_after))
@@ -2650,7 +2780,10 @@ impl ContentSource for ExternalSource {
         {
             Ok(results) => {
                 // A guest that answered short left the rest unpriced.
-                for (at, result) in sent.into_iter().zip(results) {
+                for (at, mut result) in sent.into_iter().zip(results) {
+                    for priced in &mut result.records {
+                        self.keep_declared_ids(&mut priced.record.identifiers);
+                    }
                     if let Some(slot) = out.get_mut(at) {
                         *slot = PricedAnswer::from(result).decode_html_entities();
                     }
@@ -2681,8 +2814,7 @@ impl ContentSource for ExternalSource {
         {
             Ok(hits) => Ok(hits
                 .into_iter()
-                .filter(|hit| self.declared_hit(hit))
-                .map(catalog_hit_from_abi)
+                .filter_map(|hit| self.admitted_hit(hit))
                 .collect()),
             Err(err) => {
                 tracing::debug!(
@@ -2697,15 +2829,25 @@ impl ContentSource for ExternalSource {
 }
 
 impl ExternalSource {
-    /// Whether a guest catalog hit's kinds are inside this storefront's
-    /// declared media; a hit outside it is logged and dropped.
-    fn declared_hit(&self, hit: &bookclerk_plugin_sdk::CatalogHit) -> bool {
-        super::declared_media::declared(
+    /// A guest's catalog hit as the host takes it: `None` (logged) for one
+    /// whose kinds are outside this storefront's declared media, and without
+    /// the source ids whose label the plugin did not declare.
+    fn admitted_hit(&self, mut hit: bookclerk_plugin_sdk::CatalogHit) -> Option<CatalogHit> {
+        if !super::declared_media::declared(
             self.id(),
             &self.session.describe_snapshot().media,
             "catalog hit",
             (hit.work_kind, hit.expression_kind, hit.media_kind),
-        )
+        ) {
+            return None;
+        }
+        self.keep_declared_ids(&mut hit.identifiers);
+        Some(catalog_hit_from_abi(hit))
+    }
+
+    /// Drops the source ids whose label this storefront did not declare.
+    fn keep_declared_ids(&self, ids: &mut Vec<bookclerk_plugin_sdk::Identifier>) {
+        super::declared_media::keep_declared_ids(self.id(), self.session.source_ids(), ids);
     }
 
     /// Calls the guest's `catalogDetail`. A failed call is an error, not
@@ -2725,9 +2867,7 @@ impl ExternalSource {
             .cs_lookup(move |src| async move { src.catalog_detail(params).await })
             .await
         {
-            Ok(hit) => Ok(hit
-                .filter(|hit| self.declared_hit(hit))
-                .map(catalog_hit_from_abi)),
+            Ok(hit) => Ok(hit.and_then(|hit| self.admitted_hit(hit))),
             Err(err) => Err(bookclerk_source::SourceError::api(err.to_string())),
         }
     }
@@ -3942,6 +4082,64 @@ mod tests {
             .unwrap();
         assert_eq!(wanted.len(), 1);
         assert_eq!(wanted[0].account_id, "a1");
+    }
+
+    /// A fetch is told a CDM service only once the account's owner allowed
+    /// that one; needing it before asks them.
+    #[tokio::test]
+    async fn a_fetch_names_a_cdm_service_only_with_its_owners_permission() {
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let scope = store.scope("path:file:///plugins/echo", "echo");
+        scope.upsert_account("a1", "us", None, true).await.unwrap();
+        let owner = store
+            .upsert_portal_identity("test", "owner", None)
+            .await
+            .unwrap();
+        store
+            .link_account(owner.id, scope.plugin_key(), "a1", "echo")
+            .await
+            .unwrap();
+        let told = |setting: Option<&'static str>| {
+            let scope = scope.clone();
+            async move {
+                allowed_cdm_service(None, &scope, "a1", setting)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(told(None).await, None);
+        assert_eq!(told(Some("off")).await.as_deref(), Some("off"));
+
+        // Turned off, nobody is asked.
+        ask_cdm_consent("echo", &scope, "a1", Some("off")).await;
+        let asked = store.cdm_consent(scope.plugin_key(), "a1").await.unwrap();
+        assert!(asked.is_none());
+        ask_cdm_consent("echo", &scope, "a1", None).await;
+        assert_eq!(told(None).await, None);
+        let asked = store.cdm_consent(scope.plugin_key(), "a1").await.unwrap();
+        let question = asked.expect("asked").question;
+        assert!(store
+            .answer_cdm_consent(owner.id, scope.plugin_key(), "a1", &question, true)
+            .await
+            .unwrap());
+        assert_eq!(told(None).await.as_deref(), Some("default"));
+        assert_eq!(told(Some("https://cdm.example/")).await, None);
+        assert!(cdm_service_error("a1").to_string().contains("Accounts"));
+
+        // Handed accounts follow the library that handed them, not this one.
+        let handed = std::collections::BTreeMap::from([("b1".to_string(), "default".to_string())]);
+        for (account, setting, want) in [
+            ("a1", None, None),
+            ("b1", None, Some("default")),
+            ("b1", Some("off"), Some("off")),
+        ] {
+            let got = allowed_cdm_service(Some(&handed), &scope, account, setting)
+                .await
+                .unwrap();
+            assert_eq!(got.as_deref(), want, "setting {setting:?}");
+        }
     }
 
     #[tokio::test]

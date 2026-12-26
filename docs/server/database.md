@@ -208,6 +208,136 @@ BOOKCLERK_DATABASE_POSTGRES_URL_FILE=/run/secrets/postgres_url
 > Prefer `url_file` in production, so the password isn't in
 > `config.toml`.
 
+### TLS
+
+A connection to another machine uses TLS unless its URL turns it off, and
+by default Bookclerk checks the server's certificate before it sends the password. A connection
+to this machine (`localhost`, `127.0.0.0/8` or `::1`) needs no TLS.
+`sslmode` in the URL picks something else:
+
+| `sslmode` | Server on another machine | Server on this machine |
+| --- | --- | --- |
+| not set, `prefer` or `allow` | Same as `verify-full` | No TLS |
+| `disable` | No TLS (logs a warning) | No TLS |
+| `require` | TLS, but any certificate is accepted (logs a warning) | The same |
+| `verify-ca` or `verify-full` | TLS; the certificate must come from a trusted authority and name the server | The same |
+
+`prefer` and `allow` normally mean "TLS if the server offers it". Someone
+on the network can answer "no" for the server, so Bookclerk treats them as
+not set. `verify-ca` normally skips the name, but the public authorities
+are always trusted and give a certificate to anyone, so Bookclerk checks the
+name for it too.
+
+A server in another container or on a private network counts as another
+machine, whatever its address. The usual PostgreSQL container has TLS turned
+off, so a Compose setup with one needs `sslmode=disable` in the URL:
+
+```toml
+[database.postgres]
+url = "postgres://bookclerk:secret@postgres:5432/bookclerk?sslmode=disable"
+```
+
+> [!WARNING]
+> With `sslmode=disable`, anyone on the network between Bookclerk and the
+> server can read the password and the library's data. Use it only on a
+> network that nobody else is on, such as a Compose project's own network.
+
+#### A certificate from a private authority
+
+The public certificate authorities are trusted already. Many servers use
+their own authority instead, including self-hosted ones and some managed
+services (Amazon RDS, for example, publishes a certificate bundle for each
+region). Add that authority's certificate with `sslrootcert`:
+
+```toml
+[database.postgres]
+url = "postgres://bookclerk:secret@db.example.com/bookclerk?sslrootcert=postgres-ca.pem"
+```
+
+- The path is a PEM file, relative to the files folder unless it is
+  absolute.
+- Bookclerk reads the file at startup and passes only its certificates to
+  the database plugin, never a private key that shares the file. They can
+  be at most 24 KiB of PEM.
+- Shared branches receive the certificates with the connection URL, so they
+  need no copy of the file.
+- With `sslrootcert` set, `sslmode=require` checks the certificate too, as
+  `verify-full` does.
+- `sslrootcert=system` names the public authorities.
+
+A server that signs its own certificate works too: name that certificate in
+`sslrootcert`. It has to name the server and must not be a certificate
+authority itself, which `openssl` makes it unless told otherwise:
+
+```sh
+openssl req -new -x509 -days 825 -nodes -newkey rsa:4096 \
+  -keyout server.key -out server.crt -subj "/CN=db.example.com" \
+  -addext "subjectAltName=DNS:db.example.com" \
+  -addext "basicConstraints=critical,CA:FALSE"
+```
+
+Use `IP:` in place of `DNS:` when the URL names an address.
+
+Restart the daemon after you change the certificate file. Client
+certificates (`sslcert`, `sslkey`) are not supported.
+
+#### Connections set up before this rule
+
+Earlier builds turned TLS off unless the URL asked for `require` or
+stronger. An existing URL now behaves like this:
+
+- **Server on this machine**: nothing changes.
+- **Another machine, no `sslmode` (or `prefer` or `allow`)**: the
+  connection now needs TLS with a certificate Bookclerk trusts. If the
+  server has none, the library does not open and the error says what is
+  missing. Turn on TLS on the server (`ssl = on`), and add `sslrootcert`
+  if its authority is private. On a network you trust, such as a Compose
+  project's own, `sslmode=disable` keeps the connection as it was.
+- **Another machine, `sslmode=disable`**: still works, and now logs a
+  warning.
+- **`sslmode=require`**: still works, and now logs a warning because the
+  certificate isn't checked. Remove `sslmode`, or add `sslrootcert`.
+- **`verify-full`**: still works, and `sslrootcert` now works with it.
+- **`verify-ca`**: now also needs a certificate that names the server.
+
+A [shared branch](branches.md) keeps its own copy of the URL, from when it
+joined, so changing the library's URL doesn't change the branch's. If its
+library no longer opens, put the new URL in a file on the branch and set
+`[database.postgres].url_file` there, or join again.
+
+### String literals
+
+Every connection turns on PostgreSQL's `standard_conforming_strings`,
+whatever the server, database or role sets, and refuses to continue if the
+server doesn't accept it. Bookclerk checks each plugin's SQL before it
+runs, and that check depends on a backslash inside `'...'` being an
+ordinary character.
+
+### The PostgreSQL role
+
+Give Bookclerk a role and a database of its own. The role needs no more
+than this:
+
+```sql
+CREATE ROLE bookclerk LOGIN PASSWORD '…' CREATEDB;
+CREATE DATABASE bookclerk OWNER bookclerk;
+```
+
+`CREATEDB` is only for plugins that keep a database of their own (see
+[Plugin databases](#plugin-databases)). Leave it out when none does.
+
+> [!IMPORTANT]
+> Bookclerk opens plugins' databases with this same role. Each one is a
+> separate PostgreSQL database, and PostgreSQL has no query that reaches
+> across databases, so a plugin's SQL can't see the library. The role is
+> not a second barrier behind that: a superuser role could read files or
+> run programs on the database server through SQL. Don't use a superuser,
+> and don't share the role with another application.
+
+A superuser role would also install the schema revision on its own. Without
+one, [install it once](#how-the-postgres-guest-checks-the-schema) by hand,
+or leave it out.
+
 The daemon keeps using the URL it opened, including for plugin bindings.
 Reload refuses a changed or unreadable URL, even when `url_file` still
 names the same file. Restart the daemon to use a rotated credential. To
@@ -657,6 +787,8 @@ binding.
 - The active adapter provisions each one: a SQLite file or a PostgreSQL
   **database**. It is recorded in the
   host's `plugin_databases` registry.
+- On PostgreSQL they open with the library's own role, not one role per
+  plugin (see [The PostgreSQL role](#the-postgresql-role)).
 - These SQL bindings don't replace `[[kv_namespaces]]`.
 - Bindings are consented per name (`database:<NAME>` grant entries).
 - Jobs never receive the host library as guest SQL.
@@ -680,7 +812,8 @@ Store credentials and other runtime secrets are stored in the
 `encrypted_secrets` table, not in files:
 
 - store credentials for Audible, Libro.fm, Chirp and GraphicAudio;
-- Widevine CDMs;
+- the Widevine device file of an Audible account, inside its store
+  credentials;
 - S3 destination keys, which are `secret` settings of the `s3` plugin
   instance. With none set, the guest uses the AWS credentials the operator
   shares with it (see
@@ -695,9 +828,15 @@ Store credentials and other runtime secrets are stored in the
 
 ### The master key
 
-All new writes use **`sealed-v1`**: XChaCha20-Poly1305 with a process-wide
-**Data Encryption Key (DEK)** and a random 24-byte nonce. There is **no
-per-row key derivation** (Argon2) for new rows.
+Every secret is stored as **`sealed-v2`**: XChaCha20-Poly1305 with a random
+24-byte nonce, and a key derived from the process-wide **Data Encryption Key
+(DEK)**.
+There is **no per-row key derivation** (Argon2).
+
+The row's identity (`kind`, `provider`, `account_type`, `account_id` and
+`name`) is authenticated with the value. A sealed value copied onto another
+row doesn't open. See the [Sealed values ADR](../adr/sealed-values.md) for
+what that does and doesn't stop.
 
 The DEK is loaded at startup by `bookclerk_library::configure_master_key`
 from `$BOOKCLERK_FILES_DIR/master.key`, or from the OS keychain item that
@@ -721,6 +860,18 @@ daemon reload (SIGHUP or `POST /api/config/reload`).
 **Fail-closed:** if a record exists but can't be unsealed (a wrong master
 key, a corrupt nonce, or a missing DEK), Bookclerk returns an error rather
 than falling through to an unencrypted fallback.
+
+### Libraries sealed by an older build
+
+Builds from before 2026-12-25 sealed secrets as `sealed-v1`, which was not
+bound to its row. Bookclerk refuses those values and doesn't convert them:
+the error names the value and says to connect or set it again.
+
+The library's schema changed in the same build, so such a library doesn't
+open at all (see [Schema versions](#schema-versions)). Start a new one with
+`cargo reset --yes` in a development checkout, or with an empty files
+directory. Then connect the store accounts, enter plugin settings and
+secrets, and make webhook addresses and branch links again.
 
 ### The key in the OS keychain
 
@@ -1423,6 +1574,19 @@ library holds as works, expressions and editions:
   empty when unknown, as for a copy taken from another library. They are
   written with the file, so a run that stops before the copy is recorded
   doesn't lose them.
+- `edition_file_fingerprints`: the acoustic fingerprint of a stored audio
+  file, one row per `(destination, storage_key, stream_index)`, made by
+  the `file_fingerprint` job (see [Audio
+  fingerprints](media.md#audio-fingerprints)). `written_at` copies the
+  file row's stamp when the file was read, and a row whose stamp differs
+  from its file's is stale. `status` is `ok`, or `unreadable` for audio
+  the media worker could not decode. An `ok` row holds the `algorithm`
+  (`chromaprint-1`), the number of `hashes`, the audio's `duration_ms`,
+  the number of `segments` and a `digest` (SHA-256 of the hashes, the
+  same for any two files with the same decoded audio). The hashes are in
+  `edition_file_fingerprint_segments`, one row per run of at most 2,048
+  hashes (`seq` from 0, `data` in Chromaprint's compressed form, at most
+  25,348 bytes). Both tables' rows go with their file row.
 - `edition_copies`: each output copy of an edition on each destination,
   one row per copy (`copy_format` and `copy_quality`, spelled as in
   `edition_files`; both empty when the row names none, as for an upload
@@ -1554,6 +1718,13 @@ library holds as works, expressions and editions:
   whether [store sync](stores.md#store-sync) is on, the patron it last
   synced for, the store's sync token, when it last pulled and pushed, and
   the last error. Removed with its account.
+- `account_cdm_consent`: per store account (`plugin_key`, `account_id`),
+  the outside service a download needed for a
+  [Widevine device file](stores.md#the-widevine-cdm) and the owner's answer
+  (null until they give one), with the id of the question, new for each
+  service, and the portal identity that answered. An
+  answer counts only while that identity is linked to the account. Removed
+  with its account, or when the account is revoked.
 - `store_personal_baseline`: per store account and product id, the
   position, finished mark, ratings, review, reading status and dates both
   sides last agreed on, and the store's own reference for a store matched
@@ -1698,19 +1869,19 @@ replaced the old file-based `Accounts/*.auth` files:
 ```sql
 CREATE TABLE encrypted_secrets (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  kind TEXT NOT NULL,        -- 'source_auth' | 's3' | 'widevine' | 'totp' | …
+  kind TEXT NOT NULL,        -- 'source_auth' | 's3' | 'totp' | …
   provider TEXT,             -- 'audible' | 'libro' | 'chirp' | 'graphicaudio' | 'local' | null
   account_type TEXT NOT NULL DEFAULT 'integration',  -- 'integration' | 'operator' | 'user'
   account_id TEXT,           -- per-provider account stem or null
   name TEXT NOT NULL,        -- file-stem equivalent
-  format TEXT NOT NULL,      -- 'sealed-v1' | 'json-encrypted' (legacy read) | 'audible-rs-auth' (legacy read)
-  ciphertext BLOB NOT NULL,  -- sealed ciphertext or legacy encrypted payload
-  kdf_algorithm TEXT,        -- null for sealed-v1; 'argon2id' for legacy json-encrypted
+  format TEXT NOT NULL,      -- 'sealed-v2'
+  ciphertext BLOB NOT NULL,  -- sealed for this row's identity
+  kdf_algorithm TEXT,        -- the kdf_* columns are unused (null)
   kdf_salt BLOB,
   kdf_m_cost INTEGER,
   kdf_t_cost INTEGER,
   kdf_p_cost INTEGER,
-  cipher_algorithm TEXT,     -- 'xchacha20poly1305' (used by both sealed-v1 and json-encrypted)
+  cipher_algorithm TEXT,     -- 'xchacha20poly1305'
   cipher_nonce BLOB,         -- 24-byte XChaCha20 nonce
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
@@ -1722,7 +1893,7 @@ CREATE TABLE encrypted_secrets (
 **integration** (store account) secrets:
 
 - `integration`: store or portal account credentials (Audible, Libro.fm,
-  Chirp, GraphicAudio, Widevine CDMs). `delete_secrets_for_account`
+  Chirp, GraphicAudio). `delete_secrets_for_account`
   purges these when a store account is revoked. They use an `account_id`
   matching the store account stem.
 - `operator`: destination and control-plane secrets (S3 keys). These
@@ -1730,14 +1901,9 @@ CREATE TABLE encrypted_secrets (
   touches them. S3 credentials are stored with `account_id = "default"`
   and `name = "default"`.
 
-Older formats are still read, but never written:
-
-- `json-encrypted`: a key derived with Argon2id from
-  `BOOKCLERK_AUTH_PASSWORD`. Still readable, for migration.
-- `audible-rs-auth`: raw audible-rs envelope bytes. The outer seal is
-  applied on write-back.
-- `json` plaintext is rejected on read. Migrate it by saving again with a
-  master key configured.
+Only `sealed-v2` is read. Any other `format` is refused, because an older
+one isn't bound to its row (see
+[Libraries sealed by an older build](#libraries-sealed-by-an-older-build)).
 
 ### SecretStore API
 

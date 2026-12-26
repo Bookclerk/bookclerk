@@ -21,7 +21,7 @@ use bookclerk_plugin_catalog::{
     RegistryAdapter, SearchQuery, StaticAdapter, TrustPolicy,
 };
 use bookclerk_plugin_host::{
-    consent_request, consent_summary, host_target_triple,
+    consent_request, consent_summary, host_confinement, host_target_triple,
     install_from_manifest_with_configured_aliases, is_bootstrap_only, plugin_matches_occupancy,
     require_grant, search_crates_io, CliInvokeParams, CliInvokeResult, CliSchema, DiscoveredPlugin,
     Entrypoint, PluginFamily, PluginGrant, PluginGrantStore, PluginSession, Scope,
@@ -1171,6 +1171,7 @@ async fn run_doctor(
     for plugin in targets {
         let mut lines = Vec::new();
         lines.push(format!("target_host={}", host_bookclerk_target()));
+        lines.push(format!("jail={}", host_confinement()));
         lines.push(format!("runtime={:?}", plugin.manifest.runtime));
         match InstallReceipt::load(&plugin.root) {
             Ok(r) => {

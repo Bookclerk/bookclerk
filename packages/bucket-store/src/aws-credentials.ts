@@ -9,7 +9,7 @@
  *    `session_token` secrets.
  * 2. `HOST_ENV` `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` /
  *    `AWS_SESSION_TOKEN` (the host reads them from
- *    `BOOKCLERK_PLUGIN_<ID>_<NAME>`, never from the bare AWS names).
+ *    `BOOKCLERK_PLUGIN_<ID>__<NAME>`, never from the bare AWS names).
  * 3. The profile `HOST_ENV.AWS_PROFILE` names (else `default`) in
  *    `HOST_FILES` `~/.aws/credentials` and `~/.aws/config`. A profile that
  *    `AWS_PROFILE` names must exist.

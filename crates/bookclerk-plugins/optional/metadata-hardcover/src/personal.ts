@@ -142,6 +142,8 @@ function addIdentifier(
     case "openLibraryWork":
     case "catalogEdition":
     case "catalogWork":
+    case "sourceEdition":
+    case "sourceWork":
       break;
   }
 }
@@ -269,6 +271,8 @@ function matchKey(id: Identifier): string | undefined {
     case "openLibraryWork":
     case "catalogEdition":
     case "catalogWork":
+    case "sourceEdition":
+    case "sourceWork":
       return undefined;
   }
 }

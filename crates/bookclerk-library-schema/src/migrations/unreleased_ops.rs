@@ -312,7 +312,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(r"CREATE INDEX IF NOT EXISTS idx_works_title ON works(title)"),
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS work_identifiers (
-        scheme TEXT NOT NULL CHECK (scheme IN ('isbn', 'asin', 'openlibrary_edition', 'openlibrary_work', 'hardcover_book', 'hardcover_edition', 'catalog_edition', 'catalog_work')),
+        scheme TEXT NOT NULL CHECK (scheme IN ('isbn', 'asin', 'openlibrary_edition', 'openlibrary_work', 'hardcover_book', 'hardcover_edition', 'catalog_edition', 'catalog_work', 'source_edition', 'source_work')),
         value TEXT NOT NULL,
         work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
         created_at TEXT NOT NULL,
@@ -361,7 +361,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS edition_identifiers (
         edition_id TEXT NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
-        scheme TEXT NOT NULL CHECK (scheme IN ('isbn', 'asin', 'openlibrary_edition', 'openlibrary_work', 'hardcover_book', 'hardcover_edition', 'catalog_edition', 'catalog_work')),
+        scheme TEXT NOT NULL CHECK (scheme IN ('isbn', 'asin', 'openlibrary_edition', 'openlibrary_work', 'hardcover_book', 'hardcover_edition', 'catalog_edition', 'catalog_work', 'source_edition', 'source_work')),
         value TEXT NOT NULL,
         marketplace TEXT NOT NULL DEFAULT '',
         strength TEXT NOT NULL CHECK (strength IN ('strong', 'weak')),
@@ -1392,7 +1392,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         issue_refresh_token INTEGER NOT NULL DEFAULT 1,
         allowed_scopes_json TEXT NOT NULL DEFAULT '["openid","profile","email"]',
         enabled INTEGER NOT NULL DEFAULT 1,
-        plugin_id TEXT
+        plugin_id TEXT,
+        origin_config_key TEXT
     )"#,
     ),
     MigrationOp::Schema(
@@ -2911,6 +2912,27 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         FOREIGN KEY(plugin_key, account_id) REFERENCES accounts(plugin_key, account_id) ON DELETE CASCADE
     )",
     ),
+    // Whether each account's owner lets the plugin get a Widevine device
+    // file from an outside service (`store::cdm_consent`,
+    // `docs/server/stores.md#the-widevine-cdm`): the service the question is
+    // about (`default` or its URL), a random id of the question, new for each
+    // service, and the answer (1 allowed, 0 refused, NULL
+    // while unanswered), with the portal identity that gave it: it counts
+    // only while that identity is linked to the account. A row appears the
+    // first time a download needs the service.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS account_cdm_consent (
+        plugin_key TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        service TEXT NOT NULL,
+        question TEXT NOT NULL,
+        allowed INTEGER CHECK (allowed IN (0, 1)),
+        answered_by INTEGER,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (plugin_key, account_id),
+        FOREIGN KEY(plugin_key, account_id) REFERENCES accounts(plugin_key, account_id) ON DELETE CASCADE
+    )",
+    ),
     // Each download that reached a store, per account (`store::pacing`):
     // the rolling-24-hour budget counts these rows. `paced` is 1 for a
     // download the host started itself, 0 for one a person started by
@@ -3877,5 +3899,50 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_plugin_patron_changes_recent
         ON plugin_patron_changes(user_id, changed_at)",
+    ),
+    // The acoustic fingerprint of a stored audio file's stream
+    // (`docs/adr/audio-fingerprints.md`): `algorithm` names how it was made
+    // (`chromaprint-1`), `hashes` counts its 32-bit hashes, `duration_ms` is
+    // the audio they cover and `digest` the lowercase hex SHA-256 that names
+    // the print. `written_at` is the file row's when the audio was read: the
+    // print describes the file only while the two match. `status` is `ok`
+    // for a print, whose hashes are the row's `segments` segment rows, and
+    // `unreadable` for audio the media worker could not decode (no hashes,
+    // an empty digest), kept so the walk does not decode the file again.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS edition_file_fingerprints (
+        destination TEXT NOT NULL,
+        storage_key TEXT NOT NULL,
+        stream_index INTEGER NOT NULL CHECK (stream_index >= 0 AND stream_index < 32),
+        written_at TEXT NOT NULL,
+        algorithm TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('ok', 'unreadable')),
+        hashes INTEGER NOT NULL CHECK (hashes >= 0),
+        segments INTEGER NOT NULL CHECK (segments >= 0),
+        duration_ms INTEGER NOT NULL CHECK (duration_ms >= 0),
+        digest TEXT NOT NULL,
+        computed_at TEXT NOT NULL,
+        PRIMARY KEY (destination, storage_key, stream_index),
+        FOREIGN KEY(destination, storage_key) REFERENCES edition_files(destination, storage_key) ON DELETE CASCADE
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_edition_file_fingerprints_digest
+        ON edition_file_fingerprints(digest)",
+    ),
+    // A print's hashes, in segments of at most 2,048 (`seq` from 0), each
+    // in Chromaprint's compressed encoding (`bookclerk_fingerprint::segment`,
+    // under 25 KiB). Segments are written before their print's row, so rows
+    // here without one are an unfinished write the next one replaces.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS edition_file_fingerprint_segments (
+        destination TEXT NOT NULL,
+        storage_key TEXT NOT NULL,
+        stream_index INTEGER NOT NULL CHECK (stream_index >= 0 AND stream_index < 32),
+        seq INTEGER NOT NULL CHECK (seq >= 0),
+        data BLOB NOT NULL,
+        PRIMARY KEY (destination, storage_key, stream_index, seq),
+        FOREIGN KEY(destination, storage_key) REFERENCES edition_files(destination, storage_key) ON DELETE CASCADE
+    )",
     ),
 ];

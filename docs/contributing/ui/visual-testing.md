@@ -98,6 +98,8 @@ viewports and in light and dark. No daemon runs behind it:
   has started for half a second, so a tab or dialog that loads its data
   after opening is shown with it.
 - The live-updates socket is held open without messages.
+- Plugins are loaded from a folder, so their keys are paths. The test fails
+  when a page shows a [plugin key](README.md#plugin-names).
 
 The pages are `PAGES` in `app.spec.ts`: sign-in, Discover, Library,
 Wishlist, Accounts, Status, the four Observability tabs (Explore with custom data points too) and every Settings

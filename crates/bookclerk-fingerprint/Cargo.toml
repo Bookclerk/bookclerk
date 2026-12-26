@@ -1,0 +1,20 @@
+[package]
+name = "bookclerk-fingerprint"
+description = "Acoustic fingerprints of audiobook audio: Chromaprint over decoded PCM, and the stored segment format"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+# Chromaprint in Rust (MIT): resampling, the chroma features and the
+# classifiers that turn them into 32-bit hashes, and the standard compressed
+# encoding. It reads decoded samples only, never a file.
+rusty-chromaprint = "0.3"
+sha2.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

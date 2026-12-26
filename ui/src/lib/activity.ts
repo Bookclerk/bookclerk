@@ -6,6 +6,7 @@
  */
 import type { EventDeliveryInfo, JobInfo } from "@/lib/api";
 import { storeLabel } from "@/lib/catalogTitle";
+import { NO_PLUGIN_NAMES, namePluginKeys, type PluginNames } from "@/lib/pluginNames";
 
 /** The address parameter that lists the library's own upkeep under Done. */
 export const UPKEEP_PARAM = "upkeep";
@@ -108,6 +109,12 @@ const UPKEEP: Record<string, JobWords> = {
     "Inspecting stored files",
     "Inspected stored files",
     "Inspecting stored files",
+  ),
+  file_fingerprint: words(
+    "Fingerprint stored audio",
+    "Fingerprinting stored audio",
+    "Fingerprinted stored audio",
+    "Fingerprinting stored audio",
   ),
   edition_lookup: words(
     "Match editions to books",
@@ -225,14 +232,26 @@ function acquireWords(job: JobInfo): JobWords {
 }
 
 /**
+ * What the page calls a plugin.
+ *
+ * @param reference - The plugin's key or id.
+ * @param names - The plugins' names.
+ * @returns Its name, or the store's when the server gave none.
+ */
+export function activityPlugin(reference: string, names: PluginNames): string {
+  return names.get(reference) ?? storeLabel(reference);
+}
+
+/**
  * A job's words for every part of the page.
  *
  * @param job - The job.
+ * @param names - The plugins' names.
  * @returns The row's words.
  */
-function wordsFor(job: JobInfo): JobWords {
+function wordsFor(job: JobInfo, names: PluginNames): JobWords {
   const book = subject(job);
-  const plugin = job.plugin ? storeLabel(job.plugin) : null;
+  const plugin = job.plugin ? activityPlugin(job.plugin, names) : null;
   switch (job.kind) {
     case "acquire":
       return acquireWords(job);
@@ -310,10 +329,11 @@ function downloaded(job: JobInfo): { stored: number; failed: number } | null {
  * A job's own line.
  *
  * @param job - The job.
+ * @param names - The plugins' names.
  * @returns Such as `Downloading Dracula`.
  */
-export function jobTitle(job: JobInfo): string {
-  const says = wordsFor(job);
+export function jobTitle(job: JobInfo, names: PluginNames = NO_PLUGIN_NAMES): string {
+  const says = wordsFor(job, names);
   switch (job.status) {
     case "pending":
       return says.waiting;
@@ -390,9 +410,10 @@ export function rowTime(iso: string | null | undefined, now: Date): string {
  *
  * @param job - The job.
  * @param now - The current time.
+ * @param names - The plugins' names.
  * @returns What it is doing, why it failed, or when it ended.
  */
-export function jobNote(job: JobInfo, now: Date): string {
+export function jobNote(job: JobInfo, now: Date, names: PluginNames = NO_PLUGIN_NAMES): string {
   const parts: (string | null)[] = [];
   switch (job.status) {
     case "running":
@@ -413,7 +434,7 @@ export function jobNote(job: JobInfo, now: Date): string {
     default:
       parts.push(rowTime(job.finished_at ?? job.created_at, now));
   }
-  return parts.filter(Boolean).join(" · ");
+  return namePluginKeys(parts.filter(Boolean).join(" · "), names);
 }
 
 /** The jobs of each part of the page, newest first unless said otherwise. */
@@ -524,11 +545,17 @@ export function openDeliveries(
  * @param row - The delivery.
  * @param state - Where it stands.
  * @param now - The current time.
+ * @param names - The plugins' names.
  * @returns Such as `Stopped after 5 tries: the server refused the message`.
  */
-export function deliveryNote(row: EventDeliveryInfo, state: DeliveryState, now: Date): string {
+export function deliveryNote(
+  row: EventDeliveryInfo,
+  state: DeliveryState,
+  now: Date,
+  names: PluginNames = NO_PLUGIN_NAMES,
+): string {
   const count = `${row.attemptCount} ${row.attemptCount === 1 ? "try" : "tries"}`;
-  const why = row.errorMessage ? `: ${row.errorMessage}` : "";
+  const why = row.errorMessage ? `: ${namePluginKeys(row.errorMessage, names)}` : "";
   switch (state) {
     case "stopped":
       return `Stopped after ${count}${why}`;

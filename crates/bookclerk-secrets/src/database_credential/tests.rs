@@ -130,6 +130,42 @@ fn a_keychain_install_keeps_only_a_pointer_in_the_file() {
     assert!(!remove_database_credential(dir.path()).unwrap());
 }
 
+/// A URL that carries certificates does not fit a keychain or TPM item.
+#[test]
+fn a_credential_too_large_for_an_item_stays_sealed_in_the_file() {
+    let _lock = master_key_test_lock();
+    for (target, magic) in [
+        (KeyStoreKind::Keychain, b"BCD3"),
+        (KeyStoreKind::SystemdCreds, b"BCD4"),
+    ] {
+        let stores = Stores::install();
+        let dir = tempdir().unwrap();
+        write_master_key(dir.path(), target);
+        let key = dek();
+        let items = || stores.keychain.len() + stores.creds.len();
+        let overhead = seal(&credential("c"), &key).unwrap().len() - 1;
+        let fits = "c".repeat(MAX_ITEM_LEN - overhead);
+
+        let kind = store_database_credential(dir.path(), &key, &credential(&fits)).unwrap();
+        assert_eq!(kind, target);
+        let raw = std::fs::read(database_credential_path(dir.path())).unwrap();
+        assert_eq!(&raw[..4], magic);
+        assert_eq!(items(), 1);
+
+        let long = format!("{fits}c");
+        let kind = store_database_credential(dir.path(), &key, &credential(&long)).unwrap();
+        assert_eq!(kind, KeyStoreKind::File);
+        assert_eq!(items(), 0, "the replaced item is deleted");
+        let raw = std::fs::read(database_credential_path(dir.path())).unwrap();
+        assert_eq!(&raw[..4], b"BCD1");
+        assert!(!raw
+            .windows(16)
+            .any(|part| part == "c".repeat(16).as_bytes()));
+        let back = load_database_credential(dir.path(), &key).unwrap().unwrap();
+        assert_eq!(back.secret(), long);
+    }
+}
+
 #[test]
 fn a_systemd_creds_install_seals_the_item_with_the_tpm_store() {
     let _lock = master_key_test_lock();
@@ -294,7 +330,7 @@ fn a_credential_belongs_to_its_plugin() {
         br#"{"v":1}"#.as_slice(),
         br#"{"v":3,"plugin":"d1","secret":"x"}"#.as_slice(),
     ] {
-        let (ciphertext, nonce) = seal_with_dek(bad, &key).unwrap();
+        let (ciphertext, nonce) = seal_with_dek(bad, &key, &SealedFor::DatabaseCredential).unwrap();
         let mut blob = nonce;
         blob.extend_from_slice(&ciphertext);
         assert!(unseal(&blob, &key, "test").is_err());

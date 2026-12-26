@@ -69,7 +69,7 @@ Environment variables win over `config.toml`. Settings the database owns
 | `BOOKCLERK_DATABASE_POSTGRES_URL`, `BOOKCLERK_DATABASE_POSTGRES_URL_FILE` | The PostgreSQL connection URL, or a file that holds it |
 | `BOOKCLERK_DAEMON_LISTEN` | The daemon's listen addresses |
 | `BOOKCLERK_LOG`, `RUST_LOG` | Log filter |
-| `BOOKCLERK_AUTH_PASSWORD` | Wraps `master.key` at rest (preferred over `[auth].password`); needed for legacy `json-encrypted` rows |
+| `BOOKCLERK_AUTH_PASSWORD` | Wraps `master.key` at rest (preferred over `[auth].password`) |
 | `BOOKCLERK_AUTH_PASSWORD_FILE` | Path of a file holding that password, such as a Docker, Podman or Kubernetes secret under `/run/secrets/`; can't be combined with `BOOKCLERK_AUTH_PASSWORD`. Without either, a `bookclerk-auth-password` systemd credential in `$CREDENTIALS_DIRECTORY` is read (see [Keeping the auth password off disk](operations.md#keeping-the-auth-password-off-disk)) |
 | `BOOKCLERK_OIDC_<ID>_CLIENT_SECRET` | Client secret of sign-in provider `<ID>` (hyphens become underscores) |
 | `BOOKCLERK_DISCOVERY_RECOMMEND_LIMIT` | How many recommendations by default |
@@ -83,6 +83,7 @@ Environment variables win over `config.toml`. Settings the database owns
 | `BOOKCLERK_MEDIA_WORKERS` | Concurrent codec jobs (`0` means one per core, up to 8) |
 | `BOOKCLERK_MEDIA_ISOLATION` | `required`, `best-effort` or `off` |
 | `BOOKCLERK_MEDIA_WORKER` | Path to `bookclerk-media-worker` |
+| `BOOKCLERK_MEDIA_FINGERPRINTS` | `true` or `false`: whether stored audio is [fingerprinted](media.md#audio-fingerprints) in the background (default `true`) |
 | `BOOKCLERK_PLUGIN_DIRS` | Extra plugin search folders (an OS path list) |
 | `BOOKCLERK_PLUGIN_ISOLATION` | `required`, `best-effort` or `off`, for plugins |
 | `BOOKCLERK_PLUGIN_JAIL` | Path to `bookclerk-jail` |
@@ -121,6 +122,7 @@ the system or to another program, so it keeps its own name.
 | `PATHEXT`, `SystemDrive`, `windir`, `ComSpec`, `LOCALAPPDATA`, `USERPROFILE` | Passed on to plugins and media workers, which Windows cannot start without them |
 | `USER`, `USERNAME`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ` | Passed on to plugins, and some to media workers: the account's name, language and time zone |
 | `TERM`, `COLORTERM`, `NO_COLOR`, `FORCE_COLOR`, `RUST_BACKTRACE` | Passed on to plugins, for how they print; media workers get only `RUST_BACKTRACE` |
+| `PGHOSTADDR` | Read only to see that it is set, so a PostgreSQL connection that doesn't check the server's certificate never goes to this address instead of your URL's |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `GITHUB_TOKEN`, `CLOUDFLARE_API_TOKEN` | Never used. Read only to keep their values out of logs and diagnostics |
 
 System libraries also use the system's usual variables, such as the
@@ -478,13 +480,16 @@ and `config/config.example.toml`.
 workers = 0             # 0 derives one per core, capped at 8
 isolation = "required"  # required | best-effort | off
 # worker_bin = "/usr/local/bin/bookclerk-media-worker"
+fingerprints = true     # fingerprint stored audio in the background
 ```
 
 Decoding, encoding and packaging run in `bookclerk-media-worker` child
 processes, each confined to the paths its job declared. `required`
 refuses media work when the jail doesn't engage, `off` runs the worker
 unconfined, and every mode needs the worker installed. A reload applies changes to new jobs and lets the
-old pool drain, so no restart is needed. See [Media worker](media.md).
+old pool drain, so no restart is needed. `fingerprints` turns the
+background [audio fingerprint](media.md#audio-fingerprints) walk on or
+off. See [Media worker](media.md).
 
 ## Upload limits
 

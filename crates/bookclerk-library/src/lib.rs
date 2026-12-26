@@ -75,6 +75,7 @@ pub mod notifications;
 pub mod operator_token;
 pub mod pacing;
 mod passkey_claim;
+mod password_work;
 pub use bookclerk_library_schema::proxy_txn;
 pub use bookclerk_secrets::password;
 mod playing_order;
@@ -87,6 +88,7 @@ pub use bookclerk_library_schema::schema_state;
 use bookclerk_library_schema::schema_walk;
 pub use bookclerk_secrets::recovery_code;
 pub mod scope;
+pub use bookclerk_secrets::sealed_for;
 #[path = "secrets_table.rs"]
 pub mod secrets;
 mod session_client;
@@ -223,6 +225,7 @@ pub use operator_token::{
     ResolveOperatorToken,
 };
 pub use password::{hash_password, verify_password};
+pub use password_work::{check_password, check_recovery_code, hash_new_password};
 pub use proxy_txn::{
     consume_begin_injection, consume_commit_injection, current_exec_budget,
     inject_atomic_interrupt, inject_atomic_interrupt_after, inject_begin_failures,
@@ -236,7 +239,7 @@ pub use scope::{RefreshKeeping, SourceScope};
 pub use secrets::{
     b64_string_to_bytes, build_sealed_record, bytes_to_b64_string, delete_secret,
     delete_secrets_for_account, get_secret, list_secrets, secret_account_type, secret_kind,
-    unseal_secret, upsert_secret, EncryptedSecretRecord, SecretStore, FORMAT_SEALED_V1,
+    unseal_secret, upsert_secret, EncryptedSecretRecord, SecretStore, FORMAT_SEALED_V2,
 };
 pub use session_client::{classify_session_client, SessionClientInfo};
 pub use sql_plan::{
@@ -274,6 +277,7 @@ pub use store::{
         CatalogListing, CatalogListingRecord, ListedProduct, ListingDetail, ListingOffer,
         OfferAudience, RecordedListings, CATALOG_LISTING_REFRESH,
     },
+    cdm_consent::{CdmAnswer, CdmConsent, CdmQuestionId, CdmService},
     chapters::{
         copy_source_id, resolve_chapters, Chapter, ChapterCheck, ChapterClaim, ChapterClaimWrite,
         ChapterDigest, ChapterInput, ChapterLanguage, ChapterList, ChapterListPrune, ChapterSource,
@@ -301,7 +305,12 @@ pub use store::{
         EditionExpectation, EvidenceCheck, EvidenceSource, EvidenceVerdict, MismatchReason,
         MAX_EVIDENCE_SOURCE_ID_BYTES, MAX_REVIEW_PAGE,
     },
-    fallback_work_key, furthest_acquire,
+    fallback_work_key,
+    file_fingerprints::{
+        FilePrint, FilePrintState, NewFilePrint, UnprintedFile, MAX_PRINT_SEGMENTS,
+        MAX_PRINT_SEGMENT_BYTES,
+    },
+    furthest_acquire,
     genre_listings::GenreListing,
     group_by_track, inject_dispatch_page_failures,
     library_model::{
@@ -338,9 +347,9 @@ pub use store::{
     },
     personal_request::{
         parse_account_scan_request, parse_personal_sync_request, parse_review_request,
-        parse_work_state_ratings, parse_work_state_reading, parse_work_state_review,
-        CheckedRatings, CheckedReading, CheckedReview, CheckedReviewEdit, RatingsRequest,
-        ReadingRequest, ReviewEdit, ReviewRequest, SettledReading,
+        parse_widevine_device_request, parse_work_state_ratings, parse_work_state_reading,
+        parse_work_state_review, CheckedRatings, CheckedReading, CheckedReview, CheckedReviewEdit,
+        RatingsRequest, ReadingRequest, ReviewEdit, ReviewRequest, SettledReading,
     },
     playback::{
         reaches_end, Bookmark, BookmarkPlace, EditionProgress, EditionProgressEdit, FurthestHeard,

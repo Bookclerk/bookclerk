@@ -222,19 +222,19 @@ The plugin looks for keys in this order and uses the first it finds:
 1. The `access_key_id` and `secret_access_key` secrets (with
    `session_token` for temporary keys), sealed in the database.
 2. Variables you set for the plugin in the host's environment, named
-   with the plugin's prefix: `BOOKCLERK_PLUGIN_S3_AWS_ACCESS_KEY_ID`,
-   `BOOKCLERK_PLUGIN_S3_AWS_SECRET_ACCESS_KEY` and
-   `BOOKCLERK_PLUGIN_S3_AWS_SESSION_TOKEN`. Bookclerk never reads the bare
+   with the plugin's prefix (note the two underscores): `BOOKCLERK_PLUGIN_S3__AWS_ACCESS_KEY_ID`,
+   `BOOKCLERK_PLUGIN_S3__AWS_SECRET_ACCESS_KEY` and
+   `BOOKCLERK_PLUGIN_S3__AWS_SESSION_TOKEN`. Bookclerk never reads the bare
    `AWS_*` names.
 3. A profile in `~/.aws/credentials` and `~/.aws/config`: the one
-   `BOOKCLERK_PLUGIN_S3_AWS_PROFILE` names, or `default`. The host reads
+   `BOOKCLERK_PLUGIN_S3__AWS_PROFILE` names, or `default`. The host reads
    the files and hands the plugin their contents; the plugin cannot write
    to them.
-4. ECS task credentials, when `BOOKCLERK_PLUGIN_S3_AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`
+4. ECS task credentials, when `BOOKCLERK_PLUGIN_S3__AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`
    or `…_FULL_URI` is set (with `…_AWS_CONTAINER_AUTHORIZATION_TOKEN` when
    the endpoint needs one). The full URI must be on `169.254.170.2`.
 5. The EC2 instance role, read over IMDSv2, unless
-   `BOOKCLERK_PLUGIN_S3_AWS_EC2_METADATA_DISABLED` is `true`.
+   `BOOKCLERK_PLUGIN_S3__AWS_EC2_METADATA_DISABLED` is `true`.
 
 Steps 2 to 4 use [values from the host](../plugins/capabilities.md#values-from-the-host): the plugin's
 consent form lists every variable and file it asks for, and it gets only
@@ -245,7 +245,7 @@ five minutes before they expire.
 > ECS sets `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` in the task's
 > environment, not the prefixed name. Copy it in the task definition or the
 > container's entrypoint, for example
-> `BOOKCLERK_PLUGIN_S3_AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=$AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`.
+> `BOOKCLERK_PLUGIN_S3__AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=$AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`.
 
 A profile that assumes a role (`role_arn`), uses IAM Identity Center
 (SSO), runs a `credential_process` or reads a web identity token is

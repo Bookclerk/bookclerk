@@ -39,6 +39,7 @@ use crate::auth::{
 use crate::oidc_verify::{
     apple_client_secret_jwt, github_verified_email, json_subject, verify_id_token, UpstreamProfile,
 };
+use bookclerkd_core::account_throttle::SignInAccount;
 use openidconnect::core::{CoreJwsSigningAlgorithm, CoreProviderMetadata};
 
 /// Maximum OIDC providers an operator may configure (enforced while deserializing).
@@ -698,7 +699,10 @@ pub async fn load_oidc_secret_row(
         .map_err(|e| format!("could not load secret snapshot: {e}"))
 }
 
-/// Copies a sealed OIDC row to the next generation name without unsealing plaintext.
+/// Seals a stored OIDC secret again under its next generation name.
+///
+/// A sealed value opens only under the name it was sealed for, so the old
+/// ciphertext can't be copied. An unreadable one stops the save.
 ///
 /// # Errors
 ///
@@ -712,11 +716,22 @@ pub async fn copy_oidc_secret_row(
     if from_name == to_name {
         return Ok(());
     }
-    let Some(mut row) = load_oidc_secret_row(state, from_name).await? else {
+    let Some(row) = load_oidc_secret_row(state, from_name).await? else {
         return Ok(());
     };
-    row.id = None;
-    row.name = to_name.to_string();
+    let plaintext = zeroize::Zeroizing::new(
+        bookclerk_library::unseal_secret(&row)
+            .map_err(|e| format!("could not copy secret: {e}"))?,
+    );
+    let row = build_sealed_record(
+        &plaintext,
+        secret_kind::OIDC_CLIENT,
+        "oidc",
+        secret_account_type::OPERATOR,
+        "operator",
+        to_name,
+    )
+    .map_err(|e| format!("could not seal secret: {e}"))?;
     let library = state.library_snapshot().await;
     SecretStore::new(library.db())
         .upsert(&row)
@@ -1209,10 +1224,8 @@ pub async fn login_start(
         return Ok(too_many_requests(retry_after));
     }
     match start_authorize(&state, Some(&headers), q.provider.as_deref(), "login", None).await {
-        Ok(res) => {
-            auth.clear_login_failures(&client_key).await;
-            Ok(res)
-        }
+        // Starting a sign-in proves nothing, so the client's failures stay.
+        Ok(res) => Ok(res),
         Err(StatusCode::INTERNAL_SERVER_ERROR) => {
             if let Some(retry_after) = auth.record_login_failure(&client_key).await {
                 return Ok(too_many_requests(retry_after));
@@ -1468,10 +1481,11 @@ pub struct CallbackParams {
 #[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn callback_get(
     State(state): State<Arc<AppState>>,
+    ClientIp(client): ClientIp,
     headers: HeaderMap,
     Query(q): Query<CallbackParams>,
 ) -> Result<Response, StatusCode> {
-    finish_callback(&state, &headers, q).await
+    finish_callback(&state, &client, &headers, q).await
 }
 
 /// POST callback (Apple `form_post`); finishes the code exchange.
@@ -1507,13 +1521,22 @@ pub async fn callback_get(
 #[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn callback_post(
     State(state): State<Arc<AppState>>,
+    ClientIp(client): ClientIp,
     headers: HeaderMap,
     Form(form): Form<CallbackParams>,
 ) -> Result<Response, StatusCode> {
-    finish_callback(&state, &headers, form).await
+    finish_callback(&state, &client, &headers, form).await
 }
 
 /// Consumes one-time RP state, verifies tokens, then provisions or elevates.
+///
+/// # Arguments
+///
+/// * `state` - Daemon state.
+/// * `client` - The client's throttle key; a completed sign-in makes it
+///   known to the account.
+/// * `headers` - Request headers.
+/// * `q` - What the provider sent back.
 ///
 /// # Errors
 ///
@@ -1521,6 +1544,7 @@ pub async fn callback_post(
 #[doc(hidden)]
 pub async fn finish_callback(
     state: &AppState,
+    client: &str,
     headers: &HeaderMap,
     q: CallbackParams,
 ) -> Result<Response, StatusCode> {
@@ -1701,6 +1725,11 @@ pub async fn finish_callback(
             }
             let issued =
                 issue_portal_session(state, &library, &user, headers, "oidc_login").await?;
+            state
+                .auth_snapshot()
+                .await
+                .remember_sign_in_client(SignInAccount::User(user.id), client)
+                .await;
             if let Some(cookie) = issued.headers().get(header::SET_COOKIE).cloned() {
                 return Ok((
                     StatusCode::SEE_OTHER,
