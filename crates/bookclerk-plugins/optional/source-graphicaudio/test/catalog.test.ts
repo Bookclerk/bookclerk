@@ -580,7 +580,7 @@ test("grid readers handle ids, titles and covers the store writes several ways",
   const page = `<ol>
     <li class="product-item"><div id="product-image-container-321"></div>
       <img src="data:image/png;base64,AAA"><img data-src="https://cdn.test/placeholder.jpg">
-      <img src="https://cdn.test/c.jpg"><span data-product-name="${name}"></span></li>
+      <img src="https://cdn.test/media/catalog/product/cache/580bce3b044d0b0a78a636a27ee66f51/c/o/c.jpg"><span data-product-name="${name}"></span></li>
     <li class="product-item" data-product-id="654" data-sku="SKU-SET"></li>
     <li class="product-item"><span data-product-name="//8="></span><i data-product-id="777"></i></li>
     <li class="product-item">no id</li>
@@ -589,7 +589,7 @@ test("grid readers handle ids, titles and covers the store writes several ways",
   assert.deepEqual(
     products.map((p) => [p.productId, p.title, p.coverUrl]),
     [
-      ["321", "Base64 Títle", "https://cdn.test/c.jpg"],
+      ["321", "Base64 Títle", "https://cdn.test/media/catalog/product/c/o/c.jpg"],
       ["654", "SKU-SET", undefined],
       ["777", "GraphicAudio 777", undefined],
     ],
