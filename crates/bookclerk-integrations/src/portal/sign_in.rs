@@ -51,8 +51,7 @@ use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode}
 use axum::response::{IntoResponse, Redirect, Response};
 use bookclerk_config::cookie_secure_suffix;
 use bookclerk_plugin_abi::sign_in::{
-    carries_page_cookie, check_sign_in_response, check_sign_in_target, forwarded_request_headers,
-    opens_kept_answer, sign_in_visit, ServedSignIn, SignInAdmission, SignInVisit,
+    check_sign_in_response, check_sign_in_target, forwarded_request_headers, ServedSignIn,
     SIGN_IN_SECURITY_HEADERS,
 };
 use bookclerk_plugin_abi::{SignInResponse, MAX_SIGN_IN_REQUEST_BODY_BYTES};
@@ -60,6 +59,9 @@ use bookclerk_source::{ContentSource, SignInHttpRequest, SignInRoute};
 use tracing::warn;
 
 use super::routes::{require_identity, PortalState};
+use super::sign_in_visit::{
+    carries_page_cookie, opens_kept_answer, sign_in_visit, SignInAdmission, SignInVisit,
+};
 
 /// Where browser sign-ins are served on the library's origin; each one is
 /// `{SIGN_IN_MOUNT}/{token}`.

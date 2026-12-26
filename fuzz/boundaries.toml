@@ -471,7 +471,7 @@ side = "host"
 artifacts = ["bookclerk"]
 
 [targets.sign_in_visit]
-crate = "bookclerk-plugin-abi"
+crate = "bookclerk-integrations"
 boundary = "Who may open a page of a store sign-in the host serves: a browser request's method, target, cookies and the header fields that tell a page from its parts"
 input_from = "anyone who can reach the library (requests)"
 side = "host"

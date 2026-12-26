@@ -1,5 +1,5 @@
 //! Shared oracle for the `sign_in_visit` fuzz target and the
-//! `bookclerk-plugin-abi` corpus replay test
+//! `bookclerk-integrations` corpus replay test
 //! (`docs/adr/untrusted-input-fuzzing.md`).
 //!
 //! The input is one browser request for a page of a store sign-in the host
@@ -20,7 +20,7 @@
 //! - a withheld answer opens for a `GET` of its own target with the cookie
 //!   and for nothing else, whoever asks.
 
-use bookclerk_plugin_abi::sign_in::{
+use bookclerk_integrations::{
     carries_page_cookie, opens_kept_answer, sign_in_visit, SignInAdmission,
 };
 

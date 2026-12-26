@@ -69,6 +69,8 @@ bookclerk-search = { path = "../crates/bookclerk-search" }
 bookclerk-library-schema = { path = "../crates/bookclerk-library-schema" }
 # plan_authz drives the scan, acquire and fill planners over an in-memory library.
 bookclerk-control-plane = { path = "../crates/bookclerk-control-plane" }
+# sign_in_visit drives the portal's rules for who may open a sign-in page.
+bookclerk-integrations = { path = "../crates/bookclerk-integrations" }
 bookclerk-player-api = { path = "../crates/bookclerk-player-api" }
 bookclerk-plugin-database-sqlite = { path = "../crates/bookclerk-plugins/platform/database-sqlite", features = ["host-helpers"] }
 bookclerk-storefront = { path = "../crates/bookclerk-storefront" }

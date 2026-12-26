@@ -28,10 +28,11 @@ pub use error::{IntegrationError, Result};
 pub use factory::{from_config, register_builtins};
 pub use listening::{import_listening_history, upsert_listening_snapshots};
 pub use portal::{
-    clerk_store_router, clerk_store_routes, mint_for_external_user, portal_identity_from_headers,
-    portal_spa_router, portal_spa_routes, redeem_lose_next_responses, CardIdentity,
-    ConnectedAccount, ImageSrc, PortalState, RawSignInTarget, SignInBrowser, SignInBrowserHook,
-    SignInEndHook, SignInRoutes, CLERK_STORES_MOUNT, SIGN_IN_MOUNT,
+    carries_page_cookie, clerk_store_router, clerk_store_routes, mint_for_external_user,
+    opens_kept_answer, portal_identity_from_headers, portal_spa_router, portal_spa_routes,
+    redeem_lose_next_responses, sign_in_visit, CardIdentity, ConnectedAccount, ImageSrc,
+    PortalState, RawSignInTarget, SignInAdmission, SignInBrowser, SignInBrowserHook, SignInEndHook,
+    SignInRoutes, SignInVisit, CLERK_STORES_MOUNT, SIGN_IN_MOUNT,
 };
 pub use registry::{IntegrationRegistry, MAX_REGISTERED_INTEGRATIONS};
 pub use tickets::{
