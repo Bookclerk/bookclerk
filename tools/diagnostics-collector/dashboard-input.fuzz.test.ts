@@ -1254,18 +1254,40 @@ function expectedDuplicate(
       const before = parts[i - 1] ?? "";
       if (/[a-z0-9_]$/.test(before)) continue;
       let rest = parts[i] ?? "";
-      const prefix = [`https://github.com/${self}/issues/`, `${self}#`, "#"].find((p) =>
-        rest.startsWith(p),
-      );
-      if (prefix === undefined) continue;
-      rest = rest.slice(prefix.length);
-      let digits = "";
-      while (rest[digits.length] !== undefined && "0123456789".includes(rest[digits.length] ?? ""))
-        digits += rest[digits.length];
-      const next = rest[digits.length] ?? " ";
-      if (digits === "" || digits.startsWith("0") || digits.length > 9 || /[a-z_]/.test(next))
-        continue;
-      found.add(digits);
+      for (;;) {
+        // The repository before "#" or in the address; none means this one.
+        const slug = "abcdefghijklmnopqrstuvwxyz0123456789_.-";
+        const address = "https://github.com/";
+        const full = rest.startsWith(address);
+        const from = full ? address.length : 0;
+        const end = rest.indexOf(full ? "/issues/" : "#", from);
+        if (end < 0) break;
+        const where = rest.slice(from, end);
+        const names = where.split("/");
+        const named =
+          names.length === 2 &&
+          names.every((n) => n !== "" && [...n].every((c) => slug.includes(c)));
+        if (!named && (full || where !== "")) break;
+        rest = rest.slice(end + (full ? "/issues/".length : 1));
+        let digits = "";
+        while (rest !== "" && "0123456789".includes(rest.charAt(0))) {
+          digits += rest.charAt(0);
+          rest = rest.slice(1);
+        }
+        if (digits === "" || digits.startsWith("0") || digits.length > 9 || /^[a-z_]/.test(rest))
+          break;
+        if (where === "" || where === self) found.add(digits);
+        let separators = 0;
+        for (rest = rest.trimStart(); ; rest = rest.trimStart(), separators++) {
+          const word = ["or", "and"].find(
+            (w) => rest.startsWith(w) && !/[a-z0-9_]/.test(rest.charAt(w.length)),
+          );
+          if (word !== undefined) rest = rest.slice(word.length);
+          else if (rest !== "" && ",/&".includes(rest.charAt(0))) rest = rest.slice(1);
+          else break;
+        }
+        if (separators === 0) break;
+      }
     }
     if (found.size === 1) answer = Number([...found][0]);
   }
@@ -1376,6 +1398,8 @@ const PR_FRAGMENTS = [
   "\\n",
   "\\n> ",
   "#1616",
+  " or #9",
+  ", and #9",
   '"OPEN"',
   '"CLOSED"',
   '"MERGED"',
@@ -1446,6 +1470,8 @@ describe("pull request decoding", () => {
         [27, null], // closed for another reason
         [28, 1616], // the closer's newest naming comment
         [29, null], // a comment naming another repository's issue
+        [30, null], // a list of two
+        [31, 1616], // one named, others only mentioned
       ],
     );
   });

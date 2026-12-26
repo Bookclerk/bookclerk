@@ -1385,7 +1385,7 @@ Every 30 minutes a cron syncs the issues:
    duplicates. That is GitHub's own duplicate link when there is one.
    Otherwise it is the issue named by "duplicate of #n" in the newest such
    comment by whoever closed it (among the last 20 comments; a comment
-   naming two issues counts for neither).
+   that says it of two issues counts for neither).
 
 A run covers up to 100 issues: changed issues first, then the rest in
 turn, least recently checked first, so every issue is rechecked. An issue

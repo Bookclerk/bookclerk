@@ -1417,13 +1417,19 @@ const PR_FIELDS = "number title state mergedAt mergeCommit { oid } repository { 
 /** Longest comment read for the issue a closed one duplicates, in UTF-16 units. */
 const MAX_DUPLICATE_COMMENT_CHARS = 65_536;
 
+/** The words before the issue a comment names as the duplicated one. */
+const DUPLICATE_OF = /\bduplicate of /gi;
+
 /**
- * "duplicate of" followed by an issue: `#n`, `owner/name#n` or the issue's
+ * An issue at the start of a text: `#n`, `owner/name#n` or the issue's
  * address on github.com. Groups: the address's repository, the short form's
  * repository, the number.
  */
-const DUPLICATE_OF =
-  /\bduplicate of (?:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/|([\w.-]+\/[\w.-]+)?#)([1-9]\d{0,8})(?!\w)/gi;
+const ISSUE_REFERENCE =
+  /^(?:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/|([\w.-]+\/[\w.-]+)?#)([1-9]\d{0,8})(?!\w)/i;
+
+/** What joins one issue of a list to the next: a comma, slash, `&`, "or" or "and". */
+const LIST_SEPARATOR = /^\s*(?:(?:,|\/|&|or\b|and\b)\s*)+/i;
 
 /**
  * The issue a comment names as the one its own issue duplicates. Quoted
@@ -1441,9 +1447,17 @@ function duplicateNamedIn(body: string, repository: string): number | null {
     .filter((line) => !line.trimStart().startsWith(">"))
     .join("\n");
   const named = new Set<number>();
-  for (const [, address, short, number] of own.matchAll(DUPLICATE_OF)) {
-    const where = address ?? short ?? repository;
-    if (where.toLowerCase() === repository.toLowerCase()) named.add(Number(number));
+  for (const words of own.matchAll(DUPLICATE_OF)) {
+    let rest = own.slice(words.index + words[0].length);
+    // "#1 or #2" names both, so a list is read to its end.
+    for (let ref = ISSUE_REFERENCE.exec(rest); ref; ref = ISSUE_REFERENCE.exec(rest)) {
+      const where = ref[1] ?? ref[2] ?? repository;
+      if (where.toLowerCase() === repository.toLowerCase()) named.add(Number(ref[3]));
+      rest = rest.slice(ref[0].length);
+      const separator = LIST_SEPARATOR.exec(rest);
+      if (!separator) break;
+      rest = rest.slice(separator[0].length);
+    }
   }
   const [only] = named;
   return named.size === 1 && only !== undefined ? only : null;
