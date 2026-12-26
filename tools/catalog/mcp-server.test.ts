@@ -5,6 +5,7 @@ import { describe, it } from "vitest";
 
 import { compareBytes, indexKey, indexShard, INDEX_SHARDS, normalize } from "./identifiers.ts";
 import { formatId } from "./ids.ts";
+import { librivoxEditionId } from "./librivox-records.ts";
 import { MCP_ERRORS, MCP_VERSION, META_SERVER } from "./mcp-request.ts";
 import { answerMcp, SERVER_INFO, type McpContext } from "./mcp-server.ts";
 import { TOOLS } from "./mcp-tools.ts";
@@ -157,6 +158,42 @@ describe("MCP answers", () => {
         editions: [formatId({ kind: "edition", bytes: edition })],
       },
     ]);
+  });
+
+  it("finds a LibriVox recording by its number, in LibriVox's own files", async () => {
+    const recording = (await librivoxEditionId("47")).bytes;
+    const [file] = nameFiles(
+      buildNameRun([
+        {
+          key: recordKey(recording),
+          name: '{"title":"Plato"}',
+          kind: RECORD_KINDS.librivoxEdition,
+          cid: recording,
+        },
+      ]),
+      1000,
+      undefined,
+      RECORD_LAYOUT,
+    );
+    assert.ok(file !== undefined);
+    const path = "librivox/g/0.parquet";
+    files.set(path, file.bytes);
+    const context: McpContext = {
+      ...ctx,
+      layers: [[{ path, first: file.first, size: file.bytes.length }]],
+    };
+    const found = async (args: Record<string, unknown>, from = context): Promise<string[]> => {
+      const got = await call("lookup_identifier", { scheme: "librivox", ...args }, from);
+      const records = (got.structuredContent?.["records"] ?? []) as { id: string }[];
+      return records.map((r) => r.id);
+    };
+    assert.deepEqual(await found({ value: "47" }), [
+      formatId({ kind: "edition", bytes: recording }),
+    ]);
+    assert.deepEqual(await found({ value: "48" }), []);
+    assert.deepEqual(await found({ value: "47", level: "work" }), []);
+    // Without LibriVox's files there is no such record.
+    assert.deepEqual(await found({ value: "47" }, ctx), []);
   });
 
   it("searches names and reads records by id", async () => {

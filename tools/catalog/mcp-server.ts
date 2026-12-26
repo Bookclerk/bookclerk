@@ -5,6 +5,7 @@
 
 import { compareBytes, indexKey, levelOf, rowCode } from "./identifiers.ts";
 import { formatId, type CatalogId } from "./ids.ts";
+import { librivoxEditionId } from "./librivox-records.ts";
 import { MCP_ERRORS, MCP_VERSION, META_SERVER, type McpError, type McpId } from "./mcp-request.ts";
 import { checkToolCall, TOOLS, type ToolCall } from "./mcp-tools.ts";
 import { NAME_KINDS } from "./names.ts";
@@ -134,6 +135,9 @@ async function runTool(
         .flat()
         .filter((r) => compareBytes(r.key, key) === 0 && r.scheme === code)
         .map((r): CatalogId => ({ kind, bytes: r.cid }));
+      // LibriVox's own recordings have no index row: their ids come from the number.
+      if (call.identifier.scheme === "librivox" && kind === "edition")
+        ids.push(await librivoxEditionId(call.identifier.value));
       const read =
         ids.length === 0 ? { records: [], incomplete: [] } : await recordsFor(ids, ctx, manifest);
       return { identifier: call.identifier, ...read };

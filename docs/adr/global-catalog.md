@@ -908,6 +908,12 @@ A recording's edition record holds the fields every edition's does and:
 - `readFrom`, the Project Gutenberg text it was read from. It is not one
   of the edition's `identifiers`, since the number names the ebook.
 
+A recording's id is derived from its LibriVox number
+(`bookclerk-catalog:librivox:47`), as imported records derive theirs, so
+the pack writes no index rows. `lookup_identifier` adds that id when asked
+for a `librivox` number, and a REST client derives it and asks for the
+record.
+
 Its chapters are an entry of their own, `{"chapters": [[start, title],
 …], "seconds"}`, with each start the sum of the lengths before it. When a
 section has no length, or the lengths together differ from the

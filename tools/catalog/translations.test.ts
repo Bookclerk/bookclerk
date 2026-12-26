@@ -216,6 +216,15 @@ describe("translation doubts", () => {
 });
 
 describe("translation links", () => {
+  it("names the works and originals whose records it needs", async () => {
+    const claim = translationClaim(edition, linked);
+    assert.ok(claim !== undefined);
+    const all = new Translations();
+    all.add(claim, [await work(2)]);
+    assert.deepEqual(all.works(), new Set([recordKey(await work(2))]));
+    assert.deepEqual(await all.originals(), new Set([recordKey(await work(1))]));
+  });
+
   it("links a work to its original once, by the item with the smallest number", async () => {
     const links = await settle([
       [2, 1, 1000],
