@@ -445,7 +445,10 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
         known = mergePrices(known, answer);
         setHints(known.hints);
         const wait = answer.incomplete ? PRICE_RETRY_DELAYS_MS[attempt] : undefined;
-        if (wait !== undefined) retry = setTimeout(() => void ask(attempt + 1), wait);
+        if (wait !== undefined) {
+          retry = setTimeout(() => void ask(attempt + 1), wait);
+          return;
+        }
       } catch {
         // The prices the page shows stand.
       }

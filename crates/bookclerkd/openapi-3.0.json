@@ -98082,7 +98082,7 @@
           },
           "incomplete": {
             "type": "boolean",
-            "description": "True when a store in `unanswered` has not answered yet, or when the\nhints could not be checked against the card's recording in time: the\nhints here are good to show, but a cheaper one may be missing, so a\nclient asks again shortly, which asks only the stores still missing.\nOmitted (false) for a finished lookup.",
+            "description": "True when a store in `unanswered` has not answered yet, or when the\nhints could not be checked against the card's recording in time: the\nhints here are good to show, but a cheaper one may be missing, so a\nclient asks again shortly, which asks only the stores still missing.\nWhen `unanswered` is empty it was the check that did not finish, and\na hint here may name another recording of the book.\nOmitted (false) for a finished lookup.",
             "example": false
           },
           "unanswered": {

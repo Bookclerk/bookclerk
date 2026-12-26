@@ -3896,6 +3896,11 @@ of its own time budget does so for titles it never tried) has not answered,
 and nothing is kept for it. The reply then carries the prices of the other
 stores, `incomplete: true` and the missing stores' ids in `unanswered`.
 
+An offer from a title search counts only when the listing pool places it in
+the card's recording. When the pool doesn't hold the card's own edition yet,
+the offer is left out and the answer isn't kept. If another store's records
+then add that edition, the store is asked once more.
+
 The page shows what it has and asks again after 2, 5, 10 and 20 seconds, which
 asks only the stores still missing. It joins each reply store by store: a
 store that answered replaces what the card knew of it, and one that has not

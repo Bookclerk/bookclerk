@@ -663,8 +663,8 @@ export function cheapestHint(hints: readonly PurchaseHint[]): PurchaseHint | nul
 export function mergePrices(prev: PriceAnswer, next: LookupAnswer): PriceAnswer {
   const answered = new Map(next.hints.map((hint) => [hint.source.toLowerCase(), hint]));
   const silent = next.unanswered?.map((store) => store.toLowerCase());
-  // An unfinished answer that names no store leaves every one open.
-  const open = (store: string) => (silent ? silent.includes(store) : next.incomplete === true);
+  // An unfinished answer that names no store has every store's answer.
+  const open = (store: string) => silent?.includes(store) === true;
   const kept = prev.hints.filter((hint) => {
     const store = hint.source.toLowerCase();
     const instead = answered.get(store);

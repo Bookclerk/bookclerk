@@ -341,15 +341,16 @@ describe("the price table", () => {
   it("keeps prices an unfinished answer lacks, and takes a finished one", () => {
     const shown = { hints: [hint("chirp", 399)], best: hint("chirp", 399) };
     const links = { hints: [hint("libro", null)], best: hint("libro", null) };
-    // The answer names no store, so any may still be missing.
-    const late = { incomplete: true };
-    expect(mergePrices(shown, { ...links, ...late })).toEqual({
+    const late = { incomplete: true, unanswered: ["chirp", "libro"] };
+    expect(mergePrices(shown, { ...links, ...late })).toMatchObject({
       hints: [hint("chirp", 399), hint("libro", null)],
       best: hint("chirp", 399),
     });
     expect(mergePrices(shown, links)).toEqual(links);
     expect(mergePrices(links, { ...shown, ...late }).best).toEqual(hint("chirp", 399));
-    expect(mergePrices(links, { hints: [], best: null, ...late })).toEqual(links);
+    expect(mergePrices(links, { hints: [], best: null, ...late })).toMatchObject(links);
+    // Every store answered; only the server's own check is unfinished.
+    expect(mergePrices(shown, { ...links, incomplete: true })).toEqual(links);
   });
 
   it("takes the cheaper offer of a store that answered late", () => {
@@ -421,7 +422,12 @@ describe("the price table", () => {
       mergePrices(shown, { ...late, unanswered: undefined, incomplete: false }).member_stores,
     ).toEqual(["chirp"]);
     // An answer with the store that names no account there ends it.
-    const left = mergePrices(shown, { hints: [hint("libro", null)], best: null, incomplete: true });
+    const left = mergePrices(shown, {
+      hints: [hint("libro", null)],
+      best: null,
+      incomplete: true,
+      unanswered: ["libro"],
+    });
     expect(storePrice(POOL[0]!, "libro", { ...left, loading: false })).toMatchObject({
       label: "$20.00",
     });
@@ -436,6 +442,7 @@ describe("the price table", () => {
       hints: [hint("libro", 2000)],
       best: hint("libro", 2000),
       incomplete: true,
+      unanswered: ["chirp"],
     });
     expect(unlinked.best?.source).toBe("chirp");
   });

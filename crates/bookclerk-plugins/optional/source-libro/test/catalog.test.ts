@@ -471,6 +471,7 @@ test("a lookup Libro.fm did not answer is not finished, a miss is", async () => 
   assert.deepEqual(await purchaseAnswer(BASE, hint({ title: "Dune" })), unanswered);
   const byIsbn = hint({ isbn: "9781427201447", lookup: "isbn" });
   assert.deepEqual(await purchaseAnswer(BASE, byIsbn), unanswered);
+  fake?.restore();
   serve({ anySearch: page([]) });
   const miss = await purchaseAnswer(BASE, byIsbn);
   assert.deepEqual([miss.hint, miss.incomplete], [null, undefined]);

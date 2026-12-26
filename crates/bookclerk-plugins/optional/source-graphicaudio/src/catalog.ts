@@ -903,7 +903,8 @@ export class Catalog {
    *
    * The listing check needs the first page of answers, since a later page
    * of a real search may hold none of the query's words either. The shorter
-   * forms are asked together, so a query costs at most two waits.
+   * forms are asked together, and the first of them in order to answer ends
+   * the wait, so a query costs at most two.
    *
    * @param words - The query's words.
    * @param judged - Whether an answer that looks like the listing is
@@ -926,14 +927,20 @@ export class Catalog {
       if (tellingWords(sent).length === 0) break;
       shorter.push(sent);
     }
-    const answers = await Promise.allSettled(shorter.map(ask));
-    const failures = answers.flatMap((a) => (a.status === "rejected" ? [a.reason as unknown] : []));
-    // "Slow down" reaches the host whatever else was found.
-    const limited = failures.find(isRateLimited);
-    if (limited !== undefined) throw limited;
-    for (const answer of answers) {
-      if (answer.status === "rejected") throw answer.reason;
-      if (answer.value !== undefined) return answer.value;
+    let limited: unknown;
+    const asked = shorter.map((sent) => {
+      const answer = ask(sent);
+      // A form no longer waited for may still fail.
+      answer.catch((err: unknown) => {
+        if (isRateLimited(err)) limited ??= err;
+      });
+      return answer;
+    });
+    for (const answer of asked) {
+      const settled = await answer;
+      // "Slow down" reaches the host whatever else was found.
+      if (limited !== undefined) throw limited;
+      if (settled !== undefined) return settled;
     }
     return undefined;
   }
@@ -979,12 +986,13 @@ export class Catalog {
     );
     // A search the store answers with a series page has no later pages: it
     // sends the same one again, whose products the first page already gave.
+    // A page that only overlaps the first (the store added a book since)
+    // stays whole, since the host reads a short page as the last one.
     const given = new Set(first.products.map((p) => p.productId));
     const products = pages.flatMap(({ page, products: found }) => {
+      if (page > 1 && found.every((p) => given.has(p.productId))) return [];
       const before = (page - 1) * size;
-      return found
-        .slice(Math.max(0, start - before), Math.max(0, end - before))
-        .filter((p) => page === 1 || !given.has(p.productId));
+      return found.slice(Math.max(0, start - before), Math.max(0, end - before));
     });
     const hits = products
       .filter((p) => trim(p.productId) !== "")

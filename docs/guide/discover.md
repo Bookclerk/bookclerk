@@ -120,8 +120,8 @@ the books you don't have cost together from the cheapest store for each, in
 the currency most of them are sold in (a book with no price in that currency
 is counted apart).
 
-A book you don't have shows the lowest price of all your stores. The page
-asks them as you scroll, so a price can drop a moment after the book appears.
+A book you don't have shows the lowest price found. The page asks all your
+stores as you scroll, so a price can drop a moment after the book appears.
 
 An author's page names the narrators who read them, then shows their series
 as tiles, with how many of each you have. Under those are their books: yours

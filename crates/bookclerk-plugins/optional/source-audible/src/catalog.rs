@@ -7,8 +7,8 @@ use bookclerk_audible_catalog::{
     is_valid_asin, normalize_region, public_http_client, region_tld, search_catalog_by_genre_name,
     search_catalog_by_narrator, search_catalog_by_series_asin, search_catalog_products,
     search_catalog_products_paged, search_catalog_products_paged_at, search_catalog_storefront,
-    search_category_bestsellers_at, search_similar_products, CatalogProduct, ContributorProfile,
-    GenreRung,
+    search_category_bestsellers_at, search_similar_products, CatalogError, CatalogProduct,
+    ContributorProfile, GenreRung,
 };
 use bookclerk_plugin_sdk::{GenreLabel, GenreLabelPiece};
 use bookclerk_storefront::records::{self, CreditRole, IdentifierScheme};
@@ -665,7 +665,7 @@ pub async fn purchase_hint(
 pub async fn purchase_answer(
     opts: &PurchaseHintOpts,
 ) -> bookclerk_storefront::Result<PricedAnswer> {
-    let found = find_listings(opts).await;
+    let found = find_listings(opts).await?;
     Ok(price_found(vec![found], std::slice::from_ref(opts))
         .await?
         .into_iter()
@@ -718,7 +718,7 @@ fn asin_hint(asin: &str, title: Option<&str>, region: &str) -> SourcePurchaseHin
 ///
 /// Searches fail soft: when nothing was found and a search failed, the
 /// answer is marked incomplete rather than taken for "not sold here".
-async fn find_listings(opts: &PurchaseHintOpts) -> Found {
+async fn find_listings(opts: &PurchaseHintOpts) -> bookclerk_storefront::Result<Found> {
     let region = normalize_region(&opts.region);
     let title = opts
         .title
@@ -726,11 +726,11 @@ async fn find_listings(opts: &PurchaseHintOpts) -> Found {
         .map(str::trim)
         .filter(|s| !s.is_empty());
     if let Some(asin) = known_asin(opts) {
-        return Found {
+        return Ok(Found {
             hint: Some(asin_hint(&asin, title, &region)),
             records: Vec::new(),
             incomplete: false,
-        };
+        });
     }
     let author = opts
         .authors
@@ -743,13 +743,14 @@ async fn find_listings(opts: &PurchaseHintOpts) -> Found {
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let Ok(http) = public_http_client() else {
-        return Found::untried();
+        return Ok(Found::untried());
     };
     let mut products = Vec::new();
     let mut failed = false;
     if let Some(t) = title {
         match search_catalog_products(&http, &region, t, author, None).await {
             Ok(found) => products = found,
+            Err(err @ CatalogError::RateLimited(_)) => return Err(catalog_error(err)),
             Err(err) => {
                 failed = true;
                 tracing::debug!(error = %err, "audible catalog title search failed");
@@ -760,6 +761,7 @@ async fn find_listings(opts: &PurchaseHintOpts) -> Found {
         if let Some(isbn) = isbn {
             match search_catalog_products(&http, &region, "", None, Some(isbn)).await {
                 Ok(found) => products = found,
+                Err(err @ CatalogError::RateLimited(_)) => return Err(catalog_error(err)),
                 Err(err) => {
                     failed = true;
                     tracing::debug!(error = %err, "audible isbn keyword search failed");
@@ -768,13 +770,13 @@ async fn find_listings(opts: &PurchaseHintOpts) -> Found {
         }
     }
     let records = listing_records(products);
-    Found {
+    Ok(Found {
         hint: records
             .first()
             .map(|first| asin_hint(&first.product_id, title, &region)),
         incomplete: failed && records.is_empty(),
         records,
-    }
+    })
 }
 
 /// The search's products as records, best first: at most
@@ -963,7 +965,7 @@ async fn purchase_answers_within(
     opts: &[PurchaseHintOpts],
     budget: std::time::Duration,
 ) -> bookclerk_storefront::Result<Vec<PricedAnswer>> {
-    use futures::stream::StreamExt;
+    use futures::stream::{StreamExt, TryStreamExt};
 
     let deadline = tokio::time::Instant::now() + budget;
     let found: Vec<Found> = futures::stream::iter(opts)
@@ -973,15 +975,15 @@ async fn purchase_answers_within(
                 return find_listings(query).await;
             }
             if tokio::time::Instant::now() >= deadline {
-                return Found::untried();
+                return Ok(Found::untried());
             }
             tokio::time::timeout_at(deadline, find_listings(query))
                 .await
-                .unwrap_or_else(|_| Found::untried())
+                .unwrap_or_else(|_| Ok(Found::untried()))
         })
         .buffered(SEARCH_CONCURRENCY)
-        .collect()
-        .await;
+        .try_collect()
+        .await?;
     price_found(found, opts).await
 }
 
@@ -1069,13 +1071,13 @@ fn page_window(total: usize, page: u32, limit: u32) -> (std::ops::Range<usize>, 
 
 /// A public catalog failure as a store error: a 429 stays a rate limit,
 /// with the wait Audible sent, so a caller listing many ids stops.
-fn catalog_error(err: bookclerk_audible_catalog::CatalogError) -> SourceError {
+fn catalog_error(err: CatalogError) -> SourceError {
     match err {
-        bookclerk_audible_catalog::CatalogError::RateLimited(retry_after) => {
+        CatalogError::RateLimited(retry_after) => {
             SourceError::from_rate_limit(429, retry_after.as_deref())
                 .unwrap_or(SourceError::RateLimited(None))
         }
-        bookclerk_audible_catalog::CatalogError::Http(message) => {
+        CatalogError::Http(message) => {
             SourceError::Api(format!("Audible catalog error: {message}"))
         }
     }

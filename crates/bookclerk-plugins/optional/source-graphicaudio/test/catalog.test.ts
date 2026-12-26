@@ -294,6 +294,29 @@ test("the shorter forms of a query are asked for together", async () => {
   assert.equal(fake.seen.length, 3);
 });
 
+test("a longer form that answers does not wait for a shorter one", async () => {
+  let release: (() => void) | undefined;
+  const stalled = new Promise<void>((resolve) => (release = resolve));
+  fake = installFake(async (seen) => {
+    const q = seen.query.get("q");
+    if (q === "Mistborn") await stalled;
+    return html(grid(q === "Mistborn Brandon" ? ["Mistborn 1 of 3"] : LISTING));
+  });
+  const hits = await new Catalog(STORE).search(search("Mistborn Brandon Sanderson"));
+  assert.equal(hits.length, 1);
+  release?.();
+});
+
+test("a page that overlaps the first one stays whole", async () => {
+  // The store put a book in front after page one was kept.
+  fake = installFake((seen) =>
+    html(seen.query.get("p") === null ? fullPage(1, 150) : fullPage(50, 150)),
+  );
+  const catalog = new Catalog(STORE);
+  assert.equal((await catalog.search(search("Mistborn", { limit: 32 }))).length, 32);
+  assert.equal((await catalog.search(search("Mistborn", { limit: 32, page: 2 }))).length, 32);
+});
+
 test("a search page is read again once it is old", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
   fake = searches({ Mistborn: ["Mistborn 1 of 3"] });
