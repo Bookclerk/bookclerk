@@ -491,7 +491,12 @@ async fn login_integration(
             attempt.settle(outcome).await;
             // What the integration's system answered can name internal hosts
             // and is for the operator, not for whoever tries to sign in.
-            warn!(provider = %body.provider, error = %err, "integration sign-in failed");
+            let mut detail = err.to_string();
+            // `hold_secret` leaves short values alone.
+            if !body.password.is_empty() {
+                detail = detail.replace(&body.password, bookclerk_config::REDACTED);
+            }
+            warn!(provider = %body.provider, error = %detail, "integration sign-in failed");
             return Err(match outcome {
                 AttemptOutcome::Refused => PortalError::bad(
                     "The sign-in was refused. Check the username and password, and try again.",

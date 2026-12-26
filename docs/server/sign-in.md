@@ -131,7 +131,7 @@ the password.
 | Count | Covers | Lockout |
 | --- | --- | --- |
 | Per client | Every attempt from one address: passwords, authenticator codes, passkeys, integration sign-ins. Password-reset links, claim tickets and player passwords each have a count of their own. So does asking for a reset link, where every valid request counts | `login_lockout_secs` (60 seconds) after `login_max_failures` (5) misses within `login_lockout_secs` |
-| Per account | Every attempt at one account, from any address, apart for its password by login name, its password by email address, its authenticator code and the authenticator code entered to finish a password reset | The same at first. It doubles each time another `login_max_failures` misses are reached, up to an hour (or `login_lockout_secs`, if that is longer) |
+| Per account | Every attempt at one account, from any address, apart for its password by login name, its password by email address, its authenticator code and the authenticator code entered to finish a password reset | The same at first, but the misses can be up to 24 hours apart. It doubles each time another `login_max_failures` misses are reached, up to an hour (or `login_lockout_secs`, if that is longer) |
 
 - **A client** is an IPv4 address, or the `/64` network of an IPv6 address.
   Behind a proxy, list it in `daemon.trusted_proxies` (see
@@ -140,15 +140,17 @@ the password.
   succeeds, or after 24 hours without a miss once its lockout is over. A
   password or code that is right on one of your own devices (below) clears
   that device's count, not the one strangers share. A passkey sign-in clears
-  neither. A client's own sign-in does
-  not clear the misses it made against other accounts; those end with the
-  lockout time. Setting a new password for the account, by an administrator
-  or from a reset link, also ends its lockouts and forgets the devices
-  below until they next sign in.
+  neither. A client's own sign-in does not clear the misses it made against
+  other accounts; those end with the lockout time. The operator token is the
+  exception: signing in with it, while the library has no active Owner,
+  clears the client's whole count. Setting a new password for the account,
+  by an administrator or from a reset link, also ends its lockouts and
+  forgets the devices below until they next sign in.
 - **Your own devices keep working.** A client that completed a sign-in to
   the account in the last 30 days has a count of its own, so strangers who
   guess at your account do not lock you out there. Each account remembers
-  its 32 most recent clients.
+  its 32 most recent clients. Someone who shares your address, such as a
+  household behind one router, shares that count.
 - **Other ways in.** Passkeys, single sign-on and a password-reset link
   still work while an account's password is locked. A passkey is refused
   from an address that is itself locked, until that lockout ends.

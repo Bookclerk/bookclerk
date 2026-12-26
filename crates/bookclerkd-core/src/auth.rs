@@ -106,6 +106,9 @@ struct LoginThrottleBucket {
     window_start: Instant,
     /// When set, further logins from this client are refused until this instant.
     locked_until: Option<Instant>,
+    /// The failures that locked it. A reload can change the cap while an
+    /// older request still holds an attempt.
+    lockout_cap: u32,
 }
 
 /// An attempt [`OperatorAuthState::begin_login_attempt`] let through. It is
@@ -251,6 +254,7 @@ impl OperatorAuthState {
                 failures: 0,
                 window_start: now,
                 locked_until: None,
+                lockout_cap: self.login_max_failures,
             });
         if bucket.window_start.elapsed() >= self.login_window {
             bucket.run = CountRun::next();
@@ -262,6 +266,7 @@ impl OperatorAuthState {
         let lockout = (bucket.failures >= self.login_max_failures).then_some(self.login_lockout);
         if let Some(lockout) = lockout {
             bucket.locked_until = Some(now + lockout);
+            bucket.lockout_cap = self.login_max_failures;
         }
         ClientAttempt {
             key: key.to_string(),
@@ -307,7 +312,7 @@ impl OperatorAuthState {
             return;
         };
         bucket.failures = bucket.failures.saturating_sub(1);
-        if bucket.failures < self.login_max_failures {
+        if bucket.failures < bucket.lockout_cap {
             bucket.locked_until = None;
         }
         if bucket.failures == 0 {
@@ -2392,6 +2397,22 @@ tokio::task_local! {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// An attempt from before a reload that raised the cap lifts a lockout
+    /// that needed it, by the cap the lockout started at.
+    #[tokio::test]
+    async fn a_withdrawal_goes_by_the_cap_that_locked() {
+        let old = OperatorAuthState::new(String::new(), 1, true, 3, 60);
+        let mut new = OperatorAuthState::new(String::new(), 1, true, 5, 60);
+        new.login_attempts = old.login_attempts.clone();
+        let attempt = old.begin_login_attempt("client").await.expect("admitted");
+        for _ in 0..4 {
+            let _ = new.record_login_failure("client").await;
+        }
+        assert!(new.login_throttle_check("client").await.is_some());
+        old.withdraw_login_attempt(&attempt).await;
+        assert!(new.login_throttle_check("client").await.is_none());
+    }
 
     /// A confirmation given up on while it waits for either lock leaves the
     /// authenticator code usable and the count as it was.

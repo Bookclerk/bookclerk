@@ -424,6 +424,27 @@ pub(crate) async fn post_login(
 ) -> Result<Response, PlayerError> {
     let bytes = read_body(body, MAX_LOGIN_BODY_BYTES).await?;
     let request = parse_login_request(&bytes).map_err(|_| PlayerError::bad_request())?;
+    // An app that hangs up must not leave its attempt counted unchecked.
+    let work = async move {
+        login_throttled(&state, &client, &headers, &request)
+            .await
+            .into_response()
+    };
+    Ok(bookclerkd_core::api::finish(work).await)
+}
+
+/// [`post_login`] once the request is read: counts the attempt for the
+/// client and settles it.
+///
+/// # Errors
+///
+/// What [`login_counted`] refuses with; a locked client is answered 429.
+async fn login_throttled(
+    state: &AppState,
+    client: &str,
+    headers: &HeaderMap,
+    request: &LoginRequest,
+) -> PlayerResult<Response> {
     // Counted apart from the client's other sign-ins: an app that keeps
     // trying a removed password must not lock its patron out of the web app.
     let auth = state.auth_snapshot().await;
@@ -439,7 +460,7 @@ pub(crate) async fn post_login(
             return Ok(res);
         }
     };
-    let result = login_counted(&state, &headers, &request).await;
+    let result = login_counted(state, headers, request).await;
     if !matches!(&result, Err(err) if err.status() == StatusCode::UNAUTHORIZED) {
         auth.withdraw_login_attempt(&attempt).await;
     }

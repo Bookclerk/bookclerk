@@ -14,7 +14,8 @@ use crate::auth::tests::{phase2_harness, phase2_owner_password, portal_cookie_fo
 /// Failures the harness allows before a lockout.
 const CAP: usize = 5;
 
-/// One answer: its status, `Retry-After` in seconds, and JSON body.
+/// One answer: its status, `Retry-After` in seconds, and JSON body (a body
+/// that is not JSON as one string).
 struct Answer {
     status: StatusCode,
     retry_after: Option<u64>,
@@ -42,7 +43,8 @@ async fn send(app: &axum::Router, peer: &str, mut request: Request<Body>) -> Ans
     Answer {
         status,
         retry_after,
-        json: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        json: serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| String::from_utf8_lossy(&bytes).into()),
     }
 }
 

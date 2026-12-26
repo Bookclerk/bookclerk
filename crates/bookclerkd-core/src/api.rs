@@ -310,11 +310,32 @@ pub async fn finish_sign_ins(req: Request, next: Next) -> Response {
         }
     };
     let req = Request::from_parts(parts, axum::body::Body::from(body));
-    match bookclerk_config::task::spawn(next.run(req)).await {
+    finish(next.run(req)).await
+}
+
+/// Runs `work` to its end even when the caller stops waiting for it.
+///
+/// # Arguments
+///
+/// * `work` - What must not stop half way, such as checking a counted
+///   attempt. Its waits need limits of their own.
+///
+/// # Returns
+///
+/// The answer of `work`, or 503 while the runtime shuts down.
+///
+/// # Panics
+///
+/// Panics when `work` did.
+#[doc(hidden)]
+pub async fn finish<F>(work: F) -> Response
+where
+    F: std::future::Future<Output = Response> + Send + 'static,
+{
+    match bookclerk_config::task::spawn(work).await {
         Ok(res) => res,
         Err(err) => match err.try_into_panic() {
             Ok(panic) => std::panic::resume_unwind(panic),
-            // The runtime is shutting down.
             Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         },
     }
@@ -323,7 +344,9 @@ pub async fn finish_sign_ins(req: Request, next: Next) -> Response {
 /// Whether [`finish_sign_ins`] covers a request: those whose handler holds
 /// a counted attempt while it checks a credential. Requests of someone who
 /// is signed in are not among them: a change they gave up on, such as a new
-/// set of recovery codes, must not be made without an answer.
+/// set of recovery codes, must not be made without an answer. Neither is
+/// the player sign-in, which reads its own, smaller body and then uses
+/// [`finish`].
 #[doc(hidden)]
 pub fn signs_in(method: &axum::http::Method, path: &str) -> bool {
     *method == axum::http::Method::POST
@@ -336,7 +359,6 @@ pub fn signs_in(method: &axum::http::Method, path: &str) -> bool {
                 | "/api/auth/password-reset/finish"
                 | "/api/portal/redeem"
                 | "/api/portal/login/integration"
-                | "/player/login"
         )
 }
 
