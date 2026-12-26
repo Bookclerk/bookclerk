@@ -1,0 +1,431 @@
+// One library's connection, a Durable Object named by the library id.
+//
+// The library opened the WebSocket, so it needs no public address. The
+// object hibernates between messages and Cloudflare answers the library's
+// heartbeat without waking it. A question from Discord is stored under a
+// random nonce with the token that answers it, sent down the socket, and
+// forgotten when the library answers or ANSWER_MS has passed.
+
+import { DurableObject } from "cloudflare:workers";
+
+import { editAnswer, postMessage } from "./discord.ts";
+import { allowed, type Env } from "./env.ts";
+import {
+  parseFrame,
+  PING,
+  PONG,
+  PROTOCOL,
+  type Answer,
+  type FromLibrary,
+  type Question,
+  type RequestRefusal,
+  type ToLibrary,
+} from "./frames.ts";
+import { encodeBase64Url, sha256 } from "./library-key.ts";
+import {
+  addedMessage,
+  booksMessage,
+  linkedMessage,
+  message,
+  refusedMessage,
+  TEXT,
+  type Message,
+} from "./render.ts";
+import { Routing } from "./routing.ts";
+
+/** How long a library has to answer a question, in milliseconds. */
+export const ANSWER_MS = 20_000;
+
+/** Most questions waiting for one library. */
+export const MAX_WAITING = 64;
+
+/** Most sockets one library holds: one per node that runs the plugin. */
+export const MAX_SOCKETS = 8;
+
+/** Most notices kept for a library that is offline. */
+export const MAX_NOTICES = 200;
+
+/** Storage key of the library's id. */
+const ID = "id";
+
+/** Storage key prefix of a waiting question. */
+const WAITING = "waiting:";
+
+/** Storage key prefix of a kept notice. */
+const NOTICE = "notice:";
+
+/** Where to put the answer to a question. */
+export interface Asked {
+  /** The Discord application. */
+  readonly application: string;
+  /** The interaction's token, a credential for 15 minutes. */
+  readonly token: string;
+  /** Discord id of the person asking. */
+  readonly user: string;
+  /** The question. */
+  readonly question: Question;
+  /** For a pairing, the channel posts will go to. */
+  readonly channel?: string;
+}
+
+/** A question waiting for its answer. */
+interface Waiting extends Asked {
+  /** When it is given up, Unix milliseconds. */
+  readonly until: number;
+}
+
+/** What became of a question. */
+export type AskResult =
+  /** Sent; the answer will be edited in. */
+  | "sent"
+  /** No socket is open. */
+  | "offline"
+  /** Too many questions are waiting. */
+  | "busy";
+
+/** One library's sockets and waiting questions. */
+export class LibrarySocket extends DurableObject<Env> {
+  /**
+   * Opens the object and sets the heartbeat's automatic answer.
+   *
+   * @param ctx - The object's state.
+   * @param env - Bindings.
+   */
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG));
+  }
+
+  /**
+   * The routing database.
+   *
+   * @returns The database.
+   * @throws {Error} When the binding is missing; the Worker refuses every
+   *   request before it reaches an object then.
+   */
+  #routing(): Routing {
+    if (this.env.ROUTING === undefined) throw new Error("the ROUTING database is not bound");
+    return new Routing(this.env.ROUTING);
+  }
+
+  /**
+   * Takes a WebSocket. Only this Worker can reach the object, and it has
+   * already signed the library in.
+   *
+   * @param request - The upgrade, with the library id as its path.
+   * @returns The upgrade.
+   */
+  override async fetch(request: Request): Promise<Response> {
+    const id = new URL(request.url).pathname.slice(1);
+    await this.ctx.storage.put(ID, id);
+    const open = this.#sockets();
+    // The oldest go first: a node that lost its connection without a close
+    // has already opened a new one.
+    for (const socket of open.slice(0, Math.max(0, open.length + 1 - MAX_SOCKETS)))
+      socket.close(1008, "too many connections");
+    const { 0: client, 1: server } = new WebSocketPair();
+    this.ctx.acceptWebSocket(server);
+    server.serializeAttachment(orderOf(open.at(-1)) + 1);
+    const notices = await this.ctx.storage.list<ToLibrary>({ prefix: NOTICE });
+    for (const notice of notices.values()) server.send(JSON.stringify(notice));
+    for (const key of notices.keys()) await this.ctx.storage.delete(key);
+    return new Response(null, {
+      status: 101,
+      webSocket: client,
+      headers: { "Sec-WebSocket-Protocol": PROTOCOL },
+    });
+  }
+
+  /**
+   * The open sockets, oldest first; the runtime promises no order itself.
+   *
+   * @returns The sockets.
+   */
+  #sockets(): WebSocket[] {
+    return this.ctx
+      .getWebSockets()
+      .filter((socket) => socket.readyState === WebSocket.OPEN)
+      .toSorted((a, b) => orderOf(a) - orderOf(b));
+  }
+
+  /**
+   * Sends a message to the library's newest socket.
+   *
+   * @param frame - The message.
+   * @returns False when no socket is open.
+   */
+  #send(frame: ToLibrary): boolean {
+    const socket = this.#sockets().at(-1);
+    socket?.send(JSON.stringify(frame));
+    return socket !== undefined;
+  }
+
+  /**
+   * Asks the library something for a person on Discord.
+   *
+   * @param asked - The question, and where its answer goes.
+   * @returns Whether it was sent.
+   */
+  async ask(asked: Asked): Promise<AskResult> {
+    const waiting = await this.ctx.storage.list({ prefix: WAITING, limit: MAX_WAITING });
+    if (waiting.size >= MAX_WAITING) return "busy";
+    const nonce = encodeBase64Url(crypto.getRandomValues(new Uint8Array(16)));
+    const until = Date.now() + ANSWER_MS;
+    await this.ctx.storage.put<Waiting>(WAITING + nonce, { ...asked, until });
+    if (!this.#send({ type: "ask", nonce, user: asked.user, question: asked.question })) {
+      await this.ctx.storage.delete(WAITING + nonce);
+      return "offline";
+    }
+    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(until);
+    return "sent";
+  }
+
+  /**
+   * Tells the library that something ended on Discord's side, now or when
+   * it next connects.
+   *
+   * @param id - The library id.
+   * @param notice - What ended.
+   */
+  async tell(
+    id: string,
+    notice: Extract<ToLibrary, { type: "unlinked" | "unpaired" }>,
+  ): Promise<void> {
+    if (this.#send(notice)) return;
+    const kept = await this.ctx.storage.list({ prefix: NOTICE, limit: MAX_NOTICES });
+    // Past the limit the library learns it from its next refused request.
+    if (kept.size >= MAX_NOTICES) return;
+    await this.ctx.storage.put(ID, id);
+    const about = notice.type === "unlinked" ? notice.user : notice.guild;
+    await this.ctx.storage.put(`${NOTICE}${notice.type}:${about}`, notice);
+  }
+
+  /**
+   * Whether the library has a socket open.
+   *
+   * @returns True when it has.
+   */
+  connected(): boolean {
+    return this.#sockets().length > 0;
+  }
+
+  /** Closes every socket and deletes what the object holds. */
+  async remove(): Promise<void> {
+    for (const socket of this.ctx.getWebSockets()) socket.close(1008, "library removed");
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+  }
+
+  /**
+   * A message from the library.
+   *
+   * @param socket - The socket it came on.
+   * @param data - The message.
+   */
+  override async webSocketMessage(socket: WebSocket, data: string | ArrayBuffer): Promise<void> {
+    const id = await this.ctx.storage.get<string>(ID);
+    if (id === undefined) {
+      socket.close(1008, "library removed");
+      return;
+    }
+    if (!(await allowed(this.env.LIMIT_FRAMES, id))) {
+      socket.close(1008, "too many messages");
+      return;
+    }
+    const frame = typeof data === "string" ? parseFrame(data) : undefined;
+    if (frame === undefined) {
+      reply(socket, { type: "unreadable" });
+      return;
+    }
+    switch (frame.type) {
+      case "hello":
+        await this.#routing().rename(id, frame.name);
+        return;
+      case "answer": {
+        const key = WAITING + frame.nonce;
+        const waiting = await this.ctx.storage.get<Waiting>(key);
+        // Deleting decides who settles it, this answer or the alarm.
+        if (waiting === undefined || !(await this.ctx.storage.delete(key))) {
+          reply(socket, { type: "late", nonce: frame.nonce });
+          return;
+        }
+        await this.#settle(id, waiting, frame.answer);
+        await this.#rearm();
+        return;
+      }
+      case "code":
+        settleRequest(
+          socket,
+          frame.id,
+          (await this.#routing().addCode(id, frame.kind, frame.hash)) ? undefined : "code",
+        );
+        return;
+      case "unlink":
+        await this.#routing().unlink(frame.user, id);
+        settleRequest(socket, frame.id, undefined);
+        return;
+      case "unpair":
+        settleRequest(
+          socket,
+          frame.id,
+          (await this.#routing().unpair(frame.guild, id)) ? undefined : "not_paired",
+        );
+        return;
+      case "added":
+        settleRequest(socket, frame.id, await this.#post(id, frame));
+        return;
+    }
+  }
+
+  /**
+   * Carries out a library's answer and shows it to the person who asked.
+   *
+   * @param id - The library id.
+   * @param waiting - The question.
+   * @param answer - The library's answer.
+   */
+  async #settle(id: string, waiting: Waiting, answer: Answer): Promise<void> {
+    const shown = await this.#answerMessage(id, waiting, answer);
+    await editAnswer(waiting.application, waiting.token, shown);
+  }
+
+  /**
+   * What to show for an answer, after any link or pairing it settles. An
+   * answer that does not fit its question counts as a failure.
+   *
+   * @param id - The library id.
+   * @param waiting - The question.
+   * @param answer - The library's answer.
+   * @returns The message.
+   */
+  async #answerMessage(id: string, waiting: Waiting, answer: Answer): Promise<Message> {
+    const routing = this.#routing();
+    const { question, user } = waiting;
+    const name = await routing.libraryName(id);
+    if (name === undefined) return refusedMessage("failed");
+    if (answer.kind === "refused") {
+      // The library's list is the authority: it no longer knows this person.
+      if (answer.reason === "not_linked") await routing.unlink(user, id);
+      return refusedMessage(answer.reason);
+    }
+    switch (question.kind) {
+      case "search":
+      case "recommend":
+        return answer.kind === "books"
+          ? booksMessage(question.kind, name, answer)
+          : refusedMessage("failed");
+      case "link":
+        if (answer.kind !== "done") return refusedMessage("failed");
+        await routing.link(user, id);
+        return linkedMessage("patron", name);
+      case "pair": {
+        if (answer.kind !== "done" || waiting.channel === undefined)
+          return refusedMessage("failed");
+        if (await routing.pair(question.guild, id, waiting.channel))
+          return linkedMessage("server", name);
+        // Another library got there first: the library must not think it won.
+        this.#send({ type: "unpaired", guild: question.guild });
+        return message(TEXT.alreadyPaired);
+      }
+    }
+  }
+
+  /**
+   * Posts recently added books in a paired server.
+   *
+   * @param id - The library id.
+   * @param frame - The request.
+   * @returns Why it was not posted, or undefined when it was.
+   */
+  async #post(
+    id: string,
+    frame: Extract<FromLibrary, { type: "added" }>,
+  ): Promise<RequestRefusal | undefined> {
+    const token = this.env.DISCORD_BOT_TOKEN;
+    if (token === undefined || token === "") return "later";
+    if (!(await allowed(this.env.LIMIT_POSTS, id))) return "later";
+    const routing = this.#routing();
+    const pairing = await routing.pairing(frame.guild);
+    if (pairing?.library !== id) return "not_paired";
+    // Discord counts refused calls against the whole bot, so one library's
+    // broken channel is not tried again at once.
+    if (pairing.blockedUntil > Date.now()) return "forbidden";
+    const nonce = (await sha256(`${id}.${frame.guild}.${frame.id}`)).slice(0, 25);
+    const outcome = await postMessage(
+      token,
+      pairing.channel,
+      addedMessage(pairing.name, frame),
+      nonce,
+    );
+    switch (outcome) {
+      case "ok":
+        return undefined;
+      case "gone":
+        await routing.unpair(frame.guild, id);
+        return "not_paired";
+      case "forbidden":
+      case "missing":
+      case "failed":
+        await routing.block(frame.guild);
+        return "forbidden";
+      case "later":
+        return "later";
+    }
+  }
+
+  /** Sets the alarm for the next question that runs out, or clears it. */
+  async #rearm(): Promise<void> {
+    const waiting = await this.ctx.storage.list<Waiting>({ prefix: WAITING });
+    if (waiting.size === 0) {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    await this.ctx.storage.setAlarm(Math.min(...[...waiting.values()].map((one) => one.until)));
+  }
+
+  /** The alarm: gives up on questions the library did not answer. */
+  override async alarm(): Promise<void> {
+    const waiting = await this.ctx.storage.list<Waiting>({ prefix: WAITING });
+    for (const [key, one] of waiting) {
+      if (one.until > Date.now() || !(await this.ctx.storage.delete(key))) continue;
+      await editAnswer(one.application, one.token, message(TEXT.silent));
+    }
+    await this.#rearm();
+  }
+}
+
+/**
+ * A socket's place in the order they were opened, kept as its attachment.
+ *
+ * @param socket - The socket, or undefined before the first.
+ * @returns Its place, 0 for none.
+ */
+function orderOf(socket: WebSocket | undefined): number {
+  const order: unknown = socket?.deserializeAttachment();
+  return typeof order === "number" ? order : 0;
+}
+
+/**
+ * Sends a message on the socket a library wrote on.
+ *
+ * @param socket - The socket.
+ * @param frame - The message.
+ */
+function reply(socket: WebSocket, frame: ToLibrary): void {
+  // It may have closed while the request was handled.
+  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(frame));
+}
+
+/**
+ * Tells a library how its request ended.
+ *
+ * @param socket - The socket it came on.
+ * @param id - The request's id.
+ * @param refusal - Why it was refused, or undefined when it was done.
+ */
+function settleRequest(socket: WebSocket, id: string, refusal: RequestRefusal | undefined): void {
+  reply(
+    socket,
+    refusal === undefined ? { type: "done", id } : { type: "refused", id, reason: refusal },
+  );
+}

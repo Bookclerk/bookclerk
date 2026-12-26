@@ -53,6 +53,7 @@ not_shipped = [
   { path = "scripts/model-packs/requirements.txt", why = "CI-only tooling that builds and checks the embedding model packs; a pack holds model data and none of these packages" },
   { path = "scripts/tests/requirements.txt", why = "CI test tooling" },
   { path = "tools/catalog/package-lock.json", why = "the global catalog Worker, not deployed yet (no deploy workflow); it moves to a [[shipped]] entry when its deploy workflow lands" },
+  { path = "tools/discord/package-lock.json", why = "the Discord bot Worker, not deployed yet (no deploy workflow); it moves to a [[shipped]] entry when its deploy workflow lands" },
   { path = "tools/codecov/package-lock.json", why = "CI-only Codecov Bundle Analysis uploader for coverage-upload.yml; never deployed or packaged" },
   { path = "packages/plugin-sdk/typedoc/package-lock.json", why = "TypeDoc for the plugin SDK's API reference, docs build only; the published SDK bundles none of it" },
   { path = "ui/typedoc/package-lock.json", why = "TypeDoc for ui/src/lib's API reference, docs build only; never part of ui/dist" },

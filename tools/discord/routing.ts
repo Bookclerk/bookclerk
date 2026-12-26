@@ -1,0 +1,375 @@
+// The routing database (migrations/): which libraries exist, who linked
+// which, which server is paired with which, and the codes in flight.
+
+import type { CodeKind } from "./frames.ts";
+import type { Registration } from "./library-key.ts";
+
+/** How long a linking code works, in milliseconds. */
+export const CODE_TTL_MS = 10 * 60 * 1000;
+
+/** Most codes one library may have waiting. */
+export const MAX_CODES = 100;
+
+/** Most libraries one person may link. */
+export const MAX_LINKS = 10;
+
+/** How long posting to a channel pauses after Discord refused it. */
+export const BLOCK_MS = 60 * 60 * 1000;
+
+/** How long a library may stay away before it is deleted. */
+export const ABANDONED_MS = 180 * 24 * 60 * 60 * 1000;
+
+/** How long a registration that never connected is kept. */
+export const UNUSED_MS = 24 * 60 * 60 * 1000;
+
+/** A library, as routing needs it. */
+export interface LibraryRow {
+  /** Library id. */
+  readonly id: string;
+  /** The name people see. */
+  readonly name: string;
+}
+
+/** A code that still works. */
+export interface CodeRow {
+  /** The library that registered it. */
+  readonly library: string;
+  /** That library's name. */
+  readonly name: string;
+  /** Whom it is for. */
+  readonly kind: CodeKind;
+}
+
+/** Where a server's posts go. */
+export interface Pairing {
+  /** The paired library. */
+  readonly library: string;
+  /** That library's name. */
+  readonly name: string;
+  /** The channel. */
+  readonly channel: string;
+  /** Until when nothing is posted, Unix milliseconds. */
+  readonly blockedUntil: number;
+}
+
+/** Reads and writes routing rows. */
+export class Routing {
+  /** The database. */
+  readonly #db: D1Database;
+  /** The clock, in Unix milliseconds. */
+  readonly #now: () => number;
+
+  /**
+   * Wraps the database.
+   *
+   * @param db - The database, with its migrations applied.
+   * @param now - The clock.
+   */
+  constructor(db: D1Database, now: () => number = Date.now) {
+    this.#db = db;
+    this.#now = now;
+  }
+
+  /**
+   * Registers a library.
+   *
+   * @param id - Its new id.
+   * @param registration - Its name and secret hash.
+   */
+  async addLibrary(id: string, registration: Registration): Promise<void> {
+    await this.#db
+      .prepare("INSERT INTO libraries (id, secret_hash, name, created_at) VALUES (?, ?, ?, ?)")
+      .bind(id, registration.secretHash, registration.name, this.#now())
+      .run();
+  }
+
+  /**
+   * The hash a library's secret must match.
+   *
+   * @param id - Library id.
+   * @returns The hash, or undefined for an unknown library.
+   */
+  async secretHash(id: string): Promise<string | undefined> {
+    const hash = await this.#db
+      .prepare("SELECT secret_hash FROM libraries WHERE id = ?")
+      .bind(id)
+      .first<string>("secret_hash");
+    return hash ?? undefined;
+  }
+
+  /**
+   * A library's name.
+   *
+   * @param id - Library id.
+   * @returns The name, or undefined for an unknown library.
+   */
+  async libraryName(id: string): Promise<string | undefined> {
+    const name = await this.#db
+      .prepare("SELECT name FROM libraries WHERE id = ?")
+      .bind(id)
+      .first<string>("name");
+    return name ?? undefined;
+  }
+
+  /**
+   * Changes a library's name.
+   *
+   * @param id - Library id.
+   * @param name - The new name.
+   */
+  async rename(id: string, name: string): Promise<void> {
+    await this.#db
+      .prepare("UPDATE libraries SET name = ?1 WHERE id = ?2 AND name <> ?1")
+      .bind(name, id)
+      .run();
+  }
+
+  /**
+   * Notes that a library is in use.
+   *
+   * @param id - Library id.
+   */
+  async seen(id: string): Promise<void> {
+    await this.#db
+      .prepare("UPDATE libraries SET seen_at = ? WHERE id = ?")
+      .bind(this.#now(), id)
+      .run();
+  }
+
+  /**
+   * Deletes a library with its links, pairings and codes.
+   *
+   * @param id - Library id.
+   */
+  async removeLibrary(id: string): Promise<void> {
+    await this.#db.prepare("DELETE FROM libraries WHERE id = ?").bind(id).run();
+  }
+
+  /**
+   * Libraries that have not connected for {@link ABANDONED_MS}.
+   *
+   * @param limit - Most returned.
+   * @returns Their ids.
+   */
+  async abandoned(limit: number): Promise<string[]> {
+    const { results } = await this.#db
+      .prepare("SELECT id FROM libraries WHERE seen_at < ? ORDER BY seen_at LIMIT ?")
+      .bind(this.#now() - ABANDONED_MS, limit)
+      .all<{ id: string }>();
+    return results.map((row) => row.id);
+  }
+
+  /** Deletes codes that have run out and registrations nobody ever used. */
+  async purge(): Promise<void> {
+    const now = this.#now();
+    await this.#db.batch([
+      this.#db.prepare("DELETE FROM codes WHERE expires_at <= ?").bind(now),
+      this.#db
+        .prepare("DELETE FROM libraries WHERE seen_at IS NULL AND created_at < ?")
+        .bind(now - UNUSED_MS),
+    ]);
+  }
+
+  /**
+   * Registers a code for {@link CODE_TTL_MS}.
+   *
+   * @param library - Library id.
+   * @param kind - Whom it is for.
+   * @param hash - SHA-256 of the code.
+   * @returns False when the code is in use or the library has
+   *   {@link MAX_CODES} waiting.
+   */
+  async addCode(library: string, kind: CodeKind, hash: string): Promise<boolean> {
+    const now = this.#now();
+    const [, added] = await this.#db.batch([
+      this.#db
+        .prepare("DELETE FROM codes WHERE expires_at <= ?1 AND (hash = ?2 OR library_id = ?3)")
+        .bind(now, hash, library),
+      this.#db
+        .prepare(
+          `INSERT INTO codes (hash, library_id, kind, expires_at)
+           SELECT ?1, ?2, ?3, ?4
+           WHERE (SELECT COUNT(*) FROM codes WHERE library_id = ?2) < ?5
+           ON CONFLICT (hash) DO NOTHING`,
+        )
+        .bind(hash, library, kind, now + CODE_TTL_MS, MAX_CODES),
+    ]);
+    return added?.meta.changes === 1;
+  }
+
+  /**
+   * Looks at a code without using it up.
+   *
+   * @param hash - SHA-256 of the code.
+   * @returns The code, or undefined when it does not work.
+   */
+  async peekCode(hash: string): Promise<CodeRow | undefined> {
+    const row = await this.#db
+      .prepare(
+        `SELECT c.library_id AS library, l.name, c.kind
+         FROM codes c JOIN libraries l ON l.id = c.library_id
+         WHERE c.hash = ? AND c.expires_at > ?`,
+      )
+      .bind(hash, this.#now())
+      .first<CodeRow>();
+    return row ?? undefined;
+  }
+
+  /**
+   * Uses a code up. Only one caller ever gets it.
+   *
+   * @param hash - SHA-256 of the code.
+   * @param kind - Whom it must be for; another kind is left alone.
+   * @returns The library that registered it, or undefined.
+   */
+  async takeCode(hash: string, kind: CodeKind): Promise<string | undefined> {
+    const library = await this.#db
+      .prepare(
+        "DELETE FROM codes WHERE hash = ? AND kind = ? AND expires_at > ? RETURNING library_id",
+      )
+      .bind(hash, kind, this.#now())
+      .first<string>("library_id");
+    return library ?? undefined;
+  }
+
+  /**
+   * The libraries a person linked, the default first.
+   *
+   * @param user - Discord user id.
+   * @returns The libraries.
+   */
+  async librariesOf(user: string): Promise<LibraryRow[]> {
+    const { results } = await this.#db
+      .prepare(
+        `SELECT l.id, l.name FROM links k JOIN libraries l ON l.id = k.library_id
+         WHERE k.user_id = ? ORDER BY k.chosen_at DESC, k.linked_at, l.id`,
+      )
+      .bind(user)
+      .all<LibraryRow>();
+    return results;
+  }
+
+  /**
+   * Links a person to a library. Linking again changes nothing.
+   *
+   * @param user - Discord user id.
+   * @param library - Library id.
+   */
+  async link(user: string, library: string): Promise<void> {
+    await this.#db
+      .prepare(
+        `INSERT INTO links (user_id, library_id, linked_at)
+         SELECT ?1, id, ?3 FROM libraries WHERE id = ?2
+         ON CONFLICT DO NOTHING`,
+      )
+      .bind(user, library, this.#now())
+      .run();
+  }
+
+  /**
+   * Makes a linked library the person's default.
+   *
+   * @param user - Discord user id.
+   * @param library - Library id.
+   */
+  async choose(user: string, library: string): Promise<void> {
+    await this.#db
+      .prepare("UPDATE links SET chosen_at = ? WHERE user_id = ? AND library_id = ?")
+      .bind(this.#now(), user, library)
+      .run();
+  }
+
+  /**
+   * Ends one link.
+   *
+   * @param user - Discord user id.
+   * @param library - Library id.
+   */
+  async unlink(user: string, library: string): Promise<void> {
+    await this.#db
+      .prepare("DELETE FROM links WHERE user_id = ? AND library_id = ?")
+      .bind(user, library)
+      .run();
+  }
+
+  /**
+   * Deletes everything kept about a person.
+   *
+   * @param user - Discord user id.
+   * @returns The libraries they were linked to.
+   */
+  async forget(user: string): Promise<string[]> {
+    const { results } = await this.#db
+      .prepare("DELETE FROM links WHERE user_id = ? RETURNING library_id")
+      .bind(user)
+      .all<{ library_id: string }>();
+    return results.map((row) => row.library_id);
+  }
+
+  /**
+   * A server's pairing.
+   *
+   * @param guild - Server id.
+   * @returns The pairing, or undefined.
+   */
+  async pairing(guild: string): Promise<Pairing | undefined> {
+    const row = await this.#db
+      .prepare(
+        `SELECT p.library_id AS library, l.name, p.channel_id AS channel,
+                p.blocked_until AS blockedUntil
+         FROM pairings p JOIN libraries l ON l.id = p.library_id WHERE p.guild_id = ?`,
+      )
+      .bind(guild)
+      .first<Pairing>();
+    return row ?? undefined;
+  }
+
+  /**
+   * Pairs a server with a library, or moves the same library's posts to
+   * another channel.
+   *
+   * @param guild - Server id.
+   * @param library - Library id.
+   * @param channel - Channel id.
+   * @returns False when the server is paired with another library.
+   */
+  async pair(guild: string, library: string, channel: string): Promise<boolean> {
+    const { meta } = await this.#db
+      .prepare(
+        `INSERT INTO pairings (guild_id, library_id, channel_id)
+         SELECT ?1, id, ?3 FROM libraries WHERE id = ?2
+         ON CONFLICT (guild_id) DO UPDATE SET channel_id = ?3, blocked_until = 0
+         WHERE library_id = ?2`,
+      )
+      .bind(guild, library, channel)
+      .run();
+    return meta.changes === 1;
+  }
+
+  /**
+   * Ends a server's pairing.
+   *
+   * @param guild - Server id.
+   * @param library - The library it must be paired with.
+   * @returns Whether there was such a pairing.
+   */
+  async unpair(guild: string, library: string): Promise<boolean> {
+    const { meta } = await this.#db
+      .prepare("DELETE FROM pairings WHERE guild_id = ? AND library_id = ?")
+      .bind(guild, library)
+      .run();
+    return meta.changes === 1;
+  }
+
+  /**
+   * Pauses posting to a server for {@link BLOCK_MS}, after Discord refused.
+   *
+   * @param guild - Server id.
+   */
+  async block(guild: string): Promise<void> {
+    await this.#db
+      .prepare("UPDATE pairings SET blocked_until = ? WHERE guild_id = ?")
+      .bind(this.#now() + BLOCK_MS, guild)
+      .run();
+  }
+}

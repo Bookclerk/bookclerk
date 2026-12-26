@@ -35,3 +35,7 @@ limit_ms = 100
 [workers.link]
 path = "tools/link"
 limit_ms = 100
+
+[workers.discord]
+path = "tools/discord"
+limit_ms = 100

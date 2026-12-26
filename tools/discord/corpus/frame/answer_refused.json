@@ -1,0 +1,8 @@
+{
+ "type": "answer",
+ "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+ "answer": {
+  "kind": "refused",
+  "reason": "not_linked"
+ }
+}

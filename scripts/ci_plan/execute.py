@@ -1546,6 +1546,16 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
             *_worker_bundle("link", "tools/link", link),
             *_worker_startup("link"),
         ]
+    if check == "discord_test":
+        discord = str(ctx.workspace / "tools" / "discord")
+        return [
+            Command("npm ci (tools/discord)", ["npm", "ci"], cwd=discord),
+            Command("tsc (tools/discord)", ["npm", "run", "typecheck"], cwd=discord),
+            Command("oxlint (tools/discord)", ["npm", "run", "lint"], cwd=discord),
+            _worker_test("discord", "tools/discord", discord),
+            *_worker_bundle("discord", "tools/discord", discord),
+            *_worker_startup("discord"),
+        ]
     if check == "lint":
         # Repository-wide: Prettier formatting and markdownlint, both run from
         # the root so their root configuration and ignore files apply.

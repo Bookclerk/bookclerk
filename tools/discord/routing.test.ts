@@ -1,0 +1,132 @@
+// The routing database's rules, over the Workers runtime's own D1.
+
+import assert from "node:assert/strict";
+import { beforeEach, describe, it } from "vitest";
+
+import {
+  ABANDONED_MS,
+  BLOCK_MS,
+  CODE_TTL_MS,
+  MAX_CODES,
+  UNUSED_MS,
+  type Routing,
+} from "./routing.ts";
+import { emptyRouting, ID } from "./test-support/bot.ts";
+
+/** The clock. */
+let now = 0;
+
+/** The store under test. */
+let routing: Routing;
+
+beforeEach(async () => {
+  now = 1_000_000_000_000;
+  routing = await emptyRouting(() => now);
+  await routing.addLibrary("a", { name: "Library A", secretHash: "ha" });
+  await routing.addLibrary("b", { name: "Library B", secretHash: "hb" });
+});
+
+describe("Routing", () => {
+  it("keeps a library's name and secret hash", async () => {
+    assert.equal(await routing.secretHash("a"), "ha");
+    assert.equal(await routing.secretHash("x"), undefined);
+    await routing.rename("a", "New name");
+    assert.equal(await routing.libraryName("a"), "New name");
+    assert.equal(await routing.libraryName("x"), undefined);
+  });
+
+  it("gives a code out once, to its own kind, until it runs out", async () => {
+    assert.equal(await routing.addCode("a", "patron", "h1"), true);
+    assert.equal(await routing.addCode("b", "patron", "h1"), false);
+    assert.deepEqual(await routing.peekCode("h1"), {
+      library: "a",
+      name: "Library A",
+      kind: "patron",
+    });
+    assert.equal(await routing.takeCode("h1", "server"), undefined);
+    assert.equal(await routing.takeCode("h1", "patron"), "a");
+    assert.equal(await routing.takeCode("h1", "patron"), undefined);
+
+    await routing.addCode("a", "patron", "h2");
+    now += CODE_TTL_MS;
+    assert.equal(await routing.peekCode("h2"), undefined);
+    assert.equal(await routing.takeCode("h2", "patron"), undefined);
+    assert.equal(await routing.addCode("b", "server", "h2"), true);
+  });
+
+  it("limits the codes a library has waiting", async () => {
+    for (let i = 0; i < MAX_CODES; i++)
+      assert.equal(await routing.addCode("a", "patron", `c${String(i)}`), true);
+    assert.equal(await routing.addCode("a", "patron", "one-more"), false);
+    assert.equal(await routing.addCode("b", "patron", "one-more"), true);
+    now += CODE_TTL_MS;
+    assert.equal(await routing.addCode("a", "patron", "later"), true);
+    await routing.purge();
+    assert.notEqual(await routing.peekCode("later"), undefined);
+  });
+
+  it("lists a person's default library first", async () => {
+    await routing.link(ID.user, "a");
+    now += 1;
+    await routing.link(ID.user, "b");
+    await routing.link(ID.user, "missing");
+    const ids = async (): Promise<string[]> =>
+      (await routing.librariesOf(ID.user)).map((row) => row.id);
+    assert.deepEqual(await ids(), ["a", "b"]);
+    await routing.choose(ID.user, "b");
+    assert.deepEqual(await ids(), ["b", "a"]);
+    await routing.link(ID.user, "b");
+    assert.deepEqual(await ids(), ["b", "a"]);
+    await routing.unlink(ID.user, "b");
+    assert.deepEqual(await ids(), ["a"]);
+    assert.deepEqual(await routing.forget(ID.user), ["a"]);
+    assert.deepEqual(await ids(), []);
+  });
+
+  it("pairs a server with one library at a time", async () => {
+    assert.equal(await routing.pair(ID.guild, "a", "c1"), true);
+    assert.equal(await routing.pair(ID.guild, "b", "c2"), false);
+    await routing.block(ID.guild);
+    assert.equal((await routing.pairing(ID.guild))?.blockedUntil, now + BLOCK_MS);
+    assert.equal(await routing.pair(ID.guild, "a", "c3"), true);
+    assert.deepEqual(await routing.pairing(ID.guild), {
+      library: "a",
+      name: "Library A",
+      channel: "c3",
+      blockedUntil: 0,
+    });
+    assert.equal(await routing.unpair(ID.guild, "b"), false);
+    assert.equal(await routing.unpair(ID.guild, "a"), true);
+    assert.equal(await routing.pairing(ID.guild), undefined);
+  });
+
+  it("deletes everything that belongs to a library with it", async () => {
+    await routing.link(ID.user, "a");
+    await routing.pair(ID.guild, "a", "c1");
+    await routing.addCode("a", "patron", "h");
+    await routing.removeLibrary("a");
+    assert.deepEqual(await routing.librariesOf(ID.user), []);
+    assert.equal(await routing.pairing(ID.guild), undefined);
+    assert.equal(await routing.peekCode("h"), undefined);
+    assert.equal(await routing.addCode("b", "patron", "h"), true);
+  });
+
+  it("finds libraries that stayed away", async () => {
+    await routing.seen("a");
+    await routing.seen("b");
+    now += ABANDONED_MS + 1;
+    await routing.seen("b");
+    assert.deepEqual(await routing.abandoned(10), ["a"]);
+  });
+
+  it("deletes a registration that was never used after a day", async () => {
+    await routing.seen("a");
+    now += UNUSED_MS;
+    await routing.purge();
+    assert.equal(await routing.libraryName("b"), "Library B");
+    now += 1;
+    await routing.purge();
+    assert.equal(await routing.libraryName("b"), undefined);
+    assert.equal(await routing.libraryName("a"), "Library A");
+  });
+});
