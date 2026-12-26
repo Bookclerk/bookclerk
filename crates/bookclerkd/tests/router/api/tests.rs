@@ -517,16 +517,18 @@ fn host_file_targets_reach_the_approval_and_protected_ones_are_refused() {
         grant
             .host_file_targets
             .insert("~/.aws".into(), target.display().to_string());
-        super::refuse_protected_targets(&grant, &paths)
+        super::refuse_protected_targets(&grant, &paths, &[elsewhere.path().join("downloads")])
     };
     let bad = Err(axum::http::StatusCode::BAD_REQUEST);
     assert_eq!(refused(files.path().join("master.key")), bad);
     assert_eq!(refused(elsewhere.path().join("books.sqlite")), bad);
     assert_eq!(refused(elsewhere.path().join("books.sqlite-wal")), bad);
+    assert_eq!(refused(elsewhere.path().join("downloads/x")), bad);
+    assert_eq!(refused(files.path().join("cache/x")), bad);
     assert_eq!(refused(elsewhere.path().join("other")), Ok(()));
     // A target is judged as a path of this host: a POSIX one is not
     // absolute on Windows, where only a drive path is.
-    let posix = super::refuse_protected_targets(&approved, &paths);
+    let posix = super::refuse_protected_targets(&approved, &paths, &[]);
     if cfg!(windows) {
         assert_eq!(posix, bad);
     } else {

@@ -841,7 +841,9 @@ minute. Writes that compare and swap still read the stored row.
   also measures the guest's own scratch (its `TMPDIR`), where a storefront
   may download and unpack the title first: what it gains during the call
   counts against the same quota, and a stopped call has what it
-  added there removed.
+  added there removed. The walk opens each folder without following a link,
+  so nothing outside the scratch is counted or removed, and a scratch of
+  more than 100,000 entries or 64 folders deep ends the call.
 - Cancelling an acquire job, or losing its fence, stops the store fetch in
   flight, not only the work between titles. The job's cancel flag reaches
   the guest's `fetchTitle` call and then the drain of its files, each

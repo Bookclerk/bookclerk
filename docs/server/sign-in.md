@@ -700,7 +700,8 @@ A browser sign-in opens in the system browser:
 
 1. The library answers a path under `/api/portal/sign-in/` that works once,
    within two minutes. The clerk joins it to the library's address and opens
-   it. The first visit spends the path and leads on to the sign-in.
+   it. The first visit spends the path and leads on to the library's own
+   page, which names the plugin and has the button to the sign-in.
 2. The person signs in on the store's page.
 3. The library shows its own last page. When the sign-in started in the
    desktop app (`app` is `true`), that page has **Back to Bookclerk**, a
