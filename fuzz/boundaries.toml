@@ -1009,6 +1009,13 @@ input_from = "anyone who can reach the library"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.provider_sign_in]
+crate = "bookclerk-library"
+boundary = "The ID token claims that show whether an Owner just signed in at an identity provider, from the callback of GET /api/auth/oidc/elevate"
+input_from = "a configured identity provider"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.passkey_claim]
 crate = "bookclerk-library"
 boundary = "The user handle and credential id of a passkey sign-in with no username, from POST /api/auth/passkeys/login/finish"

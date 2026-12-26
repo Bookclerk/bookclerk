@@ -80,9 +80,11 @@ mod passkey_claim;
 pub use bookclerk_library_schema::proxy_txn;
 pub use bookclerk_secrets::password;
 mod playing_order;
+mod provider_sign_in;
 pub use playing_order::{
     compare_numbered, numbered_before, order_is_recorded, sort_in_playing_order, PlayingPosition,
 };
+pub use provider_sign_in::signed_in_since;
 pub mod quality;
 #[doc(hidden)]
 pub use bookclerk_library_schema::schema_state;

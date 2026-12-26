@@ -885,6 +885,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "provider_sign_in"
+path = "fuzz_targets/provider_sign_in.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "passkey_claim"
 path = "fuzz_targets/passkey_claim.rs"
 test = false

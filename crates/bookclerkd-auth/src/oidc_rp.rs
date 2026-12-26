@@ -1348,43 +1348,9 @@ pub async fn elevate_start(
 /// How long a sign-in at the provider may take, start to callback.
 const RP_STATE_TTL: ChronoDuration = ChronoDuration::minutes(10);
 
-/// How far the provider's clock may differ from this one.
-const PROVIDER_CLOCK_SKEW: ChronoDuration = ChronoDuration::minutes(1);
-
 /// Where an elevation goes when the provider did not show that the Owner
 /// just signed in there. Settings then offers the password or a passkey.
 const STEP_UP_NOT_FRESH: &str = "/settings?sso_error=reauth";
-
-/// Whether verified ID token claims show a sign-in made for this request.
-///
-/// `prompt=login` and `max_age=0` only ask the provider to sign the person
-/// in again; `auth_time` is what says it did (OpenID Connect Core section
-/// 3.1.2.1). A provider that sends none has not confirmed anything.
-///
-/// # Arguments
-///
-/// * `claims` - The verified claims, if the provider issued an ID token.
-/// * `started_at` - When Bookclerk sent the person to the provider (RFC 3339).
-/// * `now` - The current time.
-///
-/// # Returns
-///
-/// True when `auth_time` is neither before `started_at` nor in the future,
-/// each give or take a minute of clock difference.
-fn signed_in_since(claims: Option<&Value>, started_at: &str, now: chrono::DateTime<Utc>) -> bool {
-    let Ok(started_at) = chrono::DateTime::parse_from_rfc3339(started_at) else {
-        return false;
-    };
-    let Some(at) = claims
-        .and_then(|claims| claims.get("auth_time"))
-        .and_then(Value::as_i64)
-    else {
-        return false;
-    };
-    let earliest = (started_at - PROVIDER_CLOCK_SKEW).timestamp();
-    let latest = (now + PROVIDER_CLOCK_SKEW).timestamp();
-    (earliest..=latest).contains(&at)
-}
 
 /// Persists hashed RP state and redirects to the IdP authorize URL with PKCE.
 ///
@@ -1735,7 +1701,14 @@ pub async fn finish_callback(
         if user.role != UserRole::Owner {
             return Err(StatusCode::FORBIDDEN);
         }
-        if !signed_in_since(verified_claims.as_ref(), &started_at, Utc::now()) {
+        let fresh = chrono::DateTime::parse_from_rfc3339(&started_at).is_ok_and(|started_at| {
+            bookclerk_library::signed_in_since(
+                verified_claims.as_ref(),
+                started_at.to_utc(),
+                Utc::now(),
+            )
+        });
+        if !fresh {
             tracing::warn!(
                 user_id = user.id,
                 provider = provider.id.trim(),

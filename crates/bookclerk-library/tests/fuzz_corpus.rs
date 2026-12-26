@@ -509,6 +509,28 @@ fn fuzz_corpus_oidc_refresh_token_replays() {
     assert!(refused > 0, "every oidc_refresh_token seed was read");
 }
 
+/// The `provider_sign_in` oracle, shared with the fuzz target: only a
+/// provider's fresh `auth_time` confirms an Owner.
+#[path = "../../../fuzz/oracles/provider_sign_in.rs"]
+mod provider_sign_in_oracle;
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_provider_sign_in_replays() {
+    let (mut fresh, mut refused) = (0, 0);
+    for path in corpus_files("provider_sign_in") {
+        if provider_sign_in_oracle::check(&std::fs::read(&path).expect("read")) {
+            fresh += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    // The seeds reach both sides.
+    assert!(fresh > 0, "no provider_sign_in seed was fresh");
+    assert!(refused > 0, "every provider_sign_in seed was fresh");
+}
+
 /// The `passkey_claim` oracle, shared with the fuzz target: a sign-in with
 /// no username claims an account only through a user handle the library
 /// gives out.
