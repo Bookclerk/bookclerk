@@ -50,6 +50,7 @@ pub fn source_label(value: &str) -> Option<&str> {
 }
 
 #[cfg(test)]
+#[allow(clippy::missing_panics_doc)]
 mod tests {
     use super::*;
 
