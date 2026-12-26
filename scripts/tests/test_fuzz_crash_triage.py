@@ -498,7 +498,7 @@ class WorkflowTest(unittest.TestCase):
         hand_over = next(s for s in jobs["triage"]["steps"] if s.get("id") == "seal")
         self.assertIn("--kind fuzz-crashes", hand_over["run"])
         for step in jobs["file"]["steps"][-2:]:
-            self.assertIn("needs.triage.result == 'success' && github.ref == 'refs/heads/main'", step["if"])
+            self.assertIn("github.ref == 'refs/heads/main'", step["if"])
 
     def test_every_shard_is_fuzzed_triaged_and_pruned(self) -> None:
         """The jobs that split the targets agree on the split, and no shard's crashes are dropped."""
@@ -522,6 +522,19 @@ class WorkflowTest(unittest.TestCase):
             self.assertIn(f"needs.triage.outputs.report-{i} != ''", file_job["if"])
         read_back = next(step for step in file_job["steps"] if step.get("name") == "Read back the triage output")
         self.assertIn(f"for shard in {' '.join(map(str, shards))}; do", read_back["run"])
+        # One shard's failure never keeps another's crashes unsealed or unfiled.
+        for step in file_job["steps"][2:]:
+            self.assertIn("!cancelled()", step["if"], step["name"])
+            self.assertNotIn("needs.triage.result", step["if"], step["name"])
+        for name in ("Read back the triage output", "Seal triage output", "File new crashes"):
+            run = next(step["run"] for step in file_job["steps"] if step.get("name") == name)
+            self.assertIn("|| status=1", run)
+            self.assertTrue(run.rstrip().endswith('exit "$status"'), name)
+        # Each shard hands crashes over twice and stores one triage report; a
+        # second run the same day must fit under the collector's caps too.
+        kinds = (ROOT / "tools" / "diagnostics-collector" / "sealed-reports.ts").read_text(encoding="utf-8")
+        cap = int(re.search(r'label: "Fuzz crashes.*?dailyUploads: (\d+)', kinds, re.DOTALL).group(1))
+        self.assertGreaterEqual(cap, 2 * 2 * count)
 
     def test_the_build_drops_what_filled_the_disk(self) -> None:
         """Coverage needs no debug info and no second copy of its build tree."""

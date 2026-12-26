@@ -77,9 +77,9 @@ def plan_of(jobs: int = 1, *, which: str = "changed", widened: list[str] | None 
     """A run's ``plan.json``: one package per job, ``a`` with two functions."""
     return {
         "pass": which,
-        "functions": {"a": {PATH: ["f", "g"]}},
-        "jobs": [["m"]] * jobs,
-        "homes": {"abc"[n]: n for n in range(jobs)},
+        "functions": {"a": {PATH: {"f": 1, "g": 1}}},
+        "state": {"security": {}},
+        "jobs": [[{"package": "abc"[n], "mutants": ["m"]}] * 2 for n in range(jobs)],
         "widened": widened or [],
     }
 
@@ -90,7 +90,7 @@ WAITING = {"waiting": {PATH: {"base": "a" * 40, "done": ["f"]}}, "security": {}}
 
 def job(found: object, run: object, stopped: object = None, number: int = 0) -> object:
     """One job of a run."""
-    return mr.Job(number, ["abc"[number]], found, run, stopped)
+    return mr.Job(number, ["abc"[number]], found, [("abc"[number], run)] if stopped is None else [], stopped, ended=True)
 
 
 def render(found: object, run: object, stopped: object = None) -> str:
@@ -149,7 +149,7 @@ class RenderTest(unittest.TestCase):
         self.assertIn("| 3 | 1 | 0 | 0 |", text)
         self.assertIn("Packages tested: `a`, `b`, `c`.", text)
         self.assertNotIn("Job 0", text)
-        self.assertIn(f"> [!NOTE]\n> Job 1: {mr.STOP_NOTES[mr.Stop.LOW_DISK]}\n>\n> Job 2: The unmutated code failed", text)
+        self.assertIn(f"> [!NOTE]\n> Job 1: {mr.STOP_NOTES[mr.Stop.LOW_DISK]}\n>\n> Job 2: Without any mutant, `c` failed to build", text)
 
     def test_long_lists_are_cut(self) -> None:
         text = render(results(missed=mr.MAX_MISSED + 7), mr.Run.MISSED)
@@ -186,7 +186,12 @@ class RenderTest(unittest.TestCase):
         security = mr.render([], plan_of(0, which="security"), {"waiting": {}, "security": {PATH: ["f"]}})
         self.assertTrue(security.startswith("## Mutation testing (Rust, security pass)\n"))
         self.assertIn("has tested 1 of 2 functions", security)
-        self.assertIn("starts over", mr.render([], plan_of(0, which="security"), {"waiting": {}, "security": {}}))
+        # An empty table is a finished round only when there was one.
+        plan, empty = plan_of(which="security"), {"waiting": {}, "security": {}}
+        self.assertIn("has tested 0 of 2 functions", mr.render([job(mr.Results(), mr.Run.BASELINE_FAILED)], plan, empty))
+        self.assertIn("starts over", mr.render([job(results(caught=1), mr.Run.CLEAN)], plan, empty))
+        plan["state"]["security"] = {PATH: ["f"]}
+        self.assertIn("starts over", mr.render([], plan, empty))
 
     def test_backticks_stay_in_code(self) -> None:
         self.assertEqual(mr._code("a"), "`a`")
@@ -207,42 +212,57 @@ class MainTest(unittest.TestCase):
         return code, "".join(c.args[0] for c in stdout.write.call_args_list)
 
     @staticmethod
-    def write_job(root: Path, number: int, code: str, stopped: str = "", **lists: str) -> None:
-        """Write a job's folder as the workflow does."""
+    def write_job(root: Path, number: int, code: str, batches: list[tuple[int | None, dict[str, str]]], stopped: str = "") -> None:
+        """Write a job's folder as the workflow does, from each batch's exit code and lists."""
         folder = root / "results" / f"mutants-rust-{number}"
-        (folder / "mutants.out").mkdir(parents=True)
+        folder.mkdir(parents=True)
         (folder / "code").write_text(code + "\n", encoding="utf-8")
         if stopped:
             (folder / "stopped").write_text(stopped + "\n", encoding="utf-8")
-        for name, text in lists.items():
-            (folder / "mutants.out" / f"{name}.txt").write_text(text + "\n", encoding="utf-8")
+        entries = [{"batch": n, "package": "abc"[number], "code": batch} for n, (batch, _) in enumerate(batches)]
+        (folder / "batches.json").write_text(json.dumps(entries), encoding="utf-8")
+        for n, (_, lists) in enumerate(batches):
+            (folder / str(n) / "mutants.out").mkdir(parents=True)
+            for name, text in lists.items():
+                (folder / str(n) / "mutants.out" / f"{name}.txt").write_text(text + "\n", encoding="utf-8")
 
     def test_end_to_end(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            self.write_job(root, 0, "2", missed=MISSED)
-            self.write_job(root, 1, "0", caught=CAUGHT)
+            self.write_job(root, 0, "0", [(2, {"missed": MISSED}), (0, {"caught": CAUGHT})])
+            self.write_job(root, 1, "0", [(0, {"caught": CAUGHT})])
             summary, issue = root / "summary.md", root / "issue.md"
             summary.write_text("before\n", encoding="utf-8")
             code, text = self.run_main(root, 2, "--summary", str(summary), "--issue", str(issue))
             self.assertEqual(code, 0)
-            self.assertIn("**50%** of 2 mutants", text)
+            self.assertIn("**67%** of 3 mutants", text)
             self.assertEqual(summary.read_text(encoding="utf-8"), "before\n" + text)
             self.assertEqual(issue.read_text(encoding="utf-8"), text)
 
+    def test_untested_packages_fail_the_run(self) -> None:
+        cases = (("0", 4, "Without any mutant, `b` failed"), ("0", 1, "cargo-mutants did not finish `b`"), ("137", None, "The job did not finish"), ("1", 0, "The job did not finish"))
+        for code, batch, note in cases:
+            with self.subTest(note), tempfile.TemporaryDirectory() as tmp:
+                self.write_job(Path(tmp), 0, "0", [(0, {"caught": CAUGHT})])
+                self.write_job(Path(tmp), 1, code, [(batch, {})])
+                result, text = self.run_main(Path(tmp), 2)
+                self.assertEqual(result, 1)
+                self.assertIn(f"> Job 1: {note}", text)
+                self.assertIn("| 1 | 0 | 0 | 0 |", text)
+
     def test_a_job_without_results_fails_the_run(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            self.write_job(Path(tmp), 0, "0", caught=CAUGHT)
-            code, text = self.run_main(Path(tmp), 2)
-        self.assertEqual(code, 1)
-        self.assertIn("> Job 1: cargo-mutants did not finish", text)
-        self.assertIn("| 1 | 0 | 0 | 0 |", text)
+            result, text = self.run_main(Path(tmp), 1)
+        self.assertEqual(result, 1)
+        self.assertIn("> Job 0: The job did not finish", text)
 
     def test_a_stopped_job_does_not(self) -> None:
-        for stopped, code in (("", 1), *((stop.value, 0) for stop in mr.Stop)):
-            with self.subTest(stopped), tempfile.TemporaryDirectory() as tmp:
-                self.write_job(Path(tmp), 0, "130", stopped, caught=CAUGHT)
-                self.assertEqual(self.run_main(Path(tmp), 1)[0], code)
+        for stop in mr.Stop:
+            with self.subTest(stop), tempfile.TemporaryDirectory() as tmp:
+                self.write_job(Path(tmp), 0, "124", [(0, {"caught": CAUGHT}), (None, {"caught": CAUGHT})], stop.value)
+                result, text = self.run_main(Path(tmp), 1)
+                self.assertEqual(result, 0)
+                self.assertIn("| 2 | 0 | 0 | 0 |", text)
 
     def test_usable(self) -> None:
         for run in mr.Run:
@@ -325,8 +345,7 @@ class WiringTest(unittest.TestCase):
         steps = {s.get("name"): s for s in rust["steps"]}
         test = steps["Test the mutants"]
         run = test["run"]
-        self.assertIn("scripts/mutation_plan.py select", run)
-        self.assertIn('cargo mutants "${mutants_args[@]}"', run)
+        self.assertIn("python3 scripts/mutation_plan.py run", run)
         self.assertIn("timeout --signal=INT", run)
         # The cache step exports CARGO_INCREMENTAL=0; only a step value wins.
         self.assertEqual(test["env"]["CARGO_INCREMENTAL"], "1")

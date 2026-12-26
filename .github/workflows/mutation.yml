@@ -114,8 +114,9 @@ jobs:
           PASS: ${{ steps.pass.outputs.pass }}
           BASE: ${{ inputs.base }}
           SEED: ${{ github.run_number }}
-          # Parallel jobs, each on a runner for up to 4 hours.
-          JOBS: "4"
+          # Parallel jobs, each on a runner for up to 4 hours. The security
+          # packages hold about 8,000 functions, and Sundays are quiet.
+          JOBS: ${{ steps.pass.outputs.pass == 'security' && '8' || '4' }}
         run: |
           set -euo pipefail
           python3 scripts/mutation_plan.py plan --pass "$PASS" --out "$RUNNER_TEMP/plan" --jobs "$JOBS" --seed "$SEED" --base="$BASE" \
@@ -214,6 +215,8 @@ jobs:
           env -u GITHUB_STEP_SUMMARY python3 scripts/ci-exec.py resolve --force-full --event pull_request --run-id "$GITHUB_RUN_ID" > /dev/null
           python3 scripts/ci-exec.py prereqs rust_test --github-env
 
+      # Runs cargo-mutants once or more per package, so that a package whose
+      # tests fail without a mutant takes no other package's turn.
       # `--in-place` mutates this checkout, which the runner throws away;
       # cargo-mutants restores each file after its mutant. The time limit
       # stops it with SIGINT, which still writes the lists of what it tested.
@@ -240,11 +243,6 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/results"
-          # This job's packages and an exact pattern for each of its mutants.
-          python3 scripts/mutation_plan.py select --plan "$RUNNER_TEMP/plan/plan.json" --job "$JOB" \
-            --diff "$RUNNER_TEMP/job.diff" > "$RUNNER_TEMP/args"
-          mapfile -d '' -t mutants_args < "$RUNNER_TEMP/args"
-          echo "Testing $(grep -zc '^--re$' "$RUNNER_TEMP/args") mutants"
           set +e +u
           # Cap cargo-mutants and everything it starts in a cgroup that holds
           # all but MEMORY_HEADROOM_MIB of the runner's memory. A mutant that
@@ -275,7 +273,7 @@ jobs:
               echo "::warning::Could not move cargo-mutants into its cgroup; running uncapped"
             fi
             exec timeout --signal=INT --kill-after=5m "${TIME_LIMIT_MIN}m" \
-              cargo mutants "${mutants_args[@]}" --in-place --no-shuffle --output "$RUNNER_TEMP/results"
+              python3 scripts/mutation_plan.py run --plan "$RUNNER_TEMP/plan/plan.json" --job "$JOB" --out "$RUNNER_TEMP/results"
           ) &
           mutants=$!
           started=$SECONDS
@@ -342,9 +340,10 @@ jobs:
           # mutant as caught. When the kill lands on the cargo process itself,
           # cargo-mutants records an unattributed "Failure" that no list file
           # holds; name those so the summary is not read as complete.
-          outcomes="$RUNNER_TEMP/results/mutants.out/outcomes.json"
-          if [ -r "$outcomes" ]; then
-            unattributed=$(jq -r '.outcomes[] | select(.summary == "Failure" and .scenario != "Baseline") | .scenario.Mutant.name // "unnamed mutant"' "$outcomes")
+          shopt -s nullglob
+          outcomes=("$RUNNER_TEMP"/results/*/mutants.out/outcomes.json)
+          if [ "${#outcomes[@]}" -gt 0 ]; then
+            unattributed=$(jq -r '.outcomes[] | select(.summary == "Failure" and .scenario != "Baseline") | .scenario.Mutant.name // "unnamed mutant"' "${outcomes[@]}")
             if [ -n "$unattributed" ]; then
               while read -r name; do echo "::warning title=Unattributed mutant failure::${name}"; done <<< "$unattributed"
               {

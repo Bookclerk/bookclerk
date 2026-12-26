@@ -13,6 +13,7 @@ import copy
 import json
 import random
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -45,12 +46,14 @@ def package_mutants(package: str, functions: int, each: int = 2) -> list[mp.Muta
     ]
 
 
-def tried(selection: mp.Selection, *, seconds: float = 60.0, stopped: bool = False, packages: dict[str, str] | None = None) -> list[mp.JobResult]:
-    """Results of jobs that tried every mutant they were given."""
-    results = [mp.JobResult(set(names), {}, stopped) for names in selection.jobs]
-    for package, job in selection.homes.items():
-        results[job].seconds[package] = [seconds]
-    return results
+def tried(selection: mp.Selection, *, seconds: float = 60.0) -> list[mp.BatchResult]:
+    """Results of jobs whose tests ran against every mutant they were given."""
+    return [mp.BatchResult(b.package, 2, set(b.mutants), seconds=[seconds] * len(b.mutants)) for job in selection.jobs for b in job]
+
+
+def packages_of(selection: mp.Selection) -> set[str]:
+    """The packages a selection tests."""
+    return {batch.package for job in selection.jobs for batch in job}
 
 
 class StateTest(unittest.TestCase):
@@ -212,22 +215,30 @@ class SelectTest(unittest.TestCase):
         state = mp.State(A)
         for night in range(1, 9):
             selection = mp.select(mutants, state, mp.CHANGED, jobs=1, seed=night)
-            for package in selection.homes:
+            for package in packages_of(selection):
                 state.last[mp.CHANGED][package] = f"2026-12-{night:02}"
         self.assertEqual(set(state.last[mp.CHANGED]), set("abcdefgh"))
         self.assertGreaterEqual(min(state.last[mp.CHANGED].values()), "2026-12-06")
 
     def test_every_function_before_a_second_mutant(self) -> None:
-        selection = mp.select(package_mutants("a", 20, each=5), mp.State(A), mp.CHANGED, jobs=4, seed=1)
+        mutants = package_mutants("a", 20, each=3) + package_mutants("b", 5, each=3)
+        selection = mp.select(mutants, mp.State(A), mp.CHANGED, jobs=1, seed=1)
         self.assertEqual(len(selection.jobs), 1)
-        first = selection.jobs[0][:20]
-        self.assertEqual(sorted(selection.required["crates/a/src/lib.rs"].values()), sorted(first))
-        self.assertEqual(len(selection.required["crates/a/src/lib.rs"]), 20)
-        # Time was left, so the other mutants run too.
-        self.assertEqual(len(selection.jobs[0]), 100)
+        # Both packages' first mutants, then both packages' others.
+        self.assertEqual([len(b.mutants) for b in selection.jobs[0]], [20, 5, 40, 10] if selection.jobs[0][0].package == "a" else [5, 20, 10, 40])
+        owner = {m.name: m.function for m in mutants}
+        for batch in selection.jobs[0][:2]:
+            self.assertEqual(len({owner[name] for name in batch.mutants}), len(batch.mutants))
+        self.assertEqual(sorted(map(len, selection.chosen["crates/a/src/lib.rs"].values())), [3] * 20)
+
+    def test_a_batch_fits_one_regex_set(self) -> None:
+        """Regression: cargo-mutants refused a job of 3,200 mutants."""
+        state = mp.State(A, seconds={"a": 0.5})
+        selection = mp.select(package_mutants("a", 9, each=300), state, mp.CHANGED, jobs=1, seed=1)
+        self.assertEqual([len(b.mutants) for b in selection.jobs[0]], [9, 1000, 1000, 691])
 
     def test_nothing_waits(self) -> None:
-        self.assertEqual(mp.select([], mp.State(A), mp.CHANGED, jobs=4, seed=1), mp.Selection([], {}, {}))
+        self.assertEqual(mp.select([], mp.State(A), mp.CHANGED, jobs=4, seed=1), mp.Selection([], {}))
 
     def test_fuzz_limits(self) -> None:
         rng = random.Random(4)
@@ -239,18 +250,19 @@ class SelectTest(unittest.TestCase):
             selection = mp.select(mutants, state, mp.CHANGED, jobs, seed)
             self.assertLessEqual(len(selection.jobs), jobs)
             owner = {m.name: m for m in mutants}
-            chosen = [name for names in selection.jobs for name in names]
+            chosen = [name for job in selection.jobs for batch in job for name in batch.mutants]
             self.assertEqual(len(chosen), len(set(chosen)))
-            for number, names in enumerate(selection.jobs):
-                self.assertTrue(names)
-                homes = {p for p, job in selection.homes.items() if job == number}
-                self.assertEqual({owner[n].package for n in names}, homes)
+            homes = [{batch.package for batch in job} for job in selection.jobs]
+            # A package is tested in one job only.
+            self.assertEqual(sum(map(len, homes)), len(set().union(*homes)))
+            for job, found in zip(selection.jobs, homes, strict=True):
+                self.assertTrue(job)
+                names = [name for batch in job for name in batch.mutants]
+                self.assertTrue(all({owner[n].package for n in batch.mutants} == {batch.package} for batch in job))
                 cost = sum(min(state.seconds.get(owner[n].package, mp.DEFAULT_MUTANT_SECONDS), mp.SLICE_SECONDS) for n in names)
-                self.assertLessEqual(cost + len(homes) * mp.PACKAGE_SECONDS, mp.JOB_SECONDS)
-            # A function is required exactly when one of its mutants runs.
-            required = {(path, f) for path, fs in selection.required.items() for f in fs}
-            self.assertEqual(required, {(owner[n].path, owner[n].function) for n in chosen})
-            self.assertTrue({n for fs in selection.required.values() for n in fs.values()} <= set(chosen))
+                self.assertLessEqual(cost + len(found) * mp.PACKAGE_SECONDS, mp.JOB_SECONDS)
+            self.assertEqual(sorted(n for fs in selection.chosen.values() for ns in fs.values() for n in ns), sorted(chosen))
+            self.assertTrue(all(owner[n].function == f for fs in selection.chosen.values() for f, ns in fs.items() for n in ns))
 
 
 class FinishTest(unittest.TestCase):
@@ -263,71 +275,103 @@ class FinishTest(unittest.TestCase):
         state = mp.State(B, {self.PATH: mp.Waiting(A)})
         selection = mp.select(mutants, state, mp.CHANGED, 1, 1)
         results = tried(selection)
-        results[0].tried.discard(selection.required[self.PATH]["f1"])
-        mp.finish(state, mp.CHANGED, mp.by_file(mutants), selection, results, "2026-12-26")
+        for result in results:
+            result.tested -= set(selection.chosen[self.PATH]["f1"])
+        mp.finish(state, mp.CHANGED, mp.by_file(mutants), selection.chosen, results, "2026-12-26")
         self.assertEqual(state.waiting, {self.PATH: mp.Waiting(A, ["f0", "f2"])})
         self.assertEqual(state.last[mp.CHANGED], {"a": "2026-12-26"})
         # The next night takes the one that is left, and the file is done.
         left = [m for m in mutants if m.function == "f1"]
         selection = mp.select(left, state, mp.CHANGED, 1, 2)
-        mp.finish(state, mp.CHANGED, mp.by_file(mutants), selection, tried(selection), "2026-12-27")
+        mp.finish(state, mp.CHANGED, mp.by_file(mutants), selection.chosen, tried(selection), "2026-12-27")
         self.assertEqual(state.waiting, {})
 
-    def test_failed_and_stopped_jobs(self) -> None:
-        mutants = package_mutants("a", 3) + package_mutants("b", 3)
-        for stopped, last in ((True, {}), (False, {"a": "2026-12-26", "b": "2026-12-26"})):
-            state = mp.State(B, {m.path: mp.Waiting(A) for m in mutants})
-            selection = mp.select(mutants, state, mp.CHANGED, 2, 1)
-            mp.finish(state, mp.CHANGED, mp.by_file(mutants), selection, [mp.JobResult(stopped=stopped)] * 2, "2026-12-26")
-            # Nothing is forgotten; a failed package moves to the back of the line.
-            self.assertEqual({w.base for w in state.waiting.values()}, {A})
-            self.assertEqual([w.done for w in state.waiting.values()], [[], []])
-            self.assertEqual(state.last[mp.CHANGED], last)
+    def test_a_mutant_that_does_not_build_tests_nothing(self) -> None:
+        mutants = package_mutants("a", 1, each=3)
+        names = [m.name for m in mutants]
+        for unviable, tested, waits in ((names[:1], [], True), (names[:1], names[1:2], False), (names, [], False)):
+            state = mp.State(B, {self.PATH: mp.Waiting(A)})
+            result = mp.BatchResult("a", 0, set(tested), set(unviable), [1.0])
+            mp.finish(state, mp.CHANGED, mp.by_file(mutants), {self.PATH: {"f0": unviable + tested}}, [result], "2026-12-26")
+            self.assertEqual(self.PATH in state.waiting, waits)
+
+    def test_only_the_failing_package_loses_its_place(self) -> None:
+        """One package's failing tests take no other package's turn."""
+        mutants = [m for p in "abcd" for m in package_mutants(p, 3)]
+        state = mp.State(B, {m.path: mp.Waiting(A) for m in mutants})
+        selection = mp.select(mutants, state, mp.CHANGED, 1, 1)
+        # a's tests failed, b was tested, c was being built when the job was
+        # stopped, and d was never reached.
+        results = [mp.BatchResult("a", 4), *(r for r in tried(selection) if r.package == "b"), mp.BatchResult("c", None)]
+        mp.finish(state, mp.CHANGED, mp.by_file(mutants), selection.chosen, results, "2026-12-26")
+        self.assertEqual(state.last[mp.CHANGED], {"a": "2026-12-26", "b": "2026-12-26"})
+        self.assertEqual({path.split("/")[1]: w for path, w in state.waiting.items()}, {p: mp.Waiting(A) for p in "acd"})
 
     def test_the_security_pass_goes_round(self) -> None:
-        mutants = package_mutants("a", 400)
+        mutants = package_mutants("a", 400) + package_mutants("b", 3)
         state, functions = mp.State(A), mp.by_file(mutants)
-        seen: set[str] = set()
+        seen: set[tuple[str, str]] = set()
         for week in range(1, 20):
-            done = set(state.security.get(self.PATH, []))
-            left = [m for m in mutants if m.function not in done]
+            left = [m for m in mutants if m.function not in state.security.get(m.path, [])]
             selection = mp.select(left, state, mp.SECURITY, 1, week)
-            chosen = set(selection.required[self.PATH])
+            chosen = {(path, name) for path, names in selection.chosen.items() for name in names}
             self.assertFalse(chosen & seen)
             seen |= chosen
-            mp.finish(state, mp.SECURITY, functions, selection, tried(selection), f"2026-12-{week:02}")
-            if self.PATH not in state.security:
+            mp.finish(state, mp.SECURITY, functions, selection.chosen, tried(selection), f"2026-12-{week:02}")
+            if not state.security:
                 break
-        self.assertEqual(seen, {f"f{i}" for i in range(400)})
-        self.assertEqual(state.security, {})
+            # A finished package stays on record until the round is over.
+            self.assertEqual({(path, name) for path, names in state.security.items() for name in names}, seen)
+        self.assertEqual(seen, {(m.path, m.function) for m in mutants})
+        self.assertGreater(week, 1)
         # The changed list is another pass's business.
         self.assertEqual(state.last[mp.CHANGED], {})
 
     def test_a_removed_function_does_not_hold_up_the_round(self) -> None:
         mutants = package_mutants("a", 2)
-        state = mp.State(A, security={self.PATH: ["f0", "renamed"]})
-        selection = mp.Selection([], {}, {})
-        mp.finish(state, mp.SECURITY, mp.by_file(mutants), selection, [], "2026-12-26")
+        state = mp.State(A, security={self.PATH: ["f0", "renamed"], "gone.rs": ["f"]})
+        mp.finish(state, mp.SECURITY, mp.by_file(mutants), {}, [], "2026-12-26")
         self.assertEqual(state.security, {self.PATH: ["f0"]})
 
     def test_outcomes(self) -> None:
         def outcome(name: str, summary: str) -> dict[str, Any]:
-            return {"scenario": {"Mutant": {"name": name, "package": "a"}}, "summary": summary, "phase_results": [{"duration": 2.0}, {"duration": 3.5}]}
+            return {"scenario": {"Mutant": {"name": name, "package": "a"}}, "summary": summary, "phase_results": [{"phase": "Build", "duration": 2.0}, {"phase": "Test", "duration": 3.5}]}
 
         text = json.dumps(
             {
                 "outcomes": [
-                    {"scenario": "Baseline", "summary": "Success", "phase_results": []},
+                    {"scenario": "Baseline", "summary": "Success", "phase_results": [{"phase": "Build", "duration": 90.0}, {"phase": "Test", "duration": 7.0}]},
                     *(outcome(s, s) for s in ("CaughtMutant", "MissedMutant", "Timeout", "Unviable", "Failure")),
                 ]
             }
         )
-        result = mp.parse_outcomes(text, stopped=True)
-        self.assertEqual(result.tried, {"CaughtMutant", "MissedMutant", "Timeout", "Unviable"})
-        self.assertEqual(result.seconds, {"a": [5.5] * 4})
-        self.assertTrue(result.stopped)
+        result = mp.parse_outcomes(text, "a", 2)
+        self.assertEqual(result, mp.BatchResult("a", 2, {"CaughtMutant", "MissedMutant", "Timeout"}, {"Unviable"}, [5.5] * 4, 7.0))
         for bad in ("", text[:50], "[]", "{}"):
-            self.assertEqual(mp.parse_outcomes(bad, stopped=False), mp.JobResult())
+            self.assertEqual(mp.parse_outcomes(bad, "a", None), mp.BatchResult("a", None))
+
+
+class ListingTest(unittest.TestCase):
+    """Pieces of code that share a name stay apart."""
+
+    @staticmethod
+    def entry(name: str, start: int, end: int, function: str | None) -> dict[str, Any]:
+        """An entry of ``cargo mutants --list --json``."""
+        span = {"start": {"line": start, "column": 1}, "end": {"line": end, "column": 2}}
+        return {"name": name, "package": "a", "file": "a.rs", "function": {"function_name": function, "span": span} if function else None, "span": span}
+
+    def test_same_named_pieces(self) -> None:
+        listing = [
+            self.entry("a.rs:20:5: replace f with ()", 20, 25, "f"),
+            self.entry("a.rs:3:5: replace f with ()", 3, 9, "f"),
+            self.entry("a.rs:4:7: replace + with - in f", 3, 9, "f"),
+            self.entry("a.rs:36:9: replace * with +", 36, 36, None),
+            self.entry("a.rs:36:15: replace * with /", 36, 36, None),
+            self.entry("a.rs:37:9: replace * with +", 37, 37, None),
+        ]
+        found = {m.name: m.function for m in mp.parse_mutants(json.dumps(listing))}
+        self.assertEqual([found[e["name"]] for e in listing], ["f#2", "f", "f", "replace * with +", "replace * with /", "replace * with +#2"])
+        self.assertEqual(mp.parse_mutants(""), [])
 
 
 class ArgumentsTest(unittest.TestCase):
@@ -373,44 +417,79 @@ class ArgumentsTest(unittest.TestCase):
 
 
 class CommandTest(unittest.TestCase):
-    """``select`` and ``finish`` read what ``plan`` wrote."""
+    """``run`` and ``finish`` read what ``plan`` wrote."""
 
-    def test_select_and_finish(self) -> None:
+    def run_job(self, root: Path, codes: dict[str, list[int]], stop_at: int | None = None) -> tuple[int, list[list[str]], mp.State]:
+        """Run one job with a stand-in for cargo-mutants, then ``finish``.
+
+        Args:
+            root: An empty folder.
+            codes: The exit codes of each package's calls.
+            stop_at: The call during which the job is stopped.
+
+        Returns:
+            The job's exit code, the arguments of each call, and the state.
+        """
         mutants = package_mutants("a", 2) + package_mutants("b", 2)
         state = mp.State(B, {m.path: mp.Waiting(A) for m in mutants})
-        selection = mp.select(mutants, state, mp.CHANGED, 2, 1)
+        selection = mp.select(mutants, state, mp.CHANGED, 1, 1)
+        document = {
+            "pass": mp.CHANGED, "state": json.loads(mp.write_state(state)), "functions": mp.by_file(mutants),
+            "jobs": [[mp.asdict(b) for b in job] for job in selection.jobs], "chosen": selection.chosen, "widened": [],
+        }  # fmt: skip
+        (root / "plan.json").write_text(json.dumps(document), encoding="utf-8")
+        results = root / "results" / "mutants-rust-0"
+        calls: list[list[str]] = []
+        real = subprocess.run
+
+        def cargo(command: list[str], **kwargs: Any) -> Any:
+            if command[0] != "cargo":
+                return real(command, **kwargs)
+            calls.append(command)
+            if stop_at == len(calls) - 1:
+                signal.raise_signal(signal.SIGINT)
+                return subprocess.CompletedProcess(command, 130)
+            package = command[command.index("--package") + 1]
+            code = codes[package].pop(0)
+            names = [b.mutants for b in selection.jobs[0] if b.package == package][1 if "--baseline" in command else 0]
+            outcomes = [{"scenario": "Baseline", "summary": "x", "phase_results": [{"phase": "Test", "duration": 200.0}]}]
+            if code == 2:
+                outcomes += [{"scenario": {"Mutant": {"name": n}}, "summary": "MissedMutant", "phase_results": [{"phase": "Test", "duration": 9.0}]} for n in names]
+            out = Path(command[command.index("--output") + 1], "mutants.out")
+            out.mkdir()
+            (out / "outcomes.json").write_text(json.dumps({"outcomes": outcomes}), encoding="utf-8")
+            return subprocess.CompletedProcess(command, code)
+
+        before = signal.getsignal(signal.SIGINT)
+        try:
+            with mock.patch("sys.stdout"), mock.patch.object(mp, "marking_diff", return_value="diff"), mock.patch.object(subprocess, "run", cargo):
+                code = mp.main(["run", "--plan", str(root / "plan.json"), "--job", "0", "--out", str(results)])
+        finally:
+            signal.signal(signal.SIGINT, before)
+        out = root / "state" / "state.json"
+        self.assertEqual(mp.main(["finish", "--plan", str(root / "plan.json"), "--results", str(root / "results"), "--state", str(out)]), 0)
+        return code, calls, mp.parse_state(out.read_bytes())
+
+    def test_every_batch_runs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            plan = root / "plan.json"
-            plan.write_text(
-                json.dumps(
-                    {
-                        "pass": mp.CHANGED, "state": json.loads(mp.write_state(state)), "functions": mp.by_file(mutants),
-                        "jobs": selection.jobs, "required": selection.required, "homes": selection.homes, "widened": [],
-                    }
-                ),
-                encoding="utf-8",
-            )  # fmt: skip
-            with mock.patch("sys.stdout") as stdout, mock.patch.object(mp, "marking_diff", return_value="diff"):
-                self.assertEqual(mp.main(["select", "--plan", str(plan), "--job", "0", "--diff", str(root / "d")]), 0)
-            args = "".join(c.args[0] for c in stdout.write.call_args_list).split("\0")[:-1]
-            package = next(p for p, job in selection.homes.items() if job == 0)
-            self.assertEqual(args[:4], ["--in-diff", str(root / "d"), "--package", package])
-            self.assertEqual(args[5::2], [mp.rust_regex(name) for name in selection.jobs[0]])
-            # Job 0 tried everything; job 1 left nothing behind.
-            folder = root / "results" / "mutants-rust-0" / "mutants.out"
-            folder.mkdir(parents=True)
-            outcomes = [
-                {"scenario": {"Mutant": {"name": n, "package": package}}, "summary": "MissedMutant", "phase_results": [{"duration": 9.0}]}
-                for n in selection.jobs[0]
-            ]
-            (folder / "outcomes.json").write_text(json.dumps({"outcomes": outcomes}), encoding="utf-8")
-            out = root / "state" / "state.json"
-            self.assertEqual(mp.main(["finish", "--plan", str(plan), "--results", str(root / "results"), "--state", str(out)]), 0)
-            after = mp.parse_state(out.read_bytes())
-        self.assertEqual(len(after.waiting), 1)
-        self.assertNotIn(f"crates/{package}/src/lib.rs", after.waiting)
-        self.assertEqual(after.seconds, {package: 9.0})
+            code, calls, state = self.run_job(Path(tmp), {"a": [2, 2], "b": [2, 2]})
+        self.assertEqual((code, len(calls), state.waiting), (0, 4, {}))
+        self.assertEqual(state.seconds, {"a": 9.0, "b": 9.0})
+        # Only a package's first call runs its tests unmutated; the others get
+        # a time limit measured there.
+        self.assertEqual([call[call.index("--baseline") :][:4] if "--baseline" in call else None for call in calls], [None, None] + [["--baseline", "skip", "--timeout", "1000"]] * 2)
+
+    def test_a_failing_package_is_dropped_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            code, calls, state = self.run_job(Path(tmp), {"a": [4], "b": [2, 2]})
+        self.assertEqual((code, len(calls)), (0, 3))
+        self.assertEqual(state.waiting, {"crates/a/src/lib.rs": mp.Waiting(A)})
+
+    def test_a_stop_drops_the_rest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            code, calls, state = self.run_job(Path(tmp), {"a": [2], "b": [2]}, stop_at=1)
+        self.assertEqual((code, len(calls), len(state.waiting)), (130, 2, 1))
+        self.assertEqual(len(state.last[mp.CHANGED]), 1)
 
 
 class SecurityListTest(unittest.TestCase):

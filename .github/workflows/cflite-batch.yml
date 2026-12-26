@@ -258,15 +258,17 @@ jobs:
           DIAGNOSTICS_COLLECTOR_BASE_URL: ${{ vars.DIAGNOSTICS_COLLECTOR_BASE_URL }}
         run: |
           set -euo pipefail
+          status=0
           for shard in 1 2 3; do
             crashes="$(jq -r --arg key "crashes-$shard" '.[$key] // ""' <<< "$CRASHES")"
             report="$(jq -r --arg key "report-$shard" '.[$key] // ""' <<< "$REPORTS")"
             [ -n "$crashes$report" ] || continue
             mkdir -p "$RUNNER_TEMP/fuzz-triage/$shard"
             if [ -n "$report" ]; then
-              python3 scripts/sealed_report.py download --id "$report" --out "$RUNNER_TEMP/fuzz-triage/$shard"
+              python3 scripts/sealed_report.py download --id "$report" --out "$RUNNER_TEMP/fuzz-triage/$shard" || status=1
             fi
           done
+          exit "$status"
 
       # A report per shard. The collector keeps it while a draft advisory it
       # backs is open (90 days at most), drops it when nothing reproduced,
@@ -274,32 +276,40 @@ jobs:
       # reports off the list; those stay readable to the run for a re-run and
       # are deleted after 7 days (docs/adr/sealed-report-lifetimes.md).
       # Advisories link to it for the stack, logs and reproducer.
+      # One shard's error must not keep another's crashes from being sealed
+      # or filed, so each step goes through all of them, then fails.
       - name: Seal triage output
+        if: ${{ !cancelled() }}
         env:
           DOMAIN: ${{ vars.DOMAIN }}
           DIAGNOSTICS_COLLECTOR_BASE_URL: ${{ vars.DIAGNOSTICS_COLLECTOR_BASE_URL }}
         run: |
           set -euo pipefail
+          status=0
           for triage in "$RUNNER_TEMP"/fuzz-triage/*/; do
             triage="${triage%/}"
-            [ -n "$(ls -A "$triage")" ] || continue
+            [ -n "$(ls -A "$triage" 2> /dev/null)" ] || continue
             shard="$(basename "$triage")"
             meta="$RUNNER_TEMP/fuzz-triage-meta-$shard.json"
-            python3 scripts/fuzz-crash-triage.py meta --triage "$triage" \
-              --run "$RUNNER_TEMP/fuzz-triage" --out "$meta"
+            if ! python3 scripts/fuzz-crash-triage.py meta --triage "$triage" \
+              --run "$RUNNER_TEMP/fuzz-triage" --out "$meta"; then
+              status=1
+              continue
+            fi
             # The URL is empty when the report was not kept, so it stays in a
             # private file: a step output shown in a later step's env would
             # tell the public log whether a crash reproduced.
             python3 scripts/sealed_report.py upload --kind fuzz-triage --dir "$triage" \
-              --meta "$meta" --private-out "$RUNNER_TEMP/fuzz-triage-report-$shard.txt"
+              --meta "$meta" --private-out "$RUNNER_TEMP/fuzz-triage-report-$shard.txt" || status=1
           done
+          exit "$status"
 
       # Filing only from main: a manual run on another branch still
-      # reproduces and seals, which is how a change here is tried out. A failed
-      # reproduce step has nothing to file.
+      # reproduces and seals, which is how a change here is tried out. A shard
+      # whose reproduce step failed has nothing to file.
       - name: Mint filing token
         id: app
-        if: needs.triage.result == 'success' && github.ref == 'refs/heads/main'
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
         # The pinned action does not declare a repository-advisories input
         # (it would warn "Unexpected input"), but it reads every
         # INPUT_PERMISSION-* variable, so the permission goes in as one.
@@ -316,7 +326,7 @@ jobs:
       # publishes); nothing about it goes in a public issue. Already-recorded
       # signatures are skipped.
       - name: File new crashes
-        if: needs.triage.result == 'success' && github.ref == 'refs/heads/main'
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
@@ -324,12 +334,12 @@ jobs:
           status=0
           for triage in "$RUNNER_TEMP"/fuzz-triage/*/; do
             triage="${triage%/}"
+            [ -f "$triage/findings.json" ] || continue
             report="$RUNNER_TEMP/fuzz-triage-report-$(basename "$triage").txt"
             report_url=""
             if [ -f "$report" ]; then
               report_url="$(sed -n 's/^url=//p' "$report")"
             fi
-            # One shard's refusal must not keep another's crashes unfiled.
             python3 scripts/fuzz-crash-triage.py file \
               --triage "$triage" --report-url "$report_url" || status=1
           done

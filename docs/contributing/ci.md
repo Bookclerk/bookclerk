@@ -2056,7 +2056,7 @@ scheduled one.
 
 [cargo-mutants](https://mutants.rs/) tests the Rust code. A `plan` job runs
 [`scripts/mutation_plan.py`](../../scripts/mutation_plan.py) to choose the
-mutants, up to four parallel jobs test them, and a `report` job writes one
+mutants, up to four parallel jobs test them (eight on Sundays), and a `report` job writes one
 summary and records what was tested.
 
 The **waiting list** is what a run could not test. It names each changed
@@ -2085,12 +2085,16 @@ How a run chooses:
    going by how long its mutants took before. All of a package's mutants run
    in one job.
 4. Within a package, one mutant of every waiting function comes first,
-   chosen at random, and the function then counts as tested. Time left over
-   goes to the other mutants.
+   chosen at random. Once the tests ran against it, the function counts as
+   tested; one that did not build does not count unless none of the
+   function's mutants builds. Time left over goes to the other mutants.
+   A constant outside any function counts as a function of its own.
 
-A job that fails, for example because its packages' tests fail without any
-mutant, fails the run. What it was given stays on the list, and its packages
-go to the back of the line so that they do not fail first every night.
+A job calls cargo-mutants at least once per package: first for one
+mutant of each function, for all its packages in turn, then for the rest. A
+package whose tests fail without any mutant fails the run, but only its own
+mutants are skipped. They stay on the list, and the package goes to the back
+of the line so that it does not fail first every night.
 
 How a job tests:
 
@@ -2157,8 +2161,9 @@ Every Sunday the same workflow goes through the packages in
 changed or not: the security surface `AGENTS.md` lists, and the crates that
 handle sign-in, stored files, TLS and traffic between nodes. It chooses and
 tests as above, except that every function of those packages is on its list.
-A pass goes on where the last one stopped, and once a package's functions
-have all been tested, that package starts over. The summary says how far the
+Those packages hold about 8,000 functions, so a round takes several weeks: a
+pass goes on where the last one stopped, and the next round starts once every
+function has been tested. The summary says how far the
 round is, and missed mutants become a `rust-security` issue.
 
 A test checks that every name in the file is a workspace package and that

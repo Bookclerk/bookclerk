@@ -11,8 +11,8 @@ another for long:
   artifact and the next one reads. For each changed file it holds the commit
   before its oldest untested change, and the functions tested since. A
   file's line numbers then always come from a diff against today's ``HEAD``.
-- **The unit** is a function. It counts as tested once one of its mutants
-  ran, chosen at random, so a night covers many functions instead of every
+- **The unit** is a function. It counts as tested once the tests ran against
+  one of its mutants, chosen at random, so a night covers many functions instead of every
   mutant of a few: about as many functions change in a day as a night can
   try mutants. Leftover time goes to the remaining mutants.
 - **The order** is by package, the one tested longest ago first. Each gets a
@@ -28,9 +28,8 @@ Usage, from the root of a full-history checkout with cargo-mutants installed:
   [--base REV]`` reads the last scheduled run's state from the GitHub API
   (``GH_TOKEN``, ``GITHUB_REPOSITORY``) and writes ``plan.json``. ``--base``
   ignores the state and tests one range.
-- ``mutation_plan.py select --plan FILE --job N --diff FILE`` prints one
-  job's cargo-mutants arguments, NUL-separated, and writes the diff they
-  name.
+- ``mutation_plan.py run --plan FILE --job N --out DIR`` runs cargo-mutants
+  for each of one job's batches, until it is done or gets a SIGINT.
 - ``mutation_plan.py finish --plan FILE --results DIR --state FILE`` writes
   the state after the run.
 
@@ -47,6 +46,7 @@ import json
 import os
 import random
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -54,7 +54,7 @@ import tomllib
 import zipfile
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import mutation_base
@@ -89,8 +89,24 @@ PACKAGE_SECONDS = 5 * 60
 #: Seconds one mutant takes in a package no run has timed yet.
 DEFAULT_MUTANT_SECONDS = 60.0
 
-#: Outcomes in ``outcomes.json`` that mean the mutant was tried.
-TRIED = frozenset({"CaughtMutant", "MissedMutant", "Timeout", "Unviable"})
+#: Most mutants in one cargo-mutants call. It compiles a pattern for each
+#: into one regex set and refuses more than about 2,500.
+BATCH_MUTANTS = 1000
+
+#: Outcomes in ``outcomes.json`` that mean the tests ran against the mutant.
+TESTED = frozenset({"CaughtMutant", "MissedMutant", "Timeout"})
+
+#: The outcome of a mutant that did not build, so no test ran.
+UNVIABLE = "Unviable"
+
+#: cargo-mutants' exit codes for a run that tested what it was given: all
+#: caught, some missed, some timed out.
+TESTED_CODES = frozenset({0, 2, 3})
+
+#: A mutant's test time limit, as a multiple of the unmutated tests' time and
+#: at least so many seconds. Only for a package's later batches, whose limit
+#: cargo-mutants cannot measure; it then also limits the build.
+TIMEOUT_MULTIPLIER, MIN_TIMEOUT_SECONDS = 5, 600
 
 #: A Rust file's path as git and cargo-mutants write it. The first character
 #: rules out options and absolute paths.
@@ -126,8 +142,8 @@ class State:
     waiting: dict[str, Waiting] = field(default_factory=dict)
     #: The day each package was last tested, by pass and package.
     last: dict[str, dict[str, str]] = field(default_factory=lambda: {CHANGED: {}, SECURITY: {}})
-    #: Security functions tested in this round, by path. A package's files
-    #: are removed once all its functions were, which starts its next round.
+    #: Security functions tested in this round, by path. All are removed once
+    #: every function was tested, which starts the next round.
     security: dict[str, list[str]] = field(default_factory=dict)
     #: Measured seconds per mutant, by package.
     seconds: dict[str, float] = field(default_factory=dict)
@@ -224,7 +240,9 @@ class Mutant:
     package: str
     #: The file it changes.
     path: str
-    #: The function it is in; empty outside any function.
+    #: What it is part of: the function's name, or what it replaces when it is
+    #: outside any function. A second one of the same name in the file (a
+    #: ``cfg`` variant, say) ends in ``#2``, and so on.
     function: str
     #: The function's first and last line, or the mutant's own outside one.
     lines: tuple[int, int]
@@ -243,18 +261,21 @@ def parse_mutants(text: str) -> list[Mutant]:
         ValueError: The listing is not JSON.
         KeyError: An entry lacks a field, as after a format change.
     """
-    mutants = {}
+    found = {}
+    places: dict[tuple[str, str], set[tuple[int, int, int]]] = defaultdict(set)
     for entry in json.loads(text) if text.strip() else []:
         function = entry.get("function") or {}
         span = function.get("span") or entry["span"]
-        mutants[entry["name"]] = Mutant(
-            entry["name"],
-            entry["package"],
-            entry["file"],
-            function.get("function_name", ""),
-            (span["start"]["line"], span["end"]["line"]),
-        )
-    return list(mutants.values())
+        # Outside a function, the mutant itself is the unit: `path:line:col: …`.
+        unit = function.get("function_name") or entry["name"].split(": ", 1)[-1]
+        place = (span["start"]["line"], span["start"]["column"], span["end"]["line"])
+        places[entry["file"], unit].add(place)
+        found[entry["name"]] = (entry["package"], entry["file"], unit, place)
+    mutants = []
+    for name, (package, path, unit, place) in found.items():
+        nth = sorted(places[path, unit]).index(place)
+        mutants.append(Mutant(name, package, path, f"{unit}#{nth + 1}" if nth else unit, (place[0], place[2])))
+    return mutants
 
 
 def changed_lines(diff: str) -> dict[str, list[tuple[int, int]]]:
@@ -343,16 +364,25 @@ def widen(mutants: list[Mutant], bases: dict[str, str]) -> list[Mutant]:
 
 
 @dataclass
+class Batch:
+    """The mutants of one cargo-mutants call."""
+
+    #: The package they are in, whose tests they run.
+    package: str
+    #: Their names.
+    mutants: list[str]
+
+
+@dataclass
 class Selection:
     """What a run tests."""
 
-    #: The names of each parallel job's mutants.
-    jobs: list[list[str]]
-    #: The mutant that must run for a function to count as tested, by path
-    #: and function, for the functions chosen.
-    required: dict[str, dict[str, str]]
-    #: The job each chosen package is tested in.
-    homes: dict[str, int]
+    #: Each parallel job's batches, in the order they run. A package's first
+    #: batches hold one mutant of each function, so that a job that is
+    #: stopped has tried every function before a second mutant of any.
+    jobs: list[list[Batch]]
+    #: The chosen mutants, by path and function.
+    chosen: dict[str, dict[str, list[str]]]
 
 
 def select(mutants: list[Mutant], state: State, which: str, jobs: int, seed: int) -> Selection:
@@ -389,9 +419,8 @@ def select(mutants: list[Mutant], state: State, which: str, jobs: int, seed: int
             rest += found[1:]
         work[package] = first + rng.sample(rest, len(rest))
     order = sorted(work, key=lambda p: (state.last[which].get(p, ""), random.Random(f"{seed}:{p}").random()))
-    picked: list[list[str]] = [[] for _ in range(max(jobs, 1))]
-    load = [0.0] * len(picked)
-    selection = Selection([], {}, {})
+    load = [0.0] * max(jobs, 1)
+    homes: dict[str, int] = {}
     position = dict.fromkeys(order, 0)
     progress = True
     while progress:
@@ -399,132 +428,147 @@ def select(mutants: list[Mutant], state: State, which: str, jobs: int, seed: int
         for package in order:
             if position[package] == len(work[package]):
                 continue
-            job = selection.homes.get(package)
+            job = homes.get(package)
             setup = 0.0
             if job is None:
                 job, setup = min(range(len(load)), key=load.__getitem__), PACKAGE_SECONDS
             cost = min(state.seconds.get(package, DEFAULT_MUTANT_SECONDS), SLICE_SECONDS)
             left = min(SLICE_SECONDS, JOB_SECONDS - load[job] - setup)
             while position[package] < len(work[package]) and cost <= left:
-                mutant = work[package][position[package]]
                 left -= cost
                 load[job] += setup + cost
                 setup = 0.0
-                selection.homes[package] = job
-                picked[job].append(mutant.name)
-                if position[package] < len(functions[package]):
-                    selection.required.setdefault(mutant.path, {})[mutant.function] = mutant.name
+                homes[package] = job
                 position[package] += 1
                 progress = True
-    # Close the gaps, so jobs are numbered from 0 without an empty one.
-    used = [job for job, names in enumerate(picked) if names]
-    selection.jobs = [picked[job] for job in used]
-    selection.homes = {package: used.index(job) for package, job in selection.homes.items()}
+    selection = Selection([], defaultdict(dict))
+    batches: list[tuple[list[Batch], list[Batch]]] = [([], []) for _ in load]
+    for package, job in homes.items():
+        picked = work[package][: position[package]]
+        for mutant in picked:
+            selection.chosen[mutant.path].setdefault(mutant.function, []).append(mutant.name)
+        tiers = picked[: len(functions[package])], picked[len(functions[package]) :]
+        for tier, into in zip(tiers, batches[job], strict=True):
+            names = [mutant.name for mutant in tier]
+            into += [Batch(package, names[at : at + BATCH_MUTANTS]) for at in range(0, len(names), BATCH_MUTANTS)]
+    # Jobs are numbered from 0 without an empty one.
+    selection.jobs = [first + rest for first, rest in batches if first]
     return selection
 
 
 @dataclass
-class JobResult:
-    """What one job of the run reported."""
+class BatchResult:
+    """What one cargo-mutants call reported."""
 
-    #: The names of the mutants it tried.
-    tried: set[str] = field(default_factory=set)
-    #: Seconds each tried mutant took, by package.
-    seconds: dict[str, list[float]] = field(default_factory=dict)
-    #: Whether the workflow stopped it before it was done.
-    stopped: bool = False
+    #: The package it tested.
+    package: str
+    #: Its exit code, or ``None`` when it was still running when the job was
+    #: stopped.
+    code: int | None
+    #: The mutants the tests ran against.
+    tested: set[str] = field(default_factory=set)
+    #: The mutants that did not build.
+    unviable: set[str] = field(default_factory=set)
+    #: Seconds each of those took.
+    seconds: list[float] = field(default_factory=list)
+    #: Seconds the unmutated tests took; 0 when they did not run.
+    baseline: float = 0.0
 
 
-def parse_outcomes(text: str, *, stopped: bool) -> JobResult:
+def parse_outcomes(text: str, package: str, code: int | None) -> BatchResult:
     """Parse cargo-mutants' ``outcomes.json``, written in the same run.
 
     Args:
-        text: The file's contents; empty when the job left none.
-        stopped: Whether the workflow stopped the job.
+        text: The file's contents; empty when the call left none.
+        package: The batch's package.
+        code: cargo-mutants' exit code, ``None`` when it was stopped.
 
     Returns:
         The mutants that were tried. A cut-off or missing file gives none,
         so its functions wait for the next run.
     """
-    result = JobResult(stopped=stopped)
+    result = BatchResult(package, code)
     try:
         outcomes = json.loads(text)["outcomes"]
     except (ValueError, KeyError, TypeError):
         return result
     for outcome in outcomes:
-        scenario = outcome.get("scenario")
-        if not isinstance(scenario, dict) or outcome.get("summary") not in TRIED:
-            continue
-        mutant = scenario["Mutant"]
-        result.tried.add(mutant["name"])
-        result.seconds.setdefault(mutant["package"], []).append(sum(phase["duration"] for phase in outcome["phase_results"]))
+        scenario, summary = outcome.get("scenario"), outcome.get("summary")
+        if scenario == "Baseline":
+            result.baseline = sum(phase["duration"] for phase in outcome["phase_results"] if phase["phase"] == "Test")
+        elif summary in TESTED or summary == UNVIABLE:
+            (result.unviable if summary == UNVIABLE else result.tested).add(scenario["Mutant"]["name"])
+            result.seconds.append(sum(phase["duration"] for phase in outcome["phase_results"]))
     return result
 
 
 def finish(
     state: State,
     which: str,
-    functions: dict[str, dict[str, list[str]]],
-    selection: Selection,
-    results: list[JobResult],
+    functions: dict[str, dict[str, dict[str, int]]],
+    chosen: dict[str, dict[str, list[str]]],
+    results: list[BatchResult],
     today: str,
 ) -> None:
     """Record what a run tested.
+
+    A function counts as tested once the tests ran against one of its
+    mutants, or when none of its mutants builds. When the ones chosen did not
+    build but others are left, it waits for another choice.
 
     Args:
         state: The planned state, updated in place.
         which: The pass that ran.
         functions: Every function that was waiting (or, in the security
-            pass, every function), by package and path.
-        selection: What the run was given to test.
-        results: Each job's result, in the selection's order.
+            pass, every function) and its number of mutants, by package and
+            path.
+        chosen: The mutants the run was given, by path and function.
+        results: The result of each batch that was started.
         today: The run's day, ``YYYY-MM-DD``.
     """
-    tried = set().union(*(result.tried for result in results))
-    tested = {
-        path: [name for name, mutant in names.items() if mutant in tried] for path, names in selection.required.items()
+    tested = set().union(*(result.tested for result in results))
+    unviable = set().union(*(result.unviable for result in results))
+    paths = {path: names for by_path in functions.values() for path, names in by_path.items()}
+    done = {
+        path: {
+            name
+            for name, mutants in names.items()
+            if not tested.isdisjoint(mutants) or len(unviable.intersection(mutants)) == paths[path][name]
+        }
+        for path, names in chosen.items()
     }
-    for package, by_path in functions.items():
-        done = {path: set(tested.get(path, [])) for path in by_path}
-        if which == CHANGED:
-            for path, names in by_path.items():
-                waiting = state.waiting.get(path)
-                if waiting is None:
-                    continue
-                waiting.done = sorted(set(waiting.done) | done[path])
+    if which == CHANGED:
+        for path, names in paths.items():
+            if waiting := state.waiting.get(path):
+                waiting.done = sorted(set(waiting.done) | done.get(path, set()))
                 if set(waiting.done).issuperset(names):
                     del state.waiting[path]
-        else:
-            for path, names in by_path.items():
-                # Names that are gone from the file are dropped here.
-                kept = (set(state.security.get(path, [])) | done[path]) & set(names)
-                if kept:
-                    state.security[path] = sorted(kept)
-                else:
-                    state.security.pop(path, None)
-            if all(set(state.security.get(path, [])).issuperset(names) for path, names in by_path.items()):
-                for path in by_path:
-                    state.security.pop(path, None)
-    for package, job in selection.homes.items():
-        result = results[job]
-        times = result.seconds.get(package, [])
-        if times:
-            mean = max(sum(times) / len(times), 0.1)
+    else:
+        # Names that are gone from the file are dropped here.
+        rounds = {path: (set(state.security.get(path, [])) | done.get(path, set())) & set(names) for path, names in paths.items()}
+        complete = all(rounds[path].issuperset(names) for path, names in paths.items())
+        state.security = {} if complete else {path: sorted(names) for path, names in rounds.items() if names}
+    times: dict[str, list[float]] = defaultdict(list)
+    for result in results:
+        times[result.package] += result.seconds
+        # A package the job never reached keeps its place in line, as does one
+        # it was stopped in before the first mutant. One whose tests fail
+        # loses it, or it would fail first every night.
+        if result.seconds or result.code is not None:
+            state.last[which][result.package] = today
+    for package, seconds in times.items():
+        if seconds:
+            mean = max(sum(seconds) / len(seconds), 0.1)
             old = state.seconds.get(package)
             state.seconds[package] = min(mean if old is None else (mean + old) / 2, 86399.0)
-        # A package a stopped job never reached keeps its place in line. One
-        # whose job failed loses it, or it would fail first every night.
-        if times or not result.stopped:
-            state.last[which][package] = today
 
 
-def by_file(mutants: Iterable[Mutant]) -> dict[str, dict[str, list[str]]]:
-    """Group the mutants' functions by package and path, each named once."""
-    found: dict[str, dict[str, list[str]]] = {}
+def by_file(mutants: Iterable[Mutant]) -> dict[str, dict[str, dict[str, int]]]:
+    """Count the mutants of each function, by package and path."""
+    found: dict[str, dict[str, dict[str, int]]] = {}
     for mutant in mutants:
-        names = found.setdefault(mutant.package, {}).setdefault(mutant.path, [])
-        if mutant.function not in names:
-            names.append(mutant.function)
+        names = found.setdefault(mutant.package, {}).setdefault(mutant.path, {})
+        names[mutant.function] = names.get(mutant.function, 0) + 1
     return found
 
 
@@ -728,17 +772,18 @@ def plan_main(args: argparse.Namespace) -> int:
         "pass": args.which,
         "state": json.loads(write_state(state)),
         "functions": by_file(mutants),
-        "jobs": selection.jobs,
-        "required": selection.required,
-        "homes": selection.homes,
-        "widened": [path for path in widened if path in selection.required],
+        "jobs": [[asdict(batch) for batch in job] for job in selection.jobs],
+        "chosen": selection.chosen,
+        "widened": [path for path in widened if path in selection.chosen],
     }
     (args.out / "plan.json").write_text(json.dumps(document), encoding="utf-8")
     waiting = len({(m.path, m.function) for m in left})
-    chosen = sum(len(names) for names in selection.required.values())
+    chosen = sum(len(names) for names in selection.chosen.values())
+    batches = [batch for job in selection.jobs for batch in job]
     sys.stdout.write(
         f"{waiting} functions wait in {len({m.package for m in left})} packages; testing {chosen} of them in "
-        f"{len(selection.homes)} packages with {sum(map(len, selection.jobs))} mutants in {len(selection.jobs)} jobs\n"
+        f"{len({batch.package for batch in batches})} packages with {sum(len(batch.mutants) for batch in batches)} mutants "
+        f"in {len(selection.jobs)} jobs\n"
     )
     if output := os.environ.get("GITHUB_OUTPUT"):
         with Path(output).open("a", encoding="utf-8") as handle:
@@ -746,22 +791,78 @@ def plan_main(args: argparse.Namespace) -> int:
     return 0
 
 
-def select_main(args: argparse.Namespace) -> int:
-    """Print one job's cargo-mutants arguments, each followed by a NUL, and write its diff.
+def run_main(args: argparse.Namespace) -> int:
+    """Run cargo-mutants for each of a job's batches, one after the other.
+
+    A package's first batch also runs its tests unmutated, and when those
+    fail only that package's batches are dropped. The folder of each batch
+    is named after its number, and ``batches.json`` lists the ones that were
+    started, with their package and exit code. A SIGINT, which the
+    workflow's time limit and watchdog send to the whole process group,
+    stops the current batch and drops the rest.
 
     Args:
-        args: The ``select`` command's arguments.
+        args: The ``run`` command's arguments.
 
     Returns:
-        0.
+        130 when it was stopped, else 0; ``batches.json`` says what failed.
     """
-    document = json.loads(args.plan.read_text(encoding="utf-8"))
-    args.diff.write_text(marking_diff(document["jobs"][args.job], Path()), encoding="utf-8")
-    flags = ["--in-diff", str(args.diff)]
-    flags += [arg for package, job in sorted(document["homes"].items()) if job == args.job for arg in ("--package", package)]
-    flags += [arg for name in document["jobs"][args.job] for arg in ("--re", rust_regex(name))]
-    sys.stdout.write("".join(f"{flag}\0" for flag in flags))
-    return 0
+    batches = json.loads(args.plan.read_text(encoding="utf-8"))["jobs"][args.job]
+    stopped = False
+
+    def stop(*_: object) -> None:
+        nonlocal stopped
+        stopped = True
+
+    signal.signal(signal.SIGINT, stop)
+    started: list[dict[str, object]] = []
+    timeouts: dict[str, int] = {}
+    failed: set[str] = set()
+    for number, batch in enumerate(batches):
+        package = batch["package"]
+        if stopped:
+            break
+        if package in failed:
+            continue
+        folder = args.out / str(number)
+        folder.mkdir(parents=True)
+        diff = folder / "chosen.diff"
+        diff.write_text(marking_diff(batch["mutants"], Path()), encoding="utf-8")
+        command = ["cargo", "mutants", "--in-place", "--no-shuffle", "--output", str(folder), "--package", package, "--in-diff", str(diff)]
+        if package in timeouts:
+            command += ["--baseline", "skip", "--timeout", str(timeouts[package])]
+        command += [arg for name in batch["mutants"] for arg in ("--re", rust_regex(name))]
+        print(f"Batch {number + 1} of {len(batches)}: {len(batch['mutants'])} mutants of {package}", flush=True)
+        entry: dict[str, object] = {"batch": number, "package": package, "code": None}
+        started.append(entry)
+        record = args.out / "batches.json"
+        record.write_text(json.dumps(started), encoding="utf-8")
+        code = subprocess.run(command, check=False).returncode
+        if stopped:
+            break
+        entry["code"] = code
+        record.write_text(json.dumps(started), encoding="utf-8")
+        if code not in TESTED_CODES:
+            failed.add(package)
+        elif package not in timeouts and (baseline := read_batch(args.out, entry).baseline):
+            timeouts[package] = max(MIN_TIMEOUT_SECONDS, int(baseline * TIMEOUT_MULTIPLIER))
+    return 130 if stopped else 0
+
+
+def read_batch(folder: Path, entry: dict[str, object]) -> BatchResult:
+    """Read the result of one entry of a job's ``batches.json``.
+
+    Args:
+        folder: The job's results.
+        entry: The entry.
+
+    Returns:
+        The result; empty when cargo-mutants left no ``outcomes.json``.
+    """
+    outcomes = folder / str(entry["batch"]) / "mutants.out" / "outcomes.json"
+    text = outcomes.read_text(encoding="utf-8", errors="replace") if outcomes.is_file() else ""
+    code = entry["code"]
+    return parse_outcomes(text, str(entry["package"]), code if isinstance(code, int) else None)
 
 
 def finish_main(args: argparse.Namespace) -> int:
@@ -778,23 +879,17 @@ def finish_main(args: argparse.Namespace) -> int:
     results = []
     for job in range(len(document["jobs"])):
         folder = args.results / f"mutants-rust-{job}"
-        outcomes, stopped = folder / "mutants.out" / "outcomes.json", folder / "stopped"
-        results.append(
-            parse_outcomes(
-                outcomes.read_text(encoding="utf-8", errors="replace") if outcomes.is_file() else "",
-                stopped=stopped.is_file() and bool(stopped.read_text(encoding="utf-8").strip()),
-            )
-        )
+        if (folder / "batches.json").is_file():
+            results += [read_batch(folder, entry) for entry in json.loads((folder / "batches.json").read_text(encoding="utf-8"))]
     today = datetime.datetime.now(datetime.UTC).date().isoformat()
-    selection = Selection(document["jobs"], document["required"], document["homes"])
-    finish(state, document["pass"], document["functions"], selection, results, today)
+    finish(state, document["pass"], document["functions"], document["chosen"], results, today)
     args.state.parent.mkdir(parents=True, exist_ok=True)
     args.state.write_text(write_state(state), encoding="utf-8")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the ``plan``, ``select`` or ``finish`` command.
+    """Run the ``plan``, ``run`` or ``finish`` command.
 
     Args:
         argv: Command-line arguments; ``sys.argv`` when ``None``.
@@ -810,16 +905,16 @@ def main(argv: list[str] | None = None) -> int:
     plan.add_argument("--jobs", type=int, required=True, help="the most parallel jobs")
     plan.add_argument("--seed", type=int, required=True, help="varies the choice (the run number)")
     plan.add_argument("--base", default="", help="ignore the state and test the changes since this revision")
-    chosen = commands.add_parser("select", help="print one job's cargo-mutants arguments")
-    chosen.add_argument("--plan", type=Path, required=True)
-    chosen.add_argument("--job", type=int, required=True)
-    chosen.add_argument("--diff", type=Path, required=True, help="where to write the diff that marks the job's mutants")
+    run = commands.add_parser("run", help="run cargo-mutants for one job's batches")
+    run.add_argument("--plan", type=Path, required=True)
+    run.add_argument("--job", type=int, required=True)
+    run.add_argument("--out", type=Path, required=True, help="folder for the results, one subfolder per batch")
     done = commands.add_parser("finish", help="write the state after the run")
     done.add_argument("--plan", type=Path, required=True)
     done.add_argument("--results", type=Path, required=True, help="folder with each job's mutants-rust-<job> artifact")
     done.add_argument("--state", type=Path, required=True, help="where to write the state")
     args = parser.parse_args(argv)
-    return {"plan": plan_main, "select": select_main, "finish": finish_main}[args.command](args)
+    return {"plan": plan_main, "run": run_main, "finish": finish_main}[args.command](args)
 
 
 if __name__ == "__main__":

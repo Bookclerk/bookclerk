@@ -13,15 +13,16 @@ the mutants ``scripts/mutation_plan.py`` chose, and then this script, which
 reads every job's results and writes one Markdown summary to
 ``$GITHUB_STEP_SUMMARY``, and with ``--issue`` the issue body
 ``.github/workflows/mutation-issue.yml`` files when a mutant was missed. It
-never blocks a merge. It exits 1 when a job did not test its mutants (the
-baseline failed, cargo-mutants errored or the job left no results), so the
-workflow run shows as failed; what that job was to test is still waiting for
-the next run.
+never blocks a merge. It exits 1 when a package's mutants were not tested
+(the baseline failed, cargo-mutants errored or its job left no results), so
+the workflow run shows as failed; what was not tested is still waiting for the
+next run.
 
-A job's folder is ``mutants-rust-<job>``. It holds cargo-mutants' own
-``mutants.out`` directory, with ``caught.txt``, ``missed.txt``,
-``timeout.txt`` and ``unviable.txt`` (one mutant per line), its exit code in
-``code``, and in ``stopped`` why the workflow stopped it, if it did. Parsing
+A job's folder is ``mutants-rust-<job>``. It holds ``batches.json``
+(``mutation_plan.py run``), a numbered folder per batch with cargo-mutants'
+own ``mutants.out`` directory, whose ``caught.txt``, ``missed.txt``,
+``timeout.txt`` and ``unviable.txt`` list one mutant per line, the exit code
+in ``code``, and in ``stopped`` why the workflow stopped it, if it did. Parsing
 is sans-IO so ``scripts/tests/test_mutation_report.py`` drives the same code.
 
 Usage: ``mutation_report.py --plan FILE --results DIR --state FILE`` from
@@ -160,9 +161,9 @@ def run_state(exit_code: int) -> Run:
 
 
 def usable(run: Run, stopped: Stop | None) -> bool:
-    """Say whether a job tested the mutants it was given.
+    """Say whether a cargo-mutants run tested the mutants it was given.
 
-    A job the workflow stopped, at its time limit or because the runner ran
+    One the workflow stopped, at its time limit or because the runner ran
     low on disk or memory, counts: what it tested stands, and the rest waits
     for the next run.
 
@@ -221,43 +222,54 @@ class Job:
     packages: list[str]
     #: Its mutants by outcome.
     results: Results
-    #: How its cargo-mutants process ended.
-    run: Run
+    #: How cargo-mutants ended for each batch that was started and not
+    #: stopped, with the batch's package.
+    runs: list[tuple[str, Run]]
     #: Why the workflow stopped it, or ``None`` when it ran to the end.
     stopped: Stop | None
+    #: Whether it ended on its own or was stopped for a known reason. A job
+    #: that was killed, or that left no results, did not.
+    ended: bool
 
 
-def job_note(job: Job) -> str | None:
+def job_notes(job: Job) -> list[str]:
     """Say why a job's results are not complete.
 
     Args:
         job: The job.
 
     Returns:
-        One sentence, or ``None`` when it tested all its mutants.
+        One sentence per reason; none when it tested all its mutants.
     """
+    notes = []
+    for package, run in job.runs:
+        if run is Run.BASELINE_FAILED:
+            notes.append(f"Without any mutant, {_code(package)} failed to build or its tests failed, so its mutants were not tested. Check the job log.")
+        elif run is Run.ERROR:
+            notes.append(f"cargo-mutants did not finish {_code(package)}, so its results are incomplete or missing. Check the job log.")
     if job.stopped is not None:
-        return STOP_NOTES[job.stopped]
-    if job.run is Run.BASELINE_FAILED:
-        return "The unmutated code failed to build or its tests failed, so no mutant was tested. Check the job log."
-    if job.run is Run.ERROR:
-        return "cargo-mutants did not finish, so the results are incomplete or missing. Check the job log."
-    return None
+        notes.append(STOP_NOTES[job.stopped])
+    elif not job.ended:
+        notes.append("The job did not finish, so its results are incomplete or missing. Check the job log.")
+    return notes
 
 
-def progress(plan: dict[str, Any], state: dict[str, Any]) -> str:
+def progress(plan: dict[str, Any], state: dict[str, Any], *, tested: bool) -> str:
     """Say how much code still waits after a run.
 
     Args:
         plan: The run's ``plan.json``.
         state: The state after the run.
+        tested: Whether the run tested any mutant.
 
     Returns:
         One sentence.
     """
     functions = [(path, name) for by_path in plan["functions"].values() for path, names in by_path.items() for name in names]
     if plan["pass"] == "security":
-        if not state["security"]:
+        # Both are empty before anything was ever tested; a finished round
+        # empties a table that was not, or tested everything in one run.
+        if not state["security"] and (plan["state"]["security"] or tested):
             return "Every function of the security packages has now been tested, so the next pass starts over."
         done = sum((name in state["security"].get(path, [])) for path, name in functions)
         return f"This round of the security pass has tested {done} of {len(functions)} functions; the next pass goes on from there."
@@ -306,10 +318,10 @@ def render(jobs: list[Job], plan: dict[str, Any], state: dict[str, Any]) -> str:
             "| " + " | ".join(str(results.count(o)) for o in (Outcome.CAUGHT, Outcome.MISSED, Outcome.TIMEOUT, Outcome.UNVIABLE)) + " |",
             "",
         ]
-    notes = [f"> Job {job.number}: {note}" for job in jobs if (note := job_note(job))]
+    notes = [f"> Job {job.number}: {note}" for job in jobs for note in job_notes(job)]
     if notes:
         lines += ["> [!NOTE]", *"\n>\n".join(notes).split("\n"), ""]
-    lines += [progress(plan, state), ""]
+    lines += [progress(plan, state, tested=bool(results.tested)), ""]
     missed = results.mutants[Outcome.MISSED]
     if missed:
         lines += ["Missed mutants: the tests still pass with each of these changes.", ""]
@@ -339,13 +351,14 @@ def read_job(folder: Path, number: int, packages: list[str]) -> Job:
         return path.read_text(encoding="utf-8").strip() if path.is_file() else ""
 
     code, stopped = text("code"), text("stopped")
-    return Job(
-        number,
-        packages,
-        read_results(folder / "mutants.out"),
-        run_state(int(code)) if code else Run.ERROR,
-        Stop(stopped) if stopped else None,
-    )
+    job = Job(number, packages, Results(), [], Stop(stopped) if stopped else None, ended=bool(stopped) or code == "0")
+    for batch in json.loads(text("batches.json") or "[]"):
+        if batch["code"] is not None:
+            job.runs.append((batch["package"], run_state(batch["code"])))
+        found = read_results(folder / str(batch["batch"]) / "mutants.out")
+        for outcome in Outcome:
+            job.results.mutants[outcome] += found.mutants[outcome]
+    return job
 
 
 def write_issue(path: Path | None, markdown: str, results: Results | None) -> None:
@@ -371,7 +384,7 @@ def main(argv: list[str] | None = None) -> int:
 
     Returns:
         0, including when mutants were missed (they become an issue); 1 when
-        a job did not test its mutants (``usable``), so the run fails.
+        a package's mutants were not tested (``usable``), so the run fails.
     """
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--plan", type=Path, required=True, help="the run's plan.json")
@@ -382,8 +395,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     plan = json.loads(args.plan.read_text(encoding="utf-8"))
     jobs = [
-        read_job(args.results / f"mutants-rust-{number}", number, [package for package, home in plan["homes"].items() if home == number])
-        for number in range(len(plan["jobs"]))
+        read_job(args.results / f"mutants-rust-{number}", number, sorted({batch["package"] for batch in batches}))
+        for number, batches in enumerate(plan["jobs"])
     ]
     markdown = render(jobs, plan, json.loads(args.state.read_text(encoding="utf-8")))
     sys.stdout.write(markdown)
@@ -392,7 +405,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.summary:
         with Path(args.summary).open("a", encoding="utf-8") as handle:
             handle.write(markdown)
-    return 0 if all(usable(job.run, job.stopped) for job in jobs) else 1
+    return 0 if all(job.ended and all(usable(run, None) for _, run in job.runs) for job in jobs) else 1
 
 
 if __name__ == "__main__":
