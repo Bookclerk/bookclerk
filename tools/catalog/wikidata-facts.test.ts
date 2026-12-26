@@ -251,6 +251,25 @@ describe("Wikidata facts", () => {
         [recordKey(work), RECORD_KINDS.workEditionFacts],
       ],
     );
+    // An edition's carrier is also filed under its work, with the
+    // identifiers that led to it when it is a recording.
+    for (const [format, data] of [
+      ["audio", { audio: [["isbn", "9780618640157"]], media: "audio" }],
+      ["ebook", { media: "ebook" }],
+    ] as const) {
+      const filed = await recordEntries(
+        { ...isbnOnly, format },
+        "book",
+        new Map(),
+        new Map(),
+        joins,
+      );
+      const media = filed.filter((e) => e.kind === RECORD_KINDS.workEditionMedia);
+      assert.deepEqual(
+        media.map((e) => [e.key, e.cid, JSON.parse(e.name)]),
+        [[recordKey(work), edition, data]],
+      );
+    }
     // A plot carried to that work is marked as coming from an edition.
     const article = "The Fellowship of the Ring (edition)";
     const long = {

@@ -16,9 +16,16 @@
 # this workflow's OIDC identity and stored beside the image:
 #   gh attestation verify oci://ghcr.io/<owner>/bookclerk:edge --owner <owner>
 #
+# Tags can be moved by anyone who can write to the packages, so the jobs hand
+# each other digests: `build` passes on the digest it pushed, `publish` joins
+# those and `attest` signs only the index `publish` made from them. An image
+# that is already in the registry counts as published only when its
+# attestation proves this workflow built it from this commit; any other is
+# built again (docs/contributing/packaging.md#provenance-and-permissions).
+#
 # When it runs: nightly when main has moved since the last publish (an image
-# whose `sha-` tag already exists is not rebuilt), when a release is
-# published (retagging the commit's existing images when present), when the
+# already published from the commit is not rebuilt), when a release is
+# published (retagging the commit's published images when present), when the
 # Dev Container's inputs change on main, and by hand (from main; a run on any
 # other branch is a dry run). A pull request that
 # touches this workflow builds and checks every image in the dry-run job,
@@ -64,6 +71,11 @@ permissions:
 concurrency:
   group: images-publish-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# What these jobs build is published, so none of it comes from a cache; only
+# `desktop-debs` has one, which no build here reads
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: none
 
 jobs:
   # A visual approval commit (only ui/visual/baselines.lock changed since a
@@ -116,6 +128,8 @@ jobs:
       contents: read
       packages: read
       actions: read
+      # Verify the provenance of images already in the registry.
+      attestations: read
     outputs:
       registry: ${{ steps.plan.outputs.registry }}
       sha_tag: ${{ steps.plan.outputs.sha_tag }}
@@ -176,19 +190,35 @@ jobs:
             echo "$REF is not main: building and checking without pushing"
           fi
           build=()
-          retag=()
+          retag='{}'
+          # Prints the digest behind the commit's tag when its attestation
+          # says this workflow, in this repository, built it from this commit
+          # on a GitHub-hosted runner. The tag alone proves nothing.
+          published_digest() {
+            local repo="$registry/$1" manifest digest
+            manifest=$(docker buildx imagetools inspect "$repo:$sha_tag" --format '{{json .Manifest}}' 2>/dev/null) || return 1
+            digest=$(python3 scripts/demo_image.py digest <<<"$manifest") || return 1
+            if ! gh attestation verify "oci://$repo@$digest" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/images-publish.yml" \
+              --source-digest "$SHA" --deny-self-hosted-runners >/dev/null; then
+              echo "::warning::$repo:$sha_tag has no provenance from this workflow for $SHA; building it again" >&2
+              return 1
+            fi
+            printf '%s\n' "$digest"
+          }
           if [[ "$push" == true ]]; then
             printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin >/dev/null
           fi
           for image in $images; do
-            if [[ "$push" == true ]] && docker buildx imagetools inspect "$registry/$image:$sha_tag" >/dev/null 2>&1; then
+            if [[ "$push" == true ]] && digest=$(published_digest "$image"); then
               # Already published from this commit: a release only adds its
               # version tags; anything else has nothing to do.
               if [[ "$EVENT" == release ]]; then
-                echo "$image: $sha_tag exists, adding the release tags"
-                retag+=("$image")
+                echo "$image: $digest is published, adding the release tags"
+                retag=$(jq -c --arg i "$image" --arg d "$digest" '.[$i] = $d' <<<"$retag")
               else
-                echo "$image: $sha_tag exists, skipped"
+                echo "$image: $digest is published, skipped"
               fi
             else
               build+=("$image")
@@ -218,9 +248,9 @@ jobs:
             echo "tags=$tags"
             echo "push=$push"
             echo "build=$(printf '%s\n' "${build[@]}" | jq -R 'select(length > 0)' | jq -cs .)"
-            echo "retag=$(printf '%s\n' "${retag[@]}" | jq -R 'select(length > 0)' | jq -cs .)"
+            echo "retag=$retag"
           } >> "$GITHUB_OUTPUT"
-          echo "build: ${build[*]:-none}; retag: ${retag[*]:-none}; tags: $tags; push: $push; desktop: $desktop"
+          echo "build: ${build[*]:-none}; retag: $retag; tags: $tags; push: $push; desktop: $desktop"
 
   # A pull request's run: the same builds and checks with a read-only token.
   dry-run:
@@ -299,11 +329,28 @@ jobs:
           REF: ${{ needs.plan.outputs.registry }}/${{ matrix.image }}:${{ needs.plan.outputs.sha_tag }}-${{ matrix.arch }}
           GH_TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
+          DIGEST_FILE: ${{ runner.temp }}/${{ matrix.arch }}.digest
         run: |
           set -euo pipefail
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin >/dev/null
           docker tag local/image "$REF"
           docker push --quiet "$REF"
+          # What was pushed, by digest: the tag can be moved before `publish`
+          # reads it.
+          docker inspect --format '{{json .RepoDigests}}' "$REF" \
+            | jq -r --arg prefix "${REF%:*}@" '.[] | select(startswith($prefix)) | ltrimstr($prefix)' > "$DIGEST_FILE"
+          [[ "$(<"$DIGEST_FILE")" =~ ^sha256:[0-9a-f]{64}$ ]]
+
+      - name: Hand the digest to the publish job
+        if: steps.selected.outputs.run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-digest-${{ matrix.image }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/${{ matrix.arch }}.digest
+          retention-days: 1
+          if-no-files-found: error
+          # A re-run of this job pushed again.
+          overwrite: true
 
   publish:
     name: publish ${{ matrix.image }}
@@ -326,25 +373,44 @@ jobs:
           - { image: bookclerk-dev, arches: "amd64 arm64" }
           - { image: bookclerk-demo, arches: "amd64" }
     steps:
+      # `<arch>.digest` for each architecture this run built; nothing for an
+      # image that is only retagged.
+      - name: Fetch the digests this run pushed
+        if: contains(fromJSON(needs.plan.outputs.build), matrix.image)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-digest-${{ matrix.image }}-a*
+          path: ${{ runner.temp }}/image-digests
+          merge-multiple: true
+
       - name: Join architectures and tag
+        id: join
         env:
           IMAGE: ${{ matrix.image }}
           ARCHES: ${{ matrix.arches }}
           REGISTRY: ${{ needs.plan.outputs.registry }}
-          SHA_TAG: ${{ needs.plan.outputs.sha_tag }}
           TAGS: ${{ needs.plan.outputs.tags }}
           BUILD: ${{ needs.plan.outputs.build }}
           RETAG: ${{ needs.plan.outputs.retag }}
           GH_TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
+          DIGESTS: ${{ runner.temp }}/image-digests
+          METADATA: ${{ runner.temp }}/image-metadata.json
+          INDEX_DIGEST: ${{ runner.temp }}/index-digest
         run: |
           set -euo pipefail
           repo="$REGISTRY/$IMAGE"
+          built=false
+          sources=()
+          add() {
+            [[ "$1" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::$IMAGE: not a digest"; exit 1; }
+            sources+=("$repo@$1")
+          }
           if jq -e --arg i "$IMAGE" 'index($i) != null' <<<"$BUILD" >/dev/null; then
-            sources=()
-            for arch in $ARCHES; do sources+=("$repo:$SHA_TAG-$arch"); done
-          elif jq -e --arg i "$IMAGE" 'index($i) != null' <<<"$RETAG" >/dev/null; then
-            sources=("$repo:$SHA_TAG")
+            built=true
+            for arch in $ARCHES; do add "$(<"$DIGESTS/$arch.digest")"; done
+          elif jq -e --arg i "$IMAGE" 'has($i)' <<<"$RETAG" >/dev/null; then
+            add "$(jq -r --arg i "$IMAGE" '.[$i]' <<<"$RETAG")"
           else
             echo "$IMAGE not selected"
             exit 0
@@ -352,17 +418,39 @@ jobs:
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin >/dev/null
           tag_args=()
           for tag in $TAGS; do tag_args+=(-t "$repo:$tag"); done
-          docker buildx imagetools create "${tag_args[@]}" "${sources[@]}"
-          digest="$(docker buildx imagetools inspect "$repo:$SHA_TAG" --format '{{json .Manifest}}' | jq -r .digest)"
+          # buildx says which index it pushed; reading the tag back would
+          # trust whoever moved it since.
+          docker buildx imagetools create --metadata-file "$METADATA" "${tag_args[@]}" "${sources[@]}"
+          digest="$(jq -r '."containerimage.descriptor".digest' "$METADATA")"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          if [[ "$built" == true ]]; then
+            printf '%s\n' "$digest" > "$INDEX_DIGEST"
+          elif [[ "$repo@$digest" != "${sources[0]}" ]]; then
+            echo "::error::$IMAGE: retagging made another index ($digest)"
+            exit 1
+          fi
+          echo "built=$built" >> "$GITHUB_OUTPUT"
           echo "$repo@$digest tagged: $TAGS" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Hand the index's digest to the attest job
+        if: steps.join.outputs.built == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: index-digest-${{ matrix.image }}
+          path: ${{ runner.temp }}/index-digest
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  # Only what this run built. An image it merely found or retagged already has
+  # an attestation (`plan` verified it), and one without is never signed here:
+  # that would vouch for whatever someone pushed under the commit's tag.
   attest:
     name: attest ${{ matrix.image }}
     needs: [plan, publish]
     if: >-
       always() && needs.plan.result == 'success' && needs.publish.result == 'success'
-      && needs.plan.outputs.push == 'true'
+      && needs.plan.outputs.push == 'true' && needs.plan.outputs.build != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -373,50 +461,28 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [bookclerk, bookclerk-dev, bookclerk-demo]
+        image: ${{ fromJSON(needs.plan.outputs.build) }}
     steps:
-      # The index to attest: the one this run built or retagged, or one an
-      # earlier run published whose attest job failed (re-running the
-      # workflow skips the build but still repairs the provenance). An
-      # index that already has an attestation is left alone.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: index-digest-${{ matrix.image }}
+          path: ${{ runner.temp }}/index-digest
+
       - name: Digest
         id: digest
         env:
-          IMAGE: ${{ matrix.image }}
-          BUILD: ${{ needs.plan.outputs.build }}
-          RETAG: ${{ needs.plan.outputs.retag }}
-          REF: ${{ needs.plan.outputs.registry }}/${{ matrix.image }}:${{ needs.plan.outputs.sha_tag }}
-          GH_REPO: ${{ github.repository }}
+          DIGEST_FILE: ${{ runner.temp }}/index-digest/index-digest
           GH_TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin >/dev/null
-          if jq -n -e --argjson b "$BUILD" --argjson r "$RETAG" --arg i "$IMAGE" \
-            '($b + $r) | index($i) != null' >/dev/null; then
-            digest="$(docker buildx imagetools inspect "$REF" --format '{{json .Manifest}}' | jq -r .digest)"
-          elif digest="$(docker buildx imagetools inspect "$REF" --format '{{json .Manifest}}' 2>/dev/null | jq -r .digest)" \
-            && [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            # Published earlier: attest only when no attestation exists yet
-            # (the API answers 404 when there is none).
-            count="$(gh api "repos/$GH_REPO/attestations/$digest" --jq '.attestations | length' 2>/dev/null)" || count=0
-            [[ "$count" =~ ^[0-9]+$ ]] || count=0
-            if [[ "$count" -gt 0 ]]; then
-              echo "$IMAGE: $digest already attested"
-              digest=""
-            else
-              echo "$IMAGE: $digest has no attestation, attesting it"
-            fi
-          else
-            digest=""
-          fi
-          if [[ -n "$digest" ]]; then
-            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          fi
+          digest="$(<"$DIGEST_FILE")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          # The attestation is stored beside the image.
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin >/dev/null
 
       - name: Attest build provenance
-        if: steps.digest.outputs.digest != ''
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ needs.plan.outputs.registry }}/${{ matrix.image }}
@@ -443,3 +509,26 @@ jobs:
     with:
       release-tag: ${{ needs.plan.outputs.release_tag }}
       runners: ${{ needs.plan.outputs.desktop }}
+
+  # Keeps the webview's development files cached for CI's `desktop` job when
+  # Ubuntu's archive is down (docs/contributing/ci.md#apt-packages-in-ci). The
+  # installer builds above restore no cache, so they can't do it.
+  desktop-debs:
+    name: cache desktop apt packages
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Saves a cache on main; runs nothing but this repository's own scripts.
+    cache-mode: write
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/apt-debs
+        with:
+          # The same set as the desktop job in ci.yml.
+          name: desktop
+          packages: capnproto libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev libasound2-dev libfuse2

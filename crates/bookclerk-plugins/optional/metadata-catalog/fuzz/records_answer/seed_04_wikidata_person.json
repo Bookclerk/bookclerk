@@ -1,0 +1,27 @@
+{
+  "generation": "ol-2026-12-01",
+  "records": {
+    "74347": [
+      {
+        "id": "P3M6HWVY2VZXWQCGM64G4KFV8RB",
+        "type": "person",
+        "bio": {
+          "text": "Biography of book 3. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while.",
+          "article": "Article 3",
+          "revision": "1003",
+          "licence": "CC-BY-SA-4.0"
+        },
+        "wikidata": {
+          "qid": "Q1",
+          "label": "Andy Weir",
+          "viaf": [],
+          "isni": [],
+          "pseudonyms": [
+            "A. Weir"
+          ]
+        }
+      }
+    ]
+  },
+  "truncated": []
+}

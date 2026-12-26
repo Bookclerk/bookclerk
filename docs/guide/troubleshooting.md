@@ -32,6 +32,10 @@ Passkeys need a name, not a number.
 
 On a server, the operator must set the library's public address.
 
+If your browser doesn't offer your passkey, type your username first, then
+choose **Use a passkey**. Passkeys made in an earlier version, and some
+security keys, need this.
+
 ### An invite link says it is invalid or expired
 
 Invite links work once and expire. Ask whoever invited you to send a new

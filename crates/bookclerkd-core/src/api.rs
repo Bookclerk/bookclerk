@@ -450,6 +450,12 @@ pub struct CreateRequestBody {
     /// Optional content language code.
     #[schema(example = "en")]
     pub(crate) language: Option<String>,
+    /// The request-queue entry this wish joins: its `work_id` and
+    /// `recording` as `GET /api/request-queue` answered them. The wish then
+    /// names that entry's work and edition; when the queue no longer shows
+    /// the entry, the work is found from the title and identifiers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_entry: Option<bookclerk_library::QueueEntryRef>,
 }
 
 /// Drops the prices `response` holds for another recording than the card's

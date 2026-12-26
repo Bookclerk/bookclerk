@@ -2434,6 +2434,51 @@ async fn webauthn_credential_crud() {
         .is_none());
 }
 
+/// Sign-ins that name no user, which anyone can begin, drop their oldest at
+/// the cap; they neither fill nor empty the named users' own share.
+#[tokio::test]
+async fn unnamed_challenges_never_keep_named_ones_out() {
+    for profile in crate::test_support::Profile::ALL {
+        let kit = crate::test_support::sqlite::memory(profile).await;
+        let store = kit.store();
+        let name = profile.name();
+        let user = store
+            .create_user(UserRole::Member, Some("Named"), None)
+            .await
+            .unwrap();
+        let insert = |id: String, user: Option<i64>| async move {
+            let expires = Utc::now() + chrono::Duration::minutes(5);
+            store
+                .insert_webauthn_challenge(&id, user, "login", "{}", expires)
+                .await
+        };
+        let take = |id: &'static str| async move {
+            store
+                .take_webauthn_challenge(id, "login", &crate::ConsumeCallId::new())
+                .await
+                .unwrap()
+        };
+        insert("named".into(), Some(user.id)).await.unwrap();
+        for i in 0..bookclerk_library::store::MAX_PENDING_CHALLENGES + 2 {
+            insert(format!("unnamed-{i}"), None).await.unwrap();
+        }
+        assert_eq!(
+            store.count_named_webauthn_challenges().await.unwrap(),
+            1,
+            "{name}"
+        );
+        insert("named-2".into(), Some(user.id)).await.unwrap();
+        assert!(take("unnamed-0").await.is_none(), "{name}: the oldest");
+        assert!(take("unnamed-1").await.is_none(), "{name}");
+        assert_eq!(take("unnamed-2").await, Some((None, "{}".into())), "{name}");
+        assert_eq!(
+            take("named").await,
+            Some((Some(user.id), "{}".into())),
+            "{name}"
+        );
+    }
+}
+
 /// The flag is one batch sent to the plugin (the `UPDATE` and its users
 /// counter bump): no interactive transaction, and an unknown user is
 /// reported from the affected-row count (#733).

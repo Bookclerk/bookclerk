@@ -62,12 +62,19 @@ pub use bookclerk_library_schema::migrations;
 /// Public library DTOs and status enums (`AcquireStatus`, prefs) re-exported from this crate.
 #[doc(hidden)]
 pub use bookclerk_library_schema::models;
+pub use bookclerk_library_schema::{
+    QueueEntryRef, QueueEntryRefError, MAX_QUEUE_ENTRY_WORK_ID_BYTES,
+};
 pub use bookclerk_secrets::master_key;
 pub use bookclerk_secrets::master_key_recovery;
+pub use passkey_claim::{
+    claimed_passkey, passkey_user_handle, ClaimedPasskey, MAX_CREDENTIAL_ID_BYTES,
+};
 mod named_atomic;
 pub mod notifications;
 pub mod operator_token;
 pub mod pacing;
+mod passkey_claim;
 pub use bookclerk_library_schema::proxy_txn;
 pub use bookclerk_secrets::password;
 mod playing_order;
@@ -337,7 +344,7 @@ pub use store::{
         ReadingRequest, ReviewEdit, ReviewRequest, SettledReading,
     },
     playback::{
-        reaches_end, Bookmark, EditionProgress, EditionProgressEdit, FurthestHeard,
+        reaches_end, Bookmark, BookmarkPlace, EditionProgress, EditionProgressEdit, FurthestHeard,
         NewPlaybackSession, OfflineListening, PlaybackChange, PlaybackEdition, PlaybackMs,
         PlaybackSession, PlaybackSync, PlayedCopy, PlayerKind, PositionCopy, ProgressCursor,
         ProgressEvent, MAX_BOOKMARKS_PER_EDITION, MAX_BOOKMARK_TITLE_BYTES, MAX_PLAYBACK_MS,

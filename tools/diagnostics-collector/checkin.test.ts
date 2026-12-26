@@ -263,16 +263,15 @@ describe("POST /submit with an install ID", () => {
     );
   });
   it("leaves the B2 report for reconciliation and returns 503 when admission fails", async () => {
-    const broken = new Proxy(
-      {},
-      {
-        get() {
-          return () => {
-            throw new Error("D1 quota exhausted");
-          };
-        },
-      },
-    ) as D1Database;
+    // The quota can be read, and everything after it fails.
+    const db = createD1();
+    const fail = () => {
+      throw new Error("D1 quota exhausted");
+    };
+    const broken = {
+      prepare: (sql: string) => (sql.endsWith(" AS slots") ? db.prepare(sql) : fail()),
+      batch: fail,
+    } as unknown as D1Database;
     const env: Env = {
       DASHBOARD_DB: broken,
       B2_KEY_ID: "id",

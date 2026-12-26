@@ -799,7 +799,10 @@ another's fails, the copy stays pending on that destination and the next
 acquire of the book writes every language again from the store's
 delivery: no stored copy, this node's or another library's, is known to
 keep every stream (an M4B packaged from several parts keeps each part's
-first stream). A book whose recorded files show one language is filled
+first stream). The player offers the languages of such a copy as a choice
+and plays the one language's files (see
+[Books in several languages](playback.md#books-in-several-languages)).
+A book whose recorded files show one language is filled
 from a stored copy as any other: no file was written for one language of
 several (see below), and an MP3, chapter-split MP3 or Opus copy whose
 every file was read back with its language, or an `original` copy whose

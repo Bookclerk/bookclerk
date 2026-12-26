@@ -3728,9 +3728,23 @@ impl LibraryStore {
 
     /// Insert a WebAuthn ceremony state.
     ///
+    /// At most [`MAX_PENDING_CHALLENGES`] ceremonies of named users wait at
+    /// once, and as many that name none. Anyone can begin one that names no
+    /// user, so those are counted apart: one more drops the oldest of them,
+    /// and never keeps a named user's ceremony out.
+    ///
+    /// # Arguments
+    ///
+    /// * `challenge_id` - The ceremony's id, sent back to finish it.
+    /// * `user_id` - The user it is for, or `None` when the answer will say.
+    /// * `kind` - Which ceremony it is; only the same kind finishes it.
+    /// * `state_json` - The ceremony's private state.
+    /// * `expires_at` - When it stops being accepted.
+    ///
     /// # Errors
     ///
-    /// Returns an error when the operation fails.
+    /// Returns an error when the operation fails, or when too many
+    /// ceremonies of named users are waiting.
     pub async fn insert_webauthn_challenge(
         &self,
         challenge_id: &str,
@@ -3740,7 +3754,9 @@ impl LibraryStore {
         expires_at: chrono::DateTime<Utc>,
     ) -> Result<()> {
         let _ = self.prune_expired_webauthn_challenges().await;
-        if self.count_webauthn_challenges().await? >= 256 {
+        if user_id.is_none() {
+            self.drop_oldest_unnamed_challenges().await?;
+        } else if self.count_named_webauthn_challenges().await? >= MAX_PENDING_CHALLENGES {
             return Err(LibraryError::Other(anyhow::anyhow!(
                 "too many pending WebAuthn challenges"
             )));
@@ -3857,13 +3873,39 @@ impl LibraryStore {
             .map_err(LibraryError::Orm)
     }
 
-    /// Count pending WebAuthn challenges (for public-begin caps).
+    /// Makes room for one more ceremony that names no user: keeps the newest
+    /// [`MAX_PENDING_CHALLENGES`] less one of them and deletes the rest.
+    async fn drop_oldest_unnamed_challenges(&self) -> Result<()> {
+        use crate::column_read::SelectColumnExt as _;
+        let kept = webauthn_challenges::Entity::find()
+            .filter(webauthn_challenges::Column::UserId.is_null())
+            .order_by_desc(webauthn_challenges::Column::Id)
+            .limit(MAX_PENDING_CHALLENGES - 1)
+            .into_column::<i64, _>(webauthn_challenges::Column::Id)
+            .all(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        let full = u64::try_from(kept.len()).is_ok_and(|n| n >= MAX_PENDING_CHALLENGES - 1);
+        let Some(oldest) = kept.last().filter(|_| full) else {
+            return Ok(());
+        };
+        webauthn_challenges::Entity::delete_many()
+            .filter(webauthn_challenges::Column::UserId.is_null())
+            .filter(webauthn_challenges::Column::Id.lt(*oldest))
+            .exec(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(())
+    }
+
+    /// Count pending WebAuthn challenges of named users (for their cap).
     ///
     /// # Errors
     ///
     /// Returns an error when the operation fails.
-    pub async fn count_webauthn_challenges(&self) -> Result<u64> {
+    pub async fn count_named_webauthn_challenges(&self) -> Result<u64> {
         webauthn_challenges::Entity::find()
+            .filter(webauthn_challenges::Column::UserId.is_not_null())
             .count(&self.db)
             .await
             .map_err(LibraryError::Orm)
@@ -7643,6 +7685,10 @@ fn normalize_login_name(login_name: Option<&str>) -> Option<String> {
 /// lookup rewrites it. Keeps presence idle/active meaningful without a write
 /// on every request.
 const PORTAL_SESSION_LAST_USED_MIN_INTERVAL: chrono::Duration = chrono::Duration::seconds(60);
+
+/// Most WebAuthn ceremonies waiting for an answer at once, counted apart for
+/// named users and for sign-ins that name none.
+pub const MAX_PENDING_CHALLENGES: u64 = 256;
 
 /// Parses an RFC 3339 timestamp as UTC; unparseable values fall back to now.
 #[doc(hidden)]
