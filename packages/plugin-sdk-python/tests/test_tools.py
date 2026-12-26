@@ -439,7 +439,7 @@ def test_notifier_delivery_reports_name_known_kinds_and_are_formatted():
         validate_manifest(manifest(["opened"]))
     with pytest.raises(ValueError, match="names a kind twice"):
         validate_manifest(manifest(["bounced", "bounced"]))
-    assert 'delivery_reports = ["delivered", "bounced"]' in format_manifest(
+    assert 'delivery_reports = [\n    "delivered",\n    "bounced",\n]' in format_manifest(
         manifest(["delivered", "bounced"])
     )
     assert "delivery_reports" not in format_manifest(manifest([]))
