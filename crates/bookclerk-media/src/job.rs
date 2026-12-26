@@ -232,8 +232,16 @@ impl MediaJob {
         }
     }
 
+    /// Whether the job rewrites its input where it lies: a fix-up whose
+    /// input is its output, asked for when there is no room for a copy.
+    #[must_use]
+    pub(crate) fn edits_in_place(&self) -> bool {
+        matches!(self, Self::Fixup { request } if request.input == request.output)
+    }
+
     /// The same job writing its one file to `to`; a job without one is
-    /// unchanged.
+    /// unchanged. One that [edits in place](Self::edits_in_place) then also
+    /// reads `to`, and still edits in place.
     #[must_use]
     pub(crate) fn with_output(mut self, to: PathBuf) -> Self {
         match &mut self {
@@ -242,7 +250,12 @@ impl MediaJob {
             | Self::RemuxTrimmed { output, .. }
             | Self::KeepStream { output, .. }
             | Self::StreamView { output, .. } => *output = to,
-            Self::Fixup { request } => request.output = to,
+            Self::Fixup { request } => {
+                if request.input == request.output {
+                    request.input.clone_from(&to);
+                }
+                request.output = to;
+            }
             Self::PackageM4b { request } => request.output = to,
             Self::AlignChapters { .. } | Self::ExtractArchive { .. } => {}
         }

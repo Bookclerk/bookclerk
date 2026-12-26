@@ -66,6 +66,10 @@ fn entry_under(root: &Path, path: &EntryPath) -> PathBuf {
 /// Points `job` at a new empty folder inside the one it was to write in, so
 /// what the host does with the result is on the same file system.
 ///
+/// A job that edits its file in place has no room for a copy of it, so the
+/// file itself moves into the new folder, and is gone with it when the job
+/// fails: what a failed edit leaves is not known to be whole.
+///
 /// # Arguments
 ///
 /// * `job` - The caller's job, naming its real output.
@@ -76,8 +80,9 @@ fn entry_under(root: &Path, path: &EntryPath) -> PathBuf {
 ///
 /// # Errors
 ///
-/// Returns [`MediaError::Io`] when a folder cannot be created or the output
-/// names no file.
+/// Returns [`MediaError::Io`] when a folder cannot be created, the output
+/// names no file, or a file to edit in place cannot be moved (it then stays
+/// where it was).
 pub(crate) fn stage(job: MediaJob) -> Result<(MediaJob, Adoption)> {
     if let MediaJob::ExtractArchive {
         input,
@@ -111,6 +116,9 @@ pub(crate) fn stage(job: MediaJob) -> Result<(MediaJob, Adoption)> {
     };
     let staging = new_staging(parent)?;
     let staged = staging.path().join(name);
+    if job.edits_in_place() {
+        std::fs::rename(&output, &staged)?;
+    }
     Ok((job.with_output(staged), Adoption::File { staging, output }))
 }
 

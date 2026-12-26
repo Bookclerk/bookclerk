@@ -1,13 +1,13 @@
 //! A worker taken over by a crafted file against the host's handling of what
 //! it leaves behind: shell scripts stand in for the worker.
 
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use bookclerk_archive::Limits;
 
 use crate::package_m4b::{package_in, PackageM4bRequest};
-use crate::{Confinement, MediaError, MediaJob, MediaPool, MediaPoolConfig};
+use crate::{Confinement, FixupRequest, MediaError, MediaJob, MediaPool, MediaPoolConfig};
 
 /// A pool whose worker is a shell script running `body`, with `$out` set to
 /// the output path the job names.
@@ -222,4 +222,59 @@ async fn a_silent_worker_is_stopped_at_its_deadline() {
     let err = pool.run(job).await.expect_err("too slow");
     assert!(err.to_string().contains("without a result"), "{err}");
     assert!(left_in(&dir.path().join("out")).is_empty());
+}
+
+/// A fix-up in place is asked for when there is no room for a second copy of
+/// the audio: the worker gets the very file, in its own folder, not a job
+/// that makes it copy one.
+#[tokio::test]
+async fn a_file_tagged_in_place_is_moved_and_never_copied() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pool = pool_running(
+        dir.path(),
+        "case \"$job\" in *\"\\\"input\\\":\\\"$out\\\"\"*) ;; *) exit 1 ;; esac\n\
+         printf ' tagged' >> \"$out\"\n\
+         printf '{\"status\":\"ok\",\"result\":\"file\",\"output\":\"%s\"}' \"$out\"",
+    );
+    let folder = dir.path().join("out");
+    std::fs::create_dir(&folder).expect("mkdir");
+    let audio = folder.join("book.m4b");
+    std::fs::write(&audio, "audio").expect("audio");
+    let before = std::fs::metadata(&audio).expect("metadata").ino();
+    let fixup = |path: PathBuf| MediaJob::Fixup {
+        request: Box::new(FixupRequest {
+            input: path.clone(),
+            output: path,
+            title: "The Book".into(),
+            author: None,
+            narrator: None,
+            cover: None,
+            chapters: Vec::new(),
+            replace_chapters: false,
+            subtitle: None,
+            publisher: None,
+            year: None,
+            genre: None,
+            series: None,
+            series_index: None,
+            asin: None,
+            isbn: None,
+            description: None,
+            language: None,
+            tool: None,
+            keep_album: false,
+        }),
+    };
+    pool.run(fixup(audio.clone())).await.expect("fixup");
+    assert_eq!(
+        std::fs::read_to_string(&audio).expect("read"),
+        "audio tagged"
+    );
+    assert_eq!(std::fs::metadata(&audio).expect("metadata").ino(), before);
+    assert_eq!(left_in(&folder), ["book.m4b"]);
+
+    let missing = folder.join("missing.m4b");
+    let done = pool.run(fixup(missing)).await;
+    assert!(matches!(done, Err(MediaError::Io(_))), "{done:?}");
+    assert_eq!(left_in(&folder), ["book.m4b"]);
 }

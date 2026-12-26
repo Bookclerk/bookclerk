@@ -520,7 +520,14 @@ async fn pool_reads_back_the_tags_fixup_wrote() {
     })
     .await
     .expect("encode");
-    for (source, output) in [(input.clone(), m4b), (mp3, out.path().join("tagged.mp3"))] {
+    // Audio too long for a second copy is tagged where it lies.
+    let in_place = out.path().join("in_place.m4b");
+    std::fs::copy(&input, &in_place).expect("copy");
+    for (source, output) in [
+        (input.clone(), m4b),
+        (mp3, out.path().join("tagged.mp3")),
+        (in_place.clone(), in_place),
+    ] {
         pool.run(MediaJob::Fixup {
             request: Box::new(bookclerk_media::FixupRequest {
                 input: source,

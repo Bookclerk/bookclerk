@@ -755,11 +755,13 @@ through `bookclerk-jail`, the launcher plugins use:
 Write grants are folders, not single files, because codecs stage output
 in temporary files beside the destination. Each job that writes gets a new
 empty folder, `.media-job-*`, inside the one its output belongs in; the
-host removes it when the job ends. Packaging can't know the final
-sample table until it has read every part, so it first spills the joined
-AAC data to a scratch file. That file goes in the job's folder, not
-`$TMPDIR` (which the jail doesn't grant), and is deleted when the job
-ends.
+host removes it when the job ends. When scratch space is too short for a
+second copy of the audio, `fixup` tags the file itself: the host moves
+the file into the job's folder first, so no copy is made. Packaging
+can't know the final sample table until it has read every part, so it
+first spills the joined AAC data to a scratch file. That file goes in
+the job's folder, not `$TMPDIR` (which the jail doesn't grant), and is
+deleted when the job ends.
 
 ### What the host takes back
 
