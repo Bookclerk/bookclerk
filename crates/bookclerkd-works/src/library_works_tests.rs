@@ -965,6 +965,8 @@ fn every_identifier_scheme_has_its_wire_name() {
         (IdentifierScheme::HardcoverEdition, "hardcover_edition"),
         (IdentifierScheme::CatalogEdition, "catalog_edition"),
         (IdentifierScheme::CatalogWork, "catalog_work"),
+        (IdentifierScheme::SourceEdition, "source_edition"),
+        (IdentifierScheme::SourceWork, "source_work"),
     ] {
         let json = serde_json::to_value(EditionIdentifierJson::from(EditionIdentifier {
             scheme,

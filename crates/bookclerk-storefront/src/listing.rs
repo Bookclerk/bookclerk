@@ -78,6 +78,8 @@ pub fn identifier_scheme(scheme: abi::IdentifierScheme) -> resolve::IdentifierSc
         abi::IdentifierScheme::HardcoverEdition => resolve::IdentifierScheme::HardcoverEdition,
         abi::IdentifierScheme::CatalogEdition => resolve::IdentifierScheme::CatalogEdition,
         abi::IdentifierScheme::CatalogWork => resolve::IdentifierScheme::CatalogWork,
+        abi::IdentifierScheme::SourceEdition => resolve::IdentifierScheme::SourceEdition,
+        abi::IdentifierScheme::SourceWork => resolve::IdentifierScheme::SourceWork,
     }
 }
 

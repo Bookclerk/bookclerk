@@ -297,6 +297,9 @@ describe("charts", () => {
     expect(seriesTone("canceled")).toBe("debug");
     expect(seriesTone("4xx")).toBe("warning");
     expect(seriesTone("2xx")).toBe("good");
+    // Drawn together, so never in one colour.
+    expect(seriesTone("3xx")).toBe("info");
+    expect(seriesTone("1xx")).toBe("debug");
     expect(seriesTone("Info")).toBe("info");
     expect(seriesTone("DEBUG")).toBe("debug");
     expect(seriesTone("TRACE")).toBe("trace");

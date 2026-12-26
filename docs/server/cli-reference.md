@@ -72,6 +72,7 @@ Commands:
 - [`bookclerk library export`](#bookclerk-library-export): Export library titles as CSV / JSON / XLSX (alias of `export library`): the whole library, or with `--user` that person's view
 - [`bookclerk library list`](#bookclerk-library-list): List books in the local library DB
 - [`bookclerk library convert`](#bookclerk-library-convert): Add another copy of stored books, made from the copy the library holds and kept beside it (queued for the daemon, like acquire)
+- [`bookclerk library fill`](#bookclerk-library-fill): Give each destination the stored books it lacks, copied from another destination and never downloaded: after adding a destination, or widening its filter (queued for the daemon, like acquire)
 - [`bookclerk library filters`](#bookclerk-library-filters): Manage saved quick filters
 - [`bookclerk library tags`](#bookclerk-library-tags): Read or set a work's library tags, which everyone sees, the Library filters by, and a patron scope can include or exclude
 - [`bookclerk library collections`](#bookclerk-library-collections): Read or set the library's collections: named parts of the library, each defined by storage key prefixes, which the Library filters by and a patron scope can include or exclude
@@ -346,6 +347,23 @@ Options:
 - `--account <ACCOUNT>`: Limit conversion to this account id, stem, or nickname
 - `--to <FORMAT:QUALITY>`: The copy to add, as `output.copies` writes it (`mp3:64k-mono`, `m4b:original`, `opus:32k`). Defaults to an MP3 at the library's `output.lame` quality
 - `-f, --force`: Make the copy again when the book already has it
+- `--no-wait`: Queue the jobs and print their ids without waiting
+
+### `bookclerk library fill`
+
+Give each destination the stored books it lacks, copied from another destination and never downloaded: after adding a destination, or widening its filter (queued for the daemon, like acquire)
+
+```text
+bookclerk library fill [OPTIONS] [ID]...
+```
+
+Arguments:
+
+- `[ID]...`: Title ids (uuid, ASIN, ISBN, product id) of stored books. Every stored book when none is named
+
+Options:
+
+- `--account <ACCOUNT>`: Only the books of this account id, stem, or nickname, which leaves out the ones only a branch shares
 - `--no-wait`: Queue the jobs and print their ids without waiting
 
 ### `bookclerk library filters`

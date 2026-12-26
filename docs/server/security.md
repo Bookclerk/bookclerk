@@ -42,6 +42,12 @@ store sign-ins, the operator token and plugin secrets.
 > `bookclerk config master-key export` or Settings → Address and safety.
 > Without the key, sealed values cannot be read.
 
+A sealed value opens only in the row it was stored in, so someone who can
+write the database can't have one plugin handed another's secret. They can
+still change settings, or put back an older value of the same row, so keep
+the database's own credentials safe too. On PostgreSQL, give Bookclerk
+[a role of its own](database.md#the-postgresql-role).
+
 Details: [Database](database.md) and
 [Configuration → Bootstrap files](configuration.md#bootstrap-files).
 

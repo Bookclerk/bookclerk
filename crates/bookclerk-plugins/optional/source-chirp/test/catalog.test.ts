@@ -31,6 +31,7 @@ const {
   FEED_PAGE_MAX,
   searchCatalog,
 } = await import("../src/catalog.ts");
+const queries = await import("../src/queries.ts");
 const { ChirpClient, slugCandidates } = await import("../src/client.ts");
 const {
   applyPricing,
@@ -271,7 +272,10 @@ test("a zero-limit search returns the default page", async () => {
   const hits = await searchCatalog(client(), search({ limit: 0, page: 2 }));
   assert.equal(hits.length, DEFAULT_SEARCH_LIMIT);
   assert.equal(hits[0]?.title, "Title 0");
+  assert.equal(hits[0]?.rankHint, DEFAULT_SEARCH_LIMIT + 1);
   assert.equal(fake.seen.length, 1);
+  const popular = await searchCatalog(client(), search({ limit: 0, page: 2, sort: "popularity" }));
+  assert.equal(popular[0]?.rankHint, undefined);
 });
 
 test("a first-page search tops typeahead up with full results and filters by language", async () => {
@@ -305,10 +309,10 @@ test("a first-page search tops typeahead up with full results and filters by lan
   });
   const hits = await searchCatalog(client(), search({ language: "en-US" }));
   assert.deepEqual(
-    hits.map((h) => [h.productId, h.description]),
+    hits.map((h) => [h.productId, h.description, h.rankHint]),
     [
-      ["1", "Full row"],
-      ["3", undefined],
+      ["1", "Full row", 1],
+      ["3", undefined, 2],
     ],
   );
 });
@@ -664,6 +668,17 @@ test("a catalog hit maps genres, language, abridgement and sample", () => {
   assert.equal(hit.lengthMinutes, 671n);
   assert.equal(hit.url, "https://www.chirpbooks.com/audiobooks/249058");
   assert.equal(hit.sampleUrl, "https://audio.chirpbooks.com/audio/1/2.m4a?Expires=1&Signature=x");
+});
+
+test("every query that reads a cover asks for the large one", () => {
+  const sizes = Object.entries(queries).flatMap(([name, text]) =>
+    [...text.matchAll(/sizePixels: (\d+)/g)].map((match) => [name, match[1]]),
+  );
+  assert.ok(sizes.length >= 10);
+  assert.deepEqual(
+    sizes.filter(([, size]) => size !== "700"),
+    [],
+  );
 });
 
 test("a cover named after an ISBN gives the hit that ISBN", () => {

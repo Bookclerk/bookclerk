@@ -1,0 +1,181 @@
+# ADR: Transcripts come from an optional plugin through a speech-to-text task
+
+- **Status:** Accepted; the `speechToText` task is built, the plugin, the
+  job and what they feed are not yet
+- **Date:** 2026-12-25
+- **Related:** [Models run in plugins](ai-models.md), which this adds a
+  task to, [The embedder in Rust](rust-embedder.md),
+  [Library data model](library-data-model.md),
+  [Untrusted-input fuzzing](untrusted-input-fuzzing.md)
+
+## Context
+
+An audiobook's words are the best description of it, and the library
+cannot read them. A transcript would give:
+
+- **Text to read along with.** Captions (WebVTT) beside the audio, and an
+  ebook built from an audiobook that has none.
+- **Vectors of what a book says.** Today a book's vector comes from its
+  description, a few sentences a publisher wrote. Vectors of the narrated
+  text place a book by its content, for Discover and for semantic search.
+- **Evidence for the catalog.** Vectors of a recording, contributed to the
+  shared catalog, let libraries that hold the same book agree on it and
+  give a later embedding model something to be tested against.
+
+Speech recognition is model work. The
+[model plugins decision](ai-models.md) already says where that runs: in a
+jailed plugin behind the `ai` entrypoint, never in the host. It named
+transcription as the next task after text embeddings.
+
+Two open models were measured on three hours of public-domain recordings
+in English, German, French and Spanish, against the books' own text:
+
+| Model | Word errors (EN / DE / FR / ES) | Speed on 4 CPU cores |
+| --- | --- | --- |
+| Parakeet TDT 0.6b v3, 8-bit | 3.0 / 6.6 / 3.7 / 2.8 % | 72 times real time |
+| Whisper large-v3-turbo, 8-bit, with hints | 2.2 / 5.9 / 3.7 / 2.0 % | 11 times real time |
+
+Parakeet reads 25 European languages and writes punctuation and a time
+for every word. Whisper reads about a hundred languages and takes a
+prompt, which fixes names: with the book's title, authors and narrators
+as a prompt it got 98 % of those names right, against about 90 % without
+and 87 % for Parakeet.
+
+Both make mistakes a job must catch. Parakeet lost 12 words in three
+hours when the audio was cut into 25-second pieces and 109 when cut into
+60-second pieces. Whisper writes text for silence unless silence is cut
+out first, and with a prompt about one stretch in a hundred skips a
+passage or repeats the prompt; running that stretch again without the
+prompt fixes most of them.
+
+The 8-bit Parakeet files load unchanged in the Rust runtime the embedder
+already uses, close to the speed of the C++ runtime they were made for,
+in 1.8 GB of memory, and so does Whisper once its weights are made 8-bit
+the way the embedder's are. On a GPU both models run through a Rust GPU
+runtime (`burn`) from the same 8-bit files, with the weights expanded to
+full precision as they load and no loss of accuracy; there a ten-hour
+book takes Whisper about 15 minutes instead of an hour. So the
+[embedder's rule](rust-embedder.md), no C or C++ in a model plugin, can
+hold for speech too.
+
+## Decision
+
+### Speech to text is a task of the `ai` entrypoint
+
+`AiTask` gains **`speechToText`**. Nothing else about the entrypoint or
+the `AI` binding changes: a plugin lists the task under `[ai].serves` or
+`[ai].calls`, the operator grants `ai:speechToText`, and
+`@library/speech-to-text` names the model the library chose.
+
+One run carries **one stretch of audio**, not a file:
+
+- The audio is one channel of 16-bit samples at 16,000 a second, at most
+  60 seconds. A caller cuts a book into stretches; the model plugin never
+  opens a media file and never parses a container or codec. Decoding
+  stays in the [media worker](../server/media.md).
+- The caller may say the language spoken and give up to 64 **hints**:
+  names and unusual words likely to be said. A model uses what it can
+  (a prompt, phrase boosting) and may ignore the rest.
+- The answer is the text as one line, the model's revision and, when the
+  model lists `wordTimes`, each word with its start and end in
+  milliseconds. A model may also state the language it wrote and how sure
+  it is, from 1 to 100. Audio with no speech is an empty text, not an
+  error.
+
+A listed speech model states `maxAudioMs`, the longest stretch it takes,
+and `wordTimes`. The host refuses a run whose audio is longer than the
+model's limit before the model sees it.
+
+The host treats every reply as untrusted, as it does vectors. It refuses
+a reply with another revision, a line break or control character in the
+text, a word outside the audio or before the word ahead of it, words from
+a model that listed none, or output for another task beside the text.
+
+A run of audio counts as one item of the caller's 240 a minute. That is
+enough for a plugin to transcribe a short clip; a whole book is the
+host's job, below.
+
+### An optional first-party plugin serves the models
+
+A new optional plugin, `transcriber`, will serve speech models. It is a
+native guest with no network, like the embedder, and it uses the same
+Rust runtime, so it brings no C or C++ and needs no GPU.
+
+**Parakeet TDT 0.6b v3 is the default**, because it is the model a
+CPU-only library can afford and it gives word times: about eight minutes
+for a ten-hour book on four cores. **Whisper large-v3-turbo is an
+optional pack** for languages Parakeet does not read and for books where
+names matter; it takes about an hour for the same book on four cores.
+Models arrive as [packs](../internals/model-packs.md), so adding one is
+not a host change.
+
+A GPU is not required. The CPU is the platform every library has, so the
+8-bit models on the Rust runtime are the baseline. Where a node has a
+GPU, the plugin will prefer it, through a Rust GPU runtime (`burn`). A
+model is still one pack: the plugin expands the 8-bit weights to full
+precision as it loads them for the GPU. How a jailed guest is given a GPU
+is its own decision, with its own record, because it widens what the
+guest can reach.
+
+### The host transcribes in a background job
+
+A `transcribe` job reads a stored copy through the media worker, cuts it
+into stretches of about 25 seconds at pauses, and runs each through the
+`speechToText` model with the edition's title, series, authors and
+narrators as hints. It checkpoints, so a restart resumes where it
+stopped.
+
+- **Sampling is the default.** The job transcribes 16 two-minute windows
+  spread over each book, enough for vectors. A full transcript is made
+  when someone asks for one.
+- **It runs when the machine is idle** and stops when other use picks
+  up, unless an operator started it by hand.
+- **It checks each stretch.** A stretch with clear speech and little
+  text, or with text that repeats itself or the hints, is transcribed
+  again, in shorter pieces or without hints.
+
+### What a transcript is and where it may go
+
+A transcript is a file beside the audio copy it was made from, with a row
+that records the model and revision that wrote it. Captions and ebooks
+are rendered from it; a read-along ebook that embeds the audio is an
+option, off by default.
+
+**A transcript travels only with its audio.** A linked library that may
+acquire a copy may take the transcript with it, because it could make the
+same text from the audio. A transcript never goes to the catalog or to
+any hosted service.
+
+**Vectors may leave.** Vectors of the text are always made by the
+library's text-embedding model, whichever speech model wrote the text, so
+vectors from different speech models are comparable: in the measurement
+the same passage transcribed by both models gave vectors with a cosine of
+0.91 to 0.93 and matched each other first 99.6 % of the time or more. A
+library that contributes to the catalog sends, for books acquired from a
+store, one vector for the book and one for each two-minute window, keyed
+by the recording's audio fingerprint.
+
+## Consequences
+
+- A plugin can transcribe a clip today by calling `AI` with
+  `speechToText` once a plugin serves it. No first-party plugin serves it
+  until the `transcriber` plugin lands.
+- A speech model cannot be handed a file to parse, so a hostile audiobook
+  reaches only the media worker's decoders, never a model plugin's code.
+- A caller owns the cutting. A plugin that sends long stretches gets a
+  refusal naming the model's limit rather than a slow or truncated
+  answer.
+- Sixty seconds of audio is 1.92 MB, more than a batch of texts. The
+  bridge a workerd plugin calls `AI` through accepts bodies up to 3 MiB
+  for it.
+- Word times are optional per model, so captions need a model that lists
+  them; a model without them still gives text for vectors.
+- A full transcript costs CPU time the operator must choose to spend;
+  sampling keeps the default cost under a minute a book.
+- The names in a book are right only as often as the hints and the model
+  allow. Parakeet gains little from hints, so a library that cares about
+  names will want Whisper for those books.
+- Whisper writes no word times itself. They are worked out from its
+  attention, which its pack must expose, by an alignment step in the
+  plugin; measured, nine in ten of its word starts fall within 0.2
+  seconds of Parakeet's.

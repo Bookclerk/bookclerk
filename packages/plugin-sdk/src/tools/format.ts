@@ -519,6 +519,7 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
     ],
   ]);
   const media = tableAt(m, "media");
+  const sourceIds = tableAt(m, "source_ids");
   const acquire = tableAt(m, "acquire");
   const metadataFiles = tableAt(m, "metadata_files");
   const metadata = tableAt(m, "metadata");
@@ -640,6 +641,15 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
             ["works", strings(media, "works")],
             ["lists", strings(media, "lists")],
             ["fetches", nonEmptyStrings(media, "fetches")],
+          ])
+        : undefined,
+    ],
+    [
+      "source_ids",
+      sourceIds
+        ? table([
+            ["editions", nonEmptyStrings(sourceIds, "editions")],
+            ["works", nonEmptyStrings(sourceIds, "works")],
           ])
         : undefined,
     ],

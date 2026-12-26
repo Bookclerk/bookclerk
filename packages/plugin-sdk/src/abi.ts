@@ -86,6 +86,13 @@ export const MAX_EVENT_CURSOR_BYTES = 512 as const;
 /** Maximum plugin / account identifier length (bytes). */
 export const MAX_IDENTIFIER_BYTES = 64 as const;
 
+/**
+ * Maximum length (bytes) of an `Identifier.value` in the replies the host
+ * checks (`MetadataEditions`, `WantedTitles`): a source id's 64-byte label,
+ * a colon and 128 bytes of value.
+ */
+export const MAX_EXTERNAL_ID_BYTES = 193 as const;
+
 /** Maximum `[triggers] crons` source length (bytes), as in `ScheduledController.cron`. */
 export const MAX_CRON_BYTES = 128 as const;
 
@@ -413,6 +420,30 @@ export const MAX_AI_EMBED_DIMENSIONS = 4096 as const;
 
 /** Most language tags on one `AiModel`. */
 export const MAX_AI_LANGUAGES = 64 as const;
+
+/** Samples per second of the audio in an `AiSpeechToTextInput`. */
+export const AI_SPEECH_SAMPLE_RATE_HZ = 16000 as const;
+
+/**
+ * Longest audio in one `AiSpeechToTextInput`, in bytes: 60 seconds of
+ * 16-bit samples at `aiSpeechSampleRateHz`.
+ */
+export const MAX_AI_SPEECH_AUDIO_BYTES = 1920000 as const;
+
+/** Most hints in one `AiSpeechToTextInput`. */
+export const MAX_AI_SPEECH_HINTS = 64 as const;
+
+/** Longest hint in an `AiSpeechToTextInput`, in UTF-8 bytes. */
+export const MAX_AI_SPEECH_HINT_BYTES = 128 as const;
+
+/** Longest `AiSpeechToTextOutput.text`, in UTF-8 bytes. */
+export const MAX_AI_SPEECH_TEXT_BYTES = 16384 as const;
+
+/** Most words in one `AiSpeechToTextOutput`. */
+export const MAX_AI_SPEECH_WORDS = 1024 as const;
+
+/** Longest `AiSpeechWord.text`, in UTF-8 bytes. */
+export const MAX_AI_SPEECH_WORD_BYTES = 128 as const;
 
 /** Most entries in `MetadataFileRenderParams.audioFiles`. */
 export const MAX_METADATA_AUDIO_FILES = 4096 as const;
@@ -903,7 +934,7 @@ export type MediaKind = (typeof MEDIA_KINDS)[number];
  *
  * Ordinal-ordered `IdentifierScheme` wire names (index = Cap'n Proto ordinal).
  */
-export const IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition", "catalogEdition", "catalogWork"] as const;
+export const IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition", "catalogEdition", "catalogWork", "sourceEdition", "sourceWork"] as const;
 
 /** Union of `IDENTIFIER_SCHEMES` wire names. */
 export type IdentifierScheme = (typeof IDENTIFIER_SCHEMES)[number];
@@ -1152,7 +1183,7 @@ export type NotifyCheckOutcome = (typeof NOTIFY_CHECK_OUTCOMES)[number];
  *
  * Ordinal-ordered `AiTask` wire names (index = Cap'n Proto ordinal).
  */
-export const AI_TASKS = ["textEmbeddings"] as const;
+export const AI_TASKS = ["textEmbeddings", "speechToText"] as const;
 
 /** Union of `AI_TASKS` wire names. */
 export type AiTask = (typeof AI_TASKS)[number];

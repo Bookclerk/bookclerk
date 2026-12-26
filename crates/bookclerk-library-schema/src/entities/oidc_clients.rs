@@ -27,9 +27,11 @@ pub struct Model {
     /// When non-zero, authorize and token endpoints accept this client.
     pub enabled: i64,
     /// Plugin identity that owns this client; `None` for operator-created
-    /// clients. Product guests store the canonical PluginKey (alias-era
-    /// rows are rewritten on the next heartbeat).
+    /// clients. Product guests store the canonical PluginKey.
     pub plugin_id: Option<String>,
+    /// The plugin setting the redirect URIs' origin was last read from;
+    /// `None` for operator-created clients.
+    pub origin_config_key: Option<String>,
 }
 
 /// Declared SeaORM relations (none unless FK edges are modeled).

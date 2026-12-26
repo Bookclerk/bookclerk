@@ -360,7 +360,8 @@ async fn find_model(
 }
 
 /// Maps a SeaORM row onto [`EncryptedSecretRecord`] (ciphertext stays sealed).
-fn model_to_record(model: encrypted_secrets::Model) -> EncryptedSecretRecord {
+#[must_use]
+pub fn model_to_record(model: encrypted_secrets::Model) -> EncryptedSecretRecord {
     EncryptedSecretRecord {
         id: Some(model.id),
         kind: model.kind,
@@ -389,7 +390,7 @@ mod tests {
     use super::*;
     use crate::master_key::{ensure_shared_test_dek, master_key_test_read_lock_async};
 
-    /// Shared process DEK for sealed-v1 tests (read-locked so mutators wait).
+    /// Shared process DEK for sealing tests (read-locked so mutators wait).
     async fn setup_dek() -> tokio::sync::RwLockReadGuard<'static, ()> {
         let guard = master_key_test_read_lock_async().await;
         ensure_shared_test_dek();
@@ -397,7 +398,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn upsert_sealed_v1_and_get() {
+    async fn upsert_sealed_and_get() {
         let _dek = setup_dek().await;
         let db = bookclerk_plugin_database_sqlite::open_memory()
             .await
@@ -426,7 +427,7 @@ mod tests {
         .unwrap()
         .unwrap();
 
-        assert_eq!(fetched.format, FORMAT_SEALED_V1);
+        assert_eq!(fetched.format, FORMAT_SEALED_V2);
         let recovered = unseal_secret(&fetched).unwrap();
         assert_eq!(recovered, plaintext);
         // Second unseal must hit the process cache (same ciphertext).

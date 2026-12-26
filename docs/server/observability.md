@@ -245,7 +245,7 @@ its log batches fail.
 
 Without an access key or an API key, the plugin signs with the AWS
 credentials the host shares, found the way the `s3` plugin finds them:
-`BOOKCLERK_PLUGIN_CLOUDWATCH_AWS_*` variables, the `~/.aws/credentials`
+`BOOKCLERK_PLUGIN_CLOUDWATCH__AWS_*` variables, the `~/.aws/credentials`
 and `~/.aws/config` files, then the ECS or EC2 role. The host hands
 these over only after you approve the plugin's host values.
 
@@ -664,7 +664,7 @@ table. A line whose name has a meaning keeps the same colour in every
 chart, from the same palette as the rest: errors (`ERROR`, `exception`,
 `5xx`) are burnt orange and dashed, warnings (`WARN`, `4xx`,
 `exceededDeadline`) amber and dotted, successes (`ok`, `2xx`) teal,
-`INFO` blue, `DEBUG` and `canceled` lavender, and `TRACE` slate. Other names, such as
+`INFO` and `3xx` blue, `DEBUG`, `canceled` and `1xx` lavender, and `TRACE` slate. Other names, such as
 plugins or job kinds, take colours none of those use (pink, green, plum,
 lime, cyan and raspberry), so they never read as an error or a level. When other
 branches didn't hand over their last minutes, the page says which, as

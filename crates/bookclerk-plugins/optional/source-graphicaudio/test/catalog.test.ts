@@ -196,6 +196,11 @@ test("every attempt getting the listing answers nothing; a person search is kept
   assert.equal(asked(fake).length, 3);
   const byAuthor = await catalog.search(search("Brandon Sanderson", { field: "author" }));
   assert.equal(byAuthor.length, 2);
+  assert.equal(byAuthor[0]?.rankHint, 1);
+  // The listing's order says nothing about the person: no ranks.
+  const unknown = await catalog.search(search("Final Empire", { field: "author" }));
+  assert.ok(unknown.length > 0);
+  assert.ok(unknown.every((hit) => hit.rankHint === undefined));
 });
 
 test("a later page asks the query page one settled on", async () => {
@@ -207,10 +212,15 @@ test("a later page asks the query page one settled on", async () => {
   });
   const hits = await new Catalog(STORE).search(search("Mistborn Sanderson", { page: 2 }));
   assert.deepEqual(
-    hits.map((h) => h.title),
-    ["Mistborn 3: The Hero of Ages 1 of 3"],
+    hits.map((h) => [h.title, h.rankHint]),
+    [["Mistborn 3: The Hero of Ages 1 of 3", 21]],
   );
   assert.deepEqual(asked(fake), ["Mistborn Sanderson", "Mistborn", "Mistborn|2"]);
+  const popular = await new Catalog(STORE).search(search("Mistborn", { sort: "popularity" }));
+  assert.deepEqual(
+    popular.map((h) => h.rankHint),
+    [undefined],
+  );
 });
 
 test("a later page that is the listing, or fails, answers nothing", async () => {
@@ -580,7 +590,7 @@ test("grid readers handle ids, titles and covers the store writes several ways",
   const page = `<ol>
     <li class="product-item"><div id="product-image-container-321"></div>
       <img src="data:image/png;base64,AAA"><img data-src="https://cdn.test/placeholder.jpg">
-      <img src="https://cdn.test/c.jpg"><span data-product-name="${name}"></span></li>
+      <img src="https://cdn.test/media/catalog/product/cache/580bce3b044d0b0a78a636a27ee66f51/c/o/c.jpg"><span data-product-name="${name}"></span></li>
     <li class="product-item" data-product-id="654" data-sku="SKU-SET"></li>
     <li class="product-item"><span data-product-name="//8="></span><i data-product-id="777"></i></li>
     <li class="product-item">no id</li>
@@ -589,7 +599,7 @@ test("grid readers handle ids, titles and covers the store writes several ways",
   assert.deepEqual(
     products.map((p) => [p.productId, p.title, p.coverUrl]),
     [
-      ["321", "Base64 Títle", "https://cdn.test/c.jpg"],
+      ["321", "Base64 Títle", "https://cdn.test/media/catalog/product/c/o/c.jpg"],
       ["654", "SKU-SET", undefined],
       ["777", "GraphicAudio 777", undefined],
     ],

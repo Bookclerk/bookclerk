@@ -49,6 +49,7 @@ use crate::error::{LibraryError, Result};
 use crate::master_key::{
     inspect_master_key, seal_with_dek, unseal_with_dek, MasterKey, SystemdCredsFactory,
 };
+use crate::sealed_for::SealedFor;
 
 /// The credential file beside `master.key`.
 pub const DATABASE_CREDENTIAL_FILE_NAME: &str = "database.credential";
@@ -297,7 +298,7 @@ fn seal(credential: &DatabaseCredential, dek: &MasterKey) -> Result<Zeroizing<Ve
     let json = Zeroizing::new(
         serde_json::to_vec(&payload).map_err(|err| LibraryError::Other(err.into()))?,
     );
-    let (ciphertext, nonce) = seal_with_dek(&json, dek)?;
+    let (ciphertext, nonce) = seal_with_dek(&json, dek, &SealedFor::DatabaseCredential)?;
     let mut blob = Zeroizing::new(nonce);
     blob.extend_from_slice(&ciphertext);
     Ok(blob)
@@ -311,7 +312,12 @@ fn unseal(blob: &[u8], dek: &MasterKey, source: &str) -> Result<DatabaseCredenti
         )));
     }
     let (nonce, ciphertext) = blob.split_at(NONCE_LEN);
-    let json = Zeroizing::new(unseal_with_dek(ciphertext, nonce, dek)?);
+    let json = Zeroizing::new(unseal_with_dek(
+        ciphertext,
+        nonce,
+        dek,
+        &SealedFor::DatabaseCredential,
+    )?);
     let payload: Payload = serde_json::from_slice(&json).map_err(|err| {
         LibraryError::Other(anyhow::anyhow!(
             "{source} holds an unreadable credential: {err}"

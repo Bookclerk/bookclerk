@@ -557,6 +557,14 @@ paths = [
 ]
 
 [[test_input]]
+package = "bookclerk-fingerprint"
+# The segment oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/fingerprint_segment/**",
+    "fuzz/oracles/fingerprint_segment.rs",
+]
+
+[[test_input]]
 package = "bookclerk-cover"
 # The cover oracles are shared with the replay test through `#[path]`.
 paths = [
@@ -753,6 +761,14 @@ package = "bookclerk-node-proto"
 paths = [
   "fuzz/corpus/clerk_token_request/**",
   "fuzz/oracles/clerk_token_request.rs",
+]
+
+[[test_input]]
+package = "bookclerk-node-proto"
+# The branch confirmation oracle is shared with the replay test through `#[path]`.
+paths = [
+  "fuzz/corpus/branch_confirm_request/**",
+  "fuzz/oracles/branch_confirm_request.rs",
 ]
 
 [[test_input]]
@@ -1026,6 +1042,10 @@ ensure_workerd = true
 build = ["bookclerk-jail"]
 
 [test_guests.bookclerk-media]
+build = ["bookclerk-media-worker", "bookclerk-jail"]
+
+# The fingerprint walk's test decodes through the PCM worker.
+[test_guests.bookclerkd-media]
 build = ["bookclerk-media-worker", "bookclerk-jail"]
 
 # Extra feature-specific test invocations (the plain `--tests` run uses

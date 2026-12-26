@@ -9,7 +9,8 @@
 //! a validated network setting is a string with a nonzero port (if any), only
 //! a network setting carries `default_port`, and a destination derived from
 //! its default names a host and a nonzero port; only an observability
-//! store takes `data_points`, and a store never takes `tail`; and the consent
+//! store takes `data_points`, and a store never takes `tail`; a `[source_ids]`
+//! label has a label's form and is not reserved; and the consent
 //! scopes cover everything the manifest subscribes to and sends
 //! (`fuzz/oracles/plugin_scopes.rs`).
 
@@ -52,6 +53,31 @@ fuzz_target!(|data: &[u8]| {
             !(table.store && table.sends(ObservabilitySignalKind::Tail)),
             "a store took tail"
         );
+    }
+    if let Some(table) = &manifest.source_ids {
+        for label in table.editions.iter().chain(&table.works) {
+            assert!(
+                (1..=64).contains(&label.len())
+                    && label
+                        .chars()
+                        .all(|c| matches!(c, 'a'..='z' | '0'..='9' | '-' | '_')),
+                "a source label out of form"
+            );
+            assert!(
+                !matches!(
+                    label.as_str(),
+                    "asin"
+                        | "catalog"
+                        | "hardcover"
+                        | "isbn"
+                        | "lccn"
+                        | "oclc"
+                        | "olid"
+                        | "openlibrary"
+                ),
+                "a reserved source label"
+            );
+        }
     }
 
     // A manifest that parsed and validated must format, or the round-trip

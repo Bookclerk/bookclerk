@@ -313,6 +313,31 @@ server doesn't accept it. Bookclerk checks each plugin's SQL before it
 runs, and that check depends on a backslash inside `'...'` being an
 ordinary character.
 
+### The PostgreSQL role
+
+Give Bookclerk a role and a database of its own. The role needs no more
+than this:
+
+```sql
+CREATE ROLE bookclerk LOGIN PASSWORD '…' CREATEDB;
+CREATE DATABASE bookclerk OWNER bookclerk;
+```
+
+`CREATEDB` is only for plugins that keep a database of their own (see
+[Plugin databases](#plugin-databases)). Leave it out when none does.
+
+> [!IMPORTANT]
+> Bookclerk opens plugins' databases with this same role. Each one is a
+> separate PostgreSQL database, and PostgreSQL has no query that reaches
+> across databases, so a plugin's SQL can't see the library. The role is
+> not a second barrier behind that: a superuser role could read files or
+> run programs on the database server through SQL. Don't use a superuser,
+> and don't share the role with another application.
+
+A superuser role would also install the schema revision on its own. Without
+one, [install it once](#how-the-postgres-guest-checks-the-schema) by hand,
+or leave it out.
+
 The daemon keeps using the URL it opened, including for plugin bindings.
 Reload refuses a changed or unreadable URL, even when `url_file` still
 names the same file. Restart the daemon to use a rotated credential. To
@@ -762,6 +787,8 @@ binding.
 - The active adapter provisions each one: a SQLite file or a PostgreSQL
   **database**. It is recorded in the
   host's `plugin_databases` registry.
+- On PostgreSQL they open with the library's own role, not one role per
+  plugin (see [The PostgreSQL role](#the-postgresql-role)).
 - These SQL bindings don't replace `[[kv_namespaces]]`.
 - Bindings are consented per name (`database:<NAME>` grant entries).
 - Jobs never receive the host library as guest SQL.
@@ -800,9 +827,15 @@ Store credentials and other runtime secrets are stored in the
 
 ### The master key
 
-All new writes use **`sealed-v1`**: XChaCha20-Poly1305 with a process-wide
-**Data Encryption Key (DEK)** and a random 24-byte nonce. There is **no
-per-row key derivation** (Argon2) for new rows.
+Every secret is stored as **`sealed-v2`**: XChaCha20-Poly1305 with a random
+24-byte nonce, and a key derived from the process-wide **Data Encryption Key
+(DEK)**.
+There is **no per-row key derivation** (Argon2).
+
+The row's identity (`kind`, `provider`, `account_type`, `account_id` and
+`name`) is authenticated with the value. A sealed value copied onto another
+row doesn't open. See the [Sealed values ADR](../adr/sealed-values.md) for
+what that does and doesn't stop.
 
 The DEK is loaded at startup by `bookclerk_library::configure_master_key`
 from `$BOOKCLERK_FILES_DIR/master.key`, or from the OS keychain item that
@@ -826,6 +859,18 @@ daemon reload (SIGHUP or `POST /api/config/reload`).
 **Fail-closed:** if a record exists but can't be unsealed (a wrong master
 key, a corrupt nonce, or a missing DEK), Bookclerk returns an error rather
 than falling through to an unencrypted fallback.
+
+### Libraries sealed by an older build
+
+Builds from before 2026-12-25 sealed secrets as `sealed-v1`, which was not
+bound to its row. Bookclerk refuses those values and doesn't convert them:
+the error names the value and says to connect or set it again.
+
+The library's schema changed in the same build, so such a library doesn't
+open at all (see [Schema versions](#schema-versions)). Start a new one with
+`cargo reset --yes` in a development checkout, or with an empty files
+directory. Then connect the store accounts, enter plugin settings and
+secrets, and make webhook addresses and branch links again.
 
 ### The key in the OS keychain
 
@@ -1528,6 +1573,19 @@ library holds as works, expressions and editions:
   empty when unknown, as for a copy taken from another library. They are
   written with the file, so a run that stops before the copy is recorded
   doesn't lose them.
+- `edition_file_fingerprints`: the acoustic fingerprint of a stored audio
+  file, one row per `(destination, storage_key, stream_index)`, made by
+  the `file_fingerprint` job (see [Audio
+  fingerprints](media.md#audio-fingerprints)). `written_at` copies the
+  file row's stamp when the file was read, and a row whose stamp differs
+  from its file's is stale. `status` is `ok`, or `unreadable` for audio
+  the media worker could not decode. An `ok` row holds the `algorithm`
+  (`chromaprint-1`), the number of `hashes`, the audio's `duration_ms`,
+  the number of `segments` and a `digest` (SHA-256 of the hashes, the
+  same for any two files with the same decoded audio). The hashes are in
+  `edition_file_fingerprint_segments`, one row per run of at most 2,048
+  hashes (`seq` from 0, `data` in Chromaprint's compressed form, at most
+  25,348 bytes). Both tables' rows go with their file row.
 - `edition_copies`: each output copy of an edition on each destination,
   one row per copy (`copy_format` and `copy_quality`, spelled as in
   `edition_files`; both empty when the row names none, as for an upload
@@ -1808,14 +1866,14 @@ CREATE TABLE encrypted_secrets (
   account_type TEXT NOT NULL DEFAULT 'integration',  -- 'integration' | 'operator' | 'user'
   account_id TEXT,           -- per-provider account stem or null
   name TEXT NOT NULL,        -- file-stem equivalent
-  format TEXT NOT NULL,      -- 'sealed-v1' | 'json-encrypted' (legacy read) | 'audible-rs-auth' (legacy read)
-  ciphertext BLOB NOT NULL,  -- sealed ciphertext or legacy encrypted payload
-  kdf_algorithm TEXT,        -- null for sealed-v1; 'argon2id' for legacy json-encrypted
+  format TEXT NOT NULL,      -- 'sealed-v2'
+  ciphertext BLOB NOT NULL,  -- sealed for this row's identity
+  kdf_algorithm TEXT,        -- the kdf_* columns are unused (null)
   kdf_salt BLOB,
   kdf_m_cost INTEGER,
   kdf_t_cost INTEGER,
   kdf_p_cost INTEGER,
-  cipher_algorithm TEXT,     -- 'xchacha20poly1305' (used by both sealed-v1 and json-encrypted)
+  cipher_algorithm TEXT,     -- 'xchacha20poly1305'
   cipher_nonce BLOB,         -- 24-byte XChaCha20 nonce
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
@@ -1835,14 +1893,9 @@ CREATE TABLE encrypted_secrets (
   touches them. S3 credentials are stored with `account_id = "default"`
   and `name = "default"`.
 
-Older formats are still read, but never written:
-
-- `json-encrypted`: a key derived with Argon2id from
-  `BOOKCLERK_AUTH_PASSWORD`. Still readable, for migration.
-- `audible-rs-auth`: raw audible-rs envelope bytes. The outer seal is
-  applied on write-back.
-- `json` plaintext is rejected on read. Migrate it by saving again with a
-  master key configured.
+Only `sealed-v2` is read. Any other `format` is refused, because an older
+one isn't bound to its row (see
+[Libraries sealed by an older build](#libraries-sealed-by-an-older-build)).
 
 ### SecretStore API
 

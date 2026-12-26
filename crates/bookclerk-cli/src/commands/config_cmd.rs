@@ -299,6 +299,7 @@ pub async fn run(
                 "media.worker_bin = {}",
                 helper_bin(&config.media.worker_bin)
             );
+            println!("media.fingerprints = {}", config.media.fingerprints);
             println!("plugins.isolation = {}", config.plugins.isolation.as_str());
             println!(
                 "plugins.jail_bin = {}",
@@ -1318,6 +1319,7 @@ fn lookup(config: &Config, key: &str) -> Option<String> {
         "media.workers" => config.media.workers.to_string(),
         "media.isolation" => config.media.isolation.as_str().to_string(),
         "media.worker_bin" => helper_bin(&config.media.worker_bin),
+        "media.fingerprints" => config.media.fingerprints.to_string(),
         "plugins.isolation" => config.plugins.isolation.as_str().to_string(),
         "plugins.webhooks" => config.plugins.webhooks.as_str().to_string(),
         "plugins.jail_bin" => helper_bin(&config.plugins.jail_bin),
@@ -1708,5 +1710,22 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(missing.contains("for account acct"), "{missing}");
+    }
+
+    /// `config set media.fingerprints` changes what `config get` then
+    /// reads, both ways, also after the file is written and read back.
+    #[test]
+    fn media_fingerprints_is_set_and_read_back() {
+        let mut config = Config::default();
+        for value in ["false", "true"] {
+            apply_setting_overrides(&mut config, &[("media.fingerprints", value)]);
+            assert_eq!(
+                lookup(&config, "media.fingerprints").as_deref(),
+                Some(value)
+            );
+            let written = config.to_toml_string().expect("serialize");
+            let read: Config = toml::from_str(&written).expect("parse");
+            assert_eq!(lookup(&read, "media.fingerprints").as_deref(), Some(value));
+        }
     }
 }

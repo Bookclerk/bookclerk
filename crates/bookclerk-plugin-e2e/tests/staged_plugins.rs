@@ -83,6 +83,7 @@ async fn check_embedder(session: &PluginSession) {
                 })
                 .collect(),
         },
+        ..AiInput::default()
     };
     let params = AiRunParams {
         model: model.model_id.clone(),
