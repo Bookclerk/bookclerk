@@ -315,6 +315,8 @@ pub async fn post_node_invite(
         (crate::origin::effective_origin_from_config(&cfg, None), pin)
     };
     let library = state.library_snapshot().await;
+    // Whose authenticator code this used up, and its time step.
+    let mut used_code = None;
     // An Owner can turn off inviting branches for one Administrator; their
     // nodes keep running. The switch is read for the caller, who mints.
     if let UserCaller::User { user_id } = caller {
@@ -334,9 +336,11 @@ pub async fn post_node_invite(
             Err(err) => return Err(events_error(err)),
         }
         let user = branch::consenting_user(&state, caller).await?;
-        branch::confirm_trusted_branch(&state, &headers, &user, body.step_up).await?;
+        used_code = branch::confirm_trusted_branch(&state, &headers, &user, body.step_up)
+            .await?
+            .map(|time_step| (user.id, time_step));
     }
-    let minted = mint_enrollment_link(
+    let minted = match mint_enrollment_link(
         &library,
         &actor(caller),
         for_user_id,
@@ -344,7 +348,17 @@ pub async fn post_node_invite(
         body.ttl_secs.map(std::time::Duration::from_secs),
     )
     .await
-    .map_err(events_error)?;
+    {
+        Ok(minted) => minted,
+        Err(err) => {
+            // Nobody was given a link: the same code may try again.
+            if let Some((user_id, time_step)) = used_code {
+                let auth = state.auth_snapshot().await;
+                auth.release_code_step(user_id, time_step).await;
+            }
+            return Err(events_error(err));
+        }
+    };
     let url = minted.url(&origin, spki_pin.as_deref());
     // Shown once: no cache may keep it.
     Ok(branch::no_store(

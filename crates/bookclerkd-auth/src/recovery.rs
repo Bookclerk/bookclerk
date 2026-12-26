@@ -36,8 +36,8 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::api::AppState;
 use crate::auth::{
-    authorize_provisioner, json_auth_error, password_throttle_key, require_admin_control,
-    too_many_requests, CallerRefusal, ClientIp,
+    authorize_provisioner, json_auth_error, require_admin_control, too_many_requests,
+    CallerRefusal, ClientIp,
 };
 use crate::openapi::{Access, RouteGroup};
 
@@ -418,7 +418,7 @@ async fn completed(state: &AppState, library: &LibraryStore, done: &CompletedRec
     state
         .auth_snapshot()
         .await
-        .clear_login_failures(&password_throttle_key(done.notice.user_id))
+        .clear_account_lockouts(done.notice.user_id)
         .await;
     send_completed_notice(state, library, &done.notice).await;
 }
