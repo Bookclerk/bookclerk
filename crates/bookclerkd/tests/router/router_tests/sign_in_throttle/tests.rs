@@ -115,7 +115,7 @@ fn wrong_code(secret: &str) -> String {
 
 /// Signs in with the right password and then one authenticator `code`,
 /// both from `peer`; the answer is the code's.
-async fn password_then_code(app: &axum::Router, peer: &str, code: &str) -> Answer {
+async fn both_steps(app: &axum::Router, peer: &str, code: &str) -> Answer {
     let begun = sign_in(app, peer, "owner", &phase2_owner_password()).await;
     if begun.status != StatusCode::OK {
         return begun;
@@ -332,18 +332,18 @@ async fn an_own_sign_in_keeps_misses_against_other_accounts() {
 /// again before each guess, nor by changing address.
 #[tokio::test]
 async fn authenticator_guesses_lock_the_account_across_challenges() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
     let (_state, app, library) = phase2_harness("op-throttle-totp").await;
     let owner = owner_id(&library).await;
     let secret = enroll_totp(&library, owner).await;
     for i in 1..=CAP {
-        let answer =
-            password_then_code(&app, &format!("203.0.113.{i}"), &wrong_code(&secret)).await;
+        let answer = both_steps(&app, &format!("203.0.113.{i}"), &wrong_code(&secret)).await;
         assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "guess {i}");
         assert_eq!(answer.json["error"], "invalid_code");
     }
     // Even the right code is refused, without being checked.
     let code = crate::totp::current_test_code(&secret);
-    let refused = password_then_code(&app, "203.0.113.99", &code).await;
+    let refused = both_steps(&app, "203.0.113.99", &code).await;
     assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
     assert!(refused.retry_after.is_some());
 }
@@ -352,12 +352,13 @@ async fn authenticator_guesses_lock_the_account_across_challenges() {
 /// of wrong codes.
 #[tokio::test]
 async fn a_right_password_does_not_reset_wrong_codes() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
     let (_state, app, library) = phase2_harness("op-throttle-totp-one").await;
     let owner = owner_id(&library).await;
     let secret = enroll_totp(&library, owner).await;
     let mut checked = 0;
     for _ in 0..CAP * 3 {
-        let answer = password_then_code(&app, "198.51.100.7", &wrong_code(&secret)).await;
+        let answer = both_steps(&app, "198.51.100.7", &wrong_code(&secret)).await;
         match answer.status {
             StatusCode::UNAUTHORIZED => checked += 1,
             StatusCode::TOO_MANY_REQUESTS => break,
@@ -444,6 +445,7 @@ async fn member_resetting(library: &LibraryStore) -> (String, String) {
 #[tokio::test]
 async fn a_failed_reset_leaves_the_code_usable() {
     use sea_orm::ConnectionTrait as _;
+    let _dek = crate::auth::tests::process_dek_lock().await;
     let (_state, app, library) = phase2_harness("op-throttle-reset-fault").await;
     let (secret, token) = member_resetting(&library).await;
     let code = crate::totp::current_test_code(&secret);
@@ -468,6 +470,7 @@ async fn a_failed_reset_leaves_the_code_usable() {
 /// well as the client.
 #[tokio::test]
 async fn reset_second_factor_guesses_lock_the_account() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
     let (_state, app, library) = phase2_harness("op-throttle-reset").await;
     let (secret, token) = member_resetting(&library).await;
     let finish =
@@ -772,13 +775,14 @@ async fn strangers_do_not_lock_out_a_client_the_account_knows() {
 /// again while it is still current.
 #[tokio::test]
 async fn an_authenticator_code_works_once() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
     let (_state, app, library) = phase2_harness("op-throttle-replay").await;
     let owner = owner_id(&library).await;
     let secret = enroll_totp(&library, owner).await;
     let code = crate::totp::current_test_code(&secret);
-    let first = password_then_code(&app, "198.51.100.7", &code).await;
+    let first = both_steps(&app, "198.51.100.7", &code).await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.json);
-    let replayed = password_then_code(&app, "203.0.113.1", &code).await;
+    let replayed = both_steps(&app, "203.0.113.1", &code).await;
     assert_eq!(replayed.status, StatusCode::UNAUTHORIZED);
     assert_eq!(replayed.json["error"], "invalid_code");
 }

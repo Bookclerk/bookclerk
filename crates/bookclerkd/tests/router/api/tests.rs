@@ -63,10 +63,14 @@ fn clerk_store_routes_outlast_the_library_call() {
     }
 }
 
-/// An integration that answers too late is told as an outage, not cut off:
-/// a sign-in cut off stays counted as a wrong password.
+/// A portal sign-in that takes too long is answered as a fault, not cut off:
+/// one cut off stays counted as refused.
 #[test]
-fn integration_sign_in_outlasts_the_wait_for_the_integration() {
+fn portal_sign_ins_end_before_their_api_deadline() {
+    assert!(
+        super::api_timeout_for_path("/api/portal/redeem")
+            > bookclerk_integrations::CLAIM_REDEEM_TIMEOUT
+    );
     let wait = bookclerk_integrations::INTEGRATION_SIGN_IN_TIMEOUT;
     let budget = super::api_timeout_for_path("/api/portal/login/integration");
     assert!(budget >= wait + std::time::Duration::from_secs(8));

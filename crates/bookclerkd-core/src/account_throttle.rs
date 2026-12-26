@@ -44,7 +44,8 @@ const MAX_KNOWN_CLIENTS: usize = 32;
 const NAME_SLOTS: u64 = 4096;
 
 /// Names one run of a count, from its first miss until it is cleared or
-/// starts over. An attempt settled late then leaves a newer run alone.
+/// starts over. An attempt withdrawn late then leaves a newer run alone. A
+/// right answer clears the count whichever run it is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CountRun(u64);
 

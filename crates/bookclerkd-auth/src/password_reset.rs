@@ -627,6 +627,11 @@ pub async fn post_password_reset_finish(
             "That second factor is not right. Try again.",
         )
     };
+    // Hashed before the second factor is checked, so that nothing that can
+    // wait stands between using a code up and what it is for.
+    let Ok(hash) = hash_new_password(&finish.password).await else {
+        return unavailable();
+    };
     let mut stored = required.stored();
     // The time step of the authenticator code this reset used up.
     let mut code_step = None;
@@ -726,10 +731,6 @@ pub async fn post_password_reset_finish(
         if let Some(time_step) = code_step {
             auth.release_code_step(user.id, time_step).await;
         }
-    };
-    let Ok(hash) = hash_new_password(&finish.password).await else {
-        release_code().await;
-        return unavailable();
     };
     // One atomic write sets the password, signs every session out and
     // spends the link, and repeats the factor check: a factor enrolled

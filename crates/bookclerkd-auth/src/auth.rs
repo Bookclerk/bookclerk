@@ -1621,8 +1621,8 @@ impl PasswordRecheck {
 ///
 /// # Errors
 ///
-/// Returns 500 when the stored hash cannot be parsed; the attempt stays
-/// counted.
+/// Returns 500 when the hash cannot be checked: it cannot be parsed, or the
+/// host is too busy. The attempt does not count then.
 #[doc(hidden)]
 pub async fn recheck_account_password(
     auth: &OperatorAuthState,
@@ -1631,18 +1631,22 @@ pub async fn recheck_account_password(
     hash: &str,
 ) -> Result<PasswordRecheck, StatusCode> {
     let key = password_throttle_key(user_id);
-    let locked = match auth.begin_login_attempt(&key).await {
-        Ok(attempt) => attempt.lockout(),
+    let attempt = match auth.begin_login_attempt(&key).await {
+        Ok(attempt) => attempt,
         Err(retry_after) => return Ok(PasswordRecheck::Locked(retry_after)),
     };
-    if check_password(password, Some(hash))
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    {
-        auth.clear_login_failures(&key).await;
-        Ok(PasswordRecheck::Matched)
-    } else {
-        Ok(PasswordRecheck::Wrong { locked })
+    match check_password(password, Some(hash)).await {
+        Ok(true) => {
+            auth.clear_login_failures(&key).await;
+            Ok(PasswordRecheck::Matched)
+        }
+        Ok(false) => Ok(PasswordRecheck::Wrong {
+            locked: attempt.lockout(),
+        }),
+        Err(_) => {
+            auth.withdraw_login_attempt(&attempt).await;
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
+        }
     }
 }
 

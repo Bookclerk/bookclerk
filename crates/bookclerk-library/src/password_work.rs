@@ -6,9 +6,10 @@
 //! time; the rest wait their turn.
 
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use anyhow::Context as _;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroizing;
 
 use crate::recovery_code::RecoveryCode;
@@ -23,6 +24,24 @@ static TURNS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| {
     Arc::new(Semaphore::new(cores.min(MAX_AT_ONCE)))
 });
 
+/// Longest a request waits for its turn. It is well within the API's
+/// deadlines, so a sign-in on a busy host is answered as a fault, which does
+/// not count as a wrong password, rather than cut off.
+const LONGEST_WAIT: Duration = Duration::from_secs(4);
+
+/// Waits for one of `turns`, for at most [`LONGEST_WAIT`].
+///
+/// # Errors
+///
+/// Returns [`LibraryError::Unavailable`] when none came free in time.
+async fn take_turn(turns: &Arc<Semaphore>) -> Result<OwnedSemaphorePermit> {
+    tokio::time::timeout(LONGEST_WAIT, Arc::clone(turns).acquire_owned())
+        .await
+        .map_err(|_| LibraryError::Unavailable("password hashing is busy".into()))?
+        .context("password hashing has stopped")
+        .map_err(LibraryError::Other)
+}
+
 /// Runs `work` on a blocking thread once it has a turn.
 ///
 /// The turn is held until the work ends, also when the caller gives up
@@ -30,15 +49,12 @@ static TURNS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| {
 ///
 /// # Errors
 ///
-/// Returns what `work` returns, or [`LibraryError::Other`] when it panics.
+/// Returns what `work` returns, [`LibraryError::Unavailable`] when no turn
+/// came free in time, or [`LibraryError::Other`] when `work` panics.
 async fn in_turn<R: Send + 'static>(
     work: impl FnOnce() -> Result<R> + Send + 'static,
 ) -> Result<R> {
-    let turn = Arc::clone(&TURNS)
-        .acquire_owned()
-        .await
-        .context("password hashing has stopped")
-        .map_err(LibraryError::Other)?;
+    let turn = take_turn(&TURNS).await?;
     bookclerk_config::task::spawn_blocking(move || {
         let _turn = turn;
         work()
@@ -60,7 +76,8 @@ async fn in_turn<R: Send + 'static>(
 ///
 /// # Errors
 ///
-/// Returns [`LibraryError::Other`] when hashing fails.
+/// Returns [`LibraryError::Other`] when hashing fails, and
+/// [`LibraryError::Unavailable`] when the host is too busy.
 pub async fn hash_new_password(password: &str) -> Result<String> {
     let password = Zeroizing::new(password.to_string());
     in_turn(move || Ok(hash_password(&password)?)).await
@@ -83,7 +100,8 @@ pub async fn hash_new_password(password: &str) -> Result<String> {
 ///
 /// # Errors
 ///
-/// Returns [`LibraryError::Other`] when the stored hash cannot be read.
+/// Returns [`LibraryError::Other`] when the stored hash cannot be read, and
+/// [`LibraryError::Unavailable`] when the host is too busy.
 pub async fn check_password(password: &str, stored: Option<&str>) -> Result<bool> {
     /// A hash of a password nobody knows, made once.
     static DECOY: LazyLock<Option<String>> =
@@ -112,7 +130,8 @@ pub async fn check_password(password: &str, stored: Option<&str>) -> Result<bool
 ///
 /// # Errors
 ///
-/// Returns [`LibraryError::Other`] when the stored hash cannot be read.
+/// Returns [`LibraryError::Other`] when the stored hash cannot be read, and
+/// [`LibraryError::Unavailable`] when the host is too busy.
 pub async fn check_recovery_code(code: &RecoveryCode, stored: String) -> Result<bool> {
     let code = code.clone();
     in_turn(move || Ok(code.verify(&stored)?)).await
@@ -130,11 +149,25 @@ mod tests {
         ["correct", " ", "horse"].concat()
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_host_answers_instead_of_waiting_on() {
+        let turns = Arc::new(Semaphore::new(1));
+        let held = take_turn(&turns).await.expect("free");
+        assert!(matches!(
+            take_turn(&turns).await,
+            Err(LibraryError::Unavailable(_))
+        ));
+        drop(held);
+        assert!(take_turn(&turns).await.is_ok());
+    }
+
     #[tokio::test]
     async fn checks_match_only_the_stored_password() {
         let hash = hash_new_password(&sample()).await.unwrap();
         assert!(check_password(&sample(), Some(&hash)).await.unwrap());
-        assert!(!check_password("other", Some(&hash)).await.unwrap());
+        assert!(!check_password(&sample().to_uppercase(), Some(&hash))
+            .await
+            .unwrap());
         assert!(!check_password(&sample(), None).await.unwrap());
         assert!(check_password(&sample(), Some("not a hash")).await.is_err());
     }

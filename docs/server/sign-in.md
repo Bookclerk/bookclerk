@@ -65,8 +65,8 @@ Because the second-factor policy and the sign-in providers need elevation,
 an Owner who can't elevate also can't weaken the checks that guard
 elevation.
 
-Wrong elevation passwords count toward the same lockout as other sign-in
-attempts, both for the client address and for the Owner. After too many
+Wrong elevation passwords count toward two lockouts: the client address's,
+shared with its sign-in attempts, and one for the Owner. After too many
 misses, `POST /api/auth/elevate` answers `429` with a `Retry-After` header,
 even from another address, until the lockout ends. A passkey or IdP step-up
 still works meanwhile.
@@ -133,10 +133,13 @@ nothing.
   Behind a proxy, list it in `daemon.trusted_proxies` (see
   [Security → Network](security.md#network)).
 - **What clears a count.** An account's count clears when that step
-  succeeds, or after 24 hours without a miss. A client's own sign-in does
+  succeeds, or after 24 hours without a miss once its lockout is over. A
+  sign-in from one of your own devices (below) clears that device's count,
+  not the one strangers share. A client's own sign-in does
   not clear the misses it made against other accounts; those end with the
   lockout time. Setting a new password for the account, by an administrator
-  or from a reset link, also ends its lockouts.
+  or from a reset link, also ends its lockouts and forgets the devices
+  below until they next sign in.
 - **Your own devices keep working.** A client that completed a sign-in to
   the account in the last 30 days has a count of its own, so strangers who
   guess at your account do not lock you out there. Each account remembers

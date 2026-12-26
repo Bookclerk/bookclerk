@@ -40,6 +40,11 @@ const SESSION_COOKIE: &str = "bookclerk_portal_session";
 /// What the library says of a ticket that does not redeem.
 const CLAIM_REFUSED: &str = "claim ticket invalid, expired, or already redeemed";
 
+/// Longest the redeem of a claim ticket may take. It ends before the API's
+/// default deadline would cut it off, so a slow library is answered as a
+/// fault and does not count as a refused ticket.
+pub const CLAIM_REDEEM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(7);
+
 /// Longest the portal waits for an integration to check a username and
 /// password, a cold start of its plugin included. The daemon's API deadline
 /// for the route is longer, so a slow answer is told as an outage and does
@@ -234,7 +239,19 @@ async fn redeem(
         .begin(&request, PortalAttempt::Claim)
         .await
         .map_err(PortalError::too_many)?;
-    let (outcome, answer) = match redeem_counted(&state, &request.headers, &body, nonce).await {
+    let redeemed = tokio::time::timeout(
+        CLAIM_REDEEM_TIMEOUT,
+        redeem_counted(&state, &request.headers, &body, nonce),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        // Trying again with the same nonce also recovers a redeem that went
+        // through after all.
+        Err(RedeemError::Other(PortalError::unavailable(
+            "The library did not answer in time. Try again.",
+        )))
+    });
+    let (outcome, answer) = match redeemed {
         Ok(res) => (AttemptOutcome::Succeeded, Ok(res)),
         Err(RedeemError::Ticket(err)) => (
             ticket_outcome(&err),
