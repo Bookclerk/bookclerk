@@ -16,7 +16,7 @@
 # Node.js for `ui/` and the Workers under tools/: taken from the official image
 # rather than an apt repository so Dependabot tracks its digest. The major is
 # the `nodejs` pin in /.tool-versions, moved by hand (scripts/tests/test_dev_env.py).
-FROM node:26-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS node
+FROM node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS node
 
 # uv installs the Python plugin SDK's dev/docs tools from its uv.lock (the
 # `python_sdk` CI check and `generate-api-docs.sh --python`). The tag is the
