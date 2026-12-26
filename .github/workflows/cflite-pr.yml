@@ -66,6 +66,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+# No job here may restore or save a cache
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: none
+
 jobs:
   # A visual approval commit (only ui/visual/baselines.lock changed since a
   # parent whose run of this workflow succeeded) carries that run over

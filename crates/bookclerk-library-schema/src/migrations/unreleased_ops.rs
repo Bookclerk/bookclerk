@@ -312,7 +312,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(r"CREATE INDEX IF NOT EXISTS idx_works_title ON works(title)"),
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS work_identifiers (
-        scheme TEXT NOT NULL CHECK (scheme IN ('isbn', 'asin', 'openlibrary_edition', 'openlibrary_work', 'hardcover_book', 'hardcover_edition')),
+        scheme TEXT NOT NULL CHECK (scheme IN ('isbn', 'asin', 'openlibrary_edition', 'openlibrary_work', 'hardcover_book', 'hardcover_edition', 'catalog_edition', 'catalog_work')),
         value TEXT NOT NULL,
         work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
         created_at TEXT NOT NULL,
@@ -361,7 +361,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS edition_identifiers (
         edition_id TEXT NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
-        scheme TEXT NOT NULL CHECK (scheme IN ('isbn', 'asin', 'openlibrary_edition', 'openlibrary_work', 'hardcover_book', 'hardcover_edition')),
+        scheme TEXT NOT NULL CHECK (scheme IN ('isbn', 'asin', 'openlibrary_edition', 'openlibrary_work', 'hardcover_book', 'hardcover_edition', 'catalog_edition', 'catalog_work')),
         value TEXT NOT NULL,
         marketplace TEXT NOT NULL DEFAULT '',
         strength TEXT NOT NULL CHECK (strength IN ('strong', 'weak')),
@@ -3096,12 +3096,15 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     )",
     ),
     // Places a person marked in an edition, listed in timeline order.
+    // `language` is the language of the recording the place was marked in
+    // (`''` as in `edition_progress`): each language has its own timeline.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS bookmarks (
         id TEXT PRIMARY KEY NOT NULL,
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         edition_id TEXT NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
         position_ms INTEGER NOT NULL,
+        language TEXT NOT NULL DEFAULT '',
         title TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL

@@ -20,11 +20,12 @@
 # `outputs.dir`, for a container or image build made from that image to
 # install with the same script.
 #
-# Only main saves (cache writes from pull requests and merge groups are
-# scoped to their own ref and are not read by other refs), so a pull request
-# can't plant packages another run installs. The key names the package set
-# and the runner's distribution, release and architecture (or the image), so
-# a runner image upgrade or a new base image starts a new series.
+# Only main saves, and there only the jobs that may write the cache
+# (docs/contributing/ci.md#who-may-write-the-cache; GitHub refuses the others,
+# with a warning), so a pull request can't plant packages another run
+# installs. The key names the package set and the runner's distribution,
+# release and architecture (or the image), so a runner image upgrade or a new
+# base image starts a new series.
 # See docs/contributing/ci.md#apt-packages-in-ci.
 
 name: Install apt packages
@@ -47,6 +48,12 @@ inputs:
     description: Where the .deb files land. Defaults to a directory under RUNNER_TEMP.
     required: false
     default: ""
+  cache:
+    description: >-
+      "false" in a job with `cache-mode: none`: always fetch from apt, which
+      checks each package against the archive's signature.
+    required: false
+    default: "true"
 
 outputs:
   dir:
@@ -83,6 +90,7 @@ runs:
 
     - name: Restore the cached packages
       id: restore
+      if: inputs.cache == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.key.outputs.dir }}
@@ -166,7 +174,7 @@ runs:
         clear_fresh
 
     - name: Save the packages for this week
-      if: steps.install.outputs.fetched == 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
+      if: inputs.cache == 'true' && steps.install.outputs.fetched == 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.key.outputs.dir }}

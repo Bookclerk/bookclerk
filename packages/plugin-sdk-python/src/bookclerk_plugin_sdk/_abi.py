@@ -804,7 +804,7 @@ alone. `unspecified` is refused.
 Ordinal-ordered ``MediaKind`` wire names (index = Cap'n Proto ordinal).
 """
 
-IDENTIFIER_SCHEMES: tuple[str, ...] = ("isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition")
+IDENTIFIER_SCHEMES: tuple[str, ...] = ("isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition", "catalogEdition", "catalogWork")
 """Scheme of an external identifier. The scheme fixes whether the id names a
 work or an edition, and whether it is strong (unique) or weak (shared).
 

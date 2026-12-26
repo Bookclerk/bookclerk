@@ -250,7 +250,7 @@ export function SleepTool({
 /**
  * A new bookmark at the place the listener was when they pressed the
  * button: the book plays on while they write, and when another one starts
- * the bookmark still goes into the book it was made in.
+ * the bookmark still goes into the book, and the language, it was made in.
  *
  * @param props - `at` is that place; `short` keeps the note small;
  *   `onDone` closes it, told whether it was saved.
@@ -263,7 +263,7 @@ export function BookmarkTool({
   onDone,
 }: {
   player: Pick<Player, "addBookmark">;
-  state: Pick<PlayerState, "chapters" | "target">;
+  state: Pick<PlayerState, "chapters" | "target" | "language">;
   at: number;
   short?: boolean;
   onDone: (saved: boolean) => void;
@@ -271,8 +271,9 @@ export function BookmarkTool({
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const [{ editionId, chapter }] = useState(() => ({
+  const [{ editionId, language, chapter }] = useState(() => ({
     editionId: state.target?.editionId,
+    language: state.language,
     chapter: state.chapters[chapterAt(state.chapters, at)]?.title,
   }));
 
@@ -282,7 +283,7 @@ export function BookmarkTool({
     setFailure(null);
     try {
       // A note is one line: a pasted line break becomes a space.
-      await player.addBookmark(note.replace(/\p{Cc}+/gu, " ").trim(), at, editionId);
+      await player.addBookmark(note.replace(/\p{Cc}+/gu, " ").trim(), at, editionId, language);
       onDone(true);
     } catch (err) {
       setFailure(userFacingApiError(err, "Could not add the bookmark."));

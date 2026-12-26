@@ -27,6 +27,10 @@ concurrency:
   group: abs-integration-${{ github.ref }}
   cancel-in-progress: true
 
+# No job here may restore or save a cache
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: none
+
 jobs:
   abs-smoke:
     name: Audiobookshelf + bookclerkd

@@ -579,7 +579,7 @@ var CLI_ARG_KINDS = ["string", "bool", "int", "path"];
 var WORK_KINDS = ["unspecified", "book", "podcast"];
 var EXPRESSION_KINDS = ["unspecified", "text", "narration", "dramatisation", "graphic", "originalAudio"];
 var MEDIA_KINDS = ["unspecified", "audio", "ebook", "print"];
-var IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition"];
+var IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition", "catalogEdition", "catalogWork"];
 var CREDIT_ROLES = ["author", "narrator", "translator", "editor", "illustrator", "publisher", "host", "cast", "adaptor"];
 var CREDIT_LEVELS = ["roleDefault", "work", "expression", "edition"];
 var SCAN_ENTITLEMENTS = ["unspecified", "purchase", "membership", "loan", "free"];
@@ -24421,6 +24421,14 @@ function normalizeIdentifier(scheme, raw) {
     case "hardcoverEdition":
       out = value;
       break;
+    case "catalogEdition":
+    case "catalogWork": {
+      out = value.replace(/[a-z]/g, (c) => c.toUpperCase());
+      const letter = scheme === "catalogEdition" ? "E" : "W";
+      if (out[0] !== letter || !/^.[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(out))
+        return void 0;
+      break;
+    }
   }
   return out === "" ? void 0 : out;
 }

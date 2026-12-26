@@ -308,6 +308,13 @@ input_from = "storage"
 side = "guest"
 artifacts = ["bookclerk"]
 
+[targets.exponential_histogram]
+crate = "bookclerk-observability"
+boundary = "The doubles, blobs and sampling weights of a plugin's data points as the host aggregates them into explicit and exponential histograms: bucket budgets, merges and weighted counts"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.observability_query_tables]
 crate = "bookclerk-observability"
 boundary = "The SQL an operator sends to an observability query, read to choose which store tables other replicas send their unwritten rows of"
@@ -991,6 +998,20 @@ artifacts = ["bookclerk"]
 [targets.taste_request]
 crate = "bookclerk-library"
 boundary = "What a patron sends the taste routes: the bodies of POST /api/discover/taste/radar and POST /api/discover/taste/matches, PATCH /api/discover/taste/axes/{axis_id} and PATCH /api/discover/taste, and the axis and work ids in their paths"
+input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.passkey_claim]
+crate = "bookclerk-library"
+boundary = "The user handle and credential id of a passkey sign-in with no username, from POST /api/auth/passkeys/login/finish"
+input_from = "anyone who can reach the library"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.queue_entry_request]
+crate = "bookclerk-library"
+boundary = "The request-queue entry a wish joins, the queue_entry field of POST /api/wishlist"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]

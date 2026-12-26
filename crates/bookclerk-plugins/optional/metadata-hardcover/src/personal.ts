@@ -140,6 +140,8 @@ function addIdentifier(
     case "hardcoverBook":
     case "openLibraryEdition":
     case "openLibraryWork":
+    case "catalogEdition":
+    case "catalogWork":
       break;
   }
 }
@@ -265,6 +267,8 @@ function matchKey(id: Identifier): string | undefined {
     case "hardcoverBook":
     case "openLibraryEdition":
     case "openLibraryWork":
+    case "catalogEdition":
+    case "catalogWork":
       return undefined;
   }
 }
