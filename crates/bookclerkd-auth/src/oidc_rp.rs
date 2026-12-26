@@ -1728,7 +1728,7 @@ pub async fn finish_callback(
             state
                 .auth_snapshot()
                 .await
-                .remember_sign_in_client(SignInAccount::User(user.id), client)
+                .remember_sign_in_client(&library, SignInAccount::User(user.id), client)
                 .await;
             if let Some(cookie) = issued.headers().get(header::SET_COOKIE).cloned() {
                 return Ok((

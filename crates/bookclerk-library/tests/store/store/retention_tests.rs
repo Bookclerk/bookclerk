@@ -21,6 +21,11 @@ fn at(days: i64) -> String {
     (now() + Duration::days(days)).to_rfc3339()
 }
 
+/// Unix milliseconds for `days` from [`now`].
+fn at_ms(days: i64) -> i64 {
+    (now() + Duration::days(days)).timestamp_millis()
+}
+
 /// Inserts one row that each step must delete and one it must keep.
 async fn seed(db: &impl ConnectionTrait) {
     let t = at(-1000);
@@ -184,6 +189,23 @@ async fn seed(db: &impl ConnectionTrait) {
                 at(0),
                 (now() + Duration::minutes(10)).to_rfc3339()
             ),
+            // A quiet sign-in count goes, unless its lockout still runs.
+            format!(
+                "INSERT INTO sign_in_counts (account, step, client, run, failures, \
+                 last_attempt_ms, locked_until_ms) VALUES \
+                 ('user:1', 'password', '', 'r', 5, {0}, {0}), \
+                 ('user:2', 'password', '', 'r', 5, {0}, {1}), \
+                 ('name:1', 'password', '', 'r', 1, {2}, NULL)",
+                at_ms(-1),
+                at_ms(1),
+                at_ms(0),
+            ),
+            format!(
+                "INSERT INTO sign_in_clients (account, client, last_used_ms) VALUES \
+                 ('user:1', 'old', {}), ('user:1', 'recent', {})",
+                at_ms(-30),
+                at_ms(-29)
+            ),
         ];
     for sql in statements {
         db.execute_unprepared(&sql)
@@ -205,7 +227,7 @@ async fn each_step_deletes_only_rows_past_its_window_under_every_profile() {
         }
         assert_eq!(
             removed,
-            [1, 2, 1, 1, 1, 1, 4, 1, 1, 1, 1, 1, 1, 1],
+            [1, 2, 1, 1, 1, 1, 4, 1, 1, 1, 1, 1, 1, 1, 1, 1],
             "{name}"
         );
         let grants: Vec<String> = crate::test_support::uncapped(

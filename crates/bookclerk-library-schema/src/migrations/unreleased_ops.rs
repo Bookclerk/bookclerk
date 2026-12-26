@@ -3924,4 +3924,40 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         FOREIGN KEY(destination, storage_key) REFERENCES edition_files(destination, storage_key) ON DELETE CASCADE
     )",
     ),
+    // Sign-in attempts that missed, per account and step
+    // (`store::sign_in_throttle`, `docs/server/sign-in.md`), shared by every
+    // host of the library. `account` is `user:<id>`, or a numbered slot for
+    // a name nobody has or an integration's account. `client` is empty for
+    // the count all unknown clients share, else the keyed hash of a client
+    // the account knows. `run` changes whenever the count starts over.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS sign_in_counts (
+        account TEXT NOT NULL,
+        step TEXT NOT NULL,
+        client TEXT NOT NULL,
+        run TEXT NOT NULL,
+        failures INTEGER NOT NULL CHECK (failures > 0),
+        last_attempt_ms INTEGER NOT NULL,
+        locked_until_ms INTEGER,
+        PRIMARY KEY (account, step, client)
+    )",
+    ),
+    // Clients that completed a sign-in to an account, as keyed hashes.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS sign_in_clients (
+        account TEXT NOT NULL,
+        client TEXT NOT NULL,
+        last_used_ms INTEGER NOT NULL,
+        PRIMARY KEY (account, client)
+    )",
+    ),
+    // The time step of the last authenticator code each user used, so no
+    // host takes that code or an earlier one again.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS sign_in_code_steps (
+        user_id INTEGER PRIMARY KEY NOT NULL,
+        last_step INTEGER NOT NULL,
+        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    )",
+    ),
 ];

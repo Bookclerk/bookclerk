@@ -28,20 +28,6 @@ fn phase2_admin_password() -> String {
     ["adm", "in", "-", "pass"].concat()
 }
 
-/// Serialized: parallel harness setup must not race on creating/reading a
-/// half-written `master.key` (CI saw `truncated` under `--test-threads>1`).
-fn ensure_process_dek() {
-    static INIT: std::sync::Once = std::sync::Once::new();
-    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-    INIT.call_once(|| {
-        if bookclerk_library::require_master_key(None).is_ok() {
-            return;
-        }
-        let dir = DIR.get_or_init(|| tempfile::tempdir().expect("test master.key dir"));
-        bookclerk_library::configure_master_key(dir.path()).expect("test DEK");
-    });
-}
-
 /// A minimal signed-in daemon state for the Phase 2 authz tests (the
 /// daemon puts its router over it).
 ///
@@ -64,7 +50,7 @@ pub async fn phase2_state_opts(token: &str, seed_users: bool) -> (Arc<AppState>,
     // Claim redeem derives the portal session via HMAC-SHA256(DEK, ticket),
     // matching daemon startup (`configure_master_key_with`). In-memory
     // tests have no files_dir, so mint a process DEK when none is cached.
-    ensure_process_dek();
+    bookclerkd_core::test_support::ensure_process_dek();
 
     let library = LibraryStore::from_connection(
         bookclerk_plugin_database_sqlite::open_memory()

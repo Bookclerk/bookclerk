@@ -26,7 +26,9 @@ use uuid::Uuid;
 
 use crate::api::{AppState, TrayHandoffTicket};
 
-use bookclerkd_core::account_throttle::{AccountAttempt, SignInAccount, SignInStep};
+use bookclerkd_core::account_throttle::{
+    AccountAttempt, AccountRefusal, SignInAccount, SignInStep,
+};
 pub use bookclerkd_core::auth::*;
 use bookclerkd_core::embedded::WindowRequest;
 
@@ -2473,7 +2475,7 @@ pub async fn reset_user_password(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     // The misses were against the password that is gone.
-    auth.clear_account_lockouts(user_id).await;
+    auth.clear_account_lockouts(&library, user_id).await;
     let revoked = library
         .delete_portal_sessions_for_user(user_id)
         .await
@@ -2896,7 +2898,7 @@ pub struct PasswordLoginRequest {
             ("account_disabled" = (summary = "The account is disabled.", value = json!({"error": "account_disabled", "message": "This account is disabled.", "status": 403}))),
             ("passkey_required" = (summary = "The server requires a passkey.", value = json!({"error": "passkey_required", "message": "This server requires a passkey or authenticator app. Sign in with a passkey.", "status": 403}))),
         )),
-        (status = 500, description = "The user or password hash could not be read, or the session could not be stored."),
+        (status = 500, description = "The user or password hash could not be read, the attempt could not be counted, or the session could not be stored."),
     ),
 )]
 #[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
@@ -2975,11 +2977,15 @@ async fn password_login_counted(
         Some(user) => SignInAccount::User(user.id),
         None => SignInAccount::Unknown(&body.login),
     };
-    let attempt = match auth.begin_account_attempt(account, step, client_key).await {
+    let attempt = match auth
+        .begin_account_attempt(library, account, step, client_key)
+        .await
+    {
         Ok(attempt) => attempt,
-        Err(retry_after) => {
+        Err(AccountRefusal::Locked(retry_after)) => {
             return Ok(PasswordLoginResult::Refused(too_many_requests(retry_after)))
         }
+        Err(AccountRefusal::Unavailable) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
     };
     let checked = async {
         let hash = match &user {
@@ -2991,7 +2997,7 @@ async fn password_login_counted(
     let right = match checked.await {
         Ok(right) => right,
         Err(_) => {
-            auth.withdraw_account_attempt(&attempt).await;
+            auth.withdraw_account_attempt(library, &attempt).await;
             return Err(StatusCode::INTERNAL_SERVER_ERROR);
         }
     };
@@ -2999,7 +3005,7 @@ async fn password_login_counted(
         audit_account_lockout(library, account, step, &attempt).await;
         return Ok(PasswordLoginResult::Refused(invalid_login_or_password()));
     };
-    auth.account_attempt_succeeded(&attempt).await;
+    auth.account_attempt_succeeded(library, &attempt).await;
     if matches!(user.status, UserStatus::Disabled) {
         return Ok(PasswordLoginResult::PasswordRight(json_auth_error(
             StatusCode::FORBIDDEN,
@@ -3014,7 +3020,8 @@ async fn password_login_counted(
         return Ok(PasswordLoginResult::PasswordRight(early));
     }
     let res = issue_portal_session(state, library, &user, headers, "password_login").await?;
-    auth.remember_sign_in_client(account, client_key).await;
+    auth.remember_sign_in_client(library, account, client_key)
+        .await;
     Ok(PasswordLoginResult::PasswordRight(res))
 }
 
@@ -3169,7 +3176,7 @@ pub async fn set_password(
             LibraryError::LimitExceeded(_) => StatusCode::UNPROCESSABLE_ENTITY,
         })?;
     // A new password (including a provisioner's reset) lifts the account lockout.
-    auth.clear_account_lockouts(target_id).await;
+    auth.clear_account_lockouts(&library, target_id).await;
     let revoked = library
         .delete_portal_sessions_for_user(target_id)
         .await

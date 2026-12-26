@@ -82,6 +82,7 @@ use serde_json::json;
 use zeroize::Zeroizing;
 
 use super::{check_transport, decode_key, enroll_error, redeem_answer};
+use crate::account_throttle::release_code_step;
 use crate::api::AppState;
 use crate::auth::{constant_time_eq, UserCaller};
 
@@ -1594,8 +1595,7 @@ pub async fn post_branch_consent(
         // Nobody was given the code, so nothing was approved even if the
         // write went through: the same second factor may try again.
         if let Some(time_step) = code_step {
-            let auth = state.auth_snapshot().await;
-            auth.release_code_step(user.id, time_step).await;
+            release_code_step(&library, user.id, time_step).await;
         }
         return consent_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "try again");
     }
@@ -1795,14 +1795,20 @@ async fn verify_step_up(
                     consent_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "try again")
                 })?;
             match time_step {
-                // A code someone saw used elsewhere confirms nothing. Nothing
-                // may wait between using it up and the caller's action, or
-                // a dropped request would lose the code.
+                // A code someone saw used elsewhere confirms nothing.
                 Some(time_step) => {
-                    if auth
-                        .use_confirming_code_step(&throttle_key, user.id, time_step)
+                    let new = auth
+                        .use_confirming_code_step(&library, &throttle_key, user.id, time_step)
                         .await
-                    {
+                        .map_err(|err| {
+                            tracing::warn!(error = %err, "a confirming code could not be used up");
+                            consent_error(
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                "unavailable",
+                                "try again",
+                            )
+                        })?;
+                    if new {
                         return Ok(Some(time_step));
                     }
                     false

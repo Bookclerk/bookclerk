@@ -55,10 +55,11 @@ use crate::entities::{
     portal_identities, portal_sessions, recovery_codes, recovery_notices, recovery_policy,
     remote_plugin_consents, removed_reviews, resolution_conflicts, resolution_overrides,
     saved_filters, security_audit_events, series, series_entries, series_identifiers,
-    store_listings, store_personal_baseline, store_personal_sync, store_wanted_titles,
-    title_request_sources, title_requests, user_invites, user_preferences, user_reviews,
-    user_title_state, user_work_tags, users, webauthn_challenges, webauthn_credentials,
-    window_book_parts, window_books, work_identifiers, work_tags, work_text_parts, works,
+    sign_in_clients, sign_in_code_steps, sign_in_counts, store_listings, store_personal_baseline,
+    store_personal_sync, store_wanted_titles, title_request_sources, title_requests, user_invites,
+    user_preferences, user_reviews, user_title_state, user_work_tags, users, webauthn_challenges,
+    webauthn_credentials, window_book_parts, window_books, work_identifiers, work_tags,
+    work_text_parts, works,
 };
 use crate::error::{LibraryError, Result};
 use crate::store::LibraryStore;
@@ -419,6 +420,10 @@ macro_rules! copied_entities {
         $each!(oidc_refresh_tokens);
         $each!(oidc_rp_states);
         $each!(webauthn_credentials);
+        // Running lockouts and used authenticator codes hold after a move.
+        $each!(sign_in_counts);
+        $each!(sign_in_clients);
+        $each!(sign_in_code_steps);
         $each!(recovery_codes);
         // An owed recovery-completed notice is still sent after a move.
         $each!(recovery_notices);

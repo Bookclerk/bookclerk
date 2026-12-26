@@ -37,6 +37,15 @@ pub enum AttemptOutcome {
     NotChecked,
 }
 
+/// Why [`SignInGate::begin`] did not let an attempt through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateRefusal {
+    /// There were too many refusals; how long to wait.
+    TooMany(Duration),
+    /// The attempt could not be counted.
+    Unavailable,
+}
+
 /// Holds back repeated attempts to sign in; the daemon's sign-in throttle.
 #[async_trait]
 pub trait SignInGate: Send + Sync {
@@ -54,13 +63,12 @@ pub trait SignInGate: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns how long to wait when there were too many refusals; the
-    /// attempt must not be checked then.
+    /// Returns why the attempt must not be checked.
     async fn begin(
         &self,
         request: &Parts,
         attempt: PortalAttempt<'_>,
-    ) -> Result<Box<dyn CountedAttempt>, Duration>;
+    ) -> Result<Box<dyn CountedAttempt>, GateRefusal>;
 }
 
 /// An attempt [`SignInGate::begin`] let through. Dropped unsettled, it stays

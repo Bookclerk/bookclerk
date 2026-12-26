@@ -1709,7 +1709,8 @@ impl crate::portal::SignInGate for OpenGate {
         &self,
         _request: &axum::http::request::Parts,
         _attempt: crate::portal::PortalAttempt<'_>,
-    ) -> std::result::Result<Box<dyn crate::portal::CountedAttempt>, std::time::Duration> {
+    ) -> std::result::Result<Box<dyn crate::portal::CountedAttempt>, crate::portal::GateRefusal>
+    {
         Ok(Box::new(Self))
     }
 }

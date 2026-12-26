@@ -21,7 +21,7 @@ use tokio::sync::RwLock;
 use tracing::{info, warn};
 
 use super::brands::{integration_brand, Brand};
-use super::gate::{AttemptOutcome, PortalAttempt, SignInGate};
+use super::gate::{AttemptOutcome, GateRefusal, PortalAttempt, SignInGate};
 use super::sign_in::{
     document_tail_parameters, HandOffUse, SignInRoutes, StartedFrom, StartedSignIn,
 };
@@ -238,7 +238,7 @@ async fn redeem(
         .sign_in_gate
         .begin(&request, PortalAttempt::Claim)
         .await
-        .map_err(PortalError::too_many)?;
+        .map_err(PortalError::refused)?;
     let redeemed = tokio::time::timeout(
         CLAIM_REDEEM_TIMEOUT,
         redeem_counted(&state, &request.headers, &body, nonce),
@@ -432,7 +432,7 @@ struct IntegrationLoginBody {
             ("library_failed" = (summary = "The library database refused the step.", value = json!({"error": "The library could not complete the sign-in. Try again."}))),
         )),
         (status = 429, description = "Too many failed attempts from this client or for this account; try again after `Retry-After` seconds.", body = PortalErrorBody, headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), example = json!({"error": "Too many failed sign-in attempts. Try again in 45 seconds."})),
-        (status = 503, description = "The integration's system did not answer; the attempt does not count.", body = PortalErrorBody, example = json!({"error": "The app this account belongs to did not answer. Try again later."})),
+        (status = 503, description = "The integration's system, or the library, did not answer; the attempt does not count.", body = PortalErrorBody, example = json!({"error": "The app this account belongs to did not answer. Try again later."})),
     ),
 )]
 async fn login_integration(
@@ -478,7 +478,7 @@ async fn login_integration(
             },
         )
         .await
-        .map_err(PortalError::too_many)?;
+        .map_err(PortalError::refused)?;
     // The integration can quote the password in what it logs or answers.
     let _held = bookclerk_config::hold_secret(&body.password);
     let user = match authenticate_in_time(integration.as_ref(), username, &body.password).await {
@@ -2290,6 +2290,16 @@ impl PortalError {
                 if secs == 1 { "" } else { "s" }
             ),
             retry_after: Some(retry_after),
+        }
+    }
+
+    /// The answer to an attempt the sign-in throttle did not let through.
+    fn refused(refusal: GateRefusal) -> Self {
+        match refusal {
+            GateRefusal::TooMany(retry_after) => Self::too_many(retry_after),
+            GateRefusal::Unavailable => {
+                Self::unavailable("The library did not answer in time. Try again.")
+            }
         }
     }
 
