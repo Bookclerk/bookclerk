@@ -218,6 +218,19 @@ test("every doc renders, and every link between docs resolves", () => {
   );
 });
 
+test("no doc link has an address as its text", () => {
+  // Lighthouse's link-text audit (SEO) refuses these, but the site audit
+  // opens only two docs pages; this covers all of them.
+  const bare: string[] = [];
+  for (const doc of renderDocs(DOCS, BLOB, GENERATED_TITLES).docs) {
+    for (const [, inner = ""] of doc.html.matchAll(/<a [^>]*>(.*?)<\/a>/gs)) {
+      const text = inner.replace(/<[^>]*>/g, "").trim();
+      if (/^https?:\/\/\S+$/i.test(text)) bare.push(`${doc.key}: ${text}`);
+    }
+  }
+  assert.deepEqual(bare, []);
+});
+
 test("raw HTML in a doc is shown as text", () => {
   const out = renderDoc("Let **<branch>** join <script>alert(1)</script>", "branches", {
     blobBase: BLOB,
