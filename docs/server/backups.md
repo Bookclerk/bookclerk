@@ -184,6 +184,8 @@ Optional export flags add more: `--include-plugin-manifests`,
   export says so. Use `bookclerk db backup create --path` for it.
 - A cache or log file whose name another system couldn't store is left out,
   with a warning.
+- `--path /dev/stdout` writes the archive to the command's output, for a pipe
+  or a redirect. The summary then goes to stderr.
 
 > [!WARNING]
 > The archive holds `config.toml` with any password in it. Only you can read

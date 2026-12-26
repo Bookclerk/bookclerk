@@ -220,8 +220,9 @@ Keep recovery points, and a copy of `master.key` (or a recovery copy of a
 key in the keychain), somewhere other than the server. See [Backups, updates, import and export](backups.md).
 
 A native backup holds `config.toml` with any password in it, and the whole
-library. Only you can read the file Bookclerk writes; keep it that way where
-you copy it.
+library when that is a SQLite file in the files folder. For a library in
+PostgreSQL or in another folder, use `bookclerk db backup create --path`. Only
+you can read the file Bookclerk writes; keep it that way where you copy it.
 
 ## Next steps
 

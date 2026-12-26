@@ -112,6 +112,28 @@ async fn or_interrupted<F: Future>(work: F) -> anyhow::Result<F::Output> {
     }
 }
 
+/// Whether `path` names what this command's stdout goes to, as `/dev/stdout`
+/// does.
+#[cfg(unix)]
+fn is_stdout(path: &Path) -> bool {
+    use std::os::fd::AsFd as _;
+    use std::os::unix::fs::MetadataExt as _;
+    let stdout = std::io::stdout()
+        .as_fd()
+        .try_clone_to_owned()
+        .and_then(|stdout| std::fs::File::from(stdout).metadata());
+    match (stdout, std::fs::metadata(path)) {
+        (Ok(stdout), Ok(named)) => (stdout.dev(), stdout.ino()) == (named.dev(), named.ino()),
+        _ => false,
+    }
+}
+
+/// Windows has no path that names it.
+#[cfg(not(unix))]
+fn is_stdout(_path: &Path) -> bool {
+    false
+}
+
 /// Dispatches an export subcommand and prints a human or JSON summary.
 pub async fn run(
     command: ExportCommand,
@@ -138,6 +160,8 @@ pub async fn run(
                 (None, true) => NativeLibrary::Empty,
                 (None, false) => NativeLibrary::Elsewhere,
             };
+            // Asked now: a file at `path` is another one after the export.
+            let is_stdout = is_stdout(&path);
             let to_pipe = std::fs::metadata(&path).is_ok_and(|found| !found.is_file());
             let stop = Arc::new(AtomicBool::new(false));
             let options = NativeExportOptions {
@@ -172,10 +196,25 @@ pub async fn run(
                     export.await??
                 }
             };
+            // The archive is all that may go to stdout when it goes there.
+            let say = |text: String| {
+                if is_stdout {
+                    err_line(text);
+                } else {
+                    line(text);
+                }
+            };
+            if is_stdout && matches!(format, OutputFormat::Json) {
+                say(serde_json::to_string_pretty(&summary)?);
+                return Ok(());
+            }
             emit(format, &summary, || {
-                println!("exported {} file(s) → {}", summary.files, summary.archive);
+                say(format!(
+                    "exported {} file(s) → {}",
+                    summary.files, summary.archive
+                ));
                 for item in &summary.included {
-                    println!("  {item}");
+                    say(format!("  {item}"));
                 }
                 for warning in &summary.warnings {
                     err_line(format!("warning: {warning}"));

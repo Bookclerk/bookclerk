@@ -515,9 +515,11 @@ CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 ```
 
-The unit sets no `UMask=`. Bookclerk itself keeps its configuration, keys
+The unit sets no `UMask=`. Bookclerk itself makes its configuration, keys
 and backups readable by its own user only, and leaves your books readable by
-other programs, as the system's default does. The default books folder is
+other programs, as the system's default does. A `config.toml` you made keeps
+the permissions you gave it, so close it with `chmod 600` if other users can
+read it; `bookclerkd` warns about that when it starts. The default books folder is
 inside `/var/lib/bookclerk`, though, which other users can't enter. To share
 books with a media server, [keep them outside it](#books-outside-the-files-directory).
 

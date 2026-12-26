@@ -106,7 +106,8 @@ pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
 ///
 /// # Errors
 ///
-/// Returns an I/O error when the new file can't be written or renamed;
+/// Returns an I/O error when the new file can't be written or renamed, or
+/// when people who can read `target` could not read a file this user makes;
 /// `target` is as it was then.
 pub fn replace_private_file(target: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = match target.parent() {
@@ -134,9 +135,7 @@ pub fn replace_private_file(target: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Gives `staged`, a new file about to replace `target`, the owner and the
 /// permissions `target` has: root changing a setting must not lock the
-/// daemon's user out. Without a file there, or when this user may not give
-/// files away, `staged` stays private: the same bits under another owner or
-/// group would let different people in.
+/// daemon's user out. Without a file there `staged` stays private.
 ///
 /// # Arguments
 ///
@@ -145,7 +144,9 @@ pub fn replace_private_file(target: &Path, bytes: &[u8]) -> io::Result<()> {
 ///
 /// # Errors
 ///
-/// Returns an I/O error when the permissions can't be read or changed.
+/// Returns an I/O error when the permissions can't be read or changed, and
+/// when this user may not give the file to an owner or a group that `target`
+/// lets in.
 fn keep_access(staged: &File, target: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -161,17 +162,43 @@ fn keep_access(staged: &File, target: &Path) -> io::Result<()> {
         let new = staged.metadata()?;
         let changed = |old: u32, new: u32| (old != new).then_some(old);
         let (uid, gid) = (changed(old.uid(), new.uid()), changed(old.gid(), new.gid()));
-        let same_owner =
-            (uid, gid) == (None, None) || std::os::unix::fs::fchown(staged, uid, gid).is_ok();
-        if same_owner {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = old.permissions().mode() & 0o777;
-            staged.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        if (uid, gid) != (None, None) {
+            if let Err(err) = std::os::unix::fs::fchown(staged, uid, gid) {
+                if locks_out(old.mode(), uid.is_some()) {
+                    return Err(io::Error::new(
+                        err.kind(),
+                        format!(
+                            "{} belongs to another user or group, who could not read it \
+                             afterwards; change it as its owner or as root ({err})",
+                            target.display()
+                        ),
+                    ));
+                }
+                // The owner is the same and the group had no access, so a
+                // private file is right.
+                return Ok(());
+            }
         }
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = old.permissions().mode() & 0o777;
+        staged.set_permissions(std::fs::Permissions::from_mode(mode))?;
     }
     #[cfg(not(unix))]
     let _ = (staged, target);
     Ok(())
+}
+
+/// Whether replacing a file of permissions `old_mode` with one that could not
+/// be given its owner and group takes access from someone who had it.
+///
+/// # Arguments
+///
+/// * `old_mode` - The permission bits of the file being replaced.
+/// * `other_owner` - Whether its owner is another user; its group is another
+///   one otherwise.
+#[cfg(unix)]
+fn locks_out(old_mode: u32, other_owner: bool) -> bool {
+    other_owner || old_mode & OTHERS != 0
 }
 
 /// Logs a warning when other users of this machine can open the files
@@ -223,8 +250,10 @@ fn open_to_others(paths: &crate::Paths) -> Vec<OpenPath<'_>> {
         });
     }
     let config_mode = mode(&paths.config_file);
-    let folder_lets_in = paths
-        .config_file
+    // The folder the file itself is in, when `config.toml` is a link to it.
+    let config_file =
+        std::fs::canonicalize(&paths.config_file).unwrap_or_else(|_| paths.config_file.clone());
+    let folder_lets_in = config_file
         .parent()
         .map(|folder| {
             // The parent of a bare file name: the working directory.
@@ -315,6 +344,16 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_could_not_be_given_back_is_not_replaced() {
+        // Another owner could not even read a private file.
+        assert!(locks_out(0o600, true));
+        assert!(locks_out(0o644, true));
+        // Another group only loses what it had.
+        assert!(locks_out(0o640, false));
+        assert!(!locks_out(0o600, false));
+    }
+
+    #[test]
     fn a_new_file_never_follows_a_link() {
         let dir = tempfile::tempdir().unwrap();
         let victim = dir.path().join("victim");
@@ -357,5 +396,12 @@ mod tests {
         // A closed folder covers the file in it.
         set_mode(dir.path(), 0o700);
         assert!(found(&paths).is_empty());
+        // Unless the file is a link to one in an open folder.
+        let open = tempfile::tempdir().unwrap();
+        set_mode(open.path(), 0o755);
+        let elsewhere = open.path().join("bookclerk.toml");
+        std::fs::rename(&config, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &config).unwrap();
+        assert_eq!(found(&paths), [config]);
     }
 }

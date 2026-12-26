@@ -186,8 +186,13 @@ pub fn export_native(opts: NativeExportOptions) -> Result<NativeExportSummary> {
     Ok(summary)
 }
 
-/// Opens `dest` when it is a pipe or a device, and gives `None` when it is a
-/// file, or a link to one, that a new archive takes the place of.
+/// Opens `dest` when it is a pipe, a device or a name for an open file, such
+/// as `/dev/stdout`, and gives `None` when it is a file, or a link to one,
+/// that a new archive takes the place of.
+///
+/// `/dev/stdout` names a plain file when the output is redirected to one.
+/// The archive then has to go into that file: its name is not known here, and
+/// replacing the `/dev/stdout` link would leave it empty.
 ///
 /// `dest` is opened by the name it was given and with `O_CREAT`, never by a
 /// path resolved first: only then does the kernel refuse a pipe or a link
@@ -199,18 +204,45 @@ pub fn export_native(opts: NativeExportOptions) -> Result<NativeExportSummary> {
 /// Returns an error when it is a folder or can't be opened.
 fn open_special_file(dest: &Path) -> Result<Option<File>> {
     let is_special = |found: &std::fs::Metadata| !found.is_file();
-    if !std::fs::metadata(dest).is_ok_and(|found| is_special(&found)) {
+    let is_descriptor = names_open_file(dest);
+    if !is_descriptor && !std::fs::metadata(dest).is_ok_and(|found| is_special(&found)) {
         return Ok(None);
     }
     let fail = |source: std::io::Error| err(format!("open {}: {source}", dest.display()));
     let file = File::options()
         .write(true)
         .create(true)
-        .truncate(false)
+        .truncate(is_descriptor)
         .open(dest)
         .map_err(fail)?;
-    let special = is_special(&file.metadata().map_err(fail)?);
+    let special = is_descriptor || is_special(&file.metadata().map_err(fail)?);
     Ok(special.then_some(file))
+}
+
+/// Whether `path` is, or links to, a name for a file some process has open:
+/// `/dev/stdout`, `/dev/fd/1` or `/proc/self/fd/1`.
+fn names_open_file(path: &Path) -> bool {
+    /// More links in a row than the kernel follows.
+    const MAX_LINKS: usize = 40;
+    let mut path = path.to_path_buf();
+    for _ in 0..MAX_LINKS {
+        let Some(folder) = path.parent().map(Path::to_path_buf) else {
+            return false;
+        };
+        // `/dev/fd` is a link to a folder of `/proc` on Linux and a folder of
+        // its own elsewhere.
+        let resolved = std::fs::canonicalize(&folder).unwrap_or_else(|_| folder.clone());
+        if resolved == Path::new("/dev/fd")
+            || (resolved.starts_with("/proc") && resolved.ends_with("fd"))
+        {
+            return true;
+        }
+        let Ok(target) = std::fs::read_link(&path) else {
+            return false;
+        };
+        path = resolved.join(target);
+    }
+    false
 }
 
 /// Lists the files to package, by their names in the archive.
@@ -885,6 +917,30 @@ mod tests {
         export_native(everything(&files, device)).unwrap();
         assert!(!std::fs::metadata(device).unwrap().is_file());
         export_native(everything(&files, tmp.path())).unwrap_err();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_export_to_a_redirected_stdout_writes_into_that_file() {
+        use std::os::fd::AsRawFd as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let files = tmp.path().join("files");
+        put(files.join("config.toml"), "x = 1\n");
+        let redirected = tmp.path().join("backup.tar.gz");
+        let open = File::create(&redirected).unwrap();
+        // As `/dev/stdout` is one: a link to the name of an open file.
+        let name = tmp.path().join("stdout");
+        let descriptor = format!("/dev/fd/{}", open.as_raw_fd());
+        std::os::unix::fs::symlink(&descriptor, &name).unwrap();
+        for dest in [Path::new(&descriptor), &name] {
+            open.set_len(0).unwrap();
+            export_native(everything(&files, dest)).unwrap();
+            let written = std::fs::read(&redirected).unwrap();
+            assert_eq!(written.get(..2), Some(&[0x1f, 0x8b][..]));
+        }
+        assert!(std::fs::symlink_metadata(&name).unwrap().is_symlink());
+        assert!(!names_open_file(&redirected));
+        assert!(names_open_file(Path::new("/dev/stdout")));
     }
 
     #[test]

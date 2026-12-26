@@ -227,9 +227,6 @@ fn generated_seeds_are_current() {
     for (name, bytes) in report_seeds() {
         seed("archive_report", name, &bytes);
     }
-    for (name, bytes) in backup_seeds() {
-        seed("native_backup", name, &bytes);
-    }
 }
 
 #[test]
@@ -281,6 +278,10 @@ fn seeds_reach_the_refusals_they_were_built_for() {
 
 #[test]
 fn fuzz_corpus_native_backup_holds_invariants() {
+    // Here, so that no replay reads a seed while it is written anew.
+    for (name, bytes) in backup_seeds() {
+        seed("native_backup", name, &bytes);
+    }
     for path in corpus_files("native_backup") {
         let restored = native_backup_oracle::check(&std::fs::read(&path).expect("read"));
         let name = path.file_name().expect("name").to_string_lossy();

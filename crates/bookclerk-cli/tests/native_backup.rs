@@ -129,3 +129,38 @@ fn ctrl_c_ends_an_export_to_a_pipe_without_a_reader() {
     };
     assert!(!status.success());
 }
+
+/// `--path /dev/stdout` gives the archive and nothing else, to a file as well
+/// as to a pipe; the summary goes to stderr.
+#[cfg(unix)]
+#[test]
+fn an_export_to_stdout_is_only_the_archive() {
+    use std::process::Stdio;
+
+    let dir = tempfile::tempdir().unwrap();
+    let files = dir.path().join("files");
+    fs::create_dir(&files).unwrap();
+    write_config(&files);
+    let archive = dir.path().join("backup.tar.gz");
+    for to_file in [true, false] {
+        let mut export = common::bookclerk_command(&files);
+        export.args(["export", "native", "--path", "/dev/stdout"]);
+        if to_file {
+            export.stdout(Stdio::from(fs::File::create(&archive).unwrap()));
+        }
+        let output = export.output().unwrap();
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(stderr(&output).contains("exported"), "{}", stderr(&output));
+        if !to_file {
+            fs::write(&archive, &output.stdout).unwrap();
+        }
+        // Reads the stream to its end, and refuses anything after it.
+        let whole = std::process::Command::new("gzip")
+            .arg("-t")
+            .arg(&archive)
+            .output()
+            .unwrap();
+        assert!(whole.status.success(), "{}", stderr(&whole));
+        assert!(whole.stderr.is_empty(), "{}", stderr(&whole));
+    }
+}
