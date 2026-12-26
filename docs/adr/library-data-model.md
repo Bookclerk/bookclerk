@@ -225,7 +225,52 @@ expression and a work:
    causes such a join. The works stay apart when they share no author, when an Administrator split either of them off, when either is a
    podcast, or when one person has a shelf, rating, review or open wish on
    both, so nothing anyone wrote is dropped.
+   They also stay apart when the library vouches for only one of them
+   ([whose word counts](#whose-word-counts)), and the vouched work then
+   takes the identifier.
 4. `resolution_overrides` win over every automatic step.
+
+#### Whose word counts
+
+Added 2026-12-26
+([#2171](https://github.com/Bookclerk/bookclerk/issues/2171)). The library
+shares one row per work, so whoever names a title could change it for
+everyone. Every listing therefore has a reporter:
+
+- **The library**: its own nodes' scans, a branch trusted with every
+  patron's work, plugins it asks, and an Administrator's uploads.
+- **Outside**: a Member's own branch, a Member's upload, another library, and
+  a wish or typed query.
+
+`works`, `store_listings`, `edition_identifiers` and `work_identifiers` have
+a `vouched` column, 1 when the library's word made the row.
+
+- Outside word can reach any row but changes no vouched one. On a vouched
+  work it adds only its listing, an edition when none matches, and the
+  holding. What it creates is stored with `vouched = 0`.
+- The library's listing keeps a link outside word made only when it names
+  the same work itself. Otherwise it is placed again from its own
+  identifiers, and takes back any store id or work id that outside word had
+  put on another title. An open wish that named the title by that id moves
+  with it, so buying the wished book still meets the wish.
+- An unvouched work is confirmed by one library listing with the same title
+  and authors that carries every identifier outside word gave. Its text,
+  credits and series then replace the stored ones. This is what stops a
+  listing prepared in advance from tying two books together.
+- Outside word loses its store ids for people and series, which would
+  otherwise merge two contributors. An episode the library scans joins only
+  a show it vouches for.
+- An Administrator's pin vouches for the listing it moves.
+
+A book first reported from outside with another store's identifiers stays
+unvouched until a library listing accounts for them. It works as any other
+book, but it doesn't open past a
+[reading limit](patron-scopes.md) by being owned.
+
+Rejected: checking each claim with the store when it arrives (a branch may
+be the only holder of the account), and keeping outside listings on works
+of their own (the library could no longer tell that two people have one
+book).
 
 Resolution runs on guest-supplied identifiers and credits, so it is an
 untrusted-input boundary. It ships with a `cargo-fuzz` target, a seed corpus

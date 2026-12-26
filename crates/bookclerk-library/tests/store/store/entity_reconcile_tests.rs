@@ -37,6 +37,8 @@ struct Sold {
     also_in: Option<(&'static str, &'static str)>,
     /// How it is performed.
     kind: resolve::ExpressionKind,
+    /// Whose word it is.
+    said_by: resolve::Reporter,
 }
 
 impl Default for Sold {
@@ -52,6 +54,7 @@ impl Default for Sold {
             series_id: None,
             also_in: None,
             kind: resolve::ExpressionKind::Narration,
+            said_by: resolve::Reporter::Library,
         }
     }
 }
@@ -73,6 +76,7 @@ async fn sold(store: &LibraryStore, book: Sold) -> String {
             plugin_key: book.store.into(),
             marketplace: Some("us".into()),
             product_id: book.product.into(),
+            reported_by: book.said_by,
             work_kind: Some(resolve::WorkKind::Book),
             expression_kind: Some(book.kind),
             media_kind: Some(resolve::MediaKind::Audio),
@@ -429,6 +433,124 @@ async fn one_place_in_one_series_is_one_book_from_every_store() {
             EntitiesJoined::default(),
             "{name}"
         );
+    }
+}
+
+/// What only a Member's branch says makes no two authors of one name one,
+/// and keeps no two copies of the library's book apart.
+#[tokio::test]
+async fn outside_word_neither_joins_nor_keeps_apart() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        for (product, title, series) in [
+            ("S1", "A History of Salt", "Minerals"),
+            ("S2", "The Last Lighthouse", "Harbour Crimes"),
+        ] {
+            sold(
+                &store,
+                Sold {
+                    product,
+                    title,
+                    authors: &[("John Smith", "")],
+                    series: Some((series, "1")),
+                    ..Sold::default()
+                },
+            )
+            .await;
+        }
+        // One made-up book in both series would tie the two authors.
+        sold(
+            &store,
+            Sold {
+                product: "S3",
+                title: "Salt at the Lighthouse",
+                authors: &[("John Smith", "")],
+                series: Some(("Minerals", "7")),
+                also_in: Some(("Harbour Crimes", "7")),
+                said_by: resolve::Reporter::Outside,
+                ..Sold::default()
+            },
+        )
+        .await;
+        let at = Some(("Children of Time", "2"));
+        let audible = sold(
+            &store,
+            Sold {
+                product: "A2",
+                title: "Children of Ruin: Children of Time, Book 2",
+                authors: &[("Adrian Tchaikovsky", ""), ("Ann First", "")],
+                series: at,
+                ..Sold::default()
+            },
+        )
+        .await;
+        let chirp = sold(
+            &store,
+            Sold {
+                store: "chirp",
+                product: "C2",
+                title: "Children of Ruin",
+                authors: &[("Adrian Tchaikovsky", ""), ("Mel Second", "")],
+                series: at,
+                ..Sold::default()
+            },
+        )
+        .await;
+        assert_ne!(audible, chirp, "{name}");
+        // The book both stores title alike makes the author and series one.
+        for (shop, product) in [("audible", "A1"), ("chirp", "C1")] {
+            sold(
+                &store,
+                Sold {
+                    store: shop,
+                    product,
+                    title: "Children of Time",
+                    authors: &[("Adrian Tchaikovsky", "")],
+                    series: Some(("Children of Time", "1")),
+                    ..Sold::default()
+                },
+            )
+            .await;
+        }
+        // Two made-up books the shorter title fits as well.
+        let mut outside = Vec::new();
+        for (product, title) in [
+            ("C8", "Children of Ruin: The Descent"),
+            ("C9", "Children of Ruin: The Return"),
+        ] {
+            outside.push(
+                sold(
+                    &store,
+                    Sold {
+                        store: "chirp",
+                        product,
+                        title,
+                        authors: &[("Adrian Tchaikovsky", "")],
+                        series: at,
+                        said_by: resolve::Reporter::Outside,
+                        ..Sold::default()
+                    },
+                )
+                .await,
+            );
+        }
+        let before = people(&store, "John Smith").await;
+        let joined = store.reconcile_entities().await.unwrap();
+        assert_eq!(people(&store, "John Smith").await, before, "{name}");
+        assert_eq!(joined.works, 1, "{name}");
+        assert_eq!(
+            store.current_work_id(&chirp).await.unwrap(),
+            store.current_work_id(&audible).await.unwrap(),
+            "{name}: one book"
+        );
+        for work in &outside {
+            assert_eq!(
+                store.current_work_id(work).await.unwrap().as_ref(),
+                Some(work),
+                "{name}"
+            );
+        }
     }
 }
 

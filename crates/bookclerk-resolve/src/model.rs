@@ -5,7 +5,7 @@ use crate::identifiers::IdentifierKey;
 use crate::kinds::{
     Abridgement, Entitlement, ExpressionKind, HoldingAccess, Level, MediaKind, WorkKind,
 };
-use crate::listing::{Credit, Holder, ListingKey, SeriesEntry};
+use crate::listing::{Credit, Holder, ListingKey, Reporter, SeriesEntry};
 
 /// A stored work (`works`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +21,9 @@ pub struct WorkRow {
     pub match_key: String,
     /// The show a podcast episode belongs to.
     pub parent_work_id: Option<String>,
+    /// True when the library's own word made or confirmed the work: its
+    /// key, its show and every identifier on it.
+    pub vouched: bool,
 }
 
 /// A stored expression (`expressions`).
@@ -87,6 +90,9 @@ pub struct ListingRow {
     pub key: ListingKey,
     /// The edition it sells.
     pub edition_id: String,
+    /// True when the library's own word (or an Administrator's pin) says it
+    /// sells that edition.
+    pub vouched: bool,
 }
 
 /// A stored holding (`holdings`).
@@ -138,7 +144,9 @@ pub enum Override {
 /// - the pins on the listing and the isolations of included works;
 /// - the holder's holding of the listing;
 /// - which included works, expressions and editions already have credits,
-///   and the languages in which included works already have series entries.
+///   and the languages in which included works already have series entries;
+/// - the identifiers outside word put on an included work the library does
+///   not vouch for, on every one of its editions.
 ///
 /// [`Snapshot::is_closed`] checks the references are complete.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -176,6 +184,9 @@ pub struct Snapshot {
     /// Read only for an episode listing, which never moves such a work under
     /// a show; empty otherwise.
     pub works_with_episodes: Vec<String>,
+    /// Every identifier on an included work nobody vouches for (its own and
+    /// its editions') that came from outside word, with the work's id.
+    pub doubtful_identifiers: Vec<(String, IdentifierKey)>,
 }
 
 impl Snapshot {
@@ -416,9 +427,39 @@ pub struct SeriesWrite {
     pub entry: SeriesEntry,
 }
 
+/// The library's word for a stored work that only outside word had made.
+///
+/// Everything outside word wrote about the work is replaced: its title,
+/// texts, credits and series, and the listing's edition and expression. The
+/// identifiers on it become vouched ones; the plan is only made when the
+/// listing carries every one of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkConfirmation {
+    /// The work.
+    pub work_id: String,
+    /// Its title, as the listing gives it.
+    pub title: String,
+    /// The matcher key it must have, or lack, when the plan is applied.
+    pub match_key: String,
+    /// Its show, for an episode whose show is known.
+    pub parent_work_id: Option<String>,
+    /// The listing's edition as the listing describes it.
+    pub edition: EditionRow,
+    /// That edition's expression as the listing describes it; `None` when
+    /// the stored expression is of another kind and stays as it is.
+    pub expression: Option<ExpressionRow>,
+}
+
 /// Every write one listing's link needs, applied as one atomic batch.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
+    /// Whose word the plan writes.
+    pub reported_by: Reporter,
+    /// True when a stored listing only outside word had linked is now the
+    /// library's word; what outside word said about it is dropped.
+    pub listing_confirmed: bool,
+    /// The stored work this listing confirms.
+    pub work_confirmed: Option<WorkConfirmation>,
     /// The listing row to insert or refresh.
     pub listing: ListingRow,
     /// True when the listing row is new.
@@ -442,6 +483,9 @@ pub struct Plan {
     pub work_parent: Option<WorkParent>,
     /// The matcher key a stored work without one gains.
     pub work_match_key: Option<WorkMatchKey>,
+    /// Identifiers outside word gave a doubtful work the library's listing
+    /// does not name, taken off it before the ones below are attached.
+    pub identifiers_taken: Vec<IdentifierKey>,
     /// Edition identifiers to attach.
     pub edition_identifiers: Vec<EditionIdentifierRow>,
     /// Work identifiers to attach.
@@ -472,6 +516,8 @@ impl Plan {
     #[must_use]
     pub fn is_noop(&self) -> bool {
         !self.listing_is_new
+            && !self.listing_confirmed
+            && self.work_confirmed.is_none()
             && !self.holding_is_new
             && !self.holding_changed
             && self.new_work.is_none()
@@ -481,6 +527,7 @@ impl Plan {
             && self.expression_update.is_none()
             && self.work_parent.is_none()
             && self.work_match_key.is_none()
+            && self.identifiers_taken.is_empty()
             && self.edition_identifiers.is_empty()
             && self.work_identifiers.is_empty()
             && self.credits.is_empty()

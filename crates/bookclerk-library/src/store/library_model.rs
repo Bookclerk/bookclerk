@@ -27,14 +27,14 @@ use crate::atomic_ops::atomic_status;
 use crate::atomic_txn::AtomicTxnBackend as _;
 use crate::entities::{
     contributor_identifiers, contributors, credits, edition_identifiers, editions, expressions,
-    store_listings, work_identifiers, works,
+    store_listings, title_requests, work_identifiers, works,
 };
 use crate::error::{LibraryError, Result};
 use crate::library_link::{
     ContributorRow, CreditBatchParams, CreditRow, EntityStoreIdRow, LinkConflictRow,
     LinkEditionFill, LinkEditionRow, LinkEvent, LinkExpressionFill, LinkExpressionRow,
-    LinkHoldingRow, LinkIdentifierRow, LinkWorkIdentifierRow, LinkWorkMatchKey, LinkWorkParent,
-    LinkWorkRow, ListingLinkParams, SeriesEntryRow, SeriesRow,
+    LinkHoldingRow, LinkIdentifierRow, LinkWorkConfirmation, LinkWorkIdentifierRow,
+    LinkWorkMatchKey, LinkWorkParent, LinkWorkRow, ListingLinkParams, SeriesEntryRow, SeriesRow,
 };
 use crate::models::WorkRecord;
 
@@ -494,6 +494,7 @@ fn listing_row(m: store_listings::Model) -> resolve::ListingRow {
             product_id: m.product_id,
         },
         edition_id: m.edition_id,
+        vouched: m.vouched != 0,
     }
 }
 
@@ -521,6 +522,7 @@ fn work_row(m: &works::Model) -> Result<resolve::WorkRow> {
         title: m.title.clone(),
         match_key: m.match_key.clone(),
         parent_work_id: m.parent_work_id.clone(),
+        vouched: m.vouched != 0,
     })
 }
 
@@ -683,12 +685,19 @@ pub fn listing_needs_refresh(
     let stale = chrono::DateTime::parse_from_rfc3339(&row.observed_at).map_or(true, |seen| {
         now.signed_duration_since(seen) > OBSERVED_REFRESH
     });
-    row.title != listing.title
-        || listing
-            .categories
-            .as_ref()
-            .is_some_and(|c| row.categories.as_ref() != Some(c))
-        || stale
+    let rewrites = writes_text(row, listing)
+        && (row.title != listing.title
+            || listing
+                .categories
+                .as_ref()
+                .is_some_and(|c| row.categories.as_ref() != Some(c)));
+    rewrites || stale
+}
+
+/// Whether `listing` may rewrite the stored `row`: outside word never
+/// changes the text of a listing the library vouches for.
+fn writes_text(row: &store_listings::Model, listing: &resolve::Listing) -> bool {
+    listing.reported_by == resolve::Reporter::Library || row.vouched == 0
 }
 
 /// The holder a snapshot is read for: the holding's, or for a catalog
@@ -715,6 +724,44 @@ struct LinkStep {
     unannounced: bool,
     /// The credit batches that follow a link that took.
     credits: Vec<CreditBatchParams>,
+    /// Whose wishes follow the identifiers the plan takes.
+    bereft: Bereft,
+}
+
+/// The doubtful rows a plan takes identifiers from
+/// ([`resolve::Plan::identifiers_taken`]). A wish that named one of them
+/// named the book by that identifier, so it follows it
+/// ([`LibraryStore::move_wishes`]).
+#[derive(Debug, Clone, Default)]
+struct Bereft {
+    /// The works that lose an identifier, their own or an edition's.
+    works: BTreeSet<String>,
+    /// The editions that lose one.
+    editions: BTreeSet<String>,
+}
+
+impl Bereft {
+    /// What `plan`, made from `snapshot`, takes identifiers from.
+    fn of(plan: &resolve::Plan, snapshot: &resolve::Snapshot) -> Self {
+        let taken = &plan.identifiers_taken;
+        if taken.is_empty() {
+            return Self::default();
+        }
+        Self {
+            works: snapshot
+                .doubtful_identifiers
+                .iter()
+                .filter(|(_, key)| taken.contains(key))
+                .map(|(work_id, _)| work_id.clone())
+                .collect(),
+            editions: snapshot
+                .edition_identifiers
+                .iter()
+                .filter(|row| taken.contains(&row.key))
+                .map(|row| row.edition_id.clone())
+                .collect(),
+        }
+    }
 }
 
 /// A page's catalog listing planned from the page's rows, whose writes
@@ -728,6 +775,8 @@ pub(super) struct PageLink {
     params: Option<ListingLinkParams>,
     /// The credit batches that follow a link that took.
     credits: Vec<CreditBatchParams>,
+    /// Whose wishes follow the identifiers the plan takes.
+    bereft: Bereft,
 }
 
 /// The batch parameters for `plan`.
@@ -748,7 +797,63 @@ pub fn link_params(
         Vec::new()
     };
     let holding_id = Uuid::new_v4().to_string();
+    let edition_row = |e: &resolve::EditionRow| LinkEditionRow {
+        id: e.id.clone(),
+        expression_id: e.expression_id.clone(),
+        media_kind: e.media_kind.as_str().to_string(),
+        title: e.title.clone(),
+        subtitle: e.subtitle.clone(),
+        published_at: e.published_at.clone(),
+        duration_minutes: e.duration_minutes,
+    };
+    let expression_row = |x: &resolve::ExpressionRow| LinkExpressionRow {
+        id: x.id.clone(),
+        work_id: x.work_id.clone(),
+        kind: x.kind.as_str().to_string(),
+        language: x.language.clone(),
+        abridgement: x.abridgement.as_str().to_string(),
+        credit_key: x.credit_key.clone(),
+    };
     ListingLinkParams {
+        outside: plan.reported_by == resolve::Reporter::Outside,
+        listing_confirmed: plan.listing_confirmed,
+        strong_keys_taken: plan
+            .identifiers_taken
+            .iter()
+            .filter(|key| key.scheme.level() != resolve::Level::Work)
+            .filter_map(resolve::IdentifierKey::strong_key)
+            .collect(),
+        work_identifiers_taken: plan
+            .identifiers_taken
+            .iter()
+            .filter(|key| key.scheme.level() == resolve::Level::Work)
+            .map(|key| LinkWorkIdentifierRow {
+                scheme: key.scheme.as_str().to_string(),
+                value: key.value.clone(),
+            })
+            .collect(),
+        work_confirmed: plan.work_confirmed.as_ref().map(|confirmed| {
+            let doubted = |level: resolve::Level| {
+                let count = snapshot
+                    .doubtful_identifiers
+                    .iter()
+                    .filter(|(work_id, key)| {
+                        *work_id == confirmed.work_id && key.scheme.level() == level
+                    })
+                    .count();
+                i64::try_from(count).unwrap_or(i64::MAX)
+            };
+            LinkWorkConfirmation {
+                work_id: confirmed.work_id.clone(),
+                title: confirmed.title.clone(),
+                match_key: confirmed.match_key.clone(),
+                parent_work_id: confirmed.parent_work_id.clone(),
+                edition_identifiers: doubted(resolve::Level::Edition),
+                work_identifiers: doubted(resolve::Level::Work),
+                edition: edition_row(&confirmed.edition),
+                expression: confirmed.expression.as_ref().map(expression_row),
+            }
+        }),
         listing_id: plan.listing.id.clone(),
         listing_is_new: plan.listing_is_new,
         plugin_key: listing.key.plugin_key.clone(),
@@ -770,23 +875,8 @@ pub fn link_params(
             match_key: w.match_key.clone(),
             parent_work_id: w.parent_work_id.clone(),
         }),
-        new_expression: plan.new_expression.as_ref().map(|x| LinkExpressionRow {
-            id: x.id.clone(),
-            work_id: x.work_id.clone(),
-            kind: x.kind.as_str().to_string(),
-            language: x.language.clone(),
-            abridgement: x.abridgement.as_str().to_string(),
-            credit_key: x.credit_key.clone(),
-        }),
-        new_edition: plan.new_edition.as_ref().map(|e| LinkEditionRow {
-            id: e.id.clone(),
-            expression_id: e.expression_id.clone(),
-            media_kind: e.media_kind.as_str().to_string(),
-            title: e.title.clone(),
-            subtitle: e.subtitle.clone(),
-            published_at: e.published_at.clone(),
-            duration_minutes: e.duration_minutes,
-        }),
+        new_expression: plan.new_expression.as_ref().map(expression_row),
+        new_edition: plan.new_edition.as_ref().map(edition_row),
         edition_fill: plan.edition_update.as_ref().map(|e| LinkEditionFill {
             subtitle: e.subtitle.clone(),
             published_at: e.published_at.clone(),
@@ -1284,6 +1374,11 @@ pub fn credit_batches(
             .collect(),
         1,
     ));
+    if listing.reported_by == resolve::Reporter::Outside {
+        for batch in &mut batches {
+            batch.unless_vouched = Some(work_id.to_string());
+        }
+    }
     batches
 }
 
@@ -1335,7 +1430,9 @@ pub fn announce_credits(
 /// The structured listing a flat library row describes, for paths that
 /// only have a [`NewBook`] (imports, seeds, tests).
 ///
-/// Scans that carry a plugin's structured record use that instead.
+/// Scans that carry a plugin's structured record use that instead. It is the
+/// library's own word; a caller filing somebody else's turns it into outside
+/// word ([`resolve::Listing::said_by`]).
 ///
 /// # Errors
 ///
@@ -1391,6 +1488,7 @@ pub fn listing_from_book(
         identifiers.push((resolve::IdentifierScheme::Isbn, isbn.to_string(), None));
     }
     let draft = resolve::ListingDraft {
+        reported_by: resolve::Reporter::Library,
         plugin_key: book.plugin_key.clone(),
         marketplace: Some(book.marketplace.clone()),
         product_id: book.product_id.clone(),
@@ -1502,6 +1600,9 @@ fn listing_from_query(query: &TitleQuery<'_>) -> Option<resolve::Listing> {
         .map(str::to_string)
         .unwrap_or_else(|| format!("title:{}", query.title.trim().to_lowercase()));
     let draft = resolve::ListingDraft {
+        // A person typed or picked it, so a work it makes waits for the
+        // library's own word.
+        reported_by: resolve::Reporter::Outside,
         plugin_key: TITLE_QUERY_PLUGIN.to_string(),
         marketplace: None,
         product_id,
@@ -1629,31 +1730,50 @@ fn catalog_statements(
     ids: &CatalogIds,
     now: &str,
 ) -> Vec<bookclerk_plugin_abi::TypedDbStatement> {
-    use crate::store_support::batch::{exec, int_opt, text, text_opt};
-    let mut statements = vec![exec(
-        "INSERT OR IGNORE INTO works (id, kind, title, match_key, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?)",
+    use crate::store_support::batch::{exec, int, int_opt, text, text_opt};
+    let vouched = || int(i64::from(work.vouched));
+    // What the library's word takes off a doubtful work goes first, so the
+    // rows below find it unowned.
+    let mut statements: Vec<_> = plan
+        .identifiers_taken
+        .iter()
+        .map(|key| match key.scheme.level() {
+            resolve::Level::Edition | resolve::Level::Expression => exec(
+                "DELETE FROM edition_identifiers WHERE strong_key = ? AND vouched = 0",
+                vec![text_opt(key.strong_key().as_deref())],
+            ),
+            resolve::Level::Work => exec(
+                "DELETE FROM work_identifiers WHERE scheme = ? AND value = ? AND vouched = 0",
+                vec![text(key.scheme.as_str()), text(&key.value)],
+            ),
+        })
+        .collect();
+    statements.push(exec(
+        "INSERT OR IGNORE INTO works (id, kind, title, match_key, vouched, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
         vec![
             text(&ids.work.1),
             text(work.kind.as_str()),
             text(&work.title),
             text(&work.match_key),
+            vouched(),
             text(now),
             text(now),
         ],
-    )];
+    ));
     for row in plan
         .work_identifiers
         .iter()
         .filter(|row| row.work_id == ids.work.0)
     {
         statements.push(exec(
-            "INSERT OR IGNORE INTO work_identifiers (scheme, value, work_id, created_at) \
-             VALUES (?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO work_identifiers (scheme, value, work_id, vouched, created_at) \
+             VALUES (?, ?, ?, ?, ?)",
             vec![
                 text(row.key.scheme.as_str()),
                 text(&row.key.value),
                 text(&ids.work.1),
+                vouched(),
                 text(now),
             ],
         ));
@@ -1703,8 +1823,8 @@ fn catalog_statements(
     {
         statements.push(exec(
             "INSERT OR IGNORE INTO edition_identifiers \
-             (edition_id, scheme, value, marketplace, strength, strong_key, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+             (edition_id, scheme, value, marketplace, strength, strong_key, vouched, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             vec![
                 text(edition_id),
                 text(row.key.scheme.as_str()),
@@ -1712,6 +1832,7 @@ fn catalog_statements(
                 text(&row.key.marketplace),
                 text(row.key.strength().as_str()),
                 text_opt(row.key.strong_key().as_deref()),
+                vouched(),
                 text(now),
             ],
         ));
@@ -1908,6 +2029,8 @@ impl LibraryStore {
 
     /// Writes the work identifiers `plan` attaches to the existing work
     /// `work_id`; an identifier another work already holds stays with it.
+    /// On a work only outside word has, they are no better than the title
+    /// that found them, so they are not vouched for either.
     ///
     /// # Arguments
     ///
@@ -1930,13 +2053,14 @@ impl LibraryStore {
             .filter(|row| row.work_id == work_id)
             .map(|row| {
                 exec(
-                    "INSERT OR IGNORE INTO work_identifiers (scheme, value, work_id, created_at) \
-                     VALUES (?, ?, ?, ?)",
+                    "INSERT OR IGNORE INTO work_identifiers \
+                     (scheme, value, work_id, vouched, created_at) \
+                     SELECT ?, ?, id, vouched, ? FROM works WHERE id = ?",
                     vec![
                         text(row.key.scheme.as_str()),
                         text(&row.key.value),
-                        text(work_id),
                         text(&now),
+                        text(work_id),
                     ],
                 )
             })
@@ -2031,7 +2155,12 @@ impl LibraryStore {
         for batch in credit_batches(&catalog_plan, listing, &work_id, false) {
             self.run_write_credits(batch).await?;
         }
-        Ok((work_id, ids.edition.map(|(_, id)| id)))
+        let made = super::WishWork {
+            work_id,
+            edition_id: ids.edition.map(|(_, id)| id),
+        };
+        self.move_wishes(&Bereft::of(&plan, &snapshot), &made).await;
+        Ok((made.work_id, made.edition_id))
     }
 
     /// Resolves `listing` into the library and records `holding` of it.
@@ -2177,6 +2306,7 @@ impl LibraryStore {
                     continue;
                 }
                 wrote = true;
+                self.move_wishes_of_link(&step.bereft, &step.plan).await;
             }
             if wrote && step.unannounced && page.is_none() {
                 self.refresh_taste_rows_of_listings(std::slice::from_ref(&step.plan.listing.id))
@@ -2280,10 +2410,11 @@ impl LibraryStore {
         // identifiers, and a write that only corrects or attaches them
         // announces no library event.
         let recategorised = stored_row.as_ref().is_some_and(|row| {
-            listing
-                .categories
-                .as_ref()
-                .is_some_and(|c| row.categories.as_ref() != Some(c))
+            writes_text(row, listing)
+                && listing
+                    .categories
+                    .as_ref()
+                    .is_some_and(|c| row.categories.as_ref() != Some(c))
         });
         // A plan that announces an event has its rows refreshed by the
         // event's consumer, and a page refreshes its listings' rows
@@ -2315,6 +2446,7 @@ impl LibraryStore {
             &plan,
         );
         Ok(LinkStep {
+            bereft: Bereft::of(&plan, &snapshot),
             snapshot,
             plan,
             params,
@@ -2357,6 +2489,7 @@ impl LibraryStore {
             plan: step.plan,
             params: step.params,
             credits: step.credits,
+            bereft: step.bereft,
         }))
     }
 
@@ -2434,6 +2567,7 @@ impl LibraryStore {
                 out.push(Some(link));
                 continue;
             }
+            self.move_wishes_of_link(&link.bereft, &link.plan).await;
             for batch in &link.credits {
                 let statements = crate::sql_plan::write_credits_statements(batch, &now);
                 if let Some(full) = credits.push_group(statements)? {
@@ -2457,6 +2591,85 @@ impl LibraryStore {
             }
         }
         Ok(plans)
+    }
+
+    /// Moves the open wishes that named a doubtful title by an identifier
+    /// the library's own listing just took to the book that listing is, so
+    /// a wish is met by the store's copy of what it asked for even when the
+    /// two spell the authors differently.
+    ///
+    /// A wish that cannot be moved is logged and stays where it is: the
+    /// link it follows is written either way.
+    async fn move_wishes(&self, bereft: &Bereft, to: &super::WishWork) {
+        if let Err(err) = self.try_move_wishes(bereft, to).await {
+            tracing::warn!(
+                work_id = %to.work_id,
+                error = %err,
+                "could not move the wishes for a title to the library's own"
+            );
+        }
+    }
+
+    /// [`Self::move_wishes`] to the work and edition `plan` linked its
+    /// listing to.
+    async fn move_wishes_of_link(&self, bereft: &Bereft, plan: &resolve::Plan) {
+        if bereft.works.is_empty() {
+            return;
+        }
+        let edition_id = plan.listing.edition_id.clone();
+        match self.work_of_edition(&edition_id).await {
+            Ok(Some(work_id)) => {
+                let to = super::WishWork {
+                    work_id,
+                    edition_id: Some(edition_id),
+                };
+                self.move_wishes(bereft, &to).await;
+            }
+            Ok(None) => {}
+            Err(err) => tracing::warn!(
+                edition_id,
+                error = %err,
+                "could not read the work wishes should move to"
+            ),
+        }
+    }
+
+    /// [`Self::move_wishes`], which logs what this returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError`] when a read or write fails; wishes moved
+    /// before it stay moved.
+    async fn try_move_wishes(&self, bereft: &Bereft, to: &super::WishWork) -> Result<()> {
+        let works: Vec<String> = bereft.works.iter().cloned().collect();
+        let wishes = find_chunked_paged::<title_requests::Entity, _>(
+            self,
+            &works,
+            &[title_requests::Column::Id],
+            |part| {
+                title_requests::Entity::find()
+                    .filter(title_requests::Column::WorkId.is_in(part.iter().cloned()))
+                    .filter(
+                        title_requests::Column::Status
+                            .eq(crate::models::RequestStatus::Open.as_str()),
+                    )
+            },
+        )
+        .await?;
+        for wish in wishes {
+            let to = match &wish.edition_id {
+                // Another edition of the work kept its identifiers.
+                Some(edition) if !bereft.editions.contains(edition) => continue,
+                Some(_) => to.clone(),
+                // Any recording was wished for, and still is.
+                None => super::WishWork {
+                    edition_id: None,
+                    ..to.clone()
+                },
+            };
+            self.repoint_read_wish(wish, &to).await?;
+        }
+        Ok(())
     }
 
     /// Sends one host batch of credit writes.
@@ -2527,7 +2740,7 @@ impl LibraryStore {
             std::collections::HashSet::new();
         let mut written_editions: std::collections::HashSet<String> =
             std::collections::HashSet::new();
-        let mut text_writes: Vec<(String, crate::ListingDetail)> = Vec::new();
+        let mut text_writes: Vec<(String, crate::ListingDetail, resolve::Reporter)> = Vec::new();
         let mut covered_editions: std::collections::BTreeSet<String> =
             std::collections::BTreeSet::new();
         for (index, (listing, holding, fill)) in items.iter().enumerate() {
@@ -2560,8 +2773,13 @@ impl LibraryStore {
                         if gains_cover {
                             covered_editions.insert(plan.listing.edition_id.clone());
                         }
-                        if stored.is_none_or(|row| detail.changes(row)) {
-                            text_writes.push((plan.listing.id.clone(), detail.clone()));
+                        if stored.is_none_or(|row| writes_text(row, listing) && detail.changes(row))
+                        {
+                            text_writes.push((
+                                plan.listing.id.clone(),
+                                detail.clone(),
+                                listing.reported_by,
+                            ));
                         }
                     }
                     let edition_id = &plan.listing.edition_id;
@@ -2569,7 +2787,8 @@ impl LibraryStore {
                     if known.is_some_and(|work| !fill.fills(work)) {
                         Ok(())
                     } else {
-                        self.fill_work_from_book(edition_id, fill).await
+                        self.fill_work_from_book(edition_id, fill, listing.reported_by)
+                            .await
                     }
                 }
                 Ok(None) | Err(_) => {
@@ -2581,10 +2800,18 @@ impl LibraryStore {
                                 if gains_cover {
                                     covered_editions.insert(plan.listing.edition_id.clone());
                                 }
-                                text_writes.push((plan.listing.id.clone(), detail.clone()));
+                                text_writes.push((
+                                    plan.listing.id.clone(),
+                                    detail.clone(),
+                                    listing.reported_by,
+                                ));
                             }
-                            self.fill_work_from_book(&plan.listing.edition_id, fill)
-                                .await
+                            self.fill_work_from_book(
+                                &plan.listing.edition_id,
+                                fill,
+                                listing.reported_by,
+                            )
+                            .await
                         }
                         Err(err) => Err(err),
                     }
@@ -2912,7 +3139,11 @@ impl LibraryStore {
             (a.key.scheme.as_str(), &a.key.value).cmp(&(b.key.scheme.as_str(), &b.key.value))
         });
 
+        let doubtful_identifiers = self
+            .doubtful_identifiers(&works_found, &expressions_found)
+            .await?;
         let snapshot = resolve::Snapshot {
+            doubtful_identifiers,
             listing: stored,
             parent_listing: parent,
             edition_identifiers: identifier_rows.into_iter().collect(),
@@ -2927,6 +3158,114 @@ impl LibraryStore {
             works_with_episodes,
         };
         Ok((snapshot, stored_row))
+    }
+
+    /// The identifiers outside word gave the works in `works` the library
+    /// does not vouch for, and every edition of them
+    /// ([`resolve::Snapshot::doubtful_identifiers`]). Costs no read when the
+    /// library vouches for them all.
+    ///
+    /// # Arguments
+    ///
+    /// * `works` - The snapshot's works.
+    /// * `expressions` - Every expression of those works.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError`] when a read fails or a stored scheme is
+    /// unknown.
+    async fn doubtful_identifiers(
+        &self,
+        works: &[resolve::WorkRow],
+        expressions: &[resolve::ExpressionRow],
+    ) -> Result<Vec<(String, resolve::IdentifierKey)>> {
+        let work_ids: Vec<String> = works
+            .iter()
+            .filter(|w| !w.vouched)
+            .map(|w| w.id.clone())
+            .collect();
+        if work_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut found = Vec::new();
+        // Outside word may have put any number of rows here, more than one
+        // read returns.
+        for m in find_chunked_paged::<work_identifiers::Entity, _>(
+            self,
+            &work_ids,
+            &[
+                work_identifiers::Column::Scheme,
+                work_identifiers::Column::Value,
+            ],
+            |part| {
+                work_identifiers::Entity::find()
+                    .filter(work_identifiers::Column::WorkId.is_in(part.iter().cloned()))
+                    .filter(work_identifiers::Column::Vouched.eq(0))
+            },
+        )
+        .await?
+        {
+            let key = resolve::IdentifierKey {
+                scheme: parse_stored(
+                    "identifier scheme",
+                    &m.scheme,
+                    resolve::IdentifierScheme::parse,
+                )?,
+                value: m.value,
+                marketplace: String::new(),
+            };
+            found.push((m.work_id, key));
+        }
+        let work_of_expression: BTreeMap<&str, &str> = expressions
+            .iter()
+            .filter(|x| work_ids.contains(&x.work_id))
+            .map(|x| (x.id.as_str(), x.work_id.as_str()))
+            .collect();
+        let expression_ids: Vec<String> = work_of_expression
+            .keys()
+            .map(|id| (*id).to_string())
+            .collect();
+        let work_of_edition: BTreeMap<String, String> = find_chunked_paged::<editions::Entity, _>(
+            self,
+            &expression_ids,
+            &[editions::Column::Id],
+            |part| {
+                editions::Entity::find()
+                    .filter(editions::Column::ExpressionId.is_in(part.iter().cloned()))
+            },
+        )
+        .await?
+        .into_iter()
+        .filter_map(|e| {
+            let work = work_of_expression.get(e.expression_id.as_str())?;
+            Some((e.id, (*work).to_string()))
+        })
+        .collect();
+        let edition_ids: Vec<String> = work_of_edition.keys().cloned().collect();
+        for m in find_chunked_paged::<edition_identifiers::Entity, _>(
+            self,
+            &edition_ids,
+            &[
+                edition_identifiers::Column::EditionId,
+                edition_identifiers::Column::Scheme,
+                edition_identifiers::Column::Value,
+                edition_identifiers::Column::Marketplace,
+            ],
+            |part| {
+                edition_identifiers::Entity::find()
+                    .filter(edition_identifiers::Column::EditionId.is_in(part.iter().cloned()))
+                    .filter(edition_identifiers::Column::Vouched.eq(0))
+            },
+        )
+        .await?
+        {
+            let row = edition_identifier_row(m)?;
+            if let Some(work_id) = work_of_edition.get(&row.edition_id) {
+                found.push((work_id.clone(), row.key));
+            }
+        }
+        found.sort();
+        Ok(found)
     }
 
     /// Loads many works by id, with their work-level credits, narrators and
@@ -3333,12 +3672,19 @@ impl LibraryStore {
     ///
     /// * `edition_id` - An edition of the work.
     /// * `fill` - The title's description, subjects, categories and cover.
+    /// * `reported_by` - Whose word they are. Outside word fills only a work
+    ///   the library does not vouch for.
     ///
     /// # Errors
     ///
     /// Returns [`LibraryError::Orm`] when a read or write fails.
     #[doc(hidden)]
-    pub async fn fill_work_from_book(&self, edition_id: &str, fill: &WorkEnrichment) -> Result<()> {
+    pub async fn fill_work_from_book(
+        &self,
+        edition_id: &str,
+        fill: &WorkEnrichment,
+        reported_by: resolve::Reporter,
+    ) -> Result<()> {
         if fill.is_empty() {
             return Ok(());
         }
@@ -3350,7 +3696,8 @@ impl LibraryStore {
             return Ok(());
         };
         self.update_work_texts(&work_id, |work| {
-            fill.fills(work).then(|| WorkTexts {
+            let allowed = reported_by == resolve::Reporter::Library || work.vouched == 0;
+            (allowed && fill.fills(work)).then(|| WorkTexts {
                 description: work
                     .description
                     .clone()
@@ -3371,7 +3718,8 @@ impl LibraryStore {
     /// is joined into that work, unless something keeps them apart (no
     /// author in common, an Administrator's split, a podcast, or a person
     /// who has shelved, rated, reviewed or wished for both), and then the
-    /// value stays where it is.
+    /// value stays where it is. A work the library vouches for is never
+    /// joined with one only outside word has: it takes the value from it.
     ///
     /// # Arguments
     ///
@@ -3404,12 +3752,30 @@ impl LibraryStore {
             return Ok(given);
         };
         let mut owner = self.owner_of_work_identifier(&key).await?;
-        if owner.as_deref() == Some(work_id) {
+        if owner.as_ref().is_some_and(|row| row.work_id == work_id) {
             return Ok(given);
         }
         let Some(work_id) = self.current_work_id(work_id).await? else {
             return Ok(given);
         };
+        // On a work only outside word has, the identifier followed that word,
+        // so it is not vouched for either.
+        let vouched = works::Entity::find_by_id(work_id.clone())
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .map_or(1, |work| work.vouched);
+        if vouched != 0 && owner.as_ref().is_some_and(|row| row.vouched == 0) {
+            // The library's own work takes it from one only outside word has.
+            work_identifiers::Entity::delete_many()
+                .filter(work_identifiers::Column::Scheme.eq(key.scheme.as_str()))
+                .filter(work_identifiers::Column::Value.eq(key.value.as_str()))
+                .filter(work_identifiers::Column::Vouched.eq(0))
+                .exec(&self.db)
+                .await
+                .map_err(LibraryError::Orm)?;
+            owner = None;
+        }
         if owner.is_none() {
             // The first work to claim an identifier keeps it, including one
             // a concurrent link batch claimed a moment ago.
@@ -3417,6 +3783,7 @@ impl LibraryStore {
                 scheme: Set(key.scheme.as_str().to_string()),
                 value: Set(key.value.clone()),
                 work_id: Set(work_id.clone()),
+                vouched: Set(vouched),
                 created_at: Set(now_str()),
             };
             work_identifiers::Entity::insert(am)
@@ -3433,7 +3800,7 @@ impl LibraryStore {
                 .map_err(LibraryError::Orm)?;
             owner = self.owner_of_work_identifier(&key).await?;
         }
-        match owner {
+        match owner.map(|row| row.work_id) {
             Some(owner)
                 if owner != work_id
                     && self

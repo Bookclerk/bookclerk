@@ -16,7 +16,7 @@ async fn scan(library: &LibraryStore, asin: &str, title: &str, author: &str) -> 
             "acct",
             "scan",
             &[asin.to_owned()],
-            bookclerk_library::ScanReporter::Library,
+            bookclerk_library::Reporter::Library,
         )
         .await
         .expect("seen by the library's scan");

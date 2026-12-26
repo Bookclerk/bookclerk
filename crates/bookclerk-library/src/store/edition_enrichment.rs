@@ -285,17 +285,30 @@ impl LibraryStore {
 
         let candidates = held_editions
             .into_iter()
-            .map(|edition| {
-                let listings = by_edition
+            .filter_map(|edition| {
+                let mut listings = by_edition
                     .get(edition.id.as_str())
-                    .map(Vec::as_slice)
+                    .cloned()
                     .unwrap_or_default();
+                // What an enricher finds is written as the library's word,
+                // so outside word never leads the search for a work the
+                // library vouches for.
+                let settled = expressions
+                    .get(&edition.expression_id)
+                    .and_then(|x| works.get(&x.work_id))
+                    .is_some_and(|w| w.vouched != 0);
+                if settled {
+                    listings.retain(|l| l.vouched != 0);
+                    if listings.is_empty() {
+                        return None;
+                    }
+                }
                 let from_listing = |field: fn(&store_listings::Model) -> Option<String>| {
                     listings.iter().find_map(|l| present(field(l)))
                 };
                 let expression = expressions.get(&edition.expression_id);
                 let work = expression.and_then(|x| works.get(&x.work_id));
-                EnrichCandidate {
+                Some(EnrichCandidate {
                     edition_id: edition.id.clone(),
                     work_id: work.map(|w| w.id.clone()),
                     title: edition.title.clone(),
@@ -320,7 +333,7 @@ impl LibraryStore {
                     language: present(expression.and_then(|x| x.language.clone()))
                         .or_else(|| from_listing(|l| l.language.clone())),
                     enrich_source: edition.enrich_source.clone(),
-                }
+                })
             })
             .collect();
         Ok(EnrichCandidatePage { candidates, next })
@@ -396,7 +409,15 @@ impl LibraryStore {
         }
 
         if let Some(asin) = &fill.asin {
-            self.add_edition_asin(edition_id, asin).await?;
+            let work = match &expression {
+                Some(expression) => works::Entity::find_by_id(expression.work_id.clone())
+                    .one(self.db())
+                    .await
+                    .map_err(LibraryError::Orm)?,
+                None => None,
+            };
+            let vouched = work.map_or(0, |work| work.vouched);
+            self.add_edition_asin(edition_id, asin, vouched).await?;
         }
 
         let cover = lacking(edition.cover_url.as_deref(), fill.cover_url.as_ref());
@@ -580,12 +601,18 @@ impl LibraryStore {
     }
 
     /// Records `asin` as an identifier of edition `edition_id`; an ASIN
-    /// another edition already holds in that marketplace stays there.
+    /// another edition already holds in that marketplace stays there. It is
+    /// vouched for when the edition's work is (`vouched`).
     ///
     /// # Errors
     ///
     /// Returns [`LibraryError::Orm`] when the write fails.
-    async fn add_edition_asin(&self, edition_id: &str, asin: &EditionAsin) -> Result<()> {
+    async fn add_edition_asin(
+        &self,
+        edition_id: &str,
+        asin: &EditionAsin,
+        vouched: i64,
+    ) -> Result<()> {
         use sea_orm::sea_query::OnConflict;
         let Some(key) = bookclerk_resolve::IdentifierKey::new(
             bookclerk_resolve::IdentifierScheme::Asin,
@@ -602,6 +629,7 @@ impl LibraryStore {
             marketplace: Set(key.marketplace.clone()),
             strength: Set(key.strength().as_str().to_string()),
             strong_key: Set(key.strong_key()),
+            vouched: Set(vouched),
             created_at: Set(now_str()),
         };
         // The first edition to hold a strong identifier keeps it: either

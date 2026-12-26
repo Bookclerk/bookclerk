@@ -13,7 +13,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
-use super::library_index::WorkRowInputs;
+use super::library_index::{counted_listings, WorkRowInputs};
 use super::library_model::{find_chunked, find_chunked_paged};
 use super::work_search::WorkNames;
 use super::LibraryStore;
@@ -247,7 +247,7 @@ impl Assembler<'_> {
                 names.series.insert((*name).to_string());
             }
         }
-        for listing in &listings {
+        for listing in counted_listings(work, &listings) {
             add_names(&mut names.authors, listing.authors.as_deref());
             if read_aloud.iter().any(|e| e.id == listing.edition_id) {
                 add_names(&mut names.narrators, listing.narrators.as_deref());

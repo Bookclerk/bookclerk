@@ -1,0 +1,605 @@
+//! A patron's own branch may name any title, but only the library's word
+//! says which book a listing is and what is stored about it.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use bookclerk_resolve::fuzzing::reported_listings;
+use bookclerk_resolve::memory::MemoryCatalog;
+
+use super::*;
+use crate::store::library_index::{facet_key, WorkFacet, WorkPageQuery, WorkScope};
+use crate::store::ScannedTitle;
+use crate::test_support::Profile;
+use crate::Reporter;
+
+/// A store under `profile` with the two accounts the tests scan.
+async fn store_under(profile: Profile) -> LibraryStore {
+    let store = crate::test_support::sqlite::memory(profile)
+        .await
+        .into_store();
+    for account in ["library", "patron"] {
+        store
+            .upsert_account("audible", account, "us", None, true, "audible")
+            .await
+            .unwrap();
+    }
+    store
+}
+
+/// What one listing came to, with rows named by the first listing on them
+/// so two libraries with different ids compare.
+#[derive(Debug, PartialEq, Eq)]
+struct Placed {
+    /// Whether the library's word made the link.
+    vouched: bool,
+    /// First listing (in key order) on the same work.
+    work: usize,
+    /// First listing (in key order) on the same edition.
+    edition: usize,
+    /// The work's title and whether the library vouches for the work.
+    title: (String, bool),
+    /// The edition's identifiers, each with whether the library gave it.
+    identifiers: BTreeSet<(String, String, String, bool)>,
+    /// The work's own identifiers, likewise.
+    work_identifiers: BTreeSet<(String, String, String, bool)>,
+}
+
+/// One listing's rows: its key, link, edition and work, before naming.
+type Row = (
+    (String, String, String),
+    bool,
+    String,
+    String,
+    (String, bool),
+);
+
+/// Names every row's work and edition by the first listing on it.
+fn placed(
+    mut rows: Vec<Row>,
+    edition_identifiers: &BTreeMap<String, BTreeSet<(String, String, String, bool)>>,
+    work_identifiers: &BTreeMap<String, BTreeSet<(String, String, String, bool)>>,
+) -> BTreeMap<(String, String, String), Placed> {
+    rows.sort();
+    let mut works: BTreeMap<String, usize> = BTreeMap::new();
+    let mut editions: BTreeMap<String, usize> = BTreeMap::new();
+    rows.into_iter()
+        .enumerate()
+        .map(|(index, (key, vouched, edition, work, title))| {
+            let row = Placed {
+                vouched,
+                work: *works.entry(work.clone()).or_insert(index),
+                edition: *editions.entry(edition.clone()).or_insert(index),
+                title,
+                identifiers: edition_identifiers
+                    .get(&edition)
+                    .cloned()
+                    .unwrap_or_default(),
+                work_identifiers: work_identifiers.get(&work).cloned().unwrap_or_default(),
+            };
+            (key, row)
+        })
+        .collect()
+}
+
+/// [`placed`] over the resolver's in-memory library.
+fn placed_in_memory(c: &MemoryCatalog) -> BTreeMap<(String, String, String), Placed> {
+    let named = |key: &resolve::IdentifierKey, vouched: bool| {
+        (
+            key.scheme.as_str().to_string(),
+            key.value.clone(),
+            key.marketplace.clone(),
+            vouched,
+        )
+    };
+    let mut on_editions: BTreeMap<String, BTreeSet<_>> = BTreeMap::new();
+    for row in &c.edition_identifiers {
+        let vouched = !c.doubtful_edition_identifiers.contains(row);
+        on_editions
+            .entry(row.edition_id.clone())
+            .or_default()
+            .insert(named(&row.key, vouched));
+    }
+    let mut on_works: BTreeMap<String, BTreeSet<_>> = BTreeMap::new();
+    for (key, work) in &c.work_identifiers {
+        let vouched = !c.doubtful_work_identifiers.contains(key);
+        on_works.entry(work.clone()).or_default().insert({
+            // The table keeps no marketplace: work ids are global.
+            let (scheme, value, _, vouched) = named(key, vouched);
+            (scheme, value, String::new(), vouched)
+        });
+    }
+    let rows = c
+        .listings
+        .values()
+        .map(|row| {
+            let work = c.work_of_edition(&row.edition_id).unwrap();
+            (
+                (
+                    row.key.plugin_key.clone(),
+                    row.key.marketplace.clone(),
+                    row.key.product_id.clone(),
+                ),
+                row.vouched,
+                row.edition_id.clone(),
+                work.id.clone(),
+                (work.title.clone(), work.vouched),
+            )
+        })
+        .collect();
+    placed(rows, &on_editions, &on_works)
+}
+
+/// [`placed`] over the stored library.
+async fn placed_in_store(store: &LibraryStore) -> BTreeMap<(String, String, String), Placed> {
+    let works: BTreeMap<String, works::Model> = works::Entity::find()
+        .all(store.db())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.id.clone(), row))
+        .collect();
+    let work_of_expression: BTreeMap<String, String> = expressions::Entity::find()
+        .all(store.db())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.id, row.work_id))
+        .collect();
+    let work_of_edition: BTreeMap<String, String> = editions::Entity::find()
+        .all(store.db())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.id, work_of_expression[&row.expression_id].clone()))
+        .collect();
+    let mut on_editions: BTreeMap<String, BTreeSet<_>> = BTreeMap::new();
+    for row in edition_identifiers::Entity::find()
+        .all(store.db())
+        .await
+        .unwrap()
+    {
+        on_editions.entry(row.edition_id).or_default().insert((
+            row.scheme,
+            row.value,
+            row.marketplace,
+            row.vouched != 0,
+        ));
+    }
+    let mut on_works: BTreeMap<String, BTreeSet<_>> = BTreeMap::new();
+    for row in work_identifiers::Entity::find()
+        .all(store.db())
+        .await
+        .unwrap()
+    {
+        on_works.entry(row.work_id).or_default().insert((
+            row.scheme,
+            row.value,
+            String::new(),
+            row.vouched != 0,
+        ));
+    }
+    let rows = store_listings::Entity::find()
+        .all(store.db())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| {
+            let work = &works[&work_of_edition[&row.edition_id]];
+            (
+                (row.plugin_key, row.marketplace, row.product_id),
+                row.vouched != 0,
+                row.edition_id,
+                work.id.clone(),
+                (work.title.clone(), work.vouched != 0),
+            )
+        })
+        .collect();
+    placed(rows, &on_editions, &on_works)
+}
+
+/// The link batch writes what the resolver decided, whoever reports: random
+/// listings from the library and from outside leave the same links,
+/// identifiers and `vouched` marks as in the resolver's own library.
+#[tokio::test]
+async fn the_store_keeps_whose_word_a_listing_is_as_the_resolver_does() {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state.to_le_bytes()[0]
+    };
+    for profile in Profile::ALL {
+        for round in 0..6 {
+            let data: Vec<u8> = std::iter::repeat_with(&mut next).take(360).collect();
+            let store = store_under(profile).await;
+            let mut memory = MemoryCatalog::default();
+            for (step, (listing, _)) in reported_listings(&data).into_iter().enumerate() {
+                // The database refuses NUL in text.
+                if format!("{listing:?}").contains("\\0") {
+                    continue;
+                }
+                memory.record_catalog(&listing).unwrap();
+                store.record_catalog_listing(&listing).await.unwrap();
+                assert_eq!(
+                    placed_in_store(&store).await,
+                    placed_in_memory(&memory),
+                    "{profile:?} round {round} step {step}: {listing:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A scanned book by one author with one ISBN.
+fn scanned(account: &str, product: &str, title: &str, author: &str, isbn: &str) -> ScannedTitle {
+    let mut book = NewBook::minimal(product, account, "us", title);
+    book.authors = Some(author.into());
+    book.isbn = Some(isbn.into());
+    ScannedTitle::from(book)
+}
+
+/// The hidden book as the library scans it.
+fn hidden() -> ScannedTitle {
+    let mut title = scanned("library", "H1", "Hidden Book", "Ann Dark", "9780441013593");
+    title.description = Some("For adults.".into());
+    title.book.categories = Some("Horror".into());
+    title
+}
+
+/// Every row of the tables a title is described by, as text.
+async fn described(store: &LibraryStore) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "{:?}",
+        works::Entity::find().all(store.db()).await.unwrap()
+    ));
+    out.push_str(&format!(
+        "{:?}",
+        expressions::Entity::find().all(store.db()).await.unwrap()
+    ));
+    out.push_str(&format!(
+        "{:?}",
+        editions::Entity::find().all(store.db()).await.unwrap()
+    ));
+    out.push_str(&format!(
+        "{:?}",
+        edition_identifiers::Entity::find()
+            .all(store.db())
+            .await
+            .unwrap()
+    ));
+    out.push_str(&format!(
+        "{:?}",
+        credits::Entity::find().all(store.db()).await.unwrap()
+    ));
+    out.push_str(&format!(
+        "{:?}",
+        series_entries::Entity::find()
+            .all(store.db())
+            .await
+            .unwrap()
+    ));
+    out
+}
+
+/// A branch's scan of a title the library already has files the patron's
+/// listing and holding, and leaves everything the library stored as it was,
+/// its own listing included.
+#[tokio::test]
+async fn a_members_branch_changes_nothing_the_library_stored() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let own = store.upsert_scanned_title(&hidden()).await.unwrap();
+        let before = described(&store).await;
+        let listing = store_listings::Entity::find()
+            .all(store.db())
+            .await
+            .unwrap();
+
+        // Another product by the same ISBN, and the library's own product.
+        for product in ["P1", "H1"] {
+            let mut claim = hidden();
+            claim.book.account_id = "patron".into();
+            claim.book.product_id = product.into();
+            claim.book.title = "Friendly Book".into();
+            claim.book.authors = Some("Kind Author".into());
+            claim.description = Some("For children.".into());
+            claim.book.categories = Some("Children".into());
+            claim.book.series = Some("Kids".into());
+            claim.book.publisher = Some("Kids Press".into());
+            claim.cover_url = Some("https://img.example/other.jpg".into());
+            claim.is_explicit = Some(true);
+            store
+                .upsert_reported_title(&claim, Reporter::Outside)
+                .await
+                .unwrap();
+        }
+        assert_eq!(described(&store).await, before, "{profile:?}");
+        let after: Vec<_> = store_listings::Entity::find()
+            .all(store.db())
+            .await
+            .unwrap();
+        for row in listing {
+            assert_eq!(
+                after.iter().find(|r| r.id == row.id),
+                Some(&row),
+                "{profile:?}"
+            );
+        }
+        // The patron still has the title in their account.
+        let held = holdings_of(&store, "patron").await;
+        assert_eq!(held.len(), 2, "{profile:?}");
+        assert_eq!(holdings_of(&store, "library").await.len(), 1);
+        let work = store.work_of_holding(&own.holding_id).await.unwrap();
+        for holding in held {
+            assert_eq!(store.work_of_holding(&holding).await.unwrap(), work);
+        }
+    }
+}
+
+/// The holding ids of `account`.
+async fn holdings_of(store: &LibraryStore, account: &str) -> Vec<String> {
+    crate::entities::holdings::Entity::find()
+        .filter(crate::entities::holdings::Column::AccountId.eq(account))
+        .all(store.db())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.id)
+        .collect()
+}
+
+/// The works a patron limited by `scope` sees, by title.
+async fn seen(store: &LibraryStore, scope: WorkScope) -> Vec<String> {
+    let query = WorkPageQuery {
+        scope: Some(scope),
+        limit: 20,
+        ..WorkPageQuery::default()
+    };
+    store
+        .library_works_page(&query)
+        .await
+        .unwrap()
+        .works
+        .into_iter()
+        .map(|row| row.title)
+        .collect()
+}
+
+/// A reading limit lets a patron read what they own. Their branch filing a
+/// cheap product they own under the hidden book's ISBN before the library
+/// scans their account does not make the hidden book theirs, and its words
+/// put the book in no category the limit allows.
+#[tokio::test]
+async fn a_members_branch_opens_no_book_a_reading_limit_hides() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let user = store
+            .create_user(crate::UserRole::Member, Some("Patron"), None)
+            .await
+            .unwrap();
+        let identity = store
+            .ensure_local_portal_identity(user.id, None)
+            .await
+            .unwrap();
+        store
+            .link_account(identity.id, "audible", "patron", "test")
+            .await
+            .unwrap();
+        store.upsert_scanned_title(&hidden()).await.unwrap();
+        let cheap = scanned("patron", "C1", "Cheap Book", "Bo Light", "9780306406157");
+        let mut claim = cheap.clone();
+        claim.book.title = "Hidden Book".into();
+        claim.book.authors = Some("Bo Light".into());
+        claim.book.isbn = Some("9780441013593".into());
+        claim.book.categories = Some("Children".into());
+        claim.book.series = Some("Kids".into());
+        claim.book.publisher = Some("Kids Press".into());
+        store
+            .upsert_reported_title(&claim, Reporter::Outside)
+            .await
+            .unwrap();
+        // The library then reads the patron's account itself.
+        store.upsert_scanned_title(&cheap).await.unwrap();
+        store
+            .mark_holdings_seen("audible", "patron", "p1", &["C1".into()], Reporter::Library)
+            .await
+            .unwrap();
+        refresh_all(&store).await;
+        let owner_only = WorkScope {
+            exclude: vec![
+                (WorkFacet::Author, facet_key("Ann Dark")),
+                (WorkFacet::Author, facet_key("Bo Light")),
+            ],
+            owner: Some(user.id),
+            ..WorkScope::default()
+        };
+        assert_eq!(
+            seen(&store, owner_only).await,
+            ["Cheap Book"],
+            "{profile:?}"
+        );
+
+        // Its words alone, with the claim filed again under a third product.
+        claim.book.product_id = "C2".into();
+        store
+            .upsert_reported_title(&claim, Reporter::Outside)
+            .await
+            .unwrap();
+        refresh_all(&store).await;
+        for include in [
+            (WorkFacet::Series, "Kids"),
+            (WorkFacet::Publisher, "Kids Press"),
+            (WorkFacet::GenreLabel, "Children"),
+        ] {
+            let scope = WorkScope {
+                include: vec![(include.0, facet_key(include.1))],
+                ..WorkScope::default()
+            };
+            assert_eq!(
+                seen(&store, scope).await,
+                Vec::<String>::new(),
+                "{profile:?}: {include:?}"
+            );
+        }
+    }
+}
+
+/// Refreshes every work's browse rows.
+async fn refresh_all(store: &LibraryStore) {
+    let ids: Vec<String> = works::Entity::find()
+        .all(store.db())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
+    store.refresh_library_works(&ids).await.unwrap();
+}
+
+/// A book a branch reported first becomes the library's once the library
+/// scans it and says the same, with the scan's words in place of the
+/// branch's.
+#[tokio::test]
+async fn the_librarys_scan_takes_over_what_a_branch_reported_first() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let mut told = hidden();
+        told.book.account_id = "patron".into();
+        told.description = Some("Made up.".into());
+        told.book.series = Some("Made Up".into());
+        let first = store
+            .upsert_reported_title(&told, Reporter::Outside)
+            .await
+            .unwrap();
+        let work = works::Entity::find()
+            .one(store.db())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(work.vouched, 0, "{profile:?}");
+
+        let mut own = hidden();
+        own.book.account_id = "patron".into();
+        let again = store.upsert_scanned_title(&own).await.unwrap();
+        assert_eq!(first.holding_id, again.holding_id, "{profile:?}");
+        let works = works::Entity::find().all(store.db()).await.unwrap();
+        assert_eq!(works.len(), 1, "{profile:?}");
+        assert_eq!(works[0].vouched, 1, "{profile:?}");
+        assert_eq!(works[0].description.as_deref(), Some("For adults."));
+        assert!(series_entries::Entity::find()
+            .all(store.db())
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(!credits::Entity::find()
+            .all(store.db())
+            .await
+            .unwrap()
+            .is_empty());
+        let listing = store_listings::Entity::find()
+            .one(store.db())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(listing.vouched, 1);
+        assert_eq!(listing.description.as_deref(), Some("For adults."));
+        assert_eq!(listing.series, None, "{profile:?}");
+    }
+}
+
+/// A provider's answer that names another title takes its work id off the
+/// one outside word had put it on, so the answer finds its own work again.
+#[tokio::test]
+async fn a_providers_work_id_leaves_a_made_up_title() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let with_work_id = |title: &str, author: &str| {
+            let title = scanned("patron", "W1", title, author, "9780306406157");
+            let mut listing = listing_from_book(&title.book).unwrap();
+            listing.identifiers.push(
+                resolve::IdentifierKey::new(
+                    resolve::IdentifierScheme::OpenLibraryWork,
+                    "OL893415W",
+                    None,
+                    "",
+                )
+                .unwrap(),
+            );
+            listing
+        };
+        let mut told = with_work_id("Made Up", "Nobody").said_by(Reporter::Outside);
+        told.key.product_id = "W2".into();
+        let (made_up, _) = store.catalog_work_for_listing(&told).await.unwrap();
+        let answer = with_work_id("Real Title", "Ann Known");
+        let (real, _) = store.catalog_work_for_listing(&answer).await.unwrap();
+        assert_ne!(real, made_up, "{profile:?}");
+        let (again, _) = store.catalog_work_for_listing(&answer).await.unwrap();
+        assert_eq!(again, real, "{profile:?}");
+        let ids = work_identifiers::Entity::find()
+            .all(store.db())
+            .await
+            .unwrap();
+        assert_eq!(ids.len(), 1, "{profile:?}");
+        assert_eq!(
+            (ids[0].work_id.as_str(), ids[0].vouched),
+            (real.as_str(), 1)
+        );
+    }
+}
+
+/// A wish names its book by its store id: when the library's own listing of
+/// that id takes it off the wish's title, because the two spell the authors
+/// differently, the wish follows it. A wish for another title stays.
+#[tokio::test]
+async fn a_wish_follows_the_store_id_it_named() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let user = store
+            .create_user(crate::UserRole::Member, Some("Riley"), None)
+            .await
+            .unwrap();
+        let identity = store
+            .ensure_local_portal_identity(user.id, Some("Riley"))
+            .await
+            .unwrap();
+        let wish = |authors: &str, asin: Option<&str>| crate::NewTitleRequest {
+            uuid: None,
+            identity_id: Some(identity.id),
+            title: "Dune".into(),
+            authors: Some(authors.into()),
+            asin: asin.map(str::to_owned),
+            isbn: None,
+            notes: None,
+            status: crate::RequestStatus::Open,
+            resolved_edition_id: None,
+            cover_url: None,
+        };
+        let by_id = store
+            .create_title_request(&wish("Herbert, F.", Some("B00DUNE001")))
+            .await
+            .unwrap();
+        let other = store
+            .create_title_request(&wish("Somebody Else", None))
+            .await
+            .unwrap();
+        assert_ne!(by_id.work_id, other.work_id, "{profile:?}");
+
+        let mut book = NewBook::minimal("B00DUNE001", "library", "us", "Dune");
+        book.authors = Some("Frank Herbert".into());
+        let held = store.upsert_book(&book).await.unwrap();
+        let work = store
+            .work_of_holding(&held.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(work, by_id.work_id, "{profile:?}: the library's own");
+        let edition = store.edition_of_holding(&held.holding_id).await.unwrap();
+        let wishes = store.list_wishlist(Some(identity.id)).await.unwrap();
+        let of = |uuid: &str| wishes.iter().find(|w| w.uuid == uuid).unwrap();
+        assert_eq!(of(&by_id.uuid).work_id, work, "{profile:?}");
+        assert_eq!(of(&by_id.uuid).edition_id, edition, "{profile:?}");
+        assert_eq!(of(&other.uuid).work_id, other.work_id, "{profile:?}");
+    }
+}

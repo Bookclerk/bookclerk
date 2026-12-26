@@ -876,6 +876,7 @@ mod tests {
     /// A work row with `id`, `kind` and no parent.
     fn work(id: &str, kind: &str) -> works::ActiveModel {
         works::ActiveModel {
+            vouched: Set(1),
             id: Set(id.into()),
             kind: Set(kind.into()),
             title: Set(id.into()),

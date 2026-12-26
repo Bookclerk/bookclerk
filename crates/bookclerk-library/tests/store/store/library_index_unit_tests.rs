@@ -201,6 +201,7 @@ fn cursors_round_trip_and_reject_garbage() {
 
 fn work(id: &str) -> works::Model {
     works::Model {
+        vouched: 1,
         id: id.into(),
         kind: "book".into(),
         title: "The Dispossessed".into(),
@@ -376,6 +377,7 @@ fn an_acquired_edition_wins_the_cover() {
 
 fn listing(id: &str, edition: &str, length: Option<i64>) -> store_listings::Model {
     store_listings::Model {
+        vouched: 1,
         id: id.into(),
         plugin_key: "p".into(),
         marketplace: "us".into(),

@@ -403,22 +403,24 @@ fn real_opt(value: Option<f64>) -> bookclerk_plugin_abi::DbValue {
 /// the mark has the heartbeat do it when that refresh fails.
 ///
 /// `max_cell_bytes` is the session's cell cap: text is bounded to it so the
-/// row always reads back.
+/// row always reads back. Text that is outside word (`reported_by`) changes
+/// no listing and no edition the library vouches for.
 fn detail_writes(
     listing_id: &str,
     detail: &ListingDetail,
+    reported_by: resolve::Reporter,
     now: &str,
     max_cell_bytes: u32,
 ) -> Vec<TypedDbStatement> {
     let room = cell_room(max_cell_bytes);
-    let mut writes = vec![detail_update(listing_id, detail, now, room)];
+    let mut writes = vec![detail_update(listing_id, detail, reported_by, now, room)];
     if let Some(cover) = detail
         .cover_url
         .as_deref()
         .map(str::trim)
         .filter(|c| !c.is_empty() && c.len() <= room)
     {
-        writes.push(edition_cover_fill(listing_id, cover, now));
+        writes.push(edition_cover_fill(listing_id, cover, reported_by, now));
     }
     writes.extend(taste_mark_of_listing(listing_id, &mark_time()));
     writes
@@ -430,11 +432,25 @@ fn detail_writes(
 /// An edition's own cover is the first one the library shows for it; the
 /// first store that reports one sets it, and a later store or a later
 /// answer never replaces it.
-fn edition_cover_fill(listing_id: &str, cover: &str, now: &str) -> TypedDbStatement {
+fn edition_cover_fill(
+    listing_id: &str,
+    cover: &str,
+    reported_by: resolve::Reporter,
+    now: &str,
+) -> TypedDbStatement {
+    let doubtful = match reported_by {
+        resolve::Reporter::Library => "",
+        resolve::Reporter::Outside => {
+            " AND expression_id IN (SELECT x.id FROM expressions x \
+             JOIN works w ON w.id = x.work_id WHERE w.vouched = 0)"
+        }
+    };
     batch::exec(
-        "UPDATE editions SET cover_url = ?, updated_at = ? \
-         WHERE (cover_url IS NULL OR cover_url = '') \
-         AND id IN (SELECT edition_id FROM store_listings WHERE id = ?)",
+        &format!(
+            "UPDATE editions SET cover_url = ?, updated_at = ? \
+             WHERE (cover_url IS NULL OR cover_url = '') \
+             AND id IN (SELECT edition_id FROM store_listings WHERE id = ?){doubtful}"
+        ),
         vec![
             batch::text(cover),
             batch::text(now),
@@ -449,11 +465,16 @@ fn edition_cover_fill(listing_id: &str, cover: &str, now: &str) -> TypedDbStatem
 fn detail_update(
     listing_id: &str,
     detail: &ListingDetail,
+    reported_by: resolve::Reporter,
     now: &str,
     room: usize,
 ) -> TypedDbStatement {
+    let doubtful = match reported_by {
+        resolve::Reporter::Library => "",
+        resolve::Reporter::Outside => " AND vouched = 0",
+    };
     batch::exec(
-        "UPDATE store_listings SET \
+        &format!("UPDATE store_listings SET \
          subtitle = COALESCE(?, subtitle), authors = COALESCE(?, authors), \
          narrators = COALESCE(?, narrators), series = COALESCE(?, series), \
          series_index = COALESCE(?, series_index), \
@@ -464,7 +485,7 @@ fn detail_update(
          rating_overall = COALESCE(?, rating_overall), rating_count = COALESCE(?, rating_count), \
          is_abridged = COALESCE(?, is_abridged), is_explicit = COALESCE(?, is_explicit), \
          observed_at = ?, updated_at = ? \
-         WHERE id = ?",
+         WHERE id = ?{doubtful}"),
         vec![
             prose_within(detail.subtitle.as_deref(), room),
             prose_within(detail.authors.as_deref(), room),
@@ -752,9 +773,12 @@ impl LibraryStore {
         }
         let now = Utc::now();
         let now_text = now_str();
-        let is_fresh = |row: &store_listings::Model| {
-            chrono::DateTime::parse_from_rfc3339(&row.observed_at)
-                .is_ok_and(|seen| now.signed_duration_since(seen) <= CATALOG_LISTING_REFRESH)
+        // A listing only outside word has is never fresh for the library's
+        // own answer, which replaces what it says.
+        let is_fresh = |row: &store_listings::Model, reported_by: resolve::Reporter| {
+            (row.vouched != 0 || reported_by == resolve::Reporter::Outside)
+                && chrono::DateTime::parse_from_rfc3339(&row.observed_at)
+                    .is_ok_and(|seen| now.signed_duration_since(seen) <= CATALOG_LISTING_REFRESH)
         };
         // Stale rows this answer names are touched first, in their own
         // batches, so a concurrent prune (which only deletes old rows)
@@ -768,20 +792,23 @@ impl LibraryStore {
         // `stored` was read by product id alone, so it can hold other
         // stores' rows sharing an id (an ISBN); only this answer's keys are
         // touched.
-        let named: HashSet<(String, String, String)> = parsed
+        let named: HashMap<(String, String, String), resolve::Reporter> = parsed
             .iter()
             .flatten()
             .map(|l| {
                 (
-                    l.key.plugin_key.clone(),
-                    l.key.marketplace.clone(),
-                    l.key.product_id.clone(),
+                    (
+                        l.key.plugin_key.clone(),
+                        l.key.marketplace.clone(),
+                        l.key.product_id.clone(),
+                    ),
+                    l.reported_by,
                 )
             })
             .collect();
         let stale: Vec<String> = stored
             .iter()
-            .filter(|(key, row)| named.contains(*key) && !is_fresh(row))
+            .filter(|(key, row)| named.get(*key).is_some_and(|by| !is_fresh(row, *by)))
             .map(|(_, row)| row.id.clone())
             .collect();
         let touched_text =
@@ -820,7 +847,9 @@ impl LibraryStore {
                     l.key.marketplace.clone(),
                     l.key.product_id.clone(),
                 );
-                !stored.get(&key).is_some_and(&is_fresh)
+                !stored
+                    .get(&key)
+                    .is_some_and(|row| is_fresh(row, l.reported_by))
             })
             .collect();
         let mut page = if to_resolve.is_empty() {
@@ -859,7 +888,10 @@ impl LibraryStore {
                 outcome.push(Outcome::SameAs(first));
                 continue;
             }
-            if let Some(row) = stored.get(&key).filter(|row| is_fresh(row)) {
+            if let Some(row) = stored
+                .get(&key)
+                .filter(|row| is_fresh(row, listing.reported_by))
+            {
                 outcome.push(Outcome::Known(row.id.clone()));
                 continue;
             }
@@ -891,6 +923,12 @@ impl LibraryStore {
         let mut batches = WriteBatches::new(self.db_capabilities(), "catalog listing");
         let mut done: HashSet<String> = HashSet::new();
         let mut unresolved = 0usize;
+        // The listings of this answer the library vouches for.
+        let vouched: HashSet<String> = stored
+            .values()
+            .filter(|row| row.vouched != 0)
+            .map(|row| row.id.clone())
+            .collect();
         // Editions whose store text in this answer carries a cover.
         let mut covered_editions: BTreeSet<String> = BTreeSet::new();
         for (index, input) in listings.iter().enumerate() {
@@ -930,13 +968,18 @@ impl LibraryStore {
                 if let Some(full) = batches.push_group(detail_writes(
                     &id,
                     &input.detail,
+                    input.draft.reported_by,
                     &now_text,
                     self.db_capabilities().max_cell_bytes,
                 ))? {
                     self.run_catalog_batch(full).await?;
                 }
             }
-            for offer in input.offers.iter().filter(|o| !o.is_empty()) {
+            // Outside word quotes no price on a listing the library vouches
+            // for.
+            let quotes =
+                input.draft.reported_by == resolve::Reporter::Library || !vouched.contains(&id);
+            for offer in input.offers.iter().filter(|o| quotes && !o.is_empty()) {
                 if let Some(full) = batches.push_group(offer_upsert(&id, offer).to_vec())? {
                     self.run_catalog_batch(full).await?;
                 }
@@ -1001,9 +1044,9 @@ impl LibraryStore {
         {
             statements.push(batch::exec(
                 "INSERT OR IGNORE INTO store_listings \
-                 (id, plugin_key, marketplace, product_id, edition_id, title, observed_at, \
-                  created_at, updated_at) \
-                 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? \
+                 (id, plugin_key, marketplace, product_id, edition_id, title, vouched, \
+                  observed_at, created_at, updated_at) \
+                 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? \
                  WHERE EXISTS (SELECT 1 FROM editions WHERE id = ?)",
                 vec![
                     batch::text(&uuid::Uuid::new_v4().to_string()),
@@ -1012,6 +1055,7 @@ impl LibraryStore {
                     batch::text(&key.product_id),
                     batch::text(edition_id),
                     batch::text(&parsed.title),
+                    batch::int(i64::from(parsed.reported_by == resolve::Reporter::Library)),
                     batch::text(&now_text),
                     batch::text(&now_text),
                     batch::text(&now_text),
@@ -1044,10 +1088,12 @@ impl LibraryStore {
         statements.extend(detail_writes(
             &row.id,
             &listing.detail,
+            parsed.reported_by,
             &now_text,
             self.db_capabilities().max_cell_bytes,
         ));
-        for offer in listing.offers.iter().filter(|o| !o.is_empty()) {
+        let quotes = parsed.reported_by == resolve::Reporter::Library || row.vouched == 0;
+        for offer in listing.offers.iter().filter(|o| quotes && !o.is_empty()) {
             statements.extend(offer_upsert(&row.id, offer));
         }
         let operation_id = format!("catalog-listings-{}", uuid::Uuid::new_v4());
@@ -1101,6 +1147,8 @@ impl LibraryStore {
     /// * `listing_id` - `store_listings.id`; an id no longer stored writes
     ///   nothing.
     /// * `detail` - The store's text for it.
+    /// * `reported_by` - Whose word it is; outside word changes no listing
+    ///   the library vouches for.
     ///
     /// # Errors
     ///
@@ -1110,10 +1158,12 @@ impl LibraryStore {
         &self,
         listing_id: &str,
         detail: &ListingDetail,
+        reported_by: resolve::Reporter,
     ) -> Result<()> {
         self.run_catalog_batch(detail_writes(
             listing_id,
             detail,
+            reported_by,
             &now_str(),
             self.db_capabilities().max_cell_bytes,
         ))
@@ -1147,8 +1197,8 @@ impl LibraryStore {
     ///
     /// # Arguments
     ///
-    /// * `details` - `(listing id, store text)` pairs; an id no longer
-    ///   stored writes nothing.
+    /// * `details` - Listing id, store text and whose word it is; an id no
+    ///   longer stored writes nothing.
     ///
     /// # Errors
     ///
@@ -1156,15 +1206,16 @@ impl LibraryStore {
     /// tried.
     pub(crate) async fn record_listing_details(
         &self,
-        details: &[(String, ListingDetail)],
+        details: &[(String, ListingDetail, resolve::Reporter)],
     ) -> Result<()> {
         let now = now_str();
         let mut batches = WriteBatches::new(self.db_capabilities(), "listing text");
         let mut first_error = None;
-        for (listing_id, detail) in details {
+        for (listing_id, detail, reported_by) in details {
             if let Some(full) = batches.push_group(detail_writes(
                 listing_id,
                 detail,
+                *reported_by,
                 &now,
                 self.db_capabilities().max_cell_bytes,
             ))? {
@@ -1180,7 +1231,7 @@ impl LibraryStore {
         }
         // A taste reads a held listing's subtitle and series id, and no
         // library event announces this write.
-        let written: Vec<String> = details.iter().map(|(id, _)| id.clone()).collect();
+        let written: Vec<String> = details.iter().map(|(id, _, _)| id.clone()).collect();
         if let Err(err) = self.refresh_taste_rows_of_listings(&written).await {
             first_error.get_or_insert(err);
         }
@@ -1242,7 +1293,7 @@ impl LibraryStore {
                 )
             })
             .collect();
-        let mut writes: Vec<(String, ListingDetail)> = Vec::new();
+        let mut writes: Vec<(String, ListingDetail, resolve::Reporter)> = Vec::new();
         let mut covered_editions: BTreeSet<String> = BTreeSet::new();
         for (key, detail) in texts {
             let Some((id, edition_id)) = listings.get(&(
@@ -1259,7 +1310,7 @@ impl LibraryStore {
             {
                 covered_editions.insert(edition_id.clone());
             }
-            writes.push((id.clone(), detail.clone()));
+            writes.push((id.clone(), detail.clone(), resolve::Reporter::Library));
         }
         self.record_listing_details(&writes).await?;
         // A cover can make another edition the better cover edition of a
@@ -1422,7 +1473,7 @@ impl LibraryStore {
                         batch::text(&row.id),
                     ],
                 ),
-                edition_cover_fill(&row.id, cover_url, &now),
+                edition_cover_fill(&row.id, cover_url, resolve::Reporter::Library, &now),
             ];
             if let Some(full) = batches.push_group(writes)? {
                 if let Err(err) = self.run_catalog_batch(full).await {

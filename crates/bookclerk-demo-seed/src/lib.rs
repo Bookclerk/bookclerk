@@ -57,7 +57,7 @@ use bookclerk_library::EditionEnrichment;
 use bookclerk_library::{
     AcquireStatus, DiscoverSubject, EnqueueJobSpec, EnqueueOutcome, JobKind, JobPayload,
     JobTrigger, LibraryStore, ListingDetail, NewBook, NewTitleRequest, NewTitleRequestSource,
-    RequestStatus, ScanReporter, UserRole,
+    Reporter, RequestStatus, UserRole,
 };
 use bookclerk_node_proto::{CatalogFile, CatalogMetadata, CatalogTitle};
 use bookclerk_resolve::ListingKey;
@@ -918,7 +918,7 @@ pub async fn seed(
                 SAMPLE_ACCOUNT,
                 "seed",
                 &[sample.product_id.to_owned()],
-                ScanReporter::Library,
+                Reporter::Library,
             )
             .await
             .with_context(|| format!("vouch for {}", sample.title))?;

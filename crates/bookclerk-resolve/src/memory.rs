@@ -11,10 +11,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::identifiers::IdentifierKey;
 use crate::kinds::{HoldingAccess, Level};
-use crate::listing::{Credit, Holder, HoldingDraft, Listing, ListingKey};
+use crate::listing::{Credit, Holder, HoldingDraft, Listing, ListingKey, Reporter};
 use crate::model::{
     Conflict, EditionIdentifierRow, EditionRow, ExpressionRow, HoldingRow, LinkReason, ListingRow,
-    Override, Plan, SeriesWrite, Snapshot, WorkIdentifierRow, WorkReason, WorkRow,
+    Override, Plan, SeriesWrite, Snapshot, WorkConfirmation, WorkIdentifierRow, WorkReason,
+    WorkRow,
 };
 use crate::resolve::{resolve, EntityKind, IdSource};
 
@@ -78,8 +79,12 @@ pub struct MemoryCatalog {
     pub editions: BTreeMap<String, EditionRow>,
     /// Edition identifiers.
     pub edition_identifiers: BTreeSet<EditionIdentifierRow>,
+    /// The edition identifiers only outside word gave.
+    pub doubtful_edition_identifiers: BTreeSet<EditionIdentifierRow>,
     /// Work identifiers by key (unique).
     pub work_identifiers: BTreeMap<IdentifierKey, String>,
+    /// The work identifiers only outside word gave.
+    pub doubtful_work_identifiers: BTreeSet<IdentifierKey>,
     /// Listings by key.
     pub listings: BTreeMap<ListingKey, ListingRow>,
     /// Holdings by listing id and holder.
@@ -99,6 +104,69 @@ pub struct MemoryCatalog {
 }
 
 impl MemoryCatalog {
+    /// The identifiers only outside word gave `work_id` and its editions.
+    fn doubtful_identifiers_of(&self, work_id: &str) -> Vec<IdentifierKey> {
+        let on_editions = self
+            .doubtful_edition_identifiers
+            .iter()
+            .filter(|row| {
+                self.editions
+                    .get(&row.edition_id)
+                    .and_then(|e| self.expressions.get(&e.expression_id))
+                    .is_some_and(|x| x.work_id == work_id)
+            })
+            .map(|row| row.key.clone());
+        let on_work = self
+            .doubtful_work_identifiers
+            .iter()
+            .filter(|key| self.work_identifiers.get(*key).map(String::as_str) == Some(work_id))
+            .cloned();
+        on_editions.chain(on_work).collect()
+    }
+
+    /// Applies the library's word for a work outside word had made.
+    fn confirm(&mut self, confirmed: &WorkConfirmation) -> Result<(), ApplyError> {
+        let id = &confirmed.work_id;
+        let Some(work) = self.works.get_mut(id) else {
+            return Err(ApplyError(format!("confirmed work {id} missing")));
+        };
+        if work.vouched || work.match_key != confirmed.match_key {
+            return Err(ApplyError(format!("work {id} is not the one confirmed")));
+        }
+        work.vouched = true;
+        work.title.clone_from(&confirmed.title);
+        let expressions: BTreeSet<String> = self
+            .expressions
+            .values()
+            .filter(|x| x.work_id == *id)
+            .map(|x| x.id.clone())
+            .collect();
+        let editions: BTreeSet<String> = self
+            .editions
+            .values()
+            .filter(|e| expressions.contains(&e.expression_id))
+            .map(|e| e.id.clone())
+            .collect();
+        self.credits.retain(|(level, target, _, _)| match level {
+            Level::Work => target != id,
+            Level::Expression => !expressions.contains(target),
+            Level::Edition => !editions.contains(target),
+        });
+        self.series.retain(|write| write.work_id != *id);
+        self.doubtful_edition_identifiers
+            .retain(|row| !editions.contains(&row.edition_id));
+        let on_work = &self.work_identifiers;
+        self.doubtful_work_identifiers
+            .retain(|key| on_work.get(key) != Some(id));
+        self.editions
+            .insert(confirmed.edition.id.clone(), confirmed.edition.clone());
+        if let Some(expression) = &confirmed.expression {
+            self.expressions
+                .insert(expression.id.clone(), expression.clone());
+        }
+        Ok(())
+    }
+
     /// Reads the snapshot [`resolve`] needs for `listing` and `holder`.
     ///
     /// # Arguments
@@ -234,7 +302,17 @@ impl MemoryCatalog {
         } else {
             Vec::new()
         };
+        let doubtful_identifiers = works
+            .iter()
+            .filter(|w| !w.vouched)
+            .flat_map(|w| {
+                self.doubtful_identifiers_of(&w.id)
+                    .into_iter()
+                    .map(|key| (w.id.clone(), key))
+            })
+            .collect();
         Snapshot {
+            doubtful_identifiers,
             listing: stored,
             parent_listing: parent,
             edition_identifiers,
@@ -338,6 +416,18 @@ impl MemoryCatalog {
             };
             *current = update.clone();
         }
+        for key in &plan.identifiers_taken {
+            self.doubtful_edition_identifiers.retain(|row| {
+                let taken = row.key == *key;
+                if taken {
+                    self.edition_identifiers.remove(row);
+                }
+                !taken
+            });
+            if self.doubtful_work_identifiers.remove(key) {
+                self.work_identifiers.remove(key);
+            }
+        }
         for row in &plan.edition_identifiers {
             if !self.editions.contains_key(&row.edition_id) {
                 return fail(format!("edition {} missing", row.edition_id));
@@ -354,6 +444,9 @@ impl MemoryCatalog {
             if !self.edition_identifiers.insert(row.clone()) {
                 return fail(format!("identifier {:?} already on edition", row.key));
             }
+            if plan.reported_by == Reporter::Outside {
+                self.doubtful_edition_identifiers.insert(row.clone());
+            }
         }
         for row in &plan.work_identifiers {
             if !self.works.contains_key(&row.work_id) {
@@ -366,6 +459,12 @@ impl MemoryCatalog {
             {
                 return fail(format!("work identifier {:?} taken", row.key));
             }
+            if plan.reported_by == Reporter::Outside {
+                self.doubtful_work_identifiers.insert(row.key.clone());
+            }
+        }
+        if let Some(confirmed) = &plan.work_confirmed {
+            self.confirm(confirmed)?;
         }
         for credit in &plan.credits {
             let row = (

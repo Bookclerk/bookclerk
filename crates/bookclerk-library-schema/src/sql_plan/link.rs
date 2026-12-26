@@ -16,13 +16,22 @@
 //! - conflicts and events are written only when the listing now sells the
 //!   planned edition, which is also the batch's `ok` / `retry` outcome.
 //!   Events also ignore a dedup-key clash, which a concurrent batch for the
-//!   same holding can cause between its `NOT EXISTS` check and insert.
+//!   same holding can cause between its `NOT EXISTS` check and insert;
+//! - outside word fills, credits and identifies only works the library does
+//!   not vouch for (`works.vouched`), and never rewrites a vouched listing;
+//! - the identifiers the library's word takes off a doubtful work go first,
+//!   while the listing is unchanged and only if still doubtful, so the
+//!   guards above see them unowned;
+//! - a doubtful work is confirmed only while outside word has added nothing
+//!   the plan did not account for; otherwise the batch answers `retry`.
 
 use bookclerk_plugin_abi::{DbType, DbValue};
 
 use super::named::{j_i64, j_opt_i64, j_opt_str, j_str, sql, SqlStmt};
 use crate::atomic_ops::atomic_status;
-use crate::library_link::{CreditBatchParams, LinkWorkRow, ListingLinkParams};
+use crate::library_link::{
+    CreditBatchParams, LinkWorkConfirmation, LinkWorkRow, ListingLinkParams,
+};
 use crate::HOLDING_ADDED;
 
 /// Real bind, or a typed REAL null.
@@ -151,6 +160,141 @@ fn listing_unchanged(p: &ListingLinkParams) -> (String, Vec<DbValue>) {
     }
 }
 
+/// The predicate "the library does not vouch for the planned edition's
+/// work", with its binds: what outside word needs to write on it.
+fn doubtful(p: &ListingLinkParams) -> (&'static str, Vec<DbValue>) {
+    (
+        "NOT EXISTS (SELECT 1 FROM works w JOIN expressions x ON x.work_id = w.id \
+         JOIN editions e ON e.expression_id = x.id WHERE e.id = ? AND w.vouched = 1)",
+        vec![j_str(&p.edition_id)],
+    )
+}
+
+/// The statements that confirm a doubtful work with the library's word.
+///
+/// The first marks the work vouched, only while it is still the one the
+/// plan saw; the rest follow from that mark, so they do nothing when it did
+/// not take. They drop every credit, series and text outside word wrote
+/// (the listing's own follow in the credit and text batches) and vouch for
+/// the identifiers the listing accounts for.
+fn confirm_work(p: &ListingLinkParams, c: &LinkWorkConfirmation, now: &str) -> Vec<SqlStmt> {
+    let (is_linked, linked_binds) = linked(p);
+    let mut binds = vec![
+        j_str(&c.title),
+        j_str(now),
+        j_str(&c.work_id),
+        j_str(&c.match_key),
+        j_str(c.parent_work_id.as_deref().unwrap_or_default()),
+        j_str(&c.work_id),
+        j_i64(c.edition_identifiers),
+        j_str(&c.work_id),
+        j_i64(c.work_identifiers),
+    ];
+    binds.extend(linked_binds);
+    let mut out = vec![sql(
+        &format!(
+            "UPDATE works SET vouched = 1, title = ?, description = NULL, subjects = NULL, \
+             categories = NULL, cover_url = NULL, text_version = NULL, updated_at = ? \
+             WHERE id = ? AND vouched = 0 AND match_key = ? \
+               AND COALESCE(parent_work_id, '') = ? \
+               AND (SELECT COUNT(*) FROM edition_identifiers i \
+                    JOIN editions e ON e.id = i.edition_id \
+                    JOIN expressions x ON x.id = e.expression_id \
+                    WHERE x.work_id = ? AND i.vouched = 0) = ? \
+               AND (SELECT COUNT(*) FROM work_identifiers \
+                    WHERE work_id = ? AND vouched = 0) = ? \
+               AND {is_linked}"
+        ),
+        binds,
+    )];
+    let work = || j_str(&c.work_id);
+    let confirmed = "EXISTS (SELECT 1 FROM works WHERE id = ? AND vouched = 1)";
+    let expressions = "(SELECT id FROM expressions WHERE work_id = ?)";
+    let editions = "(SELECT e.id FROM editions e JOIN expressions x ON x.id = e.expression_id \
+                    WHERE x.work_id = ?)";
+    out.push(sql(
+        &format!("DELETE FROM work_text_parts WHERE work_id = ? AND {confirmed}"),
+        vec![work(), work()],
+    ));
+    out.push(sql(
+        &format!("DELETE FROM series_entries WHERE work_id = ? AND {confirmed}"),
+        vec![work(), work()],
+    ));
+    out.push(sql(
+        &format!(
+            "DELETE FROM credits WHERE {confirmed} AND (\
+                (target_kind = 'work' AND target_id = ?) \
+                OR (target_kind = 'expression' AND target_id IN {expressions}) \
+                OR (target_kind = 'edition' AND target_id IN {editions}))"
+        ),
+        vec![work(), work(), work(), work()],
+    ));
+    out.push(sql(
+        &format!(
+            "UPDATE edition_identifiers SET vouched = 1 \
+             WHERE vouched = 0 AND edition_id IN {editions} AND {confirmed}"
+        ),
+        vec![work(), work()],
+    ));
+    out.push(sql(
+        &format!(
+            "UPDATE work_identifiers SET vouched = 1 \
+             WHERE vouched = 0 AND work_id = ? AND {confirmed}"
+        ),
+        vec![work(), work()],
+    ));
+    // What an enricher found followed outside word's title, so every edition
+    // is looked up again.
+    out.push(sql(
+        &format!(
+            "UPDATE editions SET enrich_source = NULL, enrich_confidence = NULL, \
+             enrich_updated_at = NULL, cover_url = NULL, updated_at = ? \
+             WHERE id IN {editions} AND {confirmed}"
+        ),
+        vec![j_str(now), work(), work()],
+    ));
+    let e = &c.edition;
+    out.push(sql(
+        &format!(
+            "UPDATE editions SET media_kind = ?, title = ?, subtitle = ?, published_at = ?, \
+             duration_minutes = ? WHERE id = ? AND {confirmed}"
+        ),
+        vec![
+            j_str(&e.media_kind),
+            j_str(&e.title),
+            j_opt_str(e.subtitle.as_deref()),
+            j_opt_str(e.published_at.as_deref()),
+            j_opt_i64(e.duration_minutes),
+            j_str(&e.id),
+            work(),
+        ],
+    ));
+    if let Some(x) = &c.expression {
+        out.push(sql(
+            &format!(
+                "UPDATE expressions SET language = ?, abridgement = ?, credit_key = ?, \
+                 updated_at = ? WHERE id = ? AND kind = ? AND {confirmed}"
+            ),
+            vec![
+                j_opt_str(x.language.as_deref()),
+                j_str(&x.abridgement),
+                j_str(&x.credit_key),
+                j_str(now),
+                j_str(&x.id),
+                j_str(&x.kind),
+                work(),
+            ],
+        ));
+    }
+    out.push(sql(
+        &format!(
+            "UPDATE store_listings SET vouched = 1 WHERE id = ? AND edition_id = ? AND {confirmed}"
+        ),
+        vec![j_str(&p.listing_id), j_str(&p.edition_id), work()],
+    ));
+    out
+}
+
 /// The predicate "no work the matcher would have chosen appeared since the
 /// snapshot", with its binds, for the new work `w`.
 ///
@@ -200,7 +344,40 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
     let (gate, gate_binds) = creation_gate(p);
     let (is_linked, linked_binds) = linked(p);
     let (clash, clash_binds) = strong_clash(p);
-    let (unchanged, unchanged_binds) = listing_unchanged(p);
+    let (mut unchanged, mut unchanged_binds) = listing_unchanged(p);
+    if p.outside {
+        let (doubtful, binds) = doubtful(p);
+        unchanged = format!("{unchanged} AND {doubtful}");
+        unchanged_binds.extend(binds);
+    }
+    let vouched = i64::from(!p.outside);
+    // A listing whose work this batch confirms is vouched for by the
+    // confirmation, so one that does not take leaves both doubtful.
+    let listing_vouched = i64::from(!p.outside && p.work_confirmed.is_none());
+
+    if !p.strong_keys_taken.is_empty() {
+        let mut binds: Vec<DbValue> = p.strong_keys_taken.iter().map(|k| j_str(k)).collect();
+        binds.extend(unchanged_binds.clone());
+        out.push(sql(
+            &format!(
+                "DELETE FROM edition_identifiers \
+                 WHERE strong_key IN ({}) AND vouched = 0 AND {unchanged}",
+                placeholders(p.strong_keys_taken.len())
+            ),
+            binds,
+        ));
+    }
+    for id in &p.work_identifiers_taken {
+        let mut binds = vec![j_str(&id.scheme), j_str(&id.value)];
+        binds.extend(unchanged_binds.clone());
+        out.push(sql(
+            &format!(
+                "DELETE FROM work_identifiers \
+                 WHERE scheme = ? AND value = ? AND vouched = 0 AND {unchanged}"
+            ),
+            binds,
+        ));
+    }
 
     if let Some(w) = &p.new_work {
         let mut binds = vec![
@@ -209,6 +386,7 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
             j_str(&w.title),
             j_str(&w.match_key),
             j_opt_str(w.parent_work_id.as_deref()),
+            j_i64(vouched),
             j_str(now),
             j_str(now),
         ];
@@ -217,8 +395,8 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
         binds.extend(rival_binds);
         out.push(sql(
             &format!(
-                "INSERT INTO works (id, kind, title, match_key, parent_work_id, created_at, updated_at) \
-                 SELECT ?, ?, ?, ?, (SELECT p.id FROM works p WHERE p.id = ?), ?, ? \
+                "INSERT INTO works (id, kind, title, match_key, parent_work_id, vouched, created_at, updated_at) \
+                 SELECT ?, ?, ?, ?, (SELECT p.id FROM works p WHERE p.id = ?), ?, ?, ? \
                  WHERE {gate} AND {rivals}"
             ),
             binds,
@@ -375,6 +553,7 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
             j_str(&id.marketplace),
             j_str(&id.strength),
             j_opt_str(id.strong_key.as_deref()),
+            j_i64(vouched),
             j_str(now),
             j_str(&p.edition_id),
         ];
@@ -383,8 +562,8 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
         out.push(sql(
             &format!(
                 "INSERT OR IGNORE INTO edition_identifiers \
-                 (edition_id, scheme, value, marketplace, strength, strong_key, created_at) \
-                 SELECT ?, ?, ?, ?, ?, ?, ? \
+                 (edition_id, scheme, value, marketplace, strength, strong_key, vouched, created_at) \
+                 SELECT ?, ?, ?, ?, ?, ?, ?, ? \
                  WHERE EXISTS (SELECT 1 FROM editions WHERE id = ?) AND NOT {clash} \
                  AND {unchanged}"
             ),
@@ -396,6 +575,7 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
             j_str(&id.scheme),
             j_str(&id.value),
             j_str(&p.work_id),
+            j_i64(vouched),
             j_str(now),
             j_str(&p.work_id),
         ];
@@ -403,8 +583,8 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
         binds.extend(unchanged_binds.clone());
         out.push(sql(
             &format!(
-                "INSERT OR IGNORE INTO work_identifiers (scheme, value, work_id, created_at) \
-                 SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM works WHERE id = ?) \
+                "INSERT OR IGNORE INTO work_identifiers (scheme, value, work_id, vouched, created_at) \
+                 SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM works WHERE id = ?) \
                  AND NOT {clash} AND {unchanged}"
             ),
             binds,
@@ -419,6 +599,7 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
             j_str(&p.edition_id),
             j_str(&p.title),
             j_opt_str(p.categories.as_deref()),
+            j_i64(listing_vouched),
             j_str(now),
             j_str(now),
             j_str(now),
@@ -428,13 +609,42 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
         out.push(sql(
             &format!(
                 "INSERT OR IGNORE INTO store_listings \
-                 (id, plugin_key, marketplace, product_id, edition_id, title, categories, observed_at, created_at, updated_at) \
-                 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? \
+                 (id, plugin_key, marketplace, product_id, edition_id, title, categories, vouched, observed_at, created_at, updated_at) \
+                 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? \
                  WHERE EXISTS (SELECT 1 FROM editions WHERE id = ?) AND NOT {clash}"
             ),
             binds,
         ));
     } else {
+        if p.listing_confirmed {
+            let mut binds = vec![j_str(&p.listing_id)];
+            binds.extend(unchanged_binds.clone());
+            out.push(sql(
+                &format!(
+                    "UPDATE store_listings SET categories = NULL, subtitle = NULL, \
+                     authors = NULL, narrators = NULL, series = NULL, series_index = NULL, \
+                     series_product_id = NULL, description = NULL, publisher = NULL, \
+                     published_at = NULL, length_minutes = NULL, language = NULL, \
+                     cover_url = NULL, url = NULL, rating_overall = NULL, rating_count = NULL, \
+                     is_abridged = NULL, is_explicit = NULL \
+                     WHERE id = ? AND vouched = 0 AND {unchanged}"
+                ),
+                binds,
+            ));
+        }
+        // A listing the library vouches for keeps its text when outside
+        // word names it.
+        let texts = if p.outside {
+            "title = CASE WHEN vouched = 1 THEN title ELSE ? END, \
+             categories = CASE WHEN vouched = 1 THEN categories ELSE COALESCE(?, categories) END"
+        } else {
+            "title = ?, categories = COALESCE(?, categories)"
+        };
+        let mark = if listing_vouched == 1 {
+            ", vouched = 1"
+        } else {
+            ""
+        };
         let mut binds = vec![
             j_str(&p.edition_id),
             j_str(&p.title),
@@ -454,12 +664,20 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
             }
             None => "",
         };
+        // Outside word is no observation of a listing the library vouches
+        // for: only a pin still moves one here.
+        let seen = if p.outside {
+            binds.push(j_str(&p.edition_id));
+            " AND (vouched = 0 OR edition_id <> ?)"
+        } else {
+            ""
+        };
         binds.extend(clash_binds);
         out.push(sql(
             &format!(
-                "UPDATE store_listings SET edition_id = ?, title = ?, \
-                 categories = COALESCE(?, categories), observed_at = ?, updated_at = ? \
-                 WHERE id = ? AND EXISTS (SELECT 1 FROM editions WHERE id = ?){still_stored} \
+                "UPDATE store_listings SET edition_id = ?, {texts}, \
+                 observed_at = ?, updated_at = ?{mark} \
+                 WHERE id = ? AND EXISTS (SELECT 1 FROM editions WHERE id = ?){still_stored}{seen} \
                  AND NOT {clash}"
             ),
             binds,
@@ -492,6 +710,9 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
                 out.push(sql(&text, binds));
             }
         }
+    }
+    if let Some(confirmed) = &p.work_confirmed {
+        out.extend(confirm_work(p, confirmed, now));
     }
     if let Some(h) = &p.holding {
         // The typed holder columns follow from the stored key; a holding is
@@ -682,13 +903,20 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
             binds,
         ));
     }
+    let mut outcome_binds = linked_binds;
+    let confirmed = if let Some(confirmed) = &p.work_confirmed {
+        outcome_binds.push(j_str(&confirmed.work_id));
+        " AND EXISTS (SELECT 1 FROM works WHERE id = ? AND vouched = 1)"
+    } else {
+        ""
+    };
     out.push(sql(
         &format!(
-            "SELECT CASE WHEN {is_linked} THEN '{ok}' ELSE '{retry}' END AS status",
+            "SELECT CASE WHEN {is_linked}{confirmed} THEN '{ok}' ELSE '{retry}' END AS status",
             ok = atomic_status::OK,
             retry = atomic_status::RETRY,
         ),
-        linked_binds,
+        outcome_binds,
     ));
     out
 }
@@ -1006,6 +1234,13 @@ impl EntityLookup {
 /// [`ContributorRow`]: crate::library_link::ContributorRow
 pub(super) fn plan_write_credits(p: &CreditBatchParams, now: &str) -> Vec<SqlStmt> {
     let mut out = Vec::new();
+    let (unvouched, unvouched_binds) = match &p.unless_vouched {
+        Some(work) => (
+            " AND EXISTS (SELECT 1 FROM works WHERE id = ? AND vouched = 0)",
+            vec![j_str(work)],
+        ),
+        None => ("", Vec::new()),
+    };
     let contributor = |id: &str| p.contributors.iter().find(|c| c.id == id);
     let contributor_lookup = |c: &crate::library_link::ContributorRow| {
         EntityLookup::new(
@@ -1054,11 +1289,12 @@ pub(super) fn plan_write_credits(p: &CreditBatchParams, now: &str) -> Vec<SqlStm
         binds.extend(chosen_binds.iter().cloned());
         binds.extend([j_str(&cr.role), j_i64(cr.position), j_str(now)]);
         binds.extend(chosen_binds);
+        binds.extend(unvouched_binds.clone());
         out.push(sql(
             &format!(
                 "INSERT OR IGNORE INTO credits \
                  (target_kind, target_id, contributor_id, role, position, created_at) \
-                 SELECT ?, ?, {chosen}, ?, ?, ? WHERE {chosen} IS NOT NULL"
+                 SELECT ?, ?, {chosen}, ?, ?, ? WHERE {chosen} IS NOT NULL{unvouched}"
             ),
             binds,
         ));
@@ -1115,13 +1351,14 @@ pub(super) fn plan_write_credits(p: &CreditBatchParams, now: &str) -> Vec<SqlStm
         ]);
         binds.extend(chosen_binds);
         binds.push(j_str(&e.work_id));
+        binds.extend(unvouched_binds.clone());
         out.push(sql(
             &format!(
                 "INSERT OR IGNORE INTO series_entries \
                  (series_id, work_id, language, position, sort_position, created_at) \
                  SELECT {chosen}, ?, ?, ?, ?, ? \
                  WHERE {chosen} IS NOT NULL \
-                   AND EXISTS (SELECT 1 FROM works WHERE id = ?)"
+                   AND EXISTS (SELECT 1 FROM works WHERE id = ?){unvouched}"
             ),
             binds,
         ));

@@ -8,8 +8,9 @@ use super::{
 };
 use crate::models::AcquireStatus;
 use crate::store::holdings::HoldingSelection;
-use crate::store::{LibraryStore, NewBook, ScanReporter};
+use crate::store::{LibraryStore, NewBook};
 use crate::test_support::Profile;
+use crate::Reporter;
 
 /// A store under the kit.
 async fn store() -> LibraryStore {
@@ -49,7 +50,7 @@ async fn scan(
             account,
             "scan",
             &[asin.to_string()],
-            ScanReporter::Library,
+            Reporter::Library,
         )
         .await
         .unwrap();
@@ -1351,6 +1352,7 @@ async fn a_works_cover_comes_from_its_edition_listing_or_work() {
                 cover_url: Some("https://img.example/store.jpg".into()),
                 ..crate::ListingDetail::default()
             },
+            Reporter::Library,
         )
         .await
         .unwrap();
@@ -2908,13 +2910,7 @@ async fn a_holding_the_library_never_listed_opens_no_hidden_book() {
         };
         let listed = ["B001".to_string()];
         store
-            .mark_holdings_seen(
-                "audible",
-                "acct-2",
-                "p1",
-                &listed,
-                ScanReporter::MemberBranch,
-            )
+            .mark_holdings_seen("audible", "acct-2", "p1", &listed, Reporter::Outside)
             .await
             .unwrap();
         assert_eq!(
@@ -2925,7 +2921,7 @@ async fn a_holding_the_library_never_listed_opens_no_hidden_book() {
 
         let before = store.browse_revision().await.unwrap();
         store
-            .mark_holdings_seen("audible", "acct-2", "p2", &listed, ScanReporter::Library)
+            .mark_holdings_seen("audible", "acct-2", "p2", &listed, Reporter::Library)
             .await
             .unwrap();
         assert_eq!(
@@ -2938,7 +2934,7 @@ async fn a_holding_the_library_never_listed_opens_no_hidden_book() {
 
         // Listing it again changes nothing.
         store
-            .mark_holdings_seen("audible", "acct-2", "p3", &listed, ScanReporter::Library)
+            .mark_holdings_seen("audible", "acct-2", "p3", &listed, Reporter::Library)
             .await
             .unwrap();
         assert_eq!(
@@ -2955,13 +2951,7 @@ async fn a_holding_the_library_never_listed_opens_no_hidden_book() {
         // The branch may have rewritten the listing, so its word takes the
         // library's back.
         store
-            .mark_holdings_seen(
-                "audible",
-                "acct-2",
-                "p4",
-                &listed,
-                ScanReporter::MemberBranch,
-            )
+            .mark_holdings_seen("audible", "acct-2", "p4", &listed, Reporter::Outside)
             .await
             .unwrap();
         assert_eq!(shown(store.clone(), query).await, [0, 0], "{profile:?}");

@@ -4398,11 +4398,16 @@ impl LibraryStore {
         require_plugin_key(&book)?;
         let listing = listing_from_book(&book).map_err(|err| invalid_listing(&book, &err))?;
         let plan = self.record_catalog_listing(&listing).await?;
-        self.record_listing_detail(&plan.listing.id, &crate::ListingDetail::of_new_book(&book))
-            .await?;
+        self.record_listing_detail(
+            &plan.listing.id,
+            &crate::ListingDetail::of_new_book(&book),
+            listing.reported_by,
+        )
+        .await?;
         self.fill_work_from_book(
             &plan.listing.edition_id,
             &WorkEnrichment::of_new_book(&book),
+            listing.reported_by,
         )
         .await?;
         // A taste reads the listing's text and its work's, and no library
@@ -4428,6 +4433,22 @@ impl LibraryStore {
     ///
     /// As [`Self::upsert_book`].
     pub async fn upsert_scanned_title(&self, title: &ScannedTitle) -> Result<AcquireTitle> {
+        self.upsert_reported_title(title, bookclerk_resolve::Reporter::Library)
+            .await
+    }
+
+    /// [`Self::upsert_scanned_title`] as `reported_by`'s word: a title a
+    /// patron's own branch scanned is outside word, which files the listing
+    /// and the holding but changes nothing the library vouches for.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::upsert_book`].
+    pub async fn upsert_reported_title(
+        &self,
+        title: &ScannedTitle,
+        reported_by: bookclerk_resolve::Reporter,
+    ) -> Result<AcquireTitle> {
         let book = decoded_book(&title.book);
         require_plugin_key(&book)?;
         let listing = match &title.listing {
@@ -4437,7 +4458,8 @@ impl LibraryStore {
                 listing
             }
             None => listing_from_book(&book).map_err(|err| invalid_listing(&book, &err))?,
-        };
+        }
+        .said_by(reported_by);
         self.record_held_title(&listing, &book, title, &scanned_holding(&book, title))
             .await
     }
@@ -4516,10 +4538,14 @@ impl LibraryStore {
         let plan = self.record_listing(listing, holding).await?;
         let detail = scanned_listing_detail(book, title);
         let covered = self.gains_cover(&plan.listing.id, &detail).await?;
-        self.record_listing_detail(&plan.listing.id, &detail)
+        self.record_listing_detail(&plan.listing.id, &detail, listing.reported_by)
             .await?;
-        self.fill_work_from_book(&plan.listing.edition_id, &scanned_work_fields(book, title))
-            .await?;
+        self.fill_work_from_book(
+            &plan.listing.edition_id,
+            &scanned_work_fields(book, title),
+            listing.reported_by,
+        )
+        .await?;
         // A taste reads the listing's text and its work's, and no library
         // event announces a change to either alone.
         self.refresh_taste_rows_of_listings(std::slice::from_ref(&plan.listing.id))
@@ -8091,7 +8117,7 @@ pub use follow_request::{
 pub use follows::{
     Follow, FollowChoice, FollowKind, FollowRow, FollowSet, FollowedWorks, WishBacklog, MAX_FOLLOWS,
 };
-pub use holdings::{HoldingSelection, NodeHoldingSelection, ScanReporter};
+pub use holdings::{HoldingSelection, NodeHoldingSelection};
 pub use notifications::{FollowSeen, NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
 pub use person_profiles::{
     parse_biography_request, BiographyBody, BiographyText, PersonProfile, PersonStoreId,

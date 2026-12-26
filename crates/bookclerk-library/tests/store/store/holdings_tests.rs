@@ -4,7 +4,7 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use super::*;
 use crate::entities::{accounts, domain_events};
 use crate::test_support::{sqlite, Profile};
-use crate::{ScanReporter, HOLDING_ADDED, HOLDING_REMOVED};
+use crate::{Reporter, HOLDING_ADDED, HOLDING_REMOVED};
 
 /// The plugin every test listing is sold by.
 const PLUGIN: &str = "plugin:audible";
@@ -351,13 +351,13 @@ async fn a_full_pass_removes_what_it_did_not_list() {
                 "a1",
                 "pass-1",
                 &ids(&[" B1", "B3 "]),
-                ScanReporter::Library,
+                Reporter::Library,
             )
             .await
             .unwrap();
         // A concurrent pass listed B4 after this pass read it.
         store
-            .mark_holdings_seen(PLUGIN, "a1", "pass-2", &ids(&["B4"]), ScanReporter::Library)
+            .mark_holdings_seen(PLUGIN, "a1", "pass-2", &ids(&["B4"]), Reporter::Library)
             .await
             .unwrap();
         let n = store
@@ -389,7 +389,7 @@ async fn a_holding_stamped_after_the_read_is_kept() {
         .unwrap()
         .unwrap();
     store
-        .mark_holdings_seen(PLUGIN, "a1", "pass-1", &ids(&["B1"]), ScanReporter::Library)
+        .mark_holdings_seen(PLUGIN, "a1", "pass-1", &ids(&["B1"]), Reporter::Library)
         .await
         .unwrap();
     let doomed = [Doomed {
@@ -443,7 +443,7 @@ async fn long_product_ids_fit_the_payload_cap_under_every_profile() {
         listed.push("B1".into());
         listed.push("B3".into());
         store
-            .mark_holdings_seen(PLUGIN, "a1", "pass-1", &listed, ScanReporter::Library)
+            .mark_holdings_seen(PLUGIN, "a1", "pass-1", &listed, Reporter::Library)
             .await
             .unwrap();
         store
@@ -596,7 +596,7 @@ async fn stamping_is_scoped_to_the_account() {
         .await
         .unwrap();
     store
-        .mark_holdings_seen(PLUGIN, "a1", "pass-1", &ids(&["B1"]), ScanReporter::Library)
+        .mark_holdings_seen(PLUGIN, "a1", "pass-1", &ids(&["B1"]), Reporter::Library)
         .await
         .unwrap();
     let rows = holdings::Entity::find()
@@ -668,12 +668,12 @@ async fn a_limited_patrons_unconfirmed_titles_ask_for_a_full_scan() {
             .unwrap();
         assert!(needs().await.unwrap(), "{profile:?}: limited");
         store
-            .mark_holdings_seen(PLUGIN, "a1", "p1", &ids(&["B1"]), ScanReporter::Library)
+            .mark_holdings_seen(PLUGIN, "a1", "p1", &ids(&["B1"]), Reporter::Library)
             .await
             .unwrap();
         assert!(needs().await.unwrap(), "{profile:?}: B2 is left");
         store
-            .mark_holdings_seen(PLUGIN, "a1", "p1", &ids(&["B2"]), ScanReporter::Library)
+            .mark_holdings_seen(PLUGIN, "a1", "p1", &ids(&["B2"]), Reporter::Library)
             .await
             .unwrap();
         assert!(!needs().await.unwrap(), "{profile:?}: all listed");

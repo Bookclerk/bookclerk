@@ -187,10 +187,54 @@ pub struct LinkEvent {
     pub ordering_key: String,
 }
 
+/// The library's word for a stored work only outside word had made
+/// (`bookclerk_resolve::WorkConfirmation`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkWorkConfirmation {
+    /// The work.
+    pub work_id: String,
+    /// Its title from now on.
+    pub title: String,
+    /// The matcher key it must have for the confirmation to apply.
+    pub match_key: String,
+    /// The show it must belong to, or `None` when it must have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_work_id: Option<String>,
+    /// How many identifiers of outside word the plan accounted for on the
+    /// work's editions. Another count means one was added since.
+    pub edition_identifiers: i64,
+    /// As `edition_identifiers`, on the work itself.
+    pub work_identifiers: i64,
+    /// The listing's edition, as the listing describes it.
+    pub edition: LinkEditionRow,
+    /// That edition's expression, as the listing describes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<LinkExpressionRow>,
+}
+
 /// Everything one listing's link writes, as one atomic batch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListingLinkParams {
+    /// True when the listing is outside word (a patron, their branch,
+    /// another library): what the batch makes is not vouched for, and rows
+    /// the library vouches for keep what they say.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside: bool,
+    /// True when the batch drops what outside word said about the stored
+    /// listing, because the library now reports it itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub listing_confirmed: bool,
+    /// The stored work the listing confirms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_confirmed: Option<LinkWorkConfirmation>,
+    /// Strong keys taken off the doubtful editions outside word put them on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub strong_keys_taken: Vec<String>,
+    /// Work identifiers taken off doubtful works the same way.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub work_identifiers_taken: Vec<LinkWorkIdentifierRow>,
     /// Listing id (new or stored).
     pub listing_id: String,
     /// True when the batch inserts the listing.
@@ -422,6 +466,10 @@ pub const MERGE_STATEMENTS: usize = 6;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreditBatchParams {
+    /// Set for outside word: the credits and series entries are written only
+    /// while the library does not vouch for this work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unless_vouched: Option<String>,
     /// Contributors to insert when missing.
     #[serde(default)]
     pub contributors: Vec<ContributorRow>,

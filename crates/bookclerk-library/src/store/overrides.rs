@@ -441,7 +441,7 @@ fn pin_statements(p: &PinWrite<'_>) -> Vec<TypedDbStatement> {
         ),
         batch::exec(
             &format!(
-                "UPDATE store_listings SET edition_id = ?, updated_at = ? \
+                "UPDATE store_listings SET edition_id = ?, vouched = 1, updated_at = ? \
                  WHERE id = ? AND {edition_exists}"
             ),
             vec![

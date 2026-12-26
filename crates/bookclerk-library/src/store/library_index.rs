@@ -1274,8 +1274,22 @@ pub fn genre_labels(text: &str) -> impl Iterator<Item = &str> {
     .filter(|label| !label.is_empty())
 }
 
+/// The listings of `listings` that say what `work` is about. A reading limit
+/// reads that, so outside word adds nothing to a work the library vouches
+/// for.
+pub(super) fn counted_listings<'a>(
+    work: &works::Model,
+    listings: &'a [store_listings::Model],
+) -> impl Iterator<Item = &'a store_listings::Model> + Clone {
+    let settled = work.vouched != 0;
+    listings
+        .iter()
+        .filter(move |listing| !settled || listing.vouched != 0)
+}
+
 /// Derives a work's filter values: `(facet, key, value)`, one per key and
-/// facet, the first spelling of a key kept. An unheld work has none.
+/// facet, the first spelling of a key kept. An unheld work has none. Only
+/// listings the library vouches for count on a work it vouches for.
 ///
 /// # Arguments
 ///
@@ -1318,7 +1332,7 @@ pub(crate) fn build_work_facets(
             .iter()
             .map(|n| (WorkFacet::Publisher, n.as_str())),
     );
-    for listing in &inputs.listings {
+    for listing in counted_listings(work, &inputs.listings) {
         if held_listings.contains(listing.id.as_str()) {
             values.push((WorkFacet::Source, listing.plugin_key.as_str()));
         }
@@ -1339,7 +1353,7 @@ pub(crate) fn build_work_facets(
     let mut seen: HashSet<(WorkFacet, String)> = HashSet::new();
     let mut out = Vec::new();
     let genre_texts = std::iter::once(work.categories.as_deref())
-        .chain(inputs.listings.iter().map(|l| l.categories.as_deref()))
+        .chain(counted_listings(work, &inputs.listings).map(|l| l.categories.as_deref()))
         .flatten();
     for (key, label) in genre_facet_values(genre_texts.clone()) {
         if seen.insert((WorkFacet::Genre, key.clone())) {
@@ -3356,10 +3370,15 @@ fn account_works_subquery(account: &str) -> sea_orm::sea_query::SelectStatement 
     )
 }
 
-/// A holding last listed by a scan the library trusts, not by a branch of
-/// the patron whose reading limit it would lift (`holdings.vouched`).
-fn vouched_holding() -> sea_orm::sea_query::SimpleExpr {
-    holdings::Column::Vouched.eq(1)
+/// A holding last listed by a scan the library trusts, on a listing and a
+/// work it also vouches for: neither what the patron holds nor which book
+/// that is may rest on the word of a branch of the patron whose reading
+/// limit it would lift (the `vouched` columns).
+fn vouched_holding() -> Condition {
+    Condition::all()
+        .add(holdings::Column::Vouched.eq(1))
+        .add(store_listings::Column::Vouched.eq(1))
+        .add(works::Column::Vouched.eq(1))
 }
 
 /// The top-level works a store account linked to `user_id` is known to hold

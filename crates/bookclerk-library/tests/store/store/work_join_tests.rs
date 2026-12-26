@@ -850,3 +850,45 @@ async fn kept_taste_titles_drop_the_joined_work_under_every_profile() {
         }
     }
 }
+
+/// A book only a Member's branch has reported never joins one the library
+/// vouches for, whichever of them the provider named first. The library's
+/// work takes the id from the other.
+#[tokio::test]
+async fn outside_word_never_joins_a_vouched_work_under_every_profile() {
+    for profile in Profile::ALL {
+        for outside_first in [true, false] {
+            let name = format!("{}, outside first: {outside_first}", profile.name());
+            let kit = sqlite::memory(profile).await;
+            let store = kit.store();
+            let own = stored(store, &listing("B0JOIN0001", "Dune", "en", "Frank Herbert")).await;
+            let mut claim = listing("B0JOIN0002", "Der Wüstenplanet", "de", "Frank Herbert");
+            claim.reported_by = resolve::Reporter::Outside;
+            let outside = stored(store, &claim).await;
+            assert_ne!(own, outside, "{name}");
+
+            let order = if outside_first {
+                [&outside, &own]
+            } else {
+                [&own, &outside]
+            };
+            for work in order {
+                let kept = store
+                    .add_work_identifier(work, WORK, ORIGINAL_ID)
+                    .await
+                    .unwrap();
+                assert_eq!(&kept, work, "{name}");
+            }
+
+            assert!(exists(store, &own).await, "{name}");
+            assert!(exists(store, &outside).await, "{name}");
+            let ids = work_identifiers::Entity::find()
+                .all(store.db())
+                .await
+                .unwrap();
+            assert_eq!(ids.len(), 1, "{name}");
+            assert_eq!(ids[0].work_id, own, "{name}");
+            assert_eq!(ids[0].vouched, 1, "{name}");
+        }
+    }
+}

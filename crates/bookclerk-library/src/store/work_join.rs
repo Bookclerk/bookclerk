@@ -23,6 +23,8 @@
 //!   number in a store's data cannot join two books by different people;
 //! - an Administrator split either of them off (an `isolate` override);
 //! - either is a podcast or an episode;
+//! - the library vouches for only one of them: otherwise a Member's branch
+//!   could put its own listings on a title everyone sees;
 //! - one person has said something about both (a shelf, a rating, a
 //!   review, an open wish), so nothing anyone wrote is dropped.
 //!
@@ -556,18 +558,18 @@ impl LibraryStore {
         Ok(out)
     }
 
-    /// The work that holds the work-level identifier `key`.
+    /// The row of the work-level identifier `key`, naming the work that
+    /// holds it.
     pub(super) async fn owner_of_work_identifier(
         &self,
         key: &resolve::IdentifierKey,
-    ) -> Result<Option<String>> {
-        Ok(work_identifiers::Entity::find()
+    ) -> Result<Option<work_identifiers::Model>> {
+        work_identifiers::Entity::find()
             .filter(work_identifiers::Column::Scheme.eq(key.scheme.as_str()))
             .filter(work_identifiers::Column::Value.eq(key.value.as_str()))
             .one(&self.db)
             .await
-            .map_err(LibraryError::Orm)?
-            .map(|row| row.work_id))
+            .map_err(LibraryError::Orm)
     }
 }
 
@@ -576,6 +578,8 @@ impl LibraryStore {
 /// both.
 const JOIN_CONDITION: &str = "AND (SELECT COUNT(*) FROM works \
     WHERE id IN (?, ?) AND kind = 'book' AND parent_work_id IS NULL) = 2 \
+ AND NOT EXISTS (SELECT 1 FROM works a JOIN works b ON b.vouched <> a.vouched \
+    WHERE a.id = ? AND b.id = ?) \
  AND NOT EXISTS (SELECT 1 FROM resolution_overrides \
     WHERE subject_kind = 'work' AND action = 'isolate' AND subject_id IN (?, ?)) \
  AND EXISTS (SELECT 1 FROM credits a \
@@ -604,7 +608,7 @@ fn join_condition_binds<'a>(
 ) -> Vec<&'a str> {
     let mut binds = evidence.binds(survivor, loser);
     // One pair for each condition that names the two works.
-    for _ in 0..6 {
+    for _ in 0..7 {
         binds.extend([survivor, loser]);
     }
     binds

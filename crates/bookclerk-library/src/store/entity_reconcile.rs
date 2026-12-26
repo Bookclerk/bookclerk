@@ -18,6 +18,10 @@
 //! Two series of one name are one when one person wrote in both. Two books
 //! are one when they share an author, a series and the place in it, and
 //! their titles name one book ([`bookclerk_resolve::BookTitle`]).
+//!
+//! Only works and listings the library vouches for count, as evidence and as
+//! books to join: otherwise a Member's branch could make two people of one
+//! name one, or stand a made-up book between two of the library's.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
@@ -526,7 +530,11 @@ impl LibraryStore {
                 .or_default()
                 .insert(row.value);
         }
-        let works_of = self.credited_works(&ids).await?;
+        let mut works_of = self.credited_works(&ids).await?;
+        let vouched = self.vouched_works(works_of.values().flatten()).await?;
+        for works in works_of.values_mut() {
+            works.retain(|work| vouched.contains(work));
+        }
         let works: Vec<String> = works_of
             .values()
             .flatten()
@@ -595,7 +603,11 @@ impl LibraryStore {
         .await?;
         let ids: Vec<String> = rows.iter().map(|s| s.id.clone()).collect();
         let mut store_ids = self.store_ids_of_series(&ids).await?;
-        let works_of = self.works_of_series(&ids).await?;
+        let mut works_of = self.works_of_series(&ids).await?;
+        let vouched = self.vouched_works(works_of.values().flatten()).await?;
+        for works in works_of.values_mut() {
+            works.retain(|work| vouched.contains(work));
+        }
         let works: Vec<String> = works_of
             .values()
             .flatten()
@@ -650,6 +662,32 @@ impl LibraryStore {
                 .insert(row.value);
         }
         Ok(out)
+    }
+
+    /// Those of `work_ids` the library vouches for.
+    async fn vouched_works(
+        &self,
+        work_ids: impl Iterator<Item = &String>,
+    ) -> Result<BTreeSet<String>> {
+        let ids: BTreeSet<String> = work_ids.cloned().collect();
+        Ok(find_chunked_columns::<works::Entity, Owned, _>(
+            self,
+            &ids.into_iter().collect::<Vec<_>>(),
+            works::Column::Id,
+            |row| &row.id,
+            |part| {
+                works::Entity::find()
+                    .select_only()
+                    .column(works::Column::Id)
+                    .column_as(works::Column::Id, "owner")
+                    .filter(works::Column::Vouched.ne(0))
+                    .filter(works::Column::Id.is_in(part.iter().cloned()))
+            },
+        )
+        .await?
+        .into_iter()
+        .map(|row| row.id)
+        .collect())
     }
 
     /// The works each of `people` is credited on, at any level.
@@ -838,7 +876,8 @@ impl LibraryStore {
         Ok(out)
     }
 
-    /// The stores (plugin keys) that list each of `work_ids`.
+    /// The stores (plugin keys) that list each of `work_ids`, by the
+    /// library's own word.
     async fn stores_of_works(
         &self,
         work_ids: &[String],
@@ -902,6 +941,7 @@ impl LibraryStore {
                     .column(store_listings::Column::Id)
                     .column(store_listings::Column::EditionId)
                     .column(store_listings::Column::PluginKey)
+                    .filter(store_listings::Column::Vouched.ne(0))
                     .filter(store_listings::Column::EditionId.is_in(part.iter().cloned()))
             },
         )
@@ -1073,7 +1113,13 @@ impl LibraryStore {
                     .insert(entry.language);
             }
         }
-        places.retain(|_, works| works.len() > 1);
+        let vouched = self
+            .vouched_works(places.values().flat_map(BTreeMap::keys))
+            .await?;
+        places.retain(|_, works| {
+            works.retain(|work, _| vouched.contains(work));
+            works.len() > 1
+        });
         let work_ids: Vec<String> = places
             .values()
             .flat_map(BTreeMap::keys)

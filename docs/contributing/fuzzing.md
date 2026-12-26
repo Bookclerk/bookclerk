@@ -1488,8 +1488,14 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   kind, and an episode's work shares its show. Resolving any listing
   again changes nothing, except that an episode recorded before its show
   gains the show once, and a work stored without a matcher key gains one
-  once no other work holds it. The oracle is
-  `bookclerk_resolve::fuzzing::run_case`, replayed from `bookclerk-resolve`.
+  once no other work holds it. The same input is replayed with some
+  listings as outside word (a patron's branch, a wish): those change no work,
+  identifier, credit or series the library vouches for, and two of the
+  library's own listings share a vouched work only when what the library
+  said itself ties them. The oracles are
+  `bookclerk_resolve::fuzzing::run_case` and `run_reporters_case`, replayed
+  from `bookclerk-resolve`; `bookclerk-library` replays random inputs against
+  its SQL and compares the stored rows with the in-memory ones.
 - **`book_title`**: two titles and positions of one series. Whether they
   name one book does not depend on their order; a box set (its phrases are
   restated in the oracle) is never one book with anything; a title is never
