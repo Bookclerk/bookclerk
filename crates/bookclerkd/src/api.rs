@@ -262,6 +262,11 @@ pub struct JobInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "mp3:128k")]
     pub convert: Option<String>,
+    /// True for an acquire job that downloads nothing and only gives
+    /// destinations the stored books they lack.
+    #[serde(default)]
+    #[schema(example = false)]
+    pub copies_only: bool,
     /// True for an acquire job that fetches only the companion PDF.
     #[serde(default)]
     #[schema(example = false)]
@@ -1410,6 +1415,21 @@ pub struct ConvertRequestBody {
 }
 
 #[derive(Debug, Deserialize, Default, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+/// Optional body for `POST /api/library/fill`.
+pub struct FillRequestBody {
+    /// Only the books of this store account, which leaves out the ones
+    /// only a branch shares.
+    #[schema(example = "reader@example.com")]
+    pub account: Option<String>,
+    /// Title ids (uuid, ASIN, ISBN, product id) of stored books; each
+    /// becomes its own job. Every stored book when empty.
+    #[serde(default)]
+    #[schema(example = json!(["8c1d2e3f-4a5b-4c6d-9e7f-0a1b2c3d4e5f"]))]
+    pub titles: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Default, utoipa::ToSchema)]
 /// Optional body for `POST /integrations/{id}/scan`.
 pub struct IntegrationScanRequest {
     /// When true, the integration rescans even if it considers itself current.
@@ -1548,6 +1568,7 @@ fn operator_or_admin_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(trigger_integration_scan))
         .routes(routes!(status))
         .routes(routes!(trigger_convert))
+        .routes(routes!(trigger_fill))
         .routes(routes!(list_jobs))
         .routes(routes!(cancel_job))
         .routes(routes!(list_events))
@@ -6178,6 +6199,7 @@ pub async fn trigger_acquire(
         // A person asked for it: counted against the pace, never held.
         paced: false,
         convert: None,
+        copies_only: false,
     };
     match enqueue_acquire(state, requester, ask, JobTrigger::Api).await {
         Ok(admits) => plan_response("acquire", admits),
@@ -6271,9 +6293,62 @@ pub(crate) async fn trigger_convert(
         // No store is asked: nothing to pace.
         paced: false,
         convert: Some(body.copy),
+        copies_only: false,
     };
     match enqueue_acquire(state, requester, ask, JobTrigger::Api).await {
         Ok(admits) => plan_response("convert", admits),
+        Err(err) => match err.downcast_ref::<LibraryError>() {
+            Some(LibraryError::Forbidden(message)) => planner_error_response(None, message),
+            Some(LibraryError::Invalid(message)) => {
+                planner_error_response(Some(StatusCode::BAD_REQUEST), message)
+            }
+            _ => enqueue_error_response(err),
+        },
+    }
+}
+
+/// Queues a fill: gives each destination the stored books it lacks;
+/// returns the accepted job ids.
+///
+/// For a destination deployed after books were delivered, or whose filter
+/// takes them now. Each copy is made from one another destination holds,
+/// for the library's own books and the ones a branch shares; nothing stored
+/// is overwritten and no store is asked, so a book with no copy to make the
+/// others from is counted as failed rather than downloaded. The job stops
+/// and goes on where it was after a restart. Operator, Owners and
+/// Administrators only.
+#[utoipa::path(
+    post,
+    path = "/api/library/fill",
+    request_body = Option<FillRequestBody>,
+    responses(
+        (status = 200, description = "The fill jobs were accepted.", body = ScanPlanResponse, example = json!({"ok": true, "message": "fill job acquire-3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b accepted", "job_id": "acquire-3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b", "job_ids": ["acquire-3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b"]})),
+        (status = 400, description = "The body names no valid title.", body = ActionResponse, example = json!({"ok": false, "message": "every title id given is blank", "job_id": "", "error": "invalid"})),
+        (status = 403, description = "The caller may not fill from these accounts.", body = ActionResponse, example = json!({"ok": false, "message": "that title is not in a store account linked to this user", "job_id": "", "error": "forbidden"})),
+        (status = 409, description = "The same fill is already pending or running, or no node can run it.", body = PlanConflict, example = json!({"ok": false, "message": "fill already pending or running", "job_id": "acquire-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f", "job_ids": ["acquire-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f"], "error": "conflict"})),
+        (status = 422, description = "No account of the caller's holds books.", body = ScanPlanResponse, example = json!({"ok": false, "message": "no store account of yours to acquire from", "job_id": "", "job_ids": [], "error": "nothing_to_fill"})),
+        (status = 429, description = "The job queue is full.", body = ScanPlanResponse, example = json!({"ok": false, "message": "job queue is full", "job_id": "", "job_ids": [], "error": "queue_full"})),
+        (status = 503, description = "Job admission is paused.", body = ActionResponse, example = json!({"ok": false, "message": "job admission paused (database reload in progress)", "job_id": "", "error": "admission_paused"})),
+        (status = 500, description = "The jobs could not be queued.", body = ActionResponse, example = json!({"ok": false, "message": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection", "job_id": "", "error": "internal_error"})),
+    ),
+)]
+pub(crate) async fn trigger_fill(
+    State(state): State<Arc<AppState>>,
+    requester: Option<axum::Extension<ScanRequester>>,
+    body: Option<Json<Option<FillRequestBody>>>,
+) -> Response {
+    let Some(axum::Extension(requester)) = requester else {
+        return planner_error_response(None, "fill requester unknown");
+    };
+    let body = body.and_then(|Json(b)| b).unwrap_or_default();
+    let ask = crate::jobs::AcquireAsk {
+        titles: body.titles,
+        account: body.account,
+        copies_only: true,
+        ..crate::jobs::AcquireAsk::default()
+    };
+    match enqueue_acquire(state, requester, ask, JobTrigger::Api).await {
+        Ok(admits) => plan_response("fill", admits),
         Err(err) => match err.downcast_ref::<LibraryError>() {
             Some(LibraryError::Forbidden(message)) => planner_error_response(None, message),
             Some(LibraryError::Invalid(message)) => {
@@ -6338,6 +6413,7 @@ fn job_info(row: ActivityJob) -> JobInfo {
         node_id,
         plugin: job.payload.integration_id.or(job.payload.plugin_id),
         convert: job.payload.convert.map(|copy| copy.to_string()),
+        copies_only: job.payload.copies_only,
         pdf_only: job.payload.pdf_only,
         superseded,
         retry,
@@ -6349,14 +6425,18 @@ fn job_info(row: ActivityJob) -> JobInfo {
 /// # Returns
 ///
 /// `None` for a job that did not fail, another kind of job, a convert, which
-/// its book's page asks for with a copy to make, or a job for one account
-/// that its name alone would not reach.
+/// its book's page asks for with a copy to make, a fill, which the acquire
+/// route would turn into a download, or a job for one account that its name
+/// alone would not reach.
 fn job_retry(row: &ActivityJob) -> Option<JobRetry> {
     if row.account_unclear {
         return None;
     }
     let job = &row.job;
-    if job.state != bookclerk_library::JobState::Failed || job.payload.convert.is_some() {
+    if job.state != bookclerk_library::JobState::Failed
+        || job.payload.convert.is_some()
+        || job.payload.copies_only
+    {
         return None;
     }
     let action = if job.kind == bookclerk_library::JobKind::Scan {
