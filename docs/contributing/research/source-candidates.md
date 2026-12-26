@@ -217,6 +217,9 @@ obfuscation → slower RE than GraphicAudio.
 
 ## 7. LibriVox
 
+**Status:** built as the `librivox` plugin; see
+[LibriVox](../../server/stores.md#librivox).
+
 **Public API:** `https://librivox.org/api/feed/audiobooks` (+ audiotracks,
 authors). No auth. DRM-free public domain.
 

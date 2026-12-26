@@ -927,10 +927,12 @@ class FullSuiteTests(unittest.TestCase):
         p = plan("scripts/model-packs/models.json")
         self.assertFalse(p.full_suite, p.reasons)
         self.assertIn("bookclerk-plugin-catalog", p.test_packages())
-        p = plan("crates/bookclerk-plugins/platform/ai-embedder/models.json")
-        self.assertFalse(p.full_suite, p.reasons)
-        self.assertIn("bookclerk-plugin-catalog", p.test_packages())
-        self.assertIn("bookclerk-plugin-host", p.test_packages())
+        for package in ("platform/ai-embedder", "optional/ai-transcriber"):
+            with self.subTest(package=package):
+                p = plan(f"crates/bookclerk-plugins/{package}/models.json")
+                self.assertFalse(p.full_suite, p.reasons)
+                self.assertIn("bookclerk-plugin-catalog", p.test_packages())
+                self.assertIn("bookclerk-plugin-host", p.test_packages())
 
     def test_mutation_testing_files_select_nothing(self) -> None:
         # Only the mutation testing workflow reads them; the plan job's
@@ -1006,7 +1008,7 @@ class FullSuiteTests(unittest.TestCase):
             check_argv(p, "rust_test"),
         )
         self.assertIn(
-            ["cargo", "build", "-p", "bookclerk-mp4", "-p", "bookclerk-plugin-ai-embedder", "--examples"],
+            ["cargo", "build", "-p", "bookclerk-mp4", "-p", "bookclerk-plugin-ai-embedder", "-p", "bookclerk-plugin-ai-transcriber", "--examples"],
             check_argv(p, "rust_test"),
         )
         self.assertIn(

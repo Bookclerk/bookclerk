@@ -663,6 +663,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "take_title_request"
+path = "fuzz_targets/take_title_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "branch_request"
 path = "fuzz_targets/branch_request.rs"
 test = false
