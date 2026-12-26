@@ -2982,8 +2982,9 @@ The tests and corpora live in `tools/catalog/` (see the
     identifiers, each a fixed point of normalization, sorted and without
     repeats; a part inside its count; a 32-byte digest in canonical
     base64url; a hash count within the cap and a duration within ten
-    seconds of what the hashes span; subjects in one spelling. Bodies
-    built only from valid values are accepted.
+    seconds of what the hashes span; subjects in one spelling. A body
+    yields one entry per offer it lists, a bad offer is refused in its
+    place, and bodies built only from valid values are accepted whole.
 - **Uploaded prints** (`parsePrint` in `prints.ts`). It reads the bytes of
   a contributed fingerprint.
   - Test and corpus: `prints.fuzz.test.ts`, `corpus/prints/` (hex).

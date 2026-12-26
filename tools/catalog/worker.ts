@@ -36,7 +36,7 @@ import {
   signedFailure,
   TIME_HEADER,
 } from "./contributor.ts";
-import { MAX_OFFER_BODY, parseOfferRequest } from "./fingerprint-offer.ts";
+import { MAX_OFFER_BODY, parseOfferRequest, type Offer } from "./fingerprint-offer.ts";
 import { answerOffers, registerKey, registeredDay, takePrint } from "./intake.ts";
 import { MAX_PRINT_BODY, parsePrint } from "./prints.ts";
 import { MAX_MCP_BODY, parseMcpRequest } from "./mcp-request.ts";
@@ -689,7 +689,8 @@ async function contribution(
  * @param request - The POST request.
  * @param env - Bindings.
  * @param deps - The clock.
- * @returns The response: one answer per offer, in order.
+ * @returns The response: one answer per offer, in order; `refused` for an
+ *   offer that is not valid by itself.
  */
 async function offerFingerprints(request: Request, env: Env, deps: Deps): Promise<Response> {
   const now = deps.now();
@@ -697,7 +698,12 @@ async function offerFingerprints(request: Request, env: Env, deps: Deps): Promis
   if (sent instanceof Response) return sent;
   const parsed = parseOfferRequest(new TextDecoder().decode(sent.body));
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
-  return json({ answers: await answerOffers(sent.db, sent.key, parsed.offers, now) }, 200);
+  const good = parsed.offers.filter((offer): offer is Offer => !("fault" in offer));
+  const answered = await answerOffers(sent.db, sent.key, good, now);
+  // An offer refused by itself is answered in its place among the rest.
+  let next = 0;
+  const answers = parsed.offers.map((offer) => ("fault" in offer ? "refused" : answered[next++]));
+  return json({ answers }, 200);
 }
 
 /**

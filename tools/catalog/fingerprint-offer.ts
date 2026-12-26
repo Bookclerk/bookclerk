@@ -54,22 +54,21 @@ export interface Offer {
   readonly durationMs: number;
 }
 
-/** Why a body was refused. */
-export type OfferRefusal =
-  | "too_long"
-  | "json"
-  | "shape"
-  | "version"
-  | "count"
-  | "ids"
-  | "part"
-  | "algorithm"
-  | "digest"
-  | "length";
+/** Why a body was refused as a whole. */
+export type OfferRefusal = "too_long" | "json" | "shape" | "version" | "count";
+
+/** Why one offer of a well-formed body was refused. */
+export type OfferFault = "shape" | "ids" | "part" | "algorithm" | "digest" | "length";
+
+/** An offer the catalog cannot take, with the reason. */
+export interface RefusedOffer {
+  /** What is wrong with it. */
+  readonly fault: OfferFault;
+}
 
 /** The outcome of parsing a body. */
 export type OfferParse =
-  | { readonly ok: true; readonly offers: readonly Offer[] }
+  | { readonly ok: true; readonly offers: readonly (Offer | RefusedOffer)[] }
   | { readonly ok: false; readonly reason: OfferRefusal };
 
 /**
@@ -116,7 +115,7 @@ function readIds(value: unknown): Identifier[] | undefined {
  * @param value - Untrusted JSON value.
  * @returns The offer, or why it was refused.
  */
-function readOffer(value: unknown): Offer | OfferRefusal {
+function readOffer(value: unknown): Offer | OfferFault {
   const fields = fieldsOf(value, [
     "ids",
     "part",
@@ -147,8 +146,9 @@ function readOffer(value: unknown): Offer | OfferRefusal {
  * Parses an offer body.
  *
  * @param body - The request body as text.
- * @returns The offers in the body's order, or why the body was refused.
- *   One bad offer refuses the whole body.
+ * @returns One entry per offer in the body's order, each the offer or why
+ *   it alone was refused, so one bad identifier does not cost a plugin the
+ *   rest of its batch; or why the body was refused as a whole.
  */
 export function parseOfferRequest(body: string): OfferParse {
   if (body.length > MAX_OFFER_BODY) return { ok: false, reason: "too_long" };
@@ -164,12 +164,10 @@ export function parseOfferRequest(body: string): OfferParse {
   const list = fields["offers"];
   if (!Array.isArray(list)) return { ok: false, reason: "shape" };
   if (list.length === 0 || list.length > MAX_OFFERS) return { ok: false, reason: "count" };
-  const offers: Offer[] = [];
-  for (const item of list as unknown[]) {
+  const offers = (list as unknown[]).map((item): Offer | RefusedOffer => {
     const offer = readOffer(item);
-    if (typeof offer === "string") return { ok: false, reason: offer };
-    offers.push(offer);
-  }
+    return typeof offer === "string" ? { fault: offer } : offer;
+  });
   return { ok: true, offers };
 }
 

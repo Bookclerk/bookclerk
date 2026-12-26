@@ -872,8 +872,10 @@ it did the first time and no more.
 
 - `ids` are the edition's strong identifiers, at most eight, in the
   schemes of the [identifier index](#identifier-index); a title is never
-  one. Each is normalized, and one that is not valid for its scheme
-  refuses the whole body.
+  one. Each is normalized. An offer with an identifier that is not valid
+  for its scheme, or with any other field out of bounds, is answered
+  `refused` by itself, so one bad store ISBN does not cost a plugin the
+  rest of its batch; only a body that is malformed as a whole answers 400.
 - `part` and `parts` place the file in its copy. A print is filed under a
   subject, `<scheme>:<value>#<part>/<parts>`, so a single-file copy and
   the same book in forty chapter files are never compared file against
@@ -881,8 +883,8 @@ it did the first time and no more.
 - The answer is `{"answers": [...]}`, one per offer: `send` (upload it
   within the hour), `counted` (the catalog holds that print and now has
   this key as a witness, without an upload), `full` (the file has the
-  prints the catalog keeps) or `later` (the key has 400 uploads
-  outstanding).
+  prints the catalog keeps), `later` (the key has 400 uploads
+  outstanding) or `refused`.
 
 **Uploads.** `POST /catalog/v1/fingerprints` takes one print as
 `application/octet-stream`: a byte with Chromaprint's algorithm number,

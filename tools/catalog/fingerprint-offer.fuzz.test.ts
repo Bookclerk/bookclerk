@@ -4,8 +4,9 @@
 // prints the catalog asks a key to upload and what they are filed under.
 // Every offer parseOfferRequest accepts must pass an independent reading of
 // its limits, hold only identifiers that are fixed points of normalization,
-// and name its subjects in one spelling; a body built only from plainly
-// valid values must be accepted.
+// and name its subjects in one spelling; an offer that fails is refused by
+// itself, in its place; a body built only from plainly valid values must be
+// accepted whole.
 
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
@@ -80,37 +81,63 @@ function checkOffer(offer: Offer, label: string): void {
  *
  * @param body - The body.
  * @param label - Name for failure messages.
- * @returns Whether it was accepted.
+ * @returns How many of its offers were accepted; 0 for a refused body.
  */
-function check(body: string, label: string): boolean {
+function check(body: string, label: string): number {
   const parsed = parseOfferRequest(body);
-  if (!parsed.ok) return false;
+  if (!parsed.ok) return 0;
   assert.ok(body.length <= MAX_OFFER_BODY, `${label}: within the cap`);
   assert.ok(parsed.offers.length >= 1 && parsed.offers.length <= MAX_OFFERS, `${label}: count`);
-  parsed.offers.forEach((offer, i) => checkOffer(offer, `${label} offer ${i}`));
-  return true;
+  // An independent reading of the body finds the same number of offers.
+  const listed = (JSON.parse(body) as { offers: unknown[] }).offers;
+  assert.equal(parsed.offers.length, listed.length, `${label}: one entry per offer`);
+  let accepted = 0;
+  parsed.offers.forEach((offer, i) => {
+    if ("fault" in offer) return;
+    accepted++;
+    checkOffer(offer, `${label} offer ${i}`);
+    // An accepted offer's own numbers are the ones the body wrote.
+    const raw = listed[i] as Record<string, unknown>;
+    assert.deepEqual(
+      [offer.part, offer.parts, offer.digest, offer.hashes, offer.durationMs],
+      [raw["part"], raw["parts"], raw["digest"], raw["hashes"], raw["duration_ms"]],
+      `${label} offer ${i}: fields`,
+    );
+  });
+  return accepted;
 }
 
 describe("fingerprint offer fuzz", () => {
   it("replays the seed corpus", () => {
     const accepted = seeds("fingerprint_offer")
-      .filter(([name, text]) => check(text, name))
+      .filter(([name, text]) => check(text, name) > 0)
       .map(([name]) => name);
-    assert.deepEqual(accepted, ["one.json", "two_parts.json"]);
+    assert.deepEqual(accepted, ["mixed.json", "one.json", "two_parts.json"]);
+    // A bad offer costs only itself.
+    const mixed = parseOfferRequest(seed("fingerprint_offer", "mixed.json"));
+    assert.ok(mixed.ok);
+    assert.deepEqual(
+      mixed.offers.map((offer) => ("fault" in offer ? offer.fault : "ok")),
+      ["ok", "ids", "ok"],
+    );
   });
 
   it("normalizes identifiers and drops repeats", () => {
     const parsed = parseOfferRequest(seed("fingerprint_offer", "two_parts.json"));
     assert.ok(parsed.ok);
     // The ISBN-10 and its ISBN-13 are one identifier.
-    assert.deepEqual(parsed.offers[1]?.ids, [{ scheme: "isbn", value: "9780261102217" }]);
-    assert.deepEqual(offerSubjects(parsed.offers[1] as Offer), ["isbn:9780261102217#1/2"]);
+    const second = parsed.offers[1] as Offer;
+    assert.deepEqual(second.ids, [{ scheme: "isbn", value: "9780261102217" }]);
+    assert.deepEqual(offerSubjects(second), ["isbn:9780261102217#1/2"]);
   });
 
   it("names why a body is refused", () => {
+    // The body's own reason, or else its first offer's.
     const reason = (body: string): string => {
       const parsed = parseOfferRequest(body);
-      return parsed.ok ? "ok" : parsed.reason;
+      if (!parsed.ok) return parsed.reason;
+      const first = parsed.offers[0];
+      return first !== undefined && "fault" in first ? first.fault : "ok";
     };
     const named = (name: string): string => reason(seed("fingerprint_offer", name));
     const good = JSON.parse(seed("fingerprint_offer", "one.json")) as { offers: object[] };
@@ -151,7 +178,7 @@ describe("fingerprint offer fuzz", () => {
     for (let s = 1; s <= 5000; s++) {
       const rand = rng(s);
       const [name, text] = choose(rand, corpus);
-      if (check(mutate(rand, text, FRAGMENTS), `${name} seed ${s}`)) accepted++;
+      if (check(mutate(rand, text, FRAGMENTS), `${name} seed ${s}`) > 0) accepted++;
     }
     assert.ok(accepted > 0 && accepted < 2500, `${accepted} accepted`);
   });
@@ -177,7 +204,11 @@ describe("fingerprint offer fuzz", () => {
           duration_ms: Math.round(hashes * 123.81) + Math.floor(rand() * 9000),
         };
       });
-      assert.ok(check(JSON.stringify({ v: 1, offers }), `seed ${s}`), `seed ${s}`);
+      assert.equal(
+        check(JSON.stringify({ v: 1, offers }), `seed ${s}`),
+        offers.length,
+        `seed ${s}`,
+      );
     }
   });
 });

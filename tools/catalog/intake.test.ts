@@ -572,6 +572,9 @@ describe("contribution routes", () => {
     assert.equal(cut.status, 400);
     assert.deepEqual(await cut.json(), { error: "length" });
     assert.deepEqual(await (await postOffers(who, [wire(print)])).json(), { answers: ["counted"] });
+    // One bad identifier costs only its own offer.
+    const mixed = await postOffers(who, [{ ...wire(print), ids: [["isbn", "1"]] }, wire(print)]);
+    assert.deepEqual(await mixed.json(), { answers: ["refused", "counted"] });
     const bad = await postOffers(who, []);
     assert.equal(bad.status, 400);
     assert.deepEqual(await bad.json(), { error: "count" });
