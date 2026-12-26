@@ -2881,6 +2881,15 @@ The tests and corpora live in `tools/diagnostics-collector/`.
 The tests and corpora live in `tools/catalog/` (see the
 [global catalog ADR](../adr/global-catalog.md)).
 
+- **Sign-in body** (`parseSessionRequest` and `sessionFailure` in
+  `session.ts`). It is the one body the Worker reads without a token, and
+  decides which key gets one.
+  - Test and corpus: `session.fuzz.test.ts`, `corpus/session_request/`.
+  - Oracle: `node:crypto` and an independent reading of the body. A body is
+    accepted exactly when it is an object with the five fields, a 32-byte
+    key and a 64-byte signature in canonical base64url and whole numbers;
+    it earns a token exactly when its time is within five minutes, its
+    text's hash starts with 18 zero bits and its signature verifies.
 - **Resumable gzip decoder** (`inflateRange`, `gzipHeader` and
   `checkGzipTrailer` in `inflate.ts`). It decodes the Open Library dumps a
   byte range at a time.
@@ -3917,6 +3926,35 @@ run. An answer with an `error` member may only throw the guest's own
 - **Commons pictures** (`pictureFromQuery`). Corpus
   `fuzz/picture_response/`. Oracle: the ABI's picture rules, restated,
   with an image on `upload.wikimedia.org`.
+
+### Global catalog guest
+
+The `catalog` metadata provider reads the catalog service's JSON inside
+the jailed isolate. What reaches the host is a `metadata` reply the
+[Rust boundaries](#rust-boundaries) already cover, so these readers guard
+the records, plots and biographies the guest returns. `test/fuzz.test.ts`
+replays the corpora and runs seeded mutation fuzzing (on the parsed JSON
+tree and on the text) in `npm test` (the `workerd_guests` check).
+`FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run. A malformed answer may
+only throw the guest's own `ProviderFailure`.
+
+- **Sign-in answers** (`parseSession` in
+  `crates/bookclerk-plugins/optional/metadata-catalog/src/protocol.ts`).
+  Corpus `fuzz/session_answer/`. Oracle: the token and life the answer
+  names, a token that fits a header and a life of at most a day.
+- **Lookup answers** (`parseRows`). Corpus `fuzz/lookup_answer/`. Oracle:
+  exactly the rows an independent filter finds well formed under the asked
+  prefix, sorted by key.
+- **Records answers** (`parseRecords`, then `recordOf`, `passages` and
+  `person` in `src/books.ts`). Corpus `fuzz/records_answer/`. Oracle:
+  every record's id, type and texts are in the answer, a plot or biography
+  keeps its own revision and licence, and the ABI's passage and biography
+  rules, restated.
+
+`tools/catalog/plugin-contract.test.ts` also drives the guest's client
+against the Worker's code, pins the answers these tests replay and checks
+the guest's title normalization against the Worker's on mutated seeds of
+`corpus/names/`.
 
 ### Audiobookshelf guest
 
