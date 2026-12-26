@@ -754,7 +754,9 @@ backstop pass. Topics are `jobs`, `events`, `deliveries`, `control` and
   `127.0.0.1` or `::1` bind from `daemon.listen` (with that bind's own
   port), or to `127.0.0.1` or `::1` on a wildcard bind's port, and never
   through a proxy that `HTTP_PROXY` names. A daemon that listens only on
-  other addresses, `127.0.0.2` included, gets no wake. Every other CLI call
+  other addresses, `127.0.0.2` included, gets no wake. Nor does a program
+  that cannot prove, with `POST /api/local/identity`, that it holds the
+  library's key. Every other CLI call
   to the daemon follows the same rule; see
   [Operations](../server/operations.md#the-cli-against-a-running-daemon).
 

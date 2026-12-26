@@ -89,6 +89,9 @@ This vendored tree is identical to the pinned upstream revision except:
 14. `BufferedResponse::finished` marks the answer that ends the browser's
     part (the page shown once the authorization code was captured), so the
     plugin can tell the Bookclerk host to serve its own finish page.
+15. `widevine::provider::fetch_wvd` stops reading an answer over
+    `MAX_WVD_BYTES` (32 KiB) and leaves the body of an error answer out of
+    its error, since the body may echo the signed request it was sent.
 
 Re-vendor when bumping the `audible-rs` git rev in the workspace
 `Cargo.toml`, then re-apply these patches.

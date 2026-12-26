@@ -7,13 +7,15 @@ use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use bookclerk_config::CookieWrite;
+use bookclerk_config::{CookieWrite, LibraryAddress};
 
 use crate::api::AppState;
 use crate::http_error::ErrorJson;
 
 /// Require `Origin` (or `Referer`) matching `integrations.public_origin` host,
-/// or same-origin `Host`, for cookie-authenticated state-changing requests,
+/// or same-origin `Host` when that is unset or a loopback address (a sign-in
+/// link names the address the daemon holds, which may not be the configured
+/// spelling), for cookie-authenticated state-changing requests,
 /// whatever their path: the routes outside `/api/` (`/scan`, `/acquire`, the
 /// OpenID consent form) take the same cookies, and `SameSite` lets another
 /// origin of the same site send them. Exempts login / redeem / bootstrap paths
@@ -62,7 +64,7 @@ pub async fn require_csrf_for_cookies(
         origin: bytes(header::ORIGIN),
         referer: bytes(header::REFERER),
         host: text(header::HOST),
-        public_origin: public_origin.as_deref(),
+        library: library_address(public_origin.as_deref()),
     };
     if write.allowed() {
         next.run(req).await
@@ -72,6 +74,18 @@ pub async fn require_csrf_for_cookies(
             Json(ErrorJson::for_status(StatusCode::FORBIDDEN)),
         )
             .into_response()
+    }
+}
+
+/// What the check compares a request's origin with, for the configured
+/// `public_origin`.
+fn library_address(public_origin: Option<&str>) -> LibraryAddress<'_> {
+    match public_origin {
+        None => LibraryAddress::Unknown,
+        Some(origin) if crate::origin::serves_loopback_only(public_origin) => {
+            LibraryAddress::Loopback(origin)
+        }
+        Some(origin) => LibraryAddress::Public(origin),
     }
 }
 
@@ -86,6 +100,46 @@ pub fn is_csrf_exempt(method: &Method, path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_loopback_public_origin_allows_the_address_a_sign_in_link_names() {
+        let ok = |origin: Option<&'static str>, host: &'static str, public: &str| {
+            CookieWrite {
+                method: "POST",
+                path: "/api/me",
+                cookies: Some("bookclerk_portal_session=abc"),
+                origin: origin.map(str::as_bytes),
+                referer: None,
+                host: Some(host),
+                library: library_address(Some(public)),
+            }
+            .allowed()
+        };
+        let (literal, localhost) = ("http://127.0.0.1:8787", "http://localhost:8787");
+        assert!(ok(Some(literal), "127.0.0.1:8787", localhost));
+        assert!(ok(Some(localhost), "localhost:8787", localhost));
+        assert!(!ok(
+            Some("https://evil.example"),
+            "127.0.0.1:8787",
+            localhost
+        ));
+        assert!(!ok(
+            Some("http://127.0.0.1:9000"),
+            "127.0.0.1:8787",
+            localhost
+        ));
+        assert!(!ok(
+            Some(literal),
+            "127.0.0.1:8787",
+            "https://books.example"
+        ));
+        assert!(!ok(
+            Some(literal),
+            "127.0.0.1:8787",
+            "https://localhost:8787"
+        ));
+        assert!(!ok(None, "127.0.0.1:8787", localhost));
+    }
 
     #[test]
     fn store_sign_in_pages_are_exempt() {

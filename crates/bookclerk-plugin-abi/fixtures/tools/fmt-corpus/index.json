@@ -1,4 +1,5 @@
 {
+  "crates__bookclerk-plugins__optional__ai-transcriber.fmt.toml": "crates/bookclerk-plugins/optional/ai-transcriber/plugin.toml",
   "crates__bookclerk-plugins__optional__database-postgres.fmt.toml": "crates/bookclerk-plugins/optional/database-postgres/plugin.toml",
   "crates__bookclerk-plugins__optional__destination-b2.fmt.toml": "crates/bookclerk-plugins/optional/destination-b2/plugin.toml",
   "crates__bookclerk-plugins__optional__destination-r2.fmt.toml": "crates/bookclerk-plugins/optional/destination-r2/plugin.toml",
@@ -28,6 +29,7 @@
   "crates__bookclerk-plugins__optional__source-audible.fmt.toml": "crates/bookclerk-plugins/optional/source-audible/plugin.toml",
   "crates__bookclerk-plugins__optional__source-chirp.fmt.toml": "crates/bookclerk-plugins/optional/source-chirp/plugin.toml",
   "crates__bookclerk-plugins__optional__source-graphicaudio.fmt.toml": "crates/bookclerk-plugins/optional/source-graphicaudio/plugin.toml",
+  "crates__bookclerk-plugins__optional__source-librivox.fmt.toml": "crates/bookclerk-plugins/optional/source-librivox/plugin.toml",
   "crates__bookclerk-plugins__optional__source-libro.fmt.toml": "crates/bookclerk-plugins/optional/source-libro/plugin.toml",
   "crates__bookclerk-plugins__platform__ai-embedder.fmt.toml": "crates/bookclerk-plugins/platform/ai-embedder/plugin.toml",
   "crates__bookclerk-plugins__platform__database-sqlite.fmt.toml": "crates/bookclerk-plugins/platform/database-sqlite/plugin.toml",

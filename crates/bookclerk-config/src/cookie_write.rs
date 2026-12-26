@@ -22,6 +22,19 @@ const COOKIELESS_PREFIXES: &[&str] = &[
     "/api/portal/sign-in/",
 ];
 
+/// The address people reach the library at, as far as it is configured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryAddress<'a> {
+    /// None is configured: a page is the library's own when it is on the
+    /// `Host` it calls.
+    Unknown,
+    /// An `http` address of this computer itself, which has several names, so
+    /// a page on the `Host` it calls is the library's own too.
+    Loopback(&'a str),
+    /// Any other address, the only one whose pages are the library's own.
+    Public(&'a str),
+}
+
 /// What the cross-site check reads of one request.
 #[derive(Debug, Clone, Copy)]
 pub struct CookieWrite<'a> {
@@ -38,8 +51,8 @@ pub struct CookieWrite<'a> {
     pub referer: Option<&'a [u8]>,
     /// The `Host` header.
     pub host: Option<&'a str>,
-    /// The address people reach the library at, when it is known.
-    pub public_origin: Option<&'a str>,
+    /// The address people reach the library at.
+    pub library: LibraryAddress<'a>,
 }
 
 impl CookieWrite<'_> {
@@ -68,23 +81,28 @@ impl CookieWrite<'_> {
         })
     }
 
-    /// True when `Origin`, or else `Referer`, names the public origin's host,
-    /// or the `Host` asked for when no public origin is known.
+    /// True when `Origin`, or else `Referer`, names the library's host, or the
+    /// `Host` asked for unless the library has a public address.
     ///
     /// A header that is there but cannot be read names no origin. With
-    /// neither header, the request passes only when no public origin is
-    /// known: local tools send `Host` alone.
+    /// neither header, the request passes only when no address is
+    /// configured: local tools send `Host` alone.
     fn same_origin(&self) -> bool {
         let Some(from) = self.origin.or(self.referer) else {
-            return self.public_origin.is_none();
+            return self.library == LibraryAddress::Unknown;
         };
         let Some(from) = std::str::from_utf8(from).ok().and_then(host_from_url) else {
             return false;
         };
-        match (self.public_origin.and_then(host_from_url), self.host) {
-            (Some(public), _) => from == public,
-            (None, Some(host)) => from.eq_ignore_ascii_case(host),
-            (None, None) => false,
+        let asked_for = self
+            .host
+            .is_some_and(|host| from.eq_ignore_ascii_case(host));
+        let is = |address| host_from_url(address).map(|host| host == from);
+        match self.library {
+            LibraryAddress::Unknown => asked_for,
+            LibraryAddress::Loopback(address) => asked_for || is(address) == Some(true),
+            // An address without a readable host says nothing.
+            LibraryAddress::Public(address) => is(address).unwrap_or(asked_for),
         }
     }
 }
@@ -146,7 +164,7 @@ mod tests {
     use super::*;
 
     /// A write with a session cookie, sent to `bookclerk.example`.
-    fn write<'a>(origin: Option<&'a [u8]>, public_origin: Option<&'a str>) -> CookieWrite<'a> {
+    fn write<'a>(origin: Option<&'a [u8]>, library: LibraryAddress<'a>) -> CookieWrite<'a> {
         CookieWrite {
             method: "POST",
             path: "/scan",
@@ -154,13 +172,13 @@ mod tests {
             origin,
             referer: None,
             host: Some("bookclerk.example"),
-            public_origin,
+            library,
         }
     }
 
     #[test]
     fn public_origin_requires_matching_origin() {
-        let public = Some("https://bookclerk.example");
+        let public = LibraryAddress::Public("https://bookclerk.example");
         assert!(!write(Some(b"https://evil.example"), public).allowed());
         assert!(write(Some(b"https://bookclerk.example"), public).allowed());
         assert!(!write(None, public).allowed());
@@ -168,20 +186,26 @@ mod tests {
 
     #[test]
     fn unset_public_origin_allows_same_host() {
-        assert!(write(Some(b"http://bookclerk.example"), None).allowed());
-        assert!(!write(Some(b"http://evil.example"), None).allowed());
-        assert!(write(None, None).allowed());
+        assert!(write(Some(b"http://bookclerk.example"), LibraryAddress::Unknown).allowed());
+        assert!(!write(Some(b"http://evil.example"), LibraryAddress::Unknown).allowed());
+        assert!(write(None, LibraryAddress::Unknown).allowed());
     }
 
     #[test]
     fn an_origin_that_cannot_be_read_is_refused() {
         for origin in [&b"https://bookclerk.example\xff"[..], b"null", b""] {
-            assert!(!write(Some(origin), None).allowed(), "{origin:?}");
+            assert!(
+                !write(Some(origin), LibraryAddress::Unknown).allowed(),
+                "{origin:?}"
+            );
         }
         // Nor does the Referer stand in for it.
         let sent = CookieWrite {
             referer: Some(b"https://bookclerk.example/app"),
-            ..write(Some(b"\xff"), Some("https://bookclerk.example"))
+            ..write(
+                Some(b"\xff"),
+                LibraryAddress::Public("https://bookclerk.example"),
+            )
         };
         assert!(!sent.allowed());
     }

@@ -42,6 +42,7 @@ use crate::artifacts::{
     download_cover_jpeg, fetch_chapter_info, save_annotations, save_catalog_record,
 };
 use crate::auth::{export_authfile_plain_bytes, login_defaults, session_from_authenticator};
+use crate::cdm::{AccountCdm, Wvd, WIDEVINE_FIELD};
 use crate::download::{fetch_and_download_with_client, AccountClient, DrmKind};
 use crate::error::{AudibleError, Result};
 use crate::options::DownloadOptions;
@@ -682,32 +683,11 @@ pub async fn guest_fetch_title(
         marketplace: marketplace.clone(),
     };
 
-    // Optional BYO Widevine CDM from credential blob → cache_dir/widevine.wvd,
-    // removed again when the fetch returns.
-    let mut wvd_written = None;
-    if let Some(wvd_b64) = credentials.get("widevine_b64").and_then(Value::as_str) {
-        match STANDARD.decode(wvd_b64) {
-            Ok(bytes) => {
-                let dest = join_cache_component(cache_dir, "widevine.wvd")
-                    .map_err(|e| AudibleError::Other(anyhow::anyhow!("{e}")))?;
-                if let Err(err) = tokio::fs::write(&dest, &bytes).await {
-                    tracing::warn!(error = %err, "failed to write guest widevine.wvd");
-                }
-                wvd_written = Some(dest);
-            }
-            Err(err) => tracing::warn!(error = %err, "invalid widevine_b64 in credentials"),
-        }
-    }
-
+    let account_cdm = AccountCdm::new(credentials);
     let options = DownloadOptions::from_host(fetch, source_config);
-
-    let fetched =
-        fetch_and_download_with_client(account_client, cache_dir, title_id, &options, cache_dir)
-            .await;
-    if let Some(wvd) = wvd_written {
-        let _ = tokio::fs::remove_file(wvd).await;
-    }
-    let (account, downloaded, _summary) = fetched?;
+    let (account, downloaded, _summary) =
+        fetch_and_download_with_client(account_client, &account_cdm, title_id, &options, cache_dir)
+            .await?;
 
     let work_dir = join_cache_component(cache_dir, title_id)
         .map_err(|e| AudibleError::Other(anyhow::anyhow!("{e}")))?;
@@ -826,7 +806,14 @@ pub async fn guest_fetch_title(
             .collect(),
         chapter_kind: bookclerk_plugin_sdk::ChapterKind::Chapters,
         pdf_url: downloaded.pdf_url,
-        refreshed_credentials: refreshed.hand_back(credentials),
+        refreshed_credentials: hand_back_with_cdm(
+            &refreshed,
+            credentials,
+            // Whoever keeps this sign-in would not take it from here.
+            account_cdm
+                .provisioned()
+                .filter(|_| !refresh_kept_elsewhere),
+        ),
         // Audible's positions count from the untrimmed start, so the host
         // shifts a synced position by what was cut.
         lead_in_cut_ms: applied.map_or(0, |cut| cut.brand.intro_ms),
@@ -1176,7 +1163,7 @@ pub fn credentials_json_from_auth(auth: &Authenticator, widevine: Option<&[u8]>)
     let mut obj = serde_json::Map::new();
     obj.insert("authfile_b64".into(), json!(STANDARD.encode(plain)));
     if let Some(wvd) = widevine {
-        obj.insert("widevine_b64".into(), json!(STANDARD.encode(wvd)));
+        obj.insert(WIDEVINE_FIELD.into(), json!(STANDARD.encode(wvd)));
     }
     Ok(Value::Object(obj))
 }
@@ -1234,6 +1221,60 @@ impl RefreshCapture {
     }
 }
 
+/// The credentials a fetch hands back: a refreshed sign-in
+/// ([`RefreshCapture::hand_back`]) and a Widevine CDM the fetch provisioned
+/// (`widevine_b64`), so the host seals both with the account and the next
+/// fetch neither renews nor provisions again.
+///
+/// A CDM that would take the credentials over the host's limit
+/// ([`MAX_REFRESHED_CREDENTIAL_BYTES`](bookclerk_plugin_sdk::MAX_REFRESHED_CREDENTIAL_BYTES))
+/// is left out, so it never costs the account its refreshed sign-in.
+///
+/// # Arguments
+///
+/// * `refreshed` - What audible-rs renewed during the fetch.
+/// * `original` - The credentials the host sent.
+/// * `provisioned` - The CDM the credentials lack, if the fetch got one.
+///
+/// # Returns
+///
+/// The whole credentials to store, or `None` when nothing changed.
+fn hand_back_with_cdm(
+    refreshed: &RefreshCapture,
+    original: &Value,
+    provisioned: Option<Wvd>,
+) -> Option<Vec<u8>> {
+    let signed_in = refreshed.hand_back(original);
+    let Some(wvd) = provisioned else {
+        return signed_in;
+    };
+    let mut updated = signed_in
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice(bytes).ok())
+        .unwrap_or_else(|| original.clone());
+    let Some(fields) = updated.as_object_mut() else {
+        return signed_in;
+    };
+    fields.insert(WIDEVINE_FIELD.into(), json!(wvd.to_base64()));
+    let limit =
+        usize::try_from(bookclerk_plugin_sdk::MAX_REFRESHED_CREDENTIAL_BYTES).unwrap_or(usize::MAX);
+    match credentials_to_bytes(&updated) {
+        Ok(bytes) if bytes.len() <= limit => Some(bytes),
+        Ok(bytes) => {
+            tracing::warn!(
+                bytes = bytes.len(),
+                limit,
+                "the provisioned device file does not fit in the account's credentials; not kept"
+            );
+            signed_in
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "could not hand back the provisioned device file");
+            signed_in
+        }
+    }
+}
+
 /// [`authenticator_from_credentials`], with audible-rs's write-back (token
 /// refreshes and cookie exchanges) captured instead of lost when the
 /// process exits.
@@ -1268,7 +1309,7 @@ pub(crate) fn capturing_authenticator(creds: &Value) -> Result<(Authenticator, R
 }
 
 /// Rebuilds an [`Authenticator`] from host-unsealed `authfile_b64` JSON (this guest never opens the library DB).
-fn authenticator_from_credentials(creds: &Value) -> Result<Authenticator> {
+pub(crate) fn authenticator_from_credentials(creds: &Value) -> Result<Authenticator> {
     let b64 = creds
         .get("authfile_b64")
         .and_then(Value::as_str)
@@ -1551,6 +1592,115 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    /// Fetches `B0BOOK0001` over the Widevine path from a store that hands
+    /// out a plain MP3, provisioning at `provider`.
+    async fn fetch_over_widevine(
+        creds: &Value,
+        provider: &str,
+        refresh_kept_elsewhere: bool,
+    ) -> PlainFetch {
+        let store = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/1.0/content/B0BOOK0001/licenserequest"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "content_license": {
+                    "status_code": "Granted",
+                    "drm_type": "Mpeg",
+                    "content_metadata": {"content_url": {
+                        "offline_url": format!("{}/audio.mp3", store.uri())
+                    }}
+                }
+            })))
+            .expect(1)
+            .mount(&store)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/audio.mp3"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(b"not really audio".to_vec(), "audio/mpeg"),
+            )
+            .mount(&store)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = scratch_in(dir.path());
+        let options = FetchOptions {
+            widevine: true,
+            widevine_cdm_provider: Some(provider.into()),
+            ..FetchOptions::default()
+        };
+        let base = url::Url::parse(&store.uri()).unwrap();
+        TEST_BASE
+            .scope(
+                base,
+                guest_fetch_title(
+                    creds,
+                    "B0BOOK0001",
+                    &scratch,
+                    &Value::Null,
+                    &options,
+                    refresh_kept_elsewhere,
+                ),
+            )
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_fetch_hands_back_the_cdm_it_provisioned_and_then_uses_it() {
+        use crate::cdm::tests::{credentials, provider_answering, DEVICE_FILE};
+        let answer = ResponseTemplate::new(200).set_body_bytes(DEVICE_FILE);
+        let provider = provider_answering(answer, 1).await;
+        let creds = credentials("SERIAL-FETCH");
+        let first = fetch_over_widevine(&creds, &provider.uri(), false).await;
+        let handed: Value =
+            serde_json::from_slice(&first.refreshed_credentials.expect("the CDM is handed back"))
+                .unwrap();
+        assert_eq!(handed["widevine_b64"], STANDARD.encode(DEVICE_FILE));
+        assert_eq!(handed["authfile_b64"], creds["authfile_b64"]);
+
+        // With the CDM kept, nothing is provisioned and nothing changes.
+        let second = fetch_over_widevine(&handed, "off", false).await;
+        assert!(second.refreshed_credentials.is_none());
+        // An account another install keeps is not handed back to this one.
+        let elsewhere = fetch_over_widevine(&creds, &provider.uri(), true).await;
+        assert!(elsewhere.refreshed_credentials.is_none());
+    }
+
+    #[test]
+    fn a_provisioned_cdm_joins_a_refreshed_sign_in_and_never_costs_it() {
+        let renewed = json!({
+            "country_code": "us",
+            "bearer": {"access_token": "Atna|renewed", "refresh_token": "Atnr|x", "expires": 1.0}
+        });
+        let captured = || RefreshCapture(Arc::new(Mutex::new(Some(renewed.clone()))));
+        let token = |bytes: &[u8]| {
+            let creds: Value = serde_json::from_slice(bytes).unwrap();
+            authenticator_from_credentials(&creds)
+                .unwrap()
+                .export_value()["bearer"]["access_token"]
+                .clone()
+        };
+        let creds = creds_expiring(1.0);
+        let wvd = crate::cdm::tests::device_file();
+        let both = hand_back_with_cdm(&captured(), &creds, Some(wvd.clone())).unwrap();
+        assert_eq!(token(&both), "Atna|renewed");
+        let fields: Value = serde_json::from_slice(&both).unwrap();
+        assert_eq!(fields["widevine_b64"], wvd.to_base64());
+
+        // Credentials with no room left keep the sign-in and drop the CDM.
+        let mut full = creds;
+        let limit = usize::try_from(bookclerk_plugin_sdk::MAX_REFRESHED_CREDENTIAL_BYTES).unwrap();
+        full["other"] = json!("x".repeat(limit - 1200));
+        let kept = hand_back_with_cdm(&captured(), &full, Some(wvd.clone())).unwrap();
+        assert_eq!(token(&kept), "Atna|renewed");
+        let fields: Value = serde_json::from_slice(&kept).unwrap();
+        assert!(fields.get("widevine_b64").is_none());
+
+        assert!(hand_back_with_cdm(&RefreshCapture::default(), &full, None).is_none());
+        let not_fields = json!(["not", "an", "object"]);
+        assert!(hand_back_with_cdm(&RefreshCapture::default(), &not_fields, Some(wvd)).is_none());
     }
 
     #[tokio::test]

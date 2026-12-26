@@ -58,8 +58,12 @@ The operator token is the key to the server itself.
 - Show it with `bookclerk daemon token`.
 - Replace it with `bookclerk daemon token rotate`.
 
+A token you set yourself (`BOOKCLERK_OPERATOR_TOKEN`) must have at least 32
+characters.
+
 The CLI sends the token to the daemon only on loopback, straight to the
-socket and never through a proxy. Details:
+socket and never through a proxy, and only after the daemon proves that it
+holds this library's key. Details:
 [Operations → The CLI against a running daemon](operations.md#the-cli-against-a-running-daemon).
 
 Once an Owner exists, the web sign-in no longer accepts the token. Owners
@@ -97,6 +101,21 @@ By default the daemon listens on loopback only (`127.0.0.1:8787` and
    [Always use HTTPS](operations.md#always-use-https-hsts)).
 
 Details: [Operations → Reverse proxy](operations.md#reverse-proxy--tls).
+
+### Reach PostgreSQL over TLS
+
+A library database on another machine is reached over TLS, and by default
+the server's certificate is checked before the password is sent.
+
+- Leave `sslmode` out of the connection URL, or set `verify-full`.
+  `sslmode=require` encrypts but accepts any certificate.
+- `sslmode=disable` sends the password and the library's data unencrypted.
+  Use it only on a network that nobody else is on, such as a Compose
+  project's own network. Bookclerk logs a warning.
+- For a server with its own certificate authority, add
+  `sslrootcert=<file>`.
+
+Details: [Database → TLS](database.md#tls).
 
 ### Branches talk over TLS
 

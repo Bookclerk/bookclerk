@@ -74,11 +74,12 @@ pub use cache_settings::{
 };
 pub use cookie_flags::{cookie_secure_suffix, oidc_transaction_cookie_flags, session_cookie_flags};
 pub use cookie_write::{
-    cookie_write_exempt, CookieWrite, OPERATOR_SESSION_COOKIE, PORTAL_SESSION_COOKIE,
+    cookie_write_exempt, CookieWrite, LibraryAddress, OPERATOR_SESSION_COOKIE,
+    PORTAL_SESSION_COOKIE,
 };
 pub use database::{
-    resolve_postgres_url, ConnectedPostgresUrl, DatabaseConfig, DatabasePluginKind,
-    DatabasePostgresConfig, DatabaseSqliteConfig, PostgresConnectionsConfig,
+    inline_postgres_root_cert, resolve_postgres_url, ConnectedPostgresUrl, DatabaseConfig,
+    DatabasePluginKind, DatabasePostgresConfig, DatabaseSqliteConfig, PostgresConnectionsConfig,
 };
 pub use desktop::graphical_session_available;
 pub use diagnostics::{
@@ -123,7 +124,7 @@ pub use oidc_broker::{
 };
 pub use operator_auth::{
     generate_operator_token, read_operator_token_env, validate_operator_token,
-    ResolveOperatorTokenEnv,
+    ResolveOperatorTokenEnv, MIN_OPERATOR_TOKEN_BYTES,
 };
 pub use output::{
     normalize_storage_prefix, BadBookAction, DestinationId, DestinationNaming, MissingFileAction,

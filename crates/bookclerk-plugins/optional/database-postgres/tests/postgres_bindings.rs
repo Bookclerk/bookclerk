@@ -350,3 +350,73 @@ async fn postgres_staged_schema_replaces_the_live_schema_atomically() {
     drop(pool);
     drop_binding(&budget, &url, &name).await.expect("cleanup");
 }
+
+/// With `standard_conforming_strings` off, PostgreSQL ends the literal
+/// `'a\''` later than the host's SQL gate does, so SQL hidden in what the
+/// gate takes for a string would run.
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_binding_reads_a_backslash_as_the_gate_does_whatever_the_server_default() {
+    /// One string literal under an alias to the gate; a subquery to a
+    /// server that treats a backslash as an escape.
+    const HIDDEN: &str = r"SELECT 'a\'' || (SELECT current_database()) --' AS x";
+    let url = postgres_test_url();
+    let suffix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let name: String = format!("pb_scs_{suffix}").chars().take(63).collect();
+    let budget = budget();
+    drop(open_binding(&budget, &url, &name).await.expect("create"));
+    let read = |db: DatabaseConnection| async move {
+        db.query_one_raw(Statement::from_string(db.get_database_backend(), HIDDEN))
+            .await
+            .expect("query")
+            .expect("row")
+            .try_get_by_index::<String>(0)
+            .expect("text")
+    };
+
+    let unit_url = postgres_url_with_database(&url, &name);
+    let plain = Database::connect(&unit_url).await.expect("plain");
+    plain
+        .execute_unprepared(&format!(
+            "ALTER DATABASE {name} SET standard_conforming_strings = off"
+        ))
+        .await
+        .expect("turn the setting off");
+    plain.close().await.expect("close");
+    let plain = Database::connect(&unit_url).await.expect("plain");
+    assert_eq!(
+        read(plain.clone()).await,
+        format!("a'{name}"),
+        "the hidden subquery runs on a connection left at the default"
+    );
+    plain.close().await.expect("close");
+
+    let pool = open_binding(&budget, &url, &name).await.expect("binding");
+    let lease = pool.lease(budget.deadline(0)).await.expect("lease");
+    let live = lease.connection();
+    assert_eq!(
+        read(live.clone()).await,
+        r"a\' || (SELECT current_database()) --"
+    );
+    let (staged, conn) = open_staged_schema(&budget, live, &unit_url)
+        .await
+        .expect("stage");
+    assert_eq!(
+        scalar_text(conn.connection(), "SHOW standard_conforming_strings")
+            .await
+            .expect("setting"),
+        "on"
+    );
+    assert_eq!(
+        current_schema(conn.connection()).await.expect("schema"),
+        staged
+    );
+    conn.close().await;
+    drop_staged_schema(live, &staged).await.expect("discard");
+    drop(lease);
+    drop(pool);
+    drop_binding(&budget, &url, &name).await.expect("cleanup");
+}

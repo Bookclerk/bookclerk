@@ -79,8 +79,12 @@ class_name = "OpenLibraryImport"
 # copies the files into the bucket itself. The cron starts a run at 04:00
 # UTC on the 2nd of January, May and September. Nothing deploys this
 # Worker yet (see the top of this file).
+#
+# The second cron runs the fingerprint fold (fingerprint-fold.ts) every
+# hour, at 17 past; worker.ts tells the two apart by their text. The fold
+# does nothing until the intake database is bound.
 [triggers]
-crons = ["0 4 2 1,5,9 *"]
+crons = ["0 4 2 1,5,9 *", "17 * * * *"]
 
 [[containers]]
 class_name = "WikidataImport"

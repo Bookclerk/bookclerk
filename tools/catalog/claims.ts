@@ -1,5 +1,6 @@
 // Claims that must be made once: an import's claim on a generation name
-// (docs/adr/global-catalog.md#open-library-import).
+// (docs/adr/global-catalog.md#open-library-import), and leases on work
+// only one run may do at a time (#fingerprint-files).
 //
 // B2 does not accept conditional writes, so the bucket cannot refuse a
 // second writer itself. This Durable Object, one instance named `claims`,
@@ -36,5 +37,25 @@ export class CatalogClaims extends DurableObject {
       return true;
     }
     return sameBytes(new Uint8Array(held), bytes);
+  }
+
+  /**
+   * Takes a lease, or renews one this holder has. A lease is for work only
+   * one run may do at a time, such as the fingerprint fold's rewrite of
+   * its manifest; unlike a claim it ends, so a run that died does not
+   * block the next for good.
+   *
+   * @param key - What is leased, such as `leases/fingerprint-fold`.
+   * @param holder - Who asks, a name no other run uses.
+   * @param now - Current time, whole seconds since the Unix epoch.
+   * @param seconds - How long the lease lasts from now.
+   * @returns True when the holder has the lease until `now + seconds`;
+   *   false when another holder's lease has not ended.
+   */
+  async lease(key: string, holder: string, now: number, seconds: number): Promise<boolean> {
+    const held = await this.ctx.storage.get<{ holder: string; until: number }>(key);
+    if (held !== undefined && held.holder !== holder && held.until > now) return false;
+    await this.ctx.storage.put(key, { holder, until: now + seconds });
+    return true;
   }
 }

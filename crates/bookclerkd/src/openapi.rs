@@ -724,6 +724,7 @@ const MANUAL_JSON_BODIES: &[&str] = &[
     "/api/portal/sources/{source}/connections/{account_id}/pace",
     "/api/portal/sources/{source}/connections/{account_id}/personal-sync",
     "/api/portal/sources/{source}/connections/{account_id}/scan",
+    "/api/portal/sources/{source}/connections/{account_id}/widevine-device",
     "/api/auth/password-reset",
     "/api/auth/password-reset/check",
     "/api/auth/password-reset/passkey",

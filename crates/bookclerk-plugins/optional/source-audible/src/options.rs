@@ -66,8 +66,9 @@ pub struct DownloadOptions {
     pub xhe_aac: bool,
     /// Bring-your-own Widevine `.wvd` the host granted to the guest.
     pub widevine_cdm: Option<PathBuf>,
-    /// Remote L3 CDM provider URL (`None` = classic Libation AudibleCdm;
-    /// empty or `off` = disabled).
+    /// The service that may hand out a Widevine device file: `default`
+    /// (AudibleCdm) or a URL; `None` = the account's owner has not allowed
+    /// it; `off` = the operator turned it off.
     pub widevine_cdm_provider: Option<String>,
     /// Cover image size to request (`500`, `1215` or `native`).
     pub cover_size: String,

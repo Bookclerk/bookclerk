@@ -65,7 +65,10 @@ pub mod plugin_host_capnp {
     include!(concat!(env!("OUT_DIR"), "/plugin_host_capnp.rs"));
 }
 
-pub use error::{LimitExceeded, PluginError, PluginErrorCode, Result, REFRESH_KEPT_ELSEWHERE};
+pub use error::{
+    LimitExceeded, PluginError, PluginErrorCode, Result, CDM_SERVICE_NOT_ALLOWED,
+    REFRESH_KEPT_ELSEWHERE,
+};
 pub use extensible_config::{ExtensibleConfig, JSON_MEDIA_TYPE};
 
 /// Largest scalar (text or data) field, in bytes; the moved modules name it

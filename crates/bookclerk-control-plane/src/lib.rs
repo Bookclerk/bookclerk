@@ -62,6 +62,7 @@ mod destination_filters;
 mod download_requests;
 mod library_links;
 mod observability;
+mod open_titles;
 use bookclerk_library::config_documents::documents;
 mod enrollment;
 mod identity;
@@ -227,8 +228,8 @@ pub use enrollment::{
 };
 pub use identity::{
     current_process_incarnation, encode_node_identity_file, install_node_identity, list_node_ids,
-    list_nodes, load_node, load_or_create_node_identity, node_identity_path, node_target,
-    BranchRelationship, NodeIdentity, NodeKind, NodeRecord, NODE_IDENTITY_FILE,
+    list_nodes, load_node, load_or_create_node_identity, node_identity, node_identity_path,
+    node_target, BranchRelationship, NodeIdentity, NodeKind, NodeRecord, NODE_IDENTITY_FILE,
 };
 pub use ingest::{
     add_expanded_members, batch_exists, batch_members, cancel_batch, create_intake_batch,
@@ -337,6 +338,7 @@ pub use node_status::{
 pub use observability::{
     load_observability_settings, replace_observability_settings, ObservabilityReplace,
 };
+pub use open_titles::{open_store_account, parse_take_title, TakeTitleAsk, TakeTitleBody};
 pub use output::{
     import_output_if_absent, is_output_setting_key, load_output, overlay_output,
     portable_output_seed, replace_output, OutputReplace, OutputSettingsV1,

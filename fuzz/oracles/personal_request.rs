@@ -50,8 +50,8 @@
 
 use bookclerk_library::{
     parse_account_scan_request, parse_personal_sync_request, parse_review_request,
-    parse_work_state_ratings, parse_work_state_reading, parse_work_state_review, CheckedReviewEdit,
-    FieldEdit, LibraryError, ReadingShelf,
+    parse_widevine_device_request, parse_work_state_ratings, parse_work_state_reading,
+    parse_work_state_review, CheckedReviewEdit, FieldEdit, LibraryError, ReadingShelf,
 };
 use serde_json::Value;
 
@@ -390,6 +390,8 @@ fn check_sync(data: &[u8]) -> bool {
     let sync = check_switch(parse_personal_sync_request(data), data);
     let scan = check_switch(parse_account_scan_request(data), data);
     assert_eq!(sync, scan, "{:?}", String::from_utf8_lossy(data));
+    let device = check_switch(parse_widevine_device_request(data), data);
+    assert_eq!(sync, device, "{:?}", String::from_utf8_lossy(data));
     sync
 }
 

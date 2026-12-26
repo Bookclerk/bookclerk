@@ -176,7 +176,7 @@ NATIVE_GATEWAY_TESTS = (
 )
 POSTGRES_STEPS: dict[str, tuple[str, list[str]]] = {
     "library_queue": (
-        "Postgres job-queue tests",
+        "Postgres job-queue and guest SQL gate tests",
         [
             "cargo",
             "test",
@@ -187,6 +187,8 @@ POSTGRES_STEPS: dict[str, tuple[str, list[str]]] = {
             "store",
             "--test",
             "schema",
+            "--test",
+            "fuzz_corpus",
             "postgres_",
             "--",
             "--ignored",
@@ -274,6 +276,10 @@ POSTGRES_STEPS: dict[str, tuple[str, list[str]]] = {
             "--ignored",
             "--nocapture",
         ],
+    ),
+    "cli_export": (
+        "Postgres library export (`bookclerk export postgres`)",
+        ["cargo", "test", "-p", "bookclerk-cli", "--bin", "bookclerk", "postgres_", "--", "--ignored", "--nocapture"],
     ),
     "rpc_like": (
         "Postgres production RPC proxy boundary (LIKE, identity inserts, overlapping calls)",

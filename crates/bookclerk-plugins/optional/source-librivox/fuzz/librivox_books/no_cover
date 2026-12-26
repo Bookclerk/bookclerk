@@ -1,0 +1,57 @@
+{
+ "books": [
+  {
+   "id": "22594",
+   "title": "Gift of Friendship",
+   "description": "A collection of essays exploring the theme of friendship - Summary by mleigh",
+   "url_text_source": "https://www.gutenberg.org/ebooks/57837",
+   "language": "English",
+   "copyright_year": "1910",
+   "num_sections": "15",
+   "url_rss": "https://librivox.org/rss/22594",
+   "url_zip_file": "https://archive.org/compress/giftoffriendship_2612_librivox/formats=64KBPS MP3&file=/giftoffriendship_2612_librivox.zip",
+   "url_project": "",
+   "url_librivox": "https://librivox.org/the-gift-of-friendship-by-various/",
+   "url_other": "",
+   "totaltime": "03:49:36",
+   "totaltimesecs": 13776,
+   "authors": [
+    {
+     "id": "18",
+     "first_name": "",
+     "last_name": "Various",
+     "dob": "",
+     "dod": ""
+    }
+   ],
+   "coverart_jpg": null,
+   "coverart_pdf": null,
+   "coverart_thumbnail": null,
+   "url_iarchive": "https://archive.org/details/giftoffriendship_2612_librivox",
+   "sections": [
+    {
+     "id": "701068",
+     "section_number": "1",
+     "title": "Friendship by Ralph Waldo Emerson, Part 1",
+     "listen_url": "https://www.archive.org/download/giftoffriendship_2612_librivox/giftoffriendship_01_various_64kb.mp3",
+     "language": "English",
+     "playtime": "1148",
+     "file_name": "giftoffriendship_01_various_128kb.mp3",
+     "readers": [
+      {
+       "reader_id": "20841",
+       "display_name": "Haselstav"
+      }
+     ]
+    }
+   ],
+   "genres": [
+    {
+     "id": "84",
+     "name": "Essays & Short Works"
+    }
+   ],
+   "translators": []
+  }
+ ]
+}

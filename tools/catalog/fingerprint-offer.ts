@@ -182,3 +182,29 @@ export function parseOfferRequest(body: string): OfferParse {
 export function offerSubjects(offer: Pick<Offer, "ids" | "part" | "parts">): string[] {
   return offer.ids.map((id) => `${id.scheme}:${id.value}#${offer.part}/${offer.parts}`);
 }
+
+/** One file of an edition, as a subject names it. */
+export interface SubjectFile {
+  /** The identifier's scheme. */
+  readonly scheme: string;
+  /** The identifier's normalized value. */
+  readonly value: string;
+  /** The file's position in its copy, from 0. */
+  readonly part: number;
+  /** Files in the copy. */
+  readonly parts: number;
+}
+
+/**
+ * Reads a subject back into what it names.
+ *
+ * @param subject - `<scheme>:<value>#<part>/<parts>`, as offerSubjects wrote it.
+ * @returns The identifier and the file's place, or undefined when the text
+ *   is not a subject.
+ */
+export function subjectFile(subject: string): SubjectFile | undefined {
+  const found = /^([a-z0-9_-]+):(.+)#(\d{1,4})\/(\d{1,4})$/.exec(subject);
+  if (found === null) return undefined;
+  const [, scheme = "", value = "", part = "", parts = ""] = found;
+  return { scheme, value, part: Number(part), parts: Number(parts) };
+}

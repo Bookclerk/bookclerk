@@ -477,8 +477,10 @@ When exercising real store credentials in this cloud environment:
   decoders-only FFmpeg from source to compare those decoders with
   (`bookclerk-libav`, needs `curl`, `tar`, `make`), and no package holds
   it. Widevine L3
-  CDMs auto-provision via classic Libation AudibleCdm (Accounts connect
-  registers as Android); optional BYO `.wvd` still works. Spatial/Atmos (L1) is not available. Neither a CDM nor
+  CDMs come from classic Libation's AudibleCdm service on an account's first
+  Widevine fetch, only after the account's owner allows it on the Accounts
+  page, and are sealed in its credentials (Accounts connect registers as
+  Android). Spatial/Atmos (L1) is not available. Neither a CDM nor
   an installed ffmpeg is required to build, test, or run non-acquire
   commands.
 - Plugin configuration is **database only**. A plugin declares its settings in

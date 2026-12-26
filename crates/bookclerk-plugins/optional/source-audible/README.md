@@ -114,6 +114,18 @@ reply parsers live in `bookclerk-audible-catalog::personal`, which the
    - Mpeg fallback (plain mp3) when the server has no Widevine asset
 3. Spatial/Atmos (Widevine **L1**, `ec+3`) is not available on desktop — acquire never requests it
 
-CDM resolution: the `.wvd` the host passes in the credentials, or the BYO
-`widevine_cdm` path the host grants. The guest does not provision a CDM from
-the remote provider (`widevine_cdm_provider`) itself.
+CDM resolution (`src/cdm.rs`):
+
+1. The operator's `widevine_cdm` path. If it does not load, the fetch fails
+   rather than asking the provider.
+2. `widevine_b64` in the account's credentials.
+3. A new L3 `.wvd` from the provider the host named
+   (`fetch.widevineCdmProvider`). The host names one only once the account's
+   owner allowed it; until then the fetch sends nothing and fails with
+   `cdm_service_not_allowed`, and the host asks the owner. The guest signs one `GET /1.0/account/information`, which the
+   provider replays, and hands the file back as `widevine_b64` in the
+   reply's `refreshedCredentials`. The host seals it with the account.
+
+The guest process also remembers what it provisioned, per device
+registration. Fetches running together share one request, and a fetch that
+fails afterwards does not provision again on its retry.

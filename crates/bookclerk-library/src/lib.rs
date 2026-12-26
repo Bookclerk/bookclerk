@@ -65,6 +65,8 @@ pub use bookclerk_library_schema::models;
 pub use bookclerk_library_schema::{
     QueueEntryRef, QueueEntryRefError, MAX_QUEUE_ENTRY_WORK_ID_BYTES,
 };
+pub use bookclerk_secrets::local_access;
+pub use bookclerk_secrets::local_identity;
 pub use bookclerk_secrets::master_key;
 pub use bookclerk_secrets::master_key_recovery;
 pub use oidc_refresh_token::OidcRefreshToken;
@@ -284,6 +286,7 @@ pub use store::{
         CatalogListing, CatalogListingRecord, ListedProduct, ListingDetail, ListingOffer,
         OfferAudience, RecordedListings, CATALOG_LISTING_REFRESH,
     },
+    cdm_consent::{CdmAnswer, CdmConsent, CdmQuestionId, CdmService},
     chapters::{
         copy_source_id, resolve_chapters, Chapter, ChapterCheck, ChapterClaim, ChapterClaimWrite,
         ChapterDigest, ChapterInput, ChapterLanguage, ChapterList, ChapterListPrune, ChapterSource,
@@ -354,9 +357,9 @@ pub use store::{
     },
     personal_request::{
         parse_account_scan_request, parse_personal_sync_request, parse_review_request,
-        parse_work_state_ratings, parse_work_state_reading, parse_work_state_review,
-        CheckedRatings, CheckedReading, CheckedReview, CheckedReviewEdit, RatingsRequest,
-        ReadingRequest, ReviewEdit, ReviewRequest, SettledReading,
+        parse_widevine_device_request, parse_work_state_ratings, parse_work_state_reading,
+        parse_work_state_review, CheckedRatings, CheckedReading, CheckedReview, CheckedReviewEdit,
+        RatingsRequest, ReadingRequest, ReviewEdit, ReviewRequest, SettledReading,
     },
     playback::{
         reaches_end, Bookmark, BookmarkPlace, EditionProgress, EditionProgressEdit, FurthestHeard,

@@ -8,24 +8,35 @@
 //! to a route that takes one, passes only when a browser would read the
 //! library's host from its `Origin`, or from its `Referer` when it has no
 //! `Origin`; an ordinary origin of that host always passes; and with neither
-//! header it passes only when no public origin is known.
+//! header it passes only when no address is configured. The library's host is
+//! the configured one, and also the `Host` asked for when that is a loopback
+//! address or none is configured.
 //!
 //! An input is a byte that picks the method, a byte that says which headers
 //! are there (bits 0 to 3: `Cookie`, `Host`, `Origin`, `Referer`) and which
-//! public origin is set (bits 4 and 5), then the path, `Cookie`, `Host`,
+//! address is configured (bits 4 and 5), then the path, `Cookie`, `Host`,
 //! `Origin` and `Referer`, a line each.
 
-use bookclerk_config::{cookie_write_exempt, CookieWrite};
+use bookclerk_config::{cookie_write_exempt, CookieWrite, LibraryAddress};
 
 /// The methods an input picks from; the first four change something.
 const METHODS: [&str; 7] = ["POST", "PUT", "PATCH", "DELETE", "GET", "HEAD", "OPTIONS"];
 
-/// The public origins an input picks from, each with its host.
-const PUBLIC_ORIGINS: [Option<(&str, &str)>; 4] = [
-    None,
-    Some(("https://bookclerk.example", "bookclerk.example")),
-    Some(("http://127.0.0.1:8787/", "127.0.0.1:8787")),
-    Some(("https://[::1]:8443/library", "[::1]:8443")),
+/// The configured addresses an input picks from, each with its host.
+const ADDRESSES: [(LibraryAddress<'static>, Option<&str>); 4] = [
+    (LibraryAddress::Unknown, None),
+    (
+        LibraryAddress::Public("https://bookclerk.example"),
+        Some("bookclerk.example"),
+    ),
+    (
+        LibraryAddress::Loopback("http://127.0.0.1:8787/"),
+        Some("127.0.0.1:8787"),
+    ),
+    (
+        LibraryAddress::Public("https://[::1]:8443/library"),
+        Some("[::1]:8443"),
+    ),
 ];
 
 /// Runs the oracle on one input.
@@ -46,7 +57,7 @@ pub fn check(data: &[u8]) -> bool {
         return false;
     };
     let method = METHODS[usize::from(*method) % METHODS.len()];
-    let public = PUBLIC_ORIGINS[usize::from(there >> 4 & 3)];
+    let (library, configured) = ADDRESSES[usize::from(there >> 4 & 3)];
     let mut lines = rest.split(|byte| *byte == b'\n');
     let mut line = || lines.next().unwrap_or_default();
     let Ok(path) = std::str::from_utf8(line()) else {
@@ -64,7 +75,7 @@ pub fn check(data: &[u8]) -> bool {
         origin,
         referer,
         host,
-        public_origin: public.map(|(origin, _)| origin),
+        library,
     }
     .allowed();
 
@@ -77,30 +88,29 @@ pub fn check(data: &[u8]) -> bool {
     }
 
     let Some(from) = origin.or(referer) else {
-        assert_eq!(allowed, public.is_none(), "neither Origin nor Referer");
+        assert_eq!(allowed, configured.is_none(), "neither Origin nor Referer");
         return allowed;
     };
     let Ok(from) = std::str::from_utf8(from) else {
         assert!(!allowed, "an unreadable origin was taken: {from:?}");
         return allowed;
     };
-    let Some(library) = public.map(|(_, host)| host).or(host) else {
-        assert!(!allowed, "{from:?} was taken with nothing to compare");
-        return allowed;
-    };
-    if is_plain_host(library) {
-        if allowed {
-            assert!(
-                browser_host(from).eq_ignore_ascii_case(library),
-                "{from:?} was taken for {library}"
-            );
-        }
-        let ordinary = from
-            .strip_prefix("https://")
-            .or_else(|| from.strip_prefix("http://"))
-            .is_some_and(|host| is_plain_host(host) && host.eq_ignore_ascii_case(library));
-        assert!(allowed || !ordinary, "{from:?} was refused for {library}");
+    let asked_for = host.filter(|_| !matches!(library, LibraryAddress::Public(_)));
+    let hosts: Vec<&str> = configured.into_iter().chain(asked_for).collect();
+    if hosts.iter().all(|host| is_plain_host(host)) {
+        let read = browser_host(from);
+        assert!(
+            !allowed || hosts.iter().any(|host| host.eq_ignore_ascii_case(read)),
+            "{from:?} was taken for {hosts:?}"
+        );
     }
+    let ordinary = from
+        .strip_prefix("https://")
+        .or_else(|| from.strip_prefix("http://"))
+        .is_some_and(|from| {
+            is_plain_host(from) && hosts.iter().any(|host| host.eq_ignore_ascii_case(from))
+        });
+    assert!(allowed || !ordinary, "{from:?} was refused for {hosts:?}");
     allowed
 }
 

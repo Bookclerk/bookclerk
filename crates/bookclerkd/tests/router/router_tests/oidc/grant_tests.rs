@@ -8,7 +8,7 @@ use bookclerk_library::{LibraryStore, UserRole, UserStatus};
 use serde_json::Value;
 use tower::ServiceExt;
 
-use super::tests::{json_body, oidc_test_state};
+use super::tests::{json_body, oidc_test_state, test_dek};
 use super::*;
 
 /// The PKCE verifier every grant here uses (RFC 7636 appendix B).
@@ -21,6 +21,8 @@ const REDIRECT_WITH_QUERY: &str = "https://player.example/callback?tenant=a%26b"
 /// A router with one public client that gets refresh tokens, and a
 /// signed-in member.
 struct Grants {
+    /// Keeps the test key that seals the signing key in place.
+    _dek: tokio::sync::MutexGuard<'static, ()>,
     /// The daemon's router.
     app: axum::Router,
     /// The library behind it.
@@ -36,6 +38,7 @@ struct Grants {
 impl Grants {
     /// Builds the library, client and member.
     async fn new() -> Self {
+        let dek = test_dek().await;
         let (state, library) = oidc_test_state().await;
         library
             .insert_oidc_client(
@@ -60,6 +63,7 @@ impl Grants {
             .unwrap();
         let app = crate::api::router(state, None);
         let mut this = Self {
+            _dek: dek,
             app,
             library,
             user: user.id,
