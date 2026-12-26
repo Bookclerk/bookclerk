@@ -4864,7 +4864,7 @@ fn metadata_editions_reply_seeds_are_current() {
             "long_other_identifier.bin",
             1,
             1,
-            with(&|g| g.other_identifiers[1].value = "9".repeat(65)),
+            with(&|g| g.other_identifiers[1].value = "9".repeat(194)),
             false,
         ),
         (

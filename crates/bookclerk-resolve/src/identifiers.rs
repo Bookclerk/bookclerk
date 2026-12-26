@@ -1,6 +1,33 @@
 //! External identifiers: normalisation and the key they are stored under.
 
+use unicode_normalization::UnicodeNormalization;
+
 use crate::kinds::{IdentifierScheme, Level, Strength};
+
+/// Labels no source id may carry: each names a kind of identifier that has
+/// a scheme of its own, here or in the global catalog's index.
+pub const RESERVED_SOURCE_LABELS: &[&str] = &[
+    "asin",
+    "catalog",
+    "hardcover",
+    "isbn",
+    "lccn",
+    "oclc",
+    "olid",
+    "openlibrary",
+];
+
+/// Labels whose values are numbers: digits without a leading zero.
+const NUMBERED_SOURCE_LABELS: &[&str] = &["goodreads", "gutenberg", "librarything", "librivox"];
+
+/// Longest label of a source id, in bytes.
+const MAX_SOURCE_LABEL_BYTES: usize = 64;
+
+/// Longest value of a source id, in bytes.
+const MAX_SOURCE_VALUE_BYTES: usize = 128;
+
+/// Most digits of a numbered source id.
+const MAX_SOURCE_DIGITS: usize = 12;
 
 /// One normalised external identifier, as stored and compared.
 ///
@@ -93,7 +120,10 @@ impl IdentifierKey {
 /// ASINs are upper-cased. ISBNs lose hyphens, spaces and Unicode dashes,
 /// are upper-cased (`x` check digit), and a valid ISBN-10 becomes its
 /// ISBN-13. OpenLibrary and Hardcover ids are kept as given;
-/// a global catalog id is upper-cased and must have its form.
+/// a global catalog id is upper-cased and must have its form. A source id
+/// is `label:value`: a label of lower-case letters, digits, `-` and `_`
+/// that is not reserved, and a value kept as given but for Unicode
+/// composition (NFC).
 ///
 /// # Arguments
 ///
@@ -102,7 +132,8 @@ impl IdentifierKey {
 ///
 /// # Returns
 ///
-/// `None` when the value is blank.
+/// `None` when the value is blank, or a catalog or source id that is not in
+/// its form.
 #[must_use]
 pub fn normalize_identifier(scheme: IdentifierScheme, raw: &str) -> Option<String> {
     let value = raw.trim();
@@ -118,8 +149,47 @@ pub fn normalize_identifier(scheme: IdentifierScheme, raw: &str) -> Option<Strin
         | IdentifierScheme::HardcoverEdition => value.to_string(),
         IdentifierScheme::CatalogEdition => catalog_id(value, b'E')?,
         IdentifierScheme::CatalogWork => catalog_id(value, b'W')?,
+        IdentifierScheme::SourceEdition | IdentifierScheme::SourceWork => source_id(value)?,
     };
     (!normalised.is_empty()).then_some(normalised)
+}
+
+/// Whether `label` may name a source's ids: 1 to 64 lower-case letters,
+/// digits, dashes and underscores, and not one of
+/// [`RESERVED_SOURCE_LABELS`].
+#[must_use]
+pub fn is_source_label(label: &str) -> bool {
+    (1..=MAX_SOURCE_LABEL_BYTES).contains(&label.len())
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+        && !RESERVED_SOURCE_LABELS.contains(&label)
+}
+
+/// A source id, `label:value`, in its one spelling.
+///
+/// # Returns
+///
+/// `None` when the label is not one ([`is_source_label`]), or the value is
+/// blank, longer than 128 bytes, holds a control character, or is not a
+/// number where the label's ids are numbers.
+fn source_id(raw: &str) -> Option<String> {
+    let (label, value) = raw.split_once(':')?;
+    if !is_source_label(label) {
+        return None;
+    }
+    let value: String = value.trim().nfc().collect();
+    if value.is_empty()
+        || value.len() > MAX_SOURCE_VALUE_BYTES
+        || value.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let numbered = NUMBERED_SOURCE_LABELS.contains(&label);
+    let is_number = value.len() <= MAX_SOURCE_DIGITS
+        && !value.starts_with('0')
+        && value.bytes().all(|b| b.is_ascii_digit());
+    (!numbered || is_number).then(|| format!("{label}:{value}"))
 }
 
 /// A global catalog id: the type `letter` and 26 Crockford base32
@@ -201,6 +271,44 @@ mod tests {
         assert_eq!(n("0140449136").as_deref(), Some("0140449136"));
         assert_eq!(n("  "), None);
         assert_eq!(n("--"), None);
+    }
+
+    #[test]
+    fn source_ids_are_a_label_and_a_value() {
+        let n = |raw: &str| normalize_identifier(IdentifierScheme::SourceEdition, raw);
+        assert_eq!(n(" librivox: 47 ").as_deref(), Some("librivox:47"));
+        // Only the first colon splits, and case is kept.
+        assert_eq!(n("my-store_2:Ab:C").as_deref(), Some("my-store_2:Ab:C"));
+        // One spelling of a composed letter.
+        assert_eq!(n("shop:e\u{301}").as_deref(), Some("shop:\u{e9}"));
+        for bad in [
+            "47",
+            ":47",
+            "librivox:",
+            "LibriVox:47",
+            "my shop:1",
+            "isbn:9780140449136",
+            "hardcover:1",
+            "librivox:047",
+            "librivox:x47",
+            "librivox:1234567890123",
+            "shop:a\u{7}b",
+        ] {
+            assert_eq!(n(bad), None, "{bad}");
+        }
+        assert_eq!(n(&format!("{}:1", "a".repeat(65))), None);
+        assert_eq!(n(&format!("shop:{}", "a".repeat(129))), None);
+        assert!(n(&format!("{}:{}", "a".repeat(64), "b".repeat(128))).is_some());
+        // The two levels never share a key.
+        let edition =
+            IdentifierKey::new(IdentifierScheme::SourceEdition, "goodreads:1", None, "").unwrap();
+        let work =
+            IdentifierKey::new(IdentifierScheme::SourceWork, "goodreads:1", None, "").unwrap();
+        assert_eq!(
+            (edition.level(), work.level()),
+            (Level::Edition, Level::Work)
+        );
+        assert_ne!(edition.strong_key(), work.strong_key());
     }
 
     #[test]

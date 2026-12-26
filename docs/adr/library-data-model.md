@@ -230,7 +230,10 @@ queries go through SQL-v1.
 - `identifiers :List(Identifier)` (scheme, value, marketplace). The
   `IdentifierScheme` enum fixes whether an id names the work or the
   edition, and so which identifier table it lands in, so the record has no
-  separate level that could contradict it;
+  separate level that could contradict it. An id only one source gives
+  out needs no scheme of its own: `sourceEdition` and `sourceWork` take
+  `label:value`, the label being one the plugin declares under
+  `[source_ids]`. Such an id joins only on the same label and value;
 - `credits :List(Credit)` (name, role, level) in billing order, where the
   list position is the credit's position and `level` defaults to the
   role's usual level;

@@ -22,12 +22,15 @@ import {
   PATHS,
   TITLE_SCHEME,
   catalogId,
+  catalogIdHex,
   coverOf,
+  indexKey,
   normalizeIsbn,
   normalizeTitle,
   parseRecord,
   parseRows,
   titleKey,
+  type IndexedId,
 } from "../src/protocol.ts";
 import { fixture, lookupParams, service } from "./support/service.ts";
 
@@ -148,7 +151,7 @@ test("lookup asks one identifier at a time and gives up after two editions", asy
   assert.deepEqual(missed, []);
   const before = seen.length;
   assert.deepEqual(
-    await lookup(client, lookupParams([{ scheme: "hardcoverBook", value: "1" }])),
+    await lookup(client, lookupParams([{ scheme: "hardcoverBook", value: " " }])),
     [],
   );
   assert.equal(seen.length, before, "nothing it can ask by costs no request");
@@ -201,6 +204,114 @@ test("asks are distinct, editions first, and capped", async () => {
     ],
   );
   assert.equal(normalizeIsbn("0593135202"), ISBN);
+});
+
+/**
+ * A stand-in service whose index also holds one source id.
+ *
+ * @param id - The id.
+ * @param code - The scheme code its row carries.
+ * @param cid - The catalog id the row leads to.
+ * @returns The client and the requests it sent.
+ */
+async function withSource(
+  id: IndexedId,
+  code: number,
+  cid: string,
+): Promise<ReturnType<typeof service>> {
+  const key = await indexKey(id);
+  const letter = cid.startsWith("W") ? "W" : "E";
+  // A row of the other level under the same key must not be taken for it.
+  const other = [key, code === 9 ? 6 : 9, "0".repeat(32)];
+  return service((request) =>
+    request.path === PATHS.lookup
+      ? Response.json({
+          generation: "ol-2026-12-01",
+          rows: {
+            [key.slice(0, 5)]: [
+              other,
+              [key, code, catalogIdHex(cid, letter)],
+              [`${key.slice(0, 5)}${"f".repeat(27)}`, TITLE_SCHEME, "1".repeat(32)],
+            ],
+          },
+        })
+      : undefined,
+  );
+}
+
+test("lookup by another source's id finds the edition or the work it names", async () => {
+  const librivox = "librivox:47";
+  const byEdition = await withSource(
+    { scheme: "source", level: "edition", value: librivox },
+    6,
+    EDITION_ID,
+  );
+  const [edition] = await lookup(
+    byEdition.client,
+    lookupParams([{ scheme: "sourceEdition", value: " librivox: 47" }]),
+  );
+  assert.equal(edition?.title, "Project Hail Mary");
+  assert.deepEqual(edition?.identifiers[0], { scheme: "sourceEdition", value: librivox });
+
+  const byWork = await withSource(
+    { scheme: "source", level: "work", value: "hardcover:427" },
+    9,
+    WORK_ID,
+  );
+  const asked: Identifier = { scheme: "hardcoverBook", value: "427" };
+  const [work] = await lookup(byWork.client, lookupParams([asked]));
+  assert.deepEqual(work?.identifiers, [asked, { scheme: "catalogWork", value: WORK_ID }]);
+  // The work is read with the title's work beside it in the index.
+  assert.equal(byWork.seen[2]?.path, PATHS.records);
+  assert.equal(byWork.seen[2]?.prefixes.length, 2);
+  const { groups } = await editions(byWork.client, editionsParams([asked]));
+  assert.deepEqual(groups[0]?.workIdentifiers, [{ scheme: "catalogWork", value: WORK_ID }]);
+  assert.equal(groups[0]?.editions.length, 1);
+  // The same number as an edition's is another book.
+  assert.deepEqual(
+    await lookup(byWork.client, lookupParams([{ scheme: "hardcoverEdition", value: "427" }])),
+    [],
+  );
+  assert.deepEqual(
+    await lookup(byWork.client, lookupParams([{ scheme: "hardcoverBook", value: "428" }])),
+    [],
+  );
+});
+
+test("a source the plugin does not declare is asked by but never reported", async () => {
+  const { client } = await withSource(
+    { scheme: "source", level: "work", value: "goodreads:1" },
+    9,
+    WORK_ID,
+  );
+  const [work] = await lookup(
+    client,
+    lookupParams([{ scheme: "sourceWork", value: "goodreads:1" }]),
+  );
+  assert.deepEqual(work?.identifiers, [{ scheme: "catalogWork", value: WORK_ID }]);
+});
+
+test("a work whose record the catalog lacks is not found by its source id", async () => {
+  const { client } = await withSource(
+    { scheme: "source", level: "work", value: "shop:1" },
+    9,
+    catalogId("W", "2".repeat(32)),
+  );
+  assert.deepEqual(
+    await lookup(client, lookupParams([{ scheme: "sourceWork", value: "shop:1" }])),
+    [],
+  );
+});
+
+test("a recording's LibriVox number is one of its identifiers", () => {
+  const [record] =
+    (fixture("works").records as Record<string, Record<string, unknown>[]>)["2496c"] ?? [];
+  const numbered = (value: string): IndexedId[] => {
+    const audio = [{ id: "E50M6HA7955MTKTHADANEPAVBNF", identifiers: [["librivox", value]] }];
+    return [...(parseRecord({ ...record, audio })?.audio[0]?.identifiers ?? [])];
+  };
+  assert.deepEqual(numbered("47"), [{ scheme: "source", level: "edition", value: "librivox:47" }]);
+  assert.deepEqual(numbered("x47"), []);
 });
 
 test("lookup by a catalog id reads the same book without the index", async () => {
@@ -289,7 +400,7 @@ test("editions lists audio only when it is wanted, and asks only when it can", a
   const any = await editions(client, editionsParams([{ scheme: "isbn", value: ISBN }], []));
   assert.equal(any.groups[0]?.editions.length, 1);
   const before = seen.length;
-  const none = await editions(client, editionsParams([{ scheme: "hardcoverBook", value: "1" }]));
+  const none = await editions(client, editionsParams([{ scheme: "sourceWork", value: "47" }]));
   assert.deepEqual(none, { groups: [] });
   assert.equal(seen.length, before);
 });

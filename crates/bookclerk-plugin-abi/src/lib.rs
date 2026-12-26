@@ -131,6 +131,7 @@ mod sdk_wire;
 pub mod settings_schema;
 pub mod sign_in;
 pub mod sockets;
+pub mod source_ids;
 pub mod tail;
 pub mod wanted_titles;
 pub use bookclerk_plugin_abi_sql::sql_desugar;
