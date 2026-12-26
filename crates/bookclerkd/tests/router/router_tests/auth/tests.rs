@@ -935,8 +935,11 @@ async fn me_says_whether_the_library_has_storage() {
     };
     let token = "op-token-storage-facts";
     let (state, app, library) = phase2_harness(token).await;
-    let files_dir = state.config.read().await.paths().files_dir.clone();
-    let here = load_or_create_node_identity(&files_dir).unwrap().node_id;
+    let files = tempfile::tempdir().unwrap();
+    state.config.write().await.paths = Some(bookclerk_config::Paths::from_files_dir(
+        files.path().to_path_buf(),
+    ));
+    let here = load_or_create_node_identity(files.path()).unwrap().node_id;
     let bearer = format!("Bearer {token}");
     let member = portal_cookie_for(&library, "test", "member-ext").await;
     let operator = ConfigActor::Operator { id: "test".into() };

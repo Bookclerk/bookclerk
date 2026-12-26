@@ -169,10 +169,11 @@ function checkCondition(raw: unknown): Condition {
  *
  * @param params - `MediaDownloadParams` as received.
  * @returns The request.
- * @throws {DownloadFailure} When `urls` is not 1 to `MAX_URLS` strings, a range
- *   is not of whole numbers within `maxBytes` or comes with conditions, `media` is not `"image"` or `"audio"`, or `maxBytes` is not a whole
- *   number from 1 to that media's cap (`MAX_IMAGE_BYTES` or
- *   `MAX_AUDIO_BYTES`).
+ * @throws {DownloadFailure} When `urls` is not 1 to `MAX_URLS` strings,
+ *   `media` is not `"image"` or `"audio"`, `maxBytes` is not a whole number
+ *   from 1 to that media's cap (`MAX_IMAGE_BYTES` or `MAX_AUDIO_BYTES`), or
+ *   a range is not of whole numbers within `maxBytes` or comes with
+ *   conditions.
  */
 export function checkParams(params: unknown): DownloadRequest {
   const p = (params ?? {}) as {

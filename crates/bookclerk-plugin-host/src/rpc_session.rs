@@ -1981,8 +1981,7 @@ impl PluginSession {
     /// Downloads wait on servers, not on each other: a store's sample is
     /// read while it is still arriving, and the end of its file is fetched
     /// before the front has arrived, so one download must never hold back
-    /// the next. The caller bounds how many it starts
-    /// ([`Self::picture_lane`]).
+    /// the next. The caller bounds how many it starts.
     ///
     /// `call` runs on the vat thread; its output crosses back to the caller's
     /// runtime.

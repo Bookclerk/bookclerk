@@ -702,8 +702,10 @@ enum Arrival {
 /// own: nearer ones arrive sooner by waiting.
 const AHEAD_BYTES: u64 = 512 * 1024;
 
-/// Least bytes fetched ahead at a time, where the body holds as many: the
-/// index at the end of an MP4 is read whole in one request.
+/// Bytes fetched ahead at a time, or the rest of the body when it is
+/// shorter: the index at the end of an MP4 is read whole in one request. A
+/// longer read waits for the download, so that with [`AHEAD_FETCHES`] what
+/// the host holds beside it stays small.
 const AHEAD_FETCH_BYTES: u64 = 1024 * 1024;
 
 /// Most ranges fetched ahead for one body. The worker that asks for them
@@ -721,8 +723,36 @@ struct Ahead {
     size: u64,
     /// Fetches one range.
     fetch: FetchAhead,
-    /// The ranges fetched, each with its offset, and how many were asked for.
-    fetched: tokio::sync::Mutex<(Vec<(u64, Vec<u8>)>, usize)>,
+    /// What was fetched so far; held while one range is on its way, so the
+    /// next read may find its bytes in it.
+    fetched: tokio::sync::Mutex<Fetched>,
+}
+
+/// The ranges an [`Ahead`] has fetched.
+#[derive(Default)]
+struct Fetched {
+    /// Each range that arrived.
+    ranges: Vec<FetchedRange>,
+    /// How many ranges were asked for, those that failed included.
+    asked: usize,
+}
+
+/// One range fetched ahead.
+struct FetchedRange {
+    /// Offset of its first byte in the body.
+    start: u64,
+    /// Its bytes.
+    bytes: Vec<u8>,
+}
+
+impl FetchedRange {
+    /// The bytes of `offset..end`, or `None` when the range does not hold
+    /// them all.
+    fn read(&self, offset: u64, end: u64) -> Option<Vec<u8>> {
+        let from = usize::try_from(offset.checked_sub(self.start)?).ok()?;
+        let to = usize::try_from(end.checked_sub(self.start)?).ok()?;
+        self.bytes.get(from..to).map(<[u8]>::to_vec)
+    }
 }
 
 impl Ahead {
@@ -735,27 +765,27 @@ impl Ahead {
     /// download itself.
     async fn read(&self, offset: u64, end: u64) -> Option<Vec<u8>> {
         let mut fetched = self.fetched.lock().await;
-        let within = |(start, bytes): &(u64, Vec<u8>)| {
-            let from = usize::try_from(offset.checked_sub(*start)?).ok()?;
-            let to = usize::try_from(end.checked_sub(*start)?).ok()?;
-            bytes.get(from..to).map(<[u8]>::to_vec)
-        };
-        if let Some(bytes) = fetched.0.iter().find_map(within) {
+        let held = fetched.ranges.iter().find_map(|r| r.read(offset, end));
+        if let Some(bytes) = held {
             return Some(bytes);
         }
-        if end > self.size || fetched.1 >= AHEAD_FETCHES {
+        let wanted = end.checked_sub(offset)?;
+        if wanted > AHEAD_FETCH_BYTES || end > self.size || fetched.asked >= AHEAD_FETCHES {
             return None;
         }
-        fetched.1 += 1;
-        let len = AHEAD_FETCH_BYTES.max(end - offset).min(self.size - offset);
+        fetched.asked += 1;
+        let len = AHEAD_FETCH_BYTES.min(self.size - offset);
         let bytes = (self.fetch)(ByteSpan { offset, len }).await?;
         if u64::try_from(bytes.len()).ok() != Some(len) {
             return None;
         }
-        let range = (offset, bytes);
-        let wanted = within(&range);
-        fetched.0.push(range);
-        wanted
+        let range = FetchedRange {
+            start: offset,
+            bytes,
+        };
+        let bytes = range.read(offset, end);
+        fetched.ranges.push(range);
+        bytes
     }
 }
 

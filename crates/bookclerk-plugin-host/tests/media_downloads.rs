@@ -151,7 +151,9 @@ async fn a_download_never_waits_for_another() {
     let hanging: Vec<_> = (0..2)
         .map(|_| {
             let session = std::sync::Arc::clone(&session);
-            tokio::spawn(async move { download(&session, "https://a.example/hang").await })
+            bookclerk_config::task::spawn(async move {
+                download(&session, "https://a.example/hang").await
+            })
         })
         .collect();
     tokio::time::sleep(Duration::from_millis(300)).await;
