@@ -8,10 +8,12 @@ import {
   BLOCK_MS,
   CODE_TTL_MS,
   MAX_CODES,
+  MAX_LINKS,
+  RESERVE_MS,
   UNUSED_MS,
   type Routing,
 } from "./routing.ts";
-import { emptyRouting, ID } from "./test-support/bot.ts";
+import { emptyRouting, ID, link } from "./test-support/bot.ts";
 
 /** The clock. */
 let now = 0;
@@ -66,16 +68,16 @@ describe("Routing", () => {
   });
 
   it("lists a person's default library first", async () => {
-    await routing.link(ID.user, "a");
+    await link(routing, ID.user, "a");
     now += 1;
-    await routing.link(ID.user, "b");
-    await routing.link(ID.user, "missing");
+    await link(routing, ID.user, "b");
+    await link(routing, ID.user, "missing");
     const ids = async (): Promise<string[]> =>
       (await routing.librariesOf(ID.user)).map((row) => row.id);
     assert.deepEqual(await ids(), ["a", "b"]);
     await routing.choose(ID.user, "b");
     assert.deepEqual(await ids(), ["b", "a"]);
-    await routing.link(ID.user, "b");
+    await link(routing, ID.user, "b");
     assert.deepEqual(await ids(), ["b", "a"]);
     await routing.unlink(ID.user, "b");
     assert.deepEqual(await ids(), ["a"]);
@@ -100,8 +102,41 @@ describe("Routing", () => {
     assert.equal(await routing.pairing(ID.guild), undefined);
   });
 
+  it("holds a place while the library decides, within the limit", async () => {
+    for (let i = 1; i < MAX_LINKS; i++) {
+      await routing.addLibrary(`l${String(i)}`, { name: "L", secretHash: "h" });
+      await link(routing, ID.user, `l${String(i)}`);
+    }
+    assert.equal(await routing.reserveLink(ID.user, "missing"), false);
+    assert.equal(await routing.reserveLink(ID.user, "a"), true);
+    // The waiting link counts, and can be asked for again.
+    assert.equal(await routing.reserveLink(ID.user, "b"), false);
+    assert.equal(await routing.reserveLink(ID.user, "a"), true);
+    assert.equal((await routing.librariesOf(ID.user)).length, MAX_LINKS - 1);
+    now += RESERVE_MS;
+    assert.equal(await routing.reserveLink(ID.user, "b"), true);
+    assert.equal(await routing.link(ID.user, "a"), false);
+    assert.equal(await routing.link(ID.user, "b"), true);
+    // One that is linked stays linked while it is asked for again.
+    assert.equal(await routing.reserveLink(ID.user, "b"), true);
+    now += RESERVE_MS;
+    await routing.purge();
+    assert.ok((await routing.librariesOf(ID.user)).some((one) => one.id === "b"));
+  });
+
+  it("forgets a link that still waits", async () => {
+    await routing.reserveLink(ID.user, "a");
+    assert.deepEqual(await routing.forget(ID.user), ["a"]);
+    assert.equal(await routing.link(ID.user, "a"), false);
+    assert.deepEqual(await routing.librariesOf(ID.user), []);
+    await routing.reserveLink(ID.user, "a");
+    now += RESERVE_MS;
+    await routing.purge();
+    assert.deepEqual(await routing.forget(ID.user), []);
+  });
+
   it("deletes everything that belongs to a library with it", async () => {
-    await routing.link(ID.user, "a");
+    await link(routing, ID.user, "a");
     await routing.pair(ID.guild, "a", "c1");
     await routing.addCode("a", "patron", "h");
     await routing.removeLibrary("a");

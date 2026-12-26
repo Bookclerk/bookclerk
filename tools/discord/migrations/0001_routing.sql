@@ -28,6 +28,10 @@ CREATE TABLE links (
   -- When it was last made the default, Unix ms; 0 if never. The default is
   -- the latest of these, then the oldest link.
   chosen_at INTEGER NOT NULL DEFAULT 0,
+  -- Until when the link waits for the library to agree, Unix ms; 0 once it
+  -- did. A waiting link holds a place, so the limit counts it and /forget
+  -- deletes it, but nothing is sent to the library because of it.
+  waits_until INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (user_id, library_id)
 ) STRICT;
 

@@ -13,6 +13,12 @@ export const MAX_CODES = 100;
 /** Most libraries one person may link. */
 export const MAX_LINKS = 10;
 
+/**
+ * How long a link holds its place while the library decides, in
+ * milliseconds; longer than the library has to answer.
+ */
+export const RESERVE_MS = 60 * 1000;
+
 /** How long posting to a channel pauses after Discord refused it. */
 export const BLOCK_MS = 60 * 60 * 1000;
 
@@ -159,11 +165,15 @@ export class Routing {
     return results.map((row) => row.id);
   }
 
-  /** Deletes codes that have run out and registrations nobody ever used. */
+  /**
+   * Deletes codes and waiting links that have run out, and registrations
+   * nobody ever used.
+   */
   async purge(): Promise<void> {
     const now = this.#now();
     await this.#db.batch([
       this.#db.prepare("DELETE FROM codes WHERE expires_at <= ?").bind(now),
+      this.#db.prepare("DELETE FROM links WHERE waits_until BETWEEN 1 AND ?").bind(now),
       this.#db
         .prepare("DELETE FROM libraries WHERE seen_at IS NULL AND created_at < ?")
         .bind(now - UNUSED_MS),
@@ -242,7 +252,8 @@ export class Routing {
     const { results } = await this.#db
       .prepare(
         `SELECT l.id, l.name FROM links k JOIN libraries l ON l.id = k.library_id
-         WHERE k.user_id = ? ORDER BY k.chosen_at DESC, k.linked_at, l.id`,
+         WHERE k.user_id = ? AND k.waits_until = 0
+         ORDER BY k.chosen_at DESC, k.linked_at, l.id`,
       )
       .bind(user)
       .all<LibraryRow>();
@@ -250,20 +261,52 @@ export class Routing {
   }
 
   /**
-   * Links a person to a library. Linking again changes nothing.
+   * Holds a place for a link until the library agrees, for
+   * {@link RESERVE_MS}. A link that is there already stays as it is.
    *
    * @param user - Discord user id.
    * @param library - Library id.
+   * @returns False when the person has {@link MAX_LINKS} other libraries,
+   *   waiting ones included, or the library is unknown.
    */
-  async link(user: string, library: string): Promise<void> {
-    await this.#db
-      .prepare(
-        `INSERT INTO links (user_id, library_id, linked_at)
-         SELECT ?1, id, ?3 FROM libraries WHERE id = ?2
-         ON CONFLICT DO NOTHING`,
-      )
-      .bind(user, library, this.#now())
+  async reserveLink(user: string, library: string): Promise<boolean> {
+    const now = this.#now();
+    const [, , held] = await this.#db.batch([
+      this.#db
+        .prepare("DELETE FROM links WHERE user_id = ? AND waits_until BETWEEN 1 AND ?")
+        .bind(user, now),
+      this.#db
+        .prepare(
+          `INSERT INTO links (user_id, library_id, linked_at, waits_until)
+           SELECT ?1, id, ?3, ?4 FROM libraries
+           WHERE id = ?2 AND (SELECT COUNT(*) FROM links WHERE user_id = ?1) < ?5
+           ON CONFLICT (user_id, library_id) DO NOTHING`,
+        )
+        .bind(user, library, now, now + RESERVE_MS, MAX_LINKS),
+      // Asked again while it waits, it waits for the newer answer.
+      this.#db
+        .prepare(
+          `UPDATE links SET waits_until = iif(waits_until = 0, 0, ?3)
+           WHERE user_id = ?1 AND library_id = ?2`,
+        )
+        .bind(user, library, now + RESERVE_MS),
+    ]);
+    return held?.meta.changes === 1;
+  }
+
+  /**
+   * Completes a link that {@link reserveLink} holds a place for.
+   *
+   * @param user - Discord user id.
+   * @param library - Library id.
+   * @returns False when the link was ended while the library decided.
+   */
+  async link(user: string, library: string): Promise<boolean> {
+    const { meta } = await this.#db
+      .prepare("UPDATE links SET waits_until = 0 WHERE user_id = ? AND library_id = ?")
+      .bind(user, library)
       .run();
+    return meta.changes === 1;
   }
 
   /**
@@ -293,10 +336,11 @@ export class Routing {
   }
 
   /**
-   * Deletes everything kept about a person.
+   * Deletes everything kept about a person, also links that still wait for
+   * their library.
    *
    * @param user - Discord user id.
-   * @returns The libraries they were linked to.
+   * @returns The libraries they were linked to or about to be.
    */
   async forget(user: string): Promise<string[]> {
     const { results } = await this.#db

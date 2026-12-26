@@ -20,6 +20,7 @@ import {
   FakeLibrary,
   ID,
   interact,
+  link,
   SHUT,
   sign,
   testEnv,
@@ -72,7 +73,7 @@ function sent(): Promise<DiscordCall> {
  */
 async function linked(name?: string): Promise<FakeLibrary> {
   const library = await (await FakeLibrary.register(name)).connect();
-  await routing.link(ID.user, library.id);
+  await link(routing, ID.user, library.id);
   return library;
 }
 
@@ -284,11 +285,38 @@ describe("linking", () => {
     const library = await (await FakeLibrary.register()).connect();
     for (let i = 0; i < MAX_LINKS; i++) {
       await routing.addLibrary(`l${String(i)}`, { name: "L", secretHash: "h" });
-      await routing.link(ID.user, `l${String(i)}`);
+      await link(routing, ID.user, `l${String(i)}`);
     }
     const button = await typeCode(library, "link");
     const pressed = await interact(3, { custom_id: button });
     assert.equal(pressed.data?.content, TEXT.tooManyLibraries);
+  });
+
+  it("links nobody who asked to be forgotten before the library agreed", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    await interact(3, { custom_id: await typeCode(library, "link") });
+    const ask = await library.next();
+    assert.equal(ask["type"], "ask");
+    assert.equal((await type("forget")).data?.content, TEXT.forgotten);
+    assert.deepEqual(await library.next(), { type: "unlinked", user: ID.user });
+    library.send({ type: "answer", nonce: ask["nonce"], answer: { kind: "done" } });
+    assert.equal((await sent()).body.content, TEXT.cancelled);
+    assert.deepEqual(await library.next(), { type: "unlinked", user: ID.user });
+    assert.deepEqual(await routing.librariesOf(ID.user), []);
+  });
+
+  it("does not link by an answer past its time, also before the alarm ran", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    await interact(3, { custom_id: await typeCode(library, "link") });
+    const ask = await library.next();
+    await runInDurableObject(bindings.LIBRARIES.getByName(library.id), async (_object, state) => {
+      const waiting = await state.storage.list<{ until: number }>({ prefix: "waiting:" });
+      for (const [key, one] of waiting) await state.storage.put(key, { ...one, until: 0 });
+    });
+    library.send({ type: "answer", nonce: ask["nonce"], answer: { kind: "done" } });
+    assert.deepEqual(await library.next(), { type: "late", nonce: ask["nonce"] });
+    assert.equal((await sent()).body.content, TEXT.silent);
+    assert.deepEqual(await routing.librariesOf(ID.user), []);
   });
 
   it("lists, chooses and ends links, and tells the library", async () => {
@@ -311,7 +339,7 @@ describe("linking", () => {
 
   it("keeps an unlink for a library that is offline", async () => {
     const library = await FakeLibrary.register();
-    await routing.link(ID.user, library.id);
+    await link(routing, ID.user, library.id);
     await type("unlink");
     await library.connect();
     assert.deepEqual(await library.next(), { type: "unlinked", user: ID.user });
@@ -437,7 +465,7 @@ describe("asking a library", () => {
     await vi.waitFor(() => assert.equal(nodes[0]?.closed?.reason, "too many connections"));
     assert.equal(nodes[1]?.closed, undefined);
     // The newest one is asked.
-    await routing.link(ID.user, library.id);
+    await link(routing, ID.user, library.id);
     await type("recommend");
     await nodes.at(-1)?.answer({ kind: "books", books: [], more: 0 });
     await sent();
@@ -518,7 +546,7 @@ describe("a paired server", () => {
       id: "u",
       reason: "not_paired",
     });
-    await routing.link(ID.user, library.id);
+    await link(routing, ID.user, library.id);
     await library.request({ type: "unlink", id: "k", user: ID.user });
     assert.deepEqual(await routing.librariesOf(ID.user), []);
   });

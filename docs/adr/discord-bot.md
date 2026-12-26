@@ -72,7 +72,7 @@ learn it, and posting it in a server must be the patron's own choice.
 9. **Little is kept, nothing is logged.** The database holds ids, library
    names and code hashes. Searches, books and messages pass through and are
    never stored or logged. `/unlink` ends a link, `/forget` deletes a
-   person's rows, a library can delete itself, and one that has not
+   person's rows, also a link whose library has not agreed yet, a library can delete itself, and one that has not
    connected for 180 days is deleted. A registration that never connects is
    deleted after a day.
 10. **Sharing is opt-in, enforced by the host.** Recently added books name

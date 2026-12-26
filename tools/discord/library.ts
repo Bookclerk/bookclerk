@@ -249,6 +249,13 @@ export class LibrarySocket extends DurableObject<Env> {
           reply(socket, { type: "late", nonce: frame.nonce });
           return;
         }
+        // The alarm may be behind, and the deadline holds without it.
+        if (waiting.until <= Date.now()) {
+          reply(socket, { type: "late", nonce: frame.nonce });
+          await editAnswer(waiting.application, waiting.token, message(TEXT.silent));
+          await this.#rearm();
+          return;
+        }
         await this.#settle(id, waiting, frame.answer);
         await this.#rearm();
         return;
@@ -316,15 +323,17 @@ export class LibrarySocket extends DurableObject<Env> {
           : refusedMessage("failed");
       case "link":
         if (answer.kind !== "done") return refusedMessage("failed");
-        await routing.link(user, id);
-        return linkedMessage("patron", name);
+        if (await routing.link(user, id)) return linkedMessage("patron", name);
+        // They ended it while the library decided: it must not think it holds.
+        await this.tell(id, { type: "unlinked", user });
+        return message(TEXT.cancelled);
       case "pair": {
         if (answer.kind !== "done" || waiting.channel === undefined)
           return refusedMessage("failed");
         if (await routing.pair(question.guild, id, waiting.channel))
           return linkedMessage("server", name);
         // Another library got there first: the library must not think it won.
-        this.#send({ type: "unpaired", guild: question.guild });
+        await this.tell(id, { type: "unpaired", guild: question.guild });
         return message(TEXT.alreadyPaired);
       }
     }

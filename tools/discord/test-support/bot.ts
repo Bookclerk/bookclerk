@@ -364,6 +364,18 @@ export class FakeLibrary {
 }
 
 /**
+ * Links a person to a library that agreed.
+ *
+ * @param routing - The routing database.
+ * @param user - Discord user id.
+ * @param library - Library id.
+ */
+export async function link(routing: Routing, user: string, library: string): Promise<void> {
+  await routing.reserveLink(user, library);
+  await routing.link(user, library);
+}
+
+/**
  * Registers a code for a library and types it in Discord, up to the
  * confirmation.
  *

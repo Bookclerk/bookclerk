@@ -16,7 +16,7 @@ import {
   TEXT,
   type Message,
 } from "./render.ts";
-import { MAX_LINKS, type LibraryRow, type Routing } from "./routing.ts";
+import { type LibraryRow, type Routing } from "./routing.ts";
 
 /** Discord's interaction response types this bot uses. */
 const RESPONSE = {
@@ -206,12 +206,14 @@ async function confirm(
     if (current !== undefined && current !== code.library) return replace(TEXT.alreadyPaired);
     question = { kind: "pair", code: codeHash, guild };
   } else {
-    const linked = await routing.librariesOf(origin.user.id);
-    if (linked.length >= MAX_LINKS) return replace(TEXT.tooManyLibraries);
     question = { kind: "link", code: codeHash, name: origin.user.name };
   }
   // An offline library could not answer, so its code is not used up.
   if (!(await objectOf(context.env, code.library).connected())) return replace(TEXT.offline);
+  // The place is held now, so the library's answer cannot pass the limit or
+  // undo a `/forget` that comes first.
+  if (kind === "patron" && !(await routing.reserveLink(origin.user.id, code.library)))
+    return replace(TEXT.tooManyLibraries);
   const library = await routing.takeCode(codeHash, kind);
   if (library === undefined) return replace(TEXT.badCode);
   context.later(ask(context, origin, library, question));
