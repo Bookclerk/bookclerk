@@ -115,6 +115,8 @@ export interface BookHeroProps {
   names: WorkEntities | null;
   /** The score of everyone together. */
   rating: CombinedRating;
+  /** Whether the stores have answered, so no score means there is none. */
+  ratingsRead: boolean;
   /** The patron's own state, when they can keep one. */
   own: OwnState | null;
   /** What the patron can listen to. */
@@ -212,6 +214,8 @@ export function BookHero(props: BookHeroProps) {
                 <Badge className="bg-teal/15 text-teal-text">On your wishlist</Badge>
               ) : null}
             </div>
+            {/* The line keeps its place while the scores are read, so they never
+                push the buttons below from under a press. */}
             {rating.overall !== null ? (
               <a
                 href="#ratings"
@@ -221,13 +225,15 @@ export function BookHero(props: BookHeroProps) {
                   ratings?.scrollIntoView({ block: "start" });
                   ratings?.focus({ preventScroll: true });
                 })}
-                className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-md hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal"
+                className="flex w-fit max-w-full items-center gap-x-2.5 rounded-md hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal"
               >
                 <StarRating value={rating.overall} starClassName="h-5 w-5" />
                 <span className="font-semibold tabular-nums">{rating.overall.toFixed(1)}</span>
-                {counts ? <span className="text-ink/80">{counts}</span> : null}
+                {counts ? <span className="min-w-0 truncate text-ink/80">{counts}</span> : null}
               </a>
-            ) : null}
+            ) : (
+              <p className="min-h-6 text-ink/70">{props.ratingsRead ? "No ratings yet" : null}</p>
+            )}
             {wishers.length > 0 ? (
               <div className="flex flex-wrap items-center gap-2.5 text-ink/80">
                 <WisherAvatars
@@ -242,7 +248,6 @@ export function BookHero(props: BookHeroProps) {
               </div>
             ) : null}
             {reason ? <p className="text-ink/80">{reason}</p> : null}
-            {manifest ? <Progress manifest={manifest} /> : null}
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
               {props.playable && work ? (
                 <>
@@ -277,19 +282,6 @@ export function BookHero(props: BookHeroProps) {
                   Remove from wishlist
                 </Button>
               ) : null}
-              <SampleButton
-                sampleKey={detailIdentityKey(detail)}
-                editionId={detail.library_edition_id}
-                query={{
-                  title: detail.title,
-                  authors: detail.authors,
-                  asin: detail.asin,
-                  isbn: detail.isbn,
-                  store_editions: detail.store_editions ?? [],
-                }}
-                coverPath={detail.cover_path}
-                offer={props.sampleOffer}
-              />
               {own ? (
                 <>
                   <Button
@@ -314,7 +306,22 @@ export function BookHero(props: BookHeroProps) {
                   </Button>
                 </>
               ) : null}
+              {/* Last, since it only shows once a sample was found. */}
+              <SampleButton
+                sampleKey={detailIdentityKey(detail)}
+                editionId={detail.library_edition_id}
+                query={{
+                  title: detail.title,
+                  authors: detail.authors,
+                  asin: detail.asin,
+                  isbn: detail.isbn,
+                  store_editions: detail.store_editions ?? [],
+                }}
+                coverPath={detail.cover_path}
+                offer={props.sampleOffer}
+              />
             </div>
+            {manifest ? <Progress manifest={manifest} /> : null}
             {own && shelfOpen ? <BookShelfPanel id={shelfId} own={own} /> : null}
             <BranchRequestButtons through={detail.available_through} />
             {detail.error_message ? (

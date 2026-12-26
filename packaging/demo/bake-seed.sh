@@ -5,7 +5,8 @@
 # network access, with BOOKCLERK_FILES_DIR pointing at an empty template dir.
 #
 #   1. bookclerk-demo-seed adds Sam, his books, wishlist and offline branch,
-#      and approves and deploys the storefronts. It also
+#      what he and the visitor have listened to, and approves and deploys
+#      the storefronts. It also
 #      adds the visitor's Owner account (public password, no ticket or
 #      session). bookclerk-demo-seed --fill-pages then asks the storefronts
 #      for the biographies, pictures and first books of those books'
@@ -29,7 +30,8 @@
 #      the visitor waits. The cache is keyed by image URL, not by the
 #      signing key step 4 deletes, so the entries stay valid.
 #   4. bookclerk-demo-seed --bake-finish strips this install's own state:
-#      the library secret fingerprint, leases and heartbeats in the library
+#      the library secret fingerprint, leases, heartbeats and delivery
+#      timings in the library
 #      (refusing a library that holds any sealed secret or session), and
 #      master.key, the covers URL key, plugin sessions and logs on disk.
 #   5. The model's files move out of the template into

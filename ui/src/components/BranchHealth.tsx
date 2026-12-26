@@ -47,18 +47,26 @@ function Meter({ label, text, fill, mark, over, stale }: BranchMeter & { stale: 
 /**
  * Whether a branch answers and takes work, with a dot to find it by.
  *
- * @param props - The branch's node.
+ * @param props - `live` is whether it answers, `heard` when it last did, if
+ *   known, and `resting` whether it takes no new work.
  */
-export function LiveState({ node }: { node: ConfigNodeView }) {
-  const resting = node.live && !node.runtime.schedulable;
+export function LiveState({
+  live,
+  heard,
+  resting = false,
+}: {
+  live: boolean;
+  heard: string | null | undefined;
+  resting?: boolean;
+}) {
   return (
     <span className="inline-flex items-center gap-2 text-ink">
       <span
-        className={cn("h-2.5 w-2.5 rounded-full", node.live && !resting ? "bg-teal" : "bg-brick")}
+        className={cn("h-2.5 w-2.5 rounded-full", live && !resting ? "bg-teal" : "bg-brick")}
         aria-hidden
       />
-      {!node.live
-        ? `Offline${node.status ? `, last heard from ${age(node.status.heartbeat_at)}` : ""}`
+      {!live
+        ? `Offline${heard ? `, last heard from ${age(heard)}` : ""}`
         : resting
           ? "Takes no new work"
           : "Live"}

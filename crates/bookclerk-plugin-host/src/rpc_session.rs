@@ -218,7 +218,8 @@ enum Work {
         /// Typed call; replies through the sender it captured.
         call: MetadataCall,
     },
-    /// One typed `covers` method on the opened primary entrypoints.
+    /// One typed `mediaDownload` method. Its open takes its turn in the
+    /// queue; the download then runs beside it.
     MediaDownload {
         /// Typed call; replies through the sender it captured.
         call: CoversCall,
@@ -418,7 +419,7 @@ impl Work {
             Work::Storefront { .. } => "storefront",
             Work::StorefrontDetached { .. } => "storefront_detached",
             Work::Metadata { .. } => "metadata",
-            Work::MediaDownload { .. } => "media_download",
+            Work::MediaDownload { .. } => MEDIA_DOWNLOAD_LABEL,
             Work::MetadataFiles { .. } => "metadata_files",
             Work::Notifier { .. } => "notifier",
             Work::Ai { .. } => "ai",
@@ -929,6 +930,8 @@ pub struct PluginSession {
     admission: Arc<VatAdmission>,
     /// Lanes of [`Self::storefront_lookup`].
     lookups: LookupLanes,
+    /// Lanes of the calls that hold a batch of pictures in memory.
+    picture_lanes: Arc<tokio::sync::Semaphore>,
     /// Provenance-qualified PluginKey (canonical text).
     id: String,
     /// Manifest display alias (`plugin.toml` `id`).
@@ -1389,6 +1392,7 @@ impl PluginSession {
             spawn_config,
             authority_fence,
             lookups: LookupLanes::default(),
+            picture_lanes: Arc::new(tokio::sync::Semaphore::new(PICTURE_DOWNLOAD_LANES)),
             #[cfg(windows)]
             package_sid,
         })
@@ -1972,15 +1976,21 @@ impl PluginSession {
             .await
     }
 
-    /// One typed `covers` method on the opened primary entrypoints.
+    /// One typed `mediaDownload` method, beside the session's queue.
+    ///
+    /// Downloads wait on servers, not on each other: a store's sample is
+    /// read while it is still arriving, and the end of its file is fetched
+    /// before the front has arrived, so one download must never hold back
+    /// the next. The caller bounds how many it starts
+    /// ([`Self::picture_lane`]).
     ///
     /// `call` runs on the vat thread; its output crosses back to the caller's
     /// runtime.
     ///
     /// # Errors
     ///
-    /// Returns a plugin error when the guest did not export `covers` or the
-    /// method fails.
+    /// Returns a plugin error when the guest did not export `mediaDownload`
+    /// or the method fails.
     pub async fn media_download<T, F, Fut>(&self, call: F) -> Result<T>
     where
         T: Send + 'static,
@@ -1988,8 +1998,29 @@ impl PluginSession {
         Fut: std::future::Future<Output = std::result::Result<T, bookclerk_plugin_sdk::PluginError>>
             + 'static,
     {
-        self.entrypoint_call(call, |call| Work::MediaDownload { call })
+        self.fence_check()?;
+        let admission = self
+            .admission
+            .admit(Ingress::Loop, &self.authority_fence)
+            .await?;
+        self.send_admitted(&self.beside_tx, admission, |reply| {
+            BesideWork::MediaDownload(erase_entrypoint_call(call, reply))
+        })
+        .await
+    }
+
+    /// Waits for one of the session's [`PICTURE_DOWNLOAD_LANES`]. Hold the
+    /// permit inside the download, so that a caller who leaves does not free
+    /// the lane while the guest still sends pictures.
+    ///
+    /// # Errors
+    ///
+    /// Returns `unavailable` when the session has ended.
+    pub(crate) async fn picture_lane(&self) -> Result<tokio::sync::OwnedSemaphorePermit> {
+        Arc::clone(&self.picture_lanes)
+            .acquire_owned()
             .await
+            .map_err(|_| PluginError::unavailable("the plugin session has ended"))
     }
 
     /// One typed `metadataFiles` method on the opened primary entrypoints.
@@ -3802,6 +3833,12 @@ const PRICE_LOOKUP_LANES: usize = 3;
 /// sixteen requests from a node.
 const TITLE_LOOKUP_LANES: usize = 4;
 
+/// Batches of pictures one session downloads at once. The host holds a
+/// batch's bodies in memory until the batch ends, so more lanes would cost
+/// memory on a small server; audio is handed on as it arrives, or read a
+/// bounded range at a time, and takes no lane.
+const PICTURE_DOWNLOAD_LANES: usize = 4;
+
 /// The lanes of a session's catalog lookups. Each kind has its own, so a
 /// title's detail never waits behind a batch of prices. A lane is free again
 /// once the guest's call has ended.
@@ -3835,12 +3872,19 @@ impl LookupLanes {
 /// `method` on the span of a storefront call run beside the loop.
 const STOREFRONT_BESIDE_LABEL: &str = "storefront_beside_queue";
 
+/// `method` on the span of a `mediaDownload` call, whether or not the guest
+/// had to be opened for it.
+const MEDIA_DOWNLOAD_LABEL: &str = "media_download";
+
 /// One call the vat runs beside its loop on the entrypoints already open.
 enum BesideWork {
     /// A webhook request the guest answers itself.
     Webhook(WebhookAsk),
     /// One typed `storefront` method; replies through the sender it captured.
     Storefront(ContentSourceCall),
+    /// One typed `mediaDownload` method; replies through the sender it
+    /// captured.
+    MediaDownload(CoversCall),
 }
 
 impl BesideWork {
@@ -3849,6 +3893,7 @@ impl BesideWork {
         match self {
             Self::Webhook(_) => WEBHOOK_ANSWER_LABEL,
             Self::Storefront(_) => STOREFRONT_BESIDE_LABEL,
+            Self::MediaDownload(_) => MEDIA_DOWNLOAD_LABEL,
         }
     }
 
@@ -3857,6 +3902,7 @@ impl BesideWork {
         match self {
             Self::Webhook(ask) => Work::WebhookAnswer { ask },
             Self::Storefront(call) => Work::StorefrontDetached { call },
+            Self::MediaDownload(call) => Work::MediaDownload { call },
         }
     }
 }
@@ -3873,6 +3919,8 @@ struct OpenedStubs {
     webhook_handler: Option<bookclerk_plugin_abi::WebhookHandlerClient>,
     /// The guest's storefront; `None` when it exports none.
     storefront: Option<bookclerk_plugin_abi::ContentSourceClient>,
+    /// The guest's media downloader; `None` when it exports none.
+    media_download: Option<bookclerk_plugin_abi::MediaDownloaderClient>,
     /// Host variables the open carried.
     host_env: bookclerk_plugin_abi::HostValues,
     /// Host files the open carried.
@@ -3885,6 +3933,7 @@ impl BesideStubs {
         *self.0.borrow_mut() = Some(OpenedStubs {
             webhook_handler: entrypoints.webhook_handler.clone(),
             storefront: entrypoints.storefront.clone(),
+            media_download: entrypoints.media_download.clone(),
             host_env: values.host_env.clone(),
             host_files: values.host_files.clone(),
         });
@@ -5091,31 +5140,44 @@ fn dispatch_beside_call(
             Arc::clone(session_cancel),
             call_span,
         ),
-        BesideWork::Storefront(call) => {
-            spawn_storefront_call(opened.storefront.as_ref(), call, held, call_span);
-        }
+        BesideWork::Storefront(call) => spawn_entrypoint_call(
+            opened
+                .storefront
+                .map(|stub| Box::new(stub) as Box<dyn bookclerk_plugin_sdk::ContentSource>)
+                .ok_or_else(|| missing_entrypoint("storefront")),
+            call,
+            held,
+            call_span,
+        ),
+        BesideWork::MediaDownload(call) => spawn_entrypoint_call(
+            opened
+                .media_download
+                .map(|stub| Box::new(stub) as Box<dyn bookclerk_plugin_sdk::MediaDownloader>)
+                .ok_or_else(|| missing_entrypoint("mediaDownload")),
+            call,
+            held,
+            call_span,
+        ),
     }
 }
 
-/// Runs one storefront call on a task of its own on the vat, so the loop
+/// Runs one entrypoint call on a task of its own on the vat, so the loop
 /// moves on. A sibling exit fails it through the dropped connection; a
 /// teardown drops it with the vat.
 ///
 /// # Arguments
 ///
-/// * `storefront` - The guest's storefront; `None` when it exports none.
+/// * `stub` - The guest's entrypoint, or why the call can't have it.
 /// * `call` - The erased call.
 /// * `held` - Freed when the call ends (its admission and call scope).
 /// * `span` - The call's `plugin.call` span.
-fn spawn_storefront_call(
-    storefront: Option<&bookclerk_plugin_abi::ContentSourceClient>,
-    call: ContentSourceCall,
+fn spawn_entrypoint_call<S: ?Sized + 'static>(
+    stub: Result<Box<S>>,
+    call: EntrypointCall<S>,
     held: impl Sized + 'static,
     span: tracing::Span,
 ) {
-    let stub = storefront
-        .map(|stub| Box::new(stub.clone()) as Box<dyn bookclerk_plugin_sdk::ContentSource>)
-        .ok_or_else(|| host_err_to_abi(missing_entrypoint("storefront")));
+    let stub = stub.map_err(host_err_to_abi);
     bookclerk_config::task::spawn_local(tracing::Instrument::instrument(
         async move {
             let _held = held;
@@ -5886,16 +5948,9 @@ fn vat_thread(
                                         Box::new(stub) as Box<dyn bookclerk_plugin_sdk::ContentSource>
                                     })
                                     .ok_or_else(|| missing_entrypoint("storefront"))
-                            })
-                            .map_err(host_err_to_abi);
+                            });
                             let held = (admission.take(), in_flight.clone());
-                            bookclerk_config::task::spawn_local(tracing::Instrument::instrument(
-                                async move {
-                                    let _held = held;
-                                    call(opened).await;
-                                },
-                                call_span.clone(),
-                            ));
+                            spawn_entrypoint_call(opened, call, held, call_span.clone());
                         }
                         Work::Metadata { call } => {
                             let open = run_entrypoint_call(
@@ -5915,21 +5970,24 @@ fn vat_thread(
                                 .await;
                         }
                         Work::MediaDownload { call } => {
-                            let open = run_entrypoint_call(
-                                &call_span,
-                                &client,
-                                &account_id,
-                                &mut primary,
-                                "mediaDownload",
-                                |eps| {
-                                    eps.media_download.clone().map(|stub| {
+                            // Only the open waits for its turn, as above.
+                            let opened = with_session(
+                                &session_cancel,
+                                &mut child,
+                                &mut guest,
+                                primary_entrypoints(&client, &account_id, &mut primary, None),
+                            )
+                            .await
+                            .and_then(|eps| {
+                                eps.media_download
+                                    .clone()
+                                    .map(|stub| {
                                         Box::new(stub) as Box<dyn bookclerk_plugin_sdk::MediaDownloader>
                                     })
-                                },
-                                call,
-                            );
-                            let _ = with_session(&session_cancel, &mut child, &mut guest, open)
-                                .await;
+                                    .ok_or_else(|| missing_entrypoint("mediaDownload"))
+                            });
+                            let held = (admission.take(), in_flight.clone());
+                            spawn_entrypoint_call(opened, call, held, call_span.clone());
                         }
                         Work::MetadataFiles { call } => {
                             let open = run_entrypoint_call(

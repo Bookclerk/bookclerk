@@ -50,6 +50,7 @@ import {
 import { pathForView, takeQueuedDiscoverSearch } from "@/lib/routes";
 import { useLatest, useLoadOn } from "@/lib/hooks";
 import { pricesVisible } from "@/lib/pricesVisible";
+import { useServerCan } from "@/lib/serverCan";
 import { USUAL_SEARCH_DEFAULTS, type StoreSearchDefaults } from "@/lib/storeSearch";
 import {
   MIN_SEARCH_LENGTH,
@@ -114,6 +115,7 @@ export function DiscoverPage({
   /** What the viewer may do with a title the library holds. */
   library?: LibraryActions;
 }) {
+  const serverCan = useServerCan();
   const [shown, setShown] = useState<ShownFeed>(EMPTY_SHOWN_FEED);
   const feed: DiscoverFeed = shown.feed;
   // The shelf open in See all (`?shelf=` in the URL), or null for the rows.
@@ -524,7 +526,7 @@ export function DiscoverPage({
     onOpen: openTitle,
     onWishlist: (title) => void onWishlistTitle(title),
     onRemoveWishlist: (title) => void onRemoveWishlist(title),
-    onPlay: library?.canListen ? (title) => void onPlayHeld(title) : undefined,
+    onPlay: library?.canListen && serverCan.play ? (title) => void onPlayHeld(title) : undefined,
     busy,
   };
   const waiting =

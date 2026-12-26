@@ -81,6 +81,21 @@ describe("SamplePlayer", () => {
     expect(player.state).toMatchObject({ status: "error", error: SAMPLE_ERROR });
   });
 
+  it("says it is loading again while it waits for more audio", () => {
+    const { audio, player } = setup();
+    player.play(target);
+    audio.fire("playing");
+    audio.fire("waiting");
+    expect(player.state.status).toBe("loading");
+    audio.fire("playing");
+    expect(player.state.status).toBe("playing");
+    // A listener's pause is not a wait.
+    player.pause();
+    audio.fire("pause");
+    audio.fire("waiting");
+    expect(player.state.status).toBe("paused");
+  });
+
   it("forgets a failure heard to the end, and one the listener paused through", () => {
     const { audio, player } = setup();
     player.play(target);

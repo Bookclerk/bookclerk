@@ -1,6 +1,7 @@
 //! Operator and portal session authentication for the daemon HTTP API.
 
 use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,11 +14,11 @@ use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::{Extension, Json};
 use bookclerk_config::{register_secret, session_cookie_flags};
-use bookclerk_control_plane::AdminControl;
+use bookclerk_control_plane::{storage_reach, AdminControl, StorageReach};
 use bookclerk_integrations::{session_for_identity, session_for_identity_until};
 use bookclerk_library::{
     check_password, classify_session_client, hash_new_password, hash_token, user_prefs_key,
-    LibraryError, SessionClientInfo, UserRole, UserStatus, OPERATOR_PREFS_KEY,
+    LibraryError, LibraryStore, SessionClientInfo, UserRole, UserStatus, OPERATOR_PREFS_KEY,
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
@@ -327,6 +328,16 @@ pub struct AuthMeResponse {
     /// links of its own either. Always true for the operator.
     #[schema(example = true)]
     pub see_prices: bool,
+    /// Whether the library has a storage destination to acquire books to, on
+    /// any node. False says no book can be acquired here by anybody, so the
+    /// app offers it to nobody; `can_acquire` says whether this caller may.
+    #[schema(example = true)]
+    pub acquires_books: bool,
+    /// Whether this node has a storage destination, so it can hold books to
+    /// play. False says nothing plays from here, in the app or in a player
+    /// app.
+    #[schema(example = true)]
+    pub plays_books: bool,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -1133,6 +1144,44 @@ async fn sees_prices(state: &AppState, headers: &HeaderMap) -> bool {
     .await
 }
 
+/// Where the library keeps books, as the app needs to know it: whether to
+/// offer acquiring and playing at all.
+///
+/// A library that cannot say offers both, as it would have without asking:
+/// each request then answers for itself.
+///
+/// # Arguments
+///
+/// * `library` - The library.
+/// * `files_dir` - This install's files directory, which names this node.
+async fn storage_of(library: &LibraryStore, files_dir: Option<&Path>) -> StorageReach {
+    let unknown = StorageReach {
+        anywhere: true,
+        here: true,
+    };
+    let Some(files_dir) = files_dir else {
+        return unknown;
+    };
+    let node = match bookclerk_control_plane::load_or_create_node_identity(files_dir) {
+        Ok(identity) => identity.node_id,
+        Err(err) => {
+            tracing::warn!(error = %err, "no node identity to look storage up by");
+            return unknown;
+        }
+    };
+    match timeout(AUTH_DB_TIMEOUT, storage_reach(library, &node)).await {
+        Ok(Ok(reach)) => reach,
+        Ok(Err(err)) => {
+            tracing::warn!(error = %err, "could not read where books are stored");
+            unknown
+        }
+        Err(_) => {
+            tracing::warn!("reading where books are stored took too long");
+            unknown
+        }
+    }
+}
+
 /// Resolves the caller and returns `/me` JSON; unauthenticated callers get 401.
 #[utoipa::path(
     get,
@@ -1140,7 +1189,7 @@ async fn sees_prices(state: &AppState, headers: &HeaderMap) -> bool {
     security(("operatorToken" = []), ("operatorSession" = []), ("portalSession" = [])),
     responses(
         (status = 200, description = "Who the caller is (operator, portal user, or impersonation).", body = AuthMeResponse),
-        (status = 401, description = "Nobody is signed in: the same body with `authenticated` false, so the app can show the sign-in screen.", body = AuthMeResponse, example = json!({"authenticated": false, "default_view": "discover", "can_acquire": false, "elevated": false, "administers_nodes": false, "see_prices": false})),
+        (status = 401, description = "Nobody is signed in: the same body with `authenticated` false, so the app can show the sign-in screen.", body = AuthMeResponse, example = json!({"authenticated": false, "default_view": "discover", "can_acquire": false, "elevated": false, "administers_nodes": false, "see_prices": false, "acquires_books": false, "plays_books": false})),
         (status = 503, description = "The session, or the user it belongs to, could not be checked because the library did not answer in time. The response carries `Retry-After`; ask again rather than showing the sign-in screen.", body = crate::http_error::ErrorJson, headers(("Retry-After" = u64, description = "Seconds to wait before asking again.")), example = json!({"error": "session_check_unavailable", "message": "Your sign-in could not be checked yet. Try again in a moment.", "status": 503})),
     ),
 )]
@@ -1150,6 +1199,8 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
     if !auth.enabled {
         let library = state.library_snapshot().await;
         let default_view = default_view_for_subject(&library, OPERATOR_PREFS_KEY, None).await;
+        let storage =
+            storage_of(&library, crate::profile::files_dir(&state).await.as_deref()).await;
         return (
             StatusCode::OK,
             Json(AuthMeResponse {
@@ -1164,6 +1215,8 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
                 user: None,
                 second_factor: None,
                 see_prices: true,
+                acquires_books: storage.anywhere,
+                plays_books: storage.here,
             }),
         )
             .into_response();
@@ -1177,6 +1230,7 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
     };
     if let Some(op) = operator {
         let library = state.library_snapshot().await;
+        let storage = storage_of(&library, files_dir.as_deref()).await;
         // Impersonation: expose the target user's role/permissions/views so the
         // SPA matches a normal user session (stop banner uses `impersonating`).
         if let Some(target_id) = op.impersonating_user_id {
@@ -1211,6 +1265,8 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
                     },
                     second_factor: second_factor_for(&state, &library, Some(target_id)).await,
                     see_prices: sees_prices(&state, &headers).await,
+                    acquires_books: storage.anywhere,
+                    plays_books: storage.here,
                 }),
             )
                 .into_response();
@@ -1246,6 +1302,8 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
                 user,
                 second_factor: None,
                 see_prices: true,
+                acquires_books: storage.anywhere,
+                plays_books: storage.here,
             }),
         )
             .into_response();
@@ -1254,6 +1312,7 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
     if authorize_operator_bearer_only(&auth, &headers) {
         let library = state.library_snapshot().await;
         let default_view = default_view_for_subject(&library, OPERATOR_PREFS_KEY, None).await;
+        let storage = storage_of(&library, files_dir.as_deref()).await;
         return (
             StatusCode::OK,
             Json(AuthMeResponse {
@@ -1268,6 +1327,8 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
                 user: None,
                 second_factor: None,
                 see_prices: true,
+                acquires_books: storage.anywhere,
+                plays_books: storage.here,
             }),
         )
             .into_response();
@@ -1294,6 +1355,7 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
             None => false,
         };
         let default_view = default_view_for_subject(&library, &prefs_key, Some(identity.id)).await;
+        let storage = storage_of(&library, files_dir.as_deref()).await;
         return (
             StatusCode::OK,
             Json(AuthMeResponse {
@@ -1319,6 +1381,8 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
                 },
                 second_factor: second_factor_for(&state, &library, identity.user_id).await,
                 see_prices: sees_prices(&state, &headers).await,
+                acquires_books: storage.anywhere,
+                plays_books: storage.here,
             }),
         )
             .into_response();
@@ -1338,6 +1402,8 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
             user: None,
             second_factor: None,
             see_prices: false,
+            acquires_books: false,
+            plays_books: false,
         }),
     )
         .into_response()

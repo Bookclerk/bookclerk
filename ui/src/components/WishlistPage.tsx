@@ -29,6 +29,7 @@ import {
   type Wish,
 } from "@/lib/api";
 import { canListenAs } from "@/lib/desktop";
+import { useServerCan } from "@/lib/serverCan";
 import { playWork } from "@/lib/webPlayer";
 import { isReadyToPlay, wishRowKey, followPrices, wishArrival, wishBody } from "@/lib/wishlist";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
@@ -215,7 +216,8 @@ export function WishlistPage({
   const [loaded, setLoaded] = useState(false);
   const openBookPage = useOpenBook();
 
-  const canListen = canListenAs(nav.role, elevated);
+  const serverCan = useServerCan();
+  const canPlay = canListenAs(nav.role, elevated) && serverCan.play;
   const newestPrices = useNewestRead();
   // A page that is gone asks no store again.
   useEffect(() => () => void newestPrices(), [newestPrices]);
@@ -391,7 +393,7 @@ export function WishlistPage({
                     title={title}
                     busy={busy}
                     onOpen={() => open(title)}
-                    onPlay={canListen && wish?.work_id ? () => void onPlay(wish) : undefined}
+                    onPlay={canPlay && wish?.work_id ? () => void onPlay(wish) : undefined}
                     onRemove={() => remove(title)}
                   />
                 ))}

@@ -54,10 +54,11 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["GET", "/api/auth/clerk-consent", "deny"],
   ["POST", "/api/auth/clerk-consent", "deny"],
   // Player apps: making player passwords and approving an app's browser
-  // sign-in are refused, so no app signs in to a demo.
+  // sign-in are refused, so no app signs in to a demo. Account settings may
+  // list the passwords, of which a demo has none.
   ["GET", "/api/auth/player-consent", "deny"],
   ["POST", "/api/auth/player-consent", "deny"],
-  ["GET", "/api/auth/player-passwords", "deny"],
+  ["GET", "/api/auth/player-passwords", "allow"],
   ["POST", "/api/auth/player-passwords", "deny"],
   ["DELETE", "/api/auth/player-passwords/{id}", "deny"],
   ["GET", "/api/auth/mfa-policy", "allow"],

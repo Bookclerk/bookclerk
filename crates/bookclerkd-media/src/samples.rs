@@ -756,7 +756,9 @@ pub async fn download(
             max_bytes: bookclerk_plugin_abi::MAX_AUDIO_BYTES,
             conditions: Vec::new(),
             media: bookclerk_plugin_abi::RemoteMedia::Audio,
+            ..bookclerk_plugin_abi::MediaDownloadParams::default()
         };
+        let ahead = Arc::clone(&fetcher);
         let (sender, mut events) = tokio::sync::mpsc::channel(DOWNLOAD_CHUNKS_AHEAD);
         let call =
             bookclerk_config::task::spawn(
@@ -795,7 +797,10 @@ pub async fn download(
             call.abort();
             continue;
         }
-        let (body, feed) = Downloading::new(content_length.unwrap_or(cap));
+        let (mut body, feed) = Downloading::new(content_length.unwrap_or(cap));
+        if let Some(size) = content_length {
+            body = body.fetching_ahead(size, fetch_ahead(ahead, url.clone(), size));
+        }
         bookclerk_config::task::spawn(async move {
             let mut whole = true;
             while let Some(event) = events.recv().await {
@@ -826,6 +831,49 @@ pub async fn download(
         return Ok((body, size));
     }
     Err(failure)
+}
+
+/// Fetches ranges of the sample at `url` through `fetcher`, the plugin that
+/// is downloading it: the end of an MP4, whose index the worker reads before
+/// any audio.
+///
+/// A range counts only when it is of a body of `size` bytes, the one being
+/// downloaded. Like the download, its bytes are untrusted and only the
+/// worker decodes them.
+fn fetch_ahead(
+    fetcher: Arc<dyn bookclerk_integrations::Integration>,
+    url: String,
+    size: u64,
+) -> FetchAhead {
+    Arc::new(move |span| {
+        let fetcher = Arc::clone(&fetcher);
+        let url = url.clone();
+        Box::pin(async move {
+            let length = u32::try_from(span.len).ok()?;
+            let params = bookclerk_plugin_abi::MediaDownloadParams {
+                urls: vec![url],
+                max_bytes: length,
+                media: bookclerk_plugin_abi::RemoteMedia::Audio,
+                range_start: span.offset,
+                range_length: length,
+                ..bookclerk_plugin_abi::MediaDownloadParams::default()
+            };
+            match fetcher.download_media(params).await {
+                Ok(answers) => {
+                    let answer = answers.into_iter().next()?;
+                    if let Some(error) = answer.error {
+                        tracing::debug!(error, "no range of a store's sample; waiting for it");
+                        return None;
+                    }
+                    answer.body.filter(|_| answer.complete_length == Some(size))
+                }
+                Err(err) => {
+                    tracing::debug!(error = %err, "no range of a store's sample; waiting for it");
+                    None
+                }
+            }
+        })
+    })
 }
 
 /// Chunks of a store sample's download held between the plugin and the

@@ -7998,7 +7998,7 @@
     "DownloadResult": {
       "name": "DownloadResult",
       "file": "plugin.capnp",
-      "dataWords": 1,
+      "dataWords": 2,
       "pointerCount": 9,
       "discriminantCount": 0,
       "discriminantOffset": 0,
@@ -8108,6 +8108,15 @@
           "discriminantValue": null,
           "type": {
             "kind": "uint16"
+          },
+          "offset": 1
+        },
+        {
+          "name": "completeLength",
+          "codeOrder": 12,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
           },
           "offset": 1
         }
@@ -13936,7 +13945,7 @@
     "MediaDownloadParams": {
       "name": "MediaDownloadParams",
       "file": "plugin.capnp",
-      "dataWords": 1,
+      "dataWords": 3,
       "pointerCount": 2,
       "discriminantCount": 0,
       "discriminantOffset": 0,
@@ -13984,6 +13993,24 @@
             "name": "RemoteMedia"
           },
           "offset": 2
+        },
+        {
+          "name": "rangeStart",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 1
+        },
+        {
+          "name": "rangeLength",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 4
         }
       ]
     },

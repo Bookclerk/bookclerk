@@ -101,7 +101,7 @@ test("health answers without a request", async () => {
 test("downloadMedia goes through global fetch", async () => {
   seen.length = 0;
   const images = await covers.downloadMedia(
-    { urls: ["https://a.example/1.jpg"], maxBytes: 16, conditions: [], media: "image" },
+    { urls: ["https://a.example/1.jpg"], maxBytes: 16, conditions: [], media: "image", rangeStart: 0, rangeLength: 0 },
     sink as never,
   );
   assert.deepEqual(images, [
@@ -112,7 +112,7 @@ test("downloadMedia goes through global fetch", async () => {
 
 test("a malformed request becomes invalid_params", async () => {
   await assert.rejects(
-    covers.downloadMedia({ urls: [], maxBytes: 1, conditions: [], media: "image" }, sink as never),
+    covers.downloadMedia({ urls: [], maxBytes: 1, conditions: [], media: "image", rangeStart: 0, rangeLength: 0 }, sink as never),
     (err: unknown) => {
       assert.ok(err instanceof PluginError);
       assert.equal(err.code, "invalid_params");

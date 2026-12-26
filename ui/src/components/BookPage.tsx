@@ -38,6 +38,7 @@ import { storeLabel } from "@/lib/catalogTitle";
 import { bestOffer } from "@/lib/playerExtras";
 import { playableEdition } from "@/lib/playTarget";
 import { prepareDescriptionHtml } from "@/lib/safeHtml";
+import { useServerCan } from "@/lib/serverCan";
 import { storeBadgeSources } from "@/lib/storeBadges";
 import type { TitleDetail } from "@/lib/titleDetail";
 import { pageHeaderClass, pageWidthClass, proseClass } from "@/lib/utils";
@@ -145,6 +146,7 @@ function BookBody({
   back: ReactNode;
 } & Pick<BookPageProps, "role" | "library" | "onSearch">) {
   const openBook = useOpenBook();
+  const serverCan = useServerCan();
   const { work, names } = data;
   const state = useOwnState(work?.id ?? "", work?.state ?? null, data.setOwnState);
   const own = work && detail.can_edit_state ? state : null;
@@ -177,9 +179,10 @@ function BookBody({
         work={work}
         names={names}
         rating={combineRatings(raters)}
+        ratingsRead={sources !== null && (patrons.read !== null || !data.workId)}
         own={own}
         manifest={manifest}
-        playable={Boolean(library.canListen && work && playableEdition(work))}
+        playable={Boolean(library.canListen && serverCan.play && work && playableEdition(work))}
         sampleOffer={
           data.recordingHeld || detail.library_edition_id
             ? undefined
@@ -190,7 +193,9 @@ function BookBody({
                 wish: detail.wishlist_uuid ? null : data.sendWish,
               }
         }
-        onAcquire={library.canAcquire && work ? () => void data.acquire() : undefined}
+        onAcquire={
+          library.canAcquire && serverCan.acquire && work ? () => void data.acquire() : undefined
+        }
         onWish={data.recordingHeld || detail.wishlist_uuid ? undefined : () => void data.wish()}
         onUnwish={detail.wishlist_uuid ? () => void data.unwish() : undefined}
         busy={data.busy}

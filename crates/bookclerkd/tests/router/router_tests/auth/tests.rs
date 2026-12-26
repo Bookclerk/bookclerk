@@ -925,6 +925,49 @@ async fn an_unreadable_operator_session_is_retry_later_not_signed_out() {
     }
 }
 
+/// The session check says whether books can be kept in the library and on
+/// this server, which the app offers Acquire and Play by.
+#[tokio::test]
+async fn me_says_whether_the_library_has_storage() {
+    use bookclerk_control_plane::{
+        create_plugin_instance, ensure_plugin_deployment, load_or_create_node_identity,
+        ConfigActor, DesiredState,
+    };
+    let token = "op-token-storage-facts";
+    let (state, app, library) = phase2_harness(token).await;
+    let files_dir = state.config.read().await.paths().files_dir.clone();
+    let here = load_or_create_node_identity(&files_dir).unwrap().node_id;
+    let bearer = format!("Bearer {token}");
+    let member = portal_cookie_for(&library, "test", "member-ext").await;
+    let operator = ConfigActor::Operator { id: "test".into() };
+    let instance = create_plugin_instance(&library, &operator, "local", "")
+        .await
+        .unwrap()
+        .id;
+    let steps = [
+        (None, (false, false)),
+        (Some("node-elsewhere"), (true, false)),
+        (Some(here.as_str()), (true, true)),
+    ];
+    for (deploy_on, (acquires, plays)) in steps {
+        if let Some(node) = deploy_on {
+            ensure_plugin_deployment(&library, &operator, &instance, node, DesiredState::Present)
+                .await
+                .unwrap();
+        }
+        for credential in [
+            (header::AUTHORIZATION, bearer.as_str()),
+            (header::COOKIE, member.as_str()),
+        ] {
+            let (status, _, body) = answer(&app, "GET", "/api/auth/me", &[credential], "").await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let me: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(me["acquires_books"], acquires, "{deploy_on:?}: {body}");
+            assert_eq!(me["plays_books"], plays, "{deploy_on:?}: {body}");
+        }
+    }
+}
+
 /// Only the operator-only layer asks for the operator token, and a cookie
 /// write refused for its origin is JSON even to a browser.
 #[tokio::test]

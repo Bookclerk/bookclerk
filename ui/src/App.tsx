@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppTabBar } from "@/components/AppNav";
 import { LoginPage } from "@/components/LoginPage";
 import { NotFoundPage } from "@/components/NotFoundPage";
@@ -55,6 +55,7 @@ import {
 } from "@/lib/routes";
 import { EntityNavContext } from "@/lib/entityNav";
 import { canListenAs } from "@/lib/desktop";
+import { SERVER_CAN_ALL, ServerCanContext, serverCanOf } from "@/lib/serverCan";
 import { showActivityNav, showObservabilityNav, showStatusNav } from "@/lib/nav";
 import { announceReturn, announceSessionChange, onSessionChange } from "@/lib/sessionSync";
 import { setPricesVisible } from "@/lib/pricesVisible";
@@ -243,6 +244,8 @@ export default function App() {
   useEffect(() => {
     setPricesVisible(session?.see_prices ?? true);
   }, [session]);
+  // One value while the session stands, so its readers are not all drawn again.
+  const serverCan = useMemo(() => (session ? serverCanOf(session) : SERVER_CAN_ALL), [session]);
   // Join a library pages own their URL until they hand over to the app.
   const [join, setJoin] = useState(() => {
     restoreApproveReturn();
@@ -917,88 +920,92 @@ export default function App() {
   const impersonatedRole = formatAuthRole(session.user?.role ?? session.role);
 
   return (
-    <PreferencesProvider
-      defaultView={session.default_view}
-      viewer={viewer ?? ""}
-      storedTasteMatch={storedTasteMatch}
-      onDefaultViewChange={(v) => setSession((s) => (s ? { ...s, default_view: v } : s))}
-    >
-      <div className="flex h-full min-h-0 flex-col">
-        {session.elevated ? (
-          <div className="sticky top-0 z-40 flex shrink-0 items-center justify-between gap-3 bg-[#2f6b66] px-4 py-2 text-sm text-white">
-            {/* Fixed colors in both themes, so the white text keeps AA contrast. */}
-            <span>
-              Owner elevation active
-              {session.user?.display_name || session.user?.id ? (
-                <>
-                  {" "}
-                  for{" "}
-                  <strong>{session.user.display_name?.trim() || `user #${session.user.id}`}</strong>
-                </>
-              ) : null}
-            </span>
-            <Button
-              type="button"
-              variant="secondary"
-              className="h-8 bg-white text-[#2f6b66] hover:bg-white/90"
-              onClick={() => void onEndElevation()}
-            >
-              End elevation
-            </Button>
-          </div>
-        ) : null}
-        {session.impersonating ? (
-          <div className="sticky top-0 z-40 flex shrink-0 items-center justify-between gap-3 bg-[#a33b28] px-4 py-2 text-sm text-white">
-            <span>
-              Impersonating{" "}
-              <strong>
-                {session.impersonating.display_name?.trim() ||
-                  `user #${session.impersonating.user_id}`}
-              </strong>
-              {impersonatedRole ? <> as {impersonatedRole}</> : null}
-            </span>
-            <Button
-              type="button"
-              variant="secondary"
-              className="h-8 bg-white text-[#a33b28] hover:bg-white/90"
-              onClick={() => void onStopImpersonate()}
-            >
-              Stop
-            </Button>
-          </div>
-        ) : null}
-        <EntityNavContext.Provider value={openEntity}>
-          <BookNavContext.Provider value={openBook}>
-            <div className="min-h-0 flex-1 overflow-hidden">
-              {/* Kept behind a book, so Back finds its results and place again. */}
-              {book && !behindBook ? null : (
-                <div key={pageRun} hidden={bookOpen} className="h-full">
-                  <PageSuspense>{page}</PageSuspense>
-                </div>
-              )}
-              {book ? (
-                <PageSuspense>
-                  <BookPage
-                    // As for a series page: a new identity reads it afresh.
-                    key={`${pathForBook(book.route)}:${viewer}`}
-                    route={book.route}
-                    seed={book.seenBy === viewer ? book.seed : null}
-                    nav={nav}
-                    role={role}
-                    library={library}
-                    onBack={leaveBook}
-                    onSearch={searchFromBook}
-                    onLogout={onLogout}
-                  />
-                </PageSuspense>
-              ) : null}
+    <ServerCanContext.Provider value={serverCan}>
+      <PreferencesProvider
+        defaultView={session.default_view}
+        viewer={viewer ?? ""}
+        storedTasteMatch={storedTasteMatch}
+        onDefaultViewChange={(v) => setSession((s) => (s ? { ...s, default_view: v } : s))}
+      >
+        <div className="flex h-full min-h-0 flex-col">
+          {session.elevated ? (
+            <div className="sticky top-0 z-40 flex shrink-0 items-center justify-between gap-3 bg-[#2f6b66] px-4 py-2 text-sm text-white">
+              {/* Fixed colors in both themes, so the white text keeps AA contrast. */}
+              <span>
+                Owner elevation active
+                {session.user?.display_name || session.user?.id ? (
+                  <>
+                    {" "}
+                    for{" "}
+                    <strong>
+                      {session.user.display_name?.trim() || `user #${session.user.id}`}
+                    </strong>
+                  </>
+                ) : null}
+              </span>
+              <Button
+                type="button"
+                variant="secondary"
+                className="h-8 bg-white text-[#2f6b66] hover:bg-white/90"
+                onClick={() => void onEndElevation()}
+              >
+                End elevation
+              </Button>
             </div>
-            {/* Below every screen, so a book keeps playing while moving between them. */}
-            <PlayerBar />
-          </BookNavContext.Provider>
-        </EntityNavContext.Provider>
-        <AppTabBar view={view} onNavigate={(next) => navigate(next)} />
-      </div>
-    </PreferencesProvider>
+          ) : null}
+          {session.impersonating ? (
+            <div className="sticky top-0 z-40 flex shrink-0 items-center justify-between gap-3 bg-[#a33b28] px-4 py-2 text-sm text-white">
+              <span>
+                Impersonating{" "}
+                <strong>
+                  {session.impersonating.display_name?.trim() ||
+                    `user #${session.impersonating.user_id}`}
+                </strong>
+                {impersonatedRole ? <> as {impersonatedRole}</> : null}
+              </span>
+              <Button
+                type="button"
+                variant="secondary"
+                className="h-8 bg-white text-[#a33b28] hover:bg-white/90"
+                onClick={() => void onStopImpersonate()}
+              >
+                Stop
+              </Button>
+            </div>
+          ) : null}
+          <EntityNavContext.Provider value={openEntity}>
+            <BookNavContext.Provider value={openBook}>
+              <div className="min-h-0 flex-1 overflow-hidden">
+                {/* Kept behind a book, so Back finds its results and place again. */}
+                {book && !behindBook ? null : (
+                  <div key={pageRun} hidden={bookOpen} className="h-full">
+                    <PageSuspense>{page}</PageSuspense>
+                  </div>
+                )}
+                {book ? (
+                  <PageSuspense>
+                    <BookPage
+                      // As for a series page: a new identity reads it afresh.
+                      key={`${pathForBook(book.route)}:${viewer}`}
+                      route={book.route}
+                      seed={book.seenBy === viewer ? book.seed : null}
+                      nav={nav}
+                      role={role}
+                      library={library}
+                      onBack={leaveBook}
+                      onSearch={searchFromBook}
+                      onLogout={onLogout}
+                    />
+                  </PageSuspense>
+                ) : null}
+              </div>
+              {/* Below every screen, so a book keeps playing while moving between them. */}
+              <PlayerBar />
+            </BookNavContext.Provider>
+          </EntityNavContext.Provider>
+          <AppTabBar view={view} onNavigate={(next) => navigate(next)} />
+        </div>
+      </PreferencesProvider>
+    </ServerCanContext.Provider>
   );
 }

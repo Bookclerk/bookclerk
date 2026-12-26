@@ -9,6 +9,7 @@ import {
   type NewPlayerPassword,
   type PlayerPasswordView,
 } from "@/lib/playerApps";
+import { useServerCan } from "@/lib/serverCan";
 
 /**
  * A date as the list shows it.
@@ -30,9 +31,12 @@ function when(iso: string | null | undefined): string {
  * An app written for an Audiobookshelf server signs in at this library's
  * address plus `/player` with the user's sign-in name and one of these
  * passwords (never the account password), or through the app's browser
- * sign-in. Each password is shown once.
+ * sign-in. Each password is shown once. A server with no storage has
+ * nothing for an app to play, so it says that in place of the form; the
+ * passwords made before are still listed, to remove.
  */
 export function PlayerAppsGroup() {
+  const canPlay = useServerCan().play;
   const [passwords, setPasswords] = useState<PlayerPasswordView[]>([]);
   const [label, setLabel] = useState("");
   const [made, setMade] = useState<NewPlayerPassword | null>(null);
@@ -119,46 +123,55 @@ export function PlayerAppsGroup() {
           }
         />
       ))}
-      <Row label="Add a player app" id="player-app" defaultOpen={passwords.length === 0}>
-        <p className="max-w-[75ch] text-ink/70">
-          Apps made for Audiobookshelf can play from this library. Sign in there with this address,
-          your sign-in name, and a password made here. Your account password never works in an app.
-        </p>
-        <CopyBox label="Server address for the app" value={server} />
-        <form
-          className="flex flex-col gap-3.5"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void create();
-          }}
-        >
-          <Fields>
-            <Field
-              label="Name"
-              value={label}
-              maxLength={64}
-              placeholder="Phone"
-              onChange={(event) => setLabel(event.target.value)}
-            />
-          </Fields>
-          <Actions>
-            <Button type="submit" variant="secondary" disabled={busy}>
-              Make a password
-            </Button>
-          </Actions>
-        </form>
-        {made ? (
-          <Note tone="good">
-            <div role="status">
-              <p>
-                The password for <strong>{made.password.label}</strong>. Copy it now: it will not be
-                shown again.
-              </p>
-              <p className="mt-1 font-mono text-lg tracking-wider">{made.secret}</p>
-            </div>
-          </Note>
-        ) : null}
-      </Row>
+      {canPlay ? (
+        <Row label="Add a player app" id="player-app" defaultOpen={passwords.length === 0}>
+          <p className="max-w-[75ch] text-ink/70">
+            Apps made for Audiobookshelf can play from this library. Sign in there with this
+            address, your sign-in name, and a password made here. Your account password never works
+            in an app.
+          </p>
+          <CopyBox label="Server address for the app" value={server} />
+          <form
+            className="flex flex-col gap-3.5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void create();
+            }}
+          >
+            <Fields>
+              <Field
+                label="Name"
+                value={label}
+                maxLength={64}
+                placeholder="Phone"
+                onChange={(event) => setLabel(event.target.value)}
+              />
+            </Fields>
+            <Actions>
+              <Button type="submit" variant="secondary" disabled={busy}>
+                Make a password
+              </Button>
+            </Actions>
+          </form>
+          {made ? (
+            <Note tone="good">
+              <div role="status">
+                <p>
+                  The password for <strong>{made.password.label}</strong>. Copy it now: it will not
+                  be shown again.
+                </p>
+                <p className="mt-1 font-mono text-lg tracking-wider">{made.secret}</p>
+              </div>
+            </Note>
+          ) : null}
+        </Row>
+      ) : (
+        <Row
+          label="Add a player app"
+          id="player-app"
+          sub="There is nothing for an app to play here: this server has no storage to keep books in."
+        />
+      )}
     </Group>
   );
 }

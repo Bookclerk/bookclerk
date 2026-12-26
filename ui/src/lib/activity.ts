@@ -11,6 +11,22 @@ import { NO_PLUGIN_NAMES, namePluginKeys, type PluginNames } from "@/lib/pluginN
 /** The address parameter that lists the library's own upkeep under Done. */
 export const UPKEEP_PARAM = "upkeep";
 
+/**
+ * A length of time in the unit a person would say it in.
+ *
+ * @param ms - The length in milliseconds.
+ * @returns Such as `450 ms`, `3.2 s`, `45 s`, `12 min` or `3 h`.
+ */
+export function duration(ms: number): string {
+  if (Math.round(ms) < 1000) return `${Math.round(ms)} ms`;
+  const tenths = Math.round(ms / 100) / 10;
+  if (tenths < 10) return `${tenths} s`;
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 90) return `${seconds} s`;
+  const minutes = Math.round(seconds / 60);
+  return minutes < 90 ? `${minutes} min` : `${Math.round(minutes / 60)} h`;
+}
+
 /** What each kind of job does, as its row says it, by the part of the page. */
 interface JobWords {
   /** While it waits. */

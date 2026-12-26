@@ -70,6 +70,7 @@ import { bookFromPath } from "@/lib/bookRoute";
 import { viewFromPath } from "@/lib/routes";
 import { useWindowBooks } from "@/lib/useWindowBooks";
 import { canListenAs } from "@/lib/desktop";
+import { useServerCan } from "@/lib/serverCan";
 import { useLiveRefresh } from "@/lib/live";
 import { CoversNearScreen, watchNearScreen } from "@/lib/nearScreen";
 import { playWork, usePlayerState } from "@/lib/webPlayer";
@@ -150,6 +151,10 @@ export function LibraryPage({
   // The operator is no library user, so it has nothing to play as. In the
   // desktop window a patron who elevated keeps listening as themselves.
   const canListen = canListenAs(role, elevated);
+  const serverCan = useServerCan();
+  const canPlay = canListen && serverCan.play;
+  // Books to acquire are only counted and listed where they can be.
+  const acquires = canAcquire && serverCan.acquire;
   const [picked, setFilters] = useState<WorksFilters>(opened.filters);
   // A shared address can name tags, progress or a taste match that the viewer
   // has none of.
@@ -539,13 +544,13 @@ export function LibraryPage({
   }, [loadWorks, refreshMeaning]);
 
   const refreshMeta = useCallback(async () => {
-    if (!canAcquire) return;
+    if (!acquires) return;
     try {
       setStatus(await fetchStatus());
     } catch {
       // operator-only endpoints; ignore for portal
     }
-  }, [canAcquire]);
+  }, [acquires]);
 
   // Bumped by the header's Refresh so a series, author or narrator list
   // reads its first page again.
@@ -573,7 +578,7 @@ export function LibraryPage({
   useLiveRefresh(["jobs", "library"], refreshMeta, {
     pollMs: 4000,
     openPollMs: 30_000,
-    enabled: canAcquire,
+    enabled: acquires,
   });
   // An idle tab sends its last authorized revision. Reconnection after a
   // missed change or a backend switch starts from the current first page.
@@ -853,8 +858,8 @@ export function LibraryPage({
   const handlers = {
     busy: busyKey !== null,
     onOpen: (work: WorkSummary) => openBook({ work: work.id }, { title: titleFromWork(work) }),
-    onPlay: canListen ? (work: WorkSummary) => void onPlayWork(work) : undefined,
-    onAcquire: canAcquire ? (work: WorkSummary) => void onAcquireWork(work) : undefined,
+    onPlay: canPlay ? (work: WorkSummary) => void onPlayWork(work) : undefined,
+    onAcquire: acquires ? (work: WorkSummary) => void onAcquireWork(work) : undefined,
   };
   const tile = (work: WorkSummary) => (
     <WorkTile {...handlers} work={work} status={statusOf(work)} />
@@ -894,7 +899,8 @@ export function LibraryPage({
             }}
             busy={busyKey !== null}
             pending={pendingCount}
-            canAcquire={canAcquire}
+            canScan={canAcquire}
+            canAcquire={acquires}
             onScan={() => void onScan()}
             onAcquirePending={() => void onAcquirePending()}
             onRefresh={() => {
@@ -968,7 +974,7 @@ export function LibraryPage({
                 <div className="min-w-0 flex-1">
                   {shownAs === "shelves" ? (
                     <div className="mb-6 flex flex-col gap-6">
-                      {canListen ? <ContinueListening /> : null}
+                      {canPlay ? <ContinueListening /> : null}
                       <LibraryShelf
                         id="shelf-added"
                         title="Recently added"
@@ -994,7 +1000,7 @@ export function LibraryPage({
                           {tile}
                         </LibraryShelf>
                       ) : null}
-                      {canAcquire ? (
+                      {acquires ? (
                         <LibraryShelf
                           id="shelf-waiting"
                           title="Waiting to be acquired"

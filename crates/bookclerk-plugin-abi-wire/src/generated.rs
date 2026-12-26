@@ -5802,6 +5802,16 @@ pub struct MediaDownloadParams {
     /// the host checks and re-encodes either kind regardless.
     #[serde(default)]
     pub media: RemoteMedia,
+    /// First byte to fetch of each body, when `rangeLength` is not zero.
+    #[serde(default)]
+    pub range_start: u64,
+    /// How many bytes to fetch of each body from `rangeStart` on; `0` (the
+    /// default) fetches whole bodies. At most `maxBytes`. A fetcher sends a
+    /// `Range` header and stores only a `206` for exactly these bytes, with
+    /// `DownloadResult.completeLength`; it stores nothing when the server
+    /// answers with the whole body. The host then does without the range.
+    #[serde(default)]
+    pub range_length: u32,
 }
 
 /// Validators the host already holds for one URL, sent as conditional request
@@ -5877,6 +5887,13 @@ pub struct DownloadResult {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
+    /// Length of the complete body in bytes, from the `Content-Range` of a
+    /// stored range (`MediaDownloadParams.rangeLength`); absent for a whole
+    /// body. The host refuses a range of a body of another length than the one
+    /// it is reading.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub complete_length: Option<u64>,
 }
 
 /// Success payload of `MediaDownloader.downloadMedia`.
@@ -14291,6 +14308,8 @@ pub fn write_media_download_params(
         }
     }
     b.set_media(v.media.into());
+    b.set_range_start(v.range_start);
+    b.set_range_length(v.range_length);
     Ok(())
 }
 
@@ -14311,6 +14330,8 @@ pub fn read_media_download_params(
             .map(|item| read_download_condition(item))
             .collect::<capnp::Result<Vec<_>>>()?,
         media: r.get_media()?.into(),
+        range_start: r.get_range_start(),
+        range_length: r.get_range_length(),
     })
 }
 
@@ -14385,6 +14406,9 @@ pub fn write_download_result(
     if let Some(value) = v.status {
         b.set_status(value);
     }
+    if let Some(value) = v.complete_length {
+        b.set_complete_length(value);
+    }
     Ok(())
 }
 
@@ -14409,6 +14433,7 @@ pub fn read_download_result(
         date: opt_text(r.get_date()?)?,
         age: opt_text(r.get_age()?)?,
         status: opt_num(r.get_status()),
+        complete_length: opt_num(r.get_complete_length()),
     })
 }
 
