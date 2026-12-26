@@ -3435,7 +3435,8 @@ GraphicAudio has no search API, so its plugin reads the store's search pages.
 It keeps each page it read for five minutes, so a later page of results does
 not read the earlier ones again. When the full text matches nothing, it sends
 all of the shortened forms of the text at once and takes the longest that
-matches, instead of trying them one after another.
+matches, instead of trying them one after another. Once a shorter form has
+matched, a longer one gets one more second to answer.
 
 ### Ordering a page with its meaning
 
@@ -3898,8 +3899,10 @@ stores, `incomplete: true` and the missing stores' ids in `unanswered`.
 
 An offer from a title search counts only when the listing pool places it in
 the card's recording. When the pool doesn't hold the card's own edition yet,
-the offer is left out and the answer isn't kept. If another store's records
-then add that edition, the store is asked once more.
+the offer is held and the answer isn't kept. When another store's records may
+have added that edition, the held offer is placed again in the same lookup,
+without asking its store twice. An offer the pool could not store because
+other writes kept changing its rows leaves its store unanswered.
 
 The page shows what it has and asks again after 2, 5, 10 and 20 seconds, which
 asks only the stores still missing. It joins each reply store by store: a

@@ -307,6 +307,27 @@ test("a longer form that answers does not wait for a shorter one", async () => {
   release?.();
 });
 
+test("a shorter form that answers does not wait long for a longer one", async () => {
+  let release: (() => void) | undefined;
+  const stalled = new Promise<void>((resolve) => (release = resolve));
+  let limit = false;
+  fake = installFake(async (seen) => {
+    const q = seen.query.get("q");
+    if (q?.endsWith("Brandon") === true) await stalled;
+    if (limit && q === "Elantris") return new Response("slow", { status: 429 });
+    return html(grid(q === "Mistborn" ? ["Mistborn 1 of 3"] : LISTING));
+  });
+  const catalog = new Catalog(STORE);
+  const hits = await catalog.search(search("Mistborn Brandon Sanderson"));
+  assert.equal(hits.length, 1);
+  // "Slow down" does not wait for the stalled form either.
+  limit = true;
+  await assert.rejects(catalog.search(search("Elantris Brandon Sanderson")), {
+    code: "rate_limited",
+  });
+  release?.();
+});
+
 test("a page that overlaps the first one stays whole", async () => {
   // The store put a book in front after page one was kept.
   fake = installFake((seen) =>

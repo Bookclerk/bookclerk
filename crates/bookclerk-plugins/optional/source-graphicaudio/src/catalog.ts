@@ -47,6 +47,12 @@ export const DEFAULT_SEARCH_LIMIT = 20;
 /** Searches tried for one query, each with one word fewer. */
 const SEARCH_MAX_ATTEMPTS = 3;
 
+/**
+ * How long a longer form of a query may still answer once a shorter one has,
+ * in milliseconds. The host gives a whole search seven seconds.
+ */
+const LONGER_FORM_WAIT_MS = 1_000;
+
 /** Products on one page of the store's grid, when the page does not say. */
 const GRID_PAGE_SIZE = 50;
 
@@ -904,7 +910,8 @@ export class Catalog {
    * The listing check needs the first page of answers, since a later page
    * of a real search may hold none of the query's words either. The shorter
    * forms are asked together, and the first of them in order to answer ends
-   * the wait, so a query costs at most two.
+   * the wait. A longer form that stalls is waited for no more than
+   * {@link LONGER_FORM_WAIT_MS} once a shorter one has found something.
    *
    * @param words - The query's words.
    * @param judged - Whether an answer that looks like the listing is
@@ -936,8 +943,21 @@ export class Catalog {
       });
       return answer;
     });
-    for (const answer of asked) {
-      const settled = await answer;
+    // A form's answer once the longer ones had their time. One that found
+    // nothing or failed never settles; "slow down" does at once.
+    const inTurn = (answer: Promise<Settled | undefined>): Promise<Settled> =>
+      new Promise((resolve, reject) => {
+        answer.then(
+          (settled) => {
+            if (settled !== undefined) setTimeout(resolve, LONGER_FORM_WAIT_MS, settled);
+          },
+          (err: unknown) => {
+            if (isRateLimited(err)) reject(err);
+          },
+        );
+      });
+    for (const [i, answer] of asked.entries()) {
+      const settled = await Promise.race([answer, ...asked.slice(i + 1).map(inTurn)]);
       // "Slow down" reaches the host whatever else was found.
       if (limited !== undefined) throw limited;
       if (settled !== undefined) return settled;

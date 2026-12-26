@@ -197,8 +197,8 @@ pub struct PurchaseHintsResponse {
     /// hints could not be checked against the card's recording in time: the
     /// hints here are good to show, but a cheaper one may be missing, so a
     /// client asks again shortly, which asks only the stores still missing.
-    /// When `unanswered` is empty it was the check that did not finish, and
-    /// a hint here may name another recording of the book.
+    /// Until then any hint here may name another recording of the book, since
+    /// the check may be what did not finish, also with stores in `unanswered`.
     /// Omitted (false) for a finished lookup.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[schema(example = false)]
@@ -326,6 +326,11 @@ fn instance_of(store: &dyn bookclerk_source::ContentSource) -> &str {
     store
         .plugin_instance_id()
         .unwrap_or_else(|| store.plugin_key())
+}
+
+/// A store's id and instance, which name it within a batch.
+fn store_of(store: &dyn bookclerk_source::ContentSource) -> (String, String) {
+    (store.id().to_string(), instance_of(store).to_string())
 }
 
 /// Cache key of one store's answer about one card: the store and everything
@@ -810,11 +815,24 @@ struct CardAnswer {
     hints: Vec<PurchaseHint>,
     /// Whether the store finished, so it need not be asked again.
     finished: bool,
-    /// Whether an offer was left out only because the pool did not hold the
-    /// card yet. Such an answer is not kept.
-    unplaced: bool,
-    /// Whether the store's batch added records to the pool.
-    added_records: bool,
+    /// What the store said, when an offer was left out only because the pool
+    /// did not hold the card yet. Such an answer is not kept.
+    unplaced: Option<UnplacedAnswer>,
+}
+
+/// A store's answer whose records are in the pool while the card's own
+/// edition is not, held until another store's records may have added it.
+struct UnplacedAnswer {
+    /// The store that answered.
+    source: std::sync::Arc<dyn bookclerk_source::ContentSource>,
+    /// The card's index in the batch.
+    card: usize,
+    /// What the store said about it.
+    answer: PricedAnswer,
+    /// [`Batch::additions`] as far as this answer's placement surely saw.
+    seen: usize,
+    /// [`Placement::unresolved`] of the placement that wrote its records.
+    unresolved: bool,
 }
 
 /// Resolve many purchase-hint queries at once (order preserved).
@@ -872,8 +890,8 @@ pub async fn resolve_purchase_hints_batch(
         .collect();
     // The stores that have not answered each query yet, by id and instance.
     let mut unanswered: Vec<BTreeSet<(String, String)>> = vec![BTreeSet::new(); queries.len()];
-    // The stores whose records for a query need a card the pool lacked.
-    let mut unplaced: Vec<BTreeSet<(String, String)>> = vec![BTreeSet::new(); queries.len()];
+    // The answers whose records need a card the pool lacked.
+    let mut unplaced: Vec<UnplacedAnswer> = Vec::new();
     // Whether there is a price to show without waiting on.
     let mut has_answer = false;
 
@@ -883,11 +901,12 @@ pub async fn resolve_purchase_hints_batch(
         queries: queries.to_vec(),
         regions,
         deadline,
+        additions: std::sync::atomic::AtomicUsize::new(0),
     });
     let mut set: tokio::task::JoinSet<Vec<CardAnswer>> = tokio::task::JoinSet::new();
     for source in registry.all() {
         let id = source.id().to_string();
-        let store = (id.clone(), instance_of(source.as_ref()).to_string());
+        let store = store_of(source.as_ref());
         let mut missing: Vec<(usize, String)> = Vec::new();
         for (i, (query, region)) in queries.iter().zip(&batch.regions).enumerate() {
             let key = store_answer_key(source.as_ref(), query, region);
@@ -937,24 +956,29 @@ pub async fn resolve_purchase_hints_batch(
         };
         match next {
             Some(Ok(answers)) => {
-                // Records this store added to the pool may name the cards of
-                // the ones that came before: those are asked once more.
-                if answers.iter().any(|answer| answer.added_records) {
-                    for (open, waiting) in unanswered.iter_mut().zip(&mut unplaced) {
-                        open.append(waiting);
-                    }
-                }
                 for answer in answers {
                     has_answer |= !answer.hints.is_empty();
                     if answer.finished {
                         unanswered[answer.card].remove(&answer.store);
                     }
-                    if answer.unplaced {
-                        unplaced[answer.card].insert(answer.store);
-                    }
+                    unplaced.extend(answer.unplaced);
                     for hint in answer.hints {
                         merge_or_push(&mut hints[answer.card], hint);
                     }
+                }
+                // Records another store added to the pool since may name the
+                // cards of these answers, so they are placed once more. Until
+                // then their stores have not answered.
+                let added = batch.additions.load(std::sync::atomic::Ordering::SeqCst);
+                let (again, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut unplaced)
+                    .into_iter()
+                    .partition(|held| held.seen < added);
+                unplaced = waiting;
+                if !again.is_empty() {
+                    for held in &again {
+                        unanswered[held.card].insert(store_of(held.source.as_ref()));
+                    }
+                    set.spawn_traced(place_again(batch.clone(), again));
                 }
             }
             Some(Err(err)) => {
@@ -1012,6 +1036,17 @@ struct Batch {
     regions: Vec<String>,
     /// When a store still working counts as timed out.
     deadline: tokio::time::Instant,
+    /// How many times a store's records were added to the pool for this
+    /// batch, counted once they are there.
+    additions: std::sync::atomic::AtomicUsize,
+}
+
+impl Batch {
+    /// Counts one more time that a store's records reached the pool.
+    fn note_addition(&self) {
+        self.additions
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// Waits for lookups another batch started, then reads what they kept. A
@@ -1045,16 +1080,14 @@ async fn join_lookups(
             };
             let key = store_answer_key(source.as_ref(), &batch.queries[card], &batch.regions[card]);
             if let Some(hints) = store_answer_cache().get(&key) {
+                // The other batch may have added its records to the pool.
+                batch.note_addition();
                 out.push(CardAnswer {
-                    store: (
-                        source.id().to_string(),
-                        instance_of(source.as_ref()).to_string(),
-                    ),
+                    store: store_of(source.as_ref()),
                     card,
                     hints,
                     finished: true,
-                    unplaced: false,
-                    added_records: false,
+                    unplaced: None,
                 });
             } else if !ended {
                 cancelled.push((card, key));
@@ -1088,7 +1121,7 @@ async fn ask_store(
     asked: Vec<usize>,
     under_way: UnderWay,
 ) -> Vec<CardAnswer> {
-    let out = ask_store_now(source.as_ref(), &batch, asked).await;
+    let out = ask_store_now(&source, &batch, asked).await;
     // Only now, so a batch that waited for these lookups finds them kept.
     under_way.finish();
     out
@@ -1096,14 +1129,14 @@ async fn ask_store(
 
 /// [`ask_store`] without the mark.
 async fn ask_store_now(
-    source: &dyn bookclerk_source::ContentSource,
+    source: &std::sync::Arc<dyn bookclerk_source::ContentSource>,
     batch: &Batch,
     asked: Vec<usize>,
 ) -> Vec<CardAnswer> {
     let id = source.id().to_string();
     let opts: Vec<PurchaseHintOpts> = asked
         .iter()
-        .map(|&i| store_query_opts(&batch.queries[i], &batch.regions[i], source))
+        .map(|&i| store_query_opts(&batch.queries[i], &batch.regions[i], source.as_ref()))
         .collect();
     let outcome =
         tokio::time::timeout_at(batch.deadline, source.purchase_hint_answers(&opts)).await;
@@ -1133,39 +1166,121 @@ async fn ask_store_now(
         asked,
         answers,
     };
+    settle_answers(source, batch, store, PoolRecords::New).await
+}
+
+/// Places answers whose cards the pool lacked again, now that another store
+/// added records. Their own records are in the pool already.
+///
+/// # Arguments
+///
+/// * `batch` - The batch.
+/// * `held` - The answers, of any store.
+///
+/// # Returns
+///
+/// One answer per held one.
+async fn place_again(batch: std::sync::Arc<Batch>, held: Vec<UnplacedAnswer>) -> Vec<CardAnswer> {
+    let mut stores = std::collections::BTreeMap::new();
+    for UnplacedAnswer {
+        source,
+        card,
+        answer,
+        seen: _,
+        unresolved,
+    } in held
+    {
+        let (_, store, missed) = stores.entry(store_of(source.as_ref())).or_insert_with(|| {
+            let plugin_key = source.plugin_key().to_string();
+            let store = StoreAnswers {
+                plugin_key,
+                asked: Vec::new(),
+                answers: Vec::new(),
+            };
+            (source, store, false)
+        });
+        *missed |= unresolved;
+        store.asked.push(card);
+        store.answers.push(answer);
+    }
+    let mut out = Vec::new();
+    for (source, store, unresolved) in stores.into_values() {
+        let records = PoolRecords::Held { unresolved };
+        out.extend(settle_answers(&source, &batch, store, records).await);
+    }
+    out
+}
+
+/// Places a store's records, turns its answers into hints and keeps the
+/// ones that are final.
+///
+/// # Arguments
+///
+/// * `source` - The store.
+/// * `batch` - The batch.
+/// * `store` - What the store answered.
+/// * `records` - Whether the pool holds the store's records already.
+///
+/// # Returns
+///
+/// One answer per card.
+async fn settle_answers(
+    source: &std::sync::Arc<dyn bookclerk_source::ContentSource>,
+    batch: &Batch,
+    store: StoreAnswers,
+    records: PoolRecords,
+) -> Vec<CardAnswer> {
+    let id = source.id().to_string();
+    // Read before the pool is, so an addition the placement may have missed
+    // always counts as unseen.
+    let mut seen = batch.additions.load(std::sync::atomic::Ordering::SeqCst);
     let placed = if batch.library.is_some() && store.has_records() {
-        place_records(batch, &store).await
+        place_records(batch, &store, records).await
     } else {
         None
     };
+    if placed.is_some() && records == PoolRecords::New {
+        batch.note_addition();
+        seen += 1;
+    }
 
+    let unresolved = placed.as_ref().is_some_and(|placed| placed.unresolved);
     let mut tally = DropTally::default();
     let mut out = Vec::with_capacity(store.asked.len());
-    for ((&card, query_opts), answer) in store.asked.iter().zip(&opts).zip(&store.answers) {
+    for (card, answer) in store.asked.into_iter().zip(store.answers) {
         let query = &batch.queries[card];
+        let region = &batch.regions[card];
+        let opts = store_query_opts(query, region, source.as_ref());
         let pool = placed.as_ref().map(|p| p.view(card, &store.plugin_key));
-        let drops = tally.card_not_pooled;
-        let hints = evaluate_answer(&id, query, query_opts, answer, pool, &mut tally);
+        let (cards_missing, records_missing) = (tally.card_not_pooled, tally.record_not_pooled);
+        let hints = evaluate_answer(&id, query, &opts, &answer, pool, &mut tally);
         // The pool did not hold the card's own editions yet, which another
         // store's records can change. A card that names none never will be.
-        let unplaced_card = tally.card_not_pooled > drops && !card_editions(query).is_empty();
+        let unplaced_card =
+            tally.card_not_pooled > cards_missing && !card_editions(query).is_empty();
         // Records the pool could not place this time may hide the card's
         // price, so the store is asked again.
-        let unplaced = batch.library.is_some() && placed.is_none() && !answer.records.is_empty();
-        let finished = !answer.incomplete && !unplaced;
+        let unread = batch.library.is_some() && placed.is_none() && !answer.records.is_empty();
+        let missed = unresolved && tally.record_not_pooled > records_missing;
+        let finished = !answer.incomplete && !unread && !missed;
         if finished && !unplaced_card {
             store_answer_cache().insert(
-                store_answer_key(source, query, &batch.regions[card]),
+                store_answer_key(source.as_ref(), query, region),
                 hints.clone(),
             );
         }
         out.push(CardAnswer {
-            store: (id.clone(), instance_of(source).to_string()),
+            store: store_of(source.as_ref()),
             card,
             hints,
             finished,
-            unplaced: finished && unplaced_card,
-            added_records: placed.is_some(),
+            unplaced: unplaced_card.then(|| UnplacedAnswer {
+                source: source.clone(),
+                card,
+                answer,
+                seen,
+                unresolved,
+            }),
         });
     }
     tally.log(&id);
@@ -1184,8 +1299,12 @@ async fn ask_store_now(
 ///
 /// Where the pool placed the records, or `None` when it could not say in
 /// time.
-async fn place_records(batch: &Batch, store: &StoreAnswers) -> Option<Placement> {
-    let place = spawn_placement(batch, store)?;
+async fn place_records(
+    batch: &Batch,
+    store: &StoreAnswers,
+    records: PoolRecords,
+) -> Option<Placement> {
+    let place = spawn_placement(batch, store, records)?;
     match tokio::time::timeout_at(batch.deadline, place).await {
         Ok(Ok(Ok(placed))) => Some(placed),
         Ok(Ok(Err(err))) => {
@@ -1290,6 +1409,18 @@ async fn linked_hint(
     Ok(Some(hint))
 }
 
+/// Whether the listing pool holds a store's records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PoolRecords {
+    /// The store just returned them, so they are written first.
+    New,
+    /// An earlier placement of this batch wrote them.
+    Held {
+        /// [`Placement::unresolved`] of that placement.
+        unresolved: bool,
+    },
+}
+
 /// What one store answered for a batch: the cards and answers, in order.
 struct StoreAnswers {
     /// The store's PluginKey, which names its listings in the pool.
@@ -1318,6 +1449,10 @@ struct Placement {
     expressions: HashMap<ListedProduct, BTreeSet<String>>,
     /// Each query's marketplace, by index, which scopes its records.
     regions: Vec<String>,
+    /// Whether a valid record was left out of the pool because other writers
+    /// kept changing its rows, so asking again may place it. A record that
+    /// is no valid listing never is, and does not count.
+    unresolved: bool,
 }
 
 /// One card's view of a [`Placement`], for one store's answer.
@@ -1450,6 +1585,8 @@ fn placement_slots() -> &'static tokio::sync::Semaphore {
 ///
 /// * `batch` - The cards, and the library holding the pool.
 /// * `store` - What the store answered.
+/// * `records` - Whether the pool holds the records already, so they are
+///   only read.
 ///
 /// # Returns
 ///
@@ -1458,6 +1595,7 @@ fn placement_slots() -> &'static tokio::sync::Semaphore {
 fn spawn_placement(
     batch: &Batch,
     store: &StoreAnswers,
+    records: PoolRecords,
 ) -> Option<tokio::task::JoinHandle<Result<Placement>>> {
     let library = batch.library.clone()?;
     let now = chrono::Utc::now();
@@ -1508,7 +1646,13 @@ fn spawn_placement(
         // A closed semaphore never happens (it is never closed); placing
         // without a slot is then still correct, only unthrottled.
         let _slot = placement_slots().acquire().await.ok();
-        library.record_catalog_listings(&listings).await?;
+        let unresolved = match records {
+            PoolRecords::New => {
+                let stored = library.record_catalog_listings(&listings).await?;
+                stored.unresolved > 0
+            }
+            PoolRecords::Held { unresolved } => unresolved,
+        };
         pairs.extend(card_pairs.iter().flat_map(|(_, own)| own.iter().cloned()));
         pairs.sort();
         pairs.dedup();
@@ -1529,6 +1673,7 @@ fn spawn_placement(
             cards,
             expressions,
             regions,
+            unresolved,
         })
     }))
 }
@@ -3106,10 +3251,12 @@ mod tests {
         assert_eq!(answer.unanswered, ["twin"]);
     }
 
-    /// A store whose offer was dropped because the pool did not hold the card
-    /// is asked again once another store's records have put it there.
+    /// An offer left out because the pool did not hold the card counts in the
+    /// same lookup, once another store's records have put the card there.
     #[tokio::test]
-    async fn an_offer_the_pool_could_not_place_yet_is_asked_for_again() {
+    async fn an_offer_the_pool_could_not_place_yet_is_placed_later() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let calls = std::sync::Arc::<std::sync::atomic::AtomicUsize>::default();
         use bookclerk_source::records::ExpressionKind;
         let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
@@ -3127,7 +3274,7 @@ mod tests {
         }));
         registry.register(std::sync::Arc::new(BatchStore {
             records: vec![sunlit_record("OFFER", ExpressionKind::Narration, None, 900)],
-            ..BatchStore::new("place-early", Answer::Priced, std::sync::Arc::default())
+            ..BatchStore::new("place-early", Answer::Priced, calls.clone())
         }));
         let card = PurchaseHintsQuery {
             candidate_source: Some("place-late".into()),
@@ -3145,12 +3292,70 @@ mod tests {
             }
         };
         let first = ask(vec![card.clone(), batch_query("title only", &[])]).await;
-        assert!(first.hints.is_empty());
-        assert_eq!(first.unanswered, ["place-early"]);
+        assert_eq!(first.best.unwrap().price_cents, Some(900));
+        assert!(!first.incomplete);
+        assert_eq!(calls.load(SeqCst), 1, "the store is not asked twice");
 
+        // The answer placed later is kept like any other.
         let second = ask(vec![card]).await;
         assert_eq!(second.best.unwrap().price_cents, Some(900));
-        assert!(!second.incomplete);
+        assert_eq!(calls.load(SeqCst), 1);
+    }
+
+    /// An offer the pool failed to store leaves its store unanswered and is
+    /// not kept, while one that is no valid listing does not.
+    #[tokio::test]
+    async fn an_offer_the_pool_failed_to_store_is_asked_for_again() {
+        use bookclerk_source::records::ExpressionKind;
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let store: std::sync::Arc<dyn bookclerk_source::ContentSource> = std::sync::Arc::new(
+            BatchStore::new("missed", Answer::Priced, std::sync::Arc::default()),
+        );
+        let mut registry = SourceRegistry::new();
+        registry.register(store.clone());
+        let named = |title: &str| PurchaseHintsQuery {
+            candidate_source: Some("missed".into()),
+            candidate_product_id: Some("CARD".into()),
+            ..batch_query(title, &[])
+        };
+        let (first, query) = (named("missed first"), named("missed"));
+        let key = store_answer_key(store.as_ref(), &query, "us");
+        let batch = std::sync::Arc::new(Batch {
+            registry,
+            library: Some(library),
+            queries: vec![first, query],
+            regions: vec!["us".into(), "us".into()],
+            deadline: tokio::time::Instant::now() + BATCH_DEADLINE,
+            additions: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let answer = |product: &str| PricedAnswer {
+            hint: None,
+            records: vec![sunlit_record(product, ExpressionKind::Narration, None, 900)],
+            incomplete: false,
+        };
+        let card = StoreAnswers {
+            plugin_key: store.plugin_key().to_string(),
+            asked: vec![0],
+            answers: vec![answer("CARD")],
+        };
+        let placed = settle_answers(&store, &batch, card, PoolRecords::New).await;
+        assert_eq!(placed[0].hints.len(), 1, "the pool holds the card");
+
+        for (unresolved, finished) in [(true, false), (false, true)] {
+            let held = UnplacedAnswer {
+                source: store.clone(),
+                card: 1,
+                answer: answer("OFFER"),
+                seen: 0,
+                unresolved,
+            };
+            let again = place_again(batch.clone(), vec![held]).await;
+            assert!(again[0].hints.is_empty());
+            assert_eq!(again[0].finished, finished);
+            assert_eq!(store_answer_cache().get(&key).is_some(), finished);
+        }
     }
 
     /// A page that waits for a lookup another page started makes it itself
