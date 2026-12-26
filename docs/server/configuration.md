@@ -363,6 +363,9 @@ Notes on each mode:
 - **Loopback** is allowed in every mode, even on a wildcard
   `daemon.listen` (`0.0.0.0` or `[::]`). The check reads each
   connection's own local address, not the bind address.
+  A forwarder on the same host that adds no forwarding header, such as
+  `ssh -R` or `socat`, makes remote traffic look like loopback, so don't
+  put one in front of Bookclerk; use a proxy with `proxy` mode.
 - **`proxy`** checks every connection from a trusted proxy this way,
   even one with no forwarding headers. So with a proxy on the same host
   (`127.0.0.1` trusted), loopback enrollment goes through the proxy too.
