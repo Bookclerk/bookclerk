@@ -1476,6 +1476,13 @@ These run outside `CI Gate`:
   runs on `workflow_dispatch` and weekly. Pull-request CI keeps the modest
   in-crate case counts, deterministic corpus replay, and the postgres
   matrix (binding UTF8 readiness and the sqlite/postgres differential).
+- **Storage bounds** (`.github/workflows/storage-bounds.yml`) runs the
+  large-storage tests that `cargo test` ignores: listing 100,000 objects,
+  a transfer whose memory must not grow with the object, and a jailed local
+  destination inside a memory cgroup (see
+  [Bounded storage](../internals/storage-bounds.md#what-was-measured)). It
+  runs weekly, on `workflow_dispatch`, and on pull requests that change the
+  workflow or those test files, drafts included.
 - **Docker image** (`.github/workflows/docker-image.yml`) builds and
   smoke-tests the release image (see below).
 - **Desktop packages** (`.github/workflows/desktop-packages.yml`) builds

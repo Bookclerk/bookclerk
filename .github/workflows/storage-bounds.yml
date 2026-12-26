@@ -1,0 +1,107 @@
+# The large-storage tests of docs/internals/storage-bounds.md: memory stays
+# flat while an object grows, and a listing of 100,000 objects stays paged.
+# They are ignored in `cargo test` (hundreds of megabytes, 100,000 files, a
+# memory cgroup), so this workflow is what runs them.
+name: Storage bounds
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 5 * * 3"
+  # A change to the tests themselves runs them, so an edit that breaks one
+  # shows before the next scheduled run.
+  pull_request:
+    paths:
+      - ".github/workflows/storage-bounds.yml"
+      - "crates/bookclerk-storage/tests/resource_bounds.rs"
+      - "crates/bookclerk-plugin-host/tests/external_budget.rs"
+
+# Least privilege: checkout + local cargo test only.
+permissions:
+  contents: read
+
+concurrency:
+  group: storage-bounds-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # CI's compiler environment, all of it: every CARGO*, RUST* and C toolchain
+  # variable is in the cache key, so with any other this workflow would
+  # never find CI's `debug` cache (docs/contributing/ci.md#caches).
+  CARGO_TERM_COLOR: always
+  CARGO_TERM_QUIET: "false"
+  CARGO_INCREMENTAL: "0"
+  RUSTFLAGS: "-D warnings"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  RUST_BACKTRACE: "1"
+  RUST_LIB_BACKTRACE: "0"
+
+# This job restores main's caches and never saves one
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: read
+
+jobs:
+  bounds:
+    name: large objects and listings
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Tool versions shared with the Dev Container and rust-toolchain.toml
+      # (docs/contributing/ci.md#tool-versions).
+      - name: Read tool pins
+        id: pins
+        shell: bash
+        run: python3 scripts/tool_versions.py github-output >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ steps.pins.outputs.rust }}
+          # The components rust-toolchain.toml lists; otherwise rustup
+          # installs them on the first cargo call, racing parallel calls.
+          components: rustfmt, clippy
+
+      - name: Install capnproto
+        uses: ./.github/actions/install-capnproto
+
+      # Restore only: CI saves this cache on main.
+      - name: Cache cargo
+        uses: ./.github/actions/cargo-cache
+        with:
+          name: debug
+
+      # The guest, its launcher and jail, and the pinned workerd: the last
+      # step runs the local destination as a server does.
+      - name: Build the storage plugin and its helpers
+        id: build
+        run: |
+          cargo build -p bookclerk-plugin-destination-local -p bookclerk-workerd -p bookclerk-jail -p bookclerk-dev
+          cargo ensure-workerd
+
+      # Each test step runs even when an earlier one failed, so one run
+      # reports every bound that broke. A step runs every ignored test of its
+      # binary by no name, so a renamed one still runs.
+      - name: List 100,000 objects
+        run: >-
+          cargo test -p bookclerk-storage --lib
+          -- --ignored --nocapture --test-threads=1
+
+      - name: Transfer memory does not grow with the object
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: >-
+          cargo test -p bookclerk-storage --test resource_bounds
+          -- --ignored --nocapture --test-threads=1
+
+      # As root: the test makes a memory cgroup and moves itself into it.
+      - name: A jailed destination stays inside its memory budget
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo --preserve-env
+          BOOKCLERK_RESOURCE_ARTIFACT_DIR: ${{ runner.temp }}/storage-bounds
+        run: >-
+          cargo test -p bookclerk-plugin-host --test external_budget
+          -- --ignored --nocapture --test-threads=1
