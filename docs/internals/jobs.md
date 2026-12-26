@@ -422,6 +422,17 @@ filters. Relevance is computed again for each page, so a work indexed or
 dropped between two requests can make the next page repeat or skip a
 match.
 
+## New-book notices
+
+Every daemon registers one consumer, `host:new-books`, for `book_acquired`,
+and the catalog folds the registrations into one subscriber, so each arrival
+is handled once in the library. It takes the deliveries that are ready (up to
+64) together and raises the
+[new-book notifications](../server/notifications.md#new-books). When no
+channel is routed and no patron asked for them, it acknowledges the
+deliveries without reading the books. A failed read or write is retried up to
+five times; a book already named is not named again by the retry.
+
 ## Library index
 
 `GET /api/library/works` pages one row per held work from the

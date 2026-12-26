@@ -22123,7 +22123,7 @@
             "description": "The offers are replaced."
           },
           "400": {
-            "description": "An unknown or operational type (either may still be cleared with no offers, to remove offers left from before the type changed), an instance that is not a personal notifier, a repeat, or more than 32. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "An unknown or operational type (either may still be cleared with no offers, to remove offers left from before the type changed), an instance that is not a personal notifier, a repeat, more than 32, or a role that is unknown or below the lowest the type allows. As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -79339,6 +79339,14 @@
             "description": "The service's id for the delivered message.",
             "example": "1700000000.000200"
           },
+          "place": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the message landed in the service, when its notifier says.",
+            "example": "discord:channel:112233445566778899"
+          },
           "reason": {
             "type": [
               "string",
@@ -88088,6 +88096,14 @@
             "type": "boolean",
             "description": "Whether a patron who chose nothing gets the type there.",
             "example": true
+          },
+          "min_role": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The lowest role it is open to: `member` (everyone), `administrator`\n(Administrators and Owners) or `owner`. Left out of a request, it is\nthe lowest the type allows: `administrator` for `staff_alerts`, else\n`member`. Always present in an answer.",
+            "example": "member"
           }
         },
         "additionalProperties": false
@@ -88115,6 +88131,7 @@
               "discover:new_book": [
                 {
                   "default_on": true,
+                  "min_role": "member",
                   "plugin_instance_id": "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b"
                 }
               ]

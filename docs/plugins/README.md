@@ -365,7 +365,7 @@ The Audiobookshelf integration, the Open Library, Audnexus, Wikipedia, Hardcover
 and Bookclerk catalog metadata providers, the `metadata_files` reader, the
 `cloudflare_relay`, `ngrok`, `cloudflare_tunnel` and `cloudflare_dns`
 ingresses, the `b2` and `r2` destinations, the
-`webhook` and `email` notifiers, the `otlp`, `cloudwatch`, `google_cloud`,
+`webhook`, `discord_webhook` and `email` notifiers, the `otlp`, `cloudwatch`, `google_cloud`,
 `azure_monitor`, `loki`, `splunk_hec`, `syslog` and `gelf` observability
 destinations, the `chirp`, `libro`, `graphicaudio` and `librivox`
 storefronts and the `bestsellers` list storefront are
@@ -375,7 +375,8 @@ first-party **workerd TypeScript** guests in the same tree
 `metadata-catalog`,
 `ingress-cloudflare`, `ingress-ngrok`, `ingress-cloudflare-tunnel`,
 `ingress-cloudflare-dns`, `destination-b2`, `destination-r2`, `notifier-webhook`,
-`notifier-email`, `observability-otlp`, `observability-cloudwatch`,
+`notifier-discord-webhook`, `notifier-email`, `observability-otlp`,
+`observability-cloudwatch`,
 `observability-google-cloud`, `observability-azure-monitor`,
 `observability-loki`, `observability-splunk-hec`, `observability-syslog`,
 `observability-gelf`, `source-chirp`, `source-libro`,

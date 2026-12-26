@@ -589,16 +589,17 @@ const okAiRun = (value: unknown) => {
 };
 /**
  * Wraps a notifier's `send` return as `NotifySent`; `undefined` means the
- * service gave no message id.
+ * service gave no message id and no place.
  *
  * @param value - The author method's return value.
- * @returns The `ok` arm carrying the provider id, if any.
+ * @returns The `ok` arm carrying the provider id and the place, if any.
  */
 const okNotifySent = (value: unknown) => {
-  const v = (value ?? {}) as { providerId?: unknown };
-  const providerId =
-    v.providerId === undefined || v.providerId === null ? "" : String(v.providerId);
-  return okValue(providerId ? { providerId } : {});
+  const v = (value ?? {}) as { providerId?: unknown; place?: unknown };
+  const text = (field: unknown) => (field === undefined || field === null ? "" : String(field));
+  const providerId = text(v.providerId);
+  const place = text(v.place);
+  return okValue({ ...(providerId ? { providerId } : {}), ...(place ? { place } : {}) });
 };
 /**
  * Wraps a notifier's `validateDestination` return as `NotifyValidated`. The

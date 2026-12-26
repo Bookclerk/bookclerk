@@ -27,6 +27,9 @@ pub struct Model {
     pub paused_at: Option<String>,
     /// Why it was paused (the last failure reason).
     pub paused_reason: Option<String>,
+    /// Where its last delivered message landed (`discord:channel:1234`);
+    /// `None` until a notifier says.
+    pub last_place: Option<String>,
     /// RFC 3339 creation time.
     pub created_at: String,
     /// RFC 3339 time of the last write.

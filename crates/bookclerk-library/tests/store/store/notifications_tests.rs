@@ -171,7 +171,12 @@ async fn an_operational_notification_goes_to_the_routes_its_severity_reaches_und
                         .unwrap();
                 } else {
                     store
-                        .record_notify_delivered(&delivery.id, Some("msg-1"), None)
+                        .record_notify_delivered(
+                            &delivery.id,
+                            Some("msg-1"),
+                            Some("discord:channel:7"),
+                            None,
+                        )
                         .await
                         .unwrap();
                 }
@@ -302,10 +307,12 @@ async fn a_patron_notification_follows_offers_defaults_and_choices_under_every_p
                     PatronOffer {
                         plugin_instance_id: "telegram-1".into(),
                         default_on: true,
+                        min_role: UserRole::Member,
                     },
                     PatronOffer {
                         plugin_instance_id: "email-1".into(),
                         default_on: false,
+                        min_role: UserRole::Member,
                     },
                 ],
             )
@@ -592,12 +599,12 @@ async fn send_outcomes_move_deliveries_once_under_every_profile() {
             "{name}"
         );
         assert!(store
-            .record_notify_delivered(&retried, None, None)
+            .record_notify_delivered(&retried, None, None, None)
             .await
             .unwrap());
         // A finished delivery does not move again.
         assert!(!store
-            .record_notify_delivered(&retried, None, None)
+            .record_notify_delivered(&retried, None, None, None)
             .await
             .unwrap());
         assert_eq!(
@@ -658,7 +665,7 @@ async fn send_outcomes_move_deliveries_once_under_every_profile() {
             generation: 1,
         };
         assert!(!store
-            .record_notify_delivered(&stale, None, Some(&fence))
+            .record_notify_delivered(&stale, None, None, Some(&fence))
             .await
             .unwrap());
         assert_eq!(
@@ -1526,10 +1533,12 @@ async fn one_click_unsubscribe_turns_off_one_type_at_one_address_under_every_pro
             PatronOffer {
                 plugin_instance_id: "telegram-1".into(),
                 default_on: true,
+                min_role: UserRole::Member,
             },
             PatronOffer {
                 plugin_instance_id: "email-1".into(),
                 default_on: true,
+                min_role: UserRole::Member,
             },
         ];
         store
@@ -1664,10 +1673,12 @@ async fn postgres_unsubscribes_racing_on_the_defaults_keep_both_addresses_off() 
                 PatronOffer {
                     plugin_instance_id: "telegram-race".into(),
                     default_on: true,
+                    min_role: UserRole::Member,
                 },
                 PatronOffer {
                     plugin_instance_id: "email-race".into(),
                     default_on: true,
+                    min_role: UserRole::Member,
                 },
             ],
         )
@@ -1734,6 +1745,7 @@ async fn a_choice_changed_while_routing_is_followed_under_every_profile() {
         let offer = |instance: &str, default_on| PatronOffer {
             plugin_instance_id: instance.into(),
             default_on,
+            min_role: UserRole::Member,
         };
         store
             .set_patron_offers(
@@ -1858,5 +1870,237 @@ async fn a_follow_notification_moves_its_check_time_with_it_under_every_profile(
             .unwrap();
         assert_eq!(store.inbox_unread(riley).await.unwrap(), 1, "{name}");
         assert_eq!(row().await.seen_at, seen.at, "{name}");
+    }
+}
+
+/// An alert is stored only while its type has a route, and then once per
+/// group in the quiet time.
+#[tokio::test]
+async fn an_alert_is_stored_once_per_group_and_only_when_routed_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let day = chrono::Duration::hours(24);
+        let alert = |group: Option<&str>| NewNotification {
+            group_key: group.map(str::to_owned),
+            ..operational("job_failed", NotificationSeverity::Warning)
+        };
+        let raise = async |group: &str, quiet| {
+            store
+                .route_alert(&alert(Some(group)), quiet, LIMITS)
+                .await
+                .unwrap()
+                .map(|routed| routed.deliveries.len())
+        };
+        assert_eq!(raise("scan:libro", day).await, None, "{name}: no route");
+
+        let ops = channel(&store, "discord-1", "Ops").await;
+        let route = Route {
+            destination_id: ops,
+            min_severity: NotificationSeverity::Info,
+        };
+        store
+            .set_notify_routes("job_failed", &[route])
+            .await
+            .unwrap();
+        assert_eq!(raise("scan:libro", day).await, Some(1), "{name}: first");
+        assert_eq!(raise("scan:libro", day).await, None, "{name}: repeated");
+        assert_eq!(raise("scan:chirp", day).await, Some(1), "{name}: other");
+        assert_eq!(
+            raise("scan:libro", chrono::Duration::zero()).await,
+            Some(1),
+            "{name}: after the quiet time"
+        );
+        for group in [None, Some("")] {
+            assert!(
+                matches!(
+                    store.route_alert(&alert(group), day, LIMITS).await,
+                    Err(LibraryError::Invalid(_))
+                ),
+                "{name}: an alert needs a group"
+            );
+        }
+    }
+}
+
+/// An offer reaches only patrons of its role or above, by the role they
+/// hold when the notification is routed, and never below the type's own
+/// floor.
+#[tokio::test]
+async fn an_offer_reaches_only_the_roles_it_is_open_to_under_every_profile() {
+    use crate::notifications::{NEW_BOOKS_NOTIFICATION_TYPE, STAFF_ALERTS_NOTIFICATION_TYPE};
+
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let offer = |min_role| {
+            [PatronOffer {
+                plugin_instance_id: "discord-1".into(),
+                default_on: true,
+                min_role,
+            }]
+        };
+        let mut users = Vec::new();
+        for role in [UserRole::Member, UserRole::Administrator, UserRole::Owner] {
+            let user = store
+                .create_user(role, Some(role.as_str()), None)
+                .await
+                .unwrap()
+                .id;
+            let address = personal(&store, user, "discord-1").await;
+            users.push((user, address));
+        }
+        let ids = |from: usize| users[from..].iter().map(|u| u.0).collect::<Vec<_>>();
+        for (min_role, reached) in [
+            (UserRole::Member, ids(0)),
+            (UserRole::Administrator, ids(1)),
+            (UserRole::Owner, ids(2)),
+        ] {
+            store
+                .set_patron_offers(NEW_BOOKS_NOTIFICATION_TYPE, &offer(min_role))
+                .await
+                .unwrap();
+            assert_eq!(
+                store
+                    .patrons_reached_by(NEW_BOOKS_NOTIFICATION_TYPE)
+                    .await
+                    .unwrap(),
+                reached,
+                "{name}: {min_role}"
+            );
+            for (user, _) in &users {
+                let routed = store
+                    .route_notification(&for_patron(NEW_BOOKS_NOTIFICATION_TYPE, *user), LIMITS)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    routed.deliveries.len(),
+                    usize::from(reached.contains(user)),
+                    "{name}: {min_role} offer to {user}"
+                );
+            }
+        }
+        let (member, address) = &users[0];
+        assert!(
+            matches!(
+                store
+                    .set_patron_choice(
+                        *member,
+                        &PatronChoice {
+                            notification_type: NEW_BOOKS_NOTIFICATION_TYPE.into(),
+                            enabled: true,
+                            destination_ids: vec![address.clone()],
+                        },
+                    )
+                    .await,
+                Err(LibraryError::Invalid(_))
+            ),
+            "{name}: a Member cannot choose an Owner's offer"
+        );
+        assert!(
+            matches!(
+                store
+                    .set_patron_offers(STAFF_ALERTS_NOTIFICATION_TYPE, &offer(UserRole::Member))
+                    .await,
+                Err(LibraryError::Invalid(_))
+            ),
+            "{name}: alerts are never offered to Members"
+        );
+
+        store
+            .set_user_status(*member, UserStatus::Disabled)
+            .await
+            .unwrap();
+        store
+            .set_patron_offers(NEW_BOOKS_NOTIFICATION_TYPE, &offer(UserRole::Member))
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .patrons_reached_by(NEW_BOOKS_NOTIFICATION_TYPE)
+                .await
+                .unwrap(),
+            ids(1),
+            "{name}: a disabled patron gets nothing"
+        );
+    }
+}
+
+/// A channel's notice of new books keeps the works it announces, and a
+/// delivery keeps where it landed, on its row and on its destination.
+#[tokio::test]
+async fn a_new_book_notice_keeps_its_works_and_where_it_landed_under_every_profile() {
+    use crate::entities::{notification_works, notify_destinations};
+    use sea_orm::{ColumnTrait as _, EntityTrait as _, PaginatorTrait as _, QueryFilter as _};
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let ops = channel(&store, "discord-1", "Ops").await;
+        store
+            .set_notify_routes(
+                "library_new_books",
+                &[Route {
+                    destination_id: ops.clone(),
+                    min_severity: NotificationSeverity::Info,
+                }],
+            )
+            .await
+            .unwrap();
+        let plain = operational("library_new_books", NotificationSeverity::Info);
+        let notice = NewNotification {
+            group_key: Some("new_books:e1".into()),
+            ..plain.clone()
+        };
+        // As many as one burst holds.
+        let works: Vec<String> = (0..64).map(|n| format!("work-{n:02}")).collect();
+        let routed = store
+            .route_new_books(&notice, &works, chrono::Duration::days(1), LIMITS)
+            .await
+            .unwrap()
+            .unwrap();
+        let kept = notification_works::Entity::find()
+            .filter(notification_works::Column::NotificationId.eq(&routed.notification_id))
+            .count(store.db())
+            .await
+            .unwrap();
+        assert_eq!(kept, 64, "{name}");
+
+        let place = async || {
+            notify_destinations::Entity::find_by_id(&ops)
+                .one(store.db())
+                .await
+                .unwrap()
+                .unwrap()
+                .last_place
+        };
+        assert_eq!(place().await, None, "{name}");
+        assert!(store
+            .record_notify_delivered(
+                &routed.deliveries[0].id,
+                Some("m1"),
+                Some("discord:channel:7"),
+                None
+            )
+            .await
+            .unwrap());
+        assert_eq!(
+            place().await.as_deref(),
+            Some("discord:channel:7"),
+            "{name}"
+        );
+        let log = all_deliveries(&store, None).await;
+        assert_eq!(log[0].place.as_deref(), Some("discord:channel:7"), "{name}");
+
+        // A later message whose notifier says nothing leaves the place.
+        let next = store.route_notification(&plain, LIMITS).await.unwrap();
+        store
+            .record_notify_delivered(&next.deliveries[0].id, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            place().await.as_deref(),
+            Some("discord:channel:7"),
+            "{name}"
+        );
     }
 }

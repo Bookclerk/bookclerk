@@ -207,9 +207,14 @@ pub async fn run_notify_send(
     // delivery log, the job's progress or its failure.
     let outcome = redact_outcome(outcome);
     match outcome {
-        SendOutcome::Delivered { provider_id } => {
+        SendOutcome::Delivered { provider_id, place } => {
             library
-                .record_notify_delivered(delivery_id, provider_id.as_deref(), fence)
+                .record_notify_delivered(
+                    delivery_id,
+                    provider_id.as_deref(),
+                    place.as_deref(),
+                    fence,
+                )
                 .await?;
             Ok(format!("delivered to {}", destination.label))
         }
@@ -479,7 +484,7 @@ async fn fail_stalled_sends(
 /// as a quoted `/unsubscribe/{token}`) scrubbed from its reason.
 fn redact_outcome(outcome: SendOutcome) -> SendOutcome {
     match outcome {
-        SendOutcome::Delivered { provider_id } => SendOutcome::Delivered { provider_id },
+        delivered @ SendOutcome::Delivered { .. } => delivered,
         SendOutcome::Failed { reason } => SendOutcome::Failed {
             reason: bookclerk_config::redact_str(&reason),
         },
@@ -687,8 +692,8 @@ mod tests {
         });
         assert!(!retry.contains("AQAAAABn"), "{retry}");
         assert!(matches!(
-            redact_outcome(SendOutcome::Delivered { provider_id: Some("m1".into()) }),
-            SendOutcome::Delivered { provider_id: Some(id) } if id == "m1"
+            redact_outcome(SendOutcome::Delivered { provider_id: Some("m1".into()), place: None }),
+            SendOutcome::Delivered { provider_id: Some(id), .. } if id == "m1"
         ));
     }
 
@@ -696,6 +701,7 @@ mod tests {
     async fn a_delivered_send_is_recorded_with_its_link() {
         let (state, fake, _) = daemon(vec![Ok(NotifySent {
             provider_id: Some("msg-1".into()),
+            place: Some("discord:channel:7".into()),
         })])
         .await;
         state.config.write().await.integrations.public_origin =
@@ -706,6 +712,9 @@ mod tests {
         run_notify_send(&state, &payload, None).await.expect("sent");
         let work = library.notify_send_work(&id).await.unwrap().unwrap();
         assert_eq!(work.state, DeliveryState::Delivered);
+        let log = library.notify_deliveries(None, None, 10).await.unwrap();
+        assert_eq!(log.items[0].provider_id.as_deref(), Some("msg-1"));
+        assert_eq!(log.items[0].place.as_deref(), Some("discord:channel:7"));
         let link = fake.sent.lock().unwrap()[0].message.link.clone();
         assert_eq!(link.as_deref(), Some("https://library.example/jobs"));
         // A second run of the same job sends nothing more.
@@ -1093,8 +1102,7 @@ mod tests {
     #[tokio::test]
     async fn an_invite_names_the_administrator_who_asked_for_it() {
         use bookclerk_library::notifications::AccountMailKind;
-        let (state, fake, instance, _files) =
-            mail_daemon(vec![Ok(NotifySent { provider_id: None })]).await;
+        let (state, fake, instance, _files) = mail_daemon(vec![Ok(NotifySent::default())]).await;
         state.config.write().await.integrations.public_origin =
             Some("https://library.example".into());
         let library = state.library_snapshot().await;
@@ -1158,7 +1166,7 @@ mod tests {
         use bookclerk_library::notifications::AccountMailKind;
         let (state, fake, instance, _files) = mail_daemon(vec![
             Err(PluginError::rate_limited("slow down", None)),
-            Ok(NotifySent { provider_id: None }),
+            Ok(NotifySent::default()),
         ])
         .await;
         state.config.write().await.integrations.public_origin =
@@ -1243,11 +1251,8 @@ mod tests {
     #[tokio::test]
     async fn a_reset_link_is_minted_at_send_only_for_a_verified_address() {
         use bookclerk_library::notifications::{parse_password_reset_link, AccountMailKind};
-        let (state, fake, instance, _files) = mail_daemon(vec![
-            Ok(NotifySent { provider_id: None }),
-            Ok(NotifySent { provider_id: None }),
-        ])
-        .await;
+        let (state, fake, instance, _files) =
+            mail_daemon(vec![Ok(NotifySent::default()), Ok(NotifySent::default())]).await;
         state.config.write().await.integrations.public_origin =
             Some("https://library.example".into());
         let library = state.library_snapshot().await;
@@ -1331,9 +1336,9 @@ mod tests {
             parse_password_reset_link, parse_recovery_cancel, AccountMailKind,
         };
         let (state, fake, instance, _files) = mail_daemon(vec![
-            Ok(NotifySent { provider_id: None }),
-            Ok(NotifySent { provider_id: None }),
-            Ok(NotifySent { provider_id: None }),
+            Ok(NotifySent::default()),
+            Ok(NotifySent::default()),
+            Ok(NotifySent::default()),
         ])
         .await;
         state.config.write().await.integrations.public_origin =
@@ -1444,11 +1449,8 @@ mod tests {
     #[tokio::test]
     async fn a_verification_link_works_once_for_the_address_it_was_sent_to() {
         use bookclerk_library::notifications::{parse_verify_email_request, AccountMailKind};
-        let (state, fake, instance, _files) = mail_daemon(vec![
-            Ok(NotifySent { provider_id: None }),
-            Ok(NotifySent { provider_id: None }),
-        ])
-        .await;
+        let (state, fake, instance, _files) =
+            mail_daemon(vec![Ok(NotifySent::default()), Ok(NotifySent::default())]).await;
         state.config.write().await.integrations.public_origin =
             Some("https://library.example/".into());
         let library = state.library_snapshot().await;
@@ -1525,7 +1527,7 @@ mod tests {
     async fn mail_through_a_notifier_that_no_longer_opts_in_is_dropped() {
         use bookclerk_library::notifications::AccountMailKind;
         // `fake-1` runs, but no installed package opts it into account mail.
-        let (state, fake, _) = daemon(vec![Ok(NotifySent { provider_id: None })]).await;
+        let (state, fake, _) = daemon(vec![Ok(NotifySent::default())]).await;
         state.config.write().await.integrations.public_origin =
             Some("https://library.example".into());
         let library = state.library_snapshot().await;
@@ -1546,8 +1548,7 @@ mod tests {
     #[tokio::test]
     async fn a_test_needs_no_public_origin_but_an_invite_does() {
         use bookclerk_library::notifications::AccountMailKind;
-        let (state, fake, instance, _files) =
-            mail_daemon(vec![Ok(NotifySent { provider_id: None })]).await;
+        let (state, fake, instance, _files) = mail_daemon(vec![Ok(NotifySent::default())]).await;
         let library = state.library_snapshot().await;
         library
             .set_account_mail_instance(Some(&instance))

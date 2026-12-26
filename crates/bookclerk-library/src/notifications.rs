@@ -70,6 +70,26 @@ pub const TEST_NOTIFICATION_TYPE: &str = "test";
 /// patron follows has a title the library did not know before.
 pub const FOLLOW_NEW_TITLE_NOTIFICATION_TYPE: &str = "follow_new_title";
 
+/// The operational type raised when books arrive in the library, for shared
+/// channels. Patrons' own addresses get [`NEW_BOOKS_NOTIFICATION_TYPE`].
+pub const LIBRARY_NEW_BOOKS_NOTIFICATION_TYPE: &str = "library_new_books";
+
+/// The patron type raised when books the patron may see arrive in the
+/// library.
+pub const NEW_BOOKS_NOTIFICATION_TYPE: &str = "new_books";
+
+/// The patron type that carries [`JOB_FAILED_NOTIFICATION_TYPE`] and
+/// [`STORE_SIGN_IN_EXPIRED_NOTIFICATION_TYPE`] alerts to an Administrator's
+/// or Owner's own address.
+pub const STAFF_ALERTS_NOTIFICATION_TYPE: &str = "staff_alerts";
+
+/// The operational type raised when a job has failed with no try left.
+pub const JOB_FAILED_NOTIFICATION_TYPE: &str = "job_failed";
+
+/// The operational type raised when a scan ends because the store turned an
+/// account's saved sign-in down.
+pub const STORE_SIGN_IN_EXPIRED_NOTIFICATION_TYPE: &str = "store_sign_in_expired";
+
 /// Whether a destination is a library channel or one patron's address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -1234,12 +1254,58 @@ pub const HOST_NOTIFICATION_TYPES: &[HostNotificationType] = &[
         severity: NotificationSeverity::Info,
         title: "New title from something you follow",
     },
+    HostNotificationType {
+        id: JOB_FAILED_NOTIFICATION_TYPE,
+        audience: NotificationAudience::Operational,
+        severity: NotificationSeverity::Warning,
+        title: "A job failed for good",
+    },
+    HostNotificationType {
+        id: STORE_SIGN_IN_EXPIRED_NOTIFICATION_TYPE,
+        audience: NotificationAudience::Operational,
+        severity: NotificationSeverity::Warning,
+        title: "A store account needs signing in again",
+    },
+    HostNotificationType {
+        id: LIBRARY_NEW_BOOKS_NOTIFICATION_TYPE,
+        audience: NotificationAudience::Operational,
+        severity: NotificationSeverity::Info,
+        title: "New books in the library, for a shared channel",
+    },
+    HostNotificationType {
+        id: NEW_BOOKS_NOTIFICATION_TYPE,
+        audience: NotificationAudience::Patron,
+        severity: NotificationSeverity::Info,
+        title: "New books in the library",
+    },
+    HostNotificationType {
+        id: STAFF_ALERTS_NOTIFICATION_TYPE,
+        audience: NotificationAudience::Patron,
+        severity: NotificationSeverity::Warning,
+        title: "Failed jobs and expired store sign-ins",
+    },
 ];
 
 /// The host type named `id`, if it is one.
 #[must_use]
 pub fn host_notification_type(id: &str) -> Option<&'static HostNotificationType> {
     HOST_NOTIFICATION_TYPES.iter().find(|t| t.id == id)
+}
+
+/// The lowest role a patron type may be offered to: Administrators and
+/// Owners for alerts about how the library runs, everyone for the rest. An
+/// offer may narrow it ([`PatronOffer::min_role`]), never widen it.
+///
+/// # Arguments
+///
+/// * `notification_type` - A patron type, the host's or a plugin's.
+#[must_use]
+pub fn lowest_role(notification_type: &str) -> crate::UserRole {
+    if notification_type == STAFF_ALERTS_NOTIFICATION_TYPE {
+        crate::UserRole::Administrator
+    } else {
+        crate::UserRole::Member
+    }
 }
 
 /// The routed id of a plugin's type: `<plugin id>:<type id>`.
@@ -1556,6 +1622,10 @@ pub struct PatronOffer {
     pub plugin_instance_id: String,
     /// Whether a patron who has not chosen gets the type there.
     pub default_on: bool,
+    /// The lowest role the offer is open to. A patron below it is offered
+    /// nothing and gets nothing there, whatever they chose while they held
+    /// a higher role.
+    pub min_role: crate::UserRole,
 }
 
 /// One patron's choice for one patron type.
@@ -1618,6 +1688,9 @@ pub struct DeliveryRecord {
     pub attempts: i64,
     /// The service's id for the delivered message.
     pub provider_id: Option<String>,
+    /// Where the message landed in the service (`discord:channel:1234`),
+    /// when its notifier says.
+    pub place: Option<String>,
     /// Last failure or retry reason.
     pub reason: Option<String>,
     /// RFC 3339 creation time.

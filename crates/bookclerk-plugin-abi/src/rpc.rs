@@ -11724,6 +11724,7 @@ mod tests {
             }
             Ok(crate::NotifySent {
                 provider_id: Some(format!("sent:{}", params.message.title)),
+                place: Some("chat:room:1".into()),
             })
         }
 
@@ -11768,6 +11769,7 @@ mod tests {
         assert!(client.health().await.expect("health").ok);
         let sent = client.send(notify_params("d_1")).await.expect("send");
         assert_eq!(sent.provider_id.as_deref(), Some("sent:Job failed"));
+        assert_eq!(sent.place.as_deref(), Some("chat:room:1"));
         let err = client
             .send(notify_params("limited"))
             .await
@@ -11908,6 +11910,7 @@ mod tests {
                 .await?;
             Ok(crate::NotifySent {
                 provider_id: Some(raised.notification_id),
+                place: None,
             })
         }
     }

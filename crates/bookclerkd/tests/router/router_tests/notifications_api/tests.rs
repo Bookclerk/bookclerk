@@ -382,6 +382,7 @@ async fn an_offer_for_an_operational_type_reaches_no_patron() {
             &[PatronOffer {
                 plugin_instance_id: "telegram-1".into(),
                 default_on: true,
+                min_role: bookclerk_library::UserRole::Member,
             }],
         )
         .await
@@ -412,6 +413,55 @@ async fn an_offer_for_an_operational_type_reaches_no_patron() {
     assert!(catalog.patron_type("relay:new_book").is_some());
     assert!(catalog.patron_type("relay:sync_failed").is_none());
     assert!(catalog.patron_type("relay:gone").is_none());
+}
+
+/// A patron sees only the offers their role is open to.
+#[tokio::test]
+async fn a_patron_is_shown_only_the_offers_open_to_their_role() {
+    use bookclerk_library::notifications::{
+        PatronOffer, NEW_BOOKS_NOTIFICATION_TYPE, STAFF_ALERTS_NOTIFICATION_TYPE,
+    };
+    use bookclerk_library::UserRole;
+
+    let (_state, app, library) = crate::auth::tests::phase2_harness(TOKEN).await;
+    let member = crate::auth::tests::portal_cookie_for(&library, "test", "member-ext").await;
+    let admin = crate::auth::tests::portal_cookie_for(&library, "test", "administrator-ext").await;
+    for (type_id, min_role) in [
+        (NEW_BOOKS_NOTIFICATION_TYPE, UserRole::Member),
+        (STAFF_ALERTS_NOTIFICATION_TYPE, UserRole::Administrator),
+    ] {
+        library
+            .set_patron_offers(
+                type_id,
+                &[PatronOffer {
+                    plugin_instance_id: "discord-1".into(),
+                    default_on: false,
+                    min_role,
+                }],
+            )
+            .await
+            .expect("offer stored");
+    }
+    for (cookie, wanted) in [
+        (&member, vec!["new_books"]),
+        (&admin, vec!["new_books", "staff_alerts"]),
+    ] {
+        let (status, settings) =
+            call(&app, Some(cookie), "GET", "/api/me/notifications", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let types: Vec<&str> = settings["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(types, wanted);
+    }
+    let (_, table) = call(&app, None, "GET", "/api/notifications/offers", None).await;
+    assert_eq!(
+        table["offers"]["staff_alerts"][0]["min_role"],
+        "administrator"
+    );
 }
 
 #[tokio::test]
@@ -788,10 +838,43 @@ async fn a_posted_address_is_stored_as_the_running_notifier_normalised_it() {
             &[PatronOffer {
                 plugin_instance_id: instance_id.clone(),
                 default_on: false,
+                min_role: bookclerk_library::UserRole::Member,
             }],
         )
         .await
         .expect("offer stored");
+
+    // An offer's role: left out it is the lowest the type allows, and one
+    // below that, or unknown, is refused.
+    for (type_id, role, wanted) in [
+        ("new_books", None, Ok("member")),
+        ("new_books", Some("owner"), Ok("owner")),
+        ("staff_alerts", None, Ok("administrator")),
+        ("staff_alerts", Some("member"), Err(StatusCode::BAD_REQUEST)),
+        ("new_books", Some("king"), Err(StatusCode::BAD_REQUEST)),
+    ] {
+        let mut offer =
+            serde_json::json!({ "plugin_instance_id": instance_id, "default_on": false });
+        if let Some(role) = role {
+            offer["min_role"] = role.into();
+        }
+        let (status, answer) = call(
+            &app,
+            None,
+            "PUT",
+            &format!("/api/notifications/offers/{type_id}"),
+            Some(&serde_json::json!({ "offers": [offer] }).to_string()),
+        )
+        .await;
+        match wanted {
+            Ok(role) => {
+                assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+                let (_, table) = call(&app, None, "GET", "/api/notifications/offers", None).await;
+                assert_eq!(table["offers"][type_id][0]["min_role"], role);
+            }
+            Err(refused) => assert_eq!(status, refused, "{type_id} {role:?}"),
+        }
+    }
 
     // The notifier running on this server, as the deployment would start it.
     let empty = || ExtensibleConfig::json(&serde_json::json!({}));

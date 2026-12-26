@@ -9,13 +9,16 @@ The design is in the [notifications ADR](../adr/notifications.md).
 > Routing, the delivery log, the inbox, the web app's bell with browser
 > and desktop notifications, the web API, the
 > [webhook notifier](#the-webhook-notifier), the
+> [Discord webhook notifier](#the-discord-webhook-notifier), the
 > [email notifier](#the-email-notifier) and
 > [account mail](#account-mail) (emailed invites, verified addresses and
 > [password reset](#password-reset), with
 > [recovery codes](sign-in.md#recovery-codes) in place of a lost second
 > factor, and [recovery without a second factor](sign-in.md#recovery-without-a-second-factor)
 > by administrator approval or after a waiting period) are built. The
-> chat, paging and push notifiers come later.
+> other chat, paging and push notifiers come later, and so does a settings
+> page for channels, routes, offers and patrons' own addresses: for now
+> those are set through the web API.
 
 ## How a notification travels
 
@@ -47,6 +50,46 @@ types are:
 | --- | --- | --- |
 | `test` | `operational` | An administrator sends a channel the test notification |
 | `follow_new_title` | `patron` | Bookclerk first learns of a title in a series or by a person the patron follows, after the follow's last check, with notifications on (see [Follows](../internals/discovery.md#follows)) |
+| `job_failed` | `operational` | A job failed with no try left, such as a scan or a download (severity `warning`) |
+| `store_sign_in_expired` | `operational` | A store scan failed with no try left because the store turned an account's saved sign-in down (severity `warning`) |
+| `staff_alerts` | `patron` | The same two alerts, for an Administrator's or Owner's own address; never offered to Members |
+| `library_new_books` | `operational` | Books arrived in the library, for a shared channel |
+| `new_books` | `patron` | Books the patron may see arrived in the library, for the patron's own address |
+
+`job_failed` and `store_sign_in_expired` may go to a channel many people
+read, so they name the kind of work and the plugin, and link to
+**Activity** or **Accounts** for the rest. They never carry an account, a
+title or an error message. After one alert, later ones about the same kind
+of work and plugin stay quiet for 24 hours, so a store that is down does not
+fill the channel. A notification that could not be sent raises no alert;
+the delivery log has it. While no route exists for a type, nothing is
+stored for it.
+
+### New books
+
+New-book notices are off until an administrator turns them on, separately
+for shared channels (a route for `library_new_books`) and for patrons (an
+offer for `new_books`).
+
+- Up to five books that arrive together get a notice each, with title and
+  authors. A larger burst, such as an import, gets one notice that counts
+  them and names the first ten.
+- A book that got a notice of its own gets no second one for 30 days, so a
+  second copy or another edition raises nothing.
+- A patron's notice names only books their
+  [scope](../guide/sharing.md#limit-what-a-patron-sees) lets them see. A
+  shared channel gets every book, so route it only where everyone may see
+  the whole library.
+- Podcast episodes are not announced.
+- `new_books` and `staff_alerts` are raised only for patrons who have an
+  address they go to. Those patrons also find them in their inbox; nobody
+  else's inbox changes.
+
+> [!NOTE]
+> Another plugin, such as a chat bot, may post new books from the
+> `book_acquired` event itself, and a channel that both serve then names each
+> book twice. For now, turn new books on in only one of them for any one
+> channel.
 
 ## Channels and routes (administrators)
 
@@ -83,7 +126,22 @@ first.
 Administrators **offer** notifiers to patrons per patron type, with
 `PUT /api/notifications/offers/{type}`. Only instances whose notifier
 sends to personal addresses can be offered. Each offer says whether it is
-on by default.
+on by default, and the lowest role it is open to in `min_role`: `member`
+(everyone), `administrator` (Administrators and Owners) or `owner`. For
+example, this offers new books to everyone, off until a patron picks an
+address:
+
+```json
+{"offers": [{"plugin_instance_id": "…", "default_on": false, "min_role": "member"}]}
+```
+
+Left out, `min_role` is the lowest the type allows. That is `administrator`
+for `staff_alerts`, and a lower role is refused with `400`; it is `member`
+for every other type. The role that counts is the one the patron holds when
+a notification is sent, so someone who is no longer an Administrator stops
+getting what only Administrators may have, whatever they chose before. A
+patron does not see offers their role is not open to. A disabled patron gets
+nothing.
 
 A patron adds their own address on a notifier offered for at least one
 type with `POST /api/me/notifications/destinations`, and keeps at most 32
@@ -214,7 +272,8 @@ To set up a channel:
 
 Patrons can use the same plugin for their own endpoints once an
 administrator offers it: a personal address holds a `url` and a `secret`,
-both sealed, and the patron sees only the URL's host.
+kept in the library database as entered, and the patron sees only the URL's
+host.
 
 Each delivery is one `POST` with these headers:
 
@@ -237,6 +296,80 @@ The receiver's answer decides what happens next:
   retried on the job's backoff.
 - A redirect: failed. The plugin never follows one, so a signed body only
   reaches the URL you set; set the receiver's final URL.
+- Any other status: failed for this message.
+
+## The Discord webhook notifier
+
+The first-party `discord_webhook` plugin posts notifications to Discord
+through a webhook link: to a shared channel, or to a webhook of a patron's
+own. It needs no bot and no Discord application: anyone who may manage a
+channel's webhooks can make the link.
+
+To make a link, open the channel's settings in Discord, then
+**Integrations** > **Webhooks** > **New Webhook**, and select **Copy Webhook
+URL**. To post in one thread, or in a forum channel, add `?thread_id=` and
+the thread's id to the end of it.
+
+To set up a shared channel:
+
+1. Install the plugin and approve its network grant, which is
+   `discord.com` only.
+2. Paste the link into the instance's **Webhook link** setting.
+3. Add the instance as a channel.
+4. Send it the `test` notification.
+5. Route the types you want to the channel, for example `job_failed`,
+   `store_sign_in_expired` and `library_new_books`.
+
+Steps 3 to 5 use the web API, signed in as an Owner or Administrator (see
+[Channels and routes](#channels-and-routes-administrators)):
+
+| Request | Body |
+| --- | --- |
+| `POST /api/notifications/channels` | `{"plugin_instance_id": "…", "label": "Discord"}` |
+| `POST /api/notifications/channels/{id}/test` | `{}` |
+| `PUT /api/notifications/routes/job_failed` | `{"routes": [{"destination_id": "…", "min_severity": "warning"}]}` |
+
+To let patrons use webhooks of their own:
+
+1. Offer the instance for the types you allow, each with the lowest role it
+   is open to. The instance needs no link of its own for this.
+2. Each patron adds their link, and picks what it gets.
+
+| Request | Who | Body |
+| --- | --- | --- |
+| `PUT /api/notifications/offers/new_books` | Administrator | `{"offers": [{"plugin_instance_id": "…", "default_on": true, "min_role": "member"}]}` |
+| `POST /api/me/notifications/destinations` | Patron | `{"plugin_instance_id": "…", "address": {"webhook_url": "…"}}` |
+| `PUT /api/me/notifications/choices/new_books` | Patron | `{"enabled": true, "destination_ids": ["…"]}` |
+
+The library's own link is sealed. A patron's link is kept in the library
+database as they entered it, so protect the database and its backups; the
+patron sees only the last four digits of the webhook's id afterwards. A
+patron who points their webhook at a channel other people read shows them
+what it gets.
+
+> [!WARNING]
+> Anyone who has the link can post in the channel. Bookclerk
+> never logs it. If it leaks, delete the webhook in Discord and
+> make a new one.
+
+Each message is one embed: the title, linked to the page in Bookclerk, the
+text, the labelled values, and a stripe that is blue, amber or red by
+severity, or green once an alert is resolved. Formatting, links and mentions
+in a notification's text show as plain characters, and a message never pings
+anyone. Text past Discord's limits is cut and ends in `…`. The title has no
+link when the library's public address is not set or is a bare name such as
+`http://nas:8787`, because Discord may refuse those.
+
+Discord's answer decides what happens next:
+
+- `2xx`: delivered; the log keeps the message's Discord id and, as its
+  `place`, the channel or thread it is in.
+- `429`: retried, after the wait Discord asks for (one hour at most).
+- `408`, `5xx`, a timeout after 20 seconds, or no connection: retried on the
+  job's backoff. Discord has no way to recognise a repeat, so a message it
+  stored just before the connection broke can appear twice.
+- `401`, `403` or `404`: failed. The webhook or thread was deleted, or the
+  link is wrong; make a new link.
 - Any other status: failed for this message.
 
 ## The email notifier

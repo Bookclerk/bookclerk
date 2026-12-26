@@ -3114,6 +3114,19 @@ async fn a_job_lease_sweep_answers_the_next_expiry_under_every_profile() {
             (1, Some(expires(&claimed[1]))),
             "{name}"
         );
+        assert!(swept.failed.is_empty(), "{name}: a try is left");
+
+        store
+            .db()
+            .execute_unprepared(&format!(
+                "UPDATE jobs SET lease_expires_at = '2000-01-01T00:00:00+00:00', \
+                 max_attempts = attempt_count WHERE id = '{}'",
+                claimed[1].id
+            ))
+            .await
+            .unwrap();
+        let swept = store.sweep_job_leases().await.unwrap();
+        assert_eq!(swept.failed, [claimed[1].id.clone()], "{name}: no try left");
     }
 }
 
