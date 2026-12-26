@@ -106,6 +106,7 @@ Build and agent conventions for this repository live in
 - [Design decisions](adr/README.md): the decision log
 - [Plugin capabilities v3](adr/plugin-capabilities-v3.md): entrypoints, triggers, typed Cap'n Proto and `env.EVENTS`
 - [Workers RPC and workerd](adr/plugin-workers-rpc-workerd.md): jail, isolation and the workerd pin (partly superseded by v3)
+- [What the Linux jail needs from the kernel](adr/linux-jail-kernels.md): an allow-list of socket families, the minimum kernel, and why there is no network namespace
 - [First-party identity](adr/first-party-identity.md): Owner, Administrator and Member, passkeys and OIDC
 - [Plugin-provided OIDC clients](adr/plugin-oidc-clients.md): players declare identity-provider clients
 - [SQL database contract](adr/sql-database-contract.md): host-resolved canonical SQL, adapter-owned lowering
@@ -132,7 +133,6 @@ Build and agent conventions for this repository live in
 - [Edition chapters](adr/edition-chapters.md): chapters belong to the edition, each source's list is a claim, and Bookclerk's aligned result wins unless an Administrator edits or pins
 - [Audio streams](adr/audio-streams.md): every audio stream of a file (languages, commentary, qualities) is recorded and kept, one row per stream
 - [Cover fingerprints](adr/cover-fingerprints.md): a 64-bit perceptual hash of every processed cover, stored per image and found by band lookups
-- [What the Linux jail needs from the kernel](adr/linux-jail-kernels.md): an allow-list of socket families, the minimum kernel, and why there is no network namespace
 - [Patron scopes and linked sign-in](adr/patron-scopes.md): which part of the library a Member sees, and how a linked server's permissions follow one authority
 - [Desktop window identity](adr/desktop-window-identity.md): the window is the person signed in to the computer, named by a per-account profile
 - [Store sign-in from apps](adr/store-sign-in-from-apps.md): a clerk or the desktop app opens a store's sign-in in the system browser, and a `bookclerk://` link only brings the app back
