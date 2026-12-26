@@ -60,6 +60,14 @@ desktop/app--author-page--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
 desktop/app--author-page--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
+desktop/app--author-page-language-open--dark.png a8622680378946191c30d62b4588e058c3d543f2
+
+desktop/app--author-page-language-open--light.png a8622680378946191c30d62b4588e058c3d543f2
+
+desktop/app--author-page-languages--dark.png a8622680378946191c30d62b4588e058c3d543f2
+
+desktop/app--author-page-languages--light.png a8622680378946191c30d62b4588e058c3d543f2
+
 desktop/app--book-page--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
 desktop/app--book-page--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
@@ -200,9 +208,9 @@ desktop/app--my-taste-stores--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
 desktop/app--my-taste-stores--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
-desktop/app--narrator-page--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+desktop/app--narrator-page--dark.png a8622680378946191c30d62b4588e058c3d543f2
 
-desktop/app--narrator-page--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+desktop/app--narrator-page--light.png a8622680378946191c30d62b4588e058c3d543f2
 
 desktop/app--now-playing--dark.png 2af6a51d1ca3af218009aa06e1f3bb1a869a3b1f
 
@@ -1068,6 +1076,22 @@ phone/app--author-page--full--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
 phone/app--author-page--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
+phone/app--author-page-language-open--dark.png a8622680378946191c30d62b4588e058c3d543f2
+
+phone/app--author-page-language-open--full--dark.png a8622680378946191c30d62b4588e058c3d543f2
+
+phone/app--author-page-language-open--full--light.png a8622680378946191c30d62b4588e058c3d543f2
+
+phone/app--author-page-language-open--light.png a8622680378946191c30d62b4588e058c3d543f2
+
+phone/app--author-page-languages--dark.png a8622680378946191c30d62b4588e058c3d543f2
+
+phone/app--author-page-languages--full--dark.png a8622680378946191c30d62b4588e058c3d543f2
+
+phone/app--author-page-languages--full--light.png a8622680378946191c30d62b4588e058c3d543f2
+
+phone/app--author-page-languages--light.png a8622680378946191c30d62b4588e058c3d543f2
+
 phone/app--book-page--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
 phone/app--book-page--full--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
@@ -1264,13 +1288,13 @@ phone/app--my-taste-stores--full--light.png 3ee2962b004f2ce59d390a55666b1db9b849
 
 phone/app--my-taste-stores--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
-phone/app--narrator-page--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+phone/app--narrator-page--dark.png a8622680378946191c30d62b4588e058c3d543f2
 
-phone/app--narrator-page--full--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+phone/app--narrator-page--full--dark.png a8622680378946191c30d62b4588e058c3d543f2
 
-phone/app--narrator-page--full--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+phone/app--narrator-page--full--light.png a8622680378946191c30d62b4588e058c3d543f2
 
-phone/app--narrator-page--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+phone/app--narrator-page--light.png a8622680378946191c30d62b4588e058c3d543f2
 
 phone/app--now-playing--dark.png 2af6a51d1ca3af218009aa06e1f3bb1a869a3b1f
 
