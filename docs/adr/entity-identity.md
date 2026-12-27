@@ -117,9 +117,13 @@ and their titles, subtitles included, name one book; the
 [library data model](library-data-model.md), decision 4, has the conditions.
 
 Each join is one atomic batch that records the retired id in
-`entity_merges`. The hourly pass renews its lease while it goes on and stops
-before its next join when another node has taken the lease over. A pass first asks only for names and places held more than
-once, so one that finds nothing to join costs a few aggregate reads.
+`entity_merges`. The hourly pass renews its lease at most every 30 seconds
+while it goes on, and stops at the first renewal that finds the lease lost to
+another node. Until then its joins stay safe: each one checks what it rests on
+in its own batch. The joins of people and of series each stop at the first one
+whose rows changed since they were read, because later ones may rest on it;
+the next pass goes on. A pass first asks only for names and places held more
+than once, so one that finds nothing to join costs a few aggregate reads.
 
 ### 7. A series entry belongs to a language
 

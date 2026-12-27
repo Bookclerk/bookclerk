@@ -55,8 +55,8 @@ pub struct WorkRecording {
     /// The different titles its editions have and the stores list them
     /// under, each with the subtitle given apart from it
     /// ([`bookclerk_resolve::title_with_subtitle`]), for telling books
-    /// apart. A title that has a subtitle somewhere is
-    /// not there without one, as that says nothing more.
+    /// apart. A title that has a subtitle somewhere is not there without
+    /// one, as that says nothing more.
     pub titles: Vec<String>,
     /// When its first edition came or comes out, as stored; `None` when any
     /// of them names no date, which reads as out.

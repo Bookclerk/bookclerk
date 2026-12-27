@@ -1171,11 +1171,16 @@ impl LibraryStore {
                 let Some(kept) = book.first() else {
                     continue;
                 };
-                // The titles of this many works were read in pages, and a row
-                // can change between two of them. These few fit one
-                // page, so their latest change tells what was compared.
+                // The titles were read in pages, and a row can change between
+                // two of them, with a later change on the later page hiding
+                // it. Two reads that agree have every row as it was when the
+                // second began, so any change after that is later than all
+                // they saw.
                 let pair = [kept.id.to_string(), work.id.to_string()];
                 let read = self.work_recordings(&pair).await?;
+                if self.work_recordings(&pair).await? != read {
+                    continue;
+                }
                 let now = |id: &str| read.get(id).map(Vec::as_slice).unwrap_or_default();
                 let languages = book.iter().flat_map(|work| work.languages).cloned();
                 let languages: BTreeSet<String> = languages.collect();

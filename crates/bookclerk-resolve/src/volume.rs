@@ -680,7 +680,8 @@ impl BookTitle {
     /// Each may have several titles, as when stores title it differently.
     /// Titles for different parts of a longer recording say that they are
     /// two, unless both books have a title for the same part: then each is
-    /// the whole, sold in parts.
+    /// the whole, sold in parts. A title that names a box set is one of
+    /// several books, so nothing beside it makes them one.
     ///
     /// # Arguments
     ///
@@ -689,7 +690,7 @@ impl BookTitle {
     pub fn all_name_one_book<'a>(pairs: impl IntoIterator<Item = (&'a Self, &'a Self)>) -> bool {
         let (mut one, mut shared_part, mut other_part) = (false, false, false);
         for (a, b) in pairs {
-            if a.contradicts(b) {
+            if a.box_set || b.box_set || a.contradicts(b) {
                 return false;
             }
             let same = a.same_book(b);
@@ -1071,6 +1072,7 @@ mod tests {
             &[bare, "Journey: Dawn"],
             &[bare, "Journey: Dusk"]
         ));
+        assert!(!one_book(&[bare, "Journey (Books 1-3)"], &[bare]));
         assert!(!one_book(&[], &[bare]));
     }
 

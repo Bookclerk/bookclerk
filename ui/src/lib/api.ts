@@ -7635,9 +7635,11 @@ export interface SeriesPage {
   /** How many of `books` the library holds (in the shown track). */
   held: number;
   /**
-   * How many books the series has in the shown track. Copies of one book,
-   * box sets and books that are not out yet are no books of their own, so
-   * it can be less than `entries` lists; the statistics count the same way.
+   * How many books the series has in the shown track. Copies of one book
+   * count once, so it can be less than `entries` lists. A box set is none,
+   * unless the series is sold only in box sets; the books only a held one
+   * contains count. A book that is not out yet is none until the library
+   * holds it. The statistics count the same way.
    */
   books: number;
   /** What the missing entries cost, when any has a price the caller may see. */

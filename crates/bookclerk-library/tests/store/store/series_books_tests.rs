@@ -226,6 +226,16 @@ fn every_title_of_a_work_tells_what_book_it_is() {
         assert_eq!(count, SeriesCount { held: 1, books: 2 });
         assert_eq!(series.lacking(&track, None, "2026-12-26"), [["w1"]]);
     }
+    // One listing of it is of a box set too.
+    let series = empyrean(&[
+        Row("Journey", Some("1"), true, None),
+        Row("Journey", Some("1"), false, None),
+    ]);
+    let mut track = series.tracks[0].clone();
+    let titles = &mut track.works.get_mut("w0").unwrap().titles;
+    titles.push("Journey (Books 1-3)".into());
+    let count = series.count(&track, None, "2026-12-26");
+    assert_eq!(count, SeriesCount { held: 1, books: 1 });
 }
 
 /// Two books of one title at one place are one only when an author is.

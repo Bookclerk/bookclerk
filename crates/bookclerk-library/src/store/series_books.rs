@@ -253,7 +253,7 @@ impl SeriesBooks {
             if announced && !work.held {
                 continue;
             }
-            let titles: Vec<BookTitle> = work
+            let mut titles: Vec<BookTitle> = work
                 .titles
                 .iter()
                 .map(|title| BookTitle::read(title, &self.series.name))
@@ -286,6 +286,8 @@ impl SeriesBooks {
                 Some(Place::One(at)) => Some(at),
                 None => None,
             };
+            // Sold on its own as well, so it counts as that book.
+            titles.retain(|title| !title.is_box_set());
             copies.push(Book {
                 place,
                 titles,
