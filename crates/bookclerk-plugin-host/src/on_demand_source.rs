@@ -92,6 +92,8 @@ struct Identity {
     answers_related_listing: bool,
     /// Whether the store's titles are free to download with no sign-in.
     offers_open_titles: bool,
+    /// Whether the store hands back its records of a title without the audio.
+    answers_store_records: bool,
     /// Whether the store publishes ranked feeds.
     answers_feeds: bool,
     /// Which parts of an account holder's own state the store reads and writes.
@@ -124,6 +126,7 @@ impl Identity {
                 .answers_entity_listing(bookclerk_source::EntityKind::Contributor),
             answers_related_listing: guest.answers_related_listing(),
             offers_open_titles: guest.offers_open_titles(),
+            answers_store_records: guest.answers_store_records(),
             answers_feeds: guest.answers_feeds(),
             personal_state: guest.personal_state_support(),
             acquire_pace: guest.acquire_pace(),
@@ -357,6 +360,23 @@ impl ContentSource for OnDemandSource {
     ) -> bookclerk_source::Result<SourceFetch> {
         let (guest, _busy) = self.awake().await?;
         guest.fetch_title(scope, account_id, title_id, opts).await
+    }
+
+    fn answers_store_records(&self) -> bool {
+        self.identity.answers_store_records
+    }
+
+    async fn fetch_store_records(
+        &self,
+        scope: &SourceScope,
+        account_id: &str,
+        title_id: &str,
+        opts: &FetchOptions,
+    ) -> bookclerk_source::Result<bookclerk_source::StoreRecords> {
+        let (guest, _busy) = self.awake().await?;
+        guest
+            .fetch_store_records(scope, account_id, title_id, opts)
+            .await
     }
 
     fn config_options(&self) -> &'static [SourceConfigOption] {

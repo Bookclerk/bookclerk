@@ -14,7 +14,7 @@ use crate::{
     CatalogHit, CatalogSearchOpts, EntityKind, EntityPage, EntityQuery, ExpandSeed, FeedHits,
     FeedQuery, FetchOptions, ImportCredentialsOptions, LoginOptions, OAuthProgress, PricedAnswer,
     PurchaseHintOpts, ScanOptions, ScanSummary, SignInHttpRequest, SignInHttpResponse,
-    SourceAccount, SourceConfigOption, SourceFetch, SourcePurchaseHint,
+    SourceAccount, SourceConfigOption, SourceFetch, SourcePurchaseHint, StoreRecords,
 };
 use crate::{Result, SourceError};
 
@@ -187,6 +187,47 @@ pub trait ContentSource: Send + Sync {
         title_id: &str,
         opts: &FetchOptions,
     ) -> Result<SourceFetch>;
+
+    /// Whether [`Self::fetch_store_records`] answers: the store hands back
+    /// its own records of a title without the audio (the guest's declared
+    /// `CatalogCapabilities.storeRecords`).
+    ///
+    /// Default: `false`, so a title whose records only the store has is
+    /// downloaded whole.
+    fn answers_store_records(&self) -> bool {
+        false
+    }
+
+    /// Fetches only the store's own records of a title: its catalog record
+    /// when `opts.download.save_metadata_json`, and the account's clips and
+    /// bookmarks when `opts.download.download_clips_bookmarks`.
+    ///
+    /// The audio comes from somewhere else (a copy the library holds), so
+    /// none is downloaded. The files lie in a folder under
+    /// `opts.cache_dir`, which the caller removes.
+    ///
+    /// # Returns
+    ///
+    /// The records' files; one the store does not have is `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the source's error when the store did not answer
+    /// ([`SourceError::RateLimited`] when it asked to slow down). The
+    /// default answers that the source has no such fetch.
+    async fn fetch_store_records(
+        &self,
+        scope: &SourceScope,
+        account_id: &str,
+        title_id: &str,
+        opts: &FetchOptions,
+    ) -> Result<StoreRecords> {
+        let _ = (scope, account_id, title_id, opts);
+        Err(SourceError::api(format!(
+            "source `{}` does not hand back store records without the audio",
+            self.id()
+        )))
+    }
 
     /// Source-native `[sources.<id>]` knobs for config / UI discovery.
     fn config_options(&self) -> &'static [SourceConfigOption] {

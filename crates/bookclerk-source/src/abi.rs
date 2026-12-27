@@ -43,6 +43,8 @@ impl From<&DownloadOptions> for abi::FetchOptions {
             retain_aax_file: false,
             download_speed_limit_kbps: download.download_speed_limit_kbps,
             save_metadata_json: download.save_metadata_json,
+            // Set by the host for a fetch of the store's records alone.
+            records_only: false,
         }
     }
 }

@@ -630,6 +630,10 @@ impl Survey<'_> {
 /// at all. One the destination has no record of beside a stored copy is
 /// not: the library did not make it when the edition was acquired.
 ///
+/// `records_alone` says whether the store hands back its records of a
+/// title without the audio
+/// ([`bookclerk_source::ContentSource::answers_store_records`]).
+///
 /// # Errors
 ///
 /// Returns an error when a read fails or the only destination cannot be
@@ -641,6 +645,7 @@ pub(super) async fn plan_existing_destinations(
     req: &AcquireRequest,
     index: Option<&StorageIndex>,
     stored: &StoredCopies,
+    records_alone: bool,
 ) -> Result<ExistingPlan> {
     let survey = Survey {
         library,
@@ -756,7 +761,7 @@ pub(super) async fn plan_existing_destinations(
             })
         }
         MultiDestinationMode::SyncMissing => {
-            sync_missing(&survey, destinations, writes, present).await
+            sync_missing(&survey, destinations, writes, present, records_alone).await
         }
     }
 }
@@ -800,6 +805,11 @@ fn all_but_held(
 /// The plan of `multi_destination = "sync_missing"`: the owed copies are
 /// brought from what the destinations hold wherever that has all of it.
 ///
+/// With `records_alone`, the store hands back its records of a title
+/// without the audio, so clips and a catalog record no stored copy has do
+/// not make the title be downloaded: they are asked for once the copies
+/// are made ([`super::records_after_copies`]).
+///
 /// # Errors
 ///
 /// Returns an error when a read fails.
@@ -808,6 +818,7 @@ async fn sync_missing(
     destinations: &AcquireDestinations,
     writes: CopyWrites,
     present: Vec<HeldCopy>,
+    records_alone: bool,
 ) -> Result<ExistingPlan> {
     let owed = written_destinations(&writes);
     // Whether a destination that is owed a copy has the option on.
@@ -821,7 +832,7 @@ async fn sync_missing(
     // Clips and bookmarks come only from the store, never from a copy, and
     // so does a copy that only the store's delivery can bring, unless the
     // store will never deliver again.
-    let by_store = keeps(|options| options.download_clips_bookmarks)
+    let by_store = (!records_alone && keeps(|options| options.download_clips_bookmarks))
         || (destinations.store != StoreAccess::Ended
             && survey.copies.iter().zip(&writes).any(|(target, writes)| {
                 writes.iter().any(|write| {
@@ -879,7 +890,15 @@ async fn sync_missing(
         // destinations want beside the audio, while the store can still be
         // asked for it.
         StoreAccess::Open => {
-            stored_companions(survey, &present, &primary_key, wants_record, wants_cover).await?
+            let all = stored_companions(survey, &present, &primary_key, wants_record, wants_cover)
+                .await?;
+            match all {
+                // The store is asked for the record alone.
+                None if wants_record && records_alone => {
+                    stored_companions(survey, &present, &primary_key, false, wants_cover).await?
+                }
+                all => all,
+            }
         }
     };
     Ok(match wants {

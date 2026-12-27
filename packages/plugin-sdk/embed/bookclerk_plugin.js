@@ -4482,6 +4482,7 @@ var FetchOptionsCodec = {
     s.setBool(6, v.retainAaxFile ?? false);
     s.setUint32(1, v.downloadSpeedLimitKbps ?? 0);
     s.setBool(7, v.saveMetadataJson ?? false);
+    s.setBool(8, v.recordsOnly ?? false);
   },
   read(s, caps) {
     void caps;
@@ -4496,7 +4497,8 @@ var FetchOptionsCodec = {
       downloadClipsBookmarks: s.getBool(5),
       retainAaxFile: s.getBool(6),
       downloadSpeedLimitKbps: s.getUint32(1),
-      saveMetadataJson: s.getBool(7)
+      saveMetadataJson: s.getBool(7),
+      recordsOnly: s.getBool(8)
     };
     const widevineCdmPathValue = s.getText(0);
     if (!(widevineCdmPathValue === "")) {

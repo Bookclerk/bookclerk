@@ -1212,9 +1212,14 @@ library it joined, in turn, for the copy of that listing.
   audio, as one file or as parts, the cover, the companion PDF when the
   branch keeps PDFs, and the store's catalog record (`.metadata.json`)
   when the branch keeps those. A branch that keeps the record
-  (`save_metadata_json`) fetches from its store when the library's copy
-  has none, since a taken copy would leave the title without it. The account's clips and bookmarks are
-  never taken from a copy. The files then go through the branch's own
+  (`save_metadata_json`) asks its own store for it when the library's copy
+  has none. The account's clips and bookmarks are never taken from a
+  copy: a branch that keeps them (`download_clips_bookmarks`) asks its own
+  store for them once the copy is stored. Neither downloads the audio when
+  the store plugin can hand back the records alone, as Audible's can, and
+  the call counts as one download toward the account's daily pace. With a
+  plugin that can't, a missing record makes the branch download the title,
+  and clips are left out. The files then go through the branch's own
   acquire like a store download: converted to the branch's output
   format, named by its templates, tagged, probed and recorded. A single
   MP3 or Opus file bound for the same format keeps its audio even when a

@@ -692,6 +692,14 @@ pub async fn guest_fetch_title(
         own_device: own_device.cloned(),
         ..DownloadOptions::from_host(fetch, source_config)
     };
+    if fetch.records_only {
+        let files = only_store_records(&account_client, title_id, &options, scratch).await?;
+        return Ok(PlainFetch {
+            files,
+            refreshed_credentials: hand_back_with_cdm(&refreshed, credentials, None),
+            ..PlainFetch::default()
+        });
+    }
     let (account, downloaded, _summary) =
         fetch_and_download_with_client(account_client, &account_cdm, title_id, &options, cache_dir)
             .await?;
@@ -803,7 +811,10 @@ pub async fn guest_fetch_title(
     if let Some(cover) = cover_path {
         files.push(stream(scratch, "cover", FetchedFileRole::Cover, &cover)?);
     }
-    files.extend(fetch_store_records(&account, title_id, &options, &work_dir, scratch).await?);
+    // A record that failed is logged there; the audio is the fetch.
+    let (records, _) =
+        fetch_store_records(&account, title_id, &options, &work_dir, scratch).await?;
+    files.extend(records);
     if let Some(url) = downloaded.pdf_url.filter(|_| options.download_pdf) {
         // Last in the list: the host opens it once it has the audio.
         files.push(companion_pdf(url));
@@ -899,8 +910,11 @@ async fn fetch_companions(
 /// record of the title (`save_metadata_json`) and its clips and bookmarks
 /// (`download_clips_bookmarks`), each written as JSON under `work_dir`.
 ///
-/// Either failing is logged and leaves that file out; the audio is the
-/// fetch, and neither record is worth failing it for.
+/// Either failing is logged and leaves that file out.
+///
+/// # Returns
+///
+/// The files, and the first failure when a record could not be fetched.
 ///
 /// # Errors
 ///
@@ -912,8 +926,9 @@ async fn fetch_store_records(
     options: &DownloadOptions,
     work_dir: &Path,
     scratch: &FetchScratch,
-) -> Result<Vec<FetchedStream>> {
+) -> Result<(Vec<FetchedStream>, Option<AudibleError>)> {
     let mut files = Vec::new();
+    let mut failed = None;
     if options.save_metadata_json {
         let dest = join_cache_component(work_dir, &format!("{title_id}.metadata.json"))
             .map_err(|e| AudibleError::Other(anyhow::anyhow!("{e}")))?;
@@ -927,6 +942,7 @@ async fn fetch_store_records(
             Ok(None) => {}
             Err(err) => {
                 tracing::warn!(asin = %title_id, error = %err, "guest catalog record fetch failed");
+                failed.get_or_insert(err);
             }
         }
     }
@@ -943,10 +959,39 @@ async fn fetch_store_records(
             Ok(None) => {}
             Err(err) => {
                 tracing::warn!(asin = %title_id, error = %err, "guest clips and bookmarks fetch failed");
+                failed.get_or_insert(err);
             }
         }
     }
-    Ok(files)
+    Ok((files, failed))
+}
+
+/// Answers a fetch of the store records alone (`FetchOptions.recordsOnly`):
+/// what [`fetch_store_records`] finds, with no license asked for and no
+/// audio downloaded.
+///
+/// # Errors
+///
+/// Returns the failure when no record arrived, so the host can tell it
+/// from a title without records, and whenever Audible throttles the
+/// account or the sign-in is kept fresh elsewhere, which the host acts on.
+async fn only_store_records(
+    account: &AccountClient,
+    title_id: &str,
+    options: &DownloadOptions,
+    scratch: &FetchScratch,
+) -> Result<Vec<FetchedStream>> {
+    let work_dir = join_cache_component(scratch.dir(), title_id)
+        .map_err(|e| AudibleError::Other(anyhow::anyhow!("{e}")))?;
+    tokio::fs::create_dir_all(&work_dir).await?;
+    match fetch_store_records(account, title_id, options, &work_dir, scratch).await? {
+        (files, Some(err))
+            if files.is_empty() || err.is_throttled() || err.is_refresh_kept_elsewhere() =>
+        {
+            Err(err)
+        }
+        (files, _) => Ok(files),
+    }
 }
 
 /// One finished scratch file of the fetch as a streamed reply file.
@@ -1771,7 +1816,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let scratch = scratch_in(dir.path());
         let account = account_for(&server);
-        let none = fetch_store_records(
+        let (none, _) = fetch_store_records(
             &account,
             "B0BOOK0001",
             &DownloadOptions::default(),
@@ -1786,10 +1831,11 @@ mod tests {
             save_metadata_json: true,
             ..DownloadOptions::default()
         };
-        let mut files =
+        let (mut files, failed) =
             fetch_store_records(&account, "B0BOOK0001", &asked, scratch.dir(), &scratch)
                 .await
                 .unwrap();
+        assert!(failed.is_none());
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].role, FetchedFileRole::CatalogRecord);
         assert_eq!(files[0].key, "catalog-record");
@@ -1818,7 +1864,7 @@ mod tests {
             ..DownloadOptions::default()
         };
         let scratch = scratch_in(dir.path());
-        let files = fetch_store_records(
+        let (files, failed) = fetch_store_records(
             &account_for(&server),
             "B0BOOK0001",
             &asked,
@@ -1828,6 +1874,39 @@ mod tests {
         .await
         .unwrap();
         assert!(files.is_empty());
+        assert!(failed.is_some());
+    }
+
+    /// A records-only fetch asks for the records and nothing else (the mock
+    /// server answers 404 to any other request, and expects none), and
+    /// fails only when none of them arrived.
+    #[tokio::test]
+    async fn a_records_only_fetch_touches_no_audio() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/1.0/library/B0BOOK0001"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "item": {"asin": "B0BOOK0001"}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = scratch_in(dir.path());
+        let account = account_for(&server);
+        let asked = DownloadOptions {
+            save_metadata_json: true,
+            ..DownloadOptions::default()
+        };
+        let files = only_store_records(&account, "B0BOOK0001", &asked, &scratch)
+            .await
+            .unwrap();
+        let roles: Vec<_> = files.iter().map(|file| file.role).collect();
+        assert_eq!(roles, [FetchedFileRole::CatalogRecord]);
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+
+        let missing = only_store_records(&account, "B0BOOK0002", &asked, &scratch).await;
+        assert!(missing.is_err(), "the store did not answer");
     }
 
     #[tokio::test]

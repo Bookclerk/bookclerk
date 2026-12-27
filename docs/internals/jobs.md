@@ -947,11 +947,14 @@ holds across plugin instances and every node of the cluster.
   after its fetch (converting or storing it), since the store download
   already happened, and a store download that a better copy from a
   joined library then replaced, and a missing companion PDF fetched for a
-  title whose audio was already stored (`AcquireResult::store_fetches`). A
+  title whose audio was already stored, and the store's records asked for
+  on their own after the audio came from a copy
+  (`AcquireResult::store_fetches`). A
   library copy from another store that replaced the download and then
   failed packaging adds no row: the acquire kept that download and stores
   it, since the pace is checked only before an acquire starts. A
-  copy matched in storage or taken straight from a joined library is not
+  copy matched in storage or taken straight from a joined library, with
+  nothing asked of the store, is not
   counted, nor is a title no destination takes or one the
   store refused with `rateLimited`. A title a Host downloaded for a
   hand-started acquire is recorded in the same batch that commits its
