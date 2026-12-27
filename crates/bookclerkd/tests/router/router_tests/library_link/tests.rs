@@ -3679,10 +3679,11 @@ mod results_and_uploads {
         assert!(committed.contains("\"taking\""), "{committed}");
     }
 
-    /// Only an upload id this library could have made is looked up: one that
-    /// names a path is refused, whatever its token, and touches nothing.
+    /// Only an upload id this library could have made is looked up, and only
+    /// the index of an offered file is one: anything else, such as a path,
+    /// is refused, whatever its token, and touches nothing.
     #[tokio::test]
-    async fn an_upload_id_that_is_no_uuid_is_refused() {
+    async fn an_upload_id_or_index_that_names_a_path_is_refused() {
         let _dek = crate::auth::tests::process_dek_lock().await;
         const FILE: &[u8] = b"audio-in-parts!";
         let (world, _owner_out, upload_id, token) = granted_local_file(FILE).await;
@@ -3695,6 +3696,12 @@ mod results_and_uploads {
             let refused = put_part(world.addr, &id, &token, "bytes */15", b"").await;
             assert!(refused.starts_with("HTTP/1.1 401"), "{id}: {refused}");
         }
+        for index in ["1", "-1", "00", "..", "..%2F0", "0%2F..", "x"] {
+            let refused = put_raw(world.addr, &upload_id, &token, index, FILE).await;
+            assert!(refused.starts_with("HTTP/1.1 422"), "{index}: {refused}");
+            assert!(refused.contains("\"unknown_file\""), "{index}: {refused}");
+        }
+        assert!(!staged(&world, &upload_id, 0).parent().unwrap().exists());
         let status = put_part(world.addr, &upload_id, &token, "bytes */15", b"").await;
         assert!(status.starts_with("HTTP/1.1 200"), "{status}");
     }
@@ -4076,7 +4083,7 @@ mod results_and_uploads {
         addr: SocketAddr,
         upload_id: &str,
         token: &str,
-        index: usize,
+        index: impl std::fmt::Display,
         body: &[u8],
     ) -> String {
         let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();

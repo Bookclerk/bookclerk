@@ -595,11 +595,9 @@ async fn put_admitted_file(
     parts: axum::http::request::Parts,
     body: axum::body::Body,
 ) -> Response {
-    let Some(index) = index
-        .parse::<usize>()
-        .ok()
-        .filter(|index| *index < session.files.len())
-    else {
+    // Matched to one of the offer's own files rather than parsed: the index
+    // names the file on disk, and nothing of the request reaches a path.
+    let Some(index) = (0..session.files.len()).find(|known| known.to_string() == index) else {
         return refused("unknown_file");
     };
     // A retry waits for an attempt still streaming, but not forever: one
