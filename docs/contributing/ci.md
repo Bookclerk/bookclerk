@@ -960,6 +960,18 @@ The postgres owners are the library, the control plane, the db guest, the
 postgres guest, the CLI's PostgreSQL export and the plugin host's RPC
 `LIKE`.
 
+The postgres job starts its server with `max_locks_per_transaction = 256`
+instead of the default 64. Building the library schema holds about 5,200
+locks in one transaction, and the runner's four test threads can each be
+building one. The default lock table can run out when they overlap, and a
+test then fails with `out of shared memory`. Use the same setting on a
+local test server if you see that error:
+
+```bash
+docker run --rm -p 5432:5432 -e POSTGRES_PASSWORD=postgres \
+  -e POSTGRES_INITDB_ARGS="-c max_locks_per_transaction=256" postgres:18
+```
+
 ### Tool versions
 
 The root [`.tool-versions`](../../.tool-versions) file is the one pin for
