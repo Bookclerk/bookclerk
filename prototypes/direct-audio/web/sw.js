@@ -1,7 +1,7 @@
 // Answers the audio element: from audio saved on the device, or by asking the
 // page to fetch it over WebRTC. It never falls back to ordinary web audio.
 const CHUNK = 1024 * 1024;
-const ASK_MS = 10_000;
+const ASK_MS = 25_000; // Long enough for the page to connect again.
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));

@@ -39,6 +39,14 @@ async function open() {
     iceTransportPolicy: $("relay").checked ? "relay" : "all",
   });
   pc = next;
+  // Kinds and address families only, never an address.
+  const mine = new Set();
+  next.addEventListener("icecandidate", ({ candidate: c }) => {
+    if (c?.candidate) mine.add(kind(c.candidate));
+  });
+  next.addEventListener("iceconnectionstatechange", () =>
+    log({ ice: next.iceConnectionState, ms: Math.round(performance.now() - began) }),
+  );
   next.createDataChannel("hold");
   await next.setLocalDescription(await next.createOffer());
   await until(6000, (done) => {
@@ -48,7 +56,10 @@ async function open() {
   }).catch(() => {}); // Offer what was found so far.
   const res = await fetch("offer", { method: "POST", body: JSON.stringify(next.localDescription) });
   if (!res.ok) throw new Error(`offer refused: ${res.status}`);
-  await next.setRemoteDescription(await res.json());
+  const answer = await res.json();
+  const theirs = new Set((answer.sdp.match(/candidate:.*/g) ?? []).map(kind));
+  log({ phone_candidates: [...mine], host_candidates: [...theirs] });
+  await next.setRemoteDescription(answer);
   await until(15000, (done, fail) => {
     const check = () => {
       if (next.connectionState === "connected") done();
@@ -61,11 +72,50 @@ async function open() {
   next.addEventListener("connectionstatechange", () => {
     $("state").textContent = `Connection: ${next.connectionState}`;
     log({ connection: next.connectionState });
+    // A change between Wi-Fi and mobile data ends the old path.
+    if (pc === next && ["disconnected", "failed"].includes(next.connectionState)) {
+      next.close();
+      void reconnect();
+    }
   });
   const how = await path(next);
   $("state").textContent = `Connected (${how})`;
   log({ connected: how, ms: Math.round(performance.now() - began) });
 }
+
+/** The kind and address family of an ICE candidate, such as "srflx v4". */
+function kind(line) {
+  const [, , , , address = "", , , type] = line.split(" ");
+  const family = address.endsWith(".local") ? "hidden" : address.includes(":") ? "v6" : "v4";
+  return `${type} ${family}`;
+}
+
+/** Connects again after a drop, a few times. */
+async function reconnect() {
+  for (let i = 0; i < 4; i++) {
+    try {
+      return await connect();
+    } catch (e) {
+      log({ reconnect_failed: String(e), attempt: i });
+      $("state").textContent = `Could not connect: ${e.message}`;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+}
+
+/** Starts the audio again where it stopped, once the connection is back. */
+let restarts = 0;
+async function resume() {
+  if (mode === "plain" || restarts >= 5) return;
+  restarts++;
+  const at = audio.currentTime;
+  await reconnect();
+  audio.addEventListener("loadedmetadata", () => (audio.currentTime = at), { once: true });
+  audio.load();
+  log({ resumed_at: at });
+  await audio.play().catch((e) => log({ play_failed: String(e) }));
+}
+audio.addEventListener("error", () => void resume());
 
 /** Names the kind of path in use: host, srflx, prflx or relay. */
 async function path(conn) {
@@ -202,6 +252,7 @@ for (const name of ["playing", "pause", "waiting", "stalled", "error", "ended", 
 
 $("start").onclick = async () => {
   mode = $("mode").value;
+  restarts = 0;
   book = config.books.find((b) => b.id === $("book").value);
   const flags = $("long").checked ? "?long" : "";
   audio.src = mode === "plain" ? `plain/${book.id}` : `${mode}/${book.id}/${book.size}${flags}`;
@@ -221,6 +272,11 @@ $("start").onclick = async () => {
   // Called inside the tap, before anything is awaited, so phones allow it.
   audio.play().catch((e) => log({ play_failed: String(e) }));
   audio.addEventListener("loadedmetadata", () => void saveAhead(), { once: true });
+};
+$("relay").onchange = () => {
+  pc?.close();
+  $("state").textContent = "Connecting…";
+  void reconnect();
 };
 $("jump").onclick = () => (audio.currentTime += 600);
 $("clear").onclick = async () => {
