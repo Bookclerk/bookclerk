@@ -144,7 +144,6 @@ async fn carded_library(state: &AppState, library_id: &str) -> Result<CardedLibr
     let card = load_clerk_card(&store, &link)
         .await
         .map_err(crate::config_authority::events_error)?;
-    bookclerk_config::register_secret(card.expose());
     let endpoint = OwnerEndpoint::new(&link.origin, link.spki_pin.as_deref())
         .map_err(|_| refused(StatusCode::BAD_GATEWAY))?;
     Ok(CardedLibrary {
@@ -390,7 +389,7 @@ pub async fn post_clerk_store_password(
         );
     }
     // Before anything that could quote it in a log or an error.
-    bookclerk_config::register_secret(request.password.as_str());
+    let _typed = bookclerk_config::hold_secret(request.password.as_str());
     let library = match carded_library(&state, &body.library_id).await {
         Ok(library) => library,
         Err(refused) => return refused,
