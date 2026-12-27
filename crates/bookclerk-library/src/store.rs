@@ -8391,7 +8391,7 @@ pub use person_records::{
 pub use preferences_request::{parse_preferences_patch, PatchPreferencesBody};
 pub use recording_tracks::{
     default_track, furthest_acquire, group_by_track, wish_satisfied, HeldEdition, HeldTracks,
-    RecordingKind, RecordingTrack, Revision, TrackGroup, TrackWork, WorkRecording,
+    RecordingKind, RecordingTrack, TrackGroup, TrackWork, WorkRecording,
 };
 pub use recovery_codes::RecoveryCodeIssue;
 pub use recovery_requests::{

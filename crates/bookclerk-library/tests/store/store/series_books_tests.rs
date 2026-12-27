@@ -38,7 +38,7 @@ fn empyrean(rows: &[Row]) -> SeriesBooks {
                     listing_ids: vec![format!("l{n}")],
                     titles: vec![(*title).into()],
                     published_at: out.map(str::to_string),
-                    revised: crate::Revision::default(),
+                    evidence: BTreeSet::new(),
                 }],
             );
             SeriesEntryRow {

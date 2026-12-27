@@ -30,7 +30,7 @@ use uuid::Uuid;
 
 use super::library_model::{find_chunked_columns, find_chunked_paged};
 use super::library_stats::Keyed;
-use super::recording_tracks::{Revision, WorkRecording};
+use super::recording_tracks::WorkRecording;
 use super::work_join::JoinEvidence;
 use super::work_split::entity_merge_events;
 use super::{now_str, LibraryStore};
@@ -320,7 +320,6 @@ impl Pass<'_, '_> {
 }
 
 /// One work that may be the same book as another at its place in a series.
-#[derive(Clone)]
 struct PlacedWork<'a> {
     /// The work.
     id: &'a str,
@@ -1171,39 +1170,18 @@ impl LibraryStore {
                 let Some(kept) = book.first() else {
                     continue;
                 };
-                // The titles were read in pages, and a row can change between
-                // two of them, with a later change on the later page hiding
-                // it. Two reads that agree have every row as it was when the
-                // second began, so any change after that is later than all
-                // they saw.
-                let pair = [kept.id.to_string(), work.id.to_string()];
-                let read = self.work_recordings(&pair).await?;
-                if self.work_recordings(&pair).await? != read {
+                let compared: BTreeSet<String> = book
+                    .iter()
+                    .chain([&work])
+                    .flat_map(|work| work.recordings)
+                    .flat_map(|recording| recording.evidence.iter().cloned())
+                    .collect();
+                if compared.len() > MOST_COMPARED {
                     continue;
                 }
-                let now = |id: &str| read.get(id).map(Vec::as_slice).unwrap_or_default();
-                let languages = book.iter().flat_map(|work| work.languages).cloned();
-                let languages: BTreeSet<String> = languages.collect();
-                let kept_now = PlacedWork {
-                    recordings: now(kept.id),
-                    languages: &languages,
-                    ..kept.clone()
-                };
-                let work_now = PlacedWork {
-                    recordings: now(work.id),
-                    ..work.clone()
-                };
-                if !same_book(&kept_now, &work_now, series_name) {
-                    continue;
-                }
-                let read_to = read
-                    .values()
-                    .flatten()
-                    .map(|recording| recording.revised.clone())
-                    .fold(Revision::default(), Revision::latest);
                 let evidence = JoinEvidence::SeriesPlace {
                     series_id,
-                    read_to: &read_to,
+                    compared: &compared,
                 };
                 pass.hold().await?;
                 if self.join_works(kept.id, work.id, evidence).await? {
@@ -1222,6 +1200,11 @@ impl LibraryStore {
         Ok(gone.len())
     }
 }
+
+/// The most different texts two works joined by their place in a series may
+/// have, which keeps the join's statement, where each is bound twice, well
+/// under the 999 values every database takes. No book comes near it.
+const MOST_COMPARED: usize = 400;
 
 /// How many series' books are looked at together, which bounds what a pass
 /// holds in memory.
@@ -1326,7 +1309,7 @@ mod tests {
                 listing_ids: Vec::new(),
                 titles: vec!["Journey".into()],
                 published_at: None,
-                revised: Revision::default(),
+                evidence: BTreeSet::new(),
             }]
         };
         let anywhere = BTreeSet::from([String::new()]);

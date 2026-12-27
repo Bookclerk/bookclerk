@@ -865,7 +865,7 @@ fn a_full_join_fits_one_batch() {
         loser_updated_at: "then",
         evidence: JoinEvidence::SeriesPlace {
             series_id: "x",
-            read_to: &crate::Revision::default(),
+            compared: &std::collections::BTreeSet::new(),
         },
         join_id: "j",
         now: "now",

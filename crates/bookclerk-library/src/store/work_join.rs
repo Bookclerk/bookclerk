@@ -37,7 +37,7 @@ use bookclerk_resolve as resolve;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use uuid::Uuid;
 
-use super::recording_tracks::Revision;
+use super::recording_tracks::EVIDENCE_TEXT;
 use super::taste_rows::{mark_time, taste_mark_of_work, taste_row_of_joined};
 use super::vectors::{VECTOR_KIND_NARRATIVE, VECTOR_KIND_WORK};
 use super::work_split::{edition_updated_when, entity_merge_events, EditionUpdated};
@@ -117,12 +117,12 @@ pub enum JoinEvidence<'a> {
     SeriesPlace {
         /// The series (`series.id`).
         series_id: &'a str,
-        /// The latest change of a recording, edition and listing of either
-        /// work when their titles were compared
-        /// ([`super::recording_tracks::WorkRecording::revised`]). A join
-        /// over anything changed since writes nothing: the titles may
-        /// differ now.
-        read_to: &'a Revision,
+        /// Every text that was compared, of either work's recordings
+        /// ([`super::recording_tracks::WorkRecording::evidence`]). A join
+        /// writes nothing when a recording has any other by then: it may
+        /// name another book. The texts themselves are compared, as the
+        /// time a row says it changed can be before the time it did.
+        compared: &'a BTreeSet<String>,
     },
 }
 
@@ -136,23 +136,27 @@ impl<'a> JoinEvidence<'a> {
     }
 
     /// The condition that it still holds. Binds [`Self::binds`].
-    fn condition(self) -> &'static str {
+    fn condition(self) -> String {
         match self {
-            Self::Identifier(_) => {
-                "EXISTS (SELECT 1 FROM work_identifiers \
+            Self::Identifier(_) => "EXISTS (SELECT 1 FROM work_identifiers \
                  WHERE scheme = ? AND value = ? AND work_id = ?)"
-            }
-            Self::SeriesPlace { .. } => {
-                "EXISTS (SELECT 1 FROM series_entries x \
+                .to_string(),
+            Self::SeriesPlace { compared, .. } => {
+                let known = vec!["?"; compared.len().max(1)].join(", ");
+                format!(
+                    "EXISTS (SELECT 1 FROM series_entries x \
                  JOIN series_entries y ON y.series_id = x.series_id \
                     AND y.sort_position = x.sort_position \
                     AND (y.language = x.language OR x.language = '' OR y.language = '') \
                  WHERE x.series_id = ? AND x.work_id = ? AND y.work_id = ?) \
                  AND NOT EXISTS (SELECT 1 FROM expressions x \
-                 LEFT JOIN editions e ON e.expression_id = x.id \
-                 LEFT JOIN store_listings l ON l.edition_id = e.id \
-                 WHERE x.work_id IN (?, ?) \
-                    AND (x.updated_at > ? OR e.updated_at > ? OR l.updated_at > ?))"
+                 JOIN editions n ON n.expression_id = x.id \
+                 WHERE x.work_id IN (?, ?) AND {EVIDENCE_TEXT} NOT IN ({known})) \
+                 AND NOT EXISTS (SELECT 1 FROM expressions x \
+                 JOIN editions e ON e.expression_id = x.id \
+                 JOIN store_listings n ON n.edition_id = e.id \
+                 WHERE x.work_id IN (?, ?) AND {EVIDENCE_TEXT} NOT IN ({known}))"
+                )
             }
         }
     }
@@ -165,16 +169,19 @@ impl<'a> JoinEvidence<'a> {
                 identifier.value.as_str(),
                 survivor,
             ],
-            Self::SeriesPlace { series_id, read_to } => vec![
+            Self::SeriesPlace {
                 series_id,
-                survivor,
-                loser,
-                survivor,
-                loser,
-                &read_to.expressions,
-                &read_to.editions,
-                &read_to.listings,
-            ],
+                compared,
+            } => {
+                let mut binds = vec![series_id, survivor, loser];
+                for _table in ["editions", "store_listings"] {
+                    binds.extend([survivor, loser]);
+                    binds.extend(compared.iter().map(String::as_str));
+                    // A list needs one; no text is empty.
+                    binds.extend(compared.is_empty().then_some(""));
+                }
+                binds
+            }
         }
     }
 }

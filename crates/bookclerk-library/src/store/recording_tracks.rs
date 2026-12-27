@@ -61,37 +61,16 @@ pub struct WorkRecording {
     /// When its first edition came or comes out, as stored; `None` when any
     /// of them names no date, which reads as out.
     pub published_at: Option<String>,
-    /// When what it was read from last changed.
-    pub revised: Revision,
+    /// The stored texts its kind, language and `titles` were read from, for
+    /// telling later whether they still hold: one for each different name
+    /// an edition or a listing gives it, as `EVIDENCE_TEXT` writes it.
+    pub evidence: BTreeSet<String>,
 }
 
-/// The latest change of the rows that recordings were read from, as stored,
-/// for telling later whether any changed since.
-///
-/// The three tables are read one after another, so each has a time of its
-/// own: a listing changed between two of the reads says nothing about an
-/// edition changed there too. Empty text for a table with no row.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Revision {
-    /// Of the recordings (`expressions.updated_at`).
-    pub expressions: String,
-    /// Of their editions (`editions.updated_at`).
-    pub editions: String,
-    /// Of the editions' listings (`store_listings.updated_at`).
-    pub listings: String,
-}
-
-impl Revision {
-    /// The later of both, table by table.
-    #[must_use]
-    pub fn latest(self, other: Self) -> Self {
-        Self {
-            expressions: self.expressions.max(other.expressions),
-            editions: self.editions.max(other.editions),
-            listings: self.listings.max(other.listings),
-        }
-    }
-}
+/// What SQL makes a text of [`WorkRecording::evidence`] with, of a recording
+/// `x` and an edition or listing `n` of it.
+pub(super) const EVIDENCE_TEXT: &str = "x.kind || '|' || COALESCE(x.language, '') || '|' \
+     || n.title || '|' || COALESCE(n.subtitle, '')";
 
 /// The columns [`LibraryStore::work_recordings`] reads of a listing.
 #[derive(Debug, sea_orm::FromQueryResult)]
@@ -104,8 +83,6 @@ struct ListedEdition {
     title: String,
     /// The subtitle the store gives, which the edition may lack.
     subtitle: Option<String>,
-    /// When the listing last changed, as stored.
-    updated_at: String,
 }
 
 impl LibraryStore {
@@ -162,8 +139,6 @@ impl LibraryStore {
         let mut expression_of_listing: BTreeMap<String, String> = BTreeMap::new();
         // What the listings of each edition call it.
         let mut listed: BTreeMap<String, BTreeSet<Named>> = BTreeMap::new();
-        // The latest change of a listing of each expression.
-        let mut listed_at: BTreeMap<String, String> = BTreeMap::new();
         for listing in find_chunked_columns::<store_listings::Entity, ListedEdition, _>(
             self,
             &edition_ids,
@@ -176,7 +151,6 @@ impl LibraryStore {
                     .column(store_listings::Column::EditionId)
                     .column(store_listings::Column::Title)
                     .column(store_listings::Column::Subtitle)
-                    .column(store_listings::Column::UpdatedAt)
                     .filter(store_listings::Column::EditionId.is_in(chunk.iter().cloned()))
             },
         )
@@ -191,10 +165,6 @@ impl LibraryStore {
                     .entry(expression.clone())
                     .or_default()
                     .push(listing.id.clone());
-                let latest = listed_at.entry(expression.clone()).or_default();
-                if *latest < listing.updated_at {
-                    *latest = listing.updated_at;
-                }
                 expression_of_listing.insert(listing.id, expression.clone());
             }
         }
@@ -217,12 +187,20 @@ impl LibraryStore {
             let mut own = editions_of.remove(&x.id).unwrap_or_default();
             own.sort_by(|a, b| a.id.cmp(&b.id));
             let dates: Option<Vec<String>> = own.iter().map(|e| e.published_at.clone()).collect();
-            let edited = own.iter().map(|edition| &edition.updated_at).max();
-            let revised = Revision {
-                editions: edited.cloned().unwrap_or_default(),
-                listings: listed_at.remove(&x.id).unwrap_or_default(),
-                expressions: x.updated_at,
-            };
+            let evidence = own
+                .iter()
+                .flat_map(|edition| {
+                    let stores = listed.get(&edition.id).into_iter().flatten();
+                    [(&edition.title, &edition.subtitle)]
+                        .into_iter()
+                        .chain(stores.map(|(title, subtitle)| (title, subtitle)))
+                })
+                .map(|(title, subtitle)| {
+                    let subtitle = subtitle.as_deref().unwrap_or_default();
+                    let language = x.language.as_deref().unwrap_or_default();
+                    [&x.kind, language, title, subtitle].join("|")
+                })
+                .collect();
             let titles = titles_of(&own, &listed);
             out.entry(x.work_id).or_default().push(WorkRecording {
                 track: RecordingTrack::of_expression(
@@ -235,7 +213,7 @@ impl LibraryStore {
                 listing_ids,
                 titles,
                 published_at: dates.and_then(|dates| dates.into_iter().min()),
-                revised,
+                evidence,
             });
         }
         Ok(out)
