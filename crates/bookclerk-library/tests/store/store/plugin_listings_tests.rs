@@ -136,8 +136,6 @@ async fn a_listing_says_what_the_store_says_under_every_profile() {
     }
 }
 
-/// What a store says of an edition names it only by what that store can have
-/// said: never by an ASIN a lookup found or by another store's ISBN.
 /// Gives an edition an identifier, taking it from any other.
 async fn name_edition(store: &LibraryStore, edition: &str, scheme: &str, value: &str) {
     edition_identifiers::Entity::delete_many()
@@ -159,6 +157,8 @@ async fn name_edition(store: &LibraryStore, edition: &str, scheme: &str, value: 
     .unwrap();
 }
 
+/// What a store says of an edition names it only by what that store can have
+/// said: never by an ASIN a lookup found or by another store's ISBN.
 #[tokio::test]
 async fn a_listing_names_its_edition_only_by_its_own_ids_under_every_profile() {
     let isbn = "9780306406157";
@@ -197,6 +197,16 @@ async fn a_listing_names_its_edition_only_by_its_own_ids_under_every_profile() {
         // A lookup found an ASIN for the edition.
         name_edition(&store, &edition, "asin", "B0GUESSED1").await;
         assert_eq!(ids(&listed(&store, 10).await, "Shop"), [isbn]);
+        // Its own number is the store's to say, and a lookup's never is.
+        name_edition(&store, &edition, "source_edition", "shop:77").await;
+        name_edition(&store, &edition, "openlibrary_edition", "OL7M").await;
+        let named = ids(&listed(&store, 10).await, "Shop");
+        assert_eq!(named, [isbn, "shop:77"], "{profile:?}");
+        edition_identifiers::Entity::delete_many()
+            .filter(edition_identifiers::Column::Scheme.eq("source_edition"))
+            .exec(store.db())
+            .await
+            .unwrap();
         // Bought at the other store too, the edition is listed by both, and
         // neither says what the other knows.
         let audible = store
