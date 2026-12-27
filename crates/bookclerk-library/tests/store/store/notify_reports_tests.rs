@@ -39,7 +39,11 @@ struct Fixture {
 impl Fixture {
     /// A library channel that takes `scan_failed`.
     async fn channel(profile: Profile) -> Self {
-        let store = memory(profile).await.into_store();
+        Self::channel_in(memory(profile).await.into_store()).await
+    }
+
+    /// [`Self::channel`] in a library the test keeps hold of.
+    async fn channel_in(store: LibraryStore) -> Self {
         let destination = destination(&store, DestinationKind::Channel, None).await;
         store
             .set_notify_routes(
@@ -362,6 +366,46 @@ async fn a_report_about_the_whole_message_settles_who_got_no_answer_under_every_
         let work = fx.store.notify_send_work(&id).await.unwrap().unwrap();
         assert_eq!(work.remaining, Remaining::Only(vec!["c".into()]), "{name}");
         assert_eq!(fx.record(&id).await.state, DeliveryState::Pending, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_report_that_lands_while_a_send_is_recorded_is_kept_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let library = memory(profile).await;
+        let fx = Fixture::channel_in(library.store().clone()).await;
+        let id = fx.deliver().await;
+        let silent = split(&[
+            ("a", NotifySendState::Ambiguous),
+            ("b", NotifySendState::Ambiguous),
+        ]);
+        fx.sent(&id, &silent).await;
+        let mut told = report("e-1", "split-1", NotifyReportKind::Delivered);
+        told.recipient = Some("b".into());
+
+        // The second attempt's record has read how everyone stands and is
+        // about to write when the report lands.
+        library.aim_faults_at(Some("UPDATE notify_delivery_recipients SET label"));
+        library.yield_next_requests(1);
+        let before = library.batch_sizes().len();
+        let mut second = std::pin::pin!(fx.sent(&id, &silent));
+        while library.batch_sizes().len() == before {
+            assert!(futures::poll!(second.as_mut()).is_pending(), "{name}");
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            fx.report(INSTANCE, &told).await,
+            ReportEffect::Recorded,
+            "{name}"
+        );
+        second.await;
+
+        let record = fx.record(&id).await;
+        let b = record.recipients.iter().find(|r| r.recipient == "b");
+        assert_eq!(b.unwrap().state, NotifySendState::Accepted, "{name}");
+        assert_eq!(record.state, DeliveryState::Accepted, "{name}");
+        assert_eq!(record.reason, None, "{name}");
     }
 }
 

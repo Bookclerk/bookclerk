@@ -340,6 +340,10 @@ fn merged_state(old: Option<NotifySendState>, new: NotifySendState) -> NotifySen
 
 /// The write of one recipient's new standing, applied only while its
 /// delivery is pending.
+///
+/// A report can settle a recipient between the read `merged` came from and
+/// this write, so the row's own state decides: one the service has by now
+/// stays had.
 fn recipient_write(
     delivery_id: &str,
     result: &NotifyRecipientResult,
@@ -352,12 +356,16 @@ fn recipient_write(
     if known {
         fenced(
             &format!(
-                "UPDATE notify_delivery_recipients SET label = ?, state = ?, \
+                "UPDATE notify_delivery_recipients SET label = ?, \
+                 state = CASE WHEN state = 'accepted' THEN ? ELSE ? END, \
                  ambiguous_attempts = ?, code = ?, updated_at = ? \
                  WHERE delivery_id = ? AND recipient = ? AND {pending}"
             ),
             vec![
                 batch::text(&result.label),
+                batch::text(
+                    merged_state(Some(NotifySendState::Accepted), result.state).wire_name(),
+                ),
                 batch::text(merged.state.wire_name()),
                 batch::int(merged.answers),
                 batch::text_opt(merged.code.as_deref()),
@@ -522,7 +530,8 @@ impl LibraryStore {
             LibraryError::Invalid(format!("stored audience `{}` is unknown", note.audience))
         })?;
         // Besides reports, only the job that holds the delivery writes its
-        // recipients' standing.
+        // recipients' standing. The writes below allow for a report that
+        // lands after this read.
         let known = self
             .delivery_recipients(std::slice::from_ref(&row.id))
             .await?;
@@ -660,16 +669,30 @@ impl LibraryStore {
             ));
         }
         let settle = statements.len();
+        // Nobody known to be reached may be out of date by now, like the
+        // recipients' own standing ([`recipient_write`]).
+        let reached = "? = 'ambiguous' AND EXISTS (SELECT 1 FROM notify_delivery_recipients \
+                       WHERE delivery_id = ? AND state = 'accepted')";
+        let ended = ends.unwrap_or(DeliveryState::Pending).as_str();
         statements.push(fenced(
-            "UPDATE notify_deliveries SET state = ?, attempts = attempts + ?, \
-             ambiguous_attempts = ambiguous_attempts + ?, provider_id = ?, message_id = ?, \
-             reason = ?, updated_at = ? WHERE id = ? AND state = 'pending'",
+            &format!(
+                "UPDATE notify_deliveries SET \
+                 state = CASE WHEN {reached} THEN 'accepted' ELSE ? END, \
+                 attempts = attempts + ?, ambiguous_attempts = ambiguous_attempts + ?, \
+                 provider_id = ?, message_id = ?, \
+                 reason = CASE WHEN {reached} THEN NULL ELSE ? END, \
+                 updated_at = ? WHERE id = ? AND state = 'pending'"
+            ),
             vec![
-                batch::text(ends.unwrap_or(DeliveryState::Pending).as_str()),
+                batch::text(ended),
+                batch::text(delivery_id),
+                batch::text(ended),
                 batch::int(i64::from(sent.is_some())),
                 batch::int(i64::from(whole_ambiguous)),
                 batch::text_opt(provider_id.or(row.provider_id.as_deref())),
                 batch::text_opt(message_id.or(row.message_id.as_deref())),
+                batch::text(ended),
+                batch::text(delivery_id),
                 batch::text_opt(reason.as_deref()),
                 batch::text(&now),
                 batch::text(delivery_id),
