@@ -1530,8 +1530,8 @@ pub fn plan_delete_user(user_id: i64) -> AtomicPlan {
     ));
 
     for table in [
-        "oidc_refresh_tokens",
         "oidc_auth_codes",
+        "oidc_refresh_tokens",
         "webauthn_credentials",
         "webauthn_challenges",
         "oidc_rp_states",
@@ -1674,17 +1674,19 @@ pub fn plan_set_user_status(user_id: i64, status: &str, now: &str) -> AtomicPlan
             vec![j_i64(user_id), j_str(status), j_i64(user_id)],
         ),
         // Enabling the account again must not bring its OpenID grants back.
-        sql(
-            "UPDATE oidc_refresh_tokens SET revoked_at = ? \
-             WHERE user_id = ? AND revoked_at IS NULL AND ? = 'disabled' \
-               AND EXISTS (SELECT 1 FROM users WHERE id = ? AND status = 'disabled')",
-            vec![j_str(now), j_i64(user_id), j_str(status), j_i64(user_id)],
-        ),
+        // Codes go first: a code being exchanged holds its row until its
+        // grant is stored, so the next statement sees that grant.
         sql(
             "DELETE FROM oidc_auth_codes \
              WHERE user_id = ? AND ? = 'disabled' \
                AND EXISTS (SELECT 1 FROM users WHERE id = ? AND status = 'disabled')",
             vec![j_i64(user_id), j_str(status), j_i64(user_id)],
+        ),
+        sql(
+            "UPDATE oidc_refresh_tokens SET revoked_at = ? \
+             WHERE user_id = ? AND revoked_at IS NULL AND ? = 'disabled' \
+               AND EXISTS (SELECT 1 FROM users WHERE id = ? AND status = 'disabled')",
+            vec![j_str(now), j_i64(user_id), j_str(status), j_i64(user_id)],
         ),
         sql(
             "SELECT id, role, status, display_name, login_name, email, password_hash, \
@@ -1739,15 +1741,16 @@ fn plan_set_user_password_hash(user_id: i64, password_hash: Option<&str>, now: &
             ),
             // A new password also ends the account's OpenID refresh grants and
             // pending codes. The payload above is the account's row, which
-            // neither statement changes.
+            // neither statement changes. Codes go first, as in
+            // `plan_set_user_status`.
+            sql(
+                "DELETE FROM oidc_auth_codes WHERE user_id = ?",
+                vec![j_i64(user_id)],
+            ),
             sql(
                 "UPDATE oidc_refresh_tokens SET revoked_at = ? \
                  WHERE user_id = ? AND revoked_at IS NULL",
                 vec![j_str(now), j_i64(user_id)],
-            ),
-            sql(
-                "DELETE FROM oidc_auth_codes WHERE user_id = ?",
-                vec![j_i64(user_id)],
             ),
         ],
         outcome_index: 0,

@@ -458,7 +458,7 @@ pub async fn issue_code_redirect(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if !stored {
-        // They signed out while this request ran.
+        // They signed out or were disabled while this request ran.
         return Err(StatusCode::UNAUTHORIZED);
     }
     let _ = library
@@ -714,8 +714,9 @@ pub async fn token_authorization_code(
             return Err(TokenError::invalid_client());
         }
     }
+    let code_hash = hash_token(code);
     let Some(granted) = library
-        .consume_oidc_auth_code(&hash_token(code))
+        .consume_oidc_auth_code(&code_hash)
         .await
         .map_err(|_| TokenError::server_error())?
     else {
@@ -746,6 +747,7 @@ pub async fn token_authorization_code(
             user_id: granted.user_id,
             scope: &granted.scope,
             refresh: Refresh::New {
+                code_hash: &code_hash,
                 session_id: granted.session_id,
             },
         },
@@ -893,6 +895,8 @@ pub struct Grant<'a> {
 pub enum Refresh<'a> {
     /// As the first token of a new grant.
     New {
+        /// SHA-256 hex of the authorization code it is issued for.
+        code_hash: &'a str,
         /// The `portal_sessions.id` it was approved in, if any.
         session_id: Option<i64>,
     },
@@ -906,8 +910,8 @@ pub enum Refresh<'a> {
 /// # Errors
 ///
 /// `invalid_client` when the client is gone or disabled, `invalid_grant`
-/// when the user is gone or disabled or another request used the refresh
-/// token first, and `server_error` when a read, the
+/// when the user is gone or disabled, the approval ended meanwhile or
+/// another request used the refresh token first, and `server_error` when a read, the
 /// signing or the refresh token's write fails.
 #[doc(hidden)]
 pub async fn mint_tokens(
@@ -977,12 +981,16 @@ pub async fn mint_tokens(
     let refresh_token = if client.issue_refresh_token {
         let expires_at = Utc::now() + ChronoDuration::days(REFRESH_TTL_DAYS);
         let next = match refresh {
-            Refresh::New { session_id } => {
+            Refresh::New {
+                code_hash,
+                session_id,
+            } => {
                 let next = OidcRefreshToken::new_grant();
                 let stored = library
                     .insert_oidc_refresh_grant(&NewOidcRefreshGrant {
                         grant_hash: &next.grant_hash(),
                         token_hash: &next.token_hash(),
+                        code_hash,
                         client_id,
                         user_id,
                         session_id: *session_id,
@@ -994,7 +1002,7 @@ pub async fn mint_tokens(
                 if !stored {
                     return Err(TokenError::new(
                         TokenErrorCode::InvalidGrant,
-                        "The person signed out before the code was used.",
+                        "The approval ended before the code was used.",
                     ));
                 }
                 next

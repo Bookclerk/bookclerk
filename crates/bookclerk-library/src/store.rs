@@ -1466,13 +1466,13 @@ impl LibraryStore {
                 .map_err(LibraryError::Orm)?;
         }
 
-        oidc_refresh_tokens::Entity::delete_many()
-            .filter(oidc_refresh_tokens::Column::UserId.eq(id))
+        oidc_auth_codes::Entity::delete_many()
+            .filter(oidc_auth_codes::Column::UserId.eq(id))
             .exec(txn)
             .await
             .map_err(LibraryError::Orm)?;
-        oidc_auth_codes::Entity::delete_many()
-            .filter(oidc_auth_codes::Column::UserId.eq(id))
+        oidc_refresh_tokens::Entity::delete_many()
+            .filter(oidc_refresh_tokens::Column::UserId.eq(id))
             .exec(txn)
             .await
             .map_err(LibraryError::Orm)?;

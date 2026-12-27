@@ -797,30 +797,10 @@ async fn a_reset_survives_a_lost_reply_and_a_factor_enrolled_after_the_check_und
             .insert_portal_session("kai-session", identity.id, now + Duration::hours(1))
             .await
             .unwrap();
-        store
-            .insert_oidc_refresh_grant(&crate::NewOidcRefreshGrant {
-                grant_hash: "kai-grant",
-                token_hash: "kai-refresh",
-                client_id: "app",
-                user_id: user,
-                session_id: None,
-                scope: "openid",
-                expires_at: now + Duration::days(1),
-            })
-            .await
-            .unwrap();
-        store
-            .insert_oidc_refresh_grant(&crate::NewOidcRefreshGrant {
-                grant_hash: "other-grant",
-                token_hash: "other-refresh",
-                client_id: "app",
-                user_id: user + 1,
-                session_id: None,
-                scope: "openid",
-                expires_at: now + Duration::days(1),
-            })
-            .await
-            .unwrap();
+        for (tag, person) in [("kai", user), ("other", user + 1)] {
+            let later = now + Duration::days(1);
+            assert!(super::oidc_grants_tests::approve(store, tag, person, None, later).await);
+        }
         // A new attempt hashes afresh, so its operation id is its own.
         let first = crate::hash_password(&fresh_password()).expect("hash");
         kit.lose_next_replies(1);

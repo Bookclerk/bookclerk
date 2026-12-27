@@ -1144,13 +1144,13 @@ impl LibraryStore {
             ),
             // OpenID refresh tokens would otherwise mint new sessions.
             guarded(
+                "DELETE FROM oidc_auth_codes WHERE user_id = ?",
+                vec![batch::int(user_id)],
+            ),
+            guarded(
                 "UPDATE oidc_refresh_tokens SET revoked_at = ? \
                  WHERE user_id = ? AND revoked_at IS NULL",
                 vec![batch::text(&now.to_rfc3339()), batch::int(user_id)],
-            ),
-            guarded(
-                "DELETE FROM oidc_auth_codes WHERE user_id = ?",
-                vec![batch::int(user_id)],
             ),
         ];
         if recovering {

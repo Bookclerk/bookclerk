@@ -900,6 +900,8 @@ Set Audiobookshelf's OpenID issuer to:
   session, by signing out or from **Devices and apps**, ends the ones
   approved in it. A browser session that only expires ends nothing.
 - Deleting an app's client ends every sign-in to that app.
+- An app that is still signing in when one of these happens gets no refresh
+  token, and the person signs in again.
 - An access token already issued keeps working until it expires.
 
 Access and ID tokens are JWTs signed with RS256. The library has one

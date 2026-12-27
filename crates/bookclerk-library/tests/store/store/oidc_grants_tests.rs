@@ -32,29 +32,16 @@ async fn session(store: &LibraryStore, identity: i64, tag: &str) -> i64 {
     store.portal_session_id(&token).await.unwrap().unwrap()
 }
 
-/// Stores the grant `<tag>-grant` with the token `<tag>-1` and the code
-/// `<tag>-code`, both approved by `user` in `session`;
-/// false when the session has ended.
-async fn approve(
+/// Stores the code `<tag>-code`, approved by `user` in `session`; false when
+/// the approval has ended.
+async fn store_code(
     store: &LibraryStore,
     tag: &str,
     user: i64,
     session: Option<i64>,
     expires_at: DateTime<Utc>,
 ) -> bool {
-    let grant = store
-        .insert_oidc_refresh_grant(&NewOidcRefreshGrant {
-            grant_hash: &format!("{tag}-grant"),
-            token_hash: &format!("{tag}-1"),
-            client_id: "app",
-            user_id: user,
-            session_id: session,
-            scope: "openid",
-            expires_at,
-        })
-        .await
-        .unwrap();
-    let code = store
+    store
         .insert_oidc_auth_code(
             &format!("{tag}-code"),
             OidcAuthCode {
@@ -69,7 +56,44 @@ async fn approve(
             expires_at,
         )
         .await
-        .unwrap();
+        .unwrap()
+}
+
+/// Stores the grant `<tag>-grant` with the token `<tag>-1` for the code
+/// `<tag>-code`; false when the approval has ended.
+async fn store_grant(
+    store: &LibraryStore,
+    tag: &str,
+    user: i64,
+    session: Option<i64>,
+    expires_at: DateTime<Utc>,
+) -> bool {
+    store
+        .insert_oidc_refresh_grant(&NewOidcRefreshGrant {
+            grant_hash: &format!("{tag}-grant"),
+            token_hash: &format!("{tag}-1"),
+            code_hash: &format!("{tag}-code"),
+            client_id: "app",
+            user_id: user,
+            session_id: session,
+            scope: "openid",
+            expires_at,
+        })
+        .await
+        .unwrap()
+}
+
+/// Stores the code and the grant of `tag`; false when the approval has
+/// ended.
+pub(super) async fn approve(
+    store: &LibraryStore,
+    tag: &str,
+    user: i64,
+    session: Option<i64>,
+    expires_at: DateTime<Utc>,
+) -> bool {
+    let code = store_code(store, tag, user, session, expires_at).await;
+    let grant = store_grant(store, tag, user, session, expires_at).await;
     assert_eq!(grant, code, "{tag}: the grant and the code differ");
     grant
 }
@@ -244,6 +268,92 @@ async fn nothing_is_stored_for_a_session_that_has_ended() {
             "{name}"
         );
         assert!(!live(&store, "late").await, "{name}");
+    }
+}
+
+/// What can end an approval while its code is being exchanged.
+#[derive(Debug, Clone, Copy)]
+enum Ending {
+    /// The account is disabled, and enabled again.
+    Disabled,
+    /// The account gets a new password.
+    NewPassword,
+    /// The person is signed out everywhere.
+    SignedOut,
+    /// The session of the approval ends.
+    SessionEnded,
+    /// The client is deleted.
+    ClientDeleted,
+}
+
+#[tokio::test]
+async fn an_approval_that_ends_during_the_exchange_leaves_no_grant() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        for ending in [
+            Ending::Disabled,
+            Ending::NewPassword,
+            Ending::SignedOut,
+            Ending::SessionEnded,
+            Ending::ClientDeleted,
+        ] {
+            let store = memory(profile).await.into_store();
+            let (user, _, session) = signed_in(&store, "Riley").await;
+            let later = Utc::now() + Duration::days(1);
+            // Without the session, so only the code can tell.
+            assert!(store_code(&store, "a", user, None, later).await);
+            assert!(store_code(&store, "s", user, Some(session), later).await);
+            for code in ["a-code", "s-code"] {
+                let used = store.consume_oidc_auth_code(code).await.unwrap();
+                assert!(used.is_some(), "{name}");
+            }
+            let mut tag = ("a", None);
+            match ending {
+                Ending::Disabled => {
+                    for status in [UserStatus::Disabled, UserStatus::Active] {
+                        store.set_user_status(user, status).await.unwrap();
+                    }
+                }
+                Ending::NewPassword => {
+                    store
+                        .set_user_password_hash(user, Some("hash"))
+                        .await
+                        .unwrap();
+                }
+                Ending::SignedOut => {
+                    store.delete_portal_sessions_for_user(user).await.unwrap();
+                }
+                Ending::SessionEnded => {
+                    store.delete_portal_session("Riley-session").await.unwrap();
+                    tag = ("s", Some(session));
+                }
+                Ending::ClientDeleted => {
+                    store.delete_oidc_client("app").await.unwrap();
+                }
+            }
+            assert!(
+                !store_grant(&store, tag.0, user, tag.1, later).await,
+                "{name}: {ending:?} left a grant"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_disabled_account_gets_no_code() {
+    for profile in Profile::ALL {
+        let store = memory(profile).await.into_store();
+        let (user, _, _) = signed_in(&store, "Riley").await;
+        let later = Utc::now() + Duration::days(1);
+        store
+            .set_user_status(user, UserStatus::Disabled)
+            .await
+            .unwrap();
+        assert!(
+            !store_code(&store, "a", user, None, later).await,
+            "{}",
+            profile.name()
+        );
     }
 }
 

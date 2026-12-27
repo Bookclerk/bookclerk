@@ -1930,10 +1930,28 @@ async fn impersonation_keeps_each_persons_apps_and_sessions_apart() {
     let approve = |grant: &'static str, user_id: i64, session_id: Option<i64>| {
         let library = library.clone();
         async move {
+            let code_hash = format!("{grant}-code");
+            library
+                .insert_oidc_auth_code(
+                    &code_hash,
+                    bookclerk_library::OidcAuthCode {
+                        client_id: "app".into(),
+                        user_id,
+                        redirect_uri: "https://app.example/cb".into(),
+                        code_challenge: "c".into(),
+                        code_challenge_method: "S256".into(),
+                        scope: "openid".into(),
+                        session_id,
+                    },
+                    Utc::now() + chrono::Duration::minutes(5),
+                )
+                .await
+                .unwrap();
             library
                 .insert_oidc_refresh_grant(&NewOidcRefreshGrant {
                     grant_hash: grant,
                     token_hash: "t",
+                    code_hash: &code_hash,
                     client_id: "app",
                     user_id,
                     session_id,

@@ -776,10 +776,29 @@ async fn token_checks_answer_their_rfc6749_codes() {
         |grant: char| format!("{}.{}", grant.to_string().repeat(32), "0".repeat(32));
     let (r_conf, r_pub, r_off) = (refresh_token('a'), refresh_token('b'), refresh_token('c'));
     for (token, client) in [(&r_conf, "conf"), (&r_pub, "pub"), (&r_off, "off")] {
+        // The code each grant was issued for.
+        let code_hash = hash_token(&format!("code of {token}"));
         library
+            .insert_oidc_auth_code(
+                &code_hash,
+                OidcAuthCode {
+                    client_id: client.into(),
+                    user_id: user.id,
+                    redirect_uri: REDIRECT.into(),
+                    code_challenge: challenge.clone(),
+                    code_challenge_method: "S256".into(),
+                    scope: "openid".into(),
+                    session_id: None,
+                },
+                expires,
+            )
+            .await
+            .unwrap();
+        let stored = library
             .insert_oidc_refresh_grant(&NewOidcRefreshGrant {
                 grant_hash: &hash_token(&token[..32]),
                 token_hash: &hash_token(token),
+                code_hash: &code_hash,
                 client_id: client,
                 user_id: user.id,
                 session_id: None,
@@ -788,6 +807,7 @@ async fn token_checks_answer_their_rfc6749_codes() {
             })
             .await
             .unwrap();
+        assert!(stored, "{client}");
     }
     let app = crate::api::router(state, None);
     let redirect = "https%3A%2F%2Fplayer.example%2Fcallback";
@@ -1338,7 +1358,10 @@ async fn an_app_can_check_the_tokens_with_the_published_key() {
             client_id: "abs",
             user_id: user.id,
             scope: "openid profile",
-            refresh: Refresh::New { session_id: None },
+            refresh: Refresh::New {
+                code_hash: "unused: this client gets no refresh token",
+                session_id: None,
+            },
         },
     )
     .await
