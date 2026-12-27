@@ -386,7 +386,7 @@ pub use store::{
     scan_state::{
         plan_pass, PassStart, QualityCheckState, ScanState, FULL_PASS_INTERVAL, RESUME_CURSOR_TTL,
     },
-    series_tracks, set_dispatch_chunk_for_test, sort_audio_files, sort_entries,
+    set_dispatch_chunk_for_test, sort_audio_files,
     store_entities::{
         FillTarget, RelationKind, StoreEntityKey, StoreEntityKindKey, StoreEntityProfile,
     },
@@ -452,6 +452,7 @@ pub use store::{
     VectorSpace, WorkPassageOutcome, PASSAGE_BASE_BACKOFF, PASSAGE_MAX_BACKOFF, PASSAGE_REFRESH,
     VECTOR_KIND_NARRATIVE, VECTOR_KIND_TEXT, VECTOR_KIND_WORK,
 };
+pub use store::{series_tracks, sort_entries};
 pub use store::{
     CompletedRecovery, OwedRecoveryNotice, RecoveryCompletion, RecoveryRefusal,
     RECOVERY_NOTICE_INTERVAL,
