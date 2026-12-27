@@ -316,6 +316,83 @@ impl LibraryStore {
         )))
     }
 
+    /// [`Self::update_work_texts`] for many works at once: their rows are
+    /// read together, and the works whose texts fit their row share write
+    /// batches sized from the database plugin's limits.
+    ///
+    /// A work whose texts are or would be in pieces, and one another write
+    /// changed since it was read, is rewritten on its own.
+    ///
+    /// # Arguments
+    ///
+    /// * `changes` - What to write, by work id; a work no longer stored is
+    ///   skipped.
+    /// * `merge` - The values to store given the stored row and the work's
+    ///   change, or `None` to leave the work as it is.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::update_work_texts`]; works written before the failure
+    /// stay written.
+    pub(crate) async fn update_many_work_texts<C, F>(
+        &self,
+        changes: &BTreeMap<String, C>,
+        merge: F,
+    ) -> Result<()>
+    where
+        F: Fn(&works::Model, &C) -> Option<WorkTexts>,
+    {
+        let ids: Vec<String> = changes.keys().cloned().collect();
+        let rows = super::library_model::find_chunked::<works::Entity, _>(self, &ids, |part| {
+            works::Entity::find().filter(works::Column::Id.is_in(part.iter().cloned()))
+        })
+        .await?;
+        let mut shared = super::write_batches::CountedBatches::new(WriteBatches::new(
+            self.db_capabilities(),
+            "work text",
+        ));
+        let mut writing: Vec<String> = Vec::new();
+        let mut alone: Vec<String> = Vec::new();
+        for row in rows {
+            if row.text_version.is_some() {
+                alone.push(row.id);
+                continue;
+            }
+            let Some(texts) = changes.get(&row.id).and_then(|change| merge(&row, change)) else {
+                continue;
+            };
+            let placed = self.place_work_texts(&row, &texts);
+            if placed.version.is_some() {
+                alone.push(row.id);
+                continue;
+            }
+            let (statements, swap_at) = publish_statements(&row, &texts, &placed, 0);
+            shared.push_group(statements, swap_at)?;
+            writing.push(row.id);
+        }
+        let mut works = writing.into_iter();
+        for (statements, swaps) in shared.finish() {
+            let operation_id = format!("work-texts-{}", uuid::Uuid::new_v4());
+            let reply = self
+                .execute_host_batch(batch::request(&operation_id, statements))
+                .await?;
+            alone.extend(
+                swaps
+                    .into_iter()
+                    .zip(&mut works)
+                    .filter(|(swap, _)| batch::rows_affected(&reply, *swap) == 0)
+                    .map(|(_, work_id)| work_id),
+            );
+        }
+        for work_id in alone {
+            if let Some(change) = changes.get(&work_id) {
+                self.update_work_texts(&work_id, |row| merge(row, change))
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Writes `texts` over `row`, as stored when read, if it is unchanged.
     ///
     /// # Returns
@@ -328,12 +405,12 @@ impl LibraryStore {
     /// Returns the database error.
     #[doc(hidden)]
     pub async fn swap_work_texts(&self, row: &works::Model, texts: &WorkTexts) -> Result<bool> {
-        let placed = self.place_work_texts(row, texts);
+        let mut placed = self.place_work_texts(row, texts);
         let mut batches = WriteBatches::new(self.db_capabilities(), "work text piece")
             .folding_repeats(self.db_capabilities());
         let mut staged = Vec::new();
         let pieces = placed.inserts.len();
-        for insert in placed.inserts {
+        for insert in std::mem::take(&mut placed.inserts) {
             staged.extend(batches.push(insert)?);
         }
         staged.extend(batches.finish());
@@ -348,58 +425,8 @@ impl LibraryStore {
                 return Err(err);
             }
         }
-        let column = |field: TextField| {
-            batch::text_opt(
-                placed
-                    .columns
-                    .get(&field)
-                    .and_then(|value| value.as_deref()),
-            )
-        };
         let operation_id = format!("work-texts-{}", uuid::Uuid::new_v4());
-        let mut statements: Vec<TypedDbStatement> = lock_versions(
-            &row.id,
-            &placed.version.as_deref().into_iter().collect::<Vec<_>>(),
-        )
-        .into_iter()
-        .collect();
-        let swap_at = statements.len();
-        let stamp = now_str();
-        statements.push(batch::exec(
-            PUBLISH_SQL,
-            vec![
-                column(TextField::Description),
-                column(TextField::Subjects),
-                column(TextField::Categories),
-                batch::text_opt(texts.cover_url.as_deref()),
-                batch::text_opt(placed.version.as_deref()),
-                batch::text(&stamp),
-                batch::text(&row.id),
-                batch::text(&row.updated_at),
-                batch::text(row.text_version.as_deref().unwrap_or_default()),
-                batch::text(&row.id),
-                batch::text(placed.version.as_deref().unwrap_or_default()),
-                batch::int(i64::try_from(pieces).unwrap_or(i64::MAX)),
-            ],
-        ));
-        let versions: Vec<&str> = [row.text_version.as_deref(), placed.version.as_deref()]
-            .into_iter()
-            .flatten()
-            .collect();
-        statements.extend(drop_unnamed_versions(&row.id, &versions));
-        if row.cover_url != texts.cover_url {
-            // Summaries read the work cover directly. A reader must see the
-            // new cover and its revision together, including when a later
-            // enrichment step fails. A losing compare-and-swap bumps neither.
-            statements.push(bump_if_any(
-                LiveTopic::Library,
-                batch::query(
-                    "SELECT 1 FROM works WHERE id = ? AND updated_at = ?",
-                    vec![batch::text(&row.id), batch::text(&stamp)],
-                    1,
-                ),
-            ));
-        }
+        let (statements, swap_at) = publish_statements(row, texts, &placed, pieces);
         match self
             .execute_host_batch(batch::request(&operation_id, statements))
             .await
@@ -540,6 +567,72 @@ impl LibraryStore {
             inserts,
         }
     }
+}
+
+/// The publication batch of one work's `texts`, `placed` over the `row` that
+/// was read, with the position of its swap ([`PUBLISH_SQL`]).
+///
+/// # Arguments
+///
+/// * `pieces` - How many piece rows were staged under the placed version.
+fn publish_statements(
+    row: &works::Model,
+    texts: &WorkTexts,
+    placed: &Placed,
+    pieces: usize,
+) -> (Vec<TypedDbStatement>, usize) {
+    let column = |field: TextField| {
+        batch::text_opt(
+            placed
+                .columns
+                .get(&field)
+                .and_then(|value| value.as_deref()),
+        )
+    };
+    let mut statements: Vec<TypedDbStatement> = lock_versions(
+        &row.id,
+        &placed.version.as_deref().into_iter().collect::<Vec<_>>(),
+    )
+    .into_iter()
+    .collect();
+    let swap_at = statements.len();
+    let stamp = now_str();
+    statements.push(batch::exec(
+        PUBLISH_SQL,
+        vec![
+            column(TextField::Description),
+            column(TextField::Subjects),
+            column(TextField::Categories),
+            batch::text_opt(texts.cover_url.as_deref()),
+            batch::text_opt(placed.version.as_deref()),
+            batch::text(&stamp),
+            batch::text(&row.id),
+            batch::text(&row.updated_at),
+            batch::text(row.text_version.as_deref().unwrap_or_default()),
+            batch::text(&row.id),
+            batch::text(placed.version.as_deref().unwrap_or_default()),
+            batch::int(i64::try_from(pieces).unwrap_or(i64::MAX)),
+        ],
+    ));
+    let versions: Vec<&str> = [row.text_version.as_deref(), placed.version.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    statements.extend(drop_unnamed_versions(&row.id, &versions));
+    if row.cover_url != texts.cover_url {
+        // Summaries read the work cover directly. A reader must see the
+        // new cover and its revision together, including when a later
+        // enrichment step fails. A losing compare-and-swap bumps neither.
+        statements.push(bump_if_any(
+            LiveTopic::Library,
+            batch::query(
+                "SELECT 1 FROM works WHERE id = ? AND updated_at = ?",
+                vec![batch::text(&row.id), batch::text(&stamp)],
+                1,
+            ),
+        ));
+    }
+    (statements, swap_at)
 }
 
 /// Drops the pieces of `work_id`'s texts under `versions` that its row

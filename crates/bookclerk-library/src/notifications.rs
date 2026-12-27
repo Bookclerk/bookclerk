@@ -70,6 +70,10 @@ pub const TEST_NOTIFICATION_TYPE: &str = "test";
 /// patron follows has a title the library did not know before.
 pub const FOLLOW_NEW_TITLE_NOTIFICATION_TYPE: &str = "follow_new_title";
 
+/// The host's `library_books_arrived` type: a scan of a store account a
+/// patron linked brought books into the library.
+pub const LIBRARY_BOOKS_ARRIVED_NOTIFICATION_TYPE: &str = "library_books_arrived";
+
 /// Whether a destination is a library channel or one patron's address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -1229,6 +1233,12 @@ pub const HOST_NOTIFICATION_TYPES: &[HostNotificationType] = &[
         audience: NotificationAudience::Patron,
         severity: NotificationSeverity::Info,
         title: "New title from something you follow",
+    },
+    HostNotificationType {
+        id: LIBRARY_BOOKS_ARRIVED_NOTIFICATION_TYPE,
+        audience: NotificationAudience::Patron,
+        severity: NotificationSeverity::Info,
+        title: "Books arrived from your store accounts",
     },
 ];
 

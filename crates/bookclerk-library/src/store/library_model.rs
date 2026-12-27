@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use super::listing_ids::ListingIds;
 use super::listing_reads::{
-    edition_identifier_key, work_identifier_key, ListingPage, ListingPool, SnapshotReader,
+    edition_identifier_key, work_identifier_key, ListingPage, SnapshotReader,
 };
 use super::work_texts::WorkTexts;
 use super::{now_str, parse_dt, LibraryStore, NewBook};
@@ -649,17 +649,60 @@ struct LinkStep {
     credits: Vec<CreditBatchParams>,
 }
 
-/// A page's catalog listing planned from the page's rows, whose writes
-/// wait for [`LibraryStore::write_page_links`].
+/// A page's listing planned from the page's rows, whose writes wait for
+/// [`LibraryStore::write_page_links`].
 pub(super) struct PageLink {
     /// The listing.
     listing: resolve::Listing,
+    /// The holding recorded with it, or `None` for a catalog listing.
+    holding: Option<resolve::HoldingDraft>,
     /// The plan.
     pub(super) plan: resolve::Plan,
     /// The link batch, or `None` when the plan writes nothing.
     params: Option<ListingLinkParams>,
     /// The credit batches that follow a link that took.
     credits: Vec<CreditBatchParams>,
+}
+
+impl PageLink {
+    /// True when the stored rows already say what the listing does.
+    fn writes_nothing(&self) -> bool {
+        self.params.is_none() && self.credits.is_empty()
+    }
+}
+
+/// A listing of a scanned page, once resolved
+/// ([`LibraryStore::record_listing_page_with_details`]).
+struct ResolvedListing {
+    /// The plan that was written, or that had nothing to write.
+    plan: resolve::Plan,
+    /// The stored rows already said what the listing does, so nothing was
+    /// written for it.
+    settled: bool,
+}
+
+/// The plan a held `listing` resolves to against `read` (its snapshot and
+/// stored row), when that plan writes nothing: no new or changed rows, no
+/// conflicts, no credits or series, and no stale store metadata to refresh.
+///
+/// # Returns
+///
+/// `None` when the listing has something to write.
+fn settled_plan(
+    listing: &resolve::Listing,
+    holding: &resolve::HoldingDraft,
+    read: &(resolve::Snapshot, Option<store_listings::Model>),
+) -> Option<resolve::Plan> {
+    let (snapshot, stored_row) = read;
+    let plan = resolve::resolve(listing, holding, snapshot, &mut UuidIds::default());
+    let refresh = stored_row
+        .as_ref()
+        .is_some_and(|row| listing_needs_refresh(row, listing, Utc::now()));
+    let settled = plan.is_noop()
+        && plan.conflicts.is_empty()
+        && !refresh
+        && credit_batches(&plan, listing, "", false).is_empty();
+    settled.then_some(plan)
 }
 
 /// The batch parameters for `plan`.
@@ -2053,8 +2096,8 @@ impl LibraryStore {
         self.try_link_listing_on(listing, holding, None).await
     }
 
-    /// [`Self::try_link_listing`] for a catalog listing of a page whose
-    /// rows were read ahead.
+    /// [`Self::try_link_listing`] for a listing of a page whose rows were
+    /// read ahead.
     ///
     /// The first attempt plans from `page`'s rows when nothing the page
     /// wrote bears on the listing (see [`ListingPage`]); a listing
@@ -2069,12 +2112,13 @@ impl LibraryStore {
     /// # Errors
     ///
     /// As [`Self::try_link_listing`].
-    pub(super) async fn try_link_catalog_listing_of_page(
+    pub(super) async fn try_link_listing_of_page(
         &self,
         listing: &resolve::Listing,
+        holding: Option<&resolve::HoldingDraft>,
         page: &mut ListingPage,
     ) -> Result<Option<resolve::Plan>> {
-        self.try_link_listing_on(listing, None, Some(page)).await
+        self.try_link_listing_on(listing, holding, Some(page)).await
     }
 
     /// [`Self::try_link_listing`], reading through `page` when one is
@@ -2089,7 +2133,7 @@ impl LibraryStore {
             // The page's rows serve the first attempt only: a write that
             // answered `retry` saw rows the page did not.
             let paged = match page.as_deref().filter(|_| attempt == 0) {
-                Some(page) => self.page_snapshot(listing, page).await?,
+                Some(page) => self.page_snapshot(listing, holding, page).await?,
                 None => None,
             };
             let from_page = paged.is_some();
@@ -2139,6 +2183,7 @@ impl LibraryStore {
     async fn page_snapshot(
         &self,
         listing: &resolve::Listing,
+        holding: Option<&resolve::HoldingDraft>,
         page: &ListingPage,
     ) -> Result<Option<(resolve::Snapshot, Option<store_listings::Model>)>> {
         if !page.keys_unwritten(listing) {
@@ -2148,7 +2193,7 @@ impl LibraryStore {
             store: self,
             pool: Some(page.pool()),
         };
-        let holder = holder_of(None);
+        let holder = holder_of(holding);
         let read = self.listing_snapshot_from(reads, listing, &holder).await?;
         Ok((page.rows_unwritten(&read.0) && read.0.is_closed().is_none()).then_some(read))
     }
@@ -2254,8 +2299,13 @@ impl LibraryStore {
         })
     }
 
-    /// Plans a catalog listing of a page from the page's rows, leaving its
-    /// writes to the caller's next [`Self::write_page_links`].
+    /// Plans a listing of a page from the page's rows, leaving its writes
+    /// to the caller's next [`Self::write_page_links`].
+    ///
+    /// `holding` is recorded with the listing; `None` plans a catalog
+    /// listing. A held listing the library already stores as the store
+    /// describes it gets a link with nothing to write, and costs no read of
+    /// its own.
     ///
     /// The listing is recorded on `page` as written when it is planned, so
     /// a later listing that bears on it reads its own rows, and the caller
@@ -2266,25 +2316,38 @@ impl LibraryStore {
     /// `None` when the page cannot stand for a read of the listing's own
     /// ([`Self::page_snapshot`]): the caller writes its pending links,
     /// then links the listing through
-    /// [`Self::try_link_catalog_listing_of_page`].
+    /// [`Self::try_link_listing_of_page`].
     ///
     /// # Errors
     ///
     /// As [`Self::plan_link_step`].
-    pub(super) async fn plan_catalog_listing_of_page(
+    pub(super) async fn plan_listing_of_page(
         &self,
         listing: &resolve::Listing,
+        holding: Option<&resolve::HoldingDraft>,
         page: &mut ListingPage,
     ) -> Result<Option<PageLink>> {
-        let Some(read) = self.page_snapshot(listing, page).await? else {
+        let Some(read) = self.page_snapshot(listing, holding, page).await? else {
             return Ok(None);
         };
-        let step = self.plan_link_step(listing, None, read, Some(page)).await?;
+        if let Some(plan) = holding.and_then(|holding| settled_plan(listing, holding, &read)) {
+            return Ok(Some(PageLink {
+                listing: listing.clone(),
+                holding: holding.cloned(),
+                plan,
+                params: None,
+                credits: Vec::new(),
+            }));
+        }
+        let step = self
+            .plan_link_step(listing, holding, read, Some(page))
+            .await?;
         if step.params.is_some() || !step.credits.is_empty() {
             page.note_written(listing, &step.snapshot, &step.plan);
         }
         Ok(Some(PageLink {
             listing: listing.clone(),
+            holding: holding.cloned(),
             plan: step.plan,
             params: step.params,
             credits: step.credits,
@@ -2292,7 +2355,7 @@ impl LibraryStore {
     }
 
     /// Writes the planned links of a page's listings
-    /// ([`Self::plan_catalog_listing_of_page`]) in shared host batches
+    /// ([`Self::plan_listing_of_page`]) in shared host batches
     /// sized from the database plugin's limits, then the credits of those
     /// whose link took.
     ///
@@ -2319,7 +2382,7 @@ impl LibraryStore {
     ) -> Result<Vec<Option<resolve::Plan>>> {
         let now = Utc::now().to_rfc3339();
         let mut cut = super::write_batches::CountedBatches::new(
-            super::write_batches::WriteBatches::new(self.db_capabilities(), "catalog link"),
+            super::write_batches::WriteBatches::new(self.db_capabilities(), "listing link"),
         );
         let writing: Vec<usize> = (0..links.len())
             .filter(|&i| links[i].params.is_some())
@@ -2335,7 +2398,7 @@ impl LibraryStore {
         for (statements, outcomes) in cut.finish() {
             let reply = self
                 .execute_host_batch(crate::store_support::batch::request(
-                    &format!("catalog-links-{}", Uuid::new_v4()),
+                    &format!("listing-links-{}", Uuid::new_v4()),
                     statements,
                 ))
                 .await?;
@@ -2356,7 +2419,7 @@ impl LibraryStore {
             took[i] = ok;
         }
         let mut credits =
-            super::write_batches::WriteBatches::new(self.db_capabilities(), "catalog credits");
+            super::write_batches::WriteBatches::new(self.db_capabilities(), "listing credits");
         let mut out = Vec::with_capacity(links.len());
         let mut retried = Vec::new();
         for (link, took) in links.into_iter().zip(took) {
@@ -2383,7 +2446,7 @@ impl LibraryStore {
         for index in retried {
             if let Some(link) = out.get_mut(index).and_then(Option::take) {
                 plans[index] = self
-                    .try_link_catalog_listing_of_page(&link.listing, page)
+                    .try_link_listing_of_page(&link.listing, link.holding.as_ref(), page)
                     .await?;
             }
         }
@@ -2396,7 +2459,7 @@ impl LibraryStore {
         statements: Vec<bookclerk_plugin_abi::TypedDbStatement>,
     ) -> Result<()> {
         self.execute_host_batch(crate::store_support::batch::request(
-            &format!("catalog-credits-{}", Uuid::new_v4()),
+            &format!("listing-credits-{}", Uuid::new_v4()),
             statements,
         ))
         .await?;
@@ -2419,20 +2482,33 @@ impl LibraryStore {
     /// rather than returning it (see [`LibraryStore::record_listing`]).
     ///
     /// The rows every listing's snapshot reads are read once for the page
-    /// ([`ListingPool::load`]). A listing the library already holds as the
-    /// store describes it resolves to a plan with nothing to write, and is
-    /// settled from those rows without another read; every other listing
-    /// goes through [`Self::record_listing`], which reads its own snapshot
-    /// and writes under the usual guards. Settling the unchanged listings
-    /// first is the same as scanning them first, which a scan is free to do.
+    /// ([`ListingPage`]). A listing the library already holds as the store
+    /// describes it is settled from those rows without another read. Every
+    /// other listing is planned from them too, and the page's links and
+    /// credits are written in shared batches under the usual guards
+    /// ([`Self::write_page_links`]), so a page of new titles costs a
+    /// handful of writes rather than several per title.
+    ///
+    /// A listing something earlier on the page bears on (a second edition
+    /// of a new work, an episode of a new show) is resolved after those
+    /// batches through [`Self::record_listing`], which reads its own
+    /// snapshot. The result is the same as scanning it after the others,
+    /// which a scan is free to do. When the shared batches fail, each of
+    /// their listings is resolved on its own, so one title the database
+    /// refuses does not cost the page.
     ///
     /// Each resolved listing's store text is filled from `details` (same
     /// order as `items`; a missing entry writes none). A settled listing
     /// whose stored text already says the same costs no write; the rest
-    /// are written together once the page is resolved, and a failed write
-    /// is logged. The works whose listings gained a cover then have their
-    /// page index rows refreshed: a list that read a row before its cover
-    /// was written would otherwise count as current and stay coverless.
+    /// are written together once the page is resolved, as are the fields
+    /// the titles offer their works, and a failed write is logged. The
+    /// works whose listings gained a cover then have their page index rows
+    /// refreshed: a list that read a row before its cover was written
+    /// would otherwise count as current and stay coverless.
+    ///
+    /// # Returns
+    ///
+    /// How many of `items` were resolved.
     pub(crate) async fn record_listing_page_with_details(
         &self,
         items: &[(resolve::Listing, resolve::HoldingDraft, WorkEnrichment)],
@@ -2441,95 +2517,50 @@ impl LibraryStore {
         let Some((_, first, _)) = items.first() else {
             return 0;
         };
-        let mut recorded = 0usize;
         let listings: Vec<&resolve::Listing> = items.iter().map(|(l, _, _)| l).collect();
-        let pool = match ListingPool::load(self, &listings, &first.holder).await {
-            Ok(pool) => Some(pool),
+        let mut page = match ListingPage::load(self, &listings, &first.holder).await {
+            Ok(page) => Some(page),
             Err(err) => {
                 tracing::warn!(error = %err, "page of listings not read ahead; resolving each on its own");
                 None
             }
         };
-        // The pool is read before the page writes anything, so a listing
-        // whose key, parent or edition an earlier entry of this page wrote
-        // is resolved against the store, never against the stale pool: an
-        // episode whose show was first stored on this page gains its link.
-        let mut written_keys: std::collections::HashSet<resolve::ListingKey> =
-            std::collections::HashSet::new();
-        let mut written_editions: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
+        let resolved = self.resolve_listing_page(items, page.as_mut()).await;
+        let pool = page.as_ref().map(ListingPage::pool);
+        let mut recorded = 0usize;
         let mut text_writes: Vec<(String, crate::ListingDetail)> = Vec::new();
-        let mut covered_editions: std::collections::BTreeSet<String> =
-            std::collections::BTreeSet::new();
-        for (index, (listing, holding, fill)) in items.iter().enumerate() {
-            let detail = details.get(index);
-            // The text the listing stored before this page, when it had any.
-            let stored = pool.as_ref().and_then(|p| p.stored_listing(&listing.key));
-            let gains_cover = detail.is_some_and(|detail| {
-                detail.cover_url.is_some() && stored.is_none_or(|row| detail.changes_cover(row))
-            });
-            let settled = match &pool {
-                Some(_)
-                    if written_keys.contains(&listing.key)
-                        || listing
-                            .parent_key()
-                            .is_some_and(|parent| written_keys.contains(&parent)) =>
+        let mut covered_editions: BTreeSet<String> = BTreeSet::new();
+        let mut fills: Vec<(String, &WorkEnrichment)> = Vec::new();
+        for (index, ((listing, _, fill), resolved)) in items.iter().zip(resolved).enumerate() {
+            let Some(ResolvedListing { plan, settled }) = resolved else {
+                continue;
+            };
+            recorded = recorded.saturating_add(1);
+            let edition_id = plan.listing.edition_id;
+            if let Some(detail) = details.get(index) {
+                // The text the listing stored before this page, if any.
+                let stored = pool.and_then(|p| p.stored_listing(&listing.key));
+                if detail.cover_url.is_some() && stored.is_none_or(|row| detail.changes_cover(row))
                 {
-                    Ok(None)
+                    covered_editions.insert(edition_id.clone());
                 }
-                Some(pool) => self
-                    .settled_listing(pool, listing, holding)
-                    .await
-                    .map(|plan| {
-                        plan.filter(|plan| !written_editions.contains(&plan.listing.edition_id))
-                    }),
-                None => Ok(None),
-            };
-            let result = match settled {
-                Ok(Some(plan)) => {
-                    if let Some(detail) = detail {
-                        if gains_cover {
-                            covered_editions.insert(plan.listing.edition_id.clone());
-                        }
-                        if stored.is_none_or(|row| detail.changes(row)) {
-                            text_writes.push((plan.listing.id.clone(), detail.clone()));
-                        }
-                    }
-                    let edition_id = &plan.listing.edition_id;
-                    let known = pool.as_ref().and_then(|p| p.work_of_edition(edition_id));
-                    if known.is_some_and(|work| !fill.fills(work)) {
-                        Ok(())
-                    } else {
-                        self.fill_work_from_book(edition_id, fill).await
-                    }
+                if !settled || stored.is_none_or(|row| detail.changes(row)) {
+                    text_writes.push((plan.listing.id, detail.clone()));
                 }
-                Ok(None) | Err(_) => {
-                    written_keys.insert(listing.key.clone());
-                    match self.record_listing(listing, holding).await {
-                        Ok(plan) => {
-                            written_editions.insert(plan.listing.edition_id.clone());
-                            if let Some(detail) = detail {
-                                if gains_cover {
-                                    covered_editions.insert(plan.listing.edition_id.clone());
-                                }
-                                text_writes.push((plan.listing.id.clone(), detail.clone()));
-                            }
-                            self.fill_work_from_book(&plan.listing.edition_id, fill)
-                                .await
-                        }
-                        Err(err) => Err(err),
-                    }
-                }
-            };
-            match result {
-                Ok(()) => recorded = recorded.saturating_add(1),
-                Err(err) => tracing::warn!(
-                    product_id = %listing.key.product_id,
-                    plugin_key = %listing.key.plugin_key,
-                    error = %err,
-                    "library title not resolved into the library model; the next scan retries"
-                ),
             }
+            let filled = settled
+                && pool
+                    .and_then(|p| p.work_of_edition(&edition_id))
+                    .is_some_and(|work| !fill.fills(work));
+            if !filled && !fill.is_empty() {
+                fills.push((edition_id, fill));
+            }
+        }
+        if let Err(err) = self.fill_works_from_books(&fills).await {
+            tracing::warn!(
+                error = %err,
+                "work text of a page of listings not written; the next scan retries"
+            );
         }
         if text_writes.is_empty() {
             return recorded;
@@ -2550,43 +2581,94 @@ impl LibraryStore {
         recorded
     }
 
-    /// The plan `listing` resolves to against `pool`, when that plan writes
-    /// nothing: no new or changed rows, no conflicts, no credits or series,
-    /// and no stale store metadata to refresh.
+    /// Resolves and links every listing of a page, in shared batches where
+    /// `page` answers for it and on its own where it does not
+    /// ([`Self::record_listing_page_with_details`]).
     ///
     /// # Returns
     ///
-    /// `None` when the listing has something to write, or its snapshot
-    /// from the pool is not closed; the caller resolves it on its own.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LibraryError`] when a read the pool does not cover fails.
-    async fn settled_listing(
+    /// One entry per item, in order; `None` for a listing that could not
+    /// be resolved, which is logged.
+    async fn resolve_listing_page(
         &self,
-        pool: &ListingPool,
-        listing: &resolve::Listing,
-        holding: &resolve::HoldingDraft,
-    ) -> Result<Option<resolve::Plan>> {
-        let reads = SnapshotReader {
-            store: self,
-            pool: Some(pool),
-        };
-        let (snapshot, stored_row) = self
-            .listing_snapshot_from(reads, listing, &holding.holder)
-            .await?;
-        if snapshot.is_closed().is_some() {
-            return Ok(None);
+        items: &[(resolve::Listing, resolve::HoldingDraft, WorkEnrichment)],
+        page: Option<&mut ListingPage>,
+    ) -> Vec<Option<ResolvedListing>> {
+        let mut resolved: Vec<Option<ResolvedListing>> = items.iter().map(|_| None).collect();
+        // Items to resolve on their own, once the shared batches are in.
+        let mut alone: BTreeSet<usize> = BTreeSet::new();
+        if let Some(page) = page {
+            let mut slots = Vec::new();
+            let mut links = Vec::new();
+            for (index, (listing, holding, _)) in items.iter().enumerate() {
+                match self
+                    .plan_listing_of_page(listing, Some(holding), page)
+                    .await
+                {
+                    Ok(Some(link)) if link.writes_nothing() => {
+                        resolved[index] = Some(ResolvedListing {
+                            plan: link.plan,
+                            settled: true,
+                        });
+                    }
+                    Ok(Some(link)) => {
+                        slots.push(index);
+                        links.push(link);
+                    }
+                    Ok(None) | Err(_) => {
+                        // A later listing this one bears on waits as well,
+                        // so an episode is not placed before its show.
+                        page.note_deferred(listing);
+                        alone.insert(index);
+                    }
+                }
+            }
+            match self.write_page_links(links, page).await {
+                Ok(plans) => {
+                    for (index, plan) in slots.into_iter().zip(plans) {
+                        match plan {
+                            Some(plan) => {
+                                resolved[index] = Some(ResolvedListing {
+                                    plan,
+                                    settled: false,
+                                });
+                            }
+                            None => {
+                                alone.insert(index);
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        titles = slots.len(),
+                        "shared link batches of a page not written; resolving its titles one by one"
+                    );
+                    alone.extend(slots);
+                }
+            }
+        } else {
+            alone.extend(0..items.len());
         }
-        let plan = resolve::resolve(listing, holding, &snapshot, &mut UuidIds::default());
-        let refresh = stored_row
-            .as_ref()
-            .is_some_and(|row| listing_needs_refresh(row, listing, Utc::now()));
-        let settled = plan.is_noop()
-            && plan.conflicts.is_empty()
-            && !refresh
-            && credit_batches(&plan, listing, "", false).is_empty();
-        Ok(settled.then_some(plan))
+        for index in alone {
+            let (listing, holding, _) = &items[index];
+            match self.record_listing(listing, holding).await {
+                Ok(plan) => {
+                    resolved[index] = Some(ResolvedListing {
+                        plan,
+                        settled: false,
+                    });
+                }
+                Err(err) => tracing::warn!(
+                    product_id = %listing.key.product_id,
+                    plugin_key = %listing.key.plugin_key,
+                    error = %err,
+                    "library title not resolved into the library model; the next scan retries"
+                ),
+            }
+        }
+        resolved
     }
 
     /// Runs one link batch and returns its status (`ok` or `retry`).
@@ -3275,19 +3357,48 @@ impl LibraryStore {
         else {
             return Ok(());
         };
-        self.update_work_texts(&work_id, |work| {
-            fill.fills(work).then(|| WorkTexts {
-                description: work
-                    .description
-                    .clone()
-                    .or_else(|| fill.description.clone()),
-                subjects: work.subjects.clone().or_else(|| fill.subjects.clone()),
-                categories: work.categories.clone().or_else(|| fill.categories.clone()),
-                cover_url: work.cover_url.clone().or_else(|| fill.cover_url.clone()),
-            })
-        })
-        .await?;
+        self.update_work_texts(&work_id, |work| fill.filled(work))
+            .await?;
         Ok(())
+    }
+
+    /// [`Self::fill_work_from_book`] for many titles at once: their works
+    /// are read together and the changed ones written in shared batches.
+    ///
+    /// Of several titles of one work, the first that offers a field fills
+    /// it, as filling them one after another would.
+    ///
+    /// # Arguments
+    ///
+    /// * `fills` - `(edition id, fields the title offers)` pairs; an
+    ///   edition no longer stored fills nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError`] when a read or write fails; works written
+    /// before the failure stay filled.
+    pub(crate) async fn fill_works_from_books(
+        &self,
+        fills: &[(String, &WorkEnrichment)],
+    ) -> Result<()> {
+        let editions: BTreeSet<String> = fills
+            .iter()
+            .filter(|(_, fill)| !fill.is_empty())
+            .map(|(edition, _)| edition.clone())
+            .collect();
+        if editions.is_empty() {
+            return Ok(());
+        }
+        let work_of = self.works_of_editions(editions).await?;
+        let mut offers: std::collections::BTreeMap<String, WorkEnrichment> =
+            std::collections::BTreeMap::new();
+        for (edition, fill) in fills {
+            if let Some(work_id) = work_of.get(edition) {
+                offers.entry(work_id.clone()).or_default().add_missing(fill);
+            }
+        }
+        self.update_many_work_texts(&offers, |work, offer| offer.filled(work))
+            .await
     }
 
     /// Attaches a work-level identifier enrichment found (an OpenLibrary
@@ -3403,6 +3514,34 @@ impl WorkEnrichment {
             || missing(&work.subjects, &self.subjects)
             || missing(&work.categories, &self.categories)
             || missing(&work.cover_url, &self.cover_url)
+    }
+
+    /// The texts of `work` with its missing fields taken from these, or
+    /// `None` when that changes nothing.
+    fn filled(&self, work: &works::Model) -> Option<WorkTexts> {
+        let or = |stored: &Option<String>, offered: &Option<String>| {
+            stored.clone().or_else(|| offered.clone())
+        };
+        self.fills(work).then(|| WorkTexts {
+            description: or(&work.description, &self.description),
+            subjects: or(&work.subjects, &self.subjects),
+            categories: or(&work.categories, &self.categories),
+            cover_url: or(&work.cover_url, &self.cover_url),
+        })
+    }
+
+    /// Takes from `other` each field that is not set here.
+    fn add_missing(&mut self, other: &Self) {
+        for (own, offered) in [
+            (&mut self.description, &other.description),
+            (&mut self.subjects, &other.subjects),
+            (&mut self.categories, &other.categories),
+            (&mut self.cover_url, &other.cover_url),
+        ] {
+            if own.is_none() {
+                own.clone_from(offered);
+            }
+        }
     }
 
     /// True when no field is set.

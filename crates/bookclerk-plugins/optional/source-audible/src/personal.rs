@@ -1,5 +1,6 @@
 //! `readPersonalState` and `writePersonalState`: the account holder's own
-//! listening position, finished marks, star ratings and review on Audible
+//! listening position, finished marks, star ratings and review on Audible,
+//! and whether a title is on their wishlist ([`crate::wishlist`])
 //! (`docs/adr/store-personal-state.md`). A position travels with the
 //! recording's runtime from Audible's catalog, so the host can check both
 //! sides time the same recording.
@@ -7,7 +8,7 @@
 //! The requests go out here; their bodies are built and their replies read
 //! by the sans-IO [`bookclerk_audible_catalog::personal`] module, which the
 //! `audible_personal` fuzz target drives. The guest reads and writes all
-//! four fields. A position is written the way the Audible app saves it,
+//! of them. A position is written the way the Audible app saves it,
 //! naming the recording by the content reference (ACR) Audible's content
 //! metadata gives the title.
 
@@ -26,9 +27,9 @@ use bookclerk_audible_catalog::{parse_catalog_products, CatalogList};
 use bookclerk_plugin_abi::MAX_PERSONAL_TIMELINE_MS;
 use bookclerk_plugin_sdk::http::{HeaderMap, Method, StatusCode};
 use bookclerk_plugin_sdk::{
-    FinishedState, PersonalFields, PersonalStateChange, PersonalStateEntry, PersonalWriteOutcome,
-    PersonalWriteStatus, PluginError, PluginErrorCode, RatingScale, RatingScaleKind,
-    ReadPersonalStateParams, ReadPersonalStateResult, WritePersonalStateParams,
+    FinishedState, PersonalFields, PersonalStateChange, PersonalStateEntry, PersonalTitleRef,
+    PersonalWriteOutcome, PersonalWriteStatus, PluginError, PluginErrorCode, RatingScale,
+    RatingScaleKind, ReadPersonalStateParams, ReadPersonalStateResult, WritePersonalStateParams,
     WritePersonalStateResult,
 };
 use bookclerk_storefront::abi::credentials_from_bytes;
@@ -38,6 +39,7 @@ use serde_json::Value;
 
 use crate::error::AudibleError;
 use crate::guest::{capturing_authenticator, client_for, internal};
+use crate::wishlist::{names_asin, read_shelves, write_shelves};
 
 /// The fields this guest reads.
 #[must_use]
@@ -47,8 +49,9 @@ pub fn reads() -> PersonalFields {
         finished: true,
         ratings: true,
         review: true,
-        // Audible keeps no shelves or reading dates.
-        reading_status: false,
+        // Only whether a title is on the wishlist; Audible keeps no other
+        // shelf and no reading dates.
+        reading_status: true,
         reading_dates: false,
     }
 }
@@ -61,8 +64,9 @@ pub fn writes() -> PersonalFields {
         finished: true,
         ratings: true,
         review: true,
-        // Audible keeps no shelves or reading dates.
-        reading_status: false,
+        // Only whether a title is on the wishlist; Audible keeps no other
+        // shelf and no reading dates.
+        reading_status: true,
         reading_dates: false,
     }
 }
@@ -128,7 +132,7 @@ fn forget_finished(account_id: &str) {
 ///
 /// `unauthorized` when the host sent none or another account's, or a blob
 /// that is not JSON.
-fn credential_for(
+pub(crate) fn credential_for(
     account_id: &str,
     credential: &bookclerk_plugin_sdk::AccountCredential,
 ) -> Result<Value, PluginError> {
@@ -166,7 +170,7 @@ fn status_error(what: &str, status: StatusCode, headers: &HeaderMap) -> PluginEr
 /// # Errors
 ///
 /// The [`status_error`] of a failed status, or the transport error.
-async fn send_for_body(
+pub(crate) async fn send_for_body(
     request: audible_rs::api::client::RequestBuilder<'_>,
     what: &str,
     missing_ok: bool,
@@ -379,19 +383,62 @@ pub async fn guest_read_personal_state(
             }
             kept
         });
-    if asins.is_empty() {
+    let titles = if params.fields.reading_status {
+        asked_titles(params)
+    } else {
+        Vec::new()
+    };
+    let shelves = titles.iter().any(names_asin);
+    if asins.is_empty() && !shelves {
         return Ok(ReadPersonalStateResult::default());
     }
     let (auth, refreshed) = capturing_authenticator(&creds).map_err(internal)?;
     let marketplace = auth.locale().country_code.to_string();
     let client = client_for(auth, params.credential.refresh_kept_elsewhere).map_err(internal)?;
-    let entries = read_entries(&client, &marketplace, params, &asins).await?;
+    let mut entries = if asins.is_empty() {
+        Vec::new()
+    } else {
+        read_entries(&client, &marketplace, params, &asins).await?
+    };
+    if shelves {
+        for shelf in read_shelves(&client, &marketplace, &titles).await? {
+            match entries
+                .iter_mut()
+                .find(|e| e.product_id == shelf.product_id)
+            {
+                Some(entry) => {
+                    entry.reading_status = shelf.reading_status;
+                    entry.reading_status_changed_at_unix_ms =
+                        shelf.reading_status_changed_at_unix_ms;
+                    entry.store_ref = shelf.store_ref;
+                }
+                None => entries.push(shelf),
+            }
+        }
+    }
     Ok(ReadPersonalStateResult {
         entries,
         next_cursor: String::new(),
         sync_token: String::new(),
         refreshed_credentials: refreshed.hand_back(&creds),
     })
+}
+
+/// The titles `params` asks for by identifiers, or by their product ids
+/// (which are ASINs) when it names none.
+fn asked_titles(params: &ReadPersonalStateParams) -> Vec<PersonalTitleRef> {
+    if !params.titles.is_empty() {
+        return params.titles.clone();
+    }
+    params
+        .product_ids
+        .iter()
+        .map(|id| PersonalTitleRef {
+            product_id: id.clone(),
+            store_ref: id.clone(),
+            identifiers: Vec::new(),
+        })
+        .collect()
 }
 
 /// The entries for `asins` (valid, upper-cased, each once), read with
@@ -497,7 +544,7 @@ async fn read_entries(
 }
 
 /// An outcome for `product_id`.
-fn outcome(
+pub(crate) fn outcome(
     product_id: &str,
     status: PersonalWriteStatus,
     code: Option<PluginErrorCode>,
@@ -518,7 +565,7 @@ fn outcome(
 /// # Errors
 ///
 /// [`Halted`] for 429 and 401, which every later request would get too.
-fn refusal(
+pub(crate) fn refusal(
     product_id: &str,
     what: &str,
     status: StatusCode,
@@ -631,15 +678,19 @@ fn review_write(asin: &str, change: &PersonalStateChange) -> ReviewPlan {
 /// deadline for the call, so every title's outcome reaches the host.
 const WRITE_BUDGET: Duration = Duration::from_secs(45);
 
+/// How much longer it may spend on the wishlist first; with
+/// [`WRITE_BUDGET`] still under the host's deadline.
+const SHELF_BUDGET: Duration = Duration::from_secs(12);
+
 /// Why Audible takes nothing more in this call ([`stops_batch`]): the whole
 /// call fails with it, or its reply says so once a change was answered.
 #[derive(Debug)]
-struct Halted(PluginError);
+pub(crate) struct Halted(pub(crate) PluginError);
 
 /// The outcome of a send that failed before Audible answered, or the
 /// [`Halted`] stop when the access token expired and another install keeps
 /// the sign-in.
-fn send_failure(
+pub(crate) fn send_failure(
     asin: &str,
     what: &str,
     err: audible_rs::api::client::ApiError,
@@ -787,7 +838,7 @@ fn merge_outcome(held: &mut PersonalWriteOutcome, later: PersonalWriteOutcome) {
 }
 
 /// `writePersonalState`: saves each change's position, finished mark,
-/// ratings and review on Audible. A change naming no ASIN is refused.
+/// ratings, review and place on the wishlist on Audible. A change naming no ASIN is refused.
 ///
 /// # Errors
 ///
@@ -806,7 +857,7 @@ pub async fn guest_write_personal_state(
         // goes first so a call cut short cannot keep it.
         forget_finished(&params.account_id);
     }
-    let written = write_changes(&client, &marketplace, &params.changes).await?;
+    let written = write_all(&client, &marketplace, &params.changes).await?;
     let stop = written.stop.as_ref();
     Ok(WritePersonalStateResult {
         outcomes: written.outcomes,
@@ -817,6 +868,97 @@ pub async fn guest_write_personal_state(
             .and_then(PluginError::retry_after)
             .and_then(|wait| u64::try_from(wait.as_millis()).ok()),
     })
+}
+
+/// Saves `changes`: which titles are on the wishlist first, then everything
+/// else ([`write_changes`]). A title in both has one outcome, the worse of
+/// the two.
+///
+/// # Errors
+///
+/// As [`write_changes`].
+async fn write_all(
+    client: &Client,
+    marketplace: &str,
+    changes: &[PersonalStateChange],
+) -> Result<Written, PluginError> {
+    let shelved: Vec<&PersonalStateChange> =
+        changes.iter().filter(|c| c.fields.reading_status).collect();
+    if shelved.is_empty() {
+        return write_changes(client, marketplace, changes).await;
+    }
+    let mut written = Written::default();
+    let wrote = tokio::time::timeout(
+        SHELF_BUDGET,
+        write_shelves(client, marketplace, &shelved, &mut written.outcomes),
+    )
+    .await;
+    match wrote {
+        Ok(Ok(())) => {}
+        Ok(Err(Halted(err))) => {
+            if written.outcomes.is_empty() {
+                return Err(err);
+            }
+            let left: Vec<PersonalWriteOutcome> = changes
+                .iter()
+                .map(|c| c.entry.product_id.as_str())
+                .filter(|id| !written.outcomes.iter().any(|o| o.product_id == *id))
+                .map(not_sent)
+                .collect();
+            written.outcomes.extend(left);
+            written.stop = Some(err);
+            return Ok(written);
+        }
+        Err(_) => {
+            for change in &shelved {
+                let id = change.entry.product_id.as_str();
+                if !written.outcomes.iter().any(|o| o.product_id == id) {
+                    written.outcomes.push(timed_out(id));
+                }
+            }
+        }
+    }
+    let rest: Vec<PersonalStateChange> = changes
+        .iter()
+        .filter(|c| {
+            let f = &c.fields;
+            f.position || f.finished || f.ratings || f.review || !f.reading_status
+        })
+        .cloned()
+        .collect();
+    if rest.is_empty() {
+        return Ok(written);
+    }
+    match write_changes(client, marketplace, &rest).await {
+        Ok(more) => {
+            for later in more.outcomes {
+                match written
+                    .outcomes
+                    .iter_mut()
+                    .find(|o| o.product_id == later.product_id)
+                {
+                    Some(held) => merge_outcome(held, later),
+                    None => written.outcomes.push(later),
+                }
+            }
+            written.stop = more.stop;
+        }
+        Err(err) => {
+            for change in &rest {
+                let failed = not_sent(&change.entry.product_id);
+                match written
+                    .outcomes
+                    .iter_mut()
+                    .find(|o| o.product_id == failed.product_id)
+                {
+                    Some(held) => merge_outcome(held, failed),
+                    None => written.outcomes.push(failed),
+                }
+            }
+            written.stop = Some(err);
+        }
+    }
+    Ok(written)
 }
 
 /// What [`write_changes`] did.
@@ -1285,4 +1427,4 @@ async fn write_changes(
 /// Wiremock tests of the reads and writes against a stand-in Audible.
 #[cfg(test)]
 #[path = "personal_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -1800,6 +1800,67 @@ impl LibraryStore {
             .map_err(LibraryError::Orm)
     }
 
+    /// Whether every job of `ids` is still waiting to start, so each will
+    /// read whatever has changed by now.
+    ///
+    /// # Arguments
+    ///
+    /// * `ids` - Ids of the jobs, without duplicates.
+    ///
+    /// # Returns
+    ///
+    /// `false` also when a job no longer exists, and for no `ids`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the read fails.
+    pub async fn jobs_still_pending(&self, ids: &[String]) -> Result<bool> {
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        let mut pending = 0u64;
+        for chunk in ids.chunks(crate::store_support::paging::in_chunk(self, 2)) {
+            pending = pending.saturating_add(
+                jobs::Entity::find()
+                    .filter(jobs::Column::Id.is_in(chunk.iter().cloned()))
+                    .filter(jobs::Column::State.eq(JobState::Pending.as_str()))
+                    .filter(jobs::Column::CancelRequested.eq(0))
+                    .count(&self.db)
+                    .await
+                    .map_err(LibraryError::Orm)?,
+            );
+        }
+        Ok(usize::try_from(pending).is_ok_and(|n| n == ids.len()))
+    }
+
+    /// Whether a job of `resource_class` that is claimed before one of
+    /// `priority` waits for a worker now.
+    ///
+    /// A long job nobody waits for asks this between two steps, to give its
+    /// worker up when something else could use it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the read fails.
+    pub async fn job_waits_above(
+        &self,
+        resource_class: JobResourceClass,
+        priority: i64,
+    ) -> Result<bool> {
+        use crate::column_read::SelectColumnExt as _;
+        let found: Option<String> = jobs::Entity::find()
+            .filter(jobs::Column::ResourceClass.eq(resource_class.as_str()))
+            .filter(jobs::Column::State.eq(JobState::Pending.as_str()))
+            .filter(jobs::Column::RunAfter.lte(now_str()))
+            .filter(jobs::Column::Priority.gt(priority))
+            .limit(1)
+            .into_column::<String, _>(jobs::Column::Id)
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(found.is_some())
+    }
+
     /// True when a job with `dedup_key` was admitted at or after `since`
     /// and is waiting, running or has succeeded.
     ///

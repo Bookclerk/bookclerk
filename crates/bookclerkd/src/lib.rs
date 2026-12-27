@@ -81,6 +81,7 @@ mod plugin_names_api;
 mod quality_upgrades;
 /// Builds the daemon source / integration registry for [`AppState`].
 mod requirements_sweep;
+mod scan_notices;
 mod scheduler;
 mod serve;
 #[cfg(test)]
@@ -759,6 +760,7 @@ async fn assemble_host(
         work_lock: Mutex::new(()),
         discover_gate: Arc::new(Semaphore::new(1)),
         work_vectors: Arc::default(),
+        taste_jobs: Default::default(),
         integrations: Arc::new(RwLock::new(integrations)),
         sources: Arc::new(RwLock::new(sources)),
         destinations: Arc::new(RwLock::new(destinations)),

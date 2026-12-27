@@ -28,6 +28,7 @@ mod retry;
 mod sync;
 mod throttle;
 mod widevine;
+mod wishlist;
 
 /// Plugin id of this storefront (`audible`), stamped on accounts it returns.
 pub const ID: &str = "audible";
@@ -52,3 +53,4 @@ pub use personal::{
     writes as personal_writes,
 };
 pub use sync::{collect_account_books, fetch_library_page, LibraryPageRequest, LibraryPageRows};
+pub use wishlist::guest_list_wanted_titles;

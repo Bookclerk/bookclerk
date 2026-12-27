@@ -8,6 +8,7 @@ import {
   parseInboxPage,
   safeLinkPath,
   showAlert,
+  showFirstAlert,
   storeAlerts,
   storedAlerts,
   type InboxEntryView,
@@ -175,7 +176,7 @@ describe("showAlert", () => {
     } as unknown as TauriBridge;
     await expect(
       showAlert({ kind: "desktop", bridge }, entry("a"), () => undefined),
-    ).resolves.toBeUndefined();
+    ).resolves.toBe(false);
   });
 
   it("shows a browser notification tagged with the id that follows its link", async () => {
@@ -200,6 +201,17 @@ describe("showAlert", () => {
     expect(clicked).toHaveBeenCalledWith(entry("a"));
   });
 
+  it("says that alerts are on with the first one", async () => {
+    const invoke = vi.fn(async () => null);
+    const bridge = { invoke } as unknown as TauriBridge;
+    await expect(showFirstAlert({ kind: "desktop", bridge })).resolves.toBe(true);
+    expect(invoke).toHaveBeenCalledWith(
+      NOTIFY_COMMAND,
+      expect.objectContaining({ title: "Notifications are on" }),
+    );
+    await expect(showFirstAlert({ kind: "none" })).resolves.toBe(false);
+  });
+
   it("ignores a browser that refuses page notifications", async () => {
     vi.stubGlobal(
       "Notification",
@@ -211,7 +223,7 @@ describe("showAlert", () => {
     );
     await expect(
       showAlert({ kind: "browser" }, entry("a"), () => undefined),
-    ).resolves.toBeUndefined();
-    await expect(showAlert({ kind: "none" }, entry("a"), () => undefined)).resolves.toBeUndefined();
+    ).resolves.toBe(false);
+    await expect(showAlert({ kind: "none" }, entry("a"), () => undefined)).resolves.toBe(false);
   });
 });

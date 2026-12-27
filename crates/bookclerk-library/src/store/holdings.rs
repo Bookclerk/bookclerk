@@ -171,6 +171,36 @@ impl LibraryStore {
             .await
             .map_err(LibraryError::Orm)
     }
+
+    /// The store accounts that came to hold titles at or after `since`.
+    ///
+    /// # Returns
+    ///
+    /// `(plugin_key, account_id, titles)` for each account with any.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a read fails.
+    pub async fn accounts_gaining_holdings(
+        &self,
+        since: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Vec<(String, String, u64)>> {
+        use sea_orm::PaginatorTrait as _;
+        let mut gained = Vec::new();
+        for account in self.list_accounts().await? {
+            let added = holdings::Entity::find()
+                .filter(holdings::Column::PluginKey.eq(&account.plugin_key))
+                .filter(holdings::Column::AccountId.eq(&account.account_id))
+                .filter(holdings::Column::CreatedAt.gte(since.to_rfc3339()))
+                .count(&self.db)
+                .await
+                .map_err(LibraryError::Orm)?;
+            if added > 0 {
+                gained.push((account.plugin_key, account.account_id, added));
+            }
+        }
+        Ok(gained)
+    }
 }
 
 /// One piece of a holding's `share_title`.

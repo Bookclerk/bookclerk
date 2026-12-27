@@ -1689,3 +1689,90 @@ async fn a_wanted_entry_follows_its_wish_under_every_profile() {
         );
     }
 }
+
+/// What a first sync pulls for many titles shares its reads and batches,
+/// lands on each of them, and leaves alone a row its patron changed since,
+/// under every database profile.
+#[tokio::test]
+async fn many_pulls_share_their_batches_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, _) = library(profile, "B0MANY0000").await;
+        let store = kit.store();
+        for n in 1..40 {
+            let mut book = crate::NewBook::minimal(
+                format!("B0MANY{n:04}"),
+                "riley-acct",
+                "us",
+                format!("Title {n}"),
+            );
+            book.length_minutes = Some(600);
+            store.upsert_book(&book).await.unwrap();
+        }
+        let titles = store
+            .personal_sync_titles("audible", "riley-acct", user, None)
+            .await
+            .unwrap();
+        assert_eq!(titles.len(), 40, "{name}");
+        // Riley finishes the first one after it was read.
+        store
+            .edit_user_title_state(
+                user,
+                &titles[0].work_id,
+                &crate::UserStateEdit {
+                    is_finished: Some(true),
+                    ..crate::UserStateEdit::default()
+                },
+            )
+            .await
+            .unwrap();
+        let pull = PersonalPull {
+            position: Some(600_000),
+            finished: Some(false),
+            ratings: Some(Some(Ratings {
+                overall: Some(4),
+                performance: None,
+                story: None,
+            })),
+            ..PersonalPull::default()
+        };
+        let pulls: Vec<_> = titles.iter().map(|title| (title, pull.clone())).collect();
+        let reads = kit.read_tally();
+        let writes = kit.batch_sizes().len();
+        let written = store
+            .apply_personal_pulls(user, crate::ChangeOrigin::Store("audible"), &pulls)
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        let reads = kit.read_tally().since(&reads).statements;
+        let writes = kit.batch_sizes().len() - writes;
+        assert!(reads <= 20, "{name}: 40 pulls cost {reads} reads");
+        assert!(writes <= 40, "{name}: 40 pulls cost {writes} batches");
+        assert_eq!(written.len(), 40, "{name}");
+        assert!(
+            written[0].position && !written[0].ratings,
+            "{name}: Riley's own change stays"
+        );
+        assert!(
+            written[1..].iter().all(|w| w.position && w.ratings),
+            "{name}: {written:?}"
+        );
+        let after = store
+            .personal_sync_titles("audible", "riley-acct", user, None)
+            .await
+            .unwrap();
+        assert!(
+            after
+                .iter()
+                .all(|title| title.local.position.value == Some(600_000)),
+            "{name}"
+        );
+        let told = store
+            .list_domain_events(500)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.event_type == crate::RATING_SAVED)
+            .count();
+        assert_eq!(told, 39, "{name}: one event for each rating");
+    }
+}

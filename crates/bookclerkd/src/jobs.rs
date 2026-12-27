@@ -267,6 +267,7 @@ pub async fn run_scan(
 ) -> anyhow::Result<String> {
     let started = std::time::Instant::now();
     let _guard = state.work_lock.lock().await;
+    let scan_started = chrono::Utc::now();
     let cfg = state.config.read().await.clone();
     let paths = cfg.paths();
     paths.ensure_dirs()?;
@@ -307,6 +308,7 @@ pub async fn run_scan(
             "scan skipped ambiguous plugin keys"
         );
     }
+    crate::scan_notices::notify_books_arrived(state, &library, &registry, scan_started).await;
     if cfg.library.enrich_from_audible {
         let providers = state.integrations.read().await.clone();
         if let Err(err) = bookclerk_enrich::enrich_editions_from_audible(
