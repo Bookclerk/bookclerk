@@ -677,6 +677,8 @@ fn structured_cover_fetch_params() -> bookclerk_plugin_abi::MediaDownloadParams 
             if_modified_since: Some("Wed, 21 Oct 2026 07:28:00 GMT".into()),
         }],
         media: bookclerk_plugin_abi::RemoteMedia::Image,
+        range_start: 2_815_640,
+        range_length: 97_336,
     }
 }
 

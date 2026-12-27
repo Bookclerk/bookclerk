@@ -2,7 +2,8 @@
 -- which vested prints are already in a published layer, and which
 -- subjects the fold has yet to look at.
 
--- A print published for a subject, and the layer that lists it. The fold
+-- A print published for a subject, and the layer that first listed it (a
+-- merge may since have replaced that layer with another). The fold
 -- writes a row only after the layer is in the manifest, so a pair without
 -- a row is published again rather than lost.
 CREATE TABLE fingerprint_folded (

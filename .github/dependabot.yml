@@ -126,6 +126,7 @@ updates:
       - "/tools/site"
       - "/tools/catalog"
       - "/tools/link"
+      - "/tools/discord"
       - "/tools/site/audit"
       - "/tools/lint"
       - "/tools/codecov"

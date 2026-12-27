@@ -295,6 +295,7 @@ impl CoverBackend for LiveBackend {
             max_bytes,
             conditions,
             media: bookclerk_plugin_abi::RemoteMedia::Image,
+            ..bookclerk_plugin_abi::MediaDownloadParams::default()
         };
         let fetched = fetcher
             .download_media(params)

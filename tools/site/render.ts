@@ -171,6 +171,7 @@ export const NAV: NavSpec[] = [
       "plugins/manifest",
       "plugins/capabilities",
       "plugins/abi",
+      "plugins/compatibility",
       "plugins/registry",
       "plugins/sql-contract/README",
       "plugins/sql-contract/v1",
@@ -292,6 +293,7 @@ export const NAV: NavSpec[] = [
       "adr/global-catalog",
       "adr/person-state",
       "adr/sign-in-relay",
+      "adr/discord-bot",
     ],
   },
 ];

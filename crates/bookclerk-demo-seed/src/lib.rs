@@ -12,6 +12,9 @@
 //! - owns a branch, "sams-nas", that shared part of its catalog and then
 //!   went offline (its last heartbeat is days old).
 //!
+//! Both have been listening ([`listening::seed_listening`]), so Stats has
+//! something to count and Discover something to go by.
+//!
 //! It also adds the visitor's own Owner account ([`seed_visitor`]); the
 //! bake then queues the visitor's Discover fetch ([`queue_visitor_fetch`]),
 //! so a baked image already holds the visitor's shelves and a container
@@ -37,6 +40,7 @@
 //! never verify a signature.
 
 pub mod covers;
+pub mod listening;
 pub mod pages;
 
 use anyhow::{bail, Context};
@@ -884,7 +888,6 @@ pub async fn seed(
             .with_context(|| format!("link the sample {} account", front.id))?;
     }
     pool_records(store, plugin_keys, records, when).await?;
-    let bought = when - Duration::days(40);
     let mut books = 0;
     for (i, sample) in LIBRARY.iter().enumerate() {
         let Some(key) = plugin_keys.get(sample.store.id) else {
@@ -893,7 +896,7 @@ pub async fn seed(
         let hit = records.get(sample.product_id);
         let mut book = new_book(sample, hit);
         book.plugin_key = key.clone();
-        book.purchased_at = Some(bought + Duration::days(i64::try_from(i)? * 3));
+        book.purchased_at = Some(bought_at(i, when));
         let record = store
             .upsert_book(&book)
             .await
@@ -952,6 +955,17 @@ pub async fn seed(
         branch_titles,
         wishlist: WISHLIST.len(),
     }))
+}
+
+/// When Sam bought a title: one every six days, the last two weeks ago.
+///
+/// # Arguments
+///
+/// * `place` - Its place in [`LIBRARY`].
+/// * `when` - The time the library was seeded.
+fn bought_at(place: usize, when: DateTime<Utc>) -> DateTime<Utc> {
+    let later = LIBRARY.len().saturating_sub(place.saturating_add(1));
+    when - Duration::days(14 + i64::try_from(later).unwrap_or(0) * 6)
 }
 
 /// Marketplace the sample accounts shop in and their records were read from.

@@ -590,7 +590,8 @@ The store writes each file in row groups of at most 2 MiB of records
 whose times overlap the range, so a narrow query over a large hour holds
 only those. It checks their page headers
 before it decodes them, and refuses a row group whose pages declare
-more than 32 MiB; only the rows in range count toward `query_memory_mib`. When a query ends, the
+more than 32 MiB, or a file whose pages together declare more than
+256 MiB or 16,777,216 rows; only the rows in range count toward `query_memory_mib`. When a query ends, the
 store hands the memory it used back to the system, so its size returns
 to what it holds between queries. An answer is at most 480 KiB, and `truncated` says when rows were
 left out.

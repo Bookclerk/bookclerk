@@ -472,7 +472,13 @@ export function MiniSample({
       {state.error ? <StripError message={state.error} /> : null}
       <div className={row}>
         <Playing coverPath={target.coverPath} title={target.title} small={small} onOpen={onOpen}>
-          {by ? `Sample, read by ${by}` : target.authors ? `Sample, ${target.authors}` : "Sample"}
+          {state.status === "loading"
+            ? "Loading the sample…"
+            : by
+              ? `Sample, read by ${by}`
+              : target.authors
+                ? `Sample, ${target.authors}`
+                : "Sample"}
         </Playing>
         <div className="flex items-center min-[80rem]:gap-1.5">
           <span className={cn(time, "text-right")}>{now.into}</span>

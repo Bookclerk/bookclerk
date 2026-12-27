@@ -813,12 +813,17 @@ A branch in Settings → Branches has **Use a library card instead**. See
 | Patron links (branch side) | `GET /api/me/linked-libraries`, `POST /api/me/linked-libraries/start`, `/callback`, `/unlink` (the signed-in patron; see [Patron links](#patron-links)) |
 
 `GET /api/auth/me` returns
-`{ authenticated, role, default_view, can_acquire, elevated, administers_nodes, impersonating?, portal?, user?, second_factor? }`:
+`{ authenticated, role, default_view, can_acquire, acquires_books, plays_books, elevated, administers_nodes, impersonating?, portal?, user?, second_factor? }`:
 
 - `role` is `operator`, `owner`, `administrator` or `member`.
 - `administers_nodes` is true for the operator, an Owner or Administrator,
   and a Member who owns a node. The web app shows Status, and the nodes in
   Settings, only when it is true.
+- `acquires_books` is about the library, not the caller: whether a storage
+  destination runs on any live node, so there is somewhere to download a
+  book to. `plays_books` is the same for the server that answers, whose
+  books are the ones it can play. The web app leaves out **Acquire** or
+  **Play** where they are false; a server that cannot tell answers true.
 - `user` is the first-party user, when there is one.
 - `default_view` comes from the caller's preferences.
 - Portal users also get
