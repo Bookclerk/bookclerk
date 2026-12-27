@@ -278,16 +278,17 @@ hard caps are `120000` and `1000`.
 - Local workerd **can't** Cap'n Proto-emit Cloudflare-style `cpuMs` and
   `subRequests`, so Bookclerk injects the clamped `subrequests` budget
   into `EGRESS_POLICY`.
-- The egress bridge enforces it **per egress invocation**: one plugin
-  `fetch()` plus that call's redirect hops, answering **429** when it is
-  exceeded. That matches Cloudflare's per-invocation subrequest budget,
-  not an isolate-lifetime or module-scope counter.
-- Bookclerk plugins live across many host RPCs. Counting subrequests
-  across several plugin `fetch()` calls inside one RPC would need a
-  Cloudflare-comparable invocation unit, and is deferred.
-- `cpu_ms` is clamped and logged at isolate start. OS-jail CPU enforcement
-  is a follow-up
-  (see [#143](https://github.com/Bookclerk/bookclerk/issues/143)).
+- The egress bridge enforces it for each plugin `fetch()` and the
+  redirects it follows, answering **429** when it is exceeded. The next
+  `fetch()` starts at zero. Cloudflare counts every subrequest of an
+  invocation together; Bookclerk
+  [decided not to](compatibility.md#subrequests-count-per-fetch).
+- `cpu_ms` is clamped and logged when the isolate starts, and nothing
+  stops a plugin that goes over it. The operating system holds a plugin
+  back instead: on Windows, and on Linux where the host may create a
+  cgroup, its jail may use at most `[plugins.jail] cpu_rate_percent` of
+  one CPU core, 80 by default. macOS has no such limit. See
+  [Availability](../internals/guest-jail.md#availability).
 
 ### OAuth sign-in
 

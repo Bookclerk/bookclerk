@@ -256,6 +256,7 @@ async fn the_furthest_place_heard_crosses_and_a_bare_position_is_not_one_under_e
                     listened.map(|listened| crate::OfflineListening {
                         at: chrono::Utc::now(),
                         listened: ms(listened),
+                        origin: crate::ChangeOrigin::Patron,
                     }),
                 )
                 .await

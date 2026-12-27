@@ -161,11 +161,13 @@ export function SampleWideButton({ title, className }: ActionProps) {
       <Icon className={cn("h-4.5 w-4.5", Icon === Loader2 && "animate-spin")} aria-hidden />
       {status === "playing"
         ? "Pause sample"
-        : status === "none"
-          ? "No sample"
-          : status === "failed" || status === "error"
-            ? "Try the sample again"
-            : "Play sample"}
+        : status === "looking" || status === "loading"
+          ? "Loading sample…"
+          : status === "none"
+            ? "No sample"
+            : status === "failed" || status === "error"
+              ? "Try the sample again"
+              : "Play sample"}
     </Button>
   );
 }

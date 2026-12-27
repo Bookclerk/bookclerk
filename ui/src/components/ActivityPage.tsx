@@ -10,6 +10,7 @@ import {
   UPKEEP_PARAM,
   activityPlugin,
   deliveryNote,
+  duration,
   groupJobs,
   jobNote,
   jobProgress,
@@ -43,6 +44,7 @@ import { coalesced } from "@/lib/latestRead";
 import { inAppClick } from "@/lib/links";
 import { useLiveRefresh } from "@/lib/live";
 import { NO_PLUGIN_NAMES, namePluginKeys } from "@/lib/pluginNames";
+import { useServerCan } from "@/lib/serverCan";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 
 /** How often the page reads again while the live socket is down. */
@@ -211,23 +213,18 @@ function Section({
   );
 }
 
-/** Seconds as `45 s`, `12 min` or `3 h`. */
-function span(seconds: number): string {
-  if (seconds < 90) return `${seconds} s`;
-  if (seconds < 90 * 60) return `${Math.round(seconds / 60)} min`;
-  return `${Math.round(seconds / 3600)} h`;
-}
-
 /** The delivery queue's counts, and how quickly it is worked through. */
 function QueueCounts({ events }: { events: EventQueueStatus }) {
   const speed = [
     events.oldest_pending_age_secs != null
-      ? `the oldest has waited ${span(events.oldest_pending_age_secs)}`
+      ? `the oldest has waited ${duration(events.oldest_pending_age_secs * 1000)}`
       : null,
     events.dispatch_latency_ms_avg != null
-      ? `starts in ${events.dispatch_latency_ms_avg} ms`
+      ? `starts in ${duration(events.dispatch_latency_ms_avg)}`
       : null,
-    events.handler_latency_ms_avg != null ? `takes ${events.handler_latency_ms_avg} ms` : null,
+    events.handler_latency_ms_avg != null
+      ? `takes ${duration(events.handler_latency_ms_avg)}`
+      : null,
     events.retries_total ? `${events.retries_total} retried` : null,
     events.suspensions_total ? `${events.suspensions_total} paused so far` : null,
   ].filter(Boolean);
@@ -262,6 +259,7 @@ export function ActivityPage({ onLogout, nav }: { onLogout: () => void; nav: App
     new URLSearchParams(window.location.search).has(UPKEEP_PARAM),
   );
   const logout = useLatest(onLogout);
+  const acquires = useServerCan().acquire;
 
   // A busy library announces changes faster than three reads answer.
   const refresh = useMemo(
@@ -375,7 +373,7 @@ export function ActivityPage({ onLogout, nav }: { onLogout: () => void; nav: App
           >
             Cancel
           </Button>
-        ) : retry && !job.superseded ? (
+        ) : retry && !job.superseded && (acquires || retry.action === "scan") ? (
           <Button
             type="button"
             variant="secondary"
@@ -427,37 +425,44 @@ export function ActivityPage({ onLogout, nav }: { onLogout: () => void; nav: App
                   <RefreshCw className="h-4 w-4" aria-hidden />
                   Scan stores
                 </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={busy !== null || !status || status.pending === 0}
-                  onClick={() =>
-                    void act("acquire", "Downloads asked for", () => triggerAcquire({}))
-                  }
-                >
-                  <Download className="h-4 w-4" aria-hidden />
-                  {status && status.pending > 0 ? `Acquire ${status.pending}` : "Acquire"}
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={busy !== null}
-                  onClick={() =>
-                    void act(
-                      "fill",
-                      (said) => said ?? "",
-                      () => askForFill(),
-                    )
-                  }
-                >
-                  <Copy className="h-4 w-4" aria-hidden />
-                  Fill destinations
-                </Button>
+                {acquires ? (
+                  <>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={busy !== null || !status || status.pending === 0}
+                      onClick={() =>
+                        void act("acquire", "Downloads asked for", () => triggerAcquire({}))
+                      }
+                    >
+                      <Download className="h-4 w-4" aria-hidden />
+                      {status && status.pending > 0 ? `Acquire ${status.pending}` : "Acquire"}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={busy !== null}
+                      onClick={() =>
+                        void act(
+                          "fill",
+                          (said) => said ?? "",
+                          () => askForFill(),
+                        )
+                      }
+                    >
+                      <Copy className="h-4 w-4" aria-hidden />
+                      Fill destinations
+                    </Button>
+                  </>
+                ) : null}
               </>
             }
           >
             <p className="text-sm text-ink/70">
               Downloads, scans and what the library sends to its plugins.
+              {acquires
+                ? null
+                : " This library has no storage, so it cannot download or play books."}
             </p>
           </PageHeading>
           {error ? (
@@ -484,7 +489,9 @@ export function ActivityPage({ onLogout, nav }: { onLogout: () => void; nav: App
                   nav.onNavigate("library");
                 }}
               />
-              <Stat value={storeLabel(status.storage_backend)} label="storage" />
+              {acquires ? (
+                <Stat value={storeLabel(status.storage_backend)} label="storage" />
+              ) : null}
             </ul>
           ) : null}
           {snapshot ? (

@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bookclerk_control_plane::branch_title_counts;
+use bookclerk_demo_seed::listening::seed_listening;
 use bookclerk_demo_seed::{
     begin_seed, best_match, clear_install_files, committed_records, deploy_on_node,
     distinct_records, finish_seed, lookups, merge_records, parse_mode, parse_records,
@@ -15,7 +16,7 @@ use bookclerk_demo_seed::{
     JobLimits, Lookup, Mode, SeedReport, SeedStart, Seeded, StoreRecords, VisitorSeeded,
     SAMPLE_BRANCH, SAMPLE_LOGIN, STOREFRONTS, VISITOR_LOGIN, VISITOR_PASSWORD_ENV,
 };
-use bookclerk_library::entities::{editions, nodes, store_listings, works};
+use bookclerk_library::entities::{domain_events, editions, nodes, store_listings, works};
 use bookclerk_library::{AcquireStatus, DiscoverSubject, JobKind, LibraryStore, UserRole};
 use bookclerk_source::records::{self, CreditRole, IdentifierScheme};
 use bookclerk_source::CatalogHit;
@@ -328,6 +329,90 @@ async fn bakes_the_visitor_owner_and_queues_its_discover_fetch() {
     bookclerk_control_plane::strip_install_state(&store)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn both_people_have_listened_up_to_yesterday() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = fresh(dir.path()).await;
+    let keys = plugin_keys();
+    let records = committed_records().unwrap();
+    let now = chrono::Utc::now();
+    seed(&store, SeedStart::Fresh, "library", &keys, &records, now)
+        .await
+        .unwrap();
+    // The visitor is not there yet, as when no password was passed.
+    seed_listening(&store, &keys, &records, now).await.unwrap();
+    seed_visitor(&store, &format!("{:032x}", rand::random::<u128>()))
+        .await
+        .unwrap();
+    seed_listening(&store, &keys, &records, now).await.unwrap();
+
+    // No store hears of it: a patron's own change queues a store sync per
+    // book, which fills the job queue and keeps Discover from being ranked.
+    let events = domain_events::Entity::find().all(store.db()).await.unwrap();
+    let origins: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.event_type.starts_with("progress_")
+                || event.event_type == bookclerk_library::READING_STATUS_CHANGED
+        })
+        .map(|event| {
+            let payload: serde_json::Value = serde_json::from_str(&event.payload).unwrap();
+            payload["origin"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert!(!origins.is_empty());
+    assert!(
+        origins.iter().all(|origin| origin == "import"),
+        "{origins:?}"
+    );
+
+    let mut ids = Vec::new();
+    for login in [SAMPLE_LOGIN, VISITOR_LOGIN] {
+        ids.push(
+            store
+                .get_user_by_login_name(login)
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+        );
+    }
+    let heard = store.listening_by_edition(&ids, 0..i64::MAX).await.unwrap();
+    let finished = store.finished_works(&ids).await.unwrap();
+    for (id, books, done) in [(ids[0], 8, 7), (ids[1], 7, 6)] {
+        assert_eq!(heard.iter().filter(|h| h.user_id == id).count(), books);
+        let days: BTreeSet<_> = finished
+            .iter()
+            .filter(|f| f.user_id == id)
+            .map(|f| f.day.expect("the day is known"))
+            .collect();
+        // Each on a day of its own in the past, not all on the bake's.
+        assert_eq!(days.len(), done);
+        assert!(days.iter().all(|day| *day < now.date_naive()));
+        // The one left is in the middle.
+        let (progress, _) = store
+            .list_edition_progress(id, true, None, 50)
+            .await
+            .unwrap();
+        let open: Vec<_> = progress.iter().filter(|p| !p.is_finished).collect();
+        assert_eq!((progress.len(), open.len()), (books, 1));
+        assert!(open[0].position.get() > 0 && Some(open[0].position) < open[0].duration);
+    }
+
+    // A resumed seed runs again, later, and counts nothing twice.
+    seed_listening(&store, &keys, &records, now + chrono::Duration::hours(1))
+        .await
+        .unwrap();
+    let again = store.listening_by_edition(&ids, 0..i64::MAX).await.unwrap();
+    let total =
+        |rows: &[bookclerk_library::EditionListening]| rows.iter().map(|r| r.total_ms).sum::<u64>();
+    assert_eq!(total(&again), total(&heard));
+    assert_eq!(
+        store.finished_works(&ids).await.unwrap().len(),
+        finished.len()
+    );
 }
 
 #[test]
