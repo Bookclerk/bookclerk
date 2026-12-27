@@ -3737,6 +3737,14 @@ The tests and corpora live in `tools/discord/` (see the
   - Oracle: the reply's `code`, read on its own. Only a 404 that names an
     unknown channel or server ends a pairing.
 
+### Search-words Worker
+
+`tools/search-words/` adds no parser of its own. The words people type go to
+`Tokenizer::encode`, and the model's files to `PackManifest::parse`,
+`RowIndex::parse` and `Tokenizer::from_bytes`, all covered by the
+[`model_pack` and `sentencepiece_model`](#rust-boundaries) targets. Each file
+is checked against a pinned SHA-256 before it is used.
+
 ### Website Worker
 
 `tools/site/fuzz.test.ts` replays each corpus and runs seeded mutation

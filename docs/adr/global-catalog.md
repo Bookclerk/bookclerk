@@ -622,6 +622,36 @@ its own users instead, and bounds what it costs the catalog in a day. As
 with MCP, the Worker sees the typed text; it is used for the one call and
 never logged or stored.
 
+### Search words to a vector
+
+Search by meaning compares the vector of the words someone typed with the
+works' vectors, so the words must go through the model that made those. A
+library does that in its `embedder` plugin. For callers without a library,
+such as the Discord bot in a book club's server, a Worker of its own does it:
+`bookclerk-search-words` (`tools/search-words`), reached only through a
+service binding to its `SearchWords` entrypoint.
+
+- It runs the plugin's own code. `bookclerk-text-model` (tokenizer, graph and
+  scaling) is compiled to Wasm by `bookclerk-search-words`, so both sides give
+  the same vector. An answer names the model and revision, and a caller
+  compares it only with vectors of that revision.
+- The model stays out of the Worker's bundle, in a private R2 bucket under
+  the digest of its `model.json`, which the Worker pins. A new model is an
+  upload and a changed setting. An isolate loads the tokenizer and the graph
+  (19 MB) on its first call and reads the 101 MB token table 4 KB at a time,
+  only where the words need it. Every file and block is checked against its
+  SHA-256.
+- Measured in the local Workers runtime with bekko-a8m: 15 to 35 ms for a
+  phrase, about 0.3 s for an isolate's first call and for the longest search
+  it takes (1,600 characters). Nothing has run on Cloudflare yet.
+- It is apart from the catalog Worker because of its memory: about 60 of the
+  128 MB an isolate gets.
+- The words are used for the one call and never logged or stored.
+
+We did not use a hosted embedding service: the vector must come from the
+same model and revision as the works' vectors, and the words would leave our
+own Workers.
+
 ### Open Library import
 
 A monthly Workflow imports the dumps. One step cannot decode a whole dump

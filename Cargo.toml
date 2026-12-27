@@ -59,6 +59,8 @@ members = [
     "crates/bookclerk-tags",
     "crates/bookclerk-sentencepiece",
     "crates/bookclerk-model-pack",
+    "crates/bookclerk-text-model",
+    "crates/bookclerk-search-words",
     "crates/bookclerk-tls",
     "crates/bookclerk-tray",
     "crates/bookclerk-window-policy",
@@ -157,6 +159,7 @@ bookclerk-transcript = { path = "crates/bookclerk-transcript" }
 bookclerk-tags = { path = "crates/bookclerk-tags" }
 bookclerk-sentencepiece = { path = "crates/bookclerk-sentencepiece" }
 bookclerk-model-pack = { path = "crates/bookclerk-model-pack" }
+bookclerk-text-model = { path = "crates/bookclerk-text-model" }
 bookclerk-archive = { path = "crates/bookclerk-archive" }
 bookclerk-libav = { path = "crates/bookclerk-libav" }
 bookclerk-codecs = { path = "crates/bookclerk-codecs" }

@@ -1,0 +1,6 @@
+node_modules/
+.wrangler/
+.dev.vars
+coverage/
+# The Wasm module and the test model (npm run build).
+build/
