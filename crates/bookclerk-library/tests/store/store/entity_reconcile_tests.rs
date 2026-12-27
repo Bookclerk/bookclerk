@@ -27,6 +27,8 @@ struct Sold {
     narrators: &'static [&'static str],
     /// Its series and its place there.
     series: Option<(&'static str, &'static str)>,
+    /// The store's id for that series.
+    series_id: Option<&'static str>,
     /// Another series it is in, and its place there.
     also_in: Option<(&'static str, &'static str)>,
     /// How it is performed.
@@ -43,6 +45,7 @@ impl Default for Sold {
             authors: &[],
             narrators: &[],
             series: None,
+            series_id: None,
             also_in: None,
             kind: resolve::ExpressionKind::Narration,
         }
@@ -61,37 +64,45 @@ async fn sold(store: &LibraryStore, book: Sold) -> String {
                 .map(|name| ((*name).to_string(), resolve::CreditRole::Narrator, None)),
         )
         .collect();
-    let listing = resolve::Listing::from_draft(&resolve::ListingDraft {
-        plugin_key: book.store.into(),
-        marketplace: Some("us".into()),
-        product_id: book.product.into(),
-        work_kind: Some(resolve::WorkKind::Book),
-        expression_kind: Some(book.kind),
-        media_kind: Some(resolve::MediaKind::Audio),
-        language: Some("en".into()),
-        abridgement: Some(resolve::Abridgement::Unabridged),
-        title: book.title.into(),
-        subtitle: book.subtitle.map(str::to_string),
-        credits,
-        series: book
-            .series
-            .into_iter()
-            .chain(book.also_in)
-            .map(|(name, place)| (name.to_string(), Some(place.to_string())))
-            .collect(),
-        store_ids: book
-            .authors
-            .iter()
-            .filter(|(_, id)| !id.is_empty())
-            .map(|(name, id)| resolve::DraftStoreId {
-                kind: Some(resolve::StoreEntityKind::Contributor),
-                name: (*name).into(),
-                value: (*id).into(),
-            })
-            .collect(),
-        ..resolve::ListingDraft::default()
-    })
-    .unwrap();
+    let listing =
+        resolve::Listing::from_draft(&resolve::ListingDraft {
+            plugin_key: book.store.into(),
+            marketplace: Some("us".into()),
+            product_id: book.product.into(),
+            work_kind: Some(resolve::WorkKind::Book),
+            expression_kind: Some(book.kind),
+            media_kind: Some(resolve::MediaKind::Audio),
+            language: Some("en".into()),
+            abridgement: Some(resolve::Abridgement::Unabridged),
+            title: book.title.into(),
+            subtitle: book.subtitle.map(str::to_string),
+            credits,
+            series: book
+                .series
+                .into_iter()
+                .chain(book.also_in)
+                .map(|(name, place)| (name.to_string(), Some(place.to_string())))
+                .collect(),
+            store_ids: book
+                .authors
+                .iter()
+                .filter(|(_, id)| !id.is_empty())
+                .map(|(name, id)| resolve::DraftStoreId {
+                    kind: Some(resolve::StoreEntityKind::Contributor),
+                    name: (*name).into(),
+                    value: (*id).into(),
+                })
+                .chain(book.series.zip(book.series_id).map(|((name, _), id)| {
+                    resolve::DraftStoreId {
+                        kind: Some(resolve::StoreEntityKind::Series),
+                        name: name.into(),
+                        value: id.into(),
+                    }
+                }))
+                .collect(),
+            ..resolve::ListingDraft::default()
+        })
+        .unwrap();
     let edition = store
         .record_catalog_listing(&listing)
         .await
@@ -194,6 +205,39 @@ async fn one_series_at_one_store_has_one_author_and_one_cast() {
             EntitiesJoined::default(),
             "{name}: nothing is left to join"
         );
+    }
+}
+
+/// Two series of one name that a store's ids tell apart do not show that
+/// their namesake authors are one; two books of one of them do.
+#[tokio::test]
+async fn a_series_name_the_store_gives_twice_joins_no_authors() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        for (product, title, authors, series_id) in [
+            ("A1", "Old Money", &[("John Smith", "JS1")], "LEGACY-1"),
+            ("A2", "Star Seed", &[("John Smith", "JS2")], "LEGACY-2"),
+            ("A3", "New Money", &[("John Smith", "")], "LEGACY-1"),
+        ] {
+            sold(
+                &store,
+                Sold {
+                    product,
+                    title,
+                    authors,
+                    series: Some(("Legacy", "1")),
+                    series_id: Some(series_id),
+                    ..Sold::default()
+                },
+            )
+            .await;
+        }
+        assert_eq!(people(&store, "John Smith").await, 3, "{name}");
+        let joined = store.reconcile_entities().await.unwrap();
+        assert_eq!(joined.people, 1, "{name}: the two of one series");
+        assert_eq!(joined.series, 0, "{name}");
+        assert_eq!(people(&store, "John Smith").await, 2, "{name}");
     }
 }
 

@@ -100,7 +100,8 @@ before a rule existed are put right too.
 
 Two people of one folded name are one when they are credited on one work, when
 one store sells books of one series that credit them, or when an author shares
-a work with both. Two series of one folded name are one when one author wrote
+a work with both. A series is known by its name there, unless a store's ids
+show that several have it: then only books of one stored series count. Two series of one folded name are one when one author wrote
 in both. A shared author is not enough when a store tells the two apart: both
 have ids at one store and marketplace and none in common. `Full Cast` names
 nobody, so its rows are always one.

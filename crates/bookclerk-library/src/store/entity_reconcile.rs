@@ -11,7 +11,8 @@
 //! A name alone still joins nothing. Two people of one name are one when
 //!
 //! - they are credited on one work;
-//! - one store sells books of one series that credit them; or
+//! - one store sells books of one series that credit them (a series is
+//!   known by its name, unless a store's ids show several of that name); or
 //! - an author wrote with, or was read by, both of them.
 //!
 //! Two series of one name are one when one person wrote in both. Two books
@@ -454,29 +455,7 @@ impl LibraryStore {
         })
         .await?;
         let ids: Vec<String> = rows.iter().map(|s| s.id.clone()).collect();
-        let mut store_ids: HashMap<String, StoreIds> = HashMap::new();
-        for row in find_chunked_paged(
-            self,
-            &ids,
-            &[
-                series_identifiers::Column::Scheme,
-                series_identifiers::Column::Marketplace,
-                series_identifiers::Column::Value,
-            ],
-            |part| {
-                series_identifiers::Entity::find()
-                    .filter(series_identifiers::Column::SeriesId.is_in(part.iter().cloned()))
-            },
-        )
-        .await?
-        {
-            store_ids
-                .entry(row.series_id)
-                .or_default()
-                .entry((row.scheme, row.marketplace))
-                .or_default()
-                .insert(row.value);
-        }
+        let mut store_ids = self.store_ids_of_series(&ids).await?;
         let works_of = self.works_of_series(&ids).await?;
         let works: Vec<String> = works_of
             .values()
@@ -502,6 +481,36 @@ impl LibraryStore {
             });
         }
         Ok(plan_merges(names.into_values().collect()))
+    }
+
+    /// The store ids of each of `series_ids` that has any.
+    async fn store_ids_of_series(
+        &self,
+        series_ids: &[String],
+    ) -> Result<HashMap<String, StoreIds>> {
+        let mut out: HashMap<String, StoreIds> = HashMap::new();
+        for row in find_chunked_paged(
+            self,
+            series_ids,
+            &[
+                series_identifiers::Column::Scheme,
+                series_identifiers::Column::Marketplace,
+                series_identifiers::Column::Value,
+            ],
+            |part| {
+                series_identifiers::Entity::find()
+                    .filter(series_identifiers::Column::SeriesId.is_in(part.iter().cloned()))
+            },
+        )
+        .await?
+        {
+            out.entry(row.series_id)
+                .or_default()
+                .entry((row.scheme, row.marketplace))
+                .or_default()
+                .insert(row.value);
+        }
+        Ok(out)
     }
 
     /// The works each of `people` is credited on, at any level.
@@ -610,7 +619,9 @@ impl LibraryStore {
     }
 
     /// What series, by name, each of `work_ids` is in at which store: one
-    /// text for each pair, the same for two works of one series there.
+    /// text for each pair, the same for two works of one series there. A
+    /// name that a store's ids show to be several series stands for none of
+    /// them, so there the text names the series' row.
     async fn series_at_stores(
         &self,
         work_ids: &[String],
@@ -651,15 +662,35 @@ impl LibraryStore {
             .into_iter()
             .collect();
         let stores = self.stores_of_works(&in_series).await?;
+        let mut rows_of: HashMap<&str, Vec<&String>> = HashMap::new();
+        for (id, name) in &names {
+            rows_of.entry(name).or_default().push(id);
+        }
+        let store_ids = self.store_ids_of_series(&series_ids).await?;
+        let several: BTreeSet<&str> = rows_of
+            .into_iter()
+            .filter(|(_, rows)| {
+                let ids: Vec<&StoreIds> = rows.iter().filter_map(|id| store_ids.get(*id)).collect();
+                ids.iter()
+                    .enumerate()
+                    .any(|(at, a)| ids.iter().skip(at + 1).any(|b| told_apart(a, b)))
+            })
+            .map(|(name, _)| name)
+            .collect();
         let mut out: HashMap<String, BTreeSet<String>> = HashMap::new();
         for entry in entries {
             let Some(name) = names.get(&entry.series_id) else {
                 continue;
             };
+            let known_by = if several.contains(name.as_str()) {
+                format!("row\0{}", entry.series_id)
+            } else {
+                format!("name\0{name}")
+            };
             for store in stores.get(&entry.work_id).into_iter().flatten() {
                 out.entry(entry.work_id.clone())
                     .or_default()
-                    .insert(format!("series\0{store}\0{name}"));
+                    .insert(format!("series\0{store}\0{known_by}"));
             }
         }
         Ok(out)
