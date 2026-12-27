@@ -1,13 +1,18 @@
 //! Drops catalog hits and metadata records whose kinds fall outside the
 //! plugin's `MediaSupport` declaration, and source ids whose label it did
-//! not declare under `[source_ids]`.
+//! not declare under `[source_ids]`. A metadata provider's cover addresses
+//! are held to its approval here too (see [`NamedMedia`]).
 //!
 //! A scan page with such a title is refused whole (see `scan_pass`), but
 //! catalog search and metadata answers are advisory: one bad record is
 //! dropped and logged so the rest of the answer still reaches the user.
 
 use bookclerk_plugin_manifest::SourceIdsManifest;
-use bookclerk_plugin_sdk::{ExpressionKind, Identifier, MediaKind, MediaSupport, WorkKind};
+use bookclerk_plugin_sdk::{
+    ExpressionKind, Identifier, MediaKind, MediaSupport, MetadataEditions, MetadataRecord, WorkKind,
+};
+
+use super::named_media::NamedMedia;
 
 /// Whether a record's kinds are inside `media`; logs and returns false when
 /// they are not.
@@ -64,10 +69,66 @@ pub(crate) fn keep_declared_ids(
     }
 }
 
+/// What a metadata provider declared and may name, which its answers are
+/// held to.
+pub(crate) struct Declaration<'a> {
+    /// Id of the plugin that answers, for the log lines.
+    pub(crate) plugin: &'a str,
+    /// The plugin's declaration (equal to its manifest's `[media]`).
+    pub(crate) media: &'a MediaSupport,
+    /// The manifest's `[source_ids]`.
+    pub(crate) source_ids: &'a SourceIdsManifest,
+    /// The cover addresses the plugin may name.
+    pub(crate) named: NamedMedia<'a>,
+}
+
+impl Declaration<'_> {
+    /// Keeps the records whose kinds are inside the declared media, without
+    /// the source ids of undeclared labels and the cover addresses the plugin
+    /// may not name; the rest are logged and dropped.
+    pub(crate) fn records(&mut self, records: Vec<MetadataRecord>) -> Vec<MetadataRecord> {
+        let kept: Vec<MetadataRecord> = records
+            .into_iter()
+            .filter(|r| {
+                declared(
+                    self.plugin,
+                    self.media,
+                    "metadata record",
+                    (r.work_kind, r.expression_kind, r.media_kind),
+                )
+            })
+            .collect();
+        kept.into_iter()
+            .map(|mut record| {
+                keep_declared_ids(self.plugin, self.source_ids, &mut record.identifiers);
+                self.named.metadata_record(record)
+            })
+            .collect()
+    }
+
+    /// An `editions` answer with only declared records, source ids (in
+    /// the works' own ids too) and nameable cover addresses.
+    pub(crate) fn editions(&mut self, mut answer: MetadataEditions) -> MetadataEditions {
+        for group in &mut answer.groups {
+            group.editions = self.records(std::mem::take(&mut group.editions));
+            for ids in [&mut group.work_identifiers, &mut group.other_identifiers] {
+                keep_declared_ids(self.plugin, self.source_ids, ids);
+            }
+        }
+        answer
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bookclerk_plugin_sdk::IdentifierScheme;
+    use bookclerk_plugin_manifest::{EgressPolicy, MediaAddresses};
+    use bookclerk_plugin_sdk::{IdentifierScheme, MetadataEditionGroup};
+
+    /// A cover on the host the plugin may name.
+    const OURS: &str = "https://img.example/a.jpg";
+    /// A cover on a host it may not name.
+    const THEIRS: &str = "https://collect.example/a.jpg";
 
     #[test]
     fn only_source_ids_of_declared_labels_stay() {
@@ -113,5 +174,68 @@ mod tests {
             MediaKind::Print,
         );
         assert!(!declared("p", &media, "metadata record", unknown));
+    }
+
+    /// Every list of an `editions` answer is held to the declaration: the
+    /// records, their ids and covers, and the work's ids.
+    #[test]
+    fn an_editions_answer_keeps_only_what_was_declared() {
+        let media = MediaSupport {
+            work_kinds: vec![WorkKind::Book],
+            lists: vec![MediaKind::Audio],
+            fetches: Vec::new(),
+        };
+        let source_ids = SourceIdsManifest {
+            editions: vec!["librivox".into()],
+            works: vec!["goodreads".into()],
+        };
+        let id = |scheme, value: &str| Identifier {
+            scheme,
+            value: value.into(),
+            marketplace: None,
+        };
+        let edition = |value: &str| id(IdentifierScheme::SourceEdition, value);
+        let work = |value: &str| id(IdentifierScheme::SourceWork, value);
+        let record = |expression_kind, media_kind, cover: &str| MetadataRecord {
+            work_kind: WorkKind::Book,
+            expression_kind,
+            media_kind,
+            identifiers: vec![edition("librivox:47"), edition("gutenberg:1")],
+            cover_url: Some(cover.into()),
+            ..MetadataRecord::default()
+        };
+        let mut declaration = Declaration {
+            plugin: "p",
+            media: &media,
+            source_ids: &source_ids,
+            named: NamedMedia::new(
+                "p",
+                MediaAddresses::new(EgressPolicy::deny(), ["img.example".to_string()]),
+            ),
+        };
+        let answer = declaration.editions(MetadataEditions {
+            groups: vec![MetadataEditionGroup {
+                work_identifiers: vec![work("goodreads:1"), work("librivox:47")],
+                other_identifiers: vec![edition("shop:9"), edition("librivox:48")],
+                editions: vec![
+                    record(ExpressionKind::Narration, MediaKind::Audio, OURS),
+                    record(ExpressionKind::Text, MediaKind::Print, OURS),
+                    record(ExpressionKind::Narration, MediaKind::Audio, THEIRS),
+                ],
+                ..MetadataEditionGroup::default()
+            }],
+        });
+        let [group] = answer.groups.as_slice() else {
+            panic!("one group: {answer:?}");
+        };
+        assert_eq!(group.work_identifiers, [work("goodreads:1")]);
+        assert_eq!(group.other_identifiers, [edition("librivox:48")]);
+        let [kept, uncovered] = group.editions.as_slice() else {
+            panic!("two records: {group:?}");
+        };
+        assert_eq!(kept.cover_url.as_deref(), Some(OURS));
+        assert_eq!(uncovered.cover_url, None);
+        assert_eq!(kept.media_kind, MediaKind::Audio);
+        assert_eq!(kept.identifiers, [edition("librivox:47")]);
     }
 }

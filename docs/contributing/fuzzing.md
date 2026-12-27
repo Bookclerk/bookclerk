@@ -24,7 +24,7 @@ boundary extends it.
 | `sql_lower`                  | Adapter lowering of canonical SQL                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-db-exec`                                                                                                                                                                                                                                                                                                                                                                                         |
 | `mp4_parse`                  | ISO-BMFF parse, remux (into a second file and in place) and single-stream view of store downloads                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-mp4`                                                                                                                                                                                                                                                                                                                                                                                             |
 | `audible_decrypt`            | The Audible plugin's progressive decrypt of a download: each audio track's `tenc`, auxiliary IV tables and sample tables                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | `bookclerk-plugin-source-audible::decrypt_cenc_native`, `decrypt_adrm_native`                                                                                                                                                                                                                                                                                                                               |
-| `widevine_device` | A Widevine device file (`.wvd`) as the provisioning service answers it, which is sealed with the account and used for its later Widevine downloads | `bookclerk-plugin-source-audible::check_wvd` |
+| `widevine_device` | A Widevine device file (`.wvd`) as the provisioning service answers it, which is sealed with the account and used for its later Widevine downloads; and the base64 text of an operator's own file in the plugin's `widevine_device` setting | `bookclerk-plugin-source-audible::check_wvd`, `OwnDevice::check` |
 | `granted_http`               | The granted reverse channel                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `bookclerk-workerd::granted_http`                                                                                                                                                                                                                                                                                                                                                                           |
 | `bridge_error`               | The isolate's error body when a fetched file fails to open on the bridge (`GET /fetch/stream`), or the error it recorded for a file that failed after sending bytes (`GET /fetch/stream/failure`), which keeps its code and details on the host                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `bookclerk-workerd::bridge_http`                                                                                                                                                                                                                                                                                                                                                                            |
 | `workerd_control`            | Lines on workerd's stdout, shared with plugin isolates, that report the bridge RPC port on Windows (`--control-fd`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `bookclerk-workerd::control`                                                                                                                                                                                                                                                                                                                                                                                |
@@ -232,7 +232,10 @@ The others check:
   layout of a version 1 or 2 device file, read a second time by plain
   slicing, and holds a key that is one DER sequence filling its field. Cut
   anywhere inside the layout it is refused, bytes after the client id
-  never change the answer, and a refusal's text never quotes the file. The
+  never change the answer, and a refusal's text never quotes the file. As
+  the plugin's `widevine_device` setting, text is accepted exactly when a
+  second base64 decoder reads an accepted file from it, white space aside,
+  and a refusal never quotes the text. The
   shared oracle is `fuzz/oracles/widevine_device.rs`, replayed from
   `bookclerk-plugin-source-audible`.
 - **`mp4_parse`**: an untrimmed remux that succeeds keeps every input
@@ -3372,9 +3375,11 @@ In `dashboard/github.ts`:
   other failed status.
 - **Pull request decoder** (`decodePullRequests`) decides, from GitHub's
   GraphQL answer, whether the sync drops an issue or replaces its pull
-  request links. Corpus `corpus/pull_requests/`. Oracle: decoded to exactly
+  request links, and which issue takes the reports of one closed as a
+  duplicate. Corpus `corpus/pull_requests/`. Oracle: decoded to exactly
   the well-formed pull requests in this repository; the label check fails
-  only on a complete label list without `diagnostics`; an error for GraphQL
+  only on a complete label list without `diagnostics`; the duplicated issue
+  only from GitHub's link or the closer's own comment; an error for GraphQL
   errors or a missing repository.
 - **Issue listing decoder** (`decodeIssuePage`) moves the sync cursor and
   feeds `storeIssue`. Corpus `corpus/issue_page/`. Oracle: decoded to the
@@ -3567,6 +3572,50 @@ The tests and corpora live in `tools/link/` (see the
     exactly when no key repeats, the state is a session id, and it is
     either a success with exactly `code`, `state` and `iss` or an error
     with only the error fields, every value printable ASCII.
+
+### Discord bot Worker
+
+The tests and corpora live in `tools/discord/` (see the
+[Discord bot ADR](../adr/discord-bot.md)). They all run in
+`parsers.fuzz.test.ts`.
+
+- **Registration** (`parseRegistration` in `library-key.ts`). It reads a
+  library's `POST /v1/libraries` body.
+  - Corpus: `corpus/registration/`.
+  - Oracle: an independent reading of the JSON. A body is accepted exactly
+    when it holds only a printable one-line name and a canonical 32-byte
+    hash.
+- **Library sign-in** (`parseCredential` in `library-key.ts`). It reads the
+  `Authorization` header.
+  - Corpus: `corpus/credential/`.
+  - Oracle: fixed offsets into the text, with base64url checked by counting
+    bits.
+- **Discord's signature** (`isFromDiscord` in `signature.ts`). It decides
+  from two headers and the raw body whether Discord sent a request.
+  - Corpus: `corpus/signature/`. A seed's name says whether it is accepted.
+  - Oracle: signing the same timestamp and body again. A request is accepted
+    exactly when the timestamp is 1 to 12 digits within five minutes of now
+    and the signature is the one that signing gives.
+- **Interaction** (`parseInteraction` in `interactions.ts`). It reads a
+  body Discord signed.
+  - Corpus: `corpus/interaction/`.
+  - Oracle: an independent reading that says who did what and where, with
+    the permission bits taken by division. The result matches it exactly.
+- **Library message** (`parseFrame` in `frames.ts`). It reads what a
+  library sends over its WebSocket.
+  - Corpus: `corpus/frame/`.
+  - Oracle: an independent reading of each message kind. Nothing the
+    protocol doesn't name is kept.
+- **Shown text** (`plain` in `render.ts`). It makes outside text safe in a
+  Discord message.
+  - Corpus: `corpus/text/`.
+  - Oracle: a scan of the output that skips escaped characters. It finds no
+    ASCII punctuation, line break, control or direction character.
+- **Discord's replies** (`readOutcome` in `discord.ts`). It decides whether
+  a channel is gone.
+  - Corpus: `corpus/reply/`.
+  - Oracle: the reply's `code`, read on its own. Only a 404 that names an
+    unknown channel or server ends a pairing.
 
 ### Website Worker
 

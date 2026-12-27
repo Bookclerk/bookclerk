@@ -118,7 +118,7 @@ DTD_RE = re.compile(r"<!DOCTYPE|<!ENTITY", re.IGNORECASE)
 
 #: The bundles CI keeps for Codecov Bundle Analysis, each a directory of the
 #: ``bundle-*`` artifacts: the web UI and the five Workers.
-BUNDLES = ("ui", "site", "demo", "collector", "catalog", "link")
+BUNDLES = ("ui", "site", "demo", "collector", "catalog", "link", "discord")
 #: A kept bundle file's path: up to eight segments of safe characters, none
 #: starting with a dot (so no ``..``, no hidden files) or a dash.
 BUNDLE_PATH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}(?:/[A-Za-z0-9_][A-Za-z0-9._-]{0,127}){0,7}")

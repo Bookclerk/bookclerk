@@ -15,6 +15,7 @@ the [global catalog ADR](../../../../docs/adr/global-catalog.md).
   [source id](../../../../docs/plugins/abi.md#source-ids) of an edition or
   work, with its authors, series, genres, description and cover address. A
   credit's `storeContributorId` is the person's catalog id.
+  A translated work names its own catalog id and the original's.
 - `editions`: the work each of up to 50 identifiers belongs to, by its
   catalog id, with that work's audio editions. All of them share each
   step's requests. The host asks this about the entries of public lists.

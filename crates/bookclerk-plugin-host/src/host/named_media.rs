@@ -44,7 +44,7 @@ impl<'a> NamedMedia<'a> {
     }
 
     /// A checker for `plugin` that lets `allowed` through.
-    fn new(plugin: &'a str, allowed: MediaAddresses) -> Self {
+    pub(super) fn new(plugin: &'a str, allowed: MediaAddresses) -> Self {
         Self {
             plugin,
             allowed,
