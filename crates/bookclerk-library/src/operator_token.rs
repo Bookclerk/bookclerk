@@ -50,8 +50,8 @@ pub enum ResolveOperatorToken {
 ///
 /// Returns an error when the operation fails.
 pub fn env_operator_token() -> Result<Option<String>> {
-    match std::env::var("BOOKCLERK_OPERATOR_TOKEN") {
-        Ok(v) => {
+    match bookclerk_config::secret_var("BOOKCLERK_OPERATOR_TOKEN") {
+        Some(v) => {
             let trimmed = v.trim();
             if trimmed.is_empty() {
                 Ok(None)
@@ -62,7 +62,7 @@ pub fn env_operator_token() -> Result<Option<String>> {
                 Ok(Some(token))
             }
         }
-        Err(_) => Ok(None),
+        None => Ok(None),
     }
 }
 

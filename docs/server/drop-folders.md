@@ -41,8 +41,33 @@ destination: acquired books are not written into it.
    (`<item>.bookclerk-error-2.txt`, …) is used. An item whose files changed
    while it was being added stays where it is and settles again.
 
-Bucket drop folders move or delete files only when their plugin can remove
-the listed identity at the provider. The B2 plugin uses the immutable
+Bucket drop folders move or delete files only when the service itself can
+remove just the version Bookclerk listed:
+
+| Storage | What happens after ingest |
+| --- | --- |
+| Backblaze B2 (`b2`) | Moves or deletes the listed file version. |
+| Amazon S3 (`s3`) | Moves or deletes, with the listed ETag as the condition on the delete. |
+| S3-compatible service (`s3` with an `endpoint`) | The same, if the service passes a check; otherwise files stay in place. |
+| Cloudflare R2 (`r2`) | Files stay in place: R2 documents no conditional delete. The plugin checks for one, so this changes by itself if R2 adds it. |
+
+On Amazon S3, a file uploaded again under the same name while the first one
+was being added is never deleted or moved: S3 refuses the delete because the
+ETag no longer matches, and the new file settles and is added on its own.
+The key needs `s3:GetObject` as well as `s3:DeleteObject`. In a bucket with
+versioning on, a removed file becomes a noncurrent version, which a
+lifecycle rule can expire.
+
+The check for other services uses a scratch object in the hidden
+`.bookclerk-probe/` folder under the instance's prefix. The service must
+keep the object when the ETag differs and remove it when the ETag matches.
+Bookclerk asks once, and again after the instance's settings change or
+Bookclerk restarts. While the service fails the check, Bookclerk treats the
+folder as `leave`, whatever its move, delete and prune settings say, for
+failed imports too. A plugin that does not declare a version-checked delete
+gets the same treatment.
+
+The B2 plugin uses the immutable
 B2 file version ID. A newer upload to the same key stays in the bucket.
 If an older upload, copy, or unfinished large file exists under that key,
 B2 cleanup keeps the listed version too. Removing it could make older
@@ -55,11 +80,6 @@ Older daemons cannot read an unconfirmed removal record. Upgrade the nodes
 that poll the same drop folder together.
 A move reads the listed version and verifies the copy before removing the
 source. A file with no usable identity stays in place.
-
-Amazon S3, S3-compatible endpoints, and Cloudflare R2 currently keep
-sources in place after every ingest. This includes failed imports and
-previously configured move, delete and prune policies. Plugins without
-the version-conditioned delete capability use the same retention policy.
 
 For a local drop folder on one filesystem, Bookclerk claims the selected file
 and its metadata in a private directory beside the source. It then renames
@@ -198,7 +218,8 @@ to run it again.
 
 > [!NOTE]
 > `delete` removes the files from the drop folder only after the book is
-> stored in every destination. This applies on storage that supports cleanup.
+> stored in every destination, and only on storage that can delete a listed
+> version (see [How it works](#how-it-works)); elsewhere it acts as `leave`.
 > Keep `move` if the drop folder is your only copy until you have checked
 > the result.
 

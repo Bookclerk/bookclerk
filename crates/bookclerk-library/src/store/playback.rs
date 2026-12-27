@@ -618,6 +618,10 @@ pub struct OfflineListening {
     pub at: DateTime<Utc>,
     /// Time heard in the session.
     pub listened: PlaybackMs,
+    /// Who told the library of it: the patron for a player's own upload, an
+    /// import for a history brought in. The events it publishes say so, and
+    /// only a patron's go on to their stores.
+    pub origin: ChangeOrigin<'static>,
 }
 
 /// Whose positions [`rebase_progress`] moves.
@@ -1870,10 +1874,12 @@ impl LibraryStore {
             progress,
             became_finished,
         };
-        self.publish_progress_change(&change, work_id, None, true)
+        let origin = heard.map_or(ChangeOrigin::Patron, |heard| heard.origin);
+        self.publish_progress_change(&change, work_id, None, true, origin)
             .await;
         if became_finished || heard.is_some() {
-            self.publish_shelf_moved(user_id, work_id, &now).await;
+            self.publish_shelf_moved(user_id, work_id, &now, origin)
+                .await;
         }
         Ok(change)
     }
@@ -2490,10 +2496,10 @@ impl LibraryStore {
             progress,
             became_finished,
         };
-        self.publish_progress_change(&change, work_id, Some(&session.id), sync.close)
+        self.publish_progress_change(&change, work_id, Some(&session.id), sync.close, ChangeOrigin::Patron)
             .await;
         if became_finished || may_start {
-            self.publish_shelf_moved(session.user_id, work_id, &now)
+            self.publish_shelf_moved(session.user_id, work_id, &now, ChangeOrigin::Patron)
                 .await;
         }
         Ok(Some(change))
@@ -2569,7 +2575,8 @@ impl LibraryStore {
             .await?;
         let moved = (0..shelving).any(|index| batch::rows_affected(&reply, index) > 0);
         if moved {
-            self.publish_shelf_moved(user_id, Some(work_id), &now).await;
+            self.publish_shelf_moved(user_id, Some(work_id), &now, heard.origin)
+                .await;
         }
         Ok(moved)
     }
@@ -2583,6 +2590,7 @@ impl LibraryStore {
         work_id: Option<&str>,
         session_id: Option<&str>,
         updated: bool,
+        origin: ChangeOrigin<'_>,
     ) {
         let progress = &change.progress;
         let mut events = Vec::new();
@@ -2598,7 +2606,7 @@ impl LibraryStore {
                 progress,
                 work_id,
                 session_id,
-                ChangeOrigin::Patron,
+                origin,
             )
             .await;
         }
@@ -2606,9 +2614,16 @@ impl LibraryStore {
 
     /// Publishes the shelf the write stamped `now` moved the work to, if it
     /// moved it: listening puts a book on *reading*, a finish on *read*.
-    async fn publish_shelf_moved(&self, user_id: i64, work_id: Option<&str>, now: &str) {
+    async fn publish_shelf_moved(
+        &self,
+        user_id: i64,
+        work_id: Option<&str>,
+        now: &str,
+        origin: ChangeOrigin<'_>,
+    ) {
         if let Some(work_id) = work_id {
-            self.publish_shelf_moved_at(user_id, work_id, now).await;
+            self.publish_shelf_moved_at(user_id, work_id, now, origin)
+                .await;
         }
     }
 

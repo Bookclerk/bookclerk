@@ -1504,7 +1504,10 @@ export interface Destination {
   translateKeys(keys: string[]): Promise<TranslateKeysReply>;
   /**
    * Remove only the named object identity, using a provider-enforced condition
-   * or immutable version id (requires `storage.deleteIfMatch`).
+   * or immutable version id (requires `storage.deleteIfMatch`). A
+   * guest over a remote service never checks first and then deletes
+   * unconditionally: where the service cannot enforce the identity, it answers
+   * `unsupported` for every key, present or not, and removes nothing.
    *
    * @param key - Object key.
    * @param etag - Nonempty identity from a previous listing or probe.
@@ -5409,6 +5412,16 @@ export interface MediaDownloadParams {
    * the host checks and re-encodes either kind regardless.
    */
   media: RemoteMedia;
+  /** First byte to fetch of each body, when `rangeLength` is not zero. */
+  rangeStart: number;
+  /**
+   * How many bytes to fetch of each body from `rangeStart` on; `0` (the
+   * default) fetches whole bodies. At most `maxBytes`. A fetcher sends a
+   * `Range` header and stores only a `206` for exactly these bytes, with
+   * `DownloadResult.completeLength`; it stores nothing when the server
+   * answers with the whole body. The host then does without the range.
+   */
+  rangeLength: number;
 }
 
 /**
@@ -5492,6 +5505,14 @@ export interface DownloadResult {
    * Omitted when absent (wire zero value).
    */
   status?: number;
+  /**
+   * Length of the complete body in bytes, from the `Content-Range` of a
+   * stored range (`MediaDownloadParams.rangeLength`); absent for a whole
+   * body. The host refuses a range of a body of another length than the one
+   * it is reading.
+   * Omitted when absent (wire zero value).
+   */
+  completeLength?: number;
 }
 
 /** Success payload of `MediaDownloader.downloadMedia`. */

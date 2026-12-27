@@ -234,7 +234,8 @@ impl DestinationSettings {
 
     /// Applies the drop folder policy supported by this deployment.
     ///
-    /// Bucket cleanup needs a negotiated provider-enforced delete. Without
+    /// Bucket cleanup needs a provider-enforced delete that this instance's
+    /// service was found to keep, not only one its plugin declares. Without
     /// it the source stays in place, including unsuccessful imports and old archives.
     #[must_use]
     pub fn effective_intake(
