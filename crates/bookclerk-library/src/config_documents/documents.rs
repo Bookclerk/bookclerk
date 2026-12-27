@@ -855,7 +855,7 @@ pub async fn replace_document(
     document_json: &str,
     operation_id: &str,
 ) -> Result<ReplaceOutcome> {
-    replace_document_and_secrets(
+    apply_document_replacement(
         store,
         actor,
         DocumentReplacement {
@@ -902,7 +902,7 @@ pub struct DocumentReplacement<'a> {
 ///
 /// As [`replace_document`], and when the secrets are too large together for
 /// one database request.
-pub async fn replace_document_and_secrets(
+pub async fn apply_document_replacement(
     store: &LibraryStore,
     actor: &ConfigActor,
     replacement: DocumentReplacement<'_>,

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::documents::{
-    import_if_absent, load_document, replace_document_and_secrets, ConfigActor, DocumentKey,
+    apply_document_replacement, import_if_absent, load_document, ConfigActor, DocumentKey,
     DocumentReplacement, ReplaceOutcome, StoredDocument,
 };
 use super::instances::{list_plugin_instances_for_key, load_plugin_instance, PluginInstanceId};
@@ -591,7 +591,7 @@ async fn write_instance_config(
 ) -> Result<InstanceConfigReplace> {
     write.body.validate(write.schema)?;
     let json = write.body.to_json()?;
-    match replace_document_and_secrets(
+    match apply_document_replacement(
         store,
         actor,
         DocumentReplacement {

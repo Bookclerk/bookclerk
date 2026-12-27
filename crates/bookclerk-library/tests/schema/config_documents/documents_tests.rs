@@ -513,7 +513,7 @@ async fn secrets_are_written_exactly_when_their_document_is_under_every_profile(
             .unwrap();
         let actor = operator();
         let write = |revision, operation_id, secrets| {
-            replace_document_and_secrets(
+            apply_document_replacement(
                 store,
                 &actor,
                 DocumentReplacement {
@@ -583,7 +583,7 @@ async fn a_write_that_loses_at_the_swap_leaves_the_secrets() {
             .unwrap();
         let actor = operator();
         let write = |operation_id, secrets| {
-            replace_document_and_secrets(
+            apply_document_replacement(
                 &store,
                 &actor,
                 DocumentReplacement {
@@ -633,7 +633,7 @@ async fn secrets_too_large_for_one_request_are_refused_before_anything_is_saved(
     let secrets: Vec<_> = (0..16)
         .map(|n| sealed_row(&format!("s{n}"), &[1; 17 * 1024]))
         .collect();
-    let err = replace_document_and_secrets(
+    let err = apply_document_replacement(
         &store,
         &operator(),
         DocumentReplacement {
