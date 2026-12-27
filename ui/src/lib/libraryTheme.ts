@@ -9,7 +9,7 @@
  *
  * @module
  */
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { request } from "@/lib/join";
 import { useLiveRefresh } from "@/lib/live";
 import { colorBrowserChrome } from "@/lib/theme";
@@ -265,12 +265,24 @@ export function useLibraryTheme(): LibraryTheme | null {
 const POLL_MS = 5 * 60_000;
 
 /**
- * Applies a changed look to the open page.
+ * Asks for the look on a timer: what a page nobody is signed in to does, as
+ * it has no live socket to hear of a change from.
  *
- * @param enabled - Whether someone is signed in; the live socket needs it.
+ * @returns Stops asking.
  */
-export function useLiveLibraryTheme(enabled: boolean): void {
-  useLiveRefresh(["theme"], refreshLibraryTheme, { pollMs: POLL_MS, enabled });
+export function pollLibraryTheme(): () => void {
+  const timer = setInterval(() => void refreshLibraryTheme(), POLL_MS);
+  return () => clearInterval(timer);
+}
+
+/**
+ * Applies a changed look to the open page, before and after sign-in.
+ *
+ * @param signedIn - Whether someone is signed in; the live socket needs it.
+ */
+export function useLiveLibraryTheme(signedIn: boolean): void {
+  useLiveRefresh(["theme"], refreshLibraryTheme, { pollMs: POLL_MS, enabled: signedIn });
+  useEffect(() => (signedIn ? undefined : pollLibraryTheme()), [signedIn]);
 }
 
 /**

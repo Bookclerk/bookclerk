@@ -167,4 +167,21 @@ describe("refreshLibraryTheme", () => {
     expect(made).toHaveLength(2);
     expect(sheet.removed).toBe(true);
   });
+
+  it("notices a change on a page nobody is signed in to", async () => {
+    vi.useFakeTimers();
+    try {
+      const { pollLibraryTheme } = await import("@/lib/libraryTheme");
+      answer = () => Response.json({ ...look, revision: "cd" });
+      const stop = pollLibraryTheme();
+      expect(fetch).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(made.map((link) => link.href)).toEqual(["/api/theme.css?revision=cd"]);
+      stop();
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
