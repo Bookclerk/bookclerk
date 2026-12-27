@@ -6,9 +6,9 @@ library. The parts that need ONNX, the tokenizer converter and the plugin
 (`build` and `check`) run in the ``Model packs`` workflow against the real
 models.
 
-The registry's token reply and upload address are an untrusted-input
-boundary: the token goes into a request header and the address is where the
-token is sent next. Every input in ``model_packs_corpus`` and every mutation
+The registry's token reply, upload address and blob redirect are an
+untrusted-input boundary: the token goes into a request header, the upload
+address is where the token is sent next and the redirect is opened next. Every input in ``model_packs_corpus`` and every mutation
 of one must give the answer of an oracle that checks characters one by one
 instead of using the readers' expressions.
 
@@ -62,6 +62,11 @@ REVISION = "c" * 40
 def source(path: str = "onnx/model.onnx", size: int = 5, digest: str = HEX_A) -> dict[str, Any]:
     """One upstream file entry of a pins document."""
     return {"repository": "owner/name", "revision": REVISION, "path": path, "bytes": size, "sha256": digest}
+
+
+def registry_source(registry: str = "registry.example/owner/models/tiny-weights") -> dict[str, Any]:
+    """One upstream file entry that names a registry blob."""
+    return {"registry": registry, "path": "model.onnx", "bytes": 5, "sha256": HEX_A}
 
 
 def pins_document() -> dict[str, Any]:
@@ -255,6 +260,54 @@ class PinsTest(unittest.TestCase):
         ]
         for text in cases:
             with self.subTest(text=text[-200:]), self.assertRaises(mp.PackError):
+                mp.parse_pins(text)
+
+    def test_a_source_may_be_a_registry_blob(self) -> None:
+        document = pins_document()
+        document["models"]["tiny"]["graph"] = registry_source()
+        spec = mp.parse_pins(json.dumps(document)).models["tiny"]
+        self.assertEqual(spec.graph, mp.SourcePin("", "", "model.onnx", mp.FilePin(5, HEX_A), "registry.example/owner/models/tiny-weights"))
+        self.assertEqual(spec.graph.url, f"https://registry.example/v2/owner/models/tiny-weights/blobs/sha256:{HEX_A}")
+        self.assertEqual(spec.graph.page, f"registry.example/owner/models/tiny-weights@sha256:{HEX_A}")
+        self.assertEqual(spec.graph.local_name, "model.onnx")
+        # The tokenizer still comes from the published repository.
+        self.assertEqual(spec.tokenizer.page, f"https://huggingface.co/owner/name/tree/{REVISION}")
+        # Where a file comes from is part of what `fetch` downloads.
+        self.assertNotEqual(spec.sources_digest(), tiny_spec().sources_digest())
+        other = pins_document()
+        other["models"]["tiny"]["graph"] = registry_source(registry="registry.example/owner/models/other")
+        self.assertNotEqual(mp.parse_pins(json.dumps(other)).models["tiny"].sources_digest(), spec.sources_digest())
+        manifest = json.loads(mp.oci_manifest(spec, "https://github.com/example/repo", [("model.json", mp.sha256_bytes(b"{}"))]))
+        self.assertEqual(
+            manifest["annotations"]["org.opencontainers.image.description"],
+            f"Bookclerk model pack built from registry.example/owner/models/tiny-weights@sha256:{HEX_A}",
+        )
+
+    def test_malformed_registry_sources_are_refused(self) -> None:
+        def broken(change: Any) -> str:
+            document = pins_document()
+            entry = registry_source()
+            change(entry)
+            document["models"]["tiny"]["graph"] = entry
+            return json.dumps(document)
+
+        cases = [
+            broken(lambda e: e.update(registry="registry.example")),
+            broken(lambda e: e.update(registry="https://registry.example/a")),
+            broken(lambda e: e.update(registry="registry.example/Owner/x")),
+            broken(lambda e: e.update(registry="registry.example/a/../b")),
+            broken(lambda e: e.update(registry="registry.example/a b")),
+            broken(lambda e: e.update(registry=7)),
+            broken(lambda e: e.update(registry="")),
+            broken(lambda e: e.update(repository="owner/name")),
+            broken(lambda e: e.update(revision=REVISION)),
+            broken(lambda e: e.update(path="/model.onnx")),
+            broken(lambda e: e.update(path="a/../model.onnx")),
+            broken(lambda e: e.update(bytes=0)),
+            broken(lambda e: e.update(sha256="xyz")),
+        ]
+        for text in cases:
+            with self.subTest(text=text[:120]), self.assertRaises(mp.PackError):
                 mp.parse_pins(text)
 
     def test_the_sources_digest_follows_the_upstream_pins_only(self) -> None:
@@ -465,6 +518,118 @@ class FetchTest(unittest.TestCase):
         self.assertTrue(mp.is_transient(TimeoutError()))
         self.assertFalse(mp.is_transient(OSError("disk full")))
         self.assertFalse(mp.is_transient(mp.PackError("mismatch")))
+
+class RegistryBlobTest(unittest.TestCase):
+    """A pinned file that is a blob of a public registry repository."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.body = b"hello"
+        self.digest = hashlib.sha256(self.body).hexdigest()
+        self.pin = mp.SourcePin("", "", "model.onnx", mp.FilePin(len(self.body), self.digest), "registry.example/owner/models/tiny-weights")
+        self.blob_url = f"https://registry.example/v2/owner/models/tiny-weights/blobs/sha256:{self.digest}"
+        self.token_requests: list[urllib.request.Request] = []
+        self.blob_requests: list[urllib.request.Request] = []
+        self.followed: list[str] = []
+
+    def transport(self, request: urllib.request.Request) -> tuple[int, dict[str, str], bytes]:
+        self.token_requests.append(request)
+        return 200, {}, b'{"token":"anonymous.pull-token"}'
+
+    def redirecting(self, location: str | None, status: int = 307) -> Any:
+        def send(request: urllib.request.Request) -> io.BytesIO:
+            self.blob_requests.append(request)
+            headers = email.message.Message()
+            if location is not None:
+                headers["Location"] = location
+            raise urllib.error.HTTPError(request.full_url, status, "redirect", headers, None)
+
+        return send
+
+    def follow(self, url: str) -> io.BytesIO:
+        self.followed.append(url)
+        return io.BytesIO(self.body)
+
+    def test_the_blob_is_asked_for_with_a_pull_token_and_the_redirect_opened_without_it(self) -> None:
+        stored = "https://storage.example/blobs/abc?sig=x%2Fy"
+        reply = mp.open_registry_blob(self.pin, self.transport, self.redirecting(stored), self.follow)
+        self.assertEqual(reply.read(), self.body)
+        [token_request] = self.token_requests
+        self.assertEqual(token_request.full_url, "https://registry.example/token?service=registry.example&scope=repository:owner/models/tiny-weights:pull")
+        self.assertIsNone(token_request.get_header("Authorization"))
+        [blob_request] = self.blob_requests
+        self.assertEqual(blob_request.full_url, self.blob_url)
+        self.assertEqual(blob_request.get_header("Authorization"), "Bearer anonymous.pull-token")
+        # The address the registry named is opened as a bare address: the
+        # token stays with the registry.
+        self.assertEqual(self.followed, [stored])
+
+    def test_a_blob_the_registry_serves_itself_is_read_from_its_reply(self) -> None:
+        def send(request: urllib.request.Request) -> io.BytesIO:
+            self.blob_requests.append(request)
+            return io.BytesIO(self.body)
+
+        self.assertEqual(mp.open_registry_blob(self.pin, self.transport, send, self.follow).read(), self.body)
+        self.assertEqual(self.followed, [])
+
+    def test_every_redirect_status_is_followed_and_no_other(self) -> None:
+        for status in (301, 302, 303, 307, 308):
+            with self.subTest(status=status):
+                reply = mp.open_registry_blob(self.pin, self.transport, self.redirecting("https://storage.example/b", status), self.follow)
+                self.assertEqual(reply.read(), self.body)
+        self.followed.clear()
+        for status in (300, 304, 401, 404, 500):
+            with self.subTest(status=status), self.assertRaises(urllib.error.HTTPError) as raised:
+                mp.open_registry_blob(self.pin, self.transport, self.redirecting("https://storage.example/b", status), self.follow)
+            self.assertEqual(raised.exception.code, status)
+        self.assertEqual(self.followed, [])
+
+    def test_a_redirect_this_client_will_not_use_is_refused(self) -> None:
+        for location in (None, "", "http://storage.example/b", "/v2/blobs/b", "https://user@storage.example/b", "https://storage.example/b\r\nX: 1"):
+            with self.subTest(location=location), self.assertRaises(mp.PackError):
+                mp.open_registry_blob(self.pin, self.transport, self.redirecting(location), self.follow)
+        self.assertEqual(self.followed, [])
+
+    def test_a_refused_or_unusable_token_opens_nothing(self) -> None:
+        def refused(_request: urllib.request.Request) -> tuple[int, dict[str, str], bytes]:
+            return 503, {}, b""
+
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            mp.open_registry_blob(self.pin, refused, self.redirecting("https://storage.example/b"), self.follow)
+        self.assertEqual(raised.exception.code, 503)
+        # A registry that is briefly down is tried again; one that says no is not.
+        self.assertTrue(mp.is_transient(raised.exception))
+
+        def denied(_request: urllib.request.Request) -> tuple[int, dict[str, str], bytes]:
+            return 401, {}, b""
+
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            mp.open_registry_blob(self.pin, denied, self.redirecting("https://storage.example/b"), self.follow)
+        self.assertFalse(mp.is_transient(raised.exception))
+
+        def garbled(_request: urllib.request.Request) -> tuple[int, dict[str, str], bytes]:
+            return 200, {}, b'{"token":"two words"}'
+
+        with self.assertRaises(mp.PackError):
+            mp.open_registry_blob(self.pin, garbled, self.redirecting("https://storage.example/b"), self.follow)
+        self.assertEqual((self.blob_requests, self.followed), ([], []))
+
+    def test_fetch_measures_a_registry_blob_against_its_pin(self) -> None:
+        opened: list[str] = []
+
+        def opener(url: str) -> io.BytesIO:
+            opened.append(url)
+            return io.BytesIO(self.body)
+
+        path = mp.fetch(self.pin, self.dir, opener)
+        self.assertEqual((path.name, path.read_bytes()), ("model.onnx", self.body))
+        self.assertEqual(opened, [self.blob_url])
+        other = mp.SourcePin("", "", "model.onnx", mp.FilePin(5, HEX_A), self.pin.registry)
+        with self.assertRaises(mp.PackError):
+            mp.fetch(other, self.dir / "other", opener)
+
 
 class LayoutTest(unittest.TestCase):
     def test_a_row_pack_is_magic_count_width_ids_digests_rows(self) -> None:
@@ -925,6 +1090,7 @@ FRAGMENTS = [
 ]
 TOKEN_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~+/=-"
 PATH_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~!$&'()*+,;=:@%/?-"
+HOST_START_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789"
 HOST = "ghcr.io"
 DIGEST = "d" * 64
 
@@ -956,6 +1122,34 @@ def expected_target(location: str) -> str | None:
     return prefix + path + ("&" if "?" in path else "?") + "digest=sha256:" + DIGEST
 
 
+def expected_redirect(location: str) -> str | None:
+    """Independent oracle: the blob address for a location, or ``None``."""
+    scheme = "https://"
+    if location[: len(scheme)] != scheme:
+        return None
+    rest = location[len(scheme) :]
+    slash = rest.find("/")
+    if slash < 0:
+        return None
+    authority, path = rest[:slash], rest[slash:]
+    host, colon, port = authority.partition(":")
+    if colon and not (1 <= len(port) <= 5 and all(c in "0123456789" for c in port)):
+        return None
+    if not 1 <= len(host) <= 253 or host[0] not in HOST_START_CHARS or not all(c in HOST_START_CHARS + ".-" for c in host):
+        return None
+    if len(path) > 4096 or not all(c in PATH_CHARS for c in path):
+        return None
+    return location
+
+
+def run_redirect(location: str) -> str | None:
+    """Checks a blob redirect, mapping a refusal to ``None``."""
+    try:
+        return mp.blob_redirect(location)
+    except mp.PackError:
+        return None
+
+
 def run_token(raw: bytes) -> str | None:
     """Reads a token, mapping a refusal to ``None``."""
     try:
@@ -979,13 +1173,23 @@ def assert_safe(case: unittest.TestCase, kind: str, raw: bytes, label: str) -> N
         case.assertEqual(got, expected_token(raw), label)
         if got is not None:
             case.assertRegex(got, r"\A[\x21-\x7e]+\Z", label)
+        return
+    # A header value reaches the client as text; bytes that are not
+    # UTF-8 arrive as Latin-1.
+    try:
+        location = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        location = raw.decode("latin-1")
+    if kind == "redirect":
+        got = run_redirect(location)
+        case.assertEqual(got, expected_redirect(location), label)
+        if got is not None:
+            case.assertEqual(got, location, label)
+            case.assertTrue(got.startswith("https://"), label)
+            case.assertRegex(got, r"\A[\x21-\x7e]+\Z", label)
+            case.assertNotIn("@", got[len("https://") :].split("/", 1)[0], label)
+            case.assertNotIn("#", got, label)
     else:
-        # A header value reaches the client as text; bytes that are not
-        # UTF-8 arrive as Latin-1.
-        try:
-            location = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            location = raw.decode("latin-1")
         got = run_target(location)
         case.assertEqual(got, expected_target(location), label)
         if got is not None:
@@ -993,6 +1197,14 @@ def assert_safe(case: unittest.TestCase, kind: str, raw: bytes, label: str) -> N
             case.assertFalse(got.startswith(f"https://{HOST}//"), label)
             case.assertRegex(got, r"\A[\x21-\x7e]+\Z", label)
             case.assertTrue(got.endswith("digest=sha256:" + DIGEST), label)
+
+
+def accepted(kind: str, raw: bytes) -> bool:
+    """Whether the reader of `kind` accepts an input."""
+    if kind == "token":
+        return run_token(raw) is not None
+    text = raw.decode("utf-8", "replace")
+    return (run_redirect(text) if kind == "redirect" else run_target(text)) is not None
 
 
 def corpus(kind: str) -> list[Path]:
@@ -1004,19 +1216,21 @@ class RegistryReplyCorpusTest(unittest.TestCase):
     """Replays the seed corpus of registry replies."""
 
     def test_corpus_matches_oracle(self) -> None:
-        for kind in ("token", "location"):
+        for kind in ("token", "location", "redirect"):
             paths = corpus(kind)
             self.assertGreater(len(paths), 10)
             for path in paths:
                 assert_safe(self, kind, path.read_bytes(), f"{kind}/{path.name}")
 
     def test_expected_outcomes(self) -> None:
-        accepted = {"token": {"typical", "with_other_fields", "duplicate_key"}, "location": {"relative", "relative_no_query", "absolute_same_host", "percent"}}
-        for kind, names in accepted.items():
+        wanted = {
+            "token": {"typical", "with_other_fields", "duplicate_key"},
+            "location": {"relative", "relative_no_query", "absolute_same_host", "percent"},
+            "redirect": {"typical", "with_port", "root_only"},
+        }
+        for kind, names in wanted.items():
             for path in corpus(kind):
-                raw = path.read_bytes()
-                got = run_token(raw) if kind == "token" else run_target(raw.decode("utf-8", "replace"))
-                self.assertEqual(got is not None, path.name in names, f"{kind}/{path.name}")
+                self.assertEqual(accepted(kind, path.read_bytes()), path.name in names, f"{kind}/{path.name}")
         self.assertEqual(run_token((CORPUS / "token" / "duplicate_key").read_bytes()), "second")
         self.assertEqual(
             run_target((CORPUS / "location" / "relative").read_bytes().decode()),
@@ -1029,6 +1243,9 @@ class RegistryReplyCorpusTest(unittest.TestCase):
         self.assertIsNone(run_token(b'{"token":"' + b"a" * 8193 + b'"}'))
         self.assertIsNone(run_token(b"[" * 30_000 + b"]" * 30_000))
         self.assertIsNone(run_target("/" + "a" * 4096))
+        self.assertIsNotNone(run_redirect("https://storage.example/" + "a" * 4095))
+        self.assertIsNone(run_redirect("https://storage.example/" + "a" * 4096))
+        self.assertIsNone(run_redirect("https://" + "a" * 254 + "/"))
 
 
 class RegistryReplyFuzzTest(unittest.TestCase):
@@ -1053,17 +1270,17 @@ class RegistryReplyFuzzTest(unittest.TestCase):
         return raw
 
     def test_mutations_match_oracle(self) -> None:
-        for kind, seed in (("token", 20261122), ("location", 1294)):
+        for kind, seed in (("token", 20261122), ("location", 1294), ("redirect", 2241)):
             seeds = [p.read_bytes().decode("utf-8", "replace") for p in corpus(kind)]
             rng = random.Random(seed)
-            accepted = 0
+            taken = 0
             for n in range(self.ITERATIONS):
                 raw = self.mutate(rng, rng.choice(seeds))
                 assert_safe(self, kind, raw, f"{kind} iteration {n}: {raw!r}")
-                accepted += (run_token(raw) if kind == "token" else run_target(raw.decode("utf-8", "replace"))) is not None
+                taken += accepted(kind, raw)
             # The mutations reach both outcomes.
-            self.assertGreater(accepted, 50, kind)
-            self.assertLess(accepted, self.ITERATIONS - 50, kind)
+            self.assertGreater(taken, 50, kind)
+            self.assertLess(taken, self.ITERATIONS - 50, kind)
 
     def test_generated_values_match_oracle(self) -> None:
         rng = random.Random(8192)
@@ -1074,6 +1291,8 @@ class RegistryReplyFuzzTest(unittest.TestCase):
             assert_safe(self, "token", raw, f"generated token {n}: {raw!r}")
             prefix = rng.choice(["/", "/", "//", "", f"https://{HOST}/", f"https://{HOST}", "https://evil.example/", f"http://{HOST}/"])
             assert_safe(self, "location", (prefix + body).encode(), f"generated location {n}: {prefix + body!r}")
+            start = rng.choice(["https://storage.example/", "https://storage.example:443/", "https://", "http://storage.example/", "https://a@b/", "//", ""])
+            assert_safe(self, "redirect", (start + body).encode(), f"generated redirect {n}: {start + body!r}")
 
 
 class CommandLineTest(unittest.TestCase):

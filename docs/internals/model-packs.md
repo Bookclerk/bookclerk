@@ -186,8 +186,15 @@ jail, which has no network grant.
 ## How packs are built
 
 `scripts/model_packs.py` builds a pack from a published model. Everything
-it reads is pinned in `scripts/model-packs/models.json`: the Hugging Face
-repository and commit, and the size and SHA-256 of each file.
+it reads is pinned in `scripts/model-packs/models.json` by the size and
+SHA-256 of each file, and by where the file comes from:
+
+- a **Hugging Face file**: the repository, the full commit and the path;
+- a **registry blob**: an OCI repository (`registry`, as `host/path`) that
+  holds the file as the blob with the pinned SHA-256, and the name the
+  file gets in the work directory (`path`). The repository must be public:
+  the builder asks for an anonymous pull token, asks for the blob, and
+  opens the address the registry sends it on to without the token.
 
 | Model id | Published model | License |
 | --- | --- | --- |
