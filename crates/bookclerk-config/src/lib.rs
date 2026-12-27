@@ -28,7 +28,6 @@ mod diagnostics;
 mod error;
 mod events;
 mod extras;
-mod folder_rules;
 mod install_id;
 mod intake;
 pub mod invocation;
@@ -50,6 +49,7 @@ mod paths;
 mod pipeline_opts;
 mod placement;
 mod platform;
+mod plugin_folders;
 mod plugins;
 mod redact;
 mod relayed_log;
@@ -93,7 +93,6 @@ pub use extras::{
     windows_replacement_characters, FileTimestampMode, LameConfig, PathSanitizationMode,
     ReplacementRule, RECONCILE_WILDCARD,
 };
-pub use folder_rules::{FolderRefusal, FolderRules};
 pub use install_id::{
     checkin_due, record_checkin, send_checkin, CheckIn, InstallId, CHECKIN_INTERVAL_MS,
 };
@@ -156,6 +155,7 @@ pub use placement::{
     FilterRule, PlacementFacts, PlacementMediaKind, MAX_FILTER_RULES, MAX_FILTER_VALUE_BYTES,
 };
 pub use platform::{detect_distro, host_name, node_limits, NodeLimits};
+pub use plugin_folders::{FolderRefusal, FolderRules};
 pub use plugins::{
     host_cpu_rate_max, node_logical_cpus, IntegrationsConfig, PluginRegistryEntry, PluginsConfig,
     PluginsJailConfig, SessionCgroups, WebhooksExposure,
