@@ -377,12 +377,18 @@ export class SamplePlayer {
     this.set({ status: "paused" });
   }
 
-  /** The element ran out of audio: after a failure, the failure is settled now. */
+  /**
+   * The element ran out of audio: after a failure, the failure is settled
+   * now; otherwise it is loading again until more arrives, and says so.
+   */
   private onWaiting(): void {
     this.starved = true;
-    if (this.failedWhilePlaying && this.state.target) {
+    if (!this.state.target) return;
+    if (this.failedWhilePlaying) {
       this.failedWhilePlaying = false;
       void this.settleFailure();
+    } else if (this.state.status === "playing") {
+      this.set({ status: "loading" });
     }
   }
 

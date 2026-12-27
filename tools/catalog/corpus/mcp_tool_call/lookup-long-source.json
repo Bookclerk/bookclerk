@@ -1,0 +1,7 @@
+{
+  "name": "lookup_identifier",
+  "arguments": {
+    "scheme": "some-store",
+    "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  }
+}

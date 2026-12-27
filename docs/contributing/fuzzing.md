@@ -105,6 +105,7 @@ boundary extends it.
 | `event_consent`              | What an approved plugin receives of an event: the approved scope names against the event and its publisher, and the payload another plugin wrote, without who it is about                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `bookclerk-plugin-manifest::event_access`, `bookclerk-library::payload_without_identity`                                                                                                                                                                                                                                                                                                                    |
 | `event_read`                 | A plugin's request to read past events (`EVENTS.read`): the `/events/read` JSON body, its cursor, the Cap'n Proto request and page codecs, and the consent, page and time bounds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `bookclerk-plugin-abi::validate_event_read_request`                                                                                                                                                                                                                                                                                                                                                         |
 | `delete_if_match`            | The object key and provider identity in a `Destination.deleteIfMatch` RPC request                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-plugin-abi::read_delete_if_match`                                                                                                                                                                                                                                                                                                                                                                |
+| `sized_body`                 | An object body a storage plugin streams, such as a stored cover, against the size the plugin gave for it and the reader's limit                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `bookclerk-storage::read_sized_body`                                                                                                                                                                                                                                                                                                                                                                        |
 | `storage_reply`              | A storage plugin's replies to intent operations: `moveMany`, `deleteMany`, `headMany`, `translateKeys` and `changes` replies, the hinted `list` page and the streamed `put` result, checked against the request that asked for them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `bookclerk-plugin-abi::validate_move_many_page` and siblings                                                                                                                                                                                                                                                                                                                                                |
 | `socket_request`             | A plugin's host-brokered socket request (`Sockets.connect`): its URL (`ws://`, `wss://` or `tls://host:port`), headers, subprotocols or ALPN ids, heartbeat pairs, attachment, trust anchors' DER shape and `tls://` server name, a timed heartbeat and its matchers (`Sockets.setHeartbeat`), and the `SocketMessage` the host delivers to a socket handler                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `bookclerk-plugin-abi::sockets`                                                                                                                                                                                                                                                                                                                                                                             |
 | `origin_request`             | What a relay ingress plugin hands the host: the framed `POST /origin/fetch` body on the isolate bridge, request heads (method, target, headers, client address), response heads, and the public origin `Ingress.start` reports                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `bookclerk-plugin-abi::origin`                                                                                                                                                                                                                                                                                                                                                                              |
@@ -949,12 +950,17 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   bytes again. A file whose footer places a column chunk at a negative
   offset or past its end is refused before any page is read (the
   `parquet` reader would panic on it; regression input
-  `regression_negative_column_offset.bin`). When the Parquet crate's own
+  `regression_negative_column_offset.bin`). So is one whose page headers
+  do not fit together, such as page encodings or level sizes the store
+  never writes (regression input `regression_page_encoding.bin`). When the
+  Parquet crate's own
   page reader can walk its pages, they must decompress to no more than the
   page check counted (a file that reader cannot walk skips this
   comparison). A page
   check held one byte short of the file's largest row group must refuse
-  it, no accepted row group may declare more than the fixed 32 MiB, and a
+  it, no accepted row group may declare more than the fixed 32 MiB, the
+  rows read may not outnumber the rows its pages declare or the most one
+  file may hold, and a
   read with half the budget its rows take must be refused or stay within
   it. The shared oracle is
   `fuzz/oracles/observability_store_file.rs`, replayed from
@@ -1244,6 +1250,16 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   for nonempty UTF-8 and compares their exact values after a round trip.
   The ABI crate replays the seeds through a local RPC server and counts
   delegate calls. Empty or invalid UTF-8 fields must cause zero calls.
+- **`sized_body`**: byte 0 sets whether the read fails at the end of the
+  body (bit 0), whether the body stalls before each piece (bit 1) and
+  whether the limit counts down from `u64::MAX` (bit 2); then the piece
+  length less one, a `u16` limit and a `u64` size, both
+  little-endian; the rest is the body. The body comes back whole exactly
+  when it is as long as the size says and within the limit; otherwise the
+  error is the one an independent statement of the rules gives. A size over
+  the limit reads nothing, and no read takes more than one byte past the
+  limit. The shared oracle is `fuzz/oracles/sized_body.rs`, replayed from
+  `bookclerk-storage`.
 - **`storage_reply`**: byte 0 modulo 7 picks a Cap'n Proto `moveMany`
   page (0), `deleteMany` result (1), `headMany` result (2), `changes` page
   (3), hinted `list` page (4), `translateKeys` result (5) or streamed `put`
@@ -1565,9 +1581,9 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   `ttl_secs` (whole numbers or `null`), `label` (a string) and `step_up` (a
   second factor or `null`). A second factor is `method` `totp` with exactly
   `code`, a string, or `method` `passkey` with exactly `challenge_id`, a
-  string, and `credential`. The parsed values equal the ones written, and
-  the second factor's `Debug` text shows no code or credential. The shared
-  oracle is `fuzz/oracles/branch_confirm_request.rs`, replayed from
+  string, and `credential`, an object WebAuthn's own type reads. The parsed
+  values equal the ones written, and the second factor's `Debug` text shows
+  no code or credential. The shared oracle is `fuzz/oracles/branch_confirm_request.rs`, replayed from
   `bookclerk-node-proto`.
 - **`patron_link_request`**: the first byte picks the body (`l` for
   start or unlink, `c` for the callback), checked against the body read
@@ -1998,7 +2014,7 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   body or an id. The oracle reads a body key by key as untyped JSON
   values. A follow body takes only `notify` (`null` or a boolean, on
   unless false) and `wish_track`, a series wish body (which may also be
-  empty) only `track`, with no key written twice. A track is `null`, or a
+  empty or `null`) only `track`, with no key written twice. A track is `null`, or a
   string whose trimmed text is blank (no track) or 1 to 64 bytes of ASCII
   letters, digits, `:`, `-`, `_` and `*`. The id is checked byte by byte:
   1 to 128 ASCII letters, digits, hyphens or underscores. A refused body
@@ -2142,8 +2158,9 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   address is never refused. A link is `token`, exactly 64 lowercase hex
   characters. A finish body carries `token` and `password` (1 to 1024
   bytes once trimmed), and at most one of `totp_code` (six digits) and
-  `passkey` (exactly `challenge_id`, 1 to 64 printable ASCII bytes, and an
-  object `credential`), `null` counting as absent; the parsed values equal
+  `passkey` (exactly `challenge_id`, 1 to 64 printable ASCII bytes, and
+  `credential`, an object WebAuthn's own type reads, with no key written
+  twice at any depth), `null` counting as absent; the parsed values equal
   the ones written. A recovery body is exactly `token` and `password`,
   read as in a finish body, and a cancel body is one `token`, as for a
   link. A policy body is exactly `member_delay_days` and
@@ -3088,21 +3105,27 @@ The tests and corpora live in `tools/catalog/` (see the
     the same alignments.
 - **Fingerprint manifests** (`parseFingerprintManifest` in
   `fingerprint-files.ts`). It reads `fingerprints/manifest.json`, which the
-  fold writes and the fold, the lookup and the match read back from the
-  bucket.
+  fold and the merge write and both, the lookup and the match read back
+  from the bucket.
   - Test and corpus: `fingerprint-manifest.fuzz.test.ts`,
     `corpus/fingerprint_manifest/`.
   - Oracle: an independent validator (version 1, at most 16 layers with
     distinct names of lowercase letters, digits and dashes, a sequence no
     less than the layer count, whole sizes and row counts in range, and one
-    shard size per value of the layer's 1 to 12 shard bits) accepts exactly
-    the same documents and yields the same sequence and layers, and
+    shard size per value of the layer's 1 to 12 shard bits; at most 4
+    merges, each over 2 to 8 published layers that are not marked `apart`
+    and that no other merge names,
+    with no more shard sizes than its bits allow; at most 16 retired
+    layers; no name used twice) accepts exactly
+    the same documents and yields the same sequence, layers, merges and
+    retired layers, and
     `fingerprintManifestBytes` spells an accepted manifest so that it reads
     back the same.
-- **Published fingerprint files** (`readPrintPrefix`, `readPrintRow` and
-  `readPostings` in `fingerprint-files.ts`). They read a layer's prints
-  file and its postings files, Parquet files the fold wrote, back from the
-  bucket for every lookup and match.
+- **Published fingerprint files** (`readPrintPrefix`, `readPrintRow`,
+  `readPostings`, `readPrintsFile` and `readPostingsFile` in
+  `fingerprint-files.ts`). They read a layer's prints file and its
+  postings files, Parquet files the fold or the merge wrote, back from the
+  bucket for every lookup and match and, whole, for a merge.
   - Test and corpus: `fingerprint-layer-files.fuzz.test.ts`,
     `corpus/fingerprint_files/` (hex; two small files from the Worker's own
     writers).
@@ -3111,7 +3134,20 @@ The tests and corpora live in `tools/catalog/` (see the
     or added, a reader may refuse the file by throwing, and whatever it
     returns is still usable: digests of 32 bytes under the prefix asked
     for, counts and positions in range, lists of subject strings, no more
-    postings than the limit and no more row groups than the budget.
+    postings than the limit and no more row groups than the budget. The
+    whole-file readers return only what a merge can write again: prints
+    with rising digests and 1 to 256 subjects, and postings whose hashes
+    do not fall and stay inside the shard, of prints the layer has.
+- **Snappy pages** (`snappyDecode` in `snappy.ts`). It unpacks each page
+  of a published fingerprint file. The Parquet library's own decoder
+  trusts the lengths in a stream, and a damaged one keeps it looping for
+  seconds, so the fingerprint readers use this one, whose work is bounded
+  by the page's two sizes.
+  - Test and corpus: `snappy.fuzz.test.ts`, `corpus/snappy/` (plain files
+    the test compresses with the Parquet writer's compressor).
+  - Oracle: the seeds decode to their plain bytes. A damaged stream is
+    refused with `SnappyError` or decodes to exactly what the library's
+    decoder gives for it, at the length asked for.
 - **Clips to match** (`parseClip` in `prints.ts`). It reads the bytes of
   the clip a match request sends.
   - Test and corpus: `clips.fuzz.test.ts`, `corpus/clips/` (hex).
@@ -3144,7 +3180,9 @@ The tests and corpora live in `tools/catalog/` (see the
   - Test and corpus: `identifiers.fuzz.test.ts`, `corpus/identifiers/`.
   - Oracle: an accepted value is a fixed point of normalization and passes
     an independent check of its scheme (ISBN-13s recompute their check
-    digit by the weighted sum; the rest match their published patterns).
+    digit by the weighted sum; the others match their published patterns,
+    and an id under a label the catalog does not know is the trimmed
+    input in composed form, at most 128 bytes of well-formed text).
 - **Name normalization** (`normalizeName`, `kindName` and `seriesPart` in
   `names.ts`). It turns a title, person or series name from the dump or a
   node's search into the spelling the name index hashes, and splits a
@@ -3236,11 +3274,33 @@ The tests and corpora live in `tools/catalog/` (see the
   - Test and corpus: `wikidata-line.fuzz.test.ts`, `corpus/wikidata_line/`.
   - Oracle: a separate walk of the same JSON re-derives the id, the
     authors, the normalized identifiers, the format (only when every
-    known one agrees) and the page count (only when there is one); every
-    string and list stays
+    known one agrees), the page count (only when there is one), the
+    languages, translators and original work, and the other sites' ids;
+    every string and list stays
     within its cap and every other value has its one spelling; the text
     checks never name another id than the parser or keep a line that is
     not a book.
+- **LibriVox feed pages** (`parseLibrivoxPage` in `librivox-feed.ts`). It
+  reads each page of LibriVox's catalog feed, which
+  `scripts/pack-librivox.ts` turns into records.
+  - Test and corpus: `librivox-page.fuzz.test.ts`, `corpus/librivox_page/`.
+  - Oracle: a separate reading of the JSON accepts exactly the same pages
+    and finds the same finished books in them; each book's number, length
+    and section lengths are the feed's, its title is the feed's without
+    the marks at its end (and perhaps with the article its page's address
+    shows), every person kept carries a number the feed gives there and
+    appears once, and a Gutenberg number or archive item is part of the
+    address it was read from.
+- **LibriVox manifests** (`parseLibrivoxManifest` in
+  `librivox-records.ts`). It reads `librivox/manifest.json`, which an
+  operator publishes from `scripts/pack-librivox.ts`.
+  - Test and corpus: `librivox-manifest.fuzz.test.ts`,
+    `corpus/librivox_manifest/`.
+  - Oracle: an independent validator (version 1, a generation of
+    lowercase letters, digits and dashes, and files named
+    `ppp-fff.parquet` under the generation's folder with non-falling
+    first keys and positive sizes) accepts exactly the same documents and
+    yields the same files.
 - **Wikipedia article replies** (`parseArticleReply`, `plotSection` and
   `parsePlotFact` in `wikipedia-plot.ts`). They read the action API
   replies `scripts/fetch-plots.ts` gets for each book's English
@@ -3366,9 +3426,11 @@ In `dashboard/github.ts`:
   other failed status.
 - **Pull request decoder** (`decodePullRequests`) decides, from GitHub's
   GraphQL answer, whether the sync drops an issue or replaces its pull
-  request links. Corpus `corpus/pull_requests/`. Oracle: decoded to exactly
+  request links, and which issue takes the reports of one closed as a
+  duplicate. Corpus `corpus/pull_requests/`. Oracle: decoded to exactly
   the well-formed pull requests in this repository; the label check fails
-  only on a complete label list without `diagnostics`; an error for GraphQL
+  only on a complete label list without `diagnostics`; the duplicated issue
+  only from GitHub's link or the closer's own comment; an error for GraphQL
   errors or a missing repository.
 - **Issue listing decoder** (`decodeIssuePage`) moves the sync cursor and
   feeds `storeIssue`. Corpus `corpus/issue_page/`. Oracle: decoded to the
@@ -3536,8 +3598,8 @@ and redirect URI checks belong to `@cloudflare/workers-oauth-provider`.
 ### Sign-in relay Worker
 
 The tests and corpora live in `tools/link/` (see the
-[sign-in relay ADR](../adr/sign-in-relay.md)). All three run in
-`requests.fuzz.test.ts`.
+[sign-in relay ADR](../adr/sign-in-relay.md)). The client address runs in
+`client-network.fuzz.test.ts`, the others in `requests.fuzz.test.ts`.
 
 - **Registration** (`parseRegistration` in `requests.ts`). It reads a
   library's `POST /v1/sessions` body.
@@ -3561,6 +3623,57 @@ The tests and corpora live in `tools/link/` (see the
     exactly when no key repeats, the state is a session id, and it is
     either a success with exactly `code`, `state` and `iss` or an error
     with only the error fields, every value printable ASCII.
+- **Client address** (`clientNetwork` in `client-network.ts`). It turns
+  `CF-Connecting-IP` into the network the rate limits count.
+  - Corpus: `corpus/client_address/`.
+  - Oracle: an address reader that expands IPv6 to one 128-bit number. The
+    key is the IPv4 address, the first 64 bits of an IPv6 address, or
+    `unknown`; random hosts of one `/64` share a key and a neighboring
+    `/64` never does.
+
+### Discord bot Worker
+
+The tests and corpora live in `tools/discord/` (see the
+[Discord bot ADR](../adr/discord-bot.md)). They all run in
+`parsers.fuzz.test.ts`.
+
+- **Registration** (`parseRegistration` in `library-key.ts`). It reads a
+  library's `POST /v1/libraries` body.
+  - Corpus: `corpus/registration/`.
+  - Oracle: an independent reading of the JSON. A body is accepted exactly
+    when it holds only a printable one-line name and a canonical 32-byte
+    hash.
+- **Library sign-in** (`parseCredential` in `library-key.ts`). It reads the
+  `Authorization` header.
+  - Corpus: `corpus/credential/`.
+  - Oracle: fixed offsets into the text, with base64url checked by counting
+    bits.
+- **Discord's signature** (`isFromDiscord` in `signature.ts`). It decides
+  from two headers and the raw body whether Discord sent a request.
+  - Corpus: `corpus/signature/`. A seed's name says whether it is accepted.
+  - Oracle: signing the same timestamp and body again. A request is accepted
+    exactly when the timestamp is 1 to 12 digits within five minutes of now
+    and the signature is the one that signing gives.
+- **Interaction** (`parseInteraction` in `interactions.ts`). It reads a
+  body Discord signed.
+  - Corpus: `corpus/interaction/`.
+  - Oracle: an independent reading that says who did what and where, with
+    the permission bits taken by division. The result matches it exactly.
+- **Library message** (`parseFrame` in `frames.ts`). It reads what a
+  library sends over its WebSocket.
+  - Corpus: `corpus/frame/`.
+  - Oracle: an independent reading of each message kind. Nothing the
+    protocol doesn't name is kept.
+- **Shown text** (`plain` in `render.ts`). It makes outside text safe in a
+  Discord message.
+  - Corpus: `corpus/text/`.
+  - Oracle: a scan of the output that skips escaped characters. It finds no
+    ASCII punctuation, line break, control or direction character.
+- **Discord's replies** (`readOutcome` in `discord.ts`). It decides whether
+  a channel is gone.
+  - Corpus: `corpus/reply/`.
+  - Oracle: the reply's `code`, read on its own. Only a 404 that names an
+    unknown channel or server ends a pairing.
 
 ### Website Worker
 
@@ -3663,6 +3776,10 @@ fuzzing in `npm test`.
 inputs live in `tools/demo/src/routes.ts`, `src/inputs.ts`,
 `src/sign-in-pages.ts`, `src/live.ts` and `src/alerts.ts`.
 
+- **Client address** (`clientNetwork` in `src/client-network.ts`) picks the
+  network the visitor limits count. Corpus `client_address/`, run by
+  `test/client-network.fuzz.test.ts`. Oracle: the same as the
+  [sign-in relay](#sign-in-relay-worker)'s.
 - **Route check** (`classify`) decides whether a visitor's request may
   reach their container. Corpus `route/`. Oracle: a forwarded path decodes
   to clean segments and matches no refused operation, a write matches a
@@ -3823,6 +3940,15 @@ same S3 protocol modules from `packages/bucket-store` (`s3-xml`, `store`,
   Records written as the store writes them read back exactly and are
   dropped under any other ETag. Reader `parseSidecar` in `src/store.ts`;
   corpus `fuzz/sidecar/`.
+- **`delete_condition`** (`r2`): an even byte 0 takes the rest as the ETag
+  a version-checked delete is conditioned on, an odd one puts it in quotes
+  first. The ETag comes from the service's listing. An accepted one must
+  read back, through the oracle's own character-by-character `If-Match`
+  parser, as exactly one strong ETag equal to the identity: never `*`, a
+  list or a weak tag. An ETag is refused exactly when it is empty or holds
+  a quote, `*`, a comma, a space, a control or a non-ASCII character.
+  Reader `deleteCondition` in `src/store.ts`; corpus
+  `fuzz/delete_condition/`.
 
 - **`s3_event`** (`s3`): byte 0 picks the destination's key prefix
   (even: none, odd: `library/`) and the rest is one message from the
@@ -4189,8 +4315,12 @@ the records, plots and biographies the guest returns. `test/fuzz.test.ts`
 replays the corpora and runs seeded mutation fuzzing (on the parsed JSON
 tree and on the text) in `npm test` (the `workerd_guests` check).
 `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run. A malformed answer may
-only throw the guest's own `ProviderFailure`.
+only throw the guest's own `ProviderFailure` or `IntakeFailure`.
 
+- **Offer answers** (`parseOfferAnswers` in `src/intake.ts`). Corpus
+  `fuzz/offer_answer/`. Oracle: one answer per offer, each the word the
+  catalog sent when it is a known one and `refused` when it is not, so a
+  malformed answer never asks for an upload.
 - **Sign-in answers** (`parseSession` in
   `crates/bookclerk-plugins/optional/metadata-catalog/src/protocol.ts`).
   Corpus `fuzz/session_answer/`. Oracle: the token and life the answer
@@ -4207,7 +4337,8 @@ only throw the guest's own `ProviderFailure`.
 `tools/catalog/plugin-contract.test.ts` also drives the guest's client
 against the Worker's code, pins the answers these tests replay and checks
 the guest's title normalization against the Worker's on mutated seeds of
-`corpus/names/`.
+`corpus/names/`. `tools/catalog/plugin-contribution.test.ts` drives the
+guest's contributions against the Worker's intake.
 
 ### Audiobookshelf guest
 
@@ -4270,9 +4401,10 @@ The `media_download` guest decides which URLs it requests: the host's URLs and e
 redirect `Location` an upstream server sends. It also passes header values
 both ways: the host's validators out as request headers, and an upstream
 server's caching headers back in its answer, and it decides from an answer's
-`Content-Type` whether to keep an image or an audio sample. Its
-`test/fuzz.test.ts` replays `fuzz/url/`, `fuzz/location/`, `fuzz/header/` and
-`fuzz/content-type/` and runs seeded text mutations in
+`Content-Type` whether to keep an image or an audio sample, and from its
+`Content-Range` whether a body is the range the host asked for. Its
+`test/fuzz.test.ts` replays `fuzz/url/`, `fuzz/location/`, `fuzz/header/`,
+`fuzz/content-type/` and `fuzz/content-range/` and runs seeded text mutations in
 `npm test` (the `workerd_guests` check); `FUZZ_SEED` and `FUZZ_ITERATIONS`
 pick another run.
 
@@ -4302,6 +4434,11 @@ pick another run.
   image, an `audio/` type, `video/mp4` or `application/ogg` for audio, or a
   generic octet stream for either. Each kind sends its own `Accept`. A
   `media` other than `image`, `audio` or absent is refused.
+- **Content ranges** (`completeLength` and `fetchOne` with a range). Oracle,
+  written from RFC 9110's `bytes` range grammar with exact integers: a body
+  is kept only from a `206` whose `Content-Range` names exactly the first
+  and last byte asked for and a longer complete length of at most 15
+  digits. That length is the one answered.
 
 ### Cloudflare relay guest
 

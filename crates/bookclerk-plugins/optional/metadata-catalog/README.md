@@ -1,6 +1,6 @@
 # Global catalog provider
 
-A `metadata` plugin (id `catalog`) that reads Bookclerk's global catalog,
+A `metadata` plugin (id `catalog`) that reads and contributes to Bookclerk's global catalog,
 the `bookclerk-catalog` Worker in [`tools/catalog`](../../../../tools/catalog/README.md).
 It runs in `workerd` and reaches only `api.bookclerk.app`. The design is in
 the [global catalog ADR](../../../../docs/adr/global-catalog.md).
@@ -15,6 +15,7 @@ the [global catalog ADR](../../../../docs/adr/global-catalog.md).
   [source id](../../../../docs/plugins/abi.md#source-ids) of an edition or
   work, with its authors, series, genres, description and cover address. A
   credit's `storeContributorId` is the person's catalog id.
+  A translated work names its own catalog id and the original's.
 - `editions`: the work each of up to 50 identifiers belongs to, by its
   catalog id, with that work's audio editions. All of them share each
   step's requests. The host asks this about the entries of public lists.
@@ -45,6 +46,30 @@ the [global catalog ADR](../../../../docs/adr/global-catalog.md).
 - Requests go six at once at most, then one every 2.5 seconds, which stays
   under the 30 a minute the service allows.
 
+## What it contributes
+
+The default export's `scheduled` runs once an hour (`src/contribute.ts`),
+unless the `contribute` setting is off. Once a day it walks
+`env.LIBRARY.fingerprints` and offers the fingerprints of every copy that
+came from a store and whose edition has an ISBN, ASIN or Open Library id.
+It uploads those the catalog answers `send` for.
+
+- `signing_key` is a [generated secret](../../../../docs/plugins/manifest.md#settings):
+  the seed of an Ed25519 key that signs contributions and nothing else.
+- The key is registered, with about a minute of proof of work, when an
+  offer is answered `unregistered`. The search yields every second or so,
+  so lookups go on.
+- `KV` holds the walk's place (`walk`) and one `settled:<hash>` entry per
+  copy the catalog has answered for, which lasts 90 days.
+- A run ends after five minutes or 64 MiB of uploads. A closed or
+  unreachable catalog is left alone for six hours.
+- A batch the catalog does not understand is offered again in halves, and
+  the copy at fault is passed over for a week. After three in a row the
+  catalog is left alone for a day.
+
+The decisions are in the
+[contribution ADR](../../../../docs/adr/fingerprint-contribution.md).
+
 ## Develop
 
 `src/` is the source and `modules/` is what ships; `npm run build`
@@ -60,7 +85,7 @@ npm run build
 npm test
 ```
 
-`protocol.ts` and `client.ts` name no SDK type, because the service's
+`protocol.ts`, `client.ts`, `intake.ts` and `contribute.ts` name no SDK type, because the service's
 `plugin-contract.test.ts` imports them. That test also checks that
 `test/fixtures/` holds what the service answers; when the service's answers
 change, update the fixtures with it.

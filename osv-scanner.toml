@@ -24,28 +24,6 @@ maintained `pastey` (or equivalent). Re-evaluate when lofty stops depending on
 """
 
 [[IgnoredVulns]]
-id = "RUSTSEC-2023-0071"
-ignoreUntil = 2027-02-23
-reason = """
-rsa 0.9.10 Marvin Attack (CVE-2023-49092 / GHSA-c38w-74pg-36hr): timing
-sidechannel on RSA *private-key* operations. Fixed in rsa 0.10.0 (2026-11-08).
-Everything of ours that holds an RSA private key is on 0.10: Audible request
-signing and the Widevine challenge and session key (third_party/audible-rs), and
-passkeys (webauthn-rs through crypto-glue 0.2.3).
-
-The one consumer left on 0.9 (verified `cargo tree -i rsa@0.9.10`) is
-openidconnect 4.1.0, used by bookclerkd-auth for OIDC sign-in. It requires
-rsa ^0.9.2 without an option to drop it, and 4.1.0 (2026-10-31) is its latest
-release, so no lockfile or manifest change lifts it.
-
-Not reachable there: Bookclerk only verifies ID token signatures with the
-provider's *public* keys (JWKS). It never builds openidconnect's RSA signing key
-(`CoreRsaPrivateSigningKey`), and does no RSA decryption with rsa 0.9, so no
-private key exists for the timing to leak. Remove when openidconnect moves to
-rsa 0.10.
-"""
-
-[[IgnoredVulns]]
 id = "RUSTSEC-2026-0370"
 ignoreUntil = 2027-02-23
 reason = """

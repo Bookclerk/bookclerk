@@ -36,6 +36,7 @@ on:
       - "crates/bookclerk-config/**"
       - "crates/bookclerk-secrets/**"
       - "crates/bookclerk-intake/**"
+      - "crates/bookclerk-storage/**"
       - "crates/bookclerk-storefront/**"
       - "crates/bookclerk-audible-catalog/**"
       - "crates/bookclerk-library/**"

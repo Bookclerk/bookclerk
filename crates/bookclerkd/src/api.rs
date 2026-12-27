@@ -3815,7 +3815,8 @@ pub fn instance_settings_group(
 
     let stored = view.config.as_ref();
     let mut options = Vec::new();
-    for spec in &view.schema {
+    // Nobody sets a secret the library makes, so Settings has no field for it.
+    for spec in view.schema.iter().filter(|spec| !spec.generated) {
         let value = stored
             .and_then(|config| config.settings.get(&spec.key))
             .map(SettingValue::to_json)
@@ -5907,7 +5908,7 @@ async fn status(State(state): State<Arc<AppState>>) -> Result<Json<StatusRespons
 pub async fn trigger_scan(
     State(state): State<Arc<AppState>>,
     requester: Option<axum::Extension<ScanRequester>>,
-    body: Option<Json<ScanRequest>>,
+    body: Option<Json<Option<ScanRequest>>>,
 ) -> Response {
     let Some(axum::Extension(requester)) = requester else {
         return (
@@ -5921,7 +5922,7 @@ pub async fn trigger_scan(
         )
             .into_response();
     };
-    let body = body.map(|Json(b)| b);
+    let body = body.and_then(|Json(b)| b);
     let account = body.as_ref().and_then(|b| b.account.clone());
     let instance = body.and_then(|b| b.plugin_instance_id);
     match enqueue_scan(state, requester, account, instance, JobTrigger::Api).await {
@@ -6157,12 +6158,12 @@ fn plan_response(kind: &str, admits: Vec<AdmitJob>) -> Response {
 pub async fn trigger_acquire(
     State(state): State<Arc<AppState>>,
     requester: Option<axum::Extension<ScanRequester>>,
-    body: Option<Json<AcquireRequestBody>>,
+    body: Option<Json<Option<AcquireRequestBody>>>,
 ) -> Response {
     let Some(axum::Extension(requester)) = requester else {
         return planner_error_response(None, "acquire requester unknown");
     };
-    let body = body.map(|Json(b)| b).unwrap_or_default();
+    let body = body.and_then(|Json(b)| b).unwrap_or_default();
     let mut titles: Vec<String> = body
         .uuid
         .or(body.asin)
@@ -7234,7 +7235,7 @@ async fn legacy_status(state: State<Arc<AppState>>) -> Result<Json<StatusRespons
 async fn legacy_scan(
     state: State<Arc<AppState>>,
     requester: Option<axum::Extension<ScanRequester>>,
-    body: Option<Json<ScanRequest>>,
+    body: Option<Json<Option<ScanRequest>>>,
 ) -> Response {
     trigger_scan(state, requester, body).await
 }
@@ -7253,7 +7254,7 @@ async fn legacy_scan(
 async fn legacy_acquire(
     state: State<Arc<AppState>>,
     requester: Option<axum::Extension<ScanRequester>>,
-    body: Option<Json<AcquireRequestBody>>,
+    body: Option<Json<Option<AcquireRequestBody>>>,
 ) -> Response {
     trigger_acquire(state, requester, body).await
 }
@@ -7313,7 +7314,7 @@ async fn trigger_integration_scan(
     State(state): State<Arc<AppState>>,
     requester: Option<axum::Extension<ScanRequester>>,
     AxumPath(id): AxumPath<String>,
-    body: Option<Json<IntegrationScanRequest>>,
+    body: Option<Json<Option<IntegrationScanRequest>>>,
 ) -> Response {
     if let Err(status) = crate::auth::require_requester_control(
         &state,
@@ -7324,7 +7325,10 @@ async fn trigger_integration_scan(
     {
         return status.into_response();
     }
-    let force = body.and_then(|Json(b)| b.force).unwrap_or(false);
+    let force = body
+        .and_then(|Json(b)| b)
+        .and_then(|b| b.force)
+        .unwrap_or(false);
     {
         let integrations = state.integrations.read().await;
         let Some(integration) = integrations.get(&id) else {

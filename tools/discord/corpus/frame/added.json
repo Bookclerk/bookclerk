@@ -1,0 +1,18 @@
+{
+ "type": "added",
+ "id": "r4",
+ "guild": "300000000000000001",
+ "books": [
+  {
+   "title": "Dune",
+   "authors": [
+    "Frank Herbert"
+   ]
+  },
+  {
+   "title": "<@1> [x](https://e.example)",
+   "authors": []
+  }
+ ],
+ "more": 4
+}

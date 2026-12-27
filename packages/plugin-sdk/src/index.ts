@@ -458,6 +458,7 @@ export type {
   LibraryBinding,
   LibraryBooks,
   LibraryDownloads,
+  LibraryFingerprints,
   LibraryHoldings,
 } from "./library.js";
 export type {

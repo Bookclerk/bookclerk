@@ -99,6 +99,7 @@ mod schemas;
 mod secret;
 mod semaphore;
 mod shared_branches;
+mod storage_reach;
 mod template;
 #[cfg(test)]
 mod test_support;
@@ -248,8 +249,8 @@ pub use ingress::{
     OriginReport, INGRESS_NAMESPACE, INGRESS_SCHEMA_VERSION,
 };
 pub use instance_config::{
-    import_instance_config_if_absent, load_instance_config, parse_setting_text,
-    reconcile_instance_configs_to_schema, replace_instance_config,
+    clear_generated_secret, import_instance_config_if_absent, load_instance_config,
+    parse_setting_text, reconcile_instance_configs_to_schema, replace_instance_config,
     replace_instance_config_and_secrets, resolve_instance_bindings, resolve_instance_bindings_with,
     seal_instance_secret, set_secret_ref, set_setting, InstanceBindingGrant,
     InstanceConfigDocument, InstanceConfigReplace, InstanceConfigWrite, InstanceSecretRefV1,
@@ -422,6 +423,7 @@ pub use semaphore::{
 pub use shared_branches::{
     library_contents, remove_shared_node, shared_nodes_visible_to, LibraryContents,
 };
+pub use storage_reach::{storage_reach, StorageReach};
 pub use template::{strip_install_state, TemplateStrip};
 pub use trust::{
     accounts_owned_by, acquire_titles_of_editions, claimant_may_run, handoff_routed_job,

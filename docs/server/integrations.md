@@ -261,6 +261,9 @@ Bookclerk asks every deployed metadata provider, in turn, when it:
   during acquire;
 - fills gaps (subjects, description, cover, language) on owned books with
   `bookclerk discover enrich-metadata`, or during `discover recommend`;
+  the record's ids for the work are kept too, and when another book in the
+  library already has one of them, the two become one book with both
+  recordings (see [One book, several recordings](#one-book-several-recordings));
 - reads the biographies and pictures on author and narrator pages
   (`audnexus`, [`wikipedia`](#wikipedia) and [`catalog`](#bookclerk-catalog)).
 
@@ -340,6 +343,27 @@ later.
 > [!NOTE]
 > Hardcover's API terms forbid using its data to train large language
 > models that are published or used commercially.
+
+### One book, several recordings
+
+A translation is a book of its own in the store that sells it, and two
+stores may give one book different titles. When a provider's record for one
+of your books names a work your library already has under another title, the
+two become one book: its page lists both recordings, and the address of the
+one that went away opens it.
+
+The global catalog knows which work a translation was made from when
+Wikidata states it. The catalog plugin passes that on, so the two become one
+book here. Only a few translations are linked that way so far.
+
+Only an id decides this, never a title. Two books stay separate when:
+
+- no author is on both;
+- an Administrator has split them;
+- one person has a shelf, a rating, a review or an open wish on both.
+
+A split puts them back: it moves the recordings you choose to a book of
+their own, and the two are not joined again.
 
 ### Hardcover shelves
 
@@ -479,7 +503,7 @@ What the catalog can still see is your server's IP address, when it
 asked, and which group of books each request was about. It keeps none of
 these; a service that did, and compared many requests, could work out
 some of the books. The plugin sends no titles, no names and nothing about your
-patrons, and it contributes nothing to the catalog.
+patrons.
 
 Signing in takes about a second of processor time, which keeps one
 machine from posing as thousands. The catalog allows 30 requests a
@@ -488,6 +512,33 @@ filling in a large library goes at about seven books a minute.
 Plot summaries and biographies are Wikipedia's, licensed
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), and are
 shown with the article they come from.
+
+### What the plugin contributes
+
+Unless you turn it off, the plugin also sends the catalog the
+[audio fingerprints](media.md#audio-fingerprints) of your audiobooks, so
+that libraries can recognise the same recording under different stores and
+numbers. A fingerprint recognises a recording and can't be played.
+
+- It sends only books your library downloaded from a store, with the
+  edition's ISBN, ASIN or Open Library id, the length of each file and its
+  fingerprint. It never sends uploads, titles, files, names, accounts or
+  the name of the store.
+- It signs what it sends with a key your library makes for this alone. The
+  catalog can tell that two contributions came from the same library, not
+  whose it is, and lookups never use that key.
+- It works in the background once an hour, for five minutes at most, and
+  goes through the library once a day. The first time through a large
+  library takes days.
+
+To look books up without contributing:
+
+```sh
+bookclerk plugins config set catalog contribute false
+```
+
+To become a new contributor, forget the key with
+`bookclerk plugins config unset catalog signing_key` and restart the plugin.
 
 Once the service is open:
 

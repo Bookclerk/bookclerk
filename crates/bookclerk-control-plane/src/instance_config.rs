@@ -10,8 +10,11 @@
 use crate::EntityKind;
 use std::collections::BTreeMap;
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use bookclerk_plugin_abi::{
-    is_valid_setting_key, ExtensibleConfig, SettingsSchema, MAX_TABLE_COLUMNS, MAX_TABLE_ROWS,
+    is_valid_setting_key, ExtensibleConfig, SettingsSchema, GENERATED_SECRET_BYTES,
+    MAX_TABLE_COLUMNS, MAX_TABLE_ROWS,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -23,8 +26,8 @@ use super::documents::{
 use super::instances::{list_plugin_instances_for_key, load_plugin_instance, PluginInstanceId};
 use crate::error::{LibraryError, Result};
 use crate::secrets::{
-    build_sealed_record, get_secret, secret_account_type, secret_kind, unseal_secret,
-    upsert_secret, EncryptedSecretRecord, FORMAT_SEALED_V2,
+    build_sealed_record, delete_secret, get_secret, insert_secret_if_absent, secret_account_type,
+    secret_kind, unseal_secret, upsert_secret, EncryptedSecretRecord, FORMAT_SEALED_V2,
 };
 use crate::store::LibraryStore;
 
@@ -749,9 +752,7 @@ fn prune_body(
         }
     });
     body.secret_refs.retain(|secret_ref| {
-        let keep = schema
-            .get(&secret_ref.key)
-            .is_some_and(|spec| spec.is_secret());
+        let keep = schema.check_secret_key(&secret_ref.key).is_ok();
         if !keep {
             removed.push(secret_ref.key.clone());
         }
@@ -973,7 +974,8 @@ async fn resolve_secrets(
             missing.join(", ")
         )));
     }
-    if refs.is_empty() {
+    let generated: Vec<&str> = schema.generated_secret_keys().collect();
+    if refs.is_empty() && generated.is_empty() {
         return Ok(ExtensibleConfig::default());
     }
     if !grant_secrets {
@@ -983,33 +985,143 @@ async fn resolve_secrets(
     }
     let mut object = serde_json::Map::new();
     for secret_ref in refs {
-        let row = get_secret(
-            store.db(),
-            secret_kind::PLUGIN_INSTANCE,
-            Some(instance.plugin_key.as_str()),
-            secret_account_type::PLUGIN_INSTANCE,
-            Some(instance.id.as_str()),
-            &secret_ref.name,
-        )
-        .await?
-        .ok_or_else(|| {
-            invalid(&format!(
-                "secret ref `{}` has no encrypted_secrets row",
-                secret_ref.name
-            ))
-        })?;
-        let plaintext = unseal_secret(&row).map_err(|_| {
-            invalid(&format!(
-                "secret ref `{}` could not be unsealed; set it again",
-                secret_ref.name
-            ))
-        })?;
-        let text = String::from_utf8(plaintext)
-            .map_err(|_| invalid(&format!("secret ref `{}` is not UTF-8", secret_ref.name)))?;
-        bookclerk_config::register_secret(&text);
+        let row = instance_secret_row(store, instance, &secret_ref.name)
+            .await?
+            .ok_or_else(|| {
+                invalid(&format!(
+                    "secret ref `{}` has no encrypted_secrets row",
+                    secret_ref.name
+                ))
+            })?;
+        let text = open_instance_secret(&row, &secret_ref.name)?;
         object.insert(secret_ref.key.clone(), Value::String(text));
     }
+    for key in generated {
+        let text = generated_secret(store, instance, key).await?;
+        object.insert(key.to_string(), Value::String(text));
+    }
     Ok(ExtensibleConfig::json(&Value::Object(object)))
+}
+
+/// The sealed row of one of `instance`'s secrets.
+///
+/// # Errors
+///
+/// Returns an error when the read fails.
+async fn instance_secret_row(
+    store: &LibraryStore,
+    instance: &super::instances::PluginInstance,
+    name: &str,
+) -> Result<Option<EncryptedSecretRecord>> {
+    get_secret(
+        store.db(),
+        secret_kind::PLUGIN_INSTANCE,
+        Some(instance.plugin_key.as_str()),
+        secret_account_type::PLUGIN_INSTANCE,
+        Some(instance.id.as_str()),
+        name,
+    )
+    .await
+}
+
+/// Unseals a plugin instance's secret and registers it with redaction.
+///
+/// # Errors
+///
+/// Returns an error naming the secret when it does not unseal or is not
+/// UTF-8.
+fn open_instance_secret(row: &EncryptedSecretRecord, name: &str) -> Result<String> {
+    let plaintext = unseal_secret(row).map_err(|_| {
+        invalid(&format!(
+            "secret ref `{name}` could not be unsealed; set it again"
+        ))
+    })?;
+    let text = String::from_utf8(plaintext)
+        .map_err(|_| invalid(&format!("secret ref `{name}` is not UTF-8")))?;
+    bookclerk_config::register_secret(&text);
+    Ok(text)
+}
+
+/// The sealed name of the secret the library makes for `key`: one no
+/// operator's secret has, so a value somebody set for the key while it was an
+/// ordinary secret is never taken for the library's own.
+fn generated_name(key: &str) -> String {
+    format!("generated:{key}")
+}
+
+/// The secret the library makes for `key`
+/// ([`bookclerk_plugin_abi::SettingSpec::generated`]), made and sealed the
+/// first time it is needed.
+///
+/// Two computers may need it first at the same moment. Only one of the two
+/// is stored, and both answer that one, so a plugin never works with a key
+/// that is not kept.
+///
+/// # Errors
+///
+/// Returns an error when the secret cannot be sealed, stored or read, or was
+/// cleared again meanwhile. One that does not unseal is an error too, never
+/// replaced: whoever knows the plugin by it would not know the new one.
+async fn generated_secret(
+    store: &LibraryStore,
+    instance: &super::instances::PluginInstance,
+    key: &str,
+) -> Result<String> {
+    let name = generated_name(key);
+    if let Some(row) = instance_secret_row(store, instance, &name).await? {
+        return open_instance_secret(&row, &name);
+    }
+    let mut random = zeroize::Zeroizing::new([0_u8; GENERATED_SECRET_BYTES]);
+    rand::Rng::fill_bytes(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        random.as_mut_slice(),
+    );
+    let text = zeroize::Zeroizing::new(URL_SAFE_NO_PAD.encode(random.as_slice()));
+    bookclerk_config::register_secret(&text);
+    let record = build_sealed_record(
+        text.as_bytes(),
+        secret_kind::PLUGIN_INSTANCE,
+        &instance.plugin_key,
+        secret_account_type::PLUGIN_INSTANCE,
+        instance.id.as_str(),
+        &name,
+    )?;
+    insert_secret_if_absent(store.db(), &record).await?;
+    let row = instance_secret_row(store, instance, &name)
+        .await?
+        .ok_or_else(|| invalid(&format!("secret `{key}` was cleared; try again")))?;
+    open_instance_secret(&row, &name)
+}
+
+/// Forgets the secret the library made for `key`, so that it makes a new one
+/// when the plugin next starts. A running plugin keeps the old one until
+/// then.
+///
+/// # Errors
+///
+/// Returns an error when `schema` declares no such secret, or the delete
+/// fails.
+pub async fn clear_generated_secret(
+    store: &LibraryStore,
+    instance_id: &PluginInstanceId,
+    plugin_key: &str,
+    schema: &SettingsSchema,
+    key: &str,
+) -> Result<()> {
+    if !schema.generated_secret_keys().any(|made| made == key) {
+        return Err(invalid(&format!(
+            "`{key}` is not a secret the library makes"
+        )));
+    }
+    delete_secret(
+        store.db(),
+        secret_kind::PLUGIN_INSTANCE,
+        Some(plugin_key),
+        secret_account_type::PLUGIN_INSTANCE,
+        Some(instance_id.as_str()),
+        &generated_name(key),
+    )
+    .await
 }
 
 /// Reads the raw row.
@@ -1122,6 +1234,7 @@ mod table_tests {
             columns: Vec::new(),
             network: None,
             default_port: None,
+            generated: false,
         }
     }
 

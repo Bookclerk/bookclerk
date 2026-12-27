@@ -1074,7 +1074,7 @@ Commands:
 
 - [`bookclerk plugins config get`](#bookclerk-plugins-config-get): Show an instance's effective settings: schema defaults under the operator's document. Secrets show as set or unset, never their value
 - [`bookclerk plugins config set`](#bookclerk-plugins-config-set): Set one setting. A `secret` setting takes `--secret` and reads the value from stdin so it never appears on a command line
-- [`bookclerk plugins config unset`](#bookclerk-plugins-config-unset): Unset one setting so the schema default applies, or drop a secret
+- [`bookclerk plugins config unset`](#bookclerk-plugins-config-unset): Unset one setting so the schema default applies, or drop a secret. A secret the library makes is made anew when the plugin next starts
 
 #### `bookclerk plugins config get`
 
@@ -1109,7 +1109,7 @@ Options:
 
 #### `bookclerk plugins config unset`
 
-Unset one setting so the schema default applies, or drop a secret
+Unset one setting so the schema default applies, or drop a secret. A secret the library makes is made anew when the plugin next starts
 
 ```text
 bookclerk plugins config unset [OPTIONS] <INSTANCE> <KEY>
@@ -2591,7 +2591,9 @@ Options:
 
 ### `bookclerk diagnostics upload`
 
-Upload the current diagnostics ring (requires share_reports + collector URL)
+Upload the current diagnostics ring (requires share_reports + collector URL).
+
+Prints the report's ID once the collector accepted it, and fails when the collector refused it or was not reached.
 
 ```text
 bookclerk diagnostics upload [OPTIONS]

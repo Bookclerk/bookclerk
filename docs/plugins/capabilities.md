@@ -278,16 +278,17 @@ hard caps are `120000` and `1000`.
 - Local workerd **can't** Cap'n Proto-emit Cloudflare-style `cpuMs` and
   `subRequests`, so Bookclerk injects the clamped `subrequests` budget
   into `EGRESS_POLICY`.
-- The egress bridge enforces it **per egress invocation**: one plugin
-  `fetch()` plus that call's redirect hops, answering **429** when it is
-  exceeded. That matches Cloudflare's per-invocation subrequest budget,
-  not an isolate-lifetime or module-scope counter.
-- Bookclerk plugins live across many host RPCs. Counting subrequests
-  across several plugin `fetch()` calls inside one RPC would need a
-  Cloudflare-comparable invocation unit, and is deferred.
-- `cpu_ms` is clamped and logged at isolate start. OS-jail CPU enforcement
-  is a follow-up
-  (see [#143](https://github.com/Bookclerk/bookclerk/issues/143)).
+- The egress bridge enforces it for each plugin `fetch()` and the
+  redirects it follows, answering **429** when it is exceeded. The next
+  `fetch()` starts at zero. Cloudflare counts every subrequest of an
+  invocation together; Bookclerk
+  [decided not to](compatibility.md#subrequests-count-per-fetch).
+- `cpu_ms` is clamped and logged when the isolate starts, and nothing
+  stops a plugin that goes over it. The operating system holds a plugin
+  back instead: on Windows, and on Linux where the host may create a
+  cgroup, its jail may use at most `[plugins.jail] cpu_rate_percent` of
+  one CPU core, 80 by default. macOS has no such limit. See
+  [Availability](../internals/guest-jail.md#availability).
 
 ### OAuth sign-in
 
@@ -552,6 +553,7 @@ changes. Neither includes the other.
 | `library.books:read` | Which books are in the library, and when their details change | `edition_linked`, `edition_updated` |
 | `library.downloads:read` | Which books are downloaded or uploaded, and when | `book_queued`, `book_download_started`, `book_acquired`, `book_acquire_failed`, `book_acquire_reset`, `ingest_batch_finished` |
 | `library.holdings:read` | Which books are bought or shared, and when one is lost | `holding_added`, `holding_removed`, `holding_access_ended`, `holding_access_restored` |
+| `library.fingerprints:read` | Which recordings the library has stored, by what they sound like, and the stores they came from | None: a lookup |
 | `activity.wishlist:read` | When the wishlist changes | `wishlist_added`, `wishlist_updated`, `wishlist_removed` |
 | `activity.follows:read` | Which series, authors and narrators are followed | `follow_added`, `follow_updated`, `follow_removed` |
 | `activity.progress:read` | Which books are started, finished or shelved, and how far along they are | `progress_started`, `progress_updated`, `progress_finished`, `progress_synced`, `reading_status_changed` |
@@ -583,7 +585,7 @@ These let a plugin change something:
 
 **Who it is about** is a scope of its own: `activity.wishlist.identity:read`
 adds the patron to `activity.wishlist:read`. Every scope above but
-`library.books`, `patrons`, `discover` and `:write` has one. Without it the host removes names
+`library.books`, `library.fingerprints`, `patrons`, `discover` and `:write` has one. Without it the host removes names
 before the plugin gets the event or the entry it looked up (see
 [Who an event is about](abi.md#who-an-event-is-about)). Turning down a scope
 also turns down its identity.

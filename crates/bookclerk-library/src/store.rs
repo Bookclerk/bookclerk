@@ -8269,6 +8269,7 @@ test_visible_mod! {
     mod pacing;
     mod patron_activity;
     mod patron_activity_lists;
+    mod plugin_fingerprints;
     mod plugin_library;
     mod patron_links;
     mod patron_places;
@@ -8309,6 +8310,7 @@ test_visible_mod! {
     mod wish_events;
     mod work_batch;
     mod work_detail;
+    mod work_join;
     mod work_search;
     mod work_split;
     mod work_tags;

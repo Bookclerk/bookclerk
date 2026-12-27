@@ -312,6 +312,14 @@ MAX_STORE_BOOK_PAGE: int = 48
 MAX_SEARCH_TEXT_BYTES: int = 256
 """Longest `BookSearch.query` or `StoreSearch.query`, in UTF-8 bytes."""
 
+MAX_FINGERPRINT_FILES: int = 2000
+"""Most audio files in one `FingerprintedCopy`. A copy in more files is left
+out of the listing.
+"""
+
+MAX_FINGERPRINT_READ_BYTES: int = 131072
+"""Most bytes one `Library.fingerprint` call answers."""
+
 MAX_DATA_POINTS_PER_INVOCATION: int = 250
 """Most data points one invocation may write across all its
 `MetricsDataset` bindings; later writes answer `limit_exceeded`.
@@ -685,7 +693,10 @@ FEATURE_STORAGE_MOVE_MANY: str = "storage.moveMany"
 """Guest implements `Destination.moveMany` (`storage.moveMany`)."""
 
 FEATURE_STORAGE_DELETE_IF_MATCH: str = "storage.deleteIfMatch"
-"""Guest enforces object identity in the provider delete operation."""
+"""Guest enforces object identity in the provider delete operation. One that
+cannot tell until it asks the instance's service declares it and answers
+`deleteIfMatch` with `unsupported` where the service does not enforce it.
+"""
 
 FEATURE_STORAGE_DELETE_MANY: str = "storage.deleteMany"
 """Guest implements `Destination.deleteMany` (`storage.deleteMany`)."""
@@ -1169,6 +1180,8 @@ __all__ = [
     "DISCOVER_CALLS_PER_MINUTE",
     "MAX_STORE_BOOK_PAGE",
     "MAX_SEARCH_TEXT_BYTES",
+    "MAX_FINGERPRINT_FILES",
+    "MAX_FINGERPRINT_READ_BYTES",
     "MAX_DATA_POINTS_PER_INVOCATION",
     "DATA_POINTS_PER_MINUTE",
     "MAX_DATASET_SERIES",

@@ -14,6 +14,8 @@ use serde::de::{Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::passkey_assertion::PasskeyAssertion;
+
 /// The fresh proof that confirms a branch. `Debug` prints no code.
 #[derive(Clone, PartialEq, Eq, Deserialize, utoipa::ToSchema)]
 #[serde(
@@ -35,9 +37,9 @@ pub enum StepUp {
         /// The challenge id.
         #[schema(example = "6d2f0c1e-8a4b-4f3d-9e7c-5b1a2c3d4e5f")]
         challenge_id: String,
-        /// The browser's `PublicKeyCredential` JSON.
+        /// The browser's `PublicKeyCredential`, read into WebAuthn's own type.
         #[schema(schema_with = credential_schema)]
-        credential: Value,
+        credential: PasskeyAssertion,
     },
 }
 
@@ -123,7 +125,7 @@ pub fn parse_step_up(body: &[u8]) -> serde_json::Result<StepUp> {
 /// # Errors
 ///
 /// Returns the deserializer's error for another shape or a repeated key.
-fn strict_object<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Value, D::Error> {
+pub(crate) fn strict_object<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Value, D::Error> {
     match Strict::deserialize(deserializer)?.0 {
         object @ Value::Object(_) => Ok(object),
         _ => Err(D::Error::custom("expected an object")),
@@ -251,8 +253,9 @@ mod tests {
             }
         );
         assert_eq!(format!("{totp:?}"), "StepUp::Totp", "never the code");
-        let passkey =
-            parse_step_up(br#"{"credential":{"id":"a"},"challenge_id":"c","method":"passkey"}"#);
+        let passkey = parse_step_up(
+            br#"{"credential":{"id":"pQEC","rawId":"pQEC","type":"public-key","response":{"authenticatorData":"AQ","clientDataJSON":"Ag","signature":"Aw"}},"challenge_id":"c","method":"passkey"}"#,
+        );
         assert!(matches!(passkey, Ok(StepUp::Passkey { .. })), "{passkey:?}");
         for refused in [
             r#"{"code":"492817"}"#,
@@ -260,6 +263,8 @@ mod tests {
             r#"{"method":"totp","code":"1","challenge_id":"c"}"#,
             r#"{"method":"totp","method":"passkey","code":"1"}"#,
             r#"{"method":"passkey","challenge_id":"c","credential":{"id":1,"id":2}}"#,
+            r#"{"method":"passkey","challenge_id":"c","credential":{"id":"a"}}"#,
+            r#"{"method":"passkey","challenge_id":"c","credential":null}"#,
             r#"["totp",{"code":"1"}]"#,
         ] {
             assert!(parse_step_up(refused.as_bytes()).is_err(), "{refused}");

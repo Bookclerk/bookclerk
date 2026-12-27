@@ -344,7 +344,8 @@ pub const DESKTOP_RUNTIME_STAGE: &str = "desktop-runtime";
 /// command stays, beside the helpers it needs; each package puts it on the
 /// `PATH` where it can. The license files name the window's own crates too.
 /// On Windows the script that does so
-/// (`packaging/desktop/path.ps1`) goes in too.
+/// (`packaging/desktop/path.ps1`) goes in too, with the icon Windows shows on
+/// the app's notifications (`bookclerk.png`).
 ///
 /// # Arguments
 ///
@@ -372,12 +373,37 @@ pub fn stage_desktop_runtime(root: &Path, version: &str) -> Result<PathBuf> {
     // The platform bundle's notices don't know the window's crates.
     write_license_files(root, &runtime, &Contents::desktop(root)?, version)?;
     if cfg!(target_os = "windows") {
-        let script = root.join("packaging").join("desktop").join("path.ps1");
-        fs::copy(&script, runtime.join("path.ps1"))
-            .with_context(|| format!("copy {}", script.display()))?;
+        stage_windows_files(root, &runtime)?;
     }
     eprintln!("staged desktop runtime -> {}", runtime.display());
     Ok(runtime)
+}
+
+/// Adds what only the Windows installer needs to the staged runtime: the
+/// script that puts `bookclerk` on the `PATH`, and the icon it registers for
+/// the app's notifications (`packaging/desktop/windows-hooks.nsh`).
+///
+/// # Arguments
+///
+/// * `root` - Cargo workspace root directory.
+/// * `runtime` - The staged runtime folder.
+///
+/// # Errors
+///
+/// Returns an error naming the file that could not be copied.
+fn stage_windows_files(root: &Path, runtime: &Path) -> Result<()> {
+    for (source, name) in [
+        ("packaging/desktop/path.ps1", "path.ps1"),
+        (
+            "assets/brand/png/mark/bookclerk-mark-256.png",
+            "bookclerk.png",
+        ),
+    ] {
+        let source = root.join(source);
+        fs::copy(&source, runtime.join(name))
+            .with_context(|| format!("copy {}", source.display()))?;
+    }
+    Ok(())
 }
 
 /// Turns a platform bundle into the runtime folder an installed package
@@ -869,6 +895,26 @@ mod tests {
         for entry in entries {
             assert_eq!(entry["workspace"].as_bool(), Some(true), "{entry}");
         }
+    }
+
+    #[test]
+    fn the_windows_runtime_has_every_file_the_installer_hooks_name() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let runtime = tempfile::tempdir().unwrap();
+        stage_windows_files(&root, runtime.path()).unwrap();
+        let hooks = fs::read_to_string(root.join("packaging/desktop/windows-hooks.nsh")).unwrap();
+        let named: Vec<&str> = hooks
+            .split(r"$INSTDIR\runtime\")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .collect();
+        assert_eq!(named, ["path.ps1", "bookclerk.png"]);
+        for name in named {
+            assert!(fs::metadata(runtime.path().join(name)).unwrap().len() > 0);
+        }
+
+        let missing = stage_windows_files(runtime.path(), runtime.path()).unwrap_err();
+        assert!(missing.to_string().contains("path.ps1"), "{missing}");
     }
 
     #[test]
