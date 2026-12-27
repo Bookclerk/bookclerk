@@ -863,6 +863,15 @@ fn account_user(caller: &UserCaller) -> Result<i64, Response> {
     }
 }
 
+/// The refusal for an account that is disabled or not yet confirmed.
+fn account_not_active() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(ErrorMessage::new("this account is not active")),
+    )
+        .into_response()
+}
+
 /// An Account settings route's 500.
 fn account_failed(route: &str, err: &bookclerk_library::LibraryError) -> Response {
     tracing::error!(error = %err, route, "player password write failed");
@@ -1177,13 +1186,7 @@ pub(crate) async fn post_player_consent(
     let library = state.library_snapshot().await;
     match library.get_user(user_id).await {
         Ok(Some(user)) if user.status == UserStatus::Active => {}
-        Ok(_) => {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(ErrorMessage::new("this account is not active")),
-            )
-                .into_response()
-        }
+        Ok(_) => return account_not_active(),
         Err(err) => return account_failed(ROUTE, &err),
     }
     // The serializer is not `Send`: it is built after the last await.
@@ -1192,7 +1195,7 @@ pub(crate) async fn post_player_consent(
         let code = random_token();
         bookclerk_config::register_secret(code.as_str());
         let expires = chrono::Utc::now() + chrono::Duration::seconds(PLAYER_CODE_TTL_SECS);
-        if let Err(err) = library
+        let stored = library
             .insert_oidc_auth_code(
                 &hash_token(&code),
                 bookclerk_library::OidcAuthCode {
@@ -1204,11 +1207,14 @@ pub(crate) async fn post_player_consent(
                     scope: String::from("player"),
                     session_id: None,
                 },
+                bookclerk_library::OidcCodeClient::BuiltIn,
                 expires,
             )
-            .await
-        {
-            return account_failed(ROUTE, &err);
+            .await;
+        match stored {
+            Ok(true) => {}
+            Ok(false) => return account_not_active(),
+            Err(err) => return account_failed(ROUTE, &err),
         }
         let detail = json!({ "app": consent.app_name }).to_string();
         let _ = library

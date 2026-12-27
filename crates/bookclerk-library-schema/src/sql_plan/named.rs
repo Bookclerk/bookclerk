@@ -1451,10 +1451,12 @@ fn allow_mutate_params(user_id: i64) -> Vec<DbValue> {
 /// Plans cascading deletes for a user, refusing when they are the last active owner.
 pub fn plan_delete_user(user_id: i64) -> AtomicPlan {
     let mut statements = vec![
+        // Also the account itself, before its sessions: storing an approval
+        // takes them in that order.
         sql(
             "UPDATE users SET updated_at = updated_at \
-             WHERE role = 'owner' AND status = 'active'",
-            vec![],
+             WHERE (role = 'owner' AND status = 'active') OR id = ?",
+            vec![j_i64(user_id)],
         ),
         sql(
             &format!(

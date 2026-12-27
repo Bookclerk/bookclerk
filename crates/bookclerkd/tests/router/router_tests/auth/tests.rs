@@ -1943,6 +1943,7 @@ async fn impersonation_keeps_each_persons_apps_and_sessions_apart() {
                         scope: "openid".into(),
                         session_id,
                     },
+                    bookclerk_library::OidcCodeClient::BuiltIn,
                     Utc::now() + chrono::Duration::minutes(5),
                 )
                 .await

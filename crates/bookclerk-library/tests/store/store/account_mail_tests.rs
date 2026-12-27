@@ -797,7 +797,12 @@ async fn a_reset_survives_a_lost_reply_and_a_factor_enrolled_after_the_check_und
             .insert_portal_session("kai-session", identity.id, now + Duration::hours(1))
             .await
             .unwrap();
-        for (tag, person) in [("kai", user), ("other", user + 1)] {
+        let other = store
+            .create_user(UserRole::Member, Some("Other"), None)
+            .await
+            .unwrap()
+            .id;
+        for (tag, person) in [("kai", user), ("other", other)] {
             let later = now + Duration::days(1);
             assert!(super::oidc_grants_tests::approve(store, tag, person, None, later).await);
         }

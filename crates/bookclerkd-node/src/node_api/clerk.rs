@@ -364,7 +364,7 @@ pub async fn post_clerk_consent(
     let code = random_token();
     bookclerk_config::register_secret(code.as_str());
     let expires = chrono::Utc::now() + chrono::Duration::seconds(CLERK_CODE_TTL_SECS);
-    if let Err(err) = library
+    let stored = library
         .insert_oidc_auth_code(
             &hash_token(&code),
             bookclerk_library::OidcAuthCode {
@@ -376,11 +376,18 @@ pub async fn post_clerk_consent(
                 scope: consented_scope(scope, clerk_name, identity_id),
                 session_id: None,
             },
+            bookclerk_library::OidcCodeClient::BuiltIn,
             expires,
         )
-        .await
-    {
-        tracing::warn!(error = %err, "clerk consent could not store its code");
+        .await;
+    if !matches!(stored, Ok(true)) {
+        match stored {
+            Err(err) => {
+                tracing::warn!(error = %err, "clerk consent could not store its code");
+            }
+            // The account was disabled while this request ran.
+            Ok(_) => tracing::info!("clerk consent ended before its code was stored"),
+        }
         return consent_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "try again");
     }
     let detail = json!({

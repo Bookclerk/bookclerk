@@ -765,6 +765,7 @@ async fn token_checks_answer_their_rfc6749_codes() {
                     scope: "openid".into(),
                     session_id: None,
                 },
+                bookclerk_library::OidcCodeClient::BuiltIn,
                 expires,
             )
             .await
@@ -790,6 +791,7 @@ async fn token_checks_answer_their_rfc6749_codes() {
                     scope: "openid".into(),
                     session_id: None,
                 },
+                bookclerk_library::OidcCodeClient::BuiltIn,
                 expires,
             )
             .await

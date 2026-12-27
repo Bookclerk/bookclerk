@@ -1,7 +1,9 @@
 //! Refresh grants and authorization codes of the OpenID provider, under
 //! every database profile.
 
-use bookclerk_library::{LibraryStore, NewOidcRefreshGrant, OidcAuthCode, UserRole, UserStatus};
+use bookclerk_library::{
+    LibraryStore, NewOidcRefreshGrant, OidcAuthCode, OidcCodeClient, UserRole, UserStatus,
+};
 use chrono::{DateTime, Duration, Utc};
 
 use super::event_outbox::guard_tests::wait_for_a_lock_waiter;
@@ -34,10 +36,30 @@ async fn session(store: &LibraryStore, identity: i64, tag: &str) -> i64 {
     store.portal_session_id(&token).await.unwrap().unwrap()
 }
 
-/// Stores the code `<tag>-code`, approved by `user` in `session`; false when
-/// the approval has ended.
+/// Stores the code `<tag>-code`, approved by `user` in `session` for one of
+/// Bookclerk's own clients; false when the approval has ended.
 async fn store_code(
     store: &LibraryStore,
+    tag: &str,
+    user: i64,
+    session: Option<i64>,
+    expires_at: DateTime<Utc>,
+) -> bool {
+    store_code_for(
+        store,
+        OidcCodeClient::BuiltIn,
+        tag,
+        user,
+        session,
+        expires_at,
+    )
+    .await
+}
+
+/// [`store_code`] for the registration `client` of `app`.
+async fn store_code_for(
+    store: &LibraryStore,
+    client: OidcCodeClient,
     tag: &str,
     user: i64,
     session: Option<i64>,
@@ -55,6 +77,7 @@ async fn store_code(
                 scope: "openid".into(),
                 session_id: session,
             },
+            client,
             expires_at,
         )
         .await
@@ -391,6 +414,17 @@ async fn a_session_set_aside_keeps_its_grants_until_it_ends() {
     }
 }
 
+/// Registers the client `app` and returns the row it got.
+async fn register_app(store: &LibraryStore) -> OidcCodeClient {
+    let uris = [String::from("https://app.example/cb")];
+    let scopes = [String::from("openid")];
+    store
+        .insert_oidc_client("app", None, &uris, None, true, &scopes, true, None)
+        .await
+        .unwrap();
+    OidcCodeClient::Registered(store.get_oidc_client("app").await.unwrap().unwrap().id)
+}
+
 #[tokio::test]
 async fn a_client_created_again_inherits_no_grants() {
     for profile in Profile::ALL {
@@ -398,16 +432,24 @@ async fn a_client_created_again_inherits_no_grants() {
         let store = memory(profile).await.into_store();
         let (user, _, _) = signed_in(&store, "Riley").await;
         let later = Utc::now() + Duration::days(1);
-        let uris = [String::from("https://app.example/cb")];
-        let scopes = [String::from("openid")];
-        let create =
-            || store.insert_oidc_client("app", None, &uris, None, true, &scopes, true, None);
-        create().await.unwrap();
-        assert!(approve(&store, "a", user, None, later).await);
+        let first = register_app(&store).await;
+        assert!(store_code_for(&store, first, "a", user, None, later).await);
+        assert!(store_grant(&store, "a", user, None, later).await);
         assert!(store.delete_oidc_client("app").await.unwrap());
         assert!(!store.delete_oidc_client("app").await.unwrap());
-        create().await.unwrap();
+        // An approval that was under way finds no client, nor the next one.
+        assert!(
+            !store_code_for(&store, first, "late", user, None, later).await,
+            "{name}"
+        );
+        let second = register_app(&store).await;
+        assert_ne!(first, second, "{name}");
         assert!(!live(&store, "a").await, "{name}");
+        assert!(
+            !store_code_for(&store, first, "late", user, None, later).await,
+            "{name}"
+        );
+        assert!(store_code_for(&store, second, "new", user, None, later).await);
     }
 }
 
@@ -527,5 +569,103 @@ async fn postgres_disabling_an_account_ends_what_is_being_stored() {
             .set_user_status(user, UserStatus::Active)
             .await
             .unwrap();
+    }
+}
+
+/// What an approval rests on besides its account, for the races below.
+#[derive(Debug, Clone, Copy)]
+enum Basis {
+    /// The browser session it was given in.
+    Session,
+    /// The registration of the client.
+    Client,
+}
+
+impl Basis {
+    /// The table that holds it.
+    fn table(self) -> &'static str {
+        match self {
+            Self::Session => "portal_sessions",
+            Self::Client => "oidc_clients",
+        }
+    }
+
+    /// Ends it as its routes do.
+    async fn end(self, store: &LibraryStore) -> bool {
+        match self {
+            Self::Session => store.delete_portal_session("Riley-session").await,
+            Self::Client => store.delete_oidc_client("app").await,
+        }
+        .unwrap()
+    }
+}
+
+/// PostgreSQL: an approval that runs while its session or its client is
+/// being deleted waits for that, and then stores no code.
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_nothing_is_approved_while_its_session_or_client_ends() {
+    use sea_orm::TransactionTrait as _;
+
+    for basis in [Basis::Session, Basis::Client] {
+        let store = planned_store().await;
+        let (user, _, session) = signed_in(&store, "Riley").await;
+        let client = register_app(&store).await;
+        let later = Utc::now() + Duration::days(1);
+        #[allow(clippy::disallowed_methods)]
+        let ending = store.db().begin().await.unwrap();
+        let table = basis.table();
+        run(&ending, &format!("DELETE FROM {table}")).await;
+        run(&ending, "DELETE FROM oidc_auth_codes").await;
+        let racing = {
+            let store = store.clone();
+            bookclerk_config::task::spawn(async move {
+                store_code_for(&store, client, "late", user, Some(session), later).await
+            })
+        };
+        wait_for_a_lock_waiter(&ending).await;
+        ending.commit().await.unwrap();
+        assert!(!racing.await.unwrap(), "{basis:?}");
+    }
+}
+
+/// PostgreSQL: ending a session or deleting a client waits for an approval
+/// already under way, and then ends the code it stored.
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_ending_a_session_or_client_ends_what_is_being_approved() {
+    use sea_orm::TransactionTrait as _;
+
+    for basis in [Basis::Session, Basis::Client] {
+        let store = planned_store().await;
+        let (user, _, session) = signed_in(&store, "Riley").await;
+        let client = register_app(&store).await;
+        let later = Utc::now() + Duration::days(1);
+        assert!(store_code_for(&store, client, "a", user, Some(session), later).await);
+        #[allow(clippy::disallowed_methods)]
+        let storing = store.db().begin().await.unwrap();
+        // The row the insert holds for this basis, then its write.
+        let table = basis.table();
+        run(&storing, &format!("UPDATE {table} SET id = id")).await;
+        run(
+            &storing,
+            "INSERT INTO oidc_auth_codes (code_hash, client_id, user_id, redirect_uri, \
+             code_challenge, code_challenge_method, scope, session_id, expires_at, created_at) \
+             SELECT 'b-code', client_id, user_id, redirect_uri, code_challenge, \
+             code_challenge_method, scope, session_id, expires_at, created_at \
+             FROM oidc_auth_codes",
+        )
+        .await;
+        let ending = {
+            let store = store.clone();
+            bookclerk_config::task::spawn(async move { basis.end(&store).await })
+        };
+        wait_for_a_lock_waiter(&storing).await;
+        storing.commit().await.unwrap();
+        assert!(ending.await.unwrap(), "{basis:?}");
+        for code in ["a-code", "b-code"] {
+            let left = store.peek_oidc_auth_code(code).await.unwrap();
+            assert!(left.is_none(), "{basis:?}: {code} is left");
+        }
     }
 }

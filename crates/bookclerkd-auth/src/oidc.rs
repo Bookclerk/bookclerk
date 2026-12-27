@@ -25,7 +25,8 @@ use axum::{Form, Json};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use bookclerk_library::{
-    hash_token, NewOidcRefreshGrant, OidcAuthCode, OidcRefreshGrant, OidcRefreshToken,
+    hash_token, NewOidcRefreshGrant, OidcAuthCode, OidcCodeClient, OidcRefreshGrant,
+    OidcRefreshToken,
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use rand::Rng;
@@ -430,6 +431,9 @@ pub async fn issue_code_redirect(
         .get_oidc_client(&q.client_id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        // The code is tied to this registration, so it must be the one that
+        // allows the redirect.
+        .filter(|client| client.enabled && client.redirect_uris.contains(&q.redirect_uri))
         .ok_or(StatusCode::BAD_REQUEST)?;
     let requested = q
         .scope
@@ -453,12 +457,14 @@ pub async fn issue_code_redirect(
                 scope,
                 session_id: Some(session_id),
             },
+            OidcCodeClient::Registered(client.id),
             expires,
         )
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if !stored {
-        // They signed out or were disabled while this request ran.
+        // They signed out or were disabled, or the client was deleted,
+        // while this request ran.
         return Err(StatusCode::UNAUTHORIZED);
     }
     let _ = library

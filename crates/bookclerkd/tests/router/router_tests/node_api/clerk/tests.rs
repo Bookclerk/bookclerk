@@ -246,6 +246,7 @@ async fn another_oauth_clients_code_never_redeems_here() {
                 scope: CLERK_SCOPE.into(),
                 session_id: None,
             },
+            bookclerk_library::OidcCodeClient::BuiltIn,
             chrono::Utc::now() + chrono::Duration::seconds(60),
         )
         .await

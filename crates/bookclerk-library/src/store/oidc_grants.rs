@@ -14,14 +14,19 @@
 //! session is gone. A session that only expires ends nothing: a client keeps
 //! its access for the refresh token's own lifetime.
 //!
-//! A used code keeps its row until it expires, and a grant is stored only
-//! while the row of its code is there. Everything that ends grants deletes
-//! the codes first and then ends the grants, in one transaction. Storing a
-//! grant writes the code's row before it reads it, so the two never overlap:
-//! either the grant is there to be ended, or its code is gone and it is not
-//! stored.
-//! Storing a code does the same with the account's row, which disabling the
-//! account and a new password change before they delete the codes.
+//! An approval must not outlive what it rests on, also when both change at
+//! the same moment. Every write here therefore takes rows in one order, in
+//! one transaction:
+//!
+//! 1. What the approval rests on: the account, its session, the client.
+//! 2. The code.
+//! 3. The grant.
+//!
+//! Storing a code writes the rows of the first step, unchanged, before it
+//! reads them, and storing a grant does so with its code, which keeps its
+//! row after use. Whatever ends an approval writes the row it is about, then
+//! deletes the codes, then ends the grants. So one waits for the other:
+//! either the new row is there to be ended, or it is not stored.
 
 use bookclerk_plugin_abi::{DbValue, TypedDbStatement};
 use chrono::{DateTime, Utc};
@@ -122,12 +127,30 @@ fn end_session_grants(sessions: &str, binds: &[DbValue]) -> [TypedDbStatement; 2
     ]
 }
 
+/// The registration an authorization code is issued to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OidcCodeClient {
+    /// One of Bookclerk's own clients, which have no `oidc_clients` row.
+    BuiltIn,
+    /// The `oidc_clients.id` that was approved. A client deleted and
+    /// registered again has another.
+    Registered(i64),
+}
+
+/// Writes the row `id` of `table` without changing it, by setting `column`
+/// to itself: the row is held until the transaction ends, or waited for.
+fn hold(table: &str, column: &str, id: i64) -> TypedDbStatement {
+    batch::exec(
+        &format!("UPDATE {table} SET {column} = {column} WHERE id = ?"),
+        vec![batch::int(id)],
+    )
+}
+
 /// The condition under which something `user_id` approved in `session` may
-/// be stored: the account is not disabled and the session still exists.
-/// Ending a session deletes its row in the batch that ends its grants, so an
-/// insert that runs later stores nothing.
+/// be stored: the account exists and is not disabled, and the session still
+/// exists.
 fn while_approval_stands(user_id: i64, session: Option<i64>) -> (String, Vec<DbValue>) {
-    let mut guard = "NOT EXISTS (SELECT 1 FROM users WHERE id = ? AND status = ?)".to_owned();
+    let mut guard = "EXISTS (SELECT 1 FROM users WHERE id = ? AND status <> ?)".to_owned();
     let mut binds = vec![
         batch::int(user_id),
         batch::text(UserStatus::Disabled.as_str()),
@@ -153,12 +176,13 @@ impl LibraryStore {
     ///
     /// * `code_hash` - SHA-256 hex digest of the authorization code.
     /// * `code` - What the code grants.
+    /// * `client` - The registration it is issued to.
     /// * `expires_at` - Expiry timestamp.
     ///
     /// # Returns
     ///
-    /// False when the account was disabled or the session it was approved in
-    /// has ended meanwhile; nothing is stored then.
+    /// False when the account was disabled, the session it was approved in
+    /// has ended or the client was deleted meanwhile; nothing is stored then.
     ///
     /// # Errors
     ///
@@ -167,9 +191,10 @@ impl LibraryStore {
         &self,
         code_hash: &str,
         code: OidcAuthCode,
+        client: OidcCodeClient,
         expires_at: DateTime<Utc>,
     ) -> Result<bool> {
-        let (guard, guard_binds) = while_approval_stands(code.user_id, code.session_id);
+        let (mut guard, mut guard_binds) = while_approval_stands(code.user_id, code.session_id);
         let mut binds = vec![
             batch::text(code_hash),
             batch::text(&code.client_id),
@@ -182,30 +207,36 @@ impl LibraryStore {
             batch::text(&expires_at.to_rfc3339()),
             batch::text(&now_str()),
         ];
+        let mut statements = vec![hold("users", "updated_at", code.user_id)];
+        if let Some(session) = code.session_id {
+            statements.push(hold("portal_sessions", "expires_at", session));
+        }
+        match client {
+            OidcCodeClient::BuiltIn => {}
+            OidcCodeClient::Registered(id) => {
+                statements.push(hold("oidc_clients", "enabled", id));
+                guard.push_str(" AND EXISTS (SELECT 1 FROM oidc_clients WHERE id = ?)");
+                guard_binds.push(batch::int(id));
+            }
+        }
         binds.extend(guard_binds);
+        let insert = statements.len();
+        statements.push(batch::exec(
+            &format!(
+                "INSERT INTO oidc_auth_codes (code_hash, client_id, user_id, \
+                 redirect_uri, code_challenge, code_challenge_method, scope, \
+                 session_id, expires_at, created_at) \
+                 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE {guard}"
+            ),
+            binds,
+        ));
         let reply = self
             .execute_host_batch(batch::request(
                 &format!("oidc-code-{}", uuid::Uuid::new_v4()),
-                vec![
-                    // Changes nothing, but holds the account's row until the
-                    // code is stored, or waits for whoever is disabling it.
-                    batch::exec(
-                        "UPDATE users SET updated_at = updated_at WHERE id = ?",
-                        vec![batch::int(code.user_id)],
-                    ),
-                    batch::exec(
-                        &format!(
-                            "INSERT INTO oidc_auth_codes (code_hash, client_id, user_id, \
-                             redirect_uri, code_challenge, code_challenge_method, scope, \
-                             session_id, expires_at, created_at) \
-                             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE {guard}"
-                        ),
-                        binds,
-                    ),
-                ],
+                statements,
             ))
             .await?;
-        Ok(batch::rows_affected(&reply, 1) == 1)
+        Ok(batch::rows_affected(&reply, insert) == 1)
     }
 
     /// Reads an unconsumed, unexpired auth code without consuming it. For a
@@ -292,8 +323,7 @@ impl LibraryStore {
             .execute_host_batch(batch::request(
                 &format!("oidc-grant-{}", uuid::Uuid::new_v4()),
                 vec![
-                    // Changes nothing, but holds the code's row until the
-                    // grant is stored, or waits for whoever is deleting it.
+                    // Holds the code's row, as `hold` does by id.
                     batch::exec(
                         "UPDATE oidc_auth_codes SET consumed_at = consumed_at \
                          WHERE code_hash = ?",
@@ -555,15 +585,15 @@ impl LibraryStore {
     pub async fn delete_oidc_client(&self, client_id: &str) -> Result<bool> {
         let statements = vec![
             batch::exec(
+                "DELETE FROM oidc_clients WHERE client_id = ?",
+                vec![batch::text(client_id)],
+            ),
+            batch::exec(
                 "DELETE FROM oidc_auth_codes WHERE client_id = ?",
                 vec![batch::text(client_id)],
             ),
             batch::exec(
                 "DELETE FROM oidc_refresh_tokens WHERE client_id = ?",
-                vec![batch::text(client_id)],
-            ),
-            batch::exec(
-                "DELETE FROM oidc_clients WHERE client_id = ?",
                 vec![batch::text(client_id)],
             ),
         ];
@@ -573,7 +603,7 @@ impl LibraryStore {
                 statements,
             ))
             .await?;
-        Ok(batch::rows_affected(&reply, 2) > 0)
+        Ok(batch::rows_affected(&reply, 0) > 0)
     }
 
     /// Ends a portal session by id, with the OpenID grants approved in it,
@@ -605,7 +635,11 @@ impl LibraryStore {
     /// approved in them, in one batch; returns how many there were.
     async fn end_portal_sessions(&self, filter: &str, binds: Vec<DbValue>) -> Result<u64> {
         let sessions = format!("SELECT id FROM portal_sessions WHERE {filter}");
-        let mut statements = end_session_grants(&sessions, &binds).to_vec();
+        let mut statements = vec![batch::exec(
+            &format!("UPDATE portal_sessions SET expires_at = expires_at WHERE {filter}"),
+            binds.clone(),
+        )];
+        statements.extend(end_session_grants(&sessions, &binds));
         statements.push(batch::exec(
             &format!("DELETE FROM portal_sessions WHERE {filter}"),
             binds,
@@ -616,7 +650,7 @@ impl LibraryStore {
                 statements,
             ))
             .await?;
-        Ok(batch::rows_affected(&reply, 2))
+        Ok(batch::rows_affected(&reply, 3))
     }
 
     /// Signs a person out everywhere: every portal session of their
@@ -632,6 +666,7 @@ impl LibraryStore {
     /// Returns an error when the operation fails.
     pub async fn delete_portal_sessions_for_user(&self, user_id: i64) -> Result<u64> {
         let statements = vec![
+            hold("users", "updated_at", user_id),
             batch::exec(
                 "DELETE FROM oidc_auth_codes WHERE user_id = ?",
                 vec![batch::int(user_id)],
@@ -653,6 +688,6 @@ impl LibraryStore {
                 statements,
             ))
             .await?;
-        Ok(batch::rows_affected(&reply, 2))
+        Ok(batch::rows_affected(&reply, 3))
     }
 }

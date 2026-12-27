@@ -338,7 +338,7 @@ pub use store::{
         ListeningSettingsEdit, OutsideSession, Run, Sitting, SlotListening, StatsZone,
         LISTENED_DAY_MS, MAX_GOAL_TARGET, MAX_OUTSIDE_SESSION_ID_BYTES, SLOT_SECS,
     },
-    oidc_grants::{NewOidcRefreshGrant, OidcAuthCode, OidcRefreshGrant},
+    oidc_grants::{NewOidcRefreshGrant, OidcAuthCode, OidcCodeClient, OidcRefreshGrant},
     other_language_files,
     overrides::{ConflictCursor, PinOutcome, ResolutionConflict, MAX_CONFLICT_PAGE},
     pacing::{AccountPaceState, DownloadId, DownloadStarter},

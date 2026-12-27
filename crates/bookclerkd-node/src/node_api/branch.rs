@@ -1577,7 +1577,7 @@ pub async fn post_branch_consent(
         )
     };
     let expires = chrono::Utc::now() + chrono::Duration::seconds(BRANCH_CODE_TTL_SECS);
-    if let Err(err) = library
+    let stored = library
         .insert_oidc_auth_code(
             &hash_token(&code),
             bookclerk_library::OidcAuthCode {
@@ -1593,11 +1593,18 @@ pub async fn post_branch_consent(
                 ),
                 session_id: None,
             },
+            bookclerk_library::OidcCodeClient::BuiltIn,
             expires,
         )
-        .await
-    {
-        tracing::warn!(error = %err, "branch consent could not store its code");
+        .await;
+    if !matches!(stored, Ok(true)) {
+        match stored {
+            Err(err) => {
+                tracing::warn!(error = %err, "branch consent could not store its code");
+            }
+            // The account was disabled while this request ran.
+            Ok(_) => tracing::info!("branch consent ended before its code was stored"),
+        }
         // Nobody was given the code, so nothing was approved even if the
         // write went through: the same second factor may try again.
         if let Some(time_step) = code_step {
