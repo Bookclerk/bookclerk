@@ -1123,7 +1123,9 @@ commit runs the library's own acquire on them.
    from byte 0. A file small enough to send whole starts again.
 
    Once a request fails, the host waits up to 5 minutes for the owner to
-   answer again before it gives the file up, unless its job's lease runs out first. An owner
+   answer again before it gives the file up, unless its job's lease runs out first. A
+   request already under way at that point may still run into its own 5-minute
+   answer timeout, so giving up can take up to about 10 minutes. An owner
    that is away for longer than the lease (`jobs.lease_seconds`, 60
    seconds by default) loses the offer, and the title is offered again from its start.
 2. **Commit.** The host sends `POST /api/node/v1/uploads/{upload_id}/commit`,
