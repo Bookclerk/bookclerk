@@ -1,4 +1,4 @@
-"""Saves a teacher's vectors: encode.py <tag> <model> <quant> <instr> <train|val> <rows> [char budget]
+"""Saves a teacher's vectors: encode.py <tag> <model> <quant> <instr> <train|val> <rows> [char budget] [tuned weights]
 
 Rows follow <split>.jsonl, whose order is already random, so the first N rows are a fair sample of any
 size. Writes vec/t-<tag>-<split>.npy (fp16) in blocks and the rows done to a .done file, so it can be stopped at any time."""
@@ -13,7 +13,9 @@ with open(f"data/{split}.jsonl") as f:
         if len(T) == N: break
 N = len(T); path = f"vec/t-{tag}-{split}.npy"; dp = path + ".done"; done = int(open(dp).read()) if os.path.exists(dp) else 0
 if done >= N: print("nothing to do"); sys.exit()
-guard(); m = load_gpu(name, quant, REV); dim = m.get_embedding_dimension(); BL = 4096
+guard(); m = load_gpu(name, quant, REV); dim = m.get_embedding_dimension()
+if len(sys.argv) > 8: m[0].auto_model.load_state_dict(torch.load(sys.argv[8], map_location="cuda"))  # a tuned teacher
+BL = 4096
 if os.path.exists(path):
     old = np.load(path, mmap_mode="r")
     if len(old) < N:  # a longer run: grow the file, keep what is there
