@@ -311,6 +311,22 @@ describe("paced", () => {
     expect(refresh).toHaveBeenCalledTimes(3);
   });
 
+  it("keeps a waiting refresh when the watch is replaced", async () => {
+    const { client, last } = harness();
+    // Another panel keeps the shared socket open, so no new hello comes.
+    client.subscribe(["notifications"], () => {});
+    const refresh = takes(1_000);
+    const { ask } = paced(refresh);
+    const stop = watchLive(client, ["accounts"], ask, { pollMs: 0, openPollMs: 5_000 });
+    last().hello(["accounts"]);
+    last().changed(["accounts"]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    stop();
+    watchLive(client, ["accounts"], ask, { pollMs: 0 });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
   it("drops a waiting refresh when stopped", async () => {
     const refresh = takes(1_000);
     const { ask, stop } = paced(refresh);

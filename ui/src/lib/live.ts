@@ -360,8 +360,7 @@ export function paced(refresh: () => void | Promise<void>): { ask: () => void; s
 
 /**
  * Calls `refresh` when one of `topics` changes, and polls on a timer
- * while the socket is down (and, with `openPollMs`, while it is up). A slow
- * server is asked less often ({@link paced}).
+ * while the socket is down (and, with `openPollMs`, while it is up).
  *
  * @param client - The live client.
  * @param topics - Topics that should trigger a refresh.
@@ -372,10 +371,9 @@ export function paced(refresh: () => void | Promise<void>): { ask: () => void; s
 export function watchLive(
   client: LiveClient,
   topics: readonly LiveTopic[],
-  refresh: () => void | Promise<void>,
+  refresh: () => void,
   options: LiveRefreshOptions,
 ): () => void {
-  const pace = paced(refresh);
   let timer: ReturnType<typeof setInterval> | null = null;
   let every: number | undefined;
   const schedule = (state: LiveState) => {
@@ -386,22 +384,22 @@ export function watchLive(
     if (timer) clearInterval(timer);
     timer = null;
     every = ms;
-    if (ms && ms > 0) timer = setInterval(pace.ask, ms);
+    if (ms && ms > 0) timer = setInterval(refresh, ms);
   };
   const stopState = client.onState(schedule);
-  const unsubscribe = client.subscribe(topics, pace.ask);
+  const unsubscribe = client.subscribe(topics, () => refresh());
   schedule(client.state);
   return () => {
     stopState();
     unsubscribe();
-    pace.stop();
     if (timer) clearInterval(timer);
   };
 }
 
 /**
  * React binding of {@link watchLive} on the shared client. `refresh` may
- * change between renders without reconnecting.
+ * change between renders without reconnecting. A slow server is asked less
+ * often ({@link paced}).
  *
  * @param topics - Topics that should trigger a refresh.
  * @param refresh - Re-reads the panel's routes.
@@ -426,12 +424,21 @@ export function useLiveRefresh(
   const state = useSyncExternalStore(subscribeState, () => (enabled ? liveClient().state : "idle"));
   const key = [...topics].sort().join(",");
   const { pollMs, openPollMs } = options;
+  // One pace for as long as the panel is shown. An answer can change the
+  // intervals or disable the watch below; a change that arrived while it was
+  // on its way must still be read.
+  const pace = useRef<ReturnType<typeof paced> | null>(null);
+  useEffect(() => {
+    const own = paced(() => latest.current());
+    pace.current = own;
+    return own.stop;
+  }, []);
   useEffect(() => {
     if (!enabled) return;
     return watchLive(
       liveClient(),
       key.split(",").filter(Boolean) as LiveTopic[],
-      () => latest.current(),
+      () => pace.current?.ask(),
       { pollMs, openPollMs },
     );
   }, [enabled, key, pollMs, openPollMs]);
