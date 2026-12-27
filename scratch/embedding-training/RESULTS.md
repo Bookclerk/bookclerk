@@ -891,3 +891,25 @@ form here. All 542:
 On the 109, German: stock 78.9, 45.9, 50.5; checkpoint 85.3, 54.1, 54.1. Names
 carry the words across, but words alone fall from 50.6 to 46.8 with the series given.
 Languages in another script were not tested, and would leave only the number.
+
+## Reader test (for information, not part of the bar)
+
+Do books that the same readers like sit close together? `reader-test/`, on
+goodbooks-10k (CC BY-SA 4.0, derived from Goodreads), used only for measuring: it is in
+its own folder, and in no training set, teacher cache, snapshot or bucket.
+7,755 books with an Open Library description of at least 80 characters; text: title,
+a line break, the description without markup cut at 1,600 characters, no
+instruction. Share of a reader's hidden liked books in the first 20, mean of three
+seeds (`embed_pt.py`, then `head3.py <seed> <npz>`; the checkpoint unrounded).
+
+| | known books | authors new to the reader | books with no taste data |
+| --- | --- | --- | --- |
+| popularity | 0.104 | 0.108 | 0.191 |
+| stock, mean of liked | 0.103 | 0.033 | 0.092 |
+| checkpoint, mean of liked | 0.086 | 0.032 | 0.107 |
+| stock, 5 nearest liked | 0.179 | 0.032 | 0.081 |
+| checkpoint, 5 nearest liked | 0.165 | 0.031 | 0.082 |
+
+The checkpoint is a little worse on known books in all three seeds and level on
+authors new to the reader, where both are far below plain popularity. Neither
+model carries taste by itself.
