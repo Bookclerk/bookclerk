@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::{Expr, ExprTrait as _};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
+use super::entity_pages::held_recordings;
 use super::library_index::{held_works_in_scope, WorkFacet, WorkScope};
 use super::library_model::find_chunked_paged;
 use super::playback::PlaybackMs;
@@ -295,8 +296,10 @@ impl LibraryStore {
         )
     }
 
-    /// The series the library holds some entries of but not all, those
-    /// that lack fewest first.
+    /// The series the library may hold some books of but not all, those that
+    /// lack fewest entries first: it holds only some of the entries, or all
+    /// of them in more than one kind of recording, so that no one kind need
+    /// be whole.
     ///
     /// Entries are not books: two of them can be one book
     /// ([`super::SeriesBooks::count`]), so a series here may prove complete.
@@ -340,15 +343,63 @@ impl LibraryStore {
             .into_iter()
             .map(|row| (row.key, row.entries))
             .collect();
+        let mixed: BTreeSet<String> = self
+            .series_held_in_several_kinds()
+            .await?
+            .into_iter()
+            .collect();
         let mut begun: Vec<(i64, i64, String)> = held
             .into_iter()
             .filter_map(|row| {
                 let known = *known.get(&row.key)?;
-                (row.entries < known).then_some((known - row.entries, -row.entries, row.key))
+                // One held in several kinds may lack a book in each of them.
+                let lacks =
+                    std::cmp::max(known - row.entries, i64::from(mixed.contains(&row.key)));
+                (lacks > 0).then_some((lacks, -row.entries, row.key))
             })
             .collect();
         begun.sort();
         Ok(begun.into_iter().map(|(_, _, id)| id).collect())
+    }
+
+    /// The series whose held recordings are not all of one kind, length and
+    /// language, the parts of a [`super::RecordingTrack`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    async fn series_held_in_several_kinds(&self) -> Result<Vec<String>> {
+        use expressions::Column as X;
+        use series_entries::Column as S;
+        let column = |column: X| Expr::col((expressions::Entity, column));
+        let abridged =
+            || Expr::expr(Expr::case(column(X::Abridgement).eq("abridged"), 1).finally(0));
+        let differs = Condition::any()
+            .add(column(X::Kind).min().ne(column(X::Kind).max()))
+            .add(column(X::Language).min().ne(column(X::Language).max()))
+            .add(abridged().min().ne(abridged().max()));
+        Ok(self
+            .read_by_key::<_, EntryCount>(
+                series_entries::Entity::find()
+                    .select_only()
+                    .column_as(S::SeriesId, "key")
+                    .column_as(S::WorkId.count(), "entries")
+                    .join(
+                        sea_orm::JoinType::InnerJoin,
+                        series_entries::Entity::belongs_to(expressions::Entity)
+                            .from(S::WorkId)
+                            .to(X::WorkId)
+                            .into(),
+                    )
+                    .filter(X::Id.in_subquery(held_recordings()))
+                    .group_by(S::SeriesId)
+                    .having(differs),
+                S::SeriesId,
+            )
+            .await?
+            .into_iter()
+            .map(|row| row.key)
+            .collect())
     }
 
     /// The sessions patrons are listening in now, the latest of each.

@@ -2,7 +2,9 @@
 //! under every database profile.
 
 use chrono::{DateTime, TimeDelta, Utc};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
+use crate::entities::{expressions, series, series_entries};
 use crate::models::UserRole;
 use crate::store::{LibraryStore, UserBookFields};
 use crate::test_support::{sqlite::memory, Profile};
@@ -221,6 +223,31 @@ async fn begun_series_come_nearest_to_complete_first_under_every_profile() {
                 .collect()
         };
         assert_eq!(names, ["Near", "Far"], "{name}");
+        // One of the pair is held only as a dramatisation: neither kind of
+        // recording need be whole, so its books are counted.
+        let whole = series::Entity::find()
+            .filter(series::Column::Name.eq("Whole"))
+            .one(store.db())
+            .await
+            .unwrap()
+            .unwrap();
+        let of_it = series_entries::Entity::find()
+            .filter(series_entries::Column::SeriesId.eq(whole.id.as_str()))
+            .one(store.db())
+            .await
+            .unwrap()
+            .unwrap();
+        expressions::Entity::update_many()
+            .col_expr(expressions::Column::Kind, "dramatisation".into())
+            .filter(expressions::Column::WorkId.eq(of_it.work_id))
+            .exec(store.db())
+            .await
+            .unwrap();
+        assert_eq!(
+            store.series_begun(None).await.unwrap(),
+            [whole.id],
+            "{name}"
+        );
     }
 }
 
