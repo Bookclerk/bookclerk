@@ -197,6 +197,40 @@ class WaitingTest(unittest.TestCase):
         mp.forget_changed(state, mutants, {"a.rs": [(20, 25)], "b.rs": [(1, 99)]})
         self.assertEqual(state.waiting["a.rs"].done, ["f"])
 
+    def test_same_named_functions_never_pass_on_their_result(self) -> None:
+        first = '{"start": {"line": %d, "column": 1}, "end": {"line": %d}}'
+
+        def listed(*starts: int) -> list[mp.Mutant]:
+            """Returns the mutants of one `f` starting at each line."""
+            return mp.parse_mutants(
+                json.dumps(
+                    [
+                        {
+                            "name": f"a.rs:{at + 1}:5: replace f with ()",
+                            "package": "a",
+                            "file": "a.rs",
+                            "function": {"function_name": "f", "span": json.loads(first % (at, at + 4))},
+                            "span": json.loads(first % (at + 1, at + 1)),
+                        }
+                        for at in starts
+                    ]
+                )
+            )
+
+        def left(before: list[mp.Mutant], after: list[mp.Mutant], lines: list[tuple[int, int]]) -> int:
+            """Counts the functions that wait once the first of `before` was tested."""
+            state = mp.State(C, {"a.rs": mp.Waiting(A, [before[0].function])})
+            mp.forget_changed(state, after, {"a.rs": lines})
+            return len([m for m in after if m.function not in state.waiting["a.rs"].done])
+
+        two = listed(10, 20)
+        self.assertEqual(left(two, two, []), 1)
+        # The tested one is removed: the other still waits.
+        self.assertEqual(left(two, listed(13), [(9, 10)]), 1)
+        # Another is added, or the tested one moves behind the other.
+        self.assertEqual(left(two, listed(10, 20, 30), [(30, 34)]), 3)
+        self.assertEqual(left(two, two, [(20, 24)]), 2)
+
     def test_widening_is_bounded_and_stable(self) -> None:
         mutants = package_mutants("a", 20) + [mutant("b", "b.rs", "only", 1)]
         bases = {"crates/a/src/lib.rs": A, "b.rs": A}
@@ -370,7 +404,7 @@ class ListingTest(unittest.TestCase):
             self.entry("a.rs:37:9: replace * with +", 37, 37, None),
         ]
         found = {m.name: m.function for m in mp.parse_mutants(json.dumps(listing))}
-        self.assertEqual([found[e["name"]] for e in listing], ["f#2", "f", "f", "replace * with +", "replace * with /", "replace * with +#2"])
+        self.assertEqual([found[e["name"]] for e in listing], ["f#2/2", "f#1/2", "f#1/2", "replace * with +#1/2", "replace * with /", "replace * with +#2/2"])
         self.assertEqual(mp.parse_mutants(""), [])
 
 

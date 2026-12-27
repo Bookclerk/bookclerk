@@ -121,6 +121,9 @@ DAY = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 #: A hunk header of a ``git diff -U0``: the new side's first line and count.
 HUNK = re.compile(r"^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,([0-9]+))? @@")
 
+#: The number ``parse_mutants`` puts after one of several same-named pieces.
+SAME_NAMED = re.compile(r"#[0-9]+/[0-9]+$")
+
 
 @dataclass
 class Waiting:
@@ -241,8 +244,9 @@ class Mutant:
     #: The file it changes.
     path: str
     #: What it is part of: the function's name, or what it replaces when it is
-    #: outside any function. A second one of the same name in the file (a
-    #: ``cfg`` variant, say) ends in ``#2``, and so on.
+    #: outside any function. When a file holds two of the same name (``cfg``
+    #: variants, say), they end in ``#1/2`` and ``#2/2``: with the count in
+    #: it, a name never passes to another piece when one is added or removed.
     function: str
     #: The function's first and last line, or the mutant's own outside one.
     lines: tuple[int, int]
@@ -273,8 +277,9 @@ def parse_mutants(text: str) -> list[Mutant]:
         found[entry["name"]] = (entry["package"], entry["file"], unit, place)
     mutants = []
     for name, (package, path, unit, place) in found.items():
-        nth = sorted(places[path, unit]).index(place)
-        mutants.append(Mutant(name, package, path, f"{unit}#{nth + 1}" if nth else unit, (place[0], place[2])))
+        same = sorted(places[path, unit])
+        piece = f"{unit}#{same.index(place) + 1}/{len(same)}" if len(same) > 1 else unit
+        mutants.append(Mutant(name, package, path, piece, (place[0], place[2])))
     return mutants
 
 
@@ -327,6 +332,9 @@ def carry(state: State, base: str, head: str, changed: Iterable[str], tracked: s
 def forget_changed(state: State, mutants: Iterable[Mutant], lines: dict[str, list[tuple[int, int]]]) -> None:
     """Make tested functions wait again when they changed since.
 
+    Of several with the same name, a change to one makes all of them wait:
+    moving one can swap their numbers.
+
     Args:
         state: The state, updated in place.
         mutants: The waiting files' mutants, for the functions' lines.
@@ -334,12 +342,12 @@ def forget_changed(state: State, mutants: Iterable[Mutant], lines: dict[str, lis
             (``changed_lines``).
     """
     touched = {
-        (m.path, m.function)
+        (m.path, SAME_NAMED.sub("", m.function))
         for m in mutants
         if any(start <= m.lines[1] and m.lines[0] <= end for start, end in lines.get(m.path, []))
     }
     for path, waiting in state.waiting.items():
-        waiting.done = [name for name in waiting.done if (path, name) not in touched]
+        waiting.done = [name for name in waiting.done if (path, SAME_NAMED.sub("", name)) not in touched]
 
 
 def widen(mutants: list[Mutant], bases: dict[str, str]) -> list[Mutant]:
