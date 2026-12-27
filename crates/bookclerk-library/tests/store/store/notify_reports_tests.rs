@@ -370,6 +370,86 @@ async fn a_report_about_the_whole_message_settles_who_got_no_answer_under_every_
 }
 
 #[tokio::test]
+async fn a_whole_message_report_settles_only_whom_its_attempt_was_for_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        // The second attempt's id: its own, or the first one's again.
+        for (second, settles) in [("split-2", true), ("split-1", false)] {
+            let fx = Fixture::channel(profile).await;
+            let id = fx.deliver().await;
+            fx.sent(
+                &id,
+                &split(&[
+                    ("a", NotifySendState::Accepted),
+                    ("b", NotifySendState::Deferred),
+                ]),
+            )
+            .await;
+            let again = SentMessage {
+                provider_id: Some(second.into()),
+                ..split(&[("b", NotifySendState::Ambiguous)])
+            };
+            fx.sent(&id, &again).await;
+            let waiting = || async {
+                let work = fx.store.notify_send_work(&id).await.unwrap().unwrap();
+                work.remaining == Remaining::Only(vec!["b".into()])
+            };
+
+            // The first attempt was not for `b`.
+            let told = report("e-1", "split-1", NotifyReportKind::Delayed);
+            assert_eq!(
+                fx.report(INSTANCE, &told).await,
+                ReportEffect::Recorded,
+                "{name}"
+            );
+            assert!(waiting().await, "{name} {second}");
+            let told = report("e-2", second, NotifyReportKind::Delivered);
+            assert_eq!(
+                fx.report(INSTANCE, &told).await,
+                ReportEffect::Recorded,
+                "{name}"
+            );
+            assert_eq!(waiting().await, !settles, "{name} {second}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_report_on_one_partial_attempt_keeps_the_rest_waiting_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let fx = Fixture::channel(profile).await;
+        let id = fx.deliver().await;
+        // The first attempt told no recipients apart; the second did.
+        fx.sent(&id, &whole(WholeState::Ambiguous, "w-1")).await;
+        fx.sent(
+            &id,
+            &split(&[
+                ("a", NotifySendState::Accepted),
+                ("b", NotifySendState::Deferred),
+            ]),
+        )
+        .await;
+        fx.report(
+            INSTANCE,
+            &report("e-1", "split-1", NotifyReportKind::Delivered),
+        )
+        .await;
+        assert_eq!(fx.record(&id).await.state, DeliveryState::Pending, "{name}");
+        // The first attempt was for everyone, so nobody is left.
+        fx.report(INSTANCE, &report("e-2", "w-1", NotifyReportKind::Delivered))
+            .await;
+        fx.report(INSTANCE, &report("e-3", "w-1", NotifyReportKind::Bounced))
+            .await;
+        assert_eq!(
+            fx.record(&id).await.state,
+            DeliveryState::Accepted,
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_report_that_lands_while_a_send_is_recorded_is_kept_under_every_profile() {
     for profile in Profile::ALL {
         let name = profile.name();

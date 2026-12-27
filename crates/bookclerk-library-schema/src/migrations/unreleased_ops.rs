@@ -3337,8 +3337,10 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_notify_report_events_created ON notify_report_events(created_at)",
     ),
-    // Every id a service or its notifier gave a message: each attempt may
-    // get its own, and a report may be about any of them. `owner_id` is a
+    // Every id a service or its notifier gave a message, by attempt: each may
+    // get its own, and a report may be about any of them. `recipients` is a
+    // JSON list of the keys the attempt handed the message over for, NULL
+    // when it was for everyone. `owner_id` is a
     // `notify_deliveries` or `account_mail` id; a row left behind by a
     // deleted owner matches nothing until it is pruned.
     MigrationOp::Schema(
@@ -3346,8 +3348,10 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         plugin_instance_id TEXT NOT NULL,
         sent_id TEXT NOT NULL,
         owner_id TEXT NOT NULL,
+        attempt INTEGER NOT NULL,
+        recipients TEXT,
         created_at TEXT NOT NULL,
-        PRIMARY KEY (plugin_instance_id, sent_id, owner_id)
+        PRIMARY KEY (plugin_instance_id, sent_id, owner_id, attempt)
     )",
     ),
     MigrationOp::Schema(

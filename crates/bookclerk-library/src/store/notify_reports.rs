@@ -12,7 +12,7 @@
 //! raises what is known (`outranked_by`), so repeats and reports out of
 //! order change nothing whichever node handles them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bookclerk_plugin_abi::notifications::{sanitize_reason, SentMessage, SentResult, WholeState};
 use bookclerk_plugin_abi::{
@@ -44,6 +44,10 @@ pub(super) const NO_ANSWER: &str =
 /// Most deliveries one report's message id is looked for among. An id names
 /// one message; more matches are only read to tell that it does not.
 const MAX_CANDIDATES: u64 = 8;
+
+/// Most [`notify_sent_ids`] rows read for them: a notifier may give all ten
+/// attempts of a message one id.
+const MAX_CANDIDATE_IDS: u64 = 10 * MAX_CANDIDATES;
 
 /// A stored report from its columns; `None` when there is none.
 ///
@@ -123,18 +127,65 @@ pub(super) fn remaining(
     })
 }
 
-/// The writes that keep the ids `sent` gave the message `owner` stands for,
+/// One send of a message, as its ids are kept.
+pub(super) struct Attempt<'a> {
+    /// The `notify_deliveries` or `account_mail` id.
+    pub(super) owner: &'a str,
+    /// Which attempt it was, from 1.
+    pub(super) number: i64,
+    /// JSON list of the recipient keys the message was handed over for;
+    /// `None` when it was for everyone.
+    pub(super) recipients: Option<String>,
+}
+
+/// The recipients `results` say the message was handed over for, as
+/// [`Attempt::recipients`] keeps them: not the ones put off or refused.
+fn handed_over(results: &[NotifyRecipientResult]) -> String {
+    let keys: Vec<&str> = results
+        .iter()
+        .filter(|result| match result.state {
+            NotifySendState::Accepted | NotifySendState::Delivered | NotifySendState::Ambiguous => {
+                true
+            }
+            NotifySendState::Deferred | NotifySendState::Rejected => false,
+        })
+        .map(|result| result.recipient.as_str())
+        .collect();
+    serde_json::Value::from(keys).to_string()
+}
+
+/// The recipients a report on `rows`, the attempts that share one id, is
+/// surely about: the ones every attempt was for. `None` is everyone.
+///
+/// # Errors
+///
+/// [`LibraryError::Invalid`] when a stored list doesn't read.
+fn covered<'a>(
+    rows: impl Iterator<Item = &'a notify_sent_ids::Model>,
+) -> Result<Option<BTreeSet<String>>> {
+    let mut all: Option<BTreeSet<String>> = None;
+    for stored in rows.filter_map(|row| row.recipients.as_deref()) {
+        let keys: BTreeSet<String> = serde_json::from_str(stored)
+            .map_err(|err| LibraryError::Invalid(format!("stored recipients: {err}")))?;
+        all = Some(match all {
+            Some(before) => before.intersection(&keys).cloned().collect(),
+            None => keys,
+        });
+    }
+    Ok(all)
+}
+
+/// The writes that keep the ids `sent` gave the message of `attempt`,
 /// so a report about any attempt finds it: the service's own and the
 /// notifier's, which may both differ from one attempt to the next.
 ///
 /// # Arguments
 ///
 /// * `instance` - The notifier instance that sent it.
-/// * `owner` - The `notify_deliveries` or `account_mail` id.
 /// * `fence` - The send job's claim.
 pub(super) fn sent_id_writes(
     instance: &str,
-    owner: &str,
+    attempt: &Attempt<'_>,
     sent: &SentMessage,
     now: &str,
     fence: Option<&JobFence>,
@@ -145,12 +196,14 @@ pub(super) fn sent_id_writes(
         .map(|id| {
             fenced(
                 "INSERT OR IGNORE INTO notify_sent_ids \
-                 (plugin_instance_id, sent_id, owner_id, created_at) \
-                 SELECT ?, ?, ?, ? WHERE 1 = 1",
+                 (plugin_instance_id, sent_id, owner_id, attempt, recipients, created_at) \
+                 SELECT ?, ?, ?, ?, ?, ? WHERE 1 = 1",
                 vec![
                     batch::text(instance),
                     batch::text(id),
-                    batch::text(owner),
+                    batch::text(attempt.owner),
+                    batch::int(attempt.number),
+                    batch::text_opt(attempt.recipients.as_deref()),
                     batch::text(now),
                 ],
                 fence,
@@ -415,6 +468,8 @@ enum Subject {
         /// The recipient's key, when the delivery tells recipients apart
         /// and the report names one.
         recipient: Option<String>,
+        /// Whom the reported attempt was for; `None` is everyone.
+        covers: Option<BTreeSet<String>>,
     },
     /// An account-mail message.
     AccountMail {
@@ -527,12 +582,23 @@ impl LibraryStore {
             return Ok(None);
         };
         let now = super::now_str();
-        let ids = sent.map_or_else(Vec::new, |sent| {
-            sent_id_writes(&row.plugin_instance_id, delivery_id, sent, &now, fence)
-        });
+        let ids = |recipients: Option<String>| {
+            let attempt = Attempt {
+                owner: delivery_id,
+                number: row.attempts + 1,
+                recipients,
+            };
+            sent.map_or_else(Vec::new, |sent| {
+                sent_id_writes(&row.plugin_instance_id, &attempt, sent, &now, fence)
+            })
+        };
         if row.state != DeliveryState::Pending.as_str() {
             // A report settled it while this attempt was under way. The
             // attempt still reached the service, which may report on it.
+            let ids = ids(match sent.map(|sent| &sent.result) {
+                Some(SentResult::Recipients(results)) => Some(handed_over(results)),
+                Some(SentResult::Whole(_)) | None => None,
+            });
             if !ids.is_empty() {
                 self.execute_host_batch(batch::request(
                     &format!("notify-sent-ids-{delivery_id}-{}", uuid::Uuid::new_v4()),
@@ -587,7 +653,8 @@ impl LibraryStore {
                 },
             );
         }
-        let mut statements = ids;
+        let everyone = known.is_empty() && results.is_empty();
+        let mut statements = ids((!everyone).then(|| handed_over(&results)));
         for result in &results {
             let old = merged.get(&result.recipient);
             let answers = old.map_or(0, |o| o.answers);
@@ -838,7 +905,11 @@ impl LibraryStore {
             batch::exec(&format!("{sql} AND {first}"), parameters)
         };
         match &subject {
-            Subject::Delivery { row, recipient } => {
+            Subject::Delivery {
+                row,
+                recipient,
+                covers,
+            } => {
                 match recipient {
                     Some(key) => {
                         statements.push(said(
@@ -865,16 +936,40 @@ impl LibraryStore {
                         ));
                         // The service had it after all, so nobody it gave
                         // no answer about is sent it again. Recipients it
-                        // put off stay waiting: this says nothing of them.
+                        // put off, or that another attempt was for, stay
+                        // waiting: this says nothing of them.
+                        let mut whom = vec![batch::text(&row.id)];
+                        let (only, ended) = match covers {
+                            None => (
+                                String::new(),
+                                "(state = 'ambiguous' OR \
+                                 (state = 'pending' AND ambiguous_attempts > 0))",
+                            ),
+                            Some(keys) if keys.is_empty() => (" AND 1 = 0".into(), "1 = 0"),
+                            Some(keys) => {
+                                whom.extend(keys.iter().map(|key| batch::text(key)));
+                                let marks = vec!["?"; keys.len()].join(", ");
+                                (
+                                    format!(" AND recipient IN ({marks})"),
+                                    "state = 'ambiguous' AND EXISTS (SELECT 1 FROM \
+                                     notify_delivery_recipients WHERE delivery_id = \
+                                     notify_deliveries.id AND \
+                                     notify_delivery_recipients.state = 'accepted')",
+                                )
+                            }
+                        };
                         statements.push(gated(
-                            "UPDATE notify_delivery_recipients SET state = 'accepted' \
-                             WHERE delivery_id = ? AND state = 'ambiguous'",
-                            vec![batch::text(&row.id)],
+                            &format!(
+                                "UPDATE notify_delivery_recipients SET state = 'accepted' \
+                                 WHERE delivery_id = ?{only} AND state = 'ambiguous'"
+                            ),
+                            whom,
                         ));
                         statements.push(gated(
-                            "UPDATE notify_deliveries SET state = 'accepted', reason = NULL, \
-                             updated_at = ? WHERE id = ? AND (state = 'ambiguous' OR \
-                             (state = 'pending' AND ambiguous_attempts > 0))",
+                            &format!(
+                                "UPDATE notify_deliveries SET state = 'accepted', \
+                                 reason = NULL, updated_at = ? WHERE id = ? AND {ended}"
+                            ),
                             vec![batch::text(&written), batch::text(&row.id)],
                         ));
                     }
@@ -930,18 +1025,16 @@ impl LibraryStore {
     ) -> Result<Option<Subject>> {
         let message = report.message.as_str();
         let key = report.recipient.as_deref().filter(|key| !key.is_empty());
-        let owners: Vec<String> = notify_sent_ids::Entity::find()
+        let named = notify_sent_ids::Entity::find()
             .filter(notify_sent_ids::Column::PluginInstanceId.eq(instance_id))
             .filter(notify_sent_ids::Column::SentId.eq(message))
             .order_by_desc(notify_sent_ids::Column::CreatedAt)
             .order_by_desc(notify_sent_ids::Column::OwnerId)
-            .limit(MAX_CANDIDATES.min(self.result_row_cap()))
+            .limit(MAX_CANDIDATE_IDS.min(self.result_row_cap()))
             .all(&self.db)
             .await
-            .map_err(LibraryError::Orm)?
-            .into_iter()
-            .map(|row| row.owner_id)
-            .collect();
+            .map_err(LibraryError::Orm)?;
+        let owners: BTreeSet<String> = named.iter().map(|row| row.owner_id.clone()).collect();
         if owners.is_empty() {
             return Ok(None);
         }
@@ -971,13 +1064,21 @@ impl LibraryStore {
                     }
                     (Some(_), Some(_)) => return None,
                 };
-                Some(Subject::Delivery {
-                    row: Box::new(row),
-                    recipient,
-                })
+                Some((row, recipient))
             });
             let only = fits.next();
-            return Ok(if fits.next().is_some() { None } else { only });
+            if fits.next().is_some() {
+                return Ok(None);
+            }
+            let Some((row, recipient)) = only else {
+                return Ok(None);
+            };
+            let covers = covered(named.iter().filter(|id| id.owner_id == row.id))?;
+            return Ok(Some(Subject::Delivery {
+                row: Box::new(row),
+                recipient,
+                covers,
+            }));
         }
         let mut mails = account_mail::Entity::find()
             .filter(account_mail::Column::PluginInstanceId.eq(instance_id))
