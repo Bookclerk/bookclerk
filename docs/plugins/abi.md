@@ -3213,6 +3213,9 @@ interface LinkCodeMade {
 }
 ```
 
+The message's `source` is empty, because the host sent it. Another plugin that
+may send to a queue of that name shows its own key there.
+
 A plugin that hears the code itself can acknowledge the message and do
 nothing. Use the hash when a service of yours hears the codes of many
 libraries: it hashes what was typed, finds the library that announced it, and

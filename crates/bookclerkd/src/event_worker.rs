@@ -19,7 +19,7 @@ use bookclerk_integrations::{
 use bookclerk_library::{
     catalog_subscribers_for_event, subscription_matches_event, wake_grants_from_subscriptions,
     EventCatalogSubscription, LibraryStore, LinkCodeCatalog, LinkCodeText, PublishDomainEventSpec,
-    QUEUE_CONTENT_TYPE_BYTES,
+    LINK_CODE_SOURCE, QUEUE_CONTENT_TYPE_BYTES,
 };
 use chrono::{TimeZone, Utc};
 use tokio::time::MissedTickBehavior;
@@ -1270,6 +1270,39 @@ async fn claim_group(
     }
 }
 
+/// Whether a loaded guest takes a delivery claimed for it.
+///
+/// The announcement of a link code names the plugin it is for. A guest reports
+/// the queues it consumes and nothing of `[link_codes]`, so its own key is
+/// compared with that name. Whether it may take codes at all was checked in
+/// this node's catalog when the delivery was claimed.
+///
+/// # Arguments
+///
+/// * `plugin_key` - The guest's provenance-qualified key.
+/// * `subs` - What the guest reports.
+fn takes_event(
+    plugin_key: &str,
+    subs: &[EventCatalogSubscription],
+    event: &bookclerk_library::DomainEventRecord,
+) -> bool {
+    let recipient = event
+        .source
+        .strip_prefix(LINK_CODE_SOURCE)
+        .filter(|_| event.is_queue_message());
+    match recipient {
+        Some(recipient) => {
+            recipient == plugin_key
+                && subs
+                    .iter()
+                    .any(|sub| sub.is_queue() && sub.queue_name() == event.queue_name)
+        }
+        None => subs
+            .iter()
+            .any(|sub| subscription_matches_event(sub, event)),
+    }
+}
+
 /// Invoke `Integration.onEvent` and persist the fenced [`EventResult`].
 ///
 /// Host consumers run in place of a plugin; `node_id` is this node, for a
@@ -1331,10 +1364,7 @@ async fn run_delivery(
         return;
     };
     let local_subs = catalog_from_integration(integration.as_ref());
-    if !local_subs
-        .iter()
-        .any(|s| subscription_matches_event(s, &event))
-    {
+    if !takes_event(integration.plugin_key(), &local_subs, &event) {
         let restore_resume = delivery.checkpoint_json.is_some();
         warn!(
             delivery_id = %delivery.id,
@@ -1865,7 +1895,13 @@ fn queue_message_for_delivery(
         body,
         content_type: event.content_type.clone(),
         attempts: u32::try_from(delivery.attempt_count.max(1)).unwrap_or(1),
-        source: event.source.clone(),
+        // The host sent a link code's announcement; its source only says which
+        // plugin it is for.
+        source: if event.source.starts_with(LINK_CODE_SOURCE) {
+            String::new()
+        } else {
+            event.source.clone()
+        },
     }
 }
 
@@ -3176,10 +3212,182 @@ hint = "Type /link and the code."
         assert_eq!(subs, reported(), "an unknown version takes none");
     }
 
+    /// Key of the chat plugin.
+    const CHAT_KEY: &str = "platform:bookclerk/chat";
+
+    /// A loaded chat guest that keeps what its queues bring.
+    #[derive(Default)]
+    struct ChatGuest {
+        /// Plugin instance id it runs as.
+        instance: String,
+        /// Bodies received, by the queue they came on.
+        received: std::sync::Mutex<Vec<(String, String)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Integration for ChatGuest {
+        fn id(&self) -> &str {
+            "chat"
+        }
+
+        fn plugin_key(&self) -> &str {
+            CHAT_KEY
+        }
+
+        fn plugin_instance_id(&self) -> Option<&str> {
+            Some(&self.instance)
+        }
+
+        fn queue_subscriptions(&self) -> Vec<QueueSubscription> {
+            ["jobs", "link-codes"]
+                .map(|queue| QueueSubscription {
+                    queue: queue.into(),
+                    max_retries: 3,
+                    dead_letter_queue: None,
+                    retry_delay_secs: 0,
+                    message_retention_secs: None,
+                })
+                .to_vec()
+        }
+
+        async fn start(
+            &self,
+            _ctx: bookclerk_integrations::IntegrationContext,
+        ) -> bookclerk_integrations::Result<()> {
+            Ok(())
+        }
+
+        async fn health(
+            &self,
+        ) -> bookclerk_integrations::Result<bookclerk_integrations::IntegrationHealth> {
+            Ok(bookclerk_integrations::IntegrationHealth {
+                id: "chat".into(),
+                enabled: true,
+                ok: true,
+                detail: None,
+            })
+        }
+
+        async fn deliver_domain_event(
+            &self,
+            _event: DomainEvent,
+        ) -> bookclerk_integrations::Result<EventResult> {
+            Ok(EventResult::Ack)
+        }
+
+        async fn deliver_queue_batch_cancelable(
+            &self,
+            batch: QueueBatch,
+            _cancel: Arc<AtomicBool>,
+        ) -> bookclerk_integrations::Result<Vec<QueueResult>> {
+            let mut received = self.received.lock().unwrap();
+            for message in &batch.messages {
+                let body = String::from_utf8(message.body.clone()).unwrap();
+                assert_eq!(message.source, "", "the host sent it");
+                received.push((batch.queue.clone(), body));
+            }
+            Ok(vec![QueueResult::Ack; batch.messages.len()])
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_link_code_reaches_the_guest_it_is_for() {
+        let files = tempfile::tempdir().unwrap();
+        let (state, store) = crate::test_support::test_state(&files).await;
+        let node_id = event_node_id(files.path());
+        let manifest = bookclerk_plugin_host::PluginManifest::parse(CHAT_TOML).unwrap();
+        let key = bookclerk_plugin_catalog::PluginKey::parse(CHAT_KEY).unwrap();
+        let mut chat = installed_echo(
+            serde_json::to_string(&bookclerk_plugin_host::consent_request(&manifest, &key))
+                .unwrap(),
+        );
+        chat.plugin_key = CHAT_KEY.into();
+        chat.manifest_id = "chat".into();
+        chat.manifest_toml = CHAT_TOML.into();
+        let actor = bookclerk_control_plane::ConfigActor::Bootstrap;
+        bookclerk_control_plane::add_plugin_version(&store, &actor, chat)
+            .await
+            .unwrap();
+        bookclerk_control_plane::activate_version(&store, &actor, CHAT_KEY, "0.1.0", &node_id)
+            .await
+            .unwrap();
+        let instance = deploy_and_heartbeat(&state, &store, files.path(), CHAT_KEY).await;
+        let guest = Arc::new(ChatGuest {
+            instance: instance.as_str().to_owned(),
+            ..ChatGuest::default()
+        });
+        state.integrations.write().await.register(guest.clone());
+        upsert_event_subscriber_catalog(&state).await;
+
+        let user = store
+            .create_user(bookclerk_library::UserRole::Member, Some("Riley"), None)
+            .await
+            .unwrap();
+        let plugins = store.link_code_plugins().await.unwrap();
+        assert_eq!(plugins.len(), 1, "{plugins:?}");
+        store
+            .new_link_code(&plugins[0], Some(user.id))
+            .await
+            .unwrap()
+            .expect("a code");
+        dispatch_pending(&store, 7, "", false, Duration::ZERO)
+            .await
+            .unwrap();
+        let delivery = store
+            .lease_next_event_delivery(
+                "worker",
+                60,
+                &uuid::Uuid::new_v4().to_string(),
+                &[instance.as_str().to_owned()],
+                32,
+                &node_id,
+            )
+            .await
+            .unwrap()
+            .expect("a delivery for the plugin");
+        run_delivery(&state, &store, delivery, &node_id).await;
+
+        let received = guest.received.lock().unwrap();
+        assert_eq!(received.len(), 1, "{received:?}");
+        assert_eq!(received[0].0, "link-codes");
+        assert!(received[0].1.contains("codeHash"), "{received:?}");
+    }
+
+    #[tokio::test]
+    async fn a_guest_refuses_the_link_code_of_another_plugin() {
+        let subs = catalog_from_integration(&ChatGuest::default());
+        let store = LibraryStore::from_connection(
+            bookclerk_plugin_database_sqlite::open_memory()
+                .await
+                .unwrap(),
+        );
+        let announced = async |queue: &str| {
+            let published = store
+                .publish_domain_event(PublishDomainEventSpec {
+                    source: format!("{LINK_CODE_SOURCE}{CHAT_KEY}"),
+                    dedup_key: format!("code:{queue}"),
+                    payload: "{}".into(),
+                    queue_name: queue.into(),
+                    ..PublishDomainEventSpec::default()
+                })
+                .await
+                .unwrap();
+            let PublishDomainEventOutcome::Created { id } = published else {
+                panic!("{published:?}");
+            };
+            store.get_domain_event(&id).await.unwrap().unwrap()
+        };
+        let event = announced("link-codes").await;
+        assert!(takes_event(CHAT_KEY, &subs, &event));
+        assert!(!takes_event("local:other", &subs, &event));
+        let elsewhere = announced("elsewhere").await;
+        assert!(!takes_event(CHAT_KEY, &subs, &elsewhere));
+    }
+
     #[test]
     fn link_codes_are_offered_only_with_the_scope_to_use_them_up() {
         let manifest = bookclerk_plugin_host::PluginManifest::parse(CHAT_TOML).unwrap();
-        let key = bookclerk_plugin_catalog::PluginKey::parse("platform:bookclerk/chat").unwrap();
+        let key = bookclerk_plugin_catalog::PluginKey::parse(CHAT_KEY).unwrap();
         let asked = bookclerk_plugin_host::consent_request(&manifest, &key);
         let offered = |grant: &bookclerk_plugin_host::PluginGrant| {
             granted_manifest_subscriptions(&manifest, &key, Some(grant))
