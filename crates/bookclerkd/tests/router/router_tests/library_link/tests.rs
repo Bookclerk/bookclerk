@@ -3824,19 +3824,31 @@ mod results_and_uploads {
     }
 
     /// A restart between a file's last byte and its receipt leaves the whole
-    /// file on disk: the next question finishes it.
+    /// file on disk, before or after it took its final name: the next
+    /// question finishes it. One that is damaged is asked for again.
     #[tokio::test]
     async fn a_file_whole_on_disk_is_received_without_another_byte() {
         let _dek = crate::auth::tests::process_dek_lock().await;
         const FILE: &[u8] = b"audio-in-parts!";
-        let (world, _owner_out, upload_id, token) = granted_local_file(FILE).await;
-        let stored = staged(&world, &upload_id, 0);
-        std::fs::create_dir_all(stored.parent().unwrap()).unwrap();
-        std::fs::write(stored.with_extension("part"), FILE).unwrap();
-        let status = put_part(world.addr, &upload_id, &token, "bytes */15", b"").await;
-        assert!(status.starts_with("HTTP/1.1 200"), "{status}");
-        assert!(status.contains("\"received\""), "{status}");
-        assert_eq!(std::fs::read(&stored).unwrap(), FILE);
+        for (extension, kept, answer) in [
+            ("part", FILE, "\"received\""),
+            ("", FILE, "\"received\""),
+            ("", b"audio-in-p\0\0\0\0\0", "\"offset\":0"),
+        ] {
+            let (world, _owner_out, upload_id, token) = granted_local_file(FILE).await;
+            let stored = staged(&world, &upload_id, 0);
+            std::fs::create_dir_all(stored.parent().unwrap()).unwrap();
+            std::fs::write(stored.with_extension(extension), kept).unwrap();
+            let status = put_part(world.addr, &upload_id, &token, "bytes */15", b"").await;
+            assert!(status.contains(answer), "{extension:?}: {status}");
+            assert!(!stored.with_extension("part").exists());
+            if kept == FILE {
+                assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+                assert_eq!(std::fs::read(&stored).unwrap(), FILE);
+            } else {
+                assert!(!stored.exists());
+            }
+        }
     }
 
     /// Bytes a crash damaged are found by the digest of the whole file:

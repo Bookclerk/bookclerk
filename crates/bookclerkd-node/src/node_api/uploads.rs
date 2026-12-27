@@ -812,7 +812,15 @@ async fn closed_file(
     }
     let files_dir = state.config.read().await.paths().files_dir.clone();
     let path = super::offers::staged_file(&files_dir, &session.upload_id, index);
-    match kept_bytes(&partial_path(&path), session.files[index].size).await {
+    let size = session.files[index].size;
+    // A write that ended just before its receipt left the file under its
+    // final name; that one is whole, so it comes first.
+    let kept = match kept_bytes(&path, size).await {
+        Ok(whole) if whole == size => Ok(whole),
+        Ok(_) => kept_bytes(&partial_path(&path), size).await,
+        Err(err) => Err(err),
+    };
+    match kept {
         Ok(kept) => Ok(ClosedFile { lock, kept }),
         Err(err) => {
             tracing::warn!(upload_id = %session.upload_id, index, error = %err, "could not read what is kept of an uploaded file");
@@ -826,14 +834,14 @@ fn partial_path(path: &std::path::Path) -> std::path::PathBuf {
     path.with_extension("part")
 }
 
-/// How many bytes of a file of `size` bytes `partial` holds: its length, or
-/// 0 when it does not exist or is no part of such a file.
+/// How many bytes of a file of `size` bytes `path` holds: its length, or 0
+/// when it does not exist or is no part of such a file.
 ///
 /// # Errors
 ///
 /// Returns the I/O error when the file cannot be looked at.
-async fn kept_bytes(partial: &std::path::Path, size: u64) -> io::Result<u64> {
-    match tokio::fs::symlink_metadata(partial).await {
+async fn kept_bytes(path: &std::path::Path, size: u64) -> io::Result<u64> {
+    match tokio::fs::symlink_metadata(path).await {
         Ok(meta) if meta.is_file() && meta.len() <= size => Ok(meta.len()),
         Ok(_) => Ok(0),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(0),
@@ -843,7 +851,8 @@ async fn kept_bytes(partial: &std::path::Path, size: u64) -> io::Result<u64> {
 
 /// Ends a file whose every byte is on disk but which was never recorded (a
 /// restart came between its last byte and its receipt), and answers as its
-/// last part would.
+/// last part would. It is checked against the offer again, also when it
+/// already had its final name.
 async fn settle_kept(
     state: &Arc<AppState>,
     library: &LibraryStore,
@@ -852,6 +861,16 @@ async fn settle_kept(
     key: String,
     turn: ClosedFile,
 ) -> Response {
+    let files_dir = state.config.read().await.paths().files_dir.clone();
+    let path = super::offers::staged_file(&files_dir, &session.upload_id, index);
+    match tokio::fs::rename(&path, partial_path(&path)).await {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => {
+            tracing::warn!(upload_id = %session.upload_id, index, error = %err, "could not take up a kept uploaded file again");
+            return unavailable();
+        }
+    }
     match start_file(state, library, session, index, key, turn, true).await {
         Ok(stream) => stream.finish().await,
         Err(refusal) => refusal,
