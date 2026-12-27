@@ -9,9 +9,11 @@
 //! `window_policy` fuzz target and the unit tests drive the same code the
 //! window does:
 //!
-//! - [`refusal`]: a request from a page that is not the app's (by `Origin`,
-//!   or for a write by `Referer`) is refused, and so are the node API and
-//!   the live socket, before routing.
+//! - [`refusal`]: a request from a page that is not the app's is refused,
+//!   and so are the node API and the live socket, before routing. A page's
+//!   `Origin` or `Referer` can tell, a write has to prove where it came
+//!   from ([`APP_REQUEST_HEADER`]), and while the window shows a library's
+//!   sign-in nothing but the app's own pages is served.
 //! - [`rewrite_request_headers`]: the headers the router sees. The page's
 //!   credentials, origins and forwarding headers are dropped; `Host`,
 //!   `Origin` ([`EMBEDDED_ORIGIN`]) and the window's own [`Credential`] are
@@ -45,6 +47,12 @@ pub const EMBEDDED_ORIGIN: &str = "http://localhost";
 /// Origins of the window's own pages: the custom scheme, and the form
 /// WebView2 (Windows) gives it.
 pub const APP_ORIGINS: [&str; 2] = ["bookclerk://localhost", "http://bookclerk.localhost"];
+
+/// The header the web app puts on its own writes in the window (the same
+/// name as `ui/src/lib/windowRequests.ts`). No page of another origin can:
+/// a cross-origin request with a header of its own needs a permission this
+/// host never gives. It is no secret, and its value is not read.
+pub const APP_REQUEST_HEADER: HeaderName = HeaderName::from_static("x-bookclerk-app");
 
 /// The route that starts a join; its answer opens the sign-in window.
 pub const JOIN_START_PATH: &str = "/api/config/join/start";
@@ -102,8 +110,37 @@ pub enum Refusal {
     NodeApi,
     /// The live WebSocket, which a custom scheme cannot carry.
     LiveSocket,
-    /// A request a page from another origin sent.
+    /// A request a page from another origin sent, or a write that does not
+    /// say it is the app's.
     ForeignOrigin,
+    /// A request for more than the app's pages while the window shows
+    /// another site's page.
+    ForeignPage,
+}
+
+/// Whose page the window shows, as the webview last reported it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShownPage {
+    /// One of the app's own.
+    App,
+    /// Another site's: a library's sign-in, or wherever that sent it.
+    Elsewhere,
+}
+
+impl ShownPage {
+    /// Whose page `raw` is.
+    ///
+    /// # Arguments
+    ///
+    /// * `raw` - The URL of the page the webview shows.
+    #[must_use]
+    pub fn at(raw: &str) -> Self {
+        if url::Url::parse(raw).is_ok_and(|url| is_app_url(&url)) {
+            Self::App
+        } else {
+            Self::Elsewhere
+        }
+    }
 }
 
 /// Where the window may go, as [`classify_navigation`] decides.
@@ -128,22 +165,40 @@ pub enum Navigation {
 /// * `method` - The request method.
 /// * `headers` - The headers the webview sent.
 /// * `path` - The request path, undecoded (as the router matches it).
+/// * `shown` - Whose page the window shows. While it is not the app's, only
+///   a read of the app's own pages passes, so the window can go back to
+///   them. Nothing under `/api` or `/oidc` does, whatever the headers say:
+///   a webview does not always name the page a request came from.
 ///
 /// # Returns
 ///
 /// `Some` with the reason for a refused request, `None` otherwise. An
-/// origin refusal wins over a path one.
+/// origin refusal wins over a path one, and both over [`ShownPage`]'s.
 #[must_use]
-pub fn refusal(method: &Method, headers: &HeaderMap, path: &str) -> Option<Refusal> {
+pub fn refusal(
+    method: &Method,
+    headers: &HeaderMap,
+    path: &str,
+    shown: ShownPage,
+) -> Option<Refusal> {
     if from_another_origin(method, headers) {
         return Some(Refusal::ForeignOrigin);
     }
-    refused_path(path)
+    refused_path(path).or_else(|| match shown {
+        ShownPage::App => None,
+        ShownPage::Elsewhere => {
+            let page = matches!(*method, Method::GET | Method::HEAD)
+                && !is_under(path, "/api")
+                && !is_under(path, "/oidc");
+            (!page).then_some(Refusal::ForeignPage)
+        }
+    })
 }
 
 /// Whether a request was sent by a page that is not the app's: its
-/// `Origin` names another origin (or is opaque), or, for a write without
-/// `Origin`, its `Referer` does.
+/// `Origin` names another origin (or is opaque), or it is a write without
+/// `Origin` that does not prove itself the app's, by its `Referer` or else
+/// by [`APP_REQUEST_HEADER`].
 ///
 /// # Arguments
 ///
@@ -163,11 +218,18 @@ fn from_another_origin(method: &Method, headers: &HeaderMap) -> bool {
     if !writes {
         return false;
     }
-    headers.get(header::REFERER).is_some_and(|referer| {
-        !referer
+    match headers.get(header::REFERER) {
+        Some(referer) => !referer
             .to_str()
-            .is_ok_and(|referer| url::Url::parse(referer).is_ok_and(|url| is_app_url(&url)))
-    })
+            .is_ok_and(|referer| url::Url::parse(referer).is_ok_and(|url| is_app_url(&url))),
+        None => !headers.contains_key(APP_REQUEST_HEADER),
+    }
+}
+
+/// Whether `path` is `prefix` or below it, in whole segments.
+fn is_under(path: &str, prefix: &str) -> bool {
+    path.strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// Refuses paths the window must not reach.
@@ -181,15 +243,9 @@ fn from_another_origin(method: &Method, headers: &HeaderMap) -> bool {
 /// `Some` with the reason for a refused path, `None` otherwise. A prefix
 /// matches whole segments only (`/api/nodes` is not the node API).
 fn refused_path(path: &str) -> Option<Refusal> {
-    let under = |prefix: &str| {
-        path == prefix
-            || path
-                .strip_prefix(prefix)
-                .is_some_and(|rest| rest.starts_with('/'))
-    };
-    if under(NODE_API_PATH) {
+    if is_under(path, NODE_API_PATH) {
         Some(Refusal::NodeApi)
-    } else if under(LIVE_PATH) {
+    } else if is_under(path, LIVE_PATH) {
         Some(Refusal::LiveSocket)
     } else {
         None
@@ -425,26 +481,87 @@ mod tests {
     #[test]
     fn requests_from_the_app_pass_and_others_are_refused() {
         let app = headers(&[("origin", "bookclerk://localhost")]);
-        assert_eq!(refusal(&Method::POST, &app, "/api/jobs"), None);
+        assert_eq!(
+            refusal(&Method::POST, &app, "/api/jobs", ShownPage::App),
+            None
+        );
         let windows = headers(&[("origin", "http://bookclerk.localhost")]);
-        assert_eq!(refusal(&Method::POST, &windows, "/api/jobs"), None);
+        assert_eq!(
+            refusal(&Method::POST, &windows, "/api/jobs", ShownPage::App),
+            None
+        );
         for origin in ["https://library.example", "null", "bookclerk://localhost:1"] {
             let foreign = headers(&[("origin", origin)]);
             assert_eq!(
-                refusal(&Method::GET, &foreign, "/api/jobs"),
+                refusal(&Method::GET, &foreign, "/api/jobs", ShownPage::App),
                 Some(Refusal::ForeignOrigin),
                 "{origin}"
             );
         }
         let referred = headers(&[("referer", "https://library.example/join/approve")]);
-        assert_eq!(refusal(&Method::GET, &referred, "/api/jobs"), None);
         assert_eq!(
-            refusal(&Method::POST, &referred, "/api/jobs"),
+            refusal(&Method::GET, &referred, "/api/jobs", ShownPage::App),
+            None
+        );
+        assert_eq!(
+            refusal(&Method::POST, &referred, "/api/jobs", ShownPage::App),
             Some(Refusal::ForeignOrigin)
         );
         let app_referer = headers(&[("referer", "bookclerk://localhost/settings")]);
-        assert_eq!(refusal(&Method::DELETE, &app_referer, "/api/jobs"), None);
-        assert_eq!(refusal(&Method::POST, &HeaderMap::new(), "/api/jobs"), None);
+        assert_eq!(
+            refusal(&Method::DELETE, &app_referer, "/api/jobs", ShownPage::App),
+            None
+        );
+        // A write that names no page at all has to say it is the app's.
+        assert_eq!(
+            refusal(
+                &Method::POST,
+                &HeaderMap::new(),
+                "/api/jobs",
+                ShownPage::App
+            ),
+            Some(Refusal::ForeignOrigin)
+        );
+        assert_eq!(
+            refusal(&Method::GET, &HeaderMap::new(), "/api/jobs", ShownPage::App),
+            None
+        );
+        let marked = headers(&[("x-bookclerk-app", "1")]);
+        assert_eq!(
+            refusal(&Method::POST, &marked, "/api/jobs", ShownPage::App),
+            None
+        );
+        let both = headers(&[
+            ("x-bookclerk-app", "1"),
+            ("origin", "https://library.example"),
+        ]);
+        assert_eq!(
+            refusal(&Method::POST, &both, "/api/jobs", ShownPage::App),
+            Some(Refusal::ForeignOrigin)
+        );
+    }
+
+    #[test]
+    fn another_sites_page_reaches_only_the_apps_pages() {
+        assert_eq!(ShownPage::at("bookclerk://localhost/join"), ShownPage::App);
+        for page in ["https://library.example/sign-in", "about:blank", ""] {
+            assert_eq!(ShownPage::at(page), ShownPage::Elsewhere, "{page}");
+        }
+        let marked = headers(&[
+            ("x-bookclerk-app", "1"),
+            ("origin", "bookclerk://localhost"),
+        ]);
+        let get = |path| refusal(&Method::GET, &marked, path, ShownPage::Elsewhere);
+        for path in ["/", "/join/callback", "/assets/app.js", "/apis"] {
+            assert_eq!(get(path), None, "{path}");
+        }
+        for path in ["/api/status", "/api", "/oidc/authorize"] {
+            assert_eq!(get(path), Some(Refusal::ForeignPage), "{path}");
+        }
+        assert_eq!(
+            refusal(&Method::POST, &marked, "/scan", ShownPage::Elsewhere),
+            Some(Refusal::ForeignPage)
+        );
     }
 
     #[test]
@@ -487,22 +604,28 @@ mod tests {
     fn node_api_and_live_socket_match_whole_segments() {
         let none = HeaderMap::new();
         assert_eq!(
-            refusal(&Method::GET, &none, "/api/node"),
+            refusal(&Method::GET, &none, "/api/node", ShownPage::App),
             Some(Refusal::NodeApi)
         );
         assert_eq!(
-            refusal(&Method::GET, &none, "/api/node/v1/enroll"),
+            refusal(&Method::GET, &none, "/api/node/v1/enroll", ShownPage::App),
             Some(Refusal::NodeApi)
         );
         assert_eq!(
-            refusal(&Method::GET, &none, "/api/live"),
+            refusal(&Method::GET, &none, "/api/live", ShownPage::App),
             Some(Refusal::LiveSocket)
         );
-        assert_eq!(refusal(&Method::GET, &none, "/api/nodes"), None);
-        assert_eq!(refusal(&Method::GET, &none, "/api/lively"), None);
+        assert_eq!(
+            refusal(&Method::GET, &none, "/api/nodes", ShownPage::App),
+            None
+        );
+        assert_eq!(
+            refusal(&Method::GET, &none, "/api/lively", ShownPage::App),
+            None
+        );
         let foreign = headers(&[("origin", "https://evil.example")]);
         assert_eq!(
-            refusal(&Method::GET, &foreign, "/api/node"),
+            refusal(&Method::GET, &foreign, "/api/node", ShownPage::App),
             Some(Refusal::ForeignOrigin)
         );
     }

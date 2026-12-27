@@ -29,9 +29,19 @@ Each node enforces its own `[uploads]` limits (see
 | Limit | Default | When it is checked |
 | --- | --- | --- |
 | Largest file | 20 GiB | When the upload starts |
-| Bytes one person may have waiting in unfinished uploads | 20 GiB | When the upload starts |
-| Free disk the node keeps | 10% | When the upload starts and before each file's bytes |
+| Bytes one person may have waiting in unfinished uploads | 20 GiB | When the upload starts and while an archive is expanded |
+| Free disk the node keeps | 10% | When the upload starts, before each file's bytes and while an archive is expanded |
 | Idle time before an unfinished upload is cancelled | 24 hours | Every 15 minutes |
+
+An archive counts as the files written out of it once it is expanded, and
+may write no more than the quota and the free-disk floor leave: past the
+quota it fails with `archive_too_large`, past the floor with `disk_full`.
+An upload started while an archive is expanding may take the room first;
+the archive then fails with `archive_too_large` too. The archive's own
+bytes are given up only once its files are known to fit, so an upload can
+be refused in that moment and accepted right after.
+A node that cannot read its free disk refuses uploads unless
+`free_disk_floor_percent` is 0.
 
 An upload names at most 10,000 files. Paths are relative and keep their
 folders. A path that is absolute, climbs out with `..`, or folds onto
@@ -81,7 +91,7 @@ Every file ends with one outcome:
 | `duplicate` | The library already has this edition; nothing was written |
 | `expanded` | An archive whose files were added to the upload |
 | `refused` | Not stored, with a reason such as `unsupported_type`, `digest_mismatch`, `no_audio`, `nested_archive` or `link`. A video file with no audio track, such as a trailer beside the chapters, is refused with `no_audio` |
-| `failed` | Could not be stored, with a reason such as `disk_full`, `storage_write_failed` or `media_worker_unavailable` |
+| `failed` | Could not be stored, with a reason such as `disk_full`, `archive_too_large`, `storage_write_failed` or `media_worker_unavailable` |
 
 When the job ends, the host publishes the `ingest_batch_finished` event
 with the upload's id and final state, so a plugin can follow it (see

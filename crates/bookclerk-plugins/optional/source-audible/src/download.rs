@@ -88,7 +88,8 @@ pub struct EncryptedDownload {
     pub cenc_key: Option<String>,
     /// True when the file still needs decrypt (native Adrm or CENC).
     pub needs_decrypt: bool,
-    /// Pdf URL.
+    /// Signed address of the title's PDF, when it has one. It is as good as
+    /// a credential, so it stays in the guest and out of the logs.
     pub pdf_url: Option<String>,
 }
 
@@ -340,7 +341,7 @@ async fn fetch_via_widevine(
     forced: bool,
 ) -> Result<(AccountClient, EncryptedDownload, LicenseSummary)> {
     let (cdm, origin) = ensure_widevine_cdm(
-        options.widevine_cdm.as_deref(),
+        options.own_device.as_ref(),
         account_cdm,
         options.widevine_cdm_provider.as_deref(),
     )
