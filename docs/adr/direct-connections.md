@@ -139,6 +139,14 @@ runs out. An hour is about 29 MB at 64 kbps and 58 MB at 128 kbps. The copy
 is limited in size, belongs to one signed-in person, and is deleted at
 sign-out.
 
+The host cannot check access while a saved copy plays. So each time the
+page reaches the host, it checks that the session is still valid, that the
+person may still play the book, and that the file is the same one, and
+deletes the copy when any of these fails. The service worker refuses a copy
+that has not passed that check in the last 24 hours. A phone that is locked
+or offline can therefore keep playing what it saved for up to a day after
+access ends, and never more than that saved part.
+
 The audio element keeps a plain address, so files need no repackaging and
 seeking still uses `Range`. The service worker answers only for the
 library's own origin and is removed when direct connections are turned off.
@@ -170,10 +178,17 @@ itself comes through the relay.
 
 ### 9. What the relay can still see
 
-A direct or TURN connection keeps titles, searches and audio away from
-the relay. It does not hide the sign-in or the session cookie, which still cross the
-public address. The setup screen and the docs say so, and nothing calls
-the service end-to-end encrypted.
+The relay cannot read what a direct or TURN connection carries: titles,
+searches and audio. It does see the sign-in and the session cookie, which
+still cross the public address.
+
+That is protection against reading along, not against a relay that attacks.
+A hostile relay could use the cookie to act as the person: read the library
+through the public address, or open a direct connection of its own and
+fetch audio. The device's key check in section 8 does not stop that,
+because it proves the host to the page and not the page to the host. The
+setup screen and the docs say so, and nothing calls the service end-to-end
+encrypted.
 
 Hiding those as well needs three changes: a first connection that uses
 only TURN, made before sign-in, so the home address stays hidden; sign-in
@@ -184,10 +199,10 @@ cookie. That is a separate record, written after direct connections are measured
 
 A setting has three values: `off`, `prefer` (WebRTC, with the fallbacks
 in section 1) and `require`. With `require`, the public address serves
-only the web app's files, sign-in and the two routes that open a
+only the web app's files, sign-in, sign-out and the two routes that open a
 connection (`GET /api/direct/servers` and `POST /api/direct/sessions`),
-and the page says when it cannot connect. Apps and branches that do not speak WebRTC cannot use the library
-from outside in that mode.
+and the page says when it cannot connect. Apps and branches that do not
+speak WebRTC cannot use the library from outside in that mode.
 
 ### 11. Measure before the rest is built
 

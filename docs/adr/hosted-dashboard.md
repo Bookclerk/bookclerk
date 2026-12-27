@@ -108,13 +108,18 @@ change until an Owner has another way to sign in, and says what will stop.
 
 ### 7. Which path carries what
 
-| Traffic | Path at a hosted address | Can the service read it? |
+| Traffic | Path at a hosted address | Can the service read it as it passes? |
 | --- | --- | --- |
 | First page load and sign-in | The relay | Yes |
 | The web app's requests once connected | WebRTC, direct or through TURN | No |
 | The web app's requests when WebRTC fails | The relay | Yes |
 | The web app's audio | WebRTC, direct or through TURN; never the relay | No |
 | Player apps, audio included | The relay | Yes |
+
+"No" means that the service cannot read that traffic. It still sees the
+session cookie at sign-in, so a hostile relay could act as the person and
+ask the library for the same things itself
+([what the relay can still see](direct-connections.md#9-what-the-relay-can-still-see)).
 
 [Direct connections](direct-connections.md) are on by default at a hosted
 address. The host refuses the web app's audio routes there, so no fault in
@@ -161,9 +166,10 @@ settings.
 - **Filling the copy.** The clerk reads through the relay while the
   library is connected. Its token is sealed with a key held as a Worker
   secret, apart from the copies.
-- **Changes made while the library is away.** Progress marks and wishes are
-  queued, and merge under the rules of
-  [State that follows the person](person-state.md) when it returns.
+- **Changes made while the library is away.** The clerk keeps progress
+  marks and wishes in a queue beside the person's copy. They merge under the
+  rules of [State that follows the person](person-state.md) when the library
+  returns. Withdrawing consent deletes the queue with the copy.
 - **Signing in.** The library checks passwords and passkeys, so they cannot
   be checked while it is away. When a person agrees, each signed-in device
   makes a key and gives the clerk its public half. A device that was never
@@ -192,7 +198,9 @@ calls the service end-to-end encrypted.
 The address keeps working to the end of the paid period, or for a grace
 period after a failed payment. After that the relay answers with a plain
 page that names no library and no person, and the hosted clerk's copies
-are deleted.
+are deleted. Changes still waiting in the clerk's queue are deleted with
+them, because the library can no longer collect them. The account site and
+the clerk's pages say so before the end date.
 
 The install keeps working at home, with every file and setting, and the
 Owner can switch to any other ingress provider. A host name is never given
