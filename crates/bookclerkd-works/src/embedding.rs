@@ -68,6 +68,10 @@ const EMBED_TURN_PAUSE: chrono::Duration = chrono::Duration::seconds(2);
 /// Version of [`EmbedTurn`] as a job checkpoint.
 const EMBED_TURN_VERSION: u32 = 1;
 
+/// How long after a start, or a change of the served models, a library in
+/// which every work has a vector is looked through for changed works.
+const SETTLED_LOOK_DELAY: Duration = Duration::from_secs(10 * 60);
+
 /// Where a `discover_embed` job that gave its worker up goes on: its
 /// checkpoint while it is parked.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -893,23 +897,49 @@ async fn rerank_every_feed(state: &AppState, library: &LibraryStore) -> usize {
 
 /// Starts the task that queues a `discover_embed` job at start and when
 /// the models served on this node change: a model was installed, which is
-/// when the library can first be embedded with it. A job that finds every
-/// work embedded writes nothing.
+/// when the library can first be embedded with it.
+///
+/// When every work already has a vector of the model, the job could only
+/// find works that changed while the daemon was away, and it reads the
+/// whole library to do so. That look waits [`SETTLED_LOOK_DELAY`], so it
+/// does not compete with the first pages after a start.
 ///
 /// # Arguments
 ///
 /// * `state` - The daemon.
 #[doc(hidden)]
 pub fn spawn_model_watcher(state: Arc<AppState>) {
+    spawn_model_watcher_with(state, SETTLED_LOOK_DELAY);
+}
+
+/// [`spawn_model_watcher`] with its own wait before a library whose works
+/// all have a vector is looked through.
+fn spawn_model_watcher_with(state: Arc<AppState>, settled_look_delay: Duration) {
     let mut changes = state.deployment_runtime().ai.changes();
     // Look once at start as well: a model that was already on disk may
     // have been listed before this task subscribed, and nothing would
     // report it again.
     changes.mark_changed();
     bookclerk_config::task::spawn_service("embedding.model_watcher", async move {
-        while changes.changed().await.is_ok() {
+        let mut look_at: Option<Instant> = None;
+        loop {
+            let settled = tokio::select! {
+                changed = changes.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    false
+                }
+                () = until(look_at) => true,
+            };
+            look_at = None;
             let router = Arc::clone(&state.deployment_runtime().ai);
-            if ModelEmbedder::current(&router).await.is_none() {
+            let Some(embedder) = ModelEmbedder::current(&router).await else {
+                continue;
+            };
+            if !settled && every_work_has_a_vector(&state, embedder.space()).await {
+                look_at = Some(Instant::now() + settled_look_delay);
+                warm_work_vectors(&state).await;
                 continue;
             }
             // A job parked before a restart was asked nothing of the
@@ -919,6 +949,27 @@ pub fn spawn_model_watcher(state: Arc<AppState>) {
             warm_work_vectors(&state).await;
         }
     });
+}
+
+/// Waits until `at`, or for ever when there is no such time.
+async fn until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at.into()).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Whether no work of the library lacks a vector of `space`. A failed read
+/// answers no, so the caller embeds at once as if works were missing.
+async fn every_work_has_a_vector(state: &AppState, space: &VectorSpace) -> bool {
+    let library = state.library_snapshot().await;
+    match works_without_vector(&library, space).await {
+        Ok(missing) => missing == 0,
+        Err(err) => {
+            tracing::warn!(error = %err, "could not count the works without a vector");
+            false
+        }
+    }
 }
 
 /// Reads the work vector index into memory before anyone asks for it:
@@ -1645,6 +1696,25 @@ pub(crate) mod tests {
         // Listed, and its change reported, before anything watches.
         state.deployment_runtime().ai.forget_listings().await;
         spawn_model_watcher(Arc::clone(&state));
+        wait_for_embed_job(&library).await;
+    }
+
+    #[tokio::test]
+    async fn an_embedded_library_is_looked_through_only_after_the_start() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let (state, library) = daemon(&files, &["Dune"], Some(&model)).await;
+        run_discover_embed(&state, &payload(&state).await, None)
+            .await
+            .unwrap();
+        spawn_model_watcher_with(Arc::clone(&state), Duration::from_secs(3600));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(
+            pending(&library, JobKind::DiscoverEmbed).await,
+            0,
+            "nothing lacks a vector, so the start is left alone"
+        );
+        spawn_model_watcher_with(Arc::clone(&state), Duration::from_millis(50));
         wait_for_embed_job(&library).await;
     }
 

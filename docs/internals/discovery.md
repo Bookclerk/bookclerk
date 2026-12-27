@@ -875,7 +875,10 @@ A model's work vectors are made by a `discover_embed` job, pinned to the
 node whose plugin serves the model. It is queued when:
 
 - the daemon starts, or a model is installed on the node (the model
-  router reports a change);
+  router reports a change). When every work already has a vector of the
+  model, the job could only find works that changed while the daemon was
+  away, and it reads the whole library to do so. It is then queued ten
+  minutes later, so it does not slow the first pages after a start;
 - a ranking finds that the node's model does not serve yet;
 - a ranking runs and the node has not looked for changed works for an
   hour;
