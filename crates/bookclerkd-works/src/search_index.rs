@@ -700,10 +700,27 @@ mod tests {
         // Events alone do not make a rebuilt index.
         assert!(!WorkSearchIndex::is_complete(&works_dir));
         let works = WorkSearchIndex::open(&works_dir).expect("open works");
-        assert_eq!(
-            works.match_ids("evented", 0, 10).expect("search").ids.len(),
-            1
-        );
+        assert_eq!(works.search("evented", 10).expect("search").len(), 1);
+
+        // A description a provider fills in later is searched too, without
+        // its markup.
+        let work = works.search("evented", 1).expect("search")[0]
+            .work_id
+            .clone();
+        library
+            .set_work_enrichment(
+                &work,
+                &bookclerk_library::WorkEnrichment {
+                    description: Some("<p>A lighthouse<br>keeper&#39;s secret</p>".into()),
+                    ..bookclerk_library::WorkEnrichment::default()
+                },
+            )
+            .await
+            .expect("description");
+        assert_eq!(deliver_all(&state, &library, node).await, 1);
+        assert_eq!(works.search("lighthouse", 10).expect("search").len(), 1);
+        assert_eq!(works.search("keepers secret", 10).expect("search").len(), 1);
+        assert!(works.search("br", 10).expect("search").is_empty());
 
         // A holding event for a listing that is gone asks for a rebuild.
         let gone = event(
@@ -748,9 +765,11 @@ mod tests {
         let hits = |query: &str| {
             WorkSearchIndex::open(&dir)
                 .expect("index")
-                .match_ids(query, 0, 10)
+                .search(query, 10)
                 .expect("search")
-                .ids
+                .into_iter()
+                .map(|hit| hit.work_id)
+                .collect::<Vec<_>>()
         };
         assert_eq!(hits("Wüstenplanet"), [works[1].clone()]);
 
@@ -937,10 +956,7 @@ mod tests {
         let works_dir = dir.clone();
         assert!(WorkSearchIndex::is_complete(&works_dir));
         let works = WorkSearchIndex::open(&works_dir).expect("open works");
-        assert_eq!(
-            works.match_ids("rebuilt", 0, 10).expect("search").ids.len(),
-            1
-        );
+        assert_eq!(works.search("rebuilt", 10).expect("search").len(), 1);
 
         // A complete index queues nothing, and a rebuild asked for anyway
         // runs.

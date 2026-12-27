@@ -366,8 +366,8 @@ When filtering discards candidates, it expands the read up to the existing
 Searches read a Tantivy works index on the node's own disk, so each
 daemon keeps its own copy current. `GET /api/library/works?q=` and
 `bookclerk library search` read it, under `search_index_works/`, with one
-document per held top-level work (its titles, authors, narrators, series
-and store identifiers). It is kept current two ways:
+document per held top-level work (its titles, authors, narrators, series,
+store identifiers and description). It is kept current two ways:
 
 - **From events.** Each node registers its own consumer,
   `host:search-index:{node id}`, on the `core.events` outbox for

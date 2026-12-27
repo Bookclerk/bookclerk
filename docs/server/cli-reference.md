@@ -68,7 +68,7 @@ Commands:
 - [`bookclerk library upload`](#bookclerk-library-upload): Upload files, folders or ZIP / tar archives to a running bookclerkd as one upload, then wait for the ingest job
 - [`bookclerk library set-status`](#bookclerk-library-set-status): Match storage files to library rows and update acquire status
 - [`bookclerk library get-license`](#bookclerk-library-get-license): Fetch a content license for an ASIN
-- [`bookclerk library search`](#bookclerk-library-search): Search the library's works by title, people, series or store id
+- [`bookclerk library search`](#bookclerk-library-search): Search the library's works by title, people, series, store id or description
 - [`bookclerk library export`](#bookclerk-library-export): Export library titles as CSV / JSON / XLSX (alias of `export library`): the whole library, or with `--user` that person's view
 - [`bookclerk library list`](#bookclerk-library-list): List books in the local library DB
 - [`bookclerk library convert`](#bookclerk-library-convert): Add another copy of stored books, made from the copy the library holds and kept beside it (queued for the daemon, like acquire)
@@ -279,7 +279,7 @@ Options:
 
 ### `bookclerk library search`
 
-Search the library's works by title, people, series or store id
+Search the library's works by title, people, series, store id or description
 
 ```text
 bookclerk library search [OPTIONS] <QUERY>

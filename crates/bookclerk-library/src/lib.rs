@@ -266,7 +266,7 @@ pub use store::work_detail::{
     genre_concepts_of, readership_of, EditionDetail, EditionIdentifier, EditionListing,
     HoldingHolder, ListingHolding, Readership, StoreGenres, WorkDetail, WorkGenre,
 };
-pub use store::work_search::WorkSearchDoc;
+pub use store::work_search::{plain_description, WorkSearchDoc};
 pub use store::work_tags::{
     normalize_work_tags, parse_work_tags_request, WorkTag, WorkTagSource, WorkTagsBody,
     WorkTagsRequest, MAX_WORK_TAGS, MAX_WORK_TAG_BYTES,

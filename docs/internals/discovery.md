@@ -1776,7 +1776,7 @@ serve.
 The node that answers must run the model plugin; the model has 15
 seconds, which covers a sleeping plugin loading it. The vectors of the
 last 32 queries are kept, so the pages of one search run the model once.
-A text over 1,024 bytes is not embedded: the search goes by its words.
+Only the start of a longer text is embedded, up to 1,600 characters.
 
 **What matches.** A model's cosines sit in a narrow band, so no fixed
 cosine separates a match from the rest. A work matches when its

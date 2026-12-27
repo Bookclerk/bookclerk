@@ -3,8 +3,9 @@
 //! `GET /api/library/works?q=` matches works in a node-local Tantivy index
 //! (`bookclerk-search`), one document per top-level work. This module reads
 //! the text a work's document is built from: its title, its editions'
-//! titles and subtitles, authors, narrators, series and every identifier
-//! its listings and editions carry. The index decides how to tokenize it.
+//! titles and subtitles, authors, narrators, series, every identifier
+//! its listings and editions carry, and its description. The index decides
+//! how to tokenize it.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -15,6 +16,11 @@ use super::work_batch::WorkModel;
 use super::LibraryStore;
 use crate::entities::edition_identifiers;
 use crate::error::Result;
+
+/// Most characters of a description the index holds: as much of it as the
+/// work's vector is made from. Store descriptions run to a few thousand;
+/// this bounds what one malformed record costs.
+const MAX_DESCRIPTION_CHARS: usize = 25_600;
 
 /// The searchable text of one held top-level work.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -36,6 +42,9 @@ pub struct WorkSearchDoc {
     /// Product ids of the listings and identifier values (ISBN, ASIN and
     /// others) of the editions, lowercased.
     pub identifiers: Vec<String>,
+    /// What the book is about, as plain text without markup; `None` when no
+    /// source described it.
+    pub description: Option<String>,
 }
 
 impl LibraryStore {
@@ -180,7 +189,51 @@ fn search_doc(
         narrators: names.narrators.into_iter().collect(),
         series: names.series.into_iter().collect(),
         identifiers: ids.into_iter().collect(),
+        description: work
+            .description
+            .as_deref()
+            .map(|text| {
+                let plain = plain_description(text);
+                match plain.char_indices().nth(MAX_DESCRIPTION_CHARS) {
+                    Some((end, _)) => plain[..end].to_string(),
+                    None => plain,
+                }
+            })
+            .filter(|text| !text.is_empty()),
     })
+}
+
+/// A description as the model reads it: markup dropped (everything
+/// between `<` and `>`), the common entities decoded, and runs of white
+/// space and control characters made one space. Stores send descriptions
+/// as HTML, and the tags would otherwise fill the pieces a description is
+/// cut into; a control character could be taken for a mark that parts a
+/// text.
+#[must_use]
+pub fn plain_description(description: &str) -> String {
+    let mut text = String::with_capacity(description.len());
+    let mut in_tag = false;
+    for c in description.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => {
+                in_tag = false;
+                text.push(' ');
+            }
+            _ if !in_tag && c.is_control() => text.push(' '),
+            _ if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    let text = text
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&");
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Every author, series and publisher name of a work, and the narrators of
