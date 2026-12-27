@@ -1340,11 +1340,6 @@ async fn transcribe_edition(
     let Some(speech) = Speech::current(&router).await else {
         anyhow::bail!("no plugin on this node serves a speech-to-text model");
     };
-    let mode = if library.full_transcript_requested(edition_id).await? {
-        Mode::Full
-    } else {
-        Mode::Sample
-    };
     let job = Job {
         library: &library,
         destinations: &destinations,
@@ -1353,16 +1348,32 @@ async fn transcribe_edition(
         checkpoints: walk.checkpoints,
     };
     let mut pace = Pace::new(ctx, &library, walk);
-    match job.edition(edition_id, mode, &mut pace).await? {
-        Heard::Stored => Ok(format!("transcribed ({})", mode.as_str())),
-        Heard::Unreadable => Ok("the audio could not be decoded".to_owned()),
-        Heard::Skipped => anyhow::bail!(
-            "no whole copy of the edition with known running times could be transcribed on this node"
-        ),
-        Heard::Moved => anyhow::bail!("the copy changed while it was read"),
-        Heard::NoWorker => anyhow::bail!("no confined media worker"),
-        Heard::Paused(Stop::Cancelled) => anyhow::bail!("cancelled"),
-        Heard::Paused(Stop::SliceOver | Stop::Busy) => Ok("paused; more remains".to_owned()),
+    let mut mode = Mode::Sample;
+    loop {
+        let full = library.full_transcript_requested(edition_id).await?;
+        if full {
+            mode = Mode::Full;
+        }
+        match job.edition(edition_id, mode, &mut pace).await? {
+            // A full transcript asked for while the sample was heard
+            // was folded into this job, so this job hears the rest.
+            Heard::Stored => {
+                if mode == Mode::Sample && library.full_transcript_requested(edition_id).await? {
+                    continue;
+                }
+                return Ok(format!("transcribed ({})", mode.as_str()));
+            }
+            Heard::Unreadable => return Ok("the audio could not be decoded".to_owned()),
+            Heard::Skipped => anyhow::bail!(
+                "no whole copy of the edition with known running times could be transcribed on this node"
+            ),
+            Heard::Moved => anyhow::bail!("the copy changed while it was read"),
+            Heard::NoWorker => anyhow::bail!("no confined media worker"),
+            Heard::Paused(Stop::Cancelled) => anyhow::bail!("cancelled"),
+            Heard::Paused(Stop::SliceOver | Stop::Busy) => {
+                return Ok("paused; more remains".to_owned())
+            }
+        }
     }
 }
 

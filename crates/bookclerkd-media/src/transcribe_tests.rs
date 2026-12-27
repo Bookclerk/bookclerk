@@ -61,6 +61,8 @@ struct FakeSpeech {
     echoes: AtomicBool,
     /// The revision it answers with when it differs from the listing.
     answers_as: Mutex<Option<String>>,
+    /// The edition someone asks a full transcript of during the next run.
+    asks: Mutex<Option<(LibraryStore, String)>>,
 }
 
 impl FakeSpeech {
@@ -73,6 +75,7 @@ impl FakeSpeech {
             hints: Mutex::new(Vec::new()),
             echoes: AtomicBool::new(false),
             answers_as: Mutex::new(None),
+            asks: Mutex::new(None),
         })
     }
 }
@@ -125,6 +128,10 @@ impl Integration for FakeSpeech {
     async fn ai_run(&self, params: AiRunParams) -> Result<AiRunOk, PluginError> {
         let input = params.input.speech_to_text;
         self.runs.fetch_add(1, Ordering::SeqCst);
+        let asked = self.asks.lock().unwrap().take();
+        if let Some((library, edition)) = asked {
+            library.request_full_transcript(&edition).await.unwrap();
+        }
         if input.hints.is_empty() {
             self.unhinted.fetch_add(1, Ordering::SeqCst);
         } else {
@@ -550,6 +557,17 @@ async fn the_walk_transcribes_stored_books() {
         .await
         .expect_err("no worker");
     assert_eq!(failed.to_string(), "no confined media worker");
+
+    // A full transcript asked for while the job hears the sample is
+    // made by the same job, which is the one the request was folded into.
+    let asked = add_book(&library, storage.path(), "Asked", "wav", &audio).await;
+    *model.asks.lock().unwrap() = Some((library.clone(), asked.clone()));
+    let summary = transcribe_edition(&state, None, &walk_with(&pool, None, None), &asked)
+        .await
+        .expect("run");
+    assert_eq!(summary, "transcribed (full)");
+    let rows = library.edition_transcript(&asked).await.expect("read");
+    assert!(rows.iter().all(|row| row.mode == Mode::Full));
 
     // Text that only says the hints back is not kept: the stretch is run
     // again in shorter pieces without hints.

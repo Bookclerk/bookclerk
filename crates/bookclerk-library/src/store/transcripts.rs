@@ -375,7 +375,9 @@ impl LibraryStore {
     /// The earlier rows go first, then the new ones in batches, each only
     /// while its audio file row still belongs to the edition and carries
     /// the `written_at` the job read, then one statement makes them
-    /// readable when every one landed. A copy that changed meanwhile
+    /// readable when every one landed and removes the rows of any other
+    /// write of the edition, so two writers at once leave the transcript
+    /// of the one that published last. A copy that changed meanwhile
     /// leaves no transcript rather than one that names files no longer
     /// there.
     ///
@@ -451,18 +453,31 @@ impl LibraryStore {
         // Only this write knows its id, so the rows counted are its own.
         // The count is checked by the statement that publishes them: a
         // row that did not land, or left with its file meanwhile, leaves
-        // none of them complete.
+        // none of them complete. The same batch removes the rows of any
+        // other write of the edition, so two nodes that describe two
+        // copies at once leave one transcript, the one published last.
         let wanted = i64::try_from(transcript.files.len()).unwrap_or(i64::MAX);
         let reply = self
             .execute_host_batch(batch::request(
                 &format!("transcript-{write}-complete"),
-                vec![batch::exec(
+                vec![
+                    batch::exec(
                     "UPDATE edition_file_transcripts SET complete = 1 WHERE write_id = ? \
                      AND (SELECT COUNT(*) FROM edition_file_transcripts WHERE write_id = ?) = ?",
                     vec![
                         batch::text(&write),
                         batch::text(&write),
                         batch::int(wanted),
+                    ],
+                ),
+                batch::exec(
+                    "DELETE FROM edition_file_transcripts WHERE edition_id = ? \
+                     AND write_id <> ? AND EXISTS (SELECT 1 FROM edition_file_transcripts \
+                     WHERE write_id = ? AND complete = 1)",
+                    vec![
+                        batch::text(transcript.edition_id),
+                        batch::text(&write),
+                        batch::text(&write),
                     ],
                 )],
             ))

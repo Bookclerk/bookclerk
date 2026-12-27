@@ -195,6 +195,34 @@ async fn a_transcript_names_every_file_of_its_copy() {
 }
 
 #[tokio::test]
+async fn two_writers_leave_one_transcript() {
+    for profile in Profile::ALL {
+        let store = memory(profile).await.into_store();
+        let emma = edition(&store, "Emma").await;
+        let first_at = probed_file(&store, &emma, "Emma/Emma.m4b").await;
+        let second_at = probed_file(&store, &emma, "Emma/part 2.m4b").await;
+        let first = [heard("Emma/Emma.m4b", &first_at, 0)];
+        let second = [heard("Emma/part 2.m4b", &second_at, 0)];
+
+        // Two nodes describe two copies at once: whichever publishes
+        // last is the transcript, and nothing of the other stays.
+        for _ in 0..8 {
+            let (sampled, whole) = (
+                of(&emma, Mode::Sample, &first),
+                of(&emma, Mode::Full, &second),
+            );
+            let (one, other) = tokio::join!(
+                store.store_copy_transcript(&sampled),
+                store.store_copy_transcript(&whole),
+            );
+            assert!(one.unwrap() || other.unwrap(), "{profile:?}");
+            let read = store.edition_transcript(&emma).await.unwrap();
+            assert_eq!(read.len(), 1, "{profile:?}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_copy_that_changed_keeps_no_transcript() {
     for profile in Profile::ALL {
         let store = memory(profile).await.into_store();
