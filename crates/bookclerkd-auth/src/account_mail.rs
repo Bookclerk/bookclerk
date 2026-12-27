@@ -1401,17 +1401,7 @@ pub async fn run_account_mail_send(
             }
         }
     };
-    let needs_link = match mail.kind {
-        AccountMailKind::Invite
-        | AccountMailKind::VerifyEmail
-        | AccountMailKind::PasswordReset
-        | AccountMailKind::RecoveryStarted => true,
-        AccountMailKind::Test
-        | AccountMailKind::PasswordChanged
-        | AccountMailKind::RecoveryCompleted
-        | AccountMailKind::RecoveryAlert => false,
-    };
-    if needs_link && composed.link.is_none() {
+    if mail.kind.carries_link() && composed.link.is_none() {
         return dropped(
             &library,
             mail_id,

@@ -31,7 +31,7 @@ use crate::entities::{
 use crate::error::{LibraryError, Result};
 use crate::models::JobFence;
 use crate::notifications::{
-    resends_ambiguous, DeliveryRecipient, DeliveryReport, DeliveryState, FailedAttempt,
+    resends_ambiguous, AccountMailKind, DeliveryRecipient, DeliveryReport, DeliveryState, FailedAttempt,
     Remaining, ReportEffect, SentEffect, MAX_AMBIGUOUS_ANSWERS,
 };
 use crate::store_support::batch;
@@ -475,6 +475,9 @@ enum Subject {
     AccountMail {
         /// Its id.
         id: String,
+        /// The attempt that must be the last one for the report to say how
+        /// the message ended; `None` when any attempt does.
+        last: Option<i64>,
     },
 }
 
@@ -989,13 +992,27 @@ impl LibraryStore {
                     ));
                 }
             }
-            Subject::AccountMail { id } => {
+            Subject::AccountMail { id, last } => {
                 statements.push(said("id = ?", "account_mail", vec![batch::text(id)]));
+                let mut parameters = vec![batch::text(&written), batch::text(id)];
+                // A pending message with a link is always sent again: the
+                // next attempt may have voided the link that arrived.
+                let ended = match last {
+                    Some(attempt) => {
+                        parameters.push(batch::int(*attempt));
+                        "state = 'ambiguous' AND attempts = ?"
+                    }
+                    None => {
+                        "(state = 'ambiguous' OR \
+                         (state = 'pending' AND ambiguous_attempts > 0))"
+                    }
+                };
                 statements.push(gated(
-                    "UPDATE account_mail SET state = 'accepted', reason = NULL, updated_at = ? \
-                     WHERE id = ? AND (state = 'ambiguous' OR \
-                     (state = 'pending' AND ambiguous_attempts > 0))",
-                    vec![batch::text(&written), batch::text(id)],
+                    &format!(
+                        "UPDATE account_mail SET state = 'accepted', reason = NULL, \
+                         updated_at = ? WHERE id = ? AND {ended}"
+                    ),
+                    parameters,
                 ));
             }
         }
@@ -1087,10 +1104,21 @@ impl LibraryStore {
             .all(&self.db)
             .await
             .map_err(LibraryError::Orm)?;
-        Ok(match (mails.pop(), mails.pop()) {
-            (Some(mail), None) => Some(Subject::AccountMail { id: mail.id }),
-            _ => None,
-        })
+        let (Some(mail), None) = (mails.pop(), mails.pop()) else {
+            return Ok(None);
+        };
+        // The earliest attempt with the id: one id for several attempts
+        // doesn't say which of them arrived.
+        let attempt = named
+            .iter()
+            .filter(|id| id.owner_id == mail.id)
+            .map(|id| id.attempt)
+            .min();
+        let last = AccountMailKind::parse(&mail.kind)
+            .is_none_or(AccountMailKind::carries_link)
+            .then_some(attempt)
+            .flatten();
+        Ok(Some(Subject::AccountMail { id: mail.id, last }))
     }
 
     /// What is wrong with a user's current address, as their newest finished

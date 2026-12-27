@@ -462,8 +462,10 @@ Account mail retries like any other send (see below). A message whose
 user was deleted or disabled, whose address changed before it went out
 (checked again in the same write that makes its link), whose notifier no
 longer opts into account mail, or that has no public address to link to
-is dropped. Records of sent
-account mail, without their links, are kept for 30 days.
+is dropped. Each attempt at a message with a link makes a new link and
+voids the last one, so a report that an earlier copy arrived doesn't stop
+the next. Records of sent account mail, without their links, are kept for
+30 days.
 
 The web API:
 

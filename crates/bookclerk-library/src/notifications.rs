@@ -316,6 +316,19 @@ impl AccountMailKind {
         }
     }
 
+    /// Whether the message carries a link made for it. Every attempt at one
+    /// makes a new link and voids the last, so only the newest copy is of
+    /// use.
+    #[must_use]
+    pub fn carries_link(self) -> bool {
+        match self {
+            Self::Invite | Self::VerifyEmail | Self::PasswordReset | Self::RecoveryStarted => true,
+            Self::Test | Self::PasswordChanged | Self::RecoveryCompleted | Self::RecoveryAlert => {
+                false
+            }
+        }
+    }
+
     /// Parses the stored spelling; `None` when unknown.
     #[must_use]
     pub fn parse(s: &str) -> Option<Self> {

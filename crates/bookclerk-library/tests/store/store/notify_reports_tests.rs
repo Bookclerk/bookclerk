@@ -644,6 +644,75 @@ async fn an_attempt_that_ends_after_a_report_settled_its_message_is_still_known_
 }
 
 #[tokio::test]
+async fn a_report_about_a_voided_link_keeps_the_new_one_coming_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let fx = Fixture::channel(profile).await;
+        let user = fx
+            .store
+            .create_user(UserRole::Member, Some("Kim"), None)
+            .await
+            .unwrap()
+            .id;
+        // A link is voided by the next attempt; a plain notice is not.
+        for (kind, settles) in [
+            (AccountMailKind::PasswordReset, false),
+            (AccountMailKind::PasswordChanged, true),
+        ] {
+            let tag = kind.as_str();
+            let mail = fx
+                .store
+                .queue_account_mail(kind, user, "kim@example.com", INSTANCE, LIMITS)
+                .await
+                .unwrap();
+            let state = || async {
+                fx.store
+                    .account_mail(&mail)
+                    .await
+                    .unwrap()
+                    .map(|mail| mail.state)
+            };
+            let first = format!("{tag}-1");
+            fx.store
+                .record_account_mail_sent(&mail, &whole(WholeState::Ambiguous, &first), None)
+                .await
+                .unwrap();
+            assert_eq!(
+                fx.report(INSTANCE, &report(tag, &first, NotifyReportKind::Delivered),)
+                    .await,
+                ReportEffect::Recorded,
+                "{name} {tag}"
+            );
+            let expected = if settles {
+                DeliveryState::Accepted
+            } else {
+                DeliveryState::Pending
+            };
+            assert_eq!(state().await, Some(expected), "{name} {tag}");
+            if settles {
+                continue;
+            }
+            // Out of attempts, only a report on the last one settles it.
+            let last = format!("{tag}-2");
+            fx.store
+                .record_account_mail_sent(&mail, &whole(WholeState::Ambiguous, &last), None)
+                .await
+                .unwrap();
+            assert_eq!(state().await, Some(DeliveryState::Ambiguous), "{name}");
+            fx.report(INSTANCE, &report("late", &first, NotifyReportKind::Bounced))
+                .await;
+            assert_eq!(state().await, Some(DeliveryState::Ambiguous), "{name}");
+            fx.report(
+                INSTANCE,
+                &report("last", &last, NotifyReportKind::Complaint),
+            )
+            .await;
+            assert_eq!(state().await, Some(DeliveryState::Accepted), "{name}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn reaching_one_recipient_starts_the_failure_count_over_under_every_profile() {
     for profile in Profile::ALL {
         let name = profile.name();
