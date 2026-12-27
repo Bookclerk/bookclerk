@@ -20,9 +20,14 @@ use bookclerk_plugin_host::{
     PluginGrantStore, SessionServices,
 };
 use bookclerk_source::{DownloadOptions, FetchOptions, LoginOptions, ScanOptions, SourceError};
+use uuid::Uuid;
 
 /// The fixture's id in `plugin.toml`.
 const PLUGIN_ID: &str = "python_store";
+
+/// The text in the fixture's module that the test replaces with the password
+/// the store accepts in this run.
+const PASSWORD_SLOT: &str = "@PASSWORD@";
 
 /// The account the test signs in.
 const EMAIL: &str = "reader@example.com";
@@ -53,9 +58,16 @@ async fn a_python_storefront_signs_in_scans_and_fetches() {
     paths.ensure_dirs().expect("files dirs");
     let root = paths.files_dir.join("plugins").join(PLUGIN_ID);
     std::fs::create_dir_all(root.join("modules")).expect("install dir");
-    for file in ["plugin.toml", "modules/plugin.py"] {
-        std::fs::copy(fixture.join(file), root.join(file)).expect("fixture copy");
-    }
+    std::fs::copy(fixture.join("plugin.toml"), root.join("plugin.toml")).expect("fixture copy");
+    // Made up for this run, so no password sits in the source.
+    let password = Uuid::new_v4().to_string();
+    let module = std::fs::read_to_string(fixture.join("modules/plugin.py")).expect("fixture");
+    assert_eq!(module.matches(PASSWORD_SLOT).count(), 1);
+    std::fs::write(
+        root.join("modules/plugin.py"),
+        module.replace(PASSWORD_SLOT, &password),
+    )
+    .expect("fixture module");
     let mut config = Config {
         paths: Some(paths),
         ..Default::default()
@@ -91,13 +103,14 @@ async fn a_python_storefront_signs_in_scans_and_fetches() {
     let scope = SourceScope::new(store.clone(), plugin.plugin_key().canonical(), PLUGIN_ID);
 
     // A refusal the guest raises arrives with its reason, and keeps nothing.
-    let refused = within("sign-in", source.login(&scope, sign_in("wrong")))
+    let other = Uuid::new_v4().to_string();
+    let refused = within("sign-in", source.login(&scope, sign_in(&other)))
         .await
         .expect_err("a wrong password");
     assert!(refused.to_string().contains("wrong password"), "{refused}");
     assert!(scope.list_accounts().await.expect("accounts").is_empty());
 
-    let account = within("sign-in", source.login(&scope, sign_in("open sesame")))
+    let account = within("sign-in", source.login(&scope, sign_in(&password)))
         .await
         .expect("sign-in");
     assert_eq!(account.account_id, EMAIL);

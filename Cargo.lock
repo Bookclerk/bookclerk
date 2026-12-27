@@ -2408,6 +2408,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "uuid",
  "windows 0.101.0",
 ]
 

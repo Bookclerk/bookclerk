@@ -14,8 +14,8 @@ from bookclerk_plugin_sdk.workerd import (
     StorefrontEntrypoint,
 )
 
-PASSWORD = "open sesame"
-"""The one password the store accepts."""
+PASSWORD = "@PASSWORD@"
+"""The one password the store accepts: the test writes a fresh one here."""
 
 TITLES = [("P-1", "First"), ("P-2", "Second"), ("P-3", "Third")]
 """The account's library: product id and title, listed two per page."""
