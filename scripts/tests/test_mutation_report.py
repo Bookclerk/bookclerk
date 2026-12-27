@@ -140,14 +140,14 @@ class RenderTest(unittest.TestCase):
         self.assertIn("**75%** of 4 mutants", text)
         self.assertIn("| 3 | 1 | 0 | 0 |", text)
         self.assertIn(f"- `{MISSED}`", text)
-        self.assertIn("Packages tested: `a`.", text)
+        self.assertIn("Packages given to this run: `a`.", text)
         self.assertNotIn("[!NOTE]", text)
 
     def test_jobs_are_added_up(self) -> None:
         jobs = [job(results(caught=1, missed=1), mr.Run.MISSED), job(results(caught=2), mr.Run.ERROR, mr.Stop.LOW_DISK, 1), job(mr.Results(), mr.Run.BASELINE_FAILED, None, 2)]
         text = mr.render(jobs, plan_of(3), WAITING)
         self.assertIn("| 3 | 1 | 0 | 0 |", text)
-        self.assertIn("Packages tested: `a`, `b`, `c`.", text)
+        self.assertIn("Packages given to this run: `a`, `b`, `c`.", text)
         self.assertNotIn("Job 0", text)
         self.assertIn(f"> [!NOTE]\n> Job 1: {mr.STOP_NOTES[mr.Stop.LOW_DISK]}\n>\n> Job 2: Without any mutant, `c` failed to build", text)
 

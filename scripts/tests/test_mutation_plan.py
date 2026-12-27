@@ -102,7 +102,7 @@ class StateTest(unittest.TestCase):
             and not isinstance(doc["version"], bool)
             and doc["version"] == 1
             and sha(doc.get("head"))
-            and table(doc.get("waiting"), rust, lambda e: isinstance(e, dict) and sha(e.get("base")) and names(e.get("done")))
+            and table(doc.get("waiting"), rust, lambda e: isinstance(e, dict) and sha(e.get("base")) and names(e.get("done")) and names(e.get("widened")))
             and table(doc.get("last"), package, lambda _: True)
             and all(table(doc["last"].get(p), package, day) for p in ("changed", "security"))
             and table(doc.get("security"), rust, names)
@@ -126,9 +126,9 @@ class StateTest(unittest.TestCase):
         documents = [json.loads(raw) for raw in seeds if self.oracle(raw)]
         values: list[Any] = [
             None, True, 0, 1, -1, 2.5, 86400, 1e999, "", "x", A, A + "\n", "\u0661" * 40, "2026-12-26", "2026-12-26\n", "\u0662026-12-26",
-            [], ["f"], [1], {}, {"a": 1}, {"base": A, "done": []}, {"x.rs": {"base": A, "done": ["f"]}}, {"-x.rs": ["f"]}, {"x.rs": ["f"]},
+            [], ["f"], [1], {}, {"a": 1}, {"base": A, "done": [], "widened": []}, {"x.rs": {"base": A, "done": ["f"], "widened": []}}, {"-x.rs": ["f"]}, {"x.rs": ["f"]},
         ]  # fmt: skip
-        keys = ["version", "head", "waiting", "last", "security", "seconds", "changed", "a", "crates/a/src/lib.rs", "base", "done", "../x.rs"]
+        keys = ["version", "head", "waiting", "last", "security", "seconds", "changed", "a", "crates/a/src/lib.rs", "base", "done", "widened", "../x.rs"]
         accepted = refused = 0
         for turn in range(20_000):
             if turn % 2:
@@ -233,11 +233,45 @@ class WaitingTest(unittest.TestCase):
 
     def test_widening_is_bounded_and_stable(self) -> None:
         mutants = package_mutants("a", 20) + [mutant("b", "b.rs", "only", 1)]
-        bases = {"crates/a/src/lib.rs": A, "b.rs": A}
-        kept = mp.widen(mutants, bases)
+        waiting = {"crates/a/src/lib.rs": mp.Waiting(A), "b.rs": mp.Waiting(A)}
+        kept = mp.widen(mutants, copy.deepcopy(waiting))
         self.assertEqual(len({m.function for m in kept if m.package == "a"}), mp.WIDENED_FUNCTIONS)
         self.assertIn(mutants[-1], kept)
-        self.assertEqual(kept, mp.widen(list(reversed(mutants)), bases)[::-1])
+        self.assertEqual(kept, mp.widen(list(reversed(mutants)), copy.deepcopy(waiting))[::-1])
+        # An earlier choice stands, also when a second `f1` joins the first.
+        waiting["crates/a/src/lib.rs"].widened = ["f1", "gone"]
+        again = [mutant("a", "crates/a/src/lib.rs", name, 1) for name in ("f1#1/2", "f1#2/2", "f2")]
+        self.assertEqual(mp.widen(again, waiting), again[:2])
+
+    def test_a_later_change_keeps_the_widened_functions(self) -> None:
+        def entry(line: int, name: str) -> dict[str, Any]:
+            """A listed mutant on the second line of a four-line function."""
+            span = {"start": {"line": line, "column": 1}, "end": {"line": line + 3}}
+            return {"name": f"a.rs:{line + 1}:5: replace {name} with ()", "package": "a", "file": "a.rs", "function": {"function_name": name, "span": span}}
+
+        state = mp.State(C, {"a.rs": mp.Waiting(A)})
+        whole = [entry(10 * n, f"f{n}") for n in range(1, 10)]
+        in_diff: list[dict[str, Any]] = []
+
+        def run(*args: str) -> str:
+            """Stands in for git and cargo-mutants."""
+            return "" if args[0] == "git" else json.dumps(in_diff if "--in-diff" in args else whole)
+
+        with mock.patch.object(mp, "_run", run):
+            first, outside = mp._waiting_mutants(state)
+            self.assertEqual((len(first), outside), (mp.WIDENED_FUNCTIONS, ["a.rs"]))
+            state = mp.parse_state(mp.write_state(state).encode())
+            chosen = {m.function for m in first}
+            changed = next(e for e in whole if e["function"]["function_name"] not in chosen)
+            in_diff.append(changed)
+            second, outside = mp._waiting_mutants(state)
+        self.assertEqual({m.function for m in second}, chosen | {changed["function"]["function_name"]})
+        self.assertEqual(outside, [])
+
+    def test_the_security_pass_forgets_same_named_functions_of_changed_files(self) -> None:
+        state = mp.State(C, security={"a.rs": ["f#1/2", "g"], "b.rs": ["f#1/2"]})
+        mp.forget_same_named(state, ["a.rs", "c.rs"])
+        self.assertEqual(state.security, {"a.rs": ["g"], "b.rs": ["f#1/2"]})
 
 
 class SelectTest(unittest.TestCase):

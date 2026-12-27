@@ -2088,8 +2088,9 @@ How a run chooses:
 2. Mutants live only in function bodies, so a change to data that code
    reads (an attribute, a constant, a type definition) gives none. When a
    changed file gets none, up to five functions in it are tested instead, so
-   the tests of the code beside the changed data are still checked. The
-   summary names those files. Code in other files that reads the data is not
+   the tests of the code beside the changed data are still checked. They
+   stay on the list when a later change gives the file mutants of its own.
+   The summary names those files. Code in other files that reads the data is not
    covered.
 3. Packages take turns, the one tested longest ago first, so none waits
    behind the others for long. In its turn a package gets about 40 minutes,

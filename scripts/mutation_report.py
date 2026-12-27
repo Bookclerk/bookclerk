@@ -299,7 +299,7 @@ def render(jobs: list[Job], plan: dict[str, Any], state: dict[str, Any]) -> str:
         lines += ["No mutants to test: no function waits.", ""]
     else:
         packages = sorted(package for job in jobs for package in job.packages)
-        lines += [f"Packages tested: {', '.join(_code(package) for package in packages)}.", ""]
+        lines += [f"Packages given to this run: {', '.join(_code(package) for package in packages)}.", ""]
     if plan["widened"]:
         lines += [
             "These files changed only outside function bodies (attributes, types or constants), "

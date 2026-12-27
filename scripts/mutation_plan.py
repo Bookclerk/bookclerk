@@ -133,6 +133,9 @@ class Waiting:
     base: str
     #: The functions tested since, by name.
     done: list[str] = field(default_factory=list)
+    #: The functions ``widen`` chose. They wait even when a later change
+    #: inside a function gives the file mutants of its own.
+    widened: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -203,7 +206,7 @@ def parse_state(raw: bytes) -> State:
     for path, entry in _table(doc.get("waiting"), RUST_PATH).items():
         if not isinstance(entry, dict) or not isinstance(entry.get("base"), str) or not mutation_base.SHA.fullmatch(entry["base"]):
             raise ValueError("a waiting file has no base commit")
-        waiting[path] = Waiting(entry["base"], _names(entry.get("done")))
+        waiting[path] = Waiting(entry["base"], _names(entry.get("done")), _names(entry.get("widened")))
     last: dict[str, dict[str, str]] = {}
     for name in (CHANGED, SECURITY):
         days = _table(_table(doc.get("last"), PACKAGE).get(name), PACKAGE)
@@ -225,7 +228,9 @@ def write_state(state: State) -> str:
         {
             "version": STATE_VERSION,
             "head": state.head,
-            "waiting": {path: {"base": w.base, "done": sorted(set(w.done))} for path, w in sorted(state.waiting.items())},
+            "waiting": {
+                path: {"base": w.base, "done": sorted(set(w.done)), "widened": sorted(set(w.widened))} for path, w in sorted(state.waiting.items())
+            },
             "last": state.last,
             "security": {path: sorted(set(names)) for path, names in sorted(state.security.items())},
             "seconds": {package: round(value, 1) for package, value in sorted(state.seconds.items())},
@@ -350,13 +355,28 @@ def forget_changed(state: State, mutants: Iterable[Mutant], lines: dict[str, lis
         waiting.done = [name for name in waiting.done if (path, SAME_NAMED.sub("", name)) not in touched]
 
 
-def widen(mutants: list[Mutant], bases: dict[str, str]) -> list[Mutant]:
+def forget_same_named(state: State, changed: Iterable[str]) -> None:
+    """Drop the security pass's same-named functions in files that changed.
+
+    That pass tests a function once a round, changed or not, but moving one
+    of several with the same name can swap their numbers.
+
+    Args:
+        state: The state, updated in place.
+        changed: The files that changed since the last run.
+    """
+    for path in changed:
+        if path in state.security:
+            state.security[path] = [name for name in state.security[path] if not SAME_NAMED.search(name)]
+
+
+def widen(mutants: list[Mutant], waiting: dict[str, Waiting]) -> list[Mutant]:
     """Choose functions to test in files that changed only outside functions.
 
     Args:
         mutants: Every mutant of those files.
-        bases: The files' base commits. The choice follows the base, so a
-            file that waits several nights keeps the same functions.
+        waiting: The files' entries; the choice is kept in ``widened``. An
+            earlier choice stands while any of its functions is left.
 
     Returns:
         The mutants of up to ``WIDENED_FUNCTIONS`` functions per file.
@@ -364,11 +384,14 @@ def widen(mutants: list[Mutant], bases: dict[str, str]) -> list[Mutant]:
     functions: dict[str, set[str]] = defaultdict(set)
     for mutant in mutants:
         functions[mutant.path].add(mutant.function)
-    kept = set()
     for path, names in functions.items():
-        rng = random.Random(f"{bases.get(path, '')}:{path}")
-        kept |= {(path, name) for name in rng.sample(sorted(names), min(WIDENED_FUNCTIONS, len(names)))}
-    return [m for m in mutants if (m.path, m.function) in kept]
+        entry = waiting[path]
+        before = {SAME_NAMED.sub("", name) for name in entry.widened}
+        rng = random.Random(f"{entry.base}:{path}")
+        entry.widened = sorted(name for name in names if SAME_NAMED.sub("", name) in before) or sorted(
+            rng.sample(sorted(names), min(WIDENED_FUNCTIONS, len(names)))
+        )
+    return [m for m in mutants if m.function in waiting[m.path].widened]
 
 
 @dataclass
@@ -729,13 +752,15 @@ def _waiting_mutants(state: State) -> tuple[list[Mutant], list[str]]:
         diff.flush()
         mutants = parse_mutants(_run("cargo", "mutants", "--workspace", "--list", "--json", "--in-diff", diff.name))
     outside = sorted(set(state.waiting) - {mutant.path for mutant in mutants})
-    if outside:
-        files = [arg for path in outside for arg in ("--file", path)]
+    # A file whose functions changed after some were chosen keeps both.
+    listed = {path for path in state.waiting if path in outside or state.waiting[path].widened}
+    if listed:
+        files = [arg for path in sorted(listed) for arg in ("--file", path)]
         whole = parse_mutants(_run("cargo", "mutants", "--workspace", "--list", "--json", *files))
-        widened = widen(whole, {path: state.waiting[path].base for path in outside})
-        outside = sorted({mutant.path for mutant in widened})
-        mutants += widened
+        names = {mutant.name for mutant in mutants} | {mutant.name for mutant in widen(whole, state.waiting)}
+        mutants = [m for m in mutants if m.path not in listed] + [m for m in whole if m.name in names]
     holding = {mutant.path for mutant in mutants}
+    outside = [path for path in outside if path in holding]
     for path in [path for path in state.waiting if path not in holding]:
         del state.waiting[path]
     return mutants, outside
@@ -761,10 +786,12 @@ def plan_main(args: argparse.Namespace) -> int:
         # Without a state, what earlier runs left untested is unknown, so go
         # back as far as `mutation_base` allows: 30 days.
         state = _last_state() or State(mutation_base.commit_before(24 * 30) or head)
+    previous = state.head
+    changed = _changed_files(previous)
+    forget_same_named(state, changed)
     if args.which == CHANGED:
-        previous = state.head
         lines = changed_lines(_diff(previous, "-U0"))
-        carry(state, previous, head, _changed_files(previous), set(_run("git", "ls-files", "-z").split("\0")))
+        carry(state, previous, head, changed, set(_run("git", "ls-files", "-z").split("\0")))
         mutants, widened = _waiting_mutants(state)
         forget_changed(state, mutants, lines)
         done = {path: set(waiting.done) for path, waiting in state.waiting.items()}
