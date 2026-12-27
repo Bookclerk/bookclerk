@@ -1,6 +1,6 @@
 """Rebuilds a model from the private bucket alone and judges it: rebuild.py <snapshot> --work DIR [--stages ...] [--regenerate phrases,teachers]
 
-    python3.13 rebuild.py 2026-12-26-ol20261130-wd20261221 --work ~/rebuild < key.json
+    python3.13 rebuild.py 2026-12-26-ol20261130-wd20261221 --work ~/rebuild --max-download-gb 10 < key.json
 
 Stages, all by default: fetch (only what the chosen stages need, checked by SHA-256), env (the locked packages, checked by
 hash), train (stage 1, catalog data), tune (stage 2, the owner's transcripts), pack (8 bits), score. Everything is pinned in
@@ -12,7 +12,7 @@ needs their models from the hub at the pinned revisions. Exit code: 0 passes the
 3 stopped before scoring. Prints scores and names only, never text."""
 import argparse, hashlib, json, os, shutil, subprocess, sys, time, urllib.request, base64, urllib.error
 ALL = ["fetch", "env", "train", "tune", "pack", "score"]; A = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-A.add_argument("snapshot"); A.add_argument("--work", required=True); A.add_argument("--stages", default=",".join(ALL)); A.add_argument("--regenerate", default=""); A.add_argument("--stop-after", choices=ALL, help="fetch or prepare for all chosen stages, then stop here"); A.add_argument("--ckpt", action="store_true"); A.add_argument("--seed", type=int); a = A.parse_args()
+A.add_argument("snapshot"); A.add_argument("--work", required=True); A.add_argument("--stages", default=",".join(ALL)); A.add_argument("--regenerate", default=""); A.add_argument("--stop-after", choices=ALL, help="fetch or prepare for all chosen stages, then stop here"); A.add_argument("--local", action="append", default=[], help="a folder laid out like the bucket or like the work folder; its files are used instead of downloads when their checksum is right"); A.add_argument("--max-download-gb", type=float, default=0, help="the most this run may download; without it nothing but the file list is"); A.add_argument("--spec", help="a local SPEC.json, for a run that must not touch the bucket"); A.add_argument("--ckpt", action="store_true"); A.add_argument("--seed", type=int); a = A.parse_args()
 ST = a.stages.split(","); RE = [x for x in a.regenerate.split(",") if x]; assert ST != ["fetch"], "fetch takes what the other chosen stages need: name them, and use --stop-after fetch"; assert set(ST) <= set(ALL) and set(RE) <= {"phrases", "teachers"}; W = os.path.abspath(os.path.expanduser(a.work)); D = W + "/embed"; os.umask(0o077); [os.makedirs(f"{D}/{x}", exist_ok=True) for x in ("data", "vec", "models", "onnx", "logs")]; os.makedirs(W + "/logs", exist_ok=True)
 T = json.load(open(W + "/times.json")) if os.path.exists(W + "/times.json") else {}
 def fail(m): print("FAILED", m, flush=True); sys.exit(2)
@@ -26,24 +26,36 @@ def note(k, t0):
     json.dump(T, open(W + "/times.json", "w"), indent=1); print("stage", k, T[k], flush=True)
     if k == a.stop_after: print("STOPPED after", k, flush=True); sys.exit(3)
 if "fetch" in ST:
-    t0 = time.time(); K = json.load(sys.stdin); H = {"User-Agent": "bookclerk-training/0.1"}
+    t0 = time.time(); H = {"User-Agent": "bookclerk-training/0.1"}; B2 = {}; moved = copied = 0
     def get(url, head, data=None): return urllib.request.urlopen(urllib.request.Request(url, headers={**H, **head}, data=data), timeout=600)
-    au = json.load(get("https://api.backblazeb2.com/b2api/v3/b2_authorize_account", {"Authorization": "Basic " + base64.b64encode(f"{K['id']}:{K['key']}".encode()).decode()})); s = au["apiInfo"]["storageApi"]; del K; moved = 0
+    def bucket():
+        if not B2:
+            K = json.load(sys.stdin); au = json.load(get("https://api.backblazeb2.com/b2api/v3/b2_authorize_account", {"Authorization": "Basic " + base64.b64encode(f"{K['id']}:{K['key']}".encode()).decode()})); B2.update(au["apiInfo"]["storageApi"], token=au["authorizationToken"])
+        return B2
     def down(name, to, want=None):
         global moved
-        if want and os.path.exists(to) and sha(to) == want: return
-        os.makedirs(os.path.dirname(to), exist_ok=True)
+        s = bucket(); os.makedirs(os.path.dirname(to), exist_ok=True)
         for k in range(5):
             try:
-                with get(f"{s['downloadUrl']}/file/{s['bucketName']}/{urllib.request.quote(name)}", {"Authorization": au["authorizationToken"]}) as r, open(to + ".part", "wb") as o: shutil.copyfileobj(r, o, 1 << 22)
+                with get(f"{s['downloadUrl']}/file/{s['bucketName']}/{urllib.request.quote(name)}", {"Authorization": s["token"]}) as r, open(to + ".part", "wb") as o: shutil.copyfileobj(r, o, 1 << 22)
+                moved += os.path.getsize(to + ".part")
                 if want and sha(to + ".part") != want: raise OSError("checksum")
-                moved += os.path.getsize(to + ".part"); os.replace(to + ".part", to); print("got", to[len(W) + 1:], flush=True); return
+                os.replace(to + ".part", to); print("got", to[len(W) + 1:], flush=True); return
             except OSError as e:
-                if k == 4 or getattr(e, "code", 0) in (401, 403, 404): fail(f"{name}: {getattr(e, 'code', None) or type(e).__name__}")
+                if k == 4 or getattr(e, "code", 0) in (401, 403, 404): fail(f"{name}: {getattr(e, 'code', None) or type(e).__name__} (403 can mean the account's daily download cap)")
                 time.sleep(5 * 2 ** k)
-    down(f"snapshots/{a.snapshot}/rebuild/SPEC.json", W + "/SPEC.json"); S = json.load(open(W + "/SPEC.json"))
+    if a.spec: shutil.copyfile(a.spec, W + "/SPEC.json")
+    else: down(f"snapshots/{a.snapshot}/rebuild/SPEC.json", W + "/SPEC.json")
+    S = json.load(open(W + "/SPEC.json")); need = []
     for f in S["files"]:
-        if set(f["stages"]) & set(ST) and not (f.get("part") in RE): down(f["name"], f"{W}/{f['to']}", f["sha256"])
+        to = f"{W}/{f['to']}"
+        if not set(f["stages"]) & set(ST) or f.get("part") in RE or (os.path.exists(to) and sha(to) == f["sha256"]): continue
+        hit = next((p for l in a.local for p in (f"{l}/{f['name']}", f"{l}/{f['to']}") if os.path.exists(p) and sha(p) == f["sha256"]), None)
+        if hit: os.makedirs(os.path.dirname(to), exist_ok=True); shutil.copyfile(hit, to); copied += os.path.getsize(to); print("local", f["to"], flush=True)
+        else: need.append((f, to))
+    gb = sum(f["bytes"] for f, _ in need) / 1e9; print("copied %.2f GB, to download %d files, %.2f GB" % (copied / 1e9, len(need), gb), flush=True)
+    if gb > a.max_download_gb: fail("this needs %.2f GB from the bucket; check the account's daily download cap, then allow it with --max-download-gb" % gb)
+    for f, to in need: down(f["name"], to, f["sha256"])
     print("downloaded %.2f GB" % (moved / 1e9), flush=True); note("fetch", t0)
 S = json.load(open(W + "/SPEC.json")); PY = D + "/venv/bin/python"; X = S["settings"]; seed = X["tune_seed"] if a.seed is None else a.seed; ENV = {**os.environ, "BEKKO_DIR": D + "/bekko", "HF_HUB_OFFLINE": "1", "HF_HOME": W + "/hf", "HF_HUB_DISABLE_TELEMETRY": "1", "USE_HUB_KERNELS": "0", "TOKENIZERS_PARALLELISM": "true", "OMP_NUM_THREADS": "4", "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}
 def run(log, *cmd, **env):
