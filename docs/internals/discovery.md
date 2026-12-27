@@ -1690,6 +1690,9 @@ and the same jobs of other subjects.
   nothing), once: it then keeps the titles at the lower revision.
 - A changed row that does not match its checksum is read from the
   library's model for that work alone, and refreshed.
+- A work joined into another takes its row with it. The join marks the
+  row of the work that stays, and the build drops every kept title whose
+  work `entity_merges` says was joined into a changed one.
 - Six hours after a daemon last read every row, it reads them all again.
   The changed-rows read trusts that the revision only counts up; this
   bounds how long titles can stay wrong when something broke that

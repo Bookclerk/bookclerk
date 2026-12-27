@@ -244,6 +244,38 @@ async fn put_state(
     (status, json)
 }
 
+/// An address and a page from before a work was joined into another open
+/// and edit the book it is now.
+#[tokio::test]
+async fn a_joined_works_old_address_opens_and_edits_the_survivor() {
+    let (_state, app, library) = crate::auth::tests::phase2_harness("op-token-state").await;
+    library
+        .upsert_account("audible", "acct", "us", None, true, "audible")
+        .await
+        .expect("account");
+    let kept = scan(&library, "B001", "Dune", "Frank Herbert").await;
+    let joined = scan(&library, "B002", "Der Wüstenplanet", "Frank Herbert").await;
+    for work in [&kept, &joined] {
+        library
+            .add_work_identifier(
+                work,
+                bookclerk_resolve::IdentifierScheme::OpenLibraryWork,
+                "OL893415W",
+            )
+            .await
+            .expect("identifier");
+    }
+    let cookie = crate::auth::tests::portal_cookie_for(&library, "test", "member-ext").await;
+    let (status, json) = put_state(&app, Some(&cookie), &joined, r#"{"is_finished": true}"#).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let (status, detail) =
+        get_json(&app, Some(&cookie), &format!("/api/library/works/{joined}")).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["id"], kept.as_str());
+    assert_eq!(detail["state"]["is_finished"], true);
+    assert_eq!(detail["editions"].as_array().map(Vec::len), Some(2));
+}
+
 #[tokio::test]
 async fn a_member_edits_their_own_work_state() {
     let (_state, app, library) = crate::auth::tests::phase2_harness("op-token-state").await;

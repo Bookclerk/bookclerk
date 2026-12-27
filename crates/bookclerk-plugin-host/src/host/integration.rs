@@ -161,31 +161,14 @@ impl ExternalIntegration {
         }
     }
 
-    /// Keeps the metadata records whose kinds are inside this provider's
-    /// declared media, without the source ids whose label the plugin did not
-    /// declare; the rest are logged and dropped.
-    fn declared_records(&self, records: Vec<MetadataRecord>) -> Vec<MetadataRecord> {
-        let media = &self.session.describe_snapshot().media;
-        records
-            .into_iter()
-            .filter(|r| {
-                super::declared_media::declared(
-                    self.session.id(),
-                    media,
-                    "metadata record",
-                    (r.work_kind, r.expression_kind, r.media_kind),
-                )
-            })
-            .map(|mut r| {
-                self.keep_declared_ids(&mut r.identifiers);
-                r
-            })
-            .collect()
-    }
-
-    /// Drops the source ids whose label this provider did not declare.
-    fn keep_declared_ids(&self, ids: &mut Vec<bookclerk_plugin_sdk::Identifier>) {
-        super::declared_media::keep_declared_ids(self.session.id(), self.session.source_ids(), ids);
+    /// What this provider's manifest and description declare, to hold its
+    /// answers to.
+    fn declaration(&self) -> super::declared_media::Declaration<'_> {
+        super::declared_media::Declaration {
+            plugin: self.session.id(),
+            media: &self.session.describe_snapshot().media,
+            source_ids: self.session.source_ids(),
+        }
     }
 
     /// Spawn with bindings already resolved for one plugin instance.
@@ -1334,7 +1317,7 @@ impl Integration for ExternalIntegration {
             .metadata(move |provider| async move { provider.lookup(params).await })
             .await
             .inspect_err(|err| self.lookup_failed(err))?;
-        Ok(self.declared_records(records))
+        Ok(self.declaration().records(records))
     }
 
     async fn metadata_search(
@@ -1350,7 +1333,7 @@ impl Integration for ExternalIntegration {
             .metadata(move |provider| async move { provider.search(params).await })
             .await
             .inspect_err(|err| self.lookup_failed(err))?;
-        Ok(self.declared_records(records))
+        Ok(self.declaration().records(records))
     }
 
     async fn metadata_chapters(
@@ -1389,14 +1372,7 @@ impl Integration for ExternalIntegration {
             })
             .await
             .inspect_err(|err| self.lookup_failed(err))?;
-        Ok(answer.map(|mut editions| {
-            for group in &mut editions.groups {
-                group.editions = self.declared_records(std::mem::take(&mut group.editions));
-                self.keep_declared_ids(&mut group.work_identifiers);
-                self.keep_declared_ids(&mut group.other_identifiers);
-            }
-            editions
-        }))
+        Ok(answer.map(|editions| self.declaration().editions(editions)))
     }
 
     async fn metadata_passages(
