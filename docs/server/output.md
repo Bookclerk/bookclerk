@@ -1091,7 +1091,17 @@ delivery to wait for.
 
 A destination added after books were delivered, or one whose filter now
 takes more books, starts without them. An administrator can fill it from
-the books other destinations hold, without a download:
+the books other destinations hold, without a download. A fill never starts
+by itself.
+
+In the web app, choose **Fill destinations** in **Activity**, or **Copy
+them** on a storage plugin's page in **Settings → Plugins**. Both ask first,
+fill every destination of the library, and show the copying in
+**Activity**. **Copy them** waits until the plugin runs, and a drop folder
+has none. An Administrator whose **Scan and acquire library-wide** switch is
+off fills only from their own store accounts.
+
+From the command line:
 
 ```sh
 bookclerk library fill

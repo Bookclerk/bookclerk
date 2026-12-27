@@ -245,8 +245,7 @@ a path separator).
 `in_progress` is not in the document. It is the acquire scratch directory: a
 path on one host, needed before the database opens (the heartbeat sizes it
 and plugin jails mount it), so it stays host-local bootstrap in
-`config.toml`. A relative `widevine_cdm` resolves under each host's files
-directory. Per-destination roots, prefixes, and naming overrides stay
+`config.toml`. Per-destination roots, prefixes, and naming overrides stay
 `local` / `s3` instance settings.
 
 ### Propagation
