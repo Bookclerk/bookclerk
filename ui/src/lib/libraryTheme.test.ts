@@ -157,5 +157,14 @@ describe("refreshLibraryTheme", () => {
     made[0]!.fire("error");
     expect(made[0]!.removed).toBe(true);
     expect(sheet.removed).toBe(false);
+
+    // The next refresh asks for it again, and stops once it is there.
+    await refreshLibraryTheme();
+    expect(made).toHaveLength(2);
+    opened = '"cd"';
+    made[1]!.fire("load");
+    await refreshLibraryTheme();
+    expect(made).toHaveLength(2);
+    expect(sheet.removed).toBe(true);
   });
 });

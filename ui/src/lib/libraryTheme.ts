@@ -165,8 +165,8 @@ function readStored(): LibraryTheme | null {
   }
 }
 
-/** The style sheet being loaded, if any. */
-let loading: HTMLLinkElement | null = null;
+/** The style sheet being loaded and the look it was asked for, if any. */
+let loading: { link: HTMLLinkElement; revision: string } | null = null;
 
 /**
  * Loads the look's style sheet again. The old one stays until the new one is
@@ -176,37 +176,35 @@ let loading: HTMLLinkElement | null = null;
  * @param revision - The look to load, to get past any cached copy.
  */
 function swapSheet(revision: string): void {
-  loading?.remove();
+  loading?.link.remove();
   const old = document.getElementById(SHEET_ID);
   const next = document.createElement("link");
   next.rel = "stylesheet";
   next.href = `/api/theme.css?revision=${encodeURIComponent(revision)}`;
-  loading = next;
+  loading = { link: next, revision };
   next.addEventListener("load", () => {
-    if (loading !== next) return;
+    if (loading?.link !== next) return;
     loading = null;
     old?.remove();
     next.id = SHEET_ID;
     colorBrowserChrome();
   });
-  // The look on show stays; the next change or page load tries again.
+  // The look on show stays; the next refresh tries again.
   next.addEventListener("error", () => {
-    if (loading === next) loading = null;
+    if (loading?.link === next) loading = null;
     next.remove();
   });
   (old ?? document.head.lastElementChild)?.after(next);
 }
 
-/** The look last asked for as a style sheet; `null` for the one the page opened with. */
-let sheetRevision: string | null = null;
-
 /**
- * The look of the style sheet the page opened with, which the sheet names
- * itself: the library's choice can change before the page asks for the rest.
+ * The look of the style sheet on show, which the sheet names itself: the
+ * library's choice can change before the page asks for the rest, and a new
+ * sheet can fail to load.
  *
- * @returns Its revision; empty when the sheet did not load.
+ * @returns Its revision; empty when no sheet loaded.
  */
-function openedWith(): string {
+function sheetOnShow(): string {
   const value = getComputedStyle(document.documentElement).getPropertyValue("--library-theme");
   return value.trim().replace(/^"|"$/g, "");
 }
@@ -231,8 +229,7 @@ export async function refreshLibraryTheme(): Promise<void> {
   }
   if (read < applied) return;
   applied = read;
-  if ((sheetRevision ?? openedWith()) !== theme.revision) swapSheet(theme.revision);
-  sheetRevision = theme.revision;
+  if ((loading?.revision ?? sheetOnShow()) !== theme.revision) swapSheet(theme.revision);
   if (theme.revision === current?.revision) return;
   const { name, revision, classic, logos } = theme;
   current = { name, revision, classic, logos };
