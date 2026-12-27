@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Headphones, Loader2, Pause, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { TitleMetaQuery } from "@/lib/api";
+import type { BookRoute } from "@/lib/bookRoute";
 import { findSample, sampleSourceKey, storeSampleFallback, type FoundSample } from "@/lib/sample";
 import type { SampleOffer } from "@/lib/samplePlayer";
 import { useSampleState, webSamplePlayer } from "@/lib/webPlayer";
@@ -29,7 +30,8 @@ import { useSampleState, webSamplePlayer } from "@/lib/webPlayer";
  *
  * @param props - `sampleKey` names the title (the dialog's identity);
  *   `editionId` is the held edition, when there is one; `query` is the
- *   title as title-meta sees it; `coverPath` is its cover for the player;
+ *   title as title-meta sees it; `narrators` read it, `book` is its page
+ *   and `coverPath` its cover, for the player;
  *   `offer` is what the full player says a title the library lacks can be
  *   had for.
  */
@@ -37,12 +39,16 @@ export function SampleButton({
   sampleKey,
   editionId,
   query,
+  narrators,
+  book,
   coverPath,
   offer,
 }: {
   sampleKey: string;
   editionId?: string | null;
   query: TitleMetaQuery;
+  narrators?: string | null;
+  book: BookRoute | null;
   coverPath?: string | null;
   offer?: SampleOffer;
 }) {
@@ -96,6 +102,8 @@ export function SampleButton({
       key: sampleKey,
       title: query.title,
       authors: query.authors?.trim() || null,
+      narrators: narrators?.trim() || null,
+      book,
       coverPath: coverPath ?? null,
       ...(offer ? { offer } : {}),
       sample,

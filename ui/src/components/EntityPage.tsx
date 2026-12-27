@@ -561,6 +561,8 @@ export function EntityPage({
             isbn: card.isbn,
             store_editions: card.store_editions ?? [],
           }}
+          narrators={card.narrators}
+          book={book}
           coverPath={card.cover_path}
           onNote={setNote}
         />

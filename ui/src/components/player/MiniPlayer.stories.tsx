@@ -42,6 +42,7 @@ function Mini({
           skipSeconds={30}
           layout={layout}
           onOpen={() => {}}
+          onBook={() => {}}
         />
       ) : (
         <MiniPlayer
@@ -105,6 +106,8 @@ export const Sample: Story = {
         key: "story",
         title: book.title,
         authors: book.authors,
+        narrators: "Tess Marlow",
+        book: { work: "story" },
         coverPath: null,
         sample: { url: "/api/samples/story", kind: "store" },
       },

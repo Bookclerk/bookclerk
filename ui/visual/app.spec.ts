@@ -5182,3 +5182,86 @@ test("Observability keeps each view in its address", async ({ page }) => {
   await page.getByRole("link", { name: "Library", exact: true }).first().click();
   await expect.poll(address).toBe("");
 });
+
+test("a sample's player opens from both sides and leads to the book", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the phone's player has no empty side");
+  await serveSamples(page, "owner");
+  await page.route("**/api/samples/**", (route) => route.fulfill({ status: 404, body: "" }));
+  await page.route("**/api/library/editions/*/sample*", (route) =>
+    route.fulfill({ status: 404, body: "" }),
+  );
+  await page.goto(APP_ORIGIN + "/discover");
+  await page
+    .getByRole("button", { name: /^Play a sample of / })
+    .first()
+    .click();
+  const small = page.getByRole("region", { name: "Sample player" });
+  await expect(small).toBeVisible();
+  const full = page.getByRole("dialog");
+  const play = small.getByRole("button", { name: /^Play$|^Pause$|try again/i });
+  for (const side of ["left", "right"] as const) {
+    const bar = (await small.boundingBox())!;
+    const controls = (await play.boundingBox())!;
+    const x = side === "left" ? controls.x - 90 : controls.x + controls.width + 90;
+    await page.mouse.click(x, bar.y + bar.height - 20);
+    await expect(full, side).toBeVisible();
+    await expect(full.getByText("Sample", { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(full).toHaveCount(0);
+  }
+  await small.getByRole("button", { name: "Book details" }).click();
+  await expect(page).toHaveURL(/\/books\//);
+  // From the full player over that page, it only closes.
+  const address = page.url();
+  await small.getByRole("button", { name: /^Open the player/ }).click();
+  await full.getByRole("button", { name: "Book details" }).click();
+  await expect(full).toHaveCount(0);
+  await expect(page).toHaveURL(address);
+});
+
+test("the large covers of the Stats page are not the small picture", async ({ page }) => {
+  await serveSamples(page, "owner");
+  // As the server lists a book with a picture; the samples' books have none.
+  const stats = JSON.stringify(answer("owner", "GET", "/api/stats/taste")!.json);
+  const pictured = stats.replace(
+    /"cover_edition_id":"([^"]+)"/g,
+    '$&,"cover_path":"/api/covers/$1"',
+  );
+  await page.route("**/api/stats/taste", (route) =>
+    route.fulfill({ contentType: "application/json", body: pictured }),
+  );
+  const asked = new Set<string>();
+  page.on("request", (request) => asked.add(new URL(request.url()).pathname));
+  await page.goto(APP_ORIGIN + "/stats", { waitUntil: "networkidle" });
+  const card = page.getByRole("region", { name: "Others finished these, and they fit you" });
+  const books = await card.getByRole("button", { name: /^Open details for / }).count();
+  expect(books).toBeGreaterThan(0);
+  // Covers load once they are near the screen.
+  await card.scrollIntoViewIfNeeded();
+  const large = () => [...asked].filter((path) => /^\/api\/covers\/.+\/360$/.test(path)).length;
+  await expect.poll(large).toBeGreaterThanOrEqual(books);
+});
+
+test("the cards of a row are as tall as each other", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "a phone has one card across");
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await serveSamples(page, "owner");
+  const heights = (list: Locator) =>
+    list.evaluate((el) => {
+      const cards = [...el.children].map((card) => card.getBoundingClientRect());
+      const top = cards[0]?.top;
+      return cards.filter((card) => card.top === top).map((card) => Math.round(card.height));
+    });
+  for (const [path, name] of [
+    ["/accounts", "Echo Books"],
+    ["/library-status", "Kit's laptop"],
+  ] as const) {
+    await page.goto(APP_ORIGIN + path, { waitUntil: "networkidle" });
+    const list = page.locator("main ul").filter({ hasText: name }).first();
+    const row = await heights(list);
+    expect(row.length, path).toBeGreaterThan(1);
+    expect(new Set(row).size, `${path}: ${row.join(", ")}`).toBe(1);
+  }
+});

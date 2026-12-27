@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Bookmark,
+  BookOpen,
   Check,
   ChevronDown,
   List,
@@ -17,13 +18,14 @@ import {
 } from "lucide-react";
 import { CoverThumb } from "@/components/CoverThumb";
 import { VolumeSlider } from "@/components/player/MiniPlayer";
-import { PlayButton, PlayerIconButton, SkipButton } from "@/components/player/parts";
+import { PlayButton, PlayerIconButton, SampleByline, SkipButton } from "@/components/player/parts";
 import { playerButton, playerButtonLit, playerFocus } from "@/components/player/playerClasses";
 import { PlayerLists } from "@/components/player/PlayerLists";
 import { PlayerPopover } from "@/components/player/PlayerPopover";
 import { PlayerTimeline } from "@/components/player/PlayerTimeline";
 import { BookmarkTool, MoreMenu, SleepTool, SpeedTool } from "@/components/player/PlayerTools";
 import { coverSrc, userFacingApiError } from "@/lib/api";
+import type { BookRoute } from "@/lib/bookRoute";
 import { heardTo, safeLine } from "@/lib/patronPlaces";
 import type { Player, PlayerState } from "@/lib/player";
 import type { PlayerList, PlayerView } from "@/lib/playerAddress";
@@ -627,11 +629,11 @@ function panelPlace(panel: NonNullable<Panel>, layout: PlayerLayout): string {
 }
 
 /**
- * The full player with a sample: what the title costs and the wishlist
- * instead of the listening tools.
+ * The full player with a sample: what the title costs, the wishlist and
+ * the book's page instead of the listening tools.
  *
- * @param props - `sample` takes the controls' commands and `state` is what
- *   they show.
+ * @param props - `sample` takes the controls' commands, `state` is what
+ *   they show, and `onBook` opens the book's page.
  * @returns The player, or nothing with no sample loaded.
  */
 export function FullSample({
@@ -639,12 +641,14 @@ export function FullSample({
   state,
   skipSeconds,
   layout,
+  onBook,
   onClose,
 }: {
   sample: Pick<SamplePlayer, "seek" | "skip" | "toggle">;
   state: SampleState;
   skipSeconds: number;
   layout: PlayerLayout;
+  onBook: (book: BookRoute) => void;
   onClose: () => void;
 }) {
   const target = state.target;
@@ -655,7 +659,7 @@ export function FullSample({
   if (!target) return null;
   const shown = { ...state, chapters: [], bookmarks: [], speed: 1 };
   const now = playerNow(shown, "book");
-  const { offer } = target;
+  const { book, offer } = target;
   const wished = offer?.wished === true || wishedKey === target.key;
   const error = state.error ?? failure;
   const offerButton = "min-h-13 flex-1 text-[1.0625rem]";
@@ -680,12 +684,8 @@ export function FullSample({
         className={cn(STAGE[layout], "my-auto [justify-content:safe_center] *:not-first:shrink-0")}
       >
         <Heading title={target.title} coverPath={target.coverPath} layout={layout}>
-          <p className="text-[1.0625rem] text-player-dim">
-            {offer?.narrators
-              ? `Sample, read by ${offer.narrators}`
-              : target.authors
-                ? `Sample, ${target.authors}`
-                : "Sample"}
+          <p className="text-[1.0625rem] text-balance text-player-dim">
+            <SampleByline wrap target={target} />
           </p>
         </Heading>
         <div className="flex min-w-0 flex-col gap-1">
@@ -707,12 +707,12 @@ export function FullSample({
           <SkipButton large seconds={skipSeconds} onSkip={(ms) => sample.skip(ms)} />
         </div>
         {error ? (
-          <p role="alert" className="text-center font-medium text-player-accent">
+          <p role="alert" className="col-start-2 text-center font-medium text-player-accent">
             {error}
           </p>
         ) : null}
         {offer && (offer.price || wished || offer.wish) ? (
-          <div className="flex gap-2.5">
+          <div className="col-start-2 flex gap-2.5">
             {offer.price ? (
               <a
                 href={offer.price.url}
@@ -742,6 +742,16 @@ export function FullSample({
               </button>
             ) : null}
           </div>
+        ) : null}
+        {book ? (
+          <button
+            type="button"
+            className={cn(playerButton, "col-start-2")}
+            onClick={() => onBook(book)}
+          >
+            <BookOpen aria-hidden="true" className="h-5 w-5" />
+            Book details
+          </button>
         ) : null}
       </div>
     </Screen>

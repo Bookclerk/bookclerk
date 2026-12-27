@@ -11,9 +11,12 @@ import type { PortalBrand, PortalConnection } from "@/lib/api";
 import type { ConnectionPatch } from "@/lib/connectionEdits";
 import { accountCheckedLine, isSignedOut } from "@/lib/storeAccounts";
 
-/** The columns store cards stand in; they share the width, more of them as it grows. */
+/**
+ * The columns store cards stand in; they share the width, more of them as it
+ * grows, and the cards of a row are as tall as its tallest.
+ */
 export const STORE_CARD_GRID =
-  "grid grid-cols-[repeat(auto-fit,minmax(min(24rem,100%),1fr))] items-start gap-4";
+  "grid grid-cols-[repeat(auto-fit,minmax(min(24rem,100%),1fr))] gap-4";
 
 /** A library an account can be added to. */
 export interface AddTarget {
@@ -57,7 +60,7 @@ export function StoreAccountCard({
   const account = connection.label || connection.account_id;
   const signedOut = isSignedOut(connection);
   return (
-    <li className="overflow-hidden rounded-xl bg-card ring-1 ring-ink/10">
+    <li className="flex flex-col overflow-hidden rounded-xl bg-card ring-1 ring-ink/10">
       <div
         className="flex items-center gap-3.5 bg-ink px-5 py-3.5 text-paper dark:bg-fold dark:text-ink"
         style={{ background: brand?.bg || undefined, color: brand?.fg || undefined }}
@@ -70,7 +73,7 @@ export function StoreAccountCard({
           </p>
         </div>
       </div>
-      <div className="space-y-4 px-5 py-4">
+      <div className="flex flex-1 flex-col gap-4 px-5 py-4">
         <p className="text-sm text-ink/70">
           {signedOut
             ? "Signed out. Connect the store again to go on."
@@ -109,7 +112,7 @@ export function StoreAccountCard({
             available: a revoke whose cleanup failed leaves the account
             marked revoked but linked, and retrying it finishes the
             cleanup. */}
-        <div className="flex flex-wrap items-center gap-2 border-t border-ink/10 pt-4">
+        <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-ink/10 pt-4">
           {libraries.map((library) => (
             <Button
               key={library.id}

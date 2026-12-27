@@ -15,6 +15,7 @@ import type {
   SeriesPage,
   WorkSummary,
 } from "@/lib/api";
+import type { BookRoute } from "@/lib/bookRoute";
 import { formatShelfBestPrice } from "@/lib/catalogTitle";
 import type { EditionPatrons, HeardPlace } from "@/lib/playback";
 import type { EarlierPlace } from "@/lib/player";
@@ -125,9 +126,9 @@ export interface PlayerActions {
   /**
    * Opens a book's page.
    *
-   * @param workId - The book.
+   * @param book - The book.
    */
-  openBook(workId: string): void;
+  openBook(book: BookRoute): void;
 }
 
 /**

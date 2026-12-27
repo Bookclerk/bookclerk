@@ -52880,14 +52880,9 @@
         ],
         "responses": {
           "200": {
-            "description": "The sample in the format asked for, at the source's channels and about its bit rate: five minutes or the rest of the first file. A sample not kept yet streams as the media worker encodes it, with the `Content-Length` its source's duration states (without one when the source states none).",
+            "description": "The sample in the format asked for, at the source's channels and about its bit rate: five minutes or the rest of the first file. A sample not kept yet streams as the media worker encodes it, with the `Content-Length` its source's duration states (without one, and always in MP3, when the source states none).",
             "content": {
-              "audio/ogg": {
-                "schema": {
-                  "$ref": "#/components/schemas/BinaryBody"
-                }
-              },
-              "audio/aac": {
+              "audio/mp4": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
                 }
@@ -52902,12 +52897,7 @@
           "206": {
             "description": "The requested byte range, with `Content-Range`.",
             "content": {
-              "audio/ogg": {
-                "schema": {
-                  "$ref": "#/components/schemas/BinaryBody"
-                }
-              },
-              "audio/aac": {
+              "audio/mp4": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
                 }
@@ -53174,14 +53164,9 @@
         ],
         "responses": {
           "200": {
-            "description": "The sample, re-encoded in the format asked for at the source's channels and about its bit rate. A sample not kept yet streams as the media worker encodes it, with the `Content-Length` its source's duration states (without one when the source states none).",
+            "description": "The sample, re-encoded in the format asked for at the source's channels and about its bit rate. A sample not kept yet streams as the media worker encodes it, with the `Content-Length` its source's duration states (without one, and always in MP3, when the source states none).",
             "content": {
-              "audio/ogg": {
-                "schema": {
-                  "$ref": "#/components/schemas/BinaryBody"
-                }
-              },
-              "audio/aac": {
+              "audio/mp4": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
                 }
@@ -53196,12 +53181,7 @@
           "206": {
             "description": "The requested byte range, with `Content-Range`.",
             "content": {
-              "audio/ogg": {
-                "schema": {
-                  "$ref": "#/components/schemas/BinaryBody"
-                }
-              },
-              "audio/aac": {
+              "audio/mp4": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
                 }
@@ -98697,7 +98677,7 @@
           "content_type": {
             "type": "string",
             "description": "The `Content-Type` it is served with, to test with `canPlayType`.",
-            "example": "audio/ogg; codecs=opus"
+            "example": "audio/mp4; codecs=opus"
           }
         }
       },

@@ -28,10 +28,11 @@ A narrow window keeps the tools that don't fit behind **More player
 tools** (**…**). A phone held upright shows play and the cross only;
 everything else is in the full player.
 
-Press the cover or the title to open the **full player**. The arrow at
-its top left, the Escape key and your browser's Back button close it
-again. It has an address of its own, so a reload opens it on the last book
-you have not finished, paused where you were.
+Press the cover, the title or any empty part of the small player to open
+the **full player**. The arrow at its top left, the Escape key and your
+browser's Back button close it again. It has an address of its own, so a
+reload opens it on the last book you have not finished, paused where you
+were.
 
 Only one book plays at a time. Starting another book stops the first and
 keeps its place.
@@ -125,11 +126,13 @@ book offers: Audible, Libro.fm, Chirp and GraphicAudio publish one for
 most of their books, and LibriVox plays a book's first section. A book with no sample to play shows no **Sample**
 button.
 
-The sample plays in the small player, marked **Sample**, so it keeps
-playing while you close the book and move between screens. It has back and
-forward 30 seconds, play or pause, a timeline and a cross that stops the
-sample. Press its title for the full player, which also has the book's
-best price and **Add to wishlist** when your library lacks the book. Your system's media controls (the lock screen, the
+The sample plays in the small player, with the book's author, its
+narrator and a **Sample** badge, so it keeps playing while you close the
+book and move between screens. It has back and forward 30 seconds, play or
+pause, a timeline, **Book details**, which opens the book's page, and a
+cross that stops the sample. The full player has **Book details** too (on
+a phone, only there), with the book's best price and **Add to wishlist**
+when your library lacks the book. Your system's media controls (the lock screen, the
 desktop's media panel, the keyboard's media keys) show the book's cover,
 title and author while it plays.
 

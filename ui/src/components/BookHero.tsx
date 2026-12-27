@@ -16,6 +16,7 @@ import type { OwnState } from "@/components/useOwnState";
 import type { AcquireStatus, WorkDetail } from "@/lib/api";
 import { canAcquireMore, detailIdentityKey, displayReasons } from "@/lib/bookDetail";
 import { countsLine, type CombinedRating } from "@/lib/bookRatings";
+import type { BookRoute } from "@/lib/bookRoute";
 import { splitMetaList } from "@/lib/catalogTitle";
 import { formatDuration } from "@/lib/libraryFilters";
 import { SHELVES } from "@/lib/ownShelf";
@@ -108,6 +109,8 @@ function PlayButton({
 
 /** Props of {@link BookHero}. */
 export interface BookHeroProps extends NameLinks {
+  /** The page it heads. */
+  route: BookRoute;
   /** The book. */
   detail: TitleDetail;
   /** The library's record, when it holds the book. */
@@ -333,6 +336,8 @@ export function BookHero(props: BookHeroProps) {
                   isbn: detail.isbn,
                   store_editions: detail.store_editions ?? [],
                 }}
+                narrators={detail.narrators}
+                book={props.route}
                 coverPath={detail.cover_path}
                 offer={props.sampleOffer}
               />

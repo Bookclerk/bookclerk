@@ -135,6 +135,7 @@ function LibrarianTools({ work, onChanged }: { work: WorkDetail; onChanged: () =
 
 /** Everything on the page once the book is known. */
 function BookBody({
+  route,
   data,
   detail,
   role,
@@ -145,7 +146,7 @@ function BookBody({
   data: BookPageData;
   detail: TitleDetail;
   back: ReactNode;
-} & Pick<BookPageProps, "role" | "library" | "onSearch">) {
+} & Pick<BookPageProps, "route" | "role" | "library" | "onSearch">) {
   const openBook = useOpenBook();
   const serverCan = useServerCan();
   const { work, names } = data;
@@ -177,6 +178,7 @@ function BookBody({
   return (
     <>
       <BookHero
+        route={route}
         detail={detail}
         work={work}
         {...link}
@@ -189,7 +191,6 @@ function BookBody({
           data.recordingHeld || detail.library_edition_id
             ? undefined
             : {
-                narrators: detail.narrators ?? null,
                 price: bestOffer(data.hints),
                 wished: Boolean(detail.wishlist_uuid),
                 wish: detail.wishlist_uuid ? null : data.sendWish,

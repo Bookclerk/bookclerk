@@ -97,6 +97,8 @@ describe("followBarInSession", () => {
       key: "k",
       title: "T",
       authors: null,
+      narrators: null,
+      book: null,
       coverPath: null,
       sample: { url: "/api/samples/x", kind: "store" },
     });
