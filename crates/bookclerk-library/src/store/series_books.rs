@@ -118,9 +118,9 @@ impl SeriesBooks {
                 held: work.held,
             });
         }
-        // Titles with a subtitle first: one without can be either of two
-        // books and must not make them one.
-        copies.sort_by_key(|copy| !copy.title.has_subtitle());
+        // The most detailed titles first: one that says less can be either
+        // of two books and must not make them one.
+        copies.sort_by_key(|copy| std::cmp::Reverse(copy.title.detail()));
         let mut books: Vec<Book> = Vec::new();
         for copy in copies {
             let same = books.iter_mut().find(|book| {

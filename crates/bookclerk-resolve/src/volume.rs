@@ -9,6 +9,8 @@
 //! A title alone never makes two books one: callers compare titles only
 //! between listings that already share an author, a series and a place.
 
+use std::collections::BTreeSet;
+
 use crate::labels::{
     names_dramatisation, series_key, strip_dramatisation_note, strip_edition_marker,
 };
@@ -21,6 +23,12 @@ const PLACE_WORDS: [&str; 7] = ["book", "bk", "volume", "vol", "no", "number", "
 const NUMBER_WORDS: [&str; 12] = [
     "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
     "twelve",
+];
+
+/// Roman numerals, from one: how some stores number parts and volumes.
+const ROMAN_NUMBERS: [&str; 20] = [
+    "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii", "xiii", "xiv", "xv",
+    "xvi", "xvii", "xviii", "xix", "xx",
 ];
 
 /// Phrases that name several books sold as one, as cleaned words.
@@ -142,28 +150,109 @@ fn number(word: &str) -> Option<u32> {
     u32::try_from(at + 1).ok()
 }
 
-/// Whether `word` is a book's number, whole or like `2.5`.
-fn is_place_number(word: &str) -> bool {
-    number(word).is_some() || word.parse::<f64>().is_ok_and(f64::is_finite)
+/// The number a word spells, in digits, letters or Roman numerals. Only for
+/// a word that follows one saying it is a number: `I` is a word too.
+fn numeral(word: &str) -> Option<u32> {
+    number(word).or_else(|| {
+        let at = ROMAN_NUMBERS.iter().position(|w| *w == word)?;
+        u32::try_from(at + 1).ok()
+    })
 }
 
-/// `text` without a trailing `Book 2` or `#2`, and whether it had one.
-fn without_place(text: &str) -> (Vec<&str>, bool) {
+/// A book's number, whole or like `2.5`, in one spelling. `None` when
+/// `word` is no number.
+fn place_number(word: &str) -> Option<String> {
+    if let Some(n) = number(word) {
+        return Some(n.to_string());
+    }
+    let n = word.parse::<f64>().ok().filter(|n| n.is_finite())?;
+    Some(n.to_string())
+}
+
+/// `text` without a trailing `Book 2` or `#2`, and the number that had.
+fn without_place(text: &str) -> (Vec<&str>, Option<String>) {
     let mut all = words(text);
     let hash = text.rsplit_once('#').is_some_and(|(_, after)| {
         let after = after.trim();
-        !after.is_empty() && is_place_number(after)
+        !after.is_empty() && place_number(after).is_some()
     });
-    match all.as_slice() {
-        [.., word, last] if is_place_number(last) && PLACE_WORDS.contains(word) => {
-            all.truncate(all.len() - 2);
-            (all, true)
+    let (drop, place) = match all.as_slice() {
+        [.., word, last] if PLACE_WORDS.contains(word) => (
+            2,
+            place_number(last).or_else(|| numeral(last).map(|n| n.to_string())),
+        ),
+        [.., last] if hash => (1, place_number(last)),
+        _ => (0, None),
+    };
+    if place.is_some() {
+        all.truncate(all.len().saturating_sub(drop));
+    }
+    (all, place)
+}
+
+/// The part of a longer recording a title's lower-cased words name: its
+/// number, and of how many.
+///
+/// A number that cannot be read stays the word it is, so `Part Alpha` and
+/// `Part Omega` are two parts.
+fn read_part(all: &[&str]) -> Option<(String, Option<u32>)> {
+    all.windows(3)
+        .find_map(|w| match w {
+            [n, "of", total] => Some((numeral(n)?.to_string(), Some(numeral(total)?))),
+            _ => None,
+        })
+        .or_else(|| {
+            all.windows(2).find_map(|w| match w {
+                ["part" | "pt", n] if *n != "of" => Some((
+                    numeral(n).map_or_else(|| (*n).to_string(), |n| n.to_string()),
+                    None,
+                )),
+                _ => None,
+            })
+        })
+}
+
+/// The texts in parentheses, which [`clean_title`] leaves out. One that is
+/// not closed runs to the end.
+fn parenthesised(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some((_, after)) = rest.split_once('(') {
+        let (note, next) = after.split_once(')').unwrap_or((after, ""));
+        found.push(note);
+        rest = next;
+    }
+    found
+}
+
+/// Whether a text in parentheses says only how the recording is sold or
+/// which part it is, both of which are read from the whole title.
+fn is_sales_note(note: &str) -> bool {
+    let lower = note.to_lowercase();
+    names_dramatisation(note)
+        || strip_edition_marker(&format!("x ({note})")) == "x"
+        || matches!(
+            words(&lower).as_slice(),
+            [_, "of", _] | ["part" | "pt", _] | ["part" | "pt", _, "of", _]
+        ) && read_part(&words(&lower)).is_some()
+}
+
+/// A piece of a title: its words without a trailing `Book 2`, and that
+/// number.
+struct Piece {
+    /// The words.
+    text: String,
+    /// The number, in one spelling.
+    place: Option<String>,
+}
+
+impl Piece {
+    /// The words with the number, which tells two pieces of one text apart.
+    fn whole(self) -> String {
+        match self.place {
+            Some(place) => format!("{} {place}", self.text),
+            None => self.text,
         }
-        [.., last] if hash && is_place_number(last) => {
-            all.truncate(all.len() - 1);
-            (all, true)
-        }
-        _ => (all, false),
     }
 }
 
@@ -176,8 +265,13 @@ pub struct BookTitle {
     /// those that only describe the book (`a novel`). `None` when nothing
     /// is left.
     subtitle: Option<String>,
+    /// What it says in parentheses, cleaned, but how it is sold: `None`
+    /// when nothing is left.
+    note: Option<String>,
+    /// The numbers it gives the book, in one spelling each.
+    places: BTreeSet<String>,
     /// The part of a longer recording, as `1` of `Some(3)`.
-    part: Option<(u32, Option<u32>)>,
+    part: Option<(String, Option<u32>)>,
     /// Whether it says it is a dramatisation.
     dramatised: bool,
     /// Whether it names several books sold as one.
@@ -197,18 +291,7 @@ impl BookTitle {
         // The notes in brackets say how it is sold; the part is one of them.
         let lower = title.to_lowercase();
         let all = words(&lower);
-        let part = all
-            .windows(3)
-            .find_map(|w| match w {
-                [n, "of", total] => Some((number(n)?, Some(number(total)?))),
-                _ => None,
-            })
-            .or_else(|| {
-                all.windows(2).find_map(|w| match w {
-                    ["part", n] => Some((number(n)?, None)),
-                    _ => None,
-                })
-            });
+        let part = read_part(&all);
         let box_set = BOX_SET_WORDS
             .iter()
             .any(|phrase| all.windows(phrase.len()).any(|w| w == *phrase))
@@ -227,50 +310,75 @@ impl BookTitle {
             .map(str::trim)
             .filter(|piece| !piece.is_empty())
             .collect();
-        // `Children of Time, Book 2` and `Children of Time 2` are labels;
-        // the series' name alone may be a book's title too.
-        let is_label = |piece: &str| {
-            if label.is_empty() {
-                return false;
-            }
-            let (rest, numbered) = without_place(piece);
-            let rest = series_key(&rest.join(" "));
-            let rest = words(&rest).join(" ");
-            if numbered {
-                return rest.is_empty() || rest == label;
-            }
-            words(piece)
-                .split_last()
-                .is_some_and(|(last, before)| is_place_number(last) && before.join(" ") == label)
-        };
-        let mut named = pieces.iter().filter(|piece| !is_label(piece)).map(|piece| {
-            let (rest, _) = without_place(piece);
-            if rest.is_empty() {
-                words(piece).join(" ")
-            } else {
-                rest.join(" ")
-            }
-        });
-        let mut name = named
-            .next()
-            .or_else(|| pieces.first().map(|piece| words(piece).join(" ")))
-            .unwrap_or_default();
         let is_series =
             |text: &str| !label.is_empty() && words(&series_key(text)).join(" ") == label;
+        // `Children of Time, Book 2` and `Children of Time 2` are labels;
+        // the series' name alone may be a book's title too. The number of
+        // a label, or `None` when the piece is none.
+        let label_place = |piece: &str| -> Option<String> {
+            let (rest, place) = without_place(piece);
+            if place.is_some() {
+                let rest = rest.join(" ");
+                return place.filter(|_| rest.is_empty() || is_series(&rest));
+            }
+            let all = words(piece);
+            let (last, before) = all.split_last()?;
+            place_number(last).filter(|_| !label.is_empty() && before.join(" ") == label)
+        };
+        let mut places = BTreeSet::new();
+        let mut named = Vec::new();
+        for piece in &pieces {
+            if let Some(place) = label_place(piece) {
+                places.insert(place);
+                continue;
+            }
+            let (rest, place) = without_place(piece);
+            named.push(Piece {
+                text: rest.join(" "),
+                place,
+            });
+        }
+        let mut named = named.into_iter();
+        let mut name = named.next().unwrap_or_else(|| Piece {
+            text: pieces
+                .first()
+                .map(|piece| words(piece).join(" "))
+                .unwrap_or_default(),
+            place: None,
+        });
         // All that is left can tell two books apart, not only the first
         // (`Star Wars: The High Republic: Light of the Jedi`).
-        let mut rest = named.filter(|text| !is_plain_subtitle(text, &label) && !is_series(text));
+        let tells = |text: &str| !is_plain_subtitle(text, &label) && !is_series(text);
+        let mut rest = named.filter(|piece| tells(&piece.text));
         // The series' name alone is the title of its first book, or a label
         // before the title (`Mistborn: The Final Empire`).
-        if is_series(&name) {
+        if is_series(&name.text) {
             if let Some(title) = rest.next() {
                 name = title;
             }
         }
-        let subtitle: Vec<String> = rest.collect();
+        places.extend(name.place.take());
+        let subtitle: Vec<String> = rest.map(Piece::whole).collect();
+        let mut notes = Vec::new();
+        for note in parenthesised(bare) {
+            if is_sales_note(note) {
+                continue;
+            }
+            let note = clean_title(note, true);
+            if let Some(place) = label_place(&note) {
+                places.insert(place);
+                continue;
+            }
+            let text = words(&note).join(" ");
+            if !text.is_empty() && tells(&text) {
+                notes.push(text);
+            }
+        }
         Self {
-            name,
+            name: name.text,
             subtitle: (!subtitle.is_empty()).then(|| subtitle.join(": ")),
+            note: (!notes.is_empty()).then(|| notes.join(": ")),
+            places,
             part,
             dramatised,
             box_set,
@@ -283,12 +391,13 @@ impl BookTitle {
         self.box_set
     }
 
-    /// Whether a subtitle narrows it down. A title without one can name the
-    /// same book as each of two that differ ([`Self::same_book`]), so read
-    /// those with one first when gathering copies.
+    /// How many things beside its name narrow it down. A title with fewer
+    /// can name the same book as each of two that differ
+    /// ([`Self::same_book`]), so read those with most first when gathering
+    /// copies.
     #[must_use]
-    pub fn has_subtitle(&self) -> bool {
-        self.subtitle.is_some()
+    pub fn detail(&self) -> usize {
+        usize::from(self.subtitle.is_some()) + usize::from(self.note.is_some()) + self.places.len()
     }
 
     /// Whether this and `other`, at one place in one series by one author,
@@ -298,10 +407,11 @@ impl BookTitle {
     ///
     /// `false` when either is a box set, when only one is a dramatisation or
     /// a given part of a longer recording, when their titles differ, and
-    /// when both have a subtitle and those differ.
+    /// when both have a subtitle, a note in parentheses or a number and
+    /// those differ.
     #[must_use]
     pub fn same_book(&self, other: &Self) -> bool {
-        let subtitles_agree = match (&self.subtitle, &other.subtitle) {
+        let agree = |a: &Option<String>, b: &Option<String>| match (a, b) {
             (Some(a), Some(b)) => a == b,
             (None, _) | (_, None) => true,
         };
@@ -311,7 +421,9 @@ impl BookTitle {
             && self.part == other.part
             && !self.name.is_empty()
             && self.name == other.name
-            && subtitles_agree
+            && agree(&self.subtitle, &other.subtitle)
+            && agree(&self.note, &other.note)
+            && (self.places.is_subset(&other.places) || other.places.is_subset(&self.places))
     }
 }
 
@@ -463,6 +575,42 @@ mod tests {
             "The Final Empire (1 of 3) [Dramatized Adaptation]",
             "The Final Empire (1 of 3) (Dramatized Adaptation)"
         ));
+    }
+
+    #[test]
+    fn parts_and_volumes_stay_apart_however_they_are_numbered() {
+        let first = "Journey (Part I): Saga, Book 1";
+        for (a, b) in [
+            (first, "Journey (Part II)"),
+            (first, "Journey"),
+            ("Journey (Part Alpha)", "Journey (Part Omega)"),
+            ("Journey (Pt. 1)", "Journey (Pt. 2)"),
+            ("Journey (I of II)", "Journey (II of II)"),
+            ("Journey (Volume I)", "Journey (Volume II)"),
+            ("Journey (Volume 1)", "Journey (Volume 2)"),
+            ("Journey, Volume 1", "Journey, Volume 2"),
+            ("Journey (Disc A)", "Journey (Disc B)"),
+            (
+                "Journey, Volume 1: Saga, Book 3",
+                "Journey, Volume 2: Saga, Book 3",
+            ),
+            (
+                "Journey: Other Tales, Book 1",
+                "Journey: Other Tales, Book 2",
+            ),
+        ] {
+            assert!(!same("Saga", a, b), "{a} / {b}");
+        }
+        for (a, b) in [
+            (first, "Journey (Part 1)"),
+            (first, "Journey (Part One) (Unabridged)"),
+            ("Journey (Saga, Book 1)", "Journey (Book I)"),
+            ("Journey (Saga, Book 1)", "Journey"),
+            ("Journey (A Saga Novel)", "Journey (Movie Tie-In)"),
+            ("Journey, Book II", "Journey: Saga, Book Two"),
+        ] {
+            assert!(same("Saga", a, b), "{a} / {b}");
+        }
     }
 
     #[test]

@@ -14,7 +14,9 @@
 //! - a dramatisation and a title that says nothing of one are two books;
 //! - two titles of plain ASCII that are one book share a word;
 //! - a title and the same title marked as a part, another part, a box set
-//!   or a dramatisation are two books;
+//!   or a dramatisation are two books, also when the part has a Roman
+//!   number or none that can be read;
+//! - a title with one note in parentheses and with another are two books;
 //! - a plain title with one more subtitle and with another are two books;
 //! - a position is a finite number of at least zero that the label spells,
 //!   or several of those, which are a run only when the label has a mark or
@@ -129,9 +131,16 @@ fn check_variants(title: &str, series: &str) {
             "two subtitles of {title:?} are one book of {series:?}"
         );
     }
+    let noted = |note: &str| BookTitle::read(&format!("{title} ({note})"), series);
+    if !title.contains('(') && !series.to_lowercase().contains("disc") {
+        assert!(
+            !noted("Disc A").same_book(&noted("Disc B")),
+            "two discs of {title:?} are one book"
+        );
+    }
     // A title that names a part already is told by that one.
     let words = spaced(title);
-    if words.contains(" of ") || words.contains(" part ") {
+    if words.contains(" of ") || words.contains(" part ") || words.contains(" pt ") {
         return;
     }
     differs(format!("{title} (1 of 2)"));
@@ -141,6 +150,13 @@ fn check_variants(title: &str, series: &str) {
         !part(1).same_book(&part(2)),
         "two parts of {title:?} are one book"
     );
+    for (one, other) in [("Part I", "Part II"), ("Part Alpha", "Part Omega")] {
+        differs(format!("{title} ({one})"));
+        assert!(
+            !noted(one).same_book(&noted(other)),
+            "{one} and {other} of {title:?} are one book"
+        );
+    }
 }
 
 /// Asserts the invariants for one input.
