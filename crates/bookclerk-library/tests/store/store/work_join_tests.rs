@@ -613,6 +613,49 @@ async fn a_join_keeps_one_of_what_both_works_have() {
     assert!(queued.is_empty());
 }
 
+/// Of two removals of a review the later stays, whichever work it is on.
+#[tokio::test]
+async fn a_join_keeps_the_later_removal_of_a_review_under_every_profile() {
+    let (early, late) = ("2026-12-01T00:00:00Z", "2026-12-20T00:00:00Z");
+    for profile in Profile::ALL {
+        let kit = sqlite::memory(profile).await;
+        let store = kit.store();
+        let (original, translation) = two_works(store).await;
+        let (ana, ben) = (person(store, "Ana").await, person(store, "Ben").await);
+        for (user, work, at) in [
+            (ana, &original, early),
+            (ana, &translation, late),
+            (ben, &original, late),
+            (ben, &translation, early),
+        ] {
+            removed_reviews::ActiveModel {
+                user_id: Set(user),
+                work_id: Set(work.clone()),
+                removed_at: Set(at.into()),
+            }
+            .insert(store.db())
+            .await
+            .unwrap();
+        }
+        store
+            .add_work_identifier(&translation, WORK, ORIGINAL_ID)
+            .await
+            .unwrap();
+        let removed = removed_reviews::Entity::find()
+            .all(store.db())
+            .await
+            .unwrap();
+        assert_eq!(removed.len(), 2, "{}", profile.name());
+        assert!(
+            removed
+                .iter()
+                .all(|r| r.work_id == original && r.removed_at == late),
+            "{}",
+            profile.name()
+        );
+    }
+}
+
 /// A linked person's words about the joined work stay theirs: the join
 /// itself tells no library anything, a change still waiting goes out, and
 /// removing the review later removes it where it was sent.

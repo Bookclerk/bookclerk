@@ -252,9 +252,25 @@ impl PlacedWork<'_> {
 /// Whether two works of the series named `series`, at one place in it, are
 /// one book: a recording of each is of one kind and language, the series
 /// numbers both alike in that language, and their titles name one book.
+///
+/// A work joined before has the titles of all its copies, so `Star Wars`
+/// may stand beside `Star Wars: Alliances` in it. No two titles compared may
+/// contradict each other, or `Star Wars: Treason` would join through the
+/// first.
 fn same_book(a: &PlacedWork<'_>, b: &PlacedWork<'_>, series: &str) -> bool {
-    a.recordings.iter().any(|x| {
-        b.recordings.iter().any(|y| {
+    let read = |work: &PlacedWork<'_>| -> Vec<Option<BookTitle>> {
+        work.recordings
+            .iter()
+            .map(|recording| Some(BookTitle::read(recording.title.as_deref()?, series)))
+            .collect()
+    };
+    let (titles_a, titles_b) = (read(a), read(b));
+    let mut one = false;
+    for (x, title_x) in a.recordings.iter().zip(&titles_a) {
+        for (y, title_y) in b.recordings.iter().zip(&titles_b) {
+            let (Some(title_x), Some(title_y)) = (title_x, title_y) else {
+                continue;
+            };
             let alike = match (&x.track, &y.track) {
                 (Some(x), Some(y)) => {
                     let one_language = match (&x.language, &y.language) {
@@ -269,15 +285,16 @@ fn same_book(a: &PlacedWork<'_>, b: &PlacedWork<'_>, series: &str) -> bool {
                 .into_iter()
                 .flatten()
                 .find_map(|track| track.language.as_deref());
-            let titled = match (x.title.as_deref(), y.title.as_deref()) {
-                (Some(x), Some(y)) => {
-                    BookTitle::read(x, series).same_book(&BookTitle::read(y, series))
-                }
-                (None, _) | (_, None) => false,
-            };
-            alike && titled && a.shares_place(b, language)
-        })
-    })
+            if !alike || !a.shares_place(b, language) {
+                continue;
+            }
+            if title_x.contradicts(title_y) {
+                return false;
+            }
+            one |= title_x.same_book(title_y);
+        }
+    }
+    one
 }
 
 impl LibraryStore {

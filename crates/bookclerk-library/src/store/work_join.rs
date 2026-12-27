@@ -646,6 +646,21 @@ pub fn join_statements(p: &JoinWrite<'_>) -> Vec<TypedDbStatement> {
             ],
         ));
     }
+    // Of two removals the later counts: an older one would let a review
+    // changed between them come back.
+    out.push(batch::exec(
+        &format!(
+            "DELETE FROM removed_reviews WHERE work_id = ? AND {JOINED} \
+             AND EXISTS (SELECT 1 FROM removed_reviews o WHERE o.work_id = ? \
+                AND o.user_id = removed_reviews.user_id \
+                AND o.removed_at > removed_reviews.removed_at)"
+        ),
+        vec![
+            batch::text(p.survivor),
+            batch::text(p.join_id),
+            batch::text(p.loser),
+        ],
+    ));
     for (table, key) in KEYED_BY_WORK {
         out.push(keyed_move(p, table, key));
         out.push(delete_of_loser(p, table, "work_id = ?"));

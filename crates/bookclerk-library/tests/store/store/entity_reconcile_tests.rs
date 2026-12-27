@@ -355,6 +355,46 @@ async fn one_place_in_one_series_is_one_book_from_every_store() {
     }
 }
 
+/// *Star Wars* joined with *Star Wars: Alliances* keeps both titles, and
+/// *Star Wars: Treason*, found later, is not one with it by the first.
+#[tokio::test]
+async fn a_later_book_is_compared_with_every_title_of_a_joined_one() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let copy = |shop, product, title, place| Sold {
+            store: shop,
+            product,
+            title,
+            authors: &[("Timothy Zahn", "")],
+            series: Some(("Thrawn", place)),
+            ..Sold::default()
+        };
+        // The book both stores title alike makes the author one.
+        for (shop, product, title, place) in [
+            ("audible", "A1", "Thrawn", "1"),
+            ("chirp", "C1", "Thrawn", "1"),
+            ("audible", "A2", "Star Wars: Alliances", "2"),
+            ("chirp", "C2", "Star Wars", "2"),
+        ] {
+            sold(&store, copy(shop, product, title, place)).await;
+        }
+        store.reconcile_entities().await.unwrap();
+        let works = || async { works::Entity::find().all(store.db()).await.unwrap().len() };
+        assert_eq!(works().await, 2, "{name}: one book of two stores");
+        sold(&store, copy("chirp", "C3", "Star Wars: Treason", "2")).await;
+        store.reconcile_entities().await.unwrap();
+        assert_eq!(works().await, 3, "{name}: another book");
+        sold(
+            &store,
+            copy("libro", "L1", "Star Wars: Alliances (Unabridged)", "2"),
+        )
+        .await;
+        store.reconcile_entities().await.unwrap();
+        assert_eq!(works().await, 3, "{name}: a third copy of the first");
+    }
+}
+
 /// A translation can number a series its own way, so one number in two
 /// languages is not one place.
 #[tokio::test]

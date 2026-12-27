@@ -411,17 +411,32 @@ impl BookTitle {
     /// those differ.
     #[must_use]
     pub fn same_book(&self, other: &Self) -> bool {
+        !self.box_set && !other.box_set && self.same_name(other) && self.details_agree(other)
+    }
+
+    /// Whether this and `other` share a name but say different things
+    /// beside it, as `Star Wars: Alliances` and `Star Wars: Treason` do: two
+    /// books, also when a third title (`Star Wars`) fits both.
+    #[must_use]
+    pub fn contradicts(&self, other: &Self) -> bool {
+        self.same_name(other) && !self.details_agree(other)
+    }
+
+    /// Whether both have one name, for one part of one kind of recording.
+    fn same_name(&self, other: &Self) -> bool {
+        self.dramatised == other.dramatised
+            && self.part == other.part
+            && !self.name.is_empty()
+            && self.name == other.name
+    }
+
+    /// Whether what both say beside the name is alike.
+    fn details_agree(&self, other: &Self) -> bool {
         let agree = |a: &Option<String>, b: &Option<String>| match (a, b) {
             (Some(a), Some(b)) => a == b,
             (None, _) | (_, None) => true,
         };
-        !self.box_set
-            && !other.box_set
-            && self.dramatised == other.dramatised
-            && self.part == other.part
-            && !self.name.is_empty()
-            && self.name == other.name
-            && agree(&self.subtitle, &other.subtitle)
+        agree(&self.subtitle, &other.subtitle)
             && agree(&self.note, &other.note)
             && (self.places.is_subset(&other.places) || other.places.is_subset(&self.places))
     }
@@ -610,6 +625,16 @@ mod tests {
             ("Journey, Book II", "Journey: Saga, Book Two"),
         ] {
             assert!(same("Saga", a, b), "{a} / {b}");
+        }
+    }
+
+    #[test]
+    fn a_title_contradicts_only_another_of_its_name() {
+        let read = |title| BookTitle::read(title, "Thrawn");
+        let alliances = read("Star Wars: Alliances");
+        assert!(alliances.contradicts(&read("Star Wars: Treason")));
+        for title in ["Star Wars", "Star Wars: Alliances", "Heir to the Empire"] {
+            assert!(!alliances.contradicts(&read(title)), "{title}");
         }
     }
 
