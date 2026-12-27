@@ -20,6 +20,8 @@
 //! grant writes the code's row before it reads it, so the two never overlap:
 //! either the grant is there to be ended, or its code is gone and it is not
 //! stored.
+//! Storing a code does the same with the account's row, which disabling the
+//! account and a new password change before they delete the codes.
 
 use bookclerk_plugin_abi::{DbValue, TypedDbStatement};
 use chrono::{DateTime, Utc};
@@ -184,18 +186,26 @@ impl LibraryStore {
         let reply = self
             .execute_host_batch(batch::request(
                 &format!("oidc-code-{}", uuid::Uuid::new_v4()),
-                vec![batch::exec(
-                    &format!(
-                        "INSERT INTO oidc_auth_codes (code_hash, client_id, user_id, \
-                         redirect_uri, code_challenge, code_challenge_method, scope, \
-                         session_id, expires_at, created_at) \
-                         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE {guard}"
+                vec![
+                    // Changes nothing, but holds the account's row until the
+                    // code is stored, or waits for whoever is disabling it.
+                    batch::exec(
+                        "UPDATE users SET updated_at = updated_at WHERE id = ?",
+                        vec![batch::int(code.user_id)],
                     ),
-                    binds,
-                )],
+                    batch::exec(
+                        &format!(
+                            "INSERT INTO oidc_auth_codes (code_hash, client_id, user_id, \
+                             redirect_uri, code_challenge, code_challenge_method, scope, \
+                             session_id, expires_at, created_at) \
+                             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE {guard}"
+                        ),
+                        binds,
+                    ),
+                ],
             ))
             .await?;
-        Ok(batch::rows_affected(&reply, 0) == 1)
+        Ok(batch::rows_affected(&reply, 1) == 1)
     }
 
     /// Reads an unconsumed, unexpired auth code without consuming it. For a

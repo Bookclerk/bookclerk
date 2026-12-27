@@ -4,6 +4,8 @@
 use bookclerk_library::{LibraryStore, NewOidcRefreshGrant, OidcAuthCode, UserRole, UserStatus};
 use chrono::{DateTime, Duration, Utc};
 
+use super::event_outbox::guard_tests::wait_for_a_lock_waiter;
+use super::tests::txn_lock_tests::planned_store;
 use crate::test_support::{sqlite::memory, Profile};
 
 /// A member, their local identity and one portal session of theirs, whose
@@ -406,5 +408,124 @@ async fn a_client_created_again_inherits_no_grants() {
         assert!(!store.delete_oidc_client("app").await.unwrap());
         create().await.unwrap();
         assert!(!live(&store, "a").await, "{name}");
+    }
+}
+
+/// Runs `sql` in the open transaction `txn`.
+async fn run(txn: &sea_orm::DatabaseTransaction, sql: &str) {
+    use sea_orm::ConnectionTrait as _;
+    txn.execute_unprepared(sql).await.unwrap();
+}
+
+/// PostgreSQL: an approval, and the exchange of its code, that run while
+/// the account is being disabled wait for that and then store nothing, so
+/// enabling the account again brings no access back.
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_nothing_is_approved_while_the_account_is_disabled() {
+    use sea_orm::TransactionTrait as _;
+
+    let store = planned_store().await;
+    let (user, _, _) = signed_in(&store, "Riley").await;
+    let later = Utc::now() + Duration::days(1);
+    assert!(store_code(&store, "used", user, None, later).await);
+
+    for exchange in [false, true] {
+        // The writes of `plan_set_user_status`, up to the one that waits.
+        #[allow(clippy::disallowed_methods)]
+        let disabling = store.db().begin().await.unwrap();
+        run(
+            &disabling,
+            &format!("UPDATE users SET status = 'disabled' WHERE id = {user}"),
+        )
+        .await;
+        if exchange {
+            run(&disabling, "DELETE FROM oidc_auth_codes").await;
+        }
+        let racing = {
+            let store = store.clone();
+            bookclerk_config::task::spawn(async move {
+                if exchange {
+                    store_grant(&store, "used", user, None, later).await
+                } else {
+                    store_code(&store, "late", user, None, later).await
+                }
+            })
+        };
+        wait_for_a_lock_waiter(&disabling).await;
+        disabling.commit().await.unwrap();
+        assert!(!racing.await.unwrap(), "exchange: {exchange}");
+        store
+            .set_user_status(user, UserStatus::Active)
+            .await
+            .unwrap();
+    }
+}
+
+/// PostgreSQL: disabling an account waits for an approval or an exchange
+/// already under way, and then ends what it stored.
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_disabling_an_account_ends_what_is_being_stored() {
+    use sea_orm::TransactionTrait as _;
+
+    let store = planned_store().await;
+    let (user, _, _) = signed_in(&store, "Riley").await;
+    let later = Utc::now() + Duration::days(1);
+    for exchange in [false, true] {
+        assert!(store_code(&store, "a", user, None, later).await);
+        // The writes of the two inserts, each after the row it holds.
+        #[allow(clippy::disallowed_methods)]
+        let storing = store.db().begin().await.unwrap();
+        if exchange {
+            run(
+                &storing,
+                "UPDATE oidc_auth_codes SET consumed_at = consumed_at",
+            )
+            .await;
+            run(
+                &storing,
+                &format!(
+                    "INSERT INTO oidc_refresh_tokens (grant_hash, token_hash, client_id, \
+                     user_id, scope, expires_at, created_at) \
+                     VALUES ('a-grant', 'a-1', 'app', {user}, 'openid', '{0}', '{0}')",
+                    later.to_rfc3339()
+                ),
+            )
+            .await;
+        } else {
+            run(
+                &storing,
+                &format!("UPDATE users SET updated_at = updated_at WHERE id = {user}"),
+            )
+            .await;
+            run(
+                &storing,
+                "INSERT INTO oidc_auth_codes (code_hash, client_id, user_id, redirect_uri, \
+                 code_challenge, code_challenge_method, scope, expires_at, created_at) \
+                 SELECT 'b-code', client_id, user_id, redirect_uri, code_challenge, \
+                 code_challenge_method, scope, expires_at, created_at FROM oidc_auth_codes",
+            )
+            .await;
+        }
+        let disabling = {
+            let store = store.clone();
+            bookclerk_config::task::spawn(async move {
+                store.set_user_status(user, UserStatus::Disabled).await
+            })
+        };
+        wait_for_a_lock_waiter(&storing).await;
+        storing.commit().await.unwrap();
+        disabling.await.unwrap().unwrap();
+        for code in ["a-code", "b-code"] {
+            let left = store.peek_oidc_auth_code(code).await.unwrap();
+            assert!(left.is_none(), "exchange: {exchange}: {code} is left");
+        }
+        let grant = store.get_oidc_refresh_grant("a-grant").await.unwrap();
+        assert!(grant.is_none(), "exchange: {exchange}: the grant is left");
+        store
+            .set_user_status(user, UserStatus::Active)
+            .await
+            .unwrap();
     }
 }

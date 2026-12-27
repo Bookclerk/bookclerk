@@ -11531,7 +11531,7 @@ fn listing_text_changes_only_for_a_set_field_that_differs() {
 }
 
 #[path = "txn_lock_tests.rs"]
-mod txn_lock_tests;
+pub(super) mod txn_lock_tests;
 
 /// One audio stream for [`a_second_language_reads_its_own_expression`].
 fn stream_in(
