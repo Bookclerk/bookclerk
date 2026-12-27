@@ -252,6 +252,43 @@ async fn a_leased_batch_respects_what_holds_a_lane_back() {
     }
 }
 
+/// A delivery the limit cuts off holds its lane back, also when the next
+/// page fills the place of one this node does not subscribe to any more.
+#[tokio::test]
+async fn a_delivery_past_the_limit_is_not_overtaken_by_its_lane() {
+    let library = library(Profile::FirstParty).await;
+    let store = library.store();
+    let mut ids = Vec::new();
+    for (n, (event_type, lane)) in [
+        ("edition_updated", "gone"),
+        ("holding_added", "x"),
+        ("holding_added", "a"),
+        ("holding_added", "a"),
+        ("holding_added", "free"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ids.push(publish(store, event_type, lane, &format!("p{n}")).await);
+    }
+    dispatch(store).await;
+    store
+        .upsert_event_subscriber(
+            NODE,
+            CONSUMER,
+            &[EventCatalogSubscription::new("holding_added", vec![1])],
+            true,
+        )
+        .await
+        .unwrap();
+    // The first page holds the unsubscribed one, `x` and the head of `a`,
+    // of which the limit takes two.
+    super::set_claim_page_for_test(Some(3));
+    let batch = lease(store, "small", None, 2).await;
+    super::set_claim_page_for_test(None);
+    assert_eq!(events_of(&batch), [ids[1].clone(), ids[4].clone()]);
+}
+
 /// A lost reply to the lease write does not lose the batch.
 #[tokio::test]
 async fn a_batch_whose_lease_reply_is_lost_is_still_answered() {

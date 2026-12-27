@@ -130,7 +130,12 @@ function parseFrame(
 ): { type: "hello" | "changed"; topics: LiveTopic[]; marks: LiveMarks } | null {
   if (typeof data !== "string") return null;
   try {
-    const body = JSON.parse(data) as { v?: unknown; type?: unknown; topics?: unknown; marks?: unknown };
+    const body = JSON.parse(data) as {
+      v?: unknown;
+      type?: unknown;
+      topics?: unknown;
+      marks?: unknown;
+    };
     if (body.v !== 1 || (body.type !== "hello" && body.type !== "changed")) return null;
     if (!Array.isArray(body.topics)) return null;
     const topics = body.topics.filter((topic): topic is LiveTopic => typeof topic === "string");

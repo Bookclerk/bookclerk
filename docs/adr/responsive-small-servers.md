@@ -49,6 +49,17 @@ make pages faster. More CPU did.
 7. **Events are handled in batches.** The host's own event consumers read,
    lease and acknowledge up to 64 events with a fixed number of statements,
    so a large scan does not keep the database busy for minutes.
+8. **The server listens before it works.** The router is built before the
+   background services start, the OpenAPI documents are built when somebody
+   asks for them, a plugin without OIDC clients is not started to be asked for
+   them, and the key derived from the operator's password is derived once per
+   start. A library that is already embedded is looked through for changes ten
+   minutes after the start, not during it.
+9. **A page that opens reads each panel once.** The live socket used to make
+   every open page read all its panels a second time, in case something had
+   changed before it connected. `GET /api/auth/me` and the socket's first
+   frame now say where each topic stands, and the page reads again only what
+   moved in between.
 
 These apply to every install. None is specific to the hosted demo.
 
@@ -65,6 +76,14 @@ These apply to every install. None is specific to the hosted demo.
   timed out at start before (three runs of three); after, the same page loads
   took 41 s. With nothing running in the background, pages gained little:
   36 s and 33 s, one run each.
+- Decisions 6 to 9 were measured later on the demo library with a quarter of
+  a core and 1 GB, three runs before and three after: the server answered
+  16 s after its start before, and 7 to 9 s after; it then used about 95 MB
+  of private memory instead of 450 MB, because no storefront was running
+  yet. The start and seven page loads together took 57 to 67 s before and 39
+  to 41 s after; the first Discover page took 14 to 17 s and 12 to 13 s.
+  Handling 64 library events for one consumer took 579 reads and 192 write
+  batches before, and at most 10 and 5 after.
 - On a busy small server, Discover, embedding and enrichment take longer to
   finish. Scans and downloads do not wait.
 - A request that itself waits for a slow store counts as being answered, so

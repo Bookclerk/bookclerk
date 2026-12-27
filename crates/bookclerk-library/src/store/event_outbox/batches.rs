@@ -521,7 +521,11 @@ impl LibraryStore {
                     ready.push(model);
                 }
             }
-            ready.truncate(limit - chosen.len());
+            // One left out for want of room holds back what follows it, should
+            // the next page still fill a place its neighbours gave up.
+            for left_out in ready.drain(ready.len().min(limit - chosen.len())..) {
+                skipped.hold_after(&left_out);
+            }
             let event_ids: Vec<String> = ready.iter().map(|row| row.event_id.clone()).collect();
             let mut events: HashMap<String, DomainEventRecord> =
                 crate::store::library_model::find_chunked::<domain_events::Entity, _>(
