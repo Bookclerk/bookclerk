@@ -673,7 +673,8 @@ The bar is 75.6 for en-de titles and 96.4 for the same work. The setting was
 picked from four on the same tests, so this is on the line, not a pass. In 8 bits
 the seed 0 model has one check text at 0.9893; leaving `/layers.1/mlp/Wo/MatMul`
 unrounded too gives 0.9908 (+1.3 MB). With the standard rounding its same-work
-score is 96.2 against 98.4 for stock in 8 bits; the other recipe is not scored.
+score is 96.2 against 98.4 for stock in 8 bits; with the other recipe it is 96.4,
+on the line, five-book is 56.8 and own book on the held-out books 53.2.
 
 ## Search phrases
 
@@ -685,6 +686,7 @@ books, whose authors no run trains on, against 29,491 books.
 | --- | --- | --- |
 | stock Bekko | 22.9 (21.2 to 24.6) | 48.6 (46.5 to 50.8) |
 | Harrier 0.6b | 27.3 (25.4 to 29.2) | 54.3 (52.2 to 56.5) |
+| Qwen3 4B | 32.4 (30.3 to 34.3) | 61.2 (59.0 to 63.3) |
 | `g-ws1-self3` | 23.8 (22.0 to 25.6) | 52.2 (50.1 to 54.5) |
 | the same with `--wq 0.3` | 27.2 (25.5 to 29.0) | 59.1 (56.9 to 61.2) |
 | the same with `--wq 1` | 27.7 (25.9 to 29.5) | 60.5 (58.3 to 62.5) |
@@ -693,3 +695,16 @@ The phrases of the test and of the training come from the same writer, so part o
 the gain may be its style. `--wq 0.3`: five-book 56.0, series 79.7, same work
 98.2, library own book 46.8 (0.4 below the bar). `--wq 1`: five-book 56.0, series
 77.8. The million-book run uses 0.3.
+
+## One teacher or two
+
+On the larger test of old books Qwen3 4B finds a description's own book 28.1 (25.9
+to 30.4) times in 100, below stock (41.9) and Harrier 0.6b (45.9). So one run
+learned from Harrier alone, otherwise as `--wq 0.3` above, 100,000 books:
+
+| Teachers | own book, library | library genre | five-book | phrases, first ten | same work en→es |
+| --- | --- | --- | --- | --- | --- |
+| both | 46.8 (42.8 to 50.8) | 33.6 | 56.0 | 59.1 | 98.2 |
+| Harrier alone | 49.0 (44.8 to 53.0) | 32.9 | 54.1 | 57.6 | 97.8 |
+
+A trade, and genre falls below the bar: both teachers stay.

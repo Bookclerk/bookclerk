@@ -1,10 +1,10 @@
-"""What the shipped form costs: pack8.py <model.pt or "stock"> <tag>, on the processor.
+"""What the shipped form costs: pack8.py <model.pt or "stock"> <tag> [more matrices to leave unrounded, comma separated], on the processor.
 
 Puts the trained weights into the published ONNX graph (every float weight is found by its value in stock Bekko; the token
 table is frozen, so its 8-bit rows stay), rounds it as scripts/model_packs.py does, and scores both forms on every
 measure. Writes onnx/<tag>-float.onnx, onnx/<tag>-int8.onnx and lines <tag>-float and <tag>-int8 in runs.jsonl."""
 import os, sys
-os.environ["CUDA_VISIBLE_DEVICES"] = ""; src, tag = sys.argv[1:3]
+os.environ["CUDA_VISIBLE_DEVICES"] = ""; src, tag = sys.argv[1:3]; EXTRA = sys.argv[3].split(",") if len(sys.argv) > 3 else []
 import numpy as np, onnx, onnxruntime as ort, torch
 from onnx import numpy_helper as nh
 from onnxruntime.quantization import QuantType, quantize_dynamic
@@ -20,7 +20,7 @@ for i in m.graph.initializer:
     assert len(hit) == 1, (i.name, hit); k, t = hit[0]; used.add(k); i.CopyFrom(nh.from_array(np.ascontiguousarray(NEW[k].T if t else NEW[k]), i.name))
 assert used == set(STOCK) - {"embeddings.tok_embeddings.weight"}, set(STOCK) - used
 F, Q = f"onnx/{tag}-float.onnx", f"onnx/{tag}-int8.onnx"; onnx.save(m, F)
-quantize_dynamic(F, Q, op_types_to_quantize=["MatMul"], weight_type=QuantType.QInt8, per_channel=True, reduce_range=True, nodes_to_exclude=["/layers.3/mlp/Wo/MatMul"], extra_options={"MatMulConstBOnly": True}); print("MB", os.path.getsize(F) >> 20, os.path.getsize(Q) >> 20, flush=True)
+quantize_dynamic(F, Q, op_types_to_quantize=["MatMul"], weight_type=QuantType.QInt8, per_channel=True, reduce_range=True, nodes_to_exclude=["/layers.3/mlp/Wo/MatMul", *EXTRA], extra_options={"MatMulConstBOnly": True}); print("MB", os.path.getsize(F) >> 20, os.path.getsize(Q) >> 20, flush=True)
 T = Tokenizer.from_file("onnx/tokenizer.json"); T.no_padding(); T.no_truncation()
 def runner(path):
     o = ort.SessionOptions(); o.intra_op_num_threads = 4; s = ort.InferenceSession(path, o, providers=["CPUExecutionProvider"]); names = [i.name for i in s.get_inputs()]
