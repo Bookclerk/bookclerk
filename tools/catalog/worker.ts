@@ -52,6 +52,20 @@ import {
   type FingerprintManifest,
 } from "./fingerprint-files.ts";
 import { mergeFingerprints, type MergeResult } from "./fingerprint-merge.ts";
+import { MAX_CLAIM_BODY, parseClaimRequest, type EditionClaim } from "./edition-claim.ts";
+import { answerClaims } from "./claim-intake.ts";
+import {
+  CLAIMS_MANIFEST_KEY,
+  lookupIdentifiers,
+  parseClaimManifest,
+  type ClaimManifest,
+} from "./claim-files.ts";
+import {
+  CLAIM_LEASE,
+  CLAIM_LEASE_SECONDS,
+  foldClaims,
+  type ClaimFoldResult,
+} from "./claim-fold.ts";
 import {
   FOLD_LEASE,
   FOLD_LEASE_SECONDS,
@@ -66,7 +80,6 @@ import {
   FooterCache,
   lookupFacts,
   lookupNames,
-  lookupPrefixes,
   lookupRecords,
   lookupVectors,
   MANIFEST_KEY,
@@ -109,13 +122,16 @@ export const OFFER_PATH = `${BASE_PATH}/v1/fingerprints/offer`;
 /** Path of fingerprint uploads, signed by a registered key. */
 export const PRINTS_PATH = `${BASE_PATH}/v1/fingerprints`;
 
+/** Path of edition claims, signed by a registered key. */
+export const CLAIMS_PATH = `${BASE_PATH}/v1/claims`;
+
 /** Path of the lookup of published prints by digest prefix. */
 export const PRINT_LOOKUP_PATH = `${BASE_PATH}/v1/fingerprints/lookup`;
 
 /** Path of the match of a clip of audio against the published prints. */
 export const MATCH_PATH = `${BASE_PATH}/v1/fingerprints/match`;
 
-/** The cron in wrangler.toml that runs the fingerprint fold, every hour. */
+/** The cron in wrangler.toml that runs the folds of prints and claims, every hour. */
 export const FOLD_CRON = "17 * * * *";
 
 /**
@@ -390,18 +406,51 @@ async function liveFingerprintManifest(
   return manifest;
 }
 
+/** The manifest of contributed files last read, and when. */
+let claimCache: { manifest: ClaimManifest | undefined; at: number } | undefined;
+
+/**
+ * The live manifest of contributed files, read again after MANIFEST_TTL
+ * seconds.
+ *
+ * @param bucket - The catalog bucket.
+ * @param now - Current time in seconds.
+ * @returns The manifest, or undefined when there is none or it is malformed.
+ */
+async function liveClaimManifest(
+  bucket: CatalogBucket,
+  now: number,
+): Promise<ClaimManifest | undefined> {
+  if (claimCache !== undefined && now - claimCache.at < MANIFEST_TTL) return claimCache.manifest;
+  let manifest: ClaimManifest | undefined;
+  const bytes = await bucket.get(CLAIMS_MANIFEST_KEY);
+  if (bytes !== undefined) {
+    try {
+      manifest = parseClaimManifest(JSON.parse(new TextDecoder().decode(bytes)));
+    } catch {
+      manifest = undefined;
+    }
+  }
+  claimCache = { manifest, at: now };
+  return manifest;
+}
+
 /**
  * The other sources' record files, read beside Open Library's.
  *
  * @param wikidata - The live Wikidata manifest.
  * @param librivox - The live LibriVox manifest.
+ * @param contributed - The live manifest of contributed files.
  * @returns Each source's files.
  */
 function recordLayers(
   wikidata: FactManifest | undefined,
   librivox: LibrivoxManifest | undefined,
+  contributed: ClaimManifest | undefined,
 ): (readonly NameFile[])[] {
-  return [wikidata?.records, librivox?.records].filter((files) => files !== undefined);
+  return [wikidata?.records, librivox?.records, contributed?.records].filter(
+    (files) => files !== undefined,
+  );
 }
 
 /**
@@ -450,7 +499,14 @@ async function lookup(request: Request, env: Env, deps: Deps): Promise<Response>
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
   const manifest = await liveManifest(deps.bucket, now);
   if (manifest === undefined) return reply("catalog not loaded\n", 503);
-  const results = await lookupPrefixes(parsed.request.prefixes, manifest, deps.readBlock, footers);
+  const contributed = await liveClaimManifest(deps.bucket, now);
+  const results = await lookupIdentifiers(
+    parsed.request.prefixes,
+    manifest,
+    contributed?.index ?? [],
+    deps.readBlock,
+    footers,
+  );
   const rows: Record<string, [string, number, string][]> = {};
   for (const [prefix, found] of results)
     rows[formatPrefix(prefix)] = found.map((r) => [hex(r.key), r.scheme, hex(r.cid)]);
@@ -477,16 +533,18 @@ async function records(request: Request, env: Env, deps: Deps): Promise<Response
   // The other sources' own rows of the records, when their imports have published any.
   const wikidata = await liveFactManifest(deps.bucket, now);
   const librivox = await liveLibrivoxManifest(deps.bucket, now);
+  const contributed = await liveClaimManifest(deps.bucket, now);
   const sources = {
     ...(wikidata === undefined ? {} : { wikidata: wikidata.generation }),
     ...(librivox === undefined ? {} : { librivox: librivox.generation }),
+    ...(contributed === undefined ? {} : { contributed: String(contributed.sequence) }),
   };
   const results = await lookupRecords(
     parsed.request.prefixes,
     manifest,
     deps.readBlock,
     footers,
-    recordLayers(wikidata, librivox),
+    recordLayers(wikidata, librivox, contributed),
   );
   const out: Record<string, RecordAnswer[]> = {};
   const truncated: string[] = [];
@@ -686,10 +744,12 @@ async function mcp(request: Request, env: Env, deps: Deps): Promise<Response> {
       const manifest = await liveManifest(deps.bucket, now);
       const wikidata = await liveFactManifest(deps.bucket, now);
       const librivox = await liveLibrivoxManifest(deps.bucket, now);
+      const contributed = await liveClaimManifest(deps.bucket, now);
       const answer = await answerMcp(parsed.id, parsed.method, parsed.tool, parsed.arguments, {
         manifest,
         fingerprints: await liveFingerprintManifest(deps.bucket, now),
-        layers: recordLayers(wikidata, librivox),
+        contributed: contributed?.index ?? [],
+        layers: recordLayers(wikidata, librivox, contributed),
         readBlock: deps.readBlock,
         footers,
       });
@@ -862,6 +922,30 @@ async function uploadFingerprint(request: Request, env: Env, deps: Deps): Promis
 }
 
 /**
+ * Takes what a library's stores say about editions (edition-claim.ts,
+ * claim-intake.ts).
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - The clock.
+ * @returns The response: one answer per claim, in order; `refused` for a
+ *   claim that is not valid by itself.
+ */
+async function claims(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const now = deps.now();
+  const sent = await contribution(request, env, now, "application/json", MAX_CLAIM_BODY);
+  if (sent instanceof Response) return sent;
+  const parsed = parseClaimRequest(new TextDecoder().decode(sent.body));
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const good = parsed.claims.filter((claim): claim is EditionClaim => !("fault" in claim));
+  const answered = await answerClaims(sent.db, sent.key, good, now);
+  // A claim refused by itself is answered in its place among the rest.
+  let next = 0;
+  const answers = parsed.claims.map((claim) => ("fault" in claim ? "refused" : answered[next++]));
+  return json({ answers }, 200);
+}
+
+/**
  * Answers which published prints start with some digest prefixes. A node
  * sends the first 20 bits of the digests of files it holds and keeps the
  * rows that are its own, so the Worker learns a group of prints, not the
@@ -939,33 +1023,37 @@ async function matchFingerprint(request: Request, env: Env, deps: Deps): Promise
 }
 
 /**
- * The fold's lease as one run holds it.
+ * A lease as one run holds it.
  *
  * @param env - Bindings; the claims object must be bound.
  * @param deps - The clock.
  * @param holder - A name for this run, which no other run uses.
+ * @param name - The lease's name.
+ * @param seconds - How long a run may hold it.
  * @returns `take`, which takes the lease the first time it is called and
  *   after that only renews it, so a run whose lease ended while another
  *   run came and went does not write over that run's manifest; and
  *   `release`, which gives the lease up so the next run need not wait for
  *   it to end. Undefined when the claims object is not bound.
  */
-function foldLease(
+function runLease(
   env: Env,
   deps: Pick<Deps, "now">,
   holder: string,
+  name: string,
+  seconds: number,
 ): { take: () => Promise<boolean>; release: () => Promise<void> } | undefined {
   if (env.CLAIMS === undefined) return undefined;
   const claims = env.CLAIMS.getByName("claims");
   let taken = false;
   return {
     take: async () => {
-      if (taken) return claims.renew(FOLD_LEASE, holder, deps.now(), FOLD_LEASE_SECONDS);
-      taken = await claims.lease(FOLD_LEASE, holder, deps.now(), FOLD_LEASE_SECONDS);
+      if (taken) return claims.renew(name, holder, deps.now(), seconds);
+      taken = await claims.lease(name, holder, deps.now(), seconds);
       return taken;
     },
     release: async () => {
-      if (taken) await claims.renew(FOLD_LEASE, holder, deps.now(), 0);
+      if (taken) await claims.renew(name, holder, deps.now(), 0);
     },
   };
 }
@@ -983,7 +1071,7 @@ export async function runFold(
   deps: Pick<Deps, "bucket" | "now">,
   holder: string,
 ): Promise<FoldResult | undefined> {
-  const lease = foldLease(env, deps, holder);
+  const lease = runLease(env, deps, holder, FOLD_LEASE, FOLD_LEASE_SECONDS);
   if (env.INTAKE === undefined || lease === undefined) return undefined;
   try {
     return await foldFingerprints({
@@ -1010,10 +1098,40 @@ export async function runMerge(
   deps: Pick<Deps, "bucket" | "now">,
   holder: string,
 ): Promise<MergeResult | undefined> {
-  const lease = foldLease(env, deps, holder);
+  const lease = runLease(env, deps, holder, FOLD_LEASE, FOLD_LEASE_SECONDS);
   if (lease === undefined) return undefined;
   try {
     return await mergeFingerprints({ bucket: deps.bucket, now: deps.now(), lease: lease.take });
+  } finally {
+    await lease.release();
+  }
+}
+
+/**
+ * Runs the fold of edition claims once, under its lease.
+ *
+ * @param env - Bindings; the intake database and the claims object must be bound.
+ * @param deps - The bucket, the block reader and the clock.
+ * @param holder - A name for this run, which no other run uses.
+ * @returns What the run did, or undefined when a binding is missing.
+ */
+export async function runClaimFold(
+  env: Env,
+  deps: Deps,
+  holder: string,
+): Promise<ClaimFoldResult | undefined> {
+  const lease = runLease(env, deps, holder, CLAIM_LEASE, CLAIM_LEASE_SECONDS);
+  if (env.INTAKE === undefined || lease === undefined) return undefined;
+  try {
+    return await foldClaims({
+      db: env.INTAKE,
+      bucket: deps.bucket,
+      now: deps.now(),
+      base: await liveManifest(deps.bucket, deps.now()),
+      readBlock: deps.readBlock,
+      footers,
+      lease: lease.take,
+    });
   } finally {
     await lease.release();
   }
@@ -1028,6 +1146,7 @@ const POST_ROUTES: ReadonlyMap<
   [KEYS_PATH, registerContributor],
   [OFFER_PATH, offerFingerprints],
   [PRINTS_PATH, uploadFingerprint],
+  [CLAIMS_PATH, claims],
   [PRINT_LOOKUP_PATH, lookupFingerprints],
   [MATCH_PATH, matchFingerprint],
   [LOOKUP_PATH, lookup],
@@ -1150,12 +1269,17 @@ export default {
   // a start while a run is going, apart from giving a run whose ticks
   // stopped a new one.
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
-    // The hourly cron folds vested fingerprints into the published set,
-    // and it and the ten-minute cron merge that set's layers.
+    // The hourly cron publishes what libraries agree on: vested edition
+    // claims, then vested fingerprints. It and the ten-minute cron merge the
+    // fingerprint set's layers. One that fails does not keep the others
+    // from running, and is reported once they have.
     if (controller.cron === FOLD_CRON || controller.cron === MERGE_CRON) {
       const deps = deployedDeps(env);
-      if (controller.cron === FOLD_CRON) await runFold(env, deps, crypto.randomUUID());
-      await runMerge(env, deps, crypto.randomUUID());
+      const failed: unknown[] = [];
+      const steps = controller.cron === FOLD_CRON ? [runClaimFold, runFold, runMerge] : [runMerge];
+      for (const step of steps)
+        await step(env, deps, crypto.randomUUID()).catch((err: unknown) => failed.push(err));
+      if (failed.length > 0) throw failed[0];
       return;
     }
     if (env.WIKIDATA_IMPORT === undefined) return;

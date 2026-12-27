@@ -30,6 +30,8 @@
 import { formatId, type CatalogId, type CatalogKind } from "./ids.ts";
 import { kindName, seriesPart, type SeriesPart } from "./names.ts";
 import type { AuthorRecord, EditionRecord, MediaKind, WorkRecord } from "./ol-dump.ts";
+import type { EditionFacts } from "./edition-claim.ts";
+import { languageOfTag } from "./languages.ts";
 import type { BookFacts, PersonFacts } from "./wikidata-facts.ts";
 import { parseBioFact, parsePlotFact, type PlotFact } from "./wikipedia-plot.ts";
 
@@ -68,9 +70,13 @@ export const RECORD_KINDS = {
    * what a reader takes when the work has no facts stated about itself.
    */
   workEditionFacts: 15,
-  // 16 to 21 are name kinds (names.ts), which no record kind reuses; 22
-  // to 24 are kept for the vested contributed claims about a work, an
-  // edition and a person (docs/adr/global-catalog.md#records).
+  // 16 to 21 are name kinds (names.ts), which no record kind reuses.
+  /** A work's link to an edition libraries' stores describe, keyed by the work. */
+  contributedEditionOf: 22,
+  /** What two or more libraries say about an edition, keyed by the edition. */
+  contributedEdition: 23,
+  // 24 is kept for vested contributed claims about a person
+  // (docs/adr/global-catalog.md#records).
   /** The introduction of a person's Wikipedia article, keyed by the person. */
   personBio: 25,
   /** A LibriVox recording, keyed by its edition (librivox-records.ts). */
@@ -113,7 +119,7 @@ export const RECORD_KINDS = {
 export type RecordKindCode = (typeof RECORD_KINDS)[keyof typeof RECORD_KINDS];
 
 /** Where a record entry's statement comes from. */
-export type RecordSource = "openlibrary" | "wikidata" | "wikipedia" | "librivox";
+export type RecordSource = "openlibrary" | "wikidata" | "wikipedia" | "librivox" | "contributed";
 
 /**
  * The source of each kind of entry. An entry is one source's statement
@@ -136,6 +142,8 @@ export const RECORD_SOURCES: Readonly<Record<RecordKindCode, RecordSource>> = {
   13: "wikipedia",
   14: "wikipedia",
   15: "wikidata",
+  22: "contributed",
+  23: "contributed",
   25: "wikipedia",
   31: "librivox",
   32: "librivox",
@@ -297,6 +305,53 @@ export interface EditionMediaData {
   readonly audio?: [string, string][];
   /** How the edition is published. */
   readonly media: MediaKind;
+}
+
+/** What libraries' stores say about an edition, as far as two of them agree. */
+export interface ContributedData {
+  /** The facts, each stated by at least two libraries. */
+  readonly facts: EditionFacts;
+  /** The edition's identifiers as [scheme, value], likewise. */
+  readonly identifiers: [string, string][];
+  /** The packages the stores were read through, sorted. */
+  readonly sources: string[];
+  /** Its work's catalog id, when one of its identifiers leads to exactly one. */
+  readonly work?: string;
+}
+
+/** What a work's link to a contributed edition holds. */
+export interface ContributedLinkData {
+  /** The edition's identifiers as [scheme, value]. */
+  readonly identifiers: [string, string][];
+  /** Print, ebook or audio, when known. */
+  readonly media?: MediaKind;
+}
+
+/**
+ * A contributed edition as an edition's record, for an edition no other
+ * source has. Its people are names without ids, so they are read from the
+ * contributed facts instead.
+ *
+ * @param contributed - What the libraries say.
+ * @returns The record.
+ */
+function contributedRecord({ facts, identifiers, work }: ContributedData): EditionData {
+  const language = facts.language === undefined ? undefined : languageOfTag(facts.language);
+  const series = facts.series ?? [];
+  return {
+    title: facts.title,
+    ...(facts.subtitle === undefined ? {} : { subtitle: facts.subtitle }),
+    publishers: facts.publisher === undefined ? [] : [facts.publisher],
+    ...(facts.published === undefined ? {} : { published: facts.published }),
+    ...(facts.media === undefined ? {} : { media: facts.media }),
+    ...(work === undefined ? {} : { work }),
+    authors: [],
+    series: series.map((s) => s.name),
+    inSeries: series.map((s) => ({ ...s })),
+    languages: language === undefined ? [] : [language],
+    covers: [],
+    identifiers,
+  };
 }
 
 /** What a work record holds. */
@@ -478,6 +533,7 @@ const LINK_KINDS: ReadonlySet<number> = new Set([
   RECORD_KINDS.librivoxEditionOf,
   RECORD_KINDS.librivoxMaybeOf,
   RECORD_KINDS.workTranslation,
+  RECORD_KINDS.contributedEditionOf,
 ]);
 
 /**
@@ -549,6 +605,8 @@ export const RECORD_KIND_OF: Readonly<Record<RecordKindCode, CatalogKind>> = {
   13: "work",
   14: "edition",
   15: "work",
+  22: "work",
+  23: "edition",
   25: "person",
   31: "edition",
   32: "edition",
@@ -607,6 +665,10 @@ export interface Resolved {
   readonly seconds?: Sourced<number>;
   /** A recording's narrators by name, who read longest first. */
   readonly narrators?: Sourced<string>[];
+  /** An edition's authors by name, when only its stores name them. */
+  readonly authors?: Sourced<string>[];
+  /** Whether an edition's text is shortened. */
+  readonly abridged?: Sourced<boolean>;
 }
 
 /** One of a work's audio editions as the records route answers it. */
@@ -657,6 +719,8 @@ export interface RecordAnswer {
   readonly plot?: PlotFact;
   /** A person's bio: their Wikipedia article's introduction, under its licence. */
   readonly bio?: PlotFact;
+  /** What libraries' stores say about an edition. */
+  readonly contributed?: ContributedData;
   /** Its sources folded into single values, when they give any. */
   readonly resolved?: Resolved;
 }
@@ -671,6 +735,8 @@ export interface RecordStatements {
   readonly source?: RecordSource;
   /** Wikidata's facts. */
   readonly wikidata?: BookFacts | PersonFacts;
+  /** What libraries' stores say about an edition. */
+  readonly contributed?: ContributedData;
 }
 
 /**
@@ -682,13 +748,14 @@ export interface RecordStatements {
  * order, the first publication date, and an edition's format (Open
  * Library sometimes lists an ebook's ISBN on a print edition). Open
  * Library's subjects follow Wikidata's genres; its series statements and
- * dates are used where Wikidata has none.
+ * dates are used where Wikidata has none. What libraries' stores say fills
+ * what no other source gives: it is agreed on by libraries, not curated.
  *
  * @param statements - The record's statements.
  * @returns The resolved values, or undefined when no source gives any.
  */
 export function resolveRecord(statements: RecordStatements): Resolved | undefined {
-  const { type, data, wikidata, source = "openlibrary" } = statements;
+  const { type, data, wikidata, contributed, source = "openlibrary" } = statements;
   if (type !== "work" && type !== "edition") return undefined;
   const book = wikidata !== undefined && "genres" in wikidata ? wikidata : undefined;
   const genres: Sourced<string>[] = [];
@@ -735,15 +802,33 @@ export function resolveRecord(statements: RecordStatements): Resolved | undefine
   else if (type === "edition" && book?.pages !== undefined)
     pages = { value: book.pages, source: "wikidata" };
   const recording = edition?.recording;
-  const narrators = (recording?.narrators ?? []).map((n) => ({ value: n.name, source }));
+  const narrators: Sourced<string>[] = (recording?.narrators ?? []).map((n) => ({
+    value: n.name,
+    source,
+  }));
+  let seconds: Sourced<number> | undefined;
+  if (recording !== undefined) seconds = { value: recording.seconds, source };
+  const stated = type === "edition" ? contributed?.facts : undefined;
+  const claimed = <T>(value: T): Sourced<T> => ({ value, source: "contributed" });
+  if (series.length === 0)
+    for (const { name, position } of stated?.series ?? [])
+      series.push(claimed({ name, ...(position === undefined ? {} : { place: position }) }));
+  if (stated?.published !== undefined) published ??= claimed(stated.published);
+  if (stated?.media !== undefined) media ??= claimed(stated.media);
+  if (stated?.minutes !== undefined) seconds ??= claimed(60 * stated.minutes);
+  if (narrators.length === 0)
+    for (const name of stated?.narrators ?? []) narrators.push(claimed(name));
+  const authors = (edition?.authors?.length ?? 0) > 0 ? [] : (stated?.authors ?? []).map(claimed);
   const resolved: Resolved = {
     ...(genres.length === 0 ? {} : { genres }),
     ...(series.length === 0 ? {} : { series }),
     ...(published === undefined ? {} : { published }),
     ...(media === undefined ? {} : { media }),
     ...(pages === undefined ? {} : { pages }),
-    ...(recording === undefined ? {} : { seconds: { value: recording.seconds, source } }),
+    ...(seconds === undefined ? {} : { seconds }),
     ...(narrators.length === 0 ? {} : { narrators }),
+    ...(authors.length === 0 ? {} : { authors }),
+    ...(stated?.abridged === undefined ? {} : { abridged: claimed(stated.abridged) }),
   };
   return Object.keys(resolved).length === 0 ? undefined : resolved;
 }
@@ -778,6 +863,9 @@ function plotOrder(a: PlotFact, b: PlotFact): number {
  * - a translation's links become its `translationOf` and the original's
  *   `translations`;
  * - Wikidata's facts become `wikidata`, a Wikipedia plot `plot`;
+ * - what libraries' stores say becomes an edition's `contributed`, its
+ *   record too when no other source has one, and its link one of its work's
+ *   `editions` and, when it is audio, `audio`;
  * - `resolved` folds the sources' statements (resolveRecord).
  *
  * Entries may come from several sets of files (Open Library's base and
@@ -804,6 +892,8 @@ export function recordAnswers(
     audio: AudioEditionAnswer[];
     /** LibriVox's recordings of the work. */
     recordings: AudioEditionAnswer[];
+    /** Audio editions of the work that libraries' stores describe. */
+    sold: AudioEditionAnswer[];
     corrected: Map<string, AudioEditionAnswer | undefined>;
     works: string[];
     description?: DescriptionData;
@@ -815,6 +905,7 @@ export function recordAnswers(
     /** The plot of an article about one of the work's editions. */
     viaPlot?: PlotFact;
     bio?: PlotFact;
+    contributed?: ContributedData;
   }
   const drafts = new Map<string, Draft>();
   const draft = (key: string, type: RecordAnswer["type"]): Draft => {
@@ -829,6 +920,7 @@ export function recordAnswers(
         translations: [],
         audio: [],
         recordings: [],
+        sold: [],
         corrected: new Map(),
         works: [],
         maybeSame: [],
@@ -876,6 +968,8 @@ export function recordAnswers(
       case RECORD_KINDS.workTranslationOf:
       case RECORD_KINDS.audioEdition:
       case RECORD_KINDS.workEditionMedia:
+      case RECORD_KINDS.contributedEditionOf:
+      case RECORD_KINDS.contributedEdition:
         break;
     }
     let data: unknown;
@@ -956,6 +1050,25 @@ export function recordAnswers(
         else if (!corrected.has(id)) corrected.set(id, undefined);
         continue;
       }
+      case RECORD_KINDS.contributedEdition: {
+        const contributed = data as ContributedData;
+        if (typeof contributed.facts?.title !== "string" || !Array.isArray(contributed.identifiers))
+          continue;
+        const d = draft(e.key, type);
+        // An edition with two leading identifiers is stated under each; the
+        // two are joined in one order, whichever was read first.
+        d.contributed = joinContributed(d.contributed, contributed);
+        continue;
+      }
+      case RECORD_KINDS.contributedEditionOf: {
+        const { identifiers, media } = data as Partial<ContributedLinkData>;
+        if (!Array.isArray(identifiers)) continue;
+        const d = draft(e.key, type);
+        const id = formatId({ kind: "edition", bytes: e.cid });
+        d.editions.push(id);
+        if (media === "audio") d.sold.push({ id, identifiers });
+        continue;
+      }
       case RECORD_KINDS.personBio: {
         const bio = parseBioFact(data);
         if (bio !== undefined) draft(e.key, type).bio = bio;
@@ -993,22 +1106,29 @@ export function recordAnswers(
   }
   const out: RecordAnswer[] = [];
   for (const d of drafts.values()) {
+    if (d.data === undefined && d.contributed !== undefined) {
+      d.data = contributedRecord(d.contributed);
+      d.source = "contributed";
+    }
     if (d.wikidata === undefined && d.viaEdition !== undefined) d.wikidata = d.viaEdition;
     const resolved = resolveRecord(d);
     // Wikidata's carrier leads here as it does on the edition's own record.
-    const listed = new Set(d.audio.map((edition) => edition.id));
-    const audio = [
+    const listed = new Map<string, AudioEditionAnswer>();
+    for (const edition of [
       ...d.audio.filter(({ id }) => !d.corrected.has(id) || d.corrected.get(id) !== undefined),
-      ...[...d.corrected.values()].filter((c) => c !== undefined).filter((c) => !listed.has(c.id)),
+      ...[...d.corrected.values()].filter((c) => c !== undefined),
+      ...d.sold,
       // Last, so a cut keeps the editions that shops sell.
       ...d.recordings,
-    ].slice(0, AUDIO_EDITIONS);
+    ])
+      if (!listed.has(edition.id)) listed.set(edition.id, edition);
+    const audio = [...listed.values()].slice(0, AUDIO_EDITIONS);
     out.push({
       id: d.id,
       type: d.type,
       ...(d.data === undefined ? {} : { data: d.data }),
       ...(d.source === undefined ? {} : { source: d.source }),
-      ...(d.editions.length === 0 ? {} : { editions: d.editions }),
+      ...(d.editions.length === 0 ? {} : { editions: [...new Set(d.editions)] }),
       ...(d.maybeEditions.length === 0 ? {} : { maybeEditions: d.maybeEditions }),
       ...(d.chapters === undefined ? {} : { chapters: d.chapters }),
       ...(d.translationOf === undefined ? {} : { translationOf: d.translationOf }),
@@ -1024,12 +1144,36 @@ export function recordAnswers(
           : { plot: d.viaPlot }
         : { plot: d.plot }),
       ...(d.bio === undefined ? {} : { bio: d.bio }),
+      ...(d.contributed === undefined ? {} : { contributed: d.contributed }),
       ...(resolved === undefined ? {} : { resolved }),
     });
   }
   return out.sort((a, b) =>
     a.id.slice(1) < b.id.slice(1) ? -1 : a.id.slice(1) > b.id.slice(1) ? 1 : 0,
   );
+}
+
+/**
+ * Joins what is stated about one edition under two of its identifiers.
+ *
+ * @param a - One statement, if any was read before.
+ * @param b - The other.
+ * @returns The facts of the one that sorts first, with what only the other
+ *   gives.
+ */
+function joinContributed(a: ContributedData | undefined, b: ContributedData): ContributedData {
+  if (a === undefined) return b;
+  const [first, second] = JSON.stringify(a) <= JSON.stringify(b) ? [a, b] : [b, a];
+  const ids = new Map(
+    [...first.identifiers, ...second.identifiers].map((id) => [id.join(":"), id]),
+  );
+  return {
+    ...second,
+    ...first,
+    facts: { ...second.facts, ...first.facts },
+    identifiers: [...ids.values()],
+    sources: [...new Set([...first.sources, ...second.sources])].sort(),
+  };
 }
 
 /**
@@ -1077,6 +1221,8 @@ export function isRecordKind(kind: number): kind is RecordKindCode {
   return (
     Number.isInteger(kind) &&
     ((kind >= RECORD_KINDS.edition && kind <= RECORD_KINDS.workEditionFacts) ||
+      kind === RECORD_KINDS.contributedEditionOf ||
+      kind === RECORD_KINDS.contributedEdition ||
       kind === RECORD_KINDS.personBio ||
       (kind >= RECORD_KINDS.librivoxEdition && kind <= RECORD_KINDS.librivoxPerson) ||
       kind === RECORD_KINDS.workTranslationOf ||

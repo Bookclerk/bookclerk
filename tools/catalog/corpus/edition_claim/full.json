@@ -1,0 +1,34 @@
+{
+  "v": 1,
+  "claims": [
+    {
+      "kind": "edition",
+      "source": "bookclerk/bookclerk-plugin-source-audible",
+      "ids": [
+        ["isbn", "0-261-10221-4"],
+        ["asin", "b0036i54i6"]
+      ],
+      "data": {
+        "title": "The Hobbit",
+        "subtitle": "Or, There and Back Again",
+        "authors": ["J. R. R. Tolkien"],
+        "narrators": ["Rob Inglis"],
+        "publisher": "Recorded Books",
+        "published": "2012-10-02",
+        "minutes": 683,
+        "language": "en",
+        "abridged": false,
+        "media": "audio",
+        "series": [
+          {
+            "name": "The Lord of the Rings",
+            "position": "0.5"
+          },
+          {
+            "name": "Middle-earth"
+          }
+        ]
+      }
+    }
+  ]
+}
