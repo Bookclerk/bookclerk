@@ -11,6 +11,105 @@ use bookclerk_library::{
     PatronShare, Review, UserStateEdit,
 };
 use bookclerk_resolve as resolve;
+use bookclerk_source::{
+    CatalogHit, ContentSource, FetchOptions, LoginOptions, PortalAuthMode, ScanOptions,
+    ScanSummary, SourceAccount, SourceBrand, SourceError, SourceFetch,
+};
+
+/// A store that knows one product, `P1`, and counts how often it is asked.
+#[derive(Default)]
+struct OneBookStore {
+    /// Lookups so far.
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl ContentSource for OneBookStore {
+    fn id(&self) -> &str {
+        "onebook"
+    }
+
+    fn plugin_key(&self) -> &str {
+        "test:onebook"
+    }
+
+    fn portal_auth_mode(&self) -> PortalAuthMode {
+        PortalAuthMode::Password
+    }
+
+    fn portal_brand(&self) -> SourceBrand {
+        SourceBrand {
+            id: "onebook",
+            name: "One book",
+            bg: "#000000",
+            fg: "#ffffff",
+            accent: "#111111",
+            icon_url: "https://example.invalid/icon",
+        }
+    }
+
+    async fn login(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+        _opts: LoginOptions,
+    ) -> bookclerk_source::Result<SourceAccount> {
+        Err(SourceError::api("not in this test"))
+    }
+
+    async fn list_accounts(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+    ) -> bookclerk_source::Result<Vec<SourceAccount>> {
+        Ok(Vec::new())
+    }
+
+    async fn scan(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+        _opts: ScanOptions,
+    ) -> bookclerk_source::Result<ScanSummary> {
+        Err(SourceError::api("not in this test"))
+    }
+
+    async fn fetch_title(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+        _account_id: &str,
+        _title_id: &str,
+        _opts: &FetchOptions,
+    ) -> bookclerk_source::Result<SourceFetch> {
+        Err(SourceError::api("not in this test"))
+    }
+
+    fn answers_catalog_detail_by_product_id(&self) -> bool {
+        true
+    }
+
+    async fn catalog_detail(
+        &self,
+        product_id: &str,
+    ) -> bookclerk_source::Result<Option<CatalogHit>> {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let credit = bookclerk_source::records::credits_from_display;
+        let mut credits = credit(
+            Some("Mary Shelley"),
+            bookclerk_source::records::CreditRole::Author,
+        );
+        credits.extend(credit(
+            Some("Theo Marsh"),
+            bookclerk_source::records::CreditRole::Narrator,
+        ));
+        Ok((product_id == "P1").then(|| CatalogHit {
+            product_id: "P1".into(),
+            title: "Frankenstein".into(),
+            credits,
+            work_kind: bookclerk_source::records::WorkKind::Book,
+            expression_kind: bookclerk_source::records::ExpressionKind::Narration,
+            media_kind: bookclerk_source::records::MediaKind::Audio,
+            ..CatalogHit::default()
+        }))
+    }
+}
 
 /// Records an Audible listing of "Emma" the library does not hold: the
 /// narration at $14.99 or, as `dramatised`, another recording at $19.99.
@@ -283,4 +382,68 @@ async fn ratings_need_a_title_to_look_up() {
     let (status, found) = ask(&app, None, route, Some(query)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(found, serde_json::json!({"sources": []}));
+}
+
+#[tokio::test]
+async fn a_store_search_books_people_get_pages_when_it_is_opened() {
+    let (state, app, library) = crate::auth::tests::phase2_harness("op-token-book").await;
+    let store = std::sync::Arc::new(OneBookStore::default());
+    state.sources.write().await.register(store.clone());
+    let asked = || store.asked.load(std::sync::atomic::Ordering::SeqCst);
+
+    // A patron whose scope refuses the book learns nothing, and nothing of it
+    // is kept.
+    let cookie = crate::auth::tests::portal_cookie_for(&library, "test", "member-ext").await;
+    let user = library
+        .get_portal_identity("test", "member-ext")
+        .await
+        .expect("read")
+        .expect("identity")
+        .user_id
+        .expect("user");
+    let rule = ScopeRule {
+        field: ScopeField::Author,
+        value: "Mary Shelley".into(),
+        effect: RuleEffect::Exclude,
+    };
+    let scope = PatronScope {
+        rules: vec![rule],
+        ..PatronScope::default()
+    };
+    set_patron_scope(&library, user, Some(scope))
+        .await
+        .expect("scope");
+    let uri = "/api/store-books/onebook/P1";
+    let (status, _) = ask(&app, Some(&cookie), uri, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(asked(), 1);
+
+    // For the operator the store is asked again; its answer is kept.
+    let (status, book) = ask(&app, None, uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{book}");
+    assert_eq!(asked(), 2, "the refused answer was not stored");
+    assert_eq!(book["held"], false, "{book}");
+    assert_eq!(book["card"]["title"], "Frankenstein");
+    let work = book["card"]["work_id"].as_str().expect("a work");
+    let (_, names) = ask(&app, None, &format!("/api/works/{work}/entities"), None).await;
+    for (list, role, name) in [
+        ("authors", "author", "Mary Shelley"),
+        ("narrators", "narrator", "Theo Marsh"),
+    ] {
+        assert_eq!(names[list][0]["name"], name, "{names}");
+        let id = names[list][0]["id"].as_str().expect("id");
+        let uri = format!("/api/contributors/{id}?role={role}");
+        let (status, page) = ask(&app, None, &uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["name"], name);
+        assert_eq!(page["others"][0]["title"], "Frankenstein", "{page}");
+    }
+    let (_, again) = ask(&app, None, uri, None).await;
+    assert_eq!(again["card"]["work_id"], work);
+    assert_eq!(asked(), 2, "the pool answers from now on");
+    // It still refuses the patron.
+    let (status, _) = ask(&app, Some(&cookie), uri, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = ask(&app, None, "/api/store-books/onebook/P2", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

@@ -1140,6 +1140,7 @@ dependencies = [
  "bookclerk-search",
  "bookclerk-secrets",
  "bookclerk-sentencepiece",
+ "bookclerk-storage",
  "bookclerk-storefront",
  "bookclerk-tags",
  "bookclerk-tray",
@@ -1661,6 +1662,30 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "bookclerk-storage"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bookclerk-config",
+ "bookclerk-plugin-sdk",
+ "bytes",
+ "fs4 1.1.1",
+ "hex",
+ "libc",
+ "same-file",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "uuid",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -5065,9 +5090,9 @@ dependencies = [
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libfuzzer-sys"

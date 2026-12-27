@@ -245,6 +245,19 @@ async def find(self, patron_id: str, words: str) -> list[str]:
     return [book["title"] for book in page["books"]]
 ```
 
+`self.env.LIBRARY.fingerprints` lists what the stored audio sounds like and
+reads it in pieces:
+
+```python
+async def print_bytes(self, digest: str) -> bytes:
+    out = b""
+    while True:
+        part = await self.env.LIBRARY.fingerprints.get(digest, offset=len(out))
+        out += part["bytes"]
+        if len(out) >= part["size"] or not part["bytes"]:
+            return out
+```
+
 See [What the library has](../../abi.md#what-the-library-has-envlibrary) and
 [Stores and recommendations](../../abi.md#stores-and-recommendations-envdiscover).
 

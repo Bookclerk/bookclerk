@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppTabBar } from "@/components/AppNav";
 import { LoginPage } from "@/components/LoginPage";
 import { NotFoundPage } from "@/components/NotFoundPage";
@@ -53,13 +53,21 @@ import {
   viewFromPath,
   type EntityRoute,
 } from "@/lib/routes";
+import { readStepUpProblem } from "@/lib/stepUp";
 import { EntityNavContext } from "@/lib/entityNav";
 import { canListenAs } from "@/lib/desktop";
+import {
+  SERVER_CAN_ALL,
+  ServerCanContext,
+  onServerChange,
+  serverCanOf,
+  withServerCan,
+} from "@/lib/serverCan";
 import { showActivityNav, showObservabilityNav, showStatusNav } from "@/lib/nav";
 import { announceReturn, announceSessionChange, onSessionChange } from "@/lib/sessionSync";
 import { setPricesVisible } from "@/lib/pricesVisible";
 import { warmPageImages } from "@/lib/pageImageWarm";
-import type { MetaSearch } from "@/components/BookFacts";
+import type { MetaSearch } from "@/components/useNameLinks";
 import { settingsFromPath, type SettingsPageId, type SettingsRoute } from "@/lib/settingsPages";
 
 const ActivityPage = lazy(() =>
@@ -243,6 +251,31 @@ export default function App() {
   useEffect(() => {
     setPricesVisible(session?.see_prices ?? true);
   }, [session]);
+  // One value while the session stands, so its readers are not all drawn again.
+  const serverCan = useMemo(() => (session ? serverCanOf(session) : SERVER_CAN_ALL), [session]);
+  // Asked again when a setting changed, and once after a sign-in, whose
+  // answer does not say.
+  const serverCanUnknown = session !== null && session.acquires_books === undefined;
+  useEffect(() => {
+    if (auth !== "authed") return;
+    let latest = 0;
+    const ask = () => {
+      const asked = ++latest;
+      void authMe()
+        .then((me) => {
+          if (asked === latest) setSession((s) => (s ? withServerCan(s, me) : s));
+        })
+        .catch(() => {
+          /* the next request notices */
+        });
+    };
+    if (serverCanUnknown) ask();
+    const stop = onServerChange(ask);
+    return () => {
+      latest = -1;
+      stop();
+    };
+  }, [auth, serverCanUnknown]);
   // Join a library pages own their URL until they hand over to the app.
   const [join, setJoin] = useState(() => {
     restoreApproveReturn();
@@ -251,11 +284,10 @@ export default function App() {
   const [welcome, setWelcome] = useState<{ defaultBranchName: string } | null>(null);
   // Which Settings page, from the address.
   const [settingsRoute, setSettingsRoute] = useState<SettingsRoute>(() => openedSettings());
-  // An operator sign-in through a provider came back for someone else. Read
-  // before the address drops the reason; the message goes once Settings has
-  // been left.
-  const [ssoMismatch, setSsoMismatch] = useState(
-    () => new URLSearchParams(window.location.search).get("sso_error") === "mismatch",
+  // Why an operator sign-in through a provider was refused. Read before the
+  // address drops the reason; the message goes once Settings has been left.
+  const [stepUpProblem, setStepUpProblem] = useState(() =>
+    readStepUpProblem(window.location.search),
   );
   // A series, author or narrator page, shown inside the view it was
   // opened from.
@@ -492,7 +524,7 @@ export default function App() {
 
   function navigate(next: AppView, settings: SettingsRoute = { page: null }) {
     setSettingsRoute(settings);
-    setSsoMismatch(false);
+    setStepUpProblem(null);
     setEntity(null);
     if (book) {
       // The page behind the book may show an older address than this one.
@@ -875,8 +907,8 @@ export default function App() {
   } else if (view === "settings") {
     page = (
       <SettingsPage
-        route={ssoMismatch && settingsRoute.page === null ? { page: "account" } : settingsRoute}
-        ssoMismatch={ssoMismatch}
+        route={stepUpProblem && settingsRoute.page === null ? { page: "account" } : settingsRoute}
+        stepUpProblem={stepUpProblem}
         onOpen={(settings) => navigate("settings", settings)}
         onLogout={onLogout}
         onSessionExpired={onLogout}
@@ -917,88 +949,92 @@ export default function App() {
   const impersonatedRole = formatAuthRole(session.user?.role ?? session.role);
 
   return (
-    <PreferencesProvider
-      defaultView={session.default_view}
-      viewer={viewer ?? ""}
-      storedTasteMatch={storedTasteMatch}
-      onDefaultViewChange={(v) => setSession((s) => (s ? { ...s, default_view: v } : s))}
-    >
-      <div className="flex h-full min-h-0 flex-col">
-        {session.elevated ? (
-          <div className="sticky top-0 z-40 flex shrink-0 items-center justify-between gap-3 bg-[#2f6b66] px-4 py-2 text-sm text-white">
-            {/* Fixed colors in both themes, so the white text keeps AA contrast. */}
-            <span>
-              Owner elevation active
-              {session.user?.display_name || session.user?.id ? (
-                <>
-                  {" "}
-                  for{" "}
-                  <strong>{session.user.display_name?.trim() || `user #${session.user.id}`}</strong>
-                </>
-              ) : null}
-            </span>
-            <Button
-              type="button"
-              variant="secondary"
-              className="h-8 bg-white text-[#2f6b66] hover:bg-white/90"
-              onClick={() => void onEndElevation()}
-            >
-              End elevation
-            </Button>
-          </div>
-        ) : null}
-        {session.impersonating ? (
-          <div className="sticky top-0 z-40 flex shrink-0 items-center justify-between gap-3 bg-[#a33b28] px-4 py-2 text-sm text-white">
-            <span>
-              Impersonating{" "}
-              <strong>
-                {session.impersonating.display_name?.trim() ||
-                  `user #${session.impersonating.user_id}`}
-              </strong>
-              {impersonatedRole ? <> as {impersonatedRole}</> : null}
-            </span>
-            <Button
-              type="button"
-              variant="secondary"
-              className="h-8 bg-white text-[#a33b28] hover:bg-white/90"
-              onClick={() => void onStopImpersonate()}
-            >
-              Stop
-            </Button>
-          </div>
-        ) : null}
-        <EntityNavContext.Provider value={openEntity}>
-          <BookNavContext.Provider value={openBook}>
-            <div className="min-h-0 flex-1 overflow-hidden">
-              {/* Kept behind a book, so Back finds its results and place again. */}
-              {book && !behindBook ? null : (
-                <div key={pageRun} hidden={bookOpen} className="h-full">
-                  <PageSuspense>{page}</PageSuspense>
-                </div>
-              )}
-              {book ? (
-                <PageSuspense>
-                  <BookPage
-                    // As for a series page: a new identity reads it afresh.
-                    key={`${pathForBook(book.route)}:${viewer}`}
-                    route={book.route}
-                    seed={book.seenBy === viewer ? book.seed : null}
-                    nav={nav}
-                    role={role}
-                    library={library}
-                    onBack={leaveBook}
-                    onSearch={searchFromBook}
-                    onLogout={onLogout}
-                  />
-                </PageSuspense>
-              ) : null}
+    <ServerCanContext.Provider value={serverCan}>
+      <PreferencesProvider
+        defaultView={session.default_view}
+        viewer={viewer ?? ""}
+        storedTasteMatch={storedTasteMatch}
+        onDefaultViewChange={(v) => setSession((s) => (s ? { ...s, default_view: v } : s))}
+      >
+        <div className="flex h-full min-h-0 flex-col">
+          {session.elevated ? (
+            <div className="sticky top-0 z-40 flex shrink-0 items-center justify-between gap-3 bg-[#2f6b66] px-4 py-2 text-sm text-white">
+              {/* Fixed colors in both themes, so the white text keeps AA contrast. */}
+              <span>
+                Owner elevation active
+                {session.user?.display_name || session.user?.id ? (
+                  <>
+                    {" "}
+                    for{" "}
+                    <strong>
+                      {session.user.display_name?.trim() || `user #${session.user.id}`}
+                    </strong>
+                  </>
+                ) : null}
+              </span>
+              <Button
+                type="button"
+                variant="secondary"
+                className="h-8 bg-white text-[#2f6b66] hover:bg-white/90"
+                onClick={() => void onEndElevation()}
+              >
+                End elevation
+              </Button>
             </div>
-            {/* Below every screen, so a book keeps playing while moving between them. */}
-            <PlayerBar />
-          </BookNavContext.Provider>
-        </EntityNavContext.Provider>
-        <AppTabBar view={view} onNavigate={(next) => navigate(next)} />
-      </div>
-    </PreferencesProvider>
+          ) : null}
+          {session.impersonating ? (
+            <div className="sticky top-0 z-40 flex shrink-0 items-center justify-between gap-3 bg-[#a33b28] px-4 py-2 text-sm text-white">
+              <span>
+                Impersonating{" "}
+                <strong>
+                  {session.impersonating.display_name?.trim() ||
+                    `user #${session.impersonating.user_id}`}
+                </strong>
+                {impersonatedRole ? <> as {impersonatedRole}</> : null}
+              </span>
+              <Button
+                type="button"
+                variant="secondary"
+                className="h-8 bg-white text-[#a33b28] hover:bg-white/90"
+                onClick={() => void onStopImpersonate()}
+              >
+                Stop
+              </Button>
+            </div>
+          ) : null}
+          <EntityNavContext.Provider value={openEntity}>
+            <BookNavContext.Provider value={openBook}>
+              <div className="min-h-0 flex-1 overflow-hidden">
+                {/* Kept behind a book, so Back finds its results and place again. */}
+                {book && !behindBook ? null : (
+                  <div key={pageRun} hidden={bookOpen} className="h-full">
+                    <PageSuspense>{page}</PageSuspense>
+                  </div>
+                )}
+                {book ? (
+                  <PageSuspense>
+                    <BookPage
+                      // As for a series page: a new identity reads it afresh.
+                      key={`${pathForBook(book.route)}:${viewer}`}
+                      route={book.route}
+                      seed={book.seenBy === viewer ? book.seed : null}
+                      nav={nav}
+                      role={role}
+                      library={library}
+                      onBack={leaveBook}
+                      onSearch={searchFromBook}
+                      onLogout={onLogout}
+                    />
+                  </PageSuspense>
+                ) : null}
+              </div>
+              {/* Below every screen, so a book keeps playing while moving between them. */}
+              <PlayerBar />
+            </BookNavContext.Provider>
+          </EntityNavContext.Provider>
+          <AppTabBar view={view} onNavigate={(next) => navigate(next)} />
+        </div>
+      </PreferencesProvider>
+    </ServerCanContext.Provider>
   );
 }

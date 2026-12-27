@@ -221,6 +221,9 @@ guests that export `cli` (and optional event and job triggers), not a
 
 ### Coming from Cloudflare Workers
 
+This table matches each idea to its Bookclerk name. For what is supported,
+clamped or refused, see [Workers compatibility](compatibility.md).
+
 | Workers concept | Bookclerk v3 |
 | --- | --- |
 | `export default class extends WorkerEntrypoint` | `export default class extends BookclerkEntrypoint` (`event` / `queue` / `job` / `scheduled` triggers) |
@@ -771,6 +774,10 @@ frozen `ScheduledController` (`cron`, `scheduled_time`, `fire_id`,
   revokes them when the fire is cancelled or returns, so a call the
   handler makes after that is refused. A native guest holds its bindings
   for the whole session and must stop on its own.
+
+- **Beside other calls.** A fire runs beside the plugin's other calls, so
+  a fire that works for minutes does not hold up a lookup or an event.
+  Expect both to be running at once.
 
 - **Schedules.** Each entry has five fields (minute, hour, day of month,
   month, day of week) and is read in UTC. Fields take `*`, values, ranges,
@@ -2737,7 +2744,7 @@ The typed methods on `MediaDownloader` and `MediaDownloadEntrypoint` are:
 | Method | Notes |
 | --- | --- |
 | `health` | Liveness and readiness |
-| `downloadMedia` | `({ urls, maxBytes, conditions, media }, sink)` → `DownloadResult[]`. Fetch each URL and put its body into `sink` under the key `String(i)`, where `i` is the URL's index. Answer one `DownloadResult` per URL, in request order: `{ url, stored, notModified, contentType?, error?, etag?, lastModified?, cacheControl?, expires?, date?, age?, status? }` |
+| `downloadMedia` | `({ urls, maxBytes, conditions, media, rangeStart, rangeLength }, sink)` → `DownloadResult[]`. Fetch each URL and put its body into `sink` under the key `String(i)`, where `i` is the URL's index. Answer one `DownloadResult` per URL, in request order: `{ url, stored, notModified, contentType?, error?, etag?, lastModified?, cacheControl?, expires?, date?, age?, status?, completeLength? }` |
 
 - `urls` holds 1 to `MAX_DOWNLOAD_URLS` (32) absolute `https` URLs, and
   `maxBytes` is at most `MAX_IMAGE_BYTES` (10 MiB) for images and
@@ -2752,6 +2759,13 @@ The typed methods on `MediaDownloader` and `MediaDownloadEntrypoint` are:
   `If-None-Match` and `conditions[i].ifModifiedSince` as
   `If-Modified-Since` when they are set. Each value is at most
   `MAX_DOWNLOAD_HEADER_BYTES` (1024) bytes.
+- `rangeLength` over 0 asks for that many bytes of each body from
+  `rangeStart` on, and comes without `conditions`. Send
+  `Range: bytes=<rangeStart>-<rangeStart + rangeLength - 1>`. Store the body
+  only for a `206` whose `Content-Range` names exactly those bytes, with
+  `completeLength` set to the complete length it states. For any other
+  answer, a `200` included, store nothing and answer `stored: false` with an
+  error: the host then waits for the whole body it is already downloading.
 - When the server answers `304 Not Modified`, put nothing into the sink
   and answer `stored: false, notModified: true`: the host's copy is still
   current.
@@ -2776,6 +2790,10 @@ The typed methods on `MediaDownloader` and `MediaDownloadEntrypoint` are:
 - The host checks the answer: one entry per URL, the URLs as asked, and a
   body for every `stored: true`. A `stored` answer with no body becomes an
   error.
+- Calls arrive side by side: the host asks for the end of a sample while
+  its front is still arriving, and for covers meanwhile. It runs at most 4
+  `image` calls at once on one guest, since it holds their bodies in
+  memory.
 
 Bodies go to the sink rather than into the reply, because a reply is
 capped well below one image (see the
@@ -3259,6 +3277,7 @@ if (book) {
 | `books` | `search`, `get`, `names` | |
 | `downloads` | `list` | `request` |
 | `holdings` | `list` | |
+| `fingerprints` | `list`, `get` | |
 
 As with [`env.ACTIVITY`](#what-patrons-do-envactivity), a part is missing
 when no access to it was approved, books are named by one id, and an event
@@ -3293,6 +3312,19 @@ branches and patrons have, and whether each can still be downloaded. Entries
 carry `patronId` only when the row's `identity` was approved, and without it
 a `patronId` filter is `forbidden`.
 
+**Fingerprints.** `fingerprints.list` walks the stored copies whose every
+audio file has a current [fingerprint](../server/media.md#audio-fingerprints).
+A copy names its edition with the edition's own identifiers, the `store` it
+was downloaded from (absent for an upload), and its `files` in playing
+order, each with an `algorithm`, a `digest`, a number of `hashes` and a
+`durationMs`. It names no account, patron or path. A page can hold fewer
+copies than asked for while `cursor` says more follow.
+`fingerprints.get({ digest, offset })` reads one fingerprint's bytes, at
+most 128 KiB (`MAX_FINGERPRINT_READ_BYTES`) at a time, with the `size` of
+the whole: a byte with the algorithm's number, then every 32-bit hash,
+big-endian. Together they hash to `digest`. One the library no longer
+stores is `not_found`.
+
 **Limits.** Pages hold at most 200 entries (the default), and a plugin can
 make 120 calls a minute on each computer, over all its sessions, then
 `rate_limited`. Finding books by words, asking
@@ -3302,7 +3334,8 @@ answer `unavailable` when it is not there yet.
 Python has the same parts with snake-case names
 (`env.LIBRARY.books.search("tide clock", for_patron=...)`). Native guests
 receive the `Library` capability as `Bindings.library`, with `search`,
-`get`, `names`, `downloads`, `request_download` and `holdings`.
+`get`, `names`, `downloads`, `request_download`, `holdings`, `fingerprints`
+and `fingerprint`.
 
 ### Stores and recommendations (`env.DISCOVER`)
 
@@ -4004,7 +4037,7 @@ instead.
 | `storage.move` | `move(from, to, options)` | Moves one object. |
 | `storage.conditionedMove` | `move` with `ifSourceMatch` | Enforces the source identity itself: moves only the listed object and fails with `conflict`, keeping the source, when it changed. Where it cannot rename atomically it may copy the listed bytes to the target and still answer `conflict` with the source kept, so a caller must expect a published target after a conflict. Without it a host that must bind a move to the listed object copies it and then calls `deleteIfMatch`. |
 | `storage.moveMany` | `moveMany(request)` | Moves explicit pairs, or one page of every object under a prefix. |
-| `storage.deleteIfMatch` | `deleteIfMatch(key, etag)` | Removes only the specified identity using a provider condition or immutable version ID. Return `conflict` and retain the source if deleting it could expose an older object under the same key. An already removed version may succeed. An empty identity is invalid. |
+| `storage.deleteIfMatch` | `deleteIfMatch(key, etag)` | Removes only the specified identity using a provider condition or immutable version ID. Return `conflict` and retain the source if deleting it could expose an older object under the same key. An already removed version may succeed. An empty identity is invalid. A guest whose remote service may not enforce the condition declares the feature and answers `unsupported`, for present and missing keys alike, on an instance where it does not; it never falls back to checking first and deleting unconditionally. The host asks with a key that does not exist before it relies on the feature. |
 | `storage.deleteMany` | `deleteMany(keys)` | Removes up to `maxBatchKeys` (256) objects. |
 | `storage.headMany` | `headMany(keys)` | Probes up to `maxBatchKeys` objects. |
 | `storage.translateKeys` | `translateKeys(keys)` | Turns up to `maxBatchKeys` host keys into the keys it stores ([Translating keys](#translating-keys)). |
@@ -4060,23 +4093,25 @@ feed comes from a file-system watcher when the instance's `watch` setting
 is on and the root is on a local disk; otherwise every page has `complete`
 false (see [Watching the folder](../server/output.md#watching-the-folder)).
 
-The optional `s3` destination declares the same set. It cannot see its
-bucket's settings when it is described, so it declares them for every store.
+The optional `s3` destination declares `storage.translateKeys`,
+`storage.conditionalWrite`, `storage.deleteIfMatch` and `storage.changes`
+besides copies; moves, batch deletes and batch probes use the host's
+fallbacks. It cannot see its bucket's settings when it is described, so it
+declares them for every store.
 Its `changes` feed drains the bucket's Amazon SQS notification queue when
 the instance's `notification_queue_url` setting names one, and otherwise
 every page has `complete` false (see
 [Following changes in the bucket](../server/output.md#following-changes-in-the-bucket)).
-It finds out once, on first use, which request kinds (plain upload,
-multipart completion, copy, part copy, delete) enforce their conditions
+Amazon S3 enforces conditions on uploads, multipart completions and
+deletes, so they go to S3 with the request. On a custom endpoint the guest
+finds out on first use, with one probe for writes and another for deletes
 (see
 [Moves and conditional writes](../server/output.md#moves-and-conditional-writes)).
-Where every request an operation sends is enforced, conditions go to S3
-with the request and the store decides them; a move is a pinned copy and a conditional delete, never
-atomic. Otherwise the guest runs the host's own algorithm for that
-operation and says `atomic: false`. A conditional `put` that the guest
-had to check with a probe first, because the store ignores that request's
+A conditional `put` that the guest
+had to check first, because the store ignores the
 conditions, sets `conditionCheckedFirst` on its `PutResult`, and the host
-then reports that write as not atomic either.
+then reports that write as not atomic. A `deleteIfMatch` on a store that
+ignores its condition answers `unsupported` and removes nothing.
 
 The host checks every reply against the request before acting on it: the
 outcomes must name the keys it sent, in order, a prefix page may only name
@@ -4174,11 +4209,13 @@ The optional `r2` destination is a TypeScript workerd guest on R2's S3
 API, signing its own requests (SigV4) and built on the SDK's storage
 helpers (`ObjectStoreDestination` over its own `ObjectStore`, and
 `QueueFeed` over a Cloudflare Queue). It declares `storage.translateKeys`
-(with the `s3` key rules), `storage.conditionalWrite` and
-`storage.changes` besides copies: R2 enforces `If-Match` and
+(with the `s3` key rules), `storage.conditionalWrite`,
+`storage.deleteIfMatch` and `storage.changes` besides copies: R2 enforces `If-Match` and
 `If-None-Match` on uploads, multipart completions and copies, so
 conditions go to R2 with the request, without the probe the `s3` guest
-runs. Moves, batch deletes and batch probes use the host's fallbacks. Its
+runs. R2 documents no condition on deletes, so `deleteIfMatch` runs the
+`s3` guest's delete probe and answers `unsupported` unless R2 passes it.
+Moves, batch deletes and batch probes use the host's fallbacks. Its
 `changes` feed pulls the bucket's event notifications from a Cloudflare
 Queue's HTTP pull consumer when the instance's `notification_queue_id`
 setting names one, and otherwise every page has `complete` false (see

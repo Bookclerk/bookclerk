@@ -41,12 +41,13 @@ While the hosted demo is running, the [Bookclerk website](https://bookclerk.app/
 has a **Try the demo** button. It gives you your own copy of Bookclerk in
 the browser for 30 minutes.
 
-The demo comes with a sample library from a made-up member called Sam. You
+The demo comes with a sample library from a made-up member called Sam, and
+some weeks of listening for **Stats** to show. You
 can sign in to your stores, scan your library and search it. Not every
 store can sign in from the demo yet.
 
 > [!NOTE]
-> The demo cannot download books. It ends when the 30 minutes are up, or
+> The demo cannot download or play books. It ends when the 30 minutes are up, or
 > after 10 minutes without activity. Then it signs your stores out and
 > deletes everything.
 

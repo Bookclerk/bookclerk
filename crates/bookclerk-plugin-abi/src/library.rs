@@ -14,10 +14,12 @@ use crate::activity::{
 };
 use crate::generated::{
     BookLookup, BookPage, BookSearch, DownloadAsk, DownloadFilter, DownloadPage, DownloadQuery,
-    DownloadState, HoldingPage, HoldingQuery, NamePage, NameQuery, ShelfQuery, StoreBookPage,
-    StoreSearch,
+    DownloadState, FingerprintBytes, FingerprintPage, FingerprintQuery, FingerprintRead,
+    HoldingPage, HoldingQuery, NamePage, NameQuery, ShelfQuery, StoreBookPage, StoreSearch,
 };
-use crate::limits::{MAX_SEARCH_TEXT_BYTES, MAX_STORE_BOOK_PAGE};
+use crate::limits::{
+    MAX_FINGERPRINT_FILES, MAX_FINGERPRINT_READ_BYTES, MAX_SEARCH_TEXT_BYTES, MAX_STORE_BOOK_PAGE,
+};
 use crate::{PluginError, Result};
 
 /// The part of the library or of Discover a call is about. Each has its own
@@ -30,6 +32,8 @@ pub enum LibraryArea {
     Downloads,
     /// Who has a book.
     Holdings,
+    /// What the stored audio sounds like.
+    Fingerprints,
     /// Books in the stores.
     Search,
     /// What the library recommends to a patron.
@@ -38,7 +42,12 @@ pub enum LibraryArea {
 
 impl LibraryArea {
     /// The areas of `env.LIBRARY`.
-    pub const LIBRARY: [Self; 3] = [Self::Books, Self::Downloads, Self::Holdings];
+    pub const LIBRARY: [Self; 4] = [
+        Self::Books,
+        Self::Downloads,
+        Self::Holdings,
+        Self::Fingerprints,
+    ];
 
     /// The areas of `env.DISCOVER`.
     pub const DISCOVER: [Self; 2] = [Self::Search, Self::Shelves];
@@ -51,6 +60,7 @@ impl LibraryArea {
             Self::Books => "library.books",
             Self::Downloads => "library.downloads",
             Self::Holdings => "library.holdings",
+            Self::Fingerprints => "library.fingerprints",
             Self::Search => "discover.search",
             Self::Shelves => "discover.shelves",
         }
@@ -276,6 +286,41 @@ pub fn check_holding_query(params: &HoldingQuery) -> Result<CheckedHoldingQuery<
     })
 }
 
+/// Checks a lookup of fingerprinted copies.
+///
+/// # Errors
+///
+/// `invalid_params` for a limit over `maxActivityPage`; `invalid_cursor` for
+/// a malformed cursor.
+pub fn check_fingerprint_query(params: &FingerprintQuery) -> Result<CheckedPage<'_>> {
+    check_page(params.cursor.as_ref(), params.limit)
+}
+
+/// Checks a read of one fingerprint.
+///
+/// # Errors
+///
+/// `invalid_params` for a digest that is not a lowercase hex SHA-256.
+pub fn check_fingerprint_read(params: &FingerprintRead) -> Result<()> {
+    if is_fingerprint_digest(&params.digest) {
+        Ok(())
+    } else {
+        Err(PluginError::invalid_params(
+            "the digest is not a lowercase hex SHA-256",
+        ))
+    }
+}
+
+/// Whether `digest` has the form of [`crate::AudioFingerprint::digest`]: 64
+/// lowercase hex digits.
+#[must_use]
+pub fn is_fingerprint_digest(digest: &str) -> bool {
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 /// A search of the stores whose fields are well formed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CheckedStoreSearch<'a> {
@@ -438,6 +483,57 @@ pub fn check_holding_page(page: &HoldingPage, asked: u32, identity: bool) -> Res
         Ok(())
     } else {
         Err(PluginError::internal("malformed library page"))
+    }
+}
+
+/// Checks a page of fingerprinted copies.
+///
+/// # Errors
+///
+/// `internal` for more copies than `asked`, or a copy without files, with
+/// more than `maxFingerprintFiles` or with a malformed digest.
+pub fn check_fingerprint_page(page: &FingerprintPage, asked: u32) -> Result<()> {
+    check_len(page.copies.len(), asked)?;
+    let well_formed = page.copies.iter().all(|copy| {
+        !copy.files.is_empty()
+            && copy.files.len() <= length(MAX_FINGERPRINT_FILES)
+            && copy
+                .files
+                .iter()
+                .all(|file| is_fingerprint_digest(&file.digest))
+    });
+    if well_formed {
+        Ok(())
+    } else {
+        Err(PluginError::internal("malformed library page"))
+    }
+}
+
+/// Checks the bytes a read of a fingerprint answers.
+///
+/// # Arguments
+///
+/// * `answer` - The answer.
+/// * `offset` - The first byte asked for.
+///
+/// # Errors
+///
+/// `internal` for more than `maxFingerprintReadBytes`, or for bytes past the
+/// fingerprint's own size.
+pub fn check_fingerprint_bytes(answer: &FingerprintBytes, offset: u32) -> Result<()> {
+    let inside = u32::try_from(answer.bytes.len())
+        .ok()
+        .filter(|bytes| *bytes <= MAX_FINGERPRINT_READ_BYTES)
+        .is_some_and(|bytes| {
+            bytes == 0
+                || offset
+                    .checked_add(bytes)
+                    .is_some_and(|end| end <= answer.size)
+        });
+    if inside {
+        Ok(())
+    } else {
+        Err(PluginError::internal("malformed fingerprint"))
     }
 }
 

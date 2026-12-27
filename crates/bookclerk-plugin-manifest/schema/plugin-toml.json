@@ -697,7 +697,8 @@
             "holdings": {
               "allOf": [{ "$ref": "#/$defs/IdentityBindingRow" }],
               "properties": { "access": { "items": { "const": "read" } } }
-            }
+            },
+            "fingerprints": { "$ref": "#/$defs/LookupBindingRow" }
           }
         },
         "activity": {

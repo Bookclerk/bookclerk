@@ -3,7 +3,7 @@
  * of boundaries outside the Rust workspace (docs/adr/untrusted-input-fuzzing.md,
  * decision 6).
  *
- * Four targets, each with a seed corpus under `fuzz/`:
+ * Five targets, each with a seed corpus under `fuzz/`:
  *
  * - `s3_reply`: byte 0 picks a reader (`% 6`: listing, upload id, completion,
  *   copy result, part copy result, error document; bit 6 asks a listing for
@@ -18,6 +18,8 @@
  * - `sidecar`: byte 0 picks the ETag the object has now (`% 4`: a multipart
  *   ETag, another quoted one, an empty one, an unquoted one), the rest is
  *   an integrity sidecar as R2 hands it back.
+ * - `delete_condition`: an even byte 0 takes the rest as the ETag a delete
+ *   is conditioned on, an odd one puts it in quotes first.
  *
  * Each seed is replayed, then seeded mutations of the seeds (byte edits,
  * and edits to the parsed JSON tree or the XML text) are checked against
@@ -74,7 +76,7 @@ const {
 } = api;
 
 const store = await import("@bookclerk/bucket-store/store");
-const { parseSidecar } = store;
+const { deleteCondition, parseSidecar } = store;
 
 /** The ETags the `sidecar` target's byte 0 picks from. */
 const SIDECAR_ETAGS = ['"3858f62230ac3c915f300c664312c11f-2"', '"other"', "", "abc"] as const;
@@ -828,6 +830,66 @@ function checkSidecar(data: Uint8Array): void {
 }
 
 /**
+ * The ETag a `delete_condition` input stands for.
+ *
+ * @param data - The input.
+ * @returns The ETag text, as a listing could report it.
+ */
+function conditionEtag(data: Uint8Array): string {
+  const text = new TextDecoder().decode(data.subarray(1));
+  return (data[0] ?? 0) % 2 === 0 ? text : `"${text}"`;
+}
+
+/**
+ * Reads an `If-Match` value character by character, as RFC 9110 defines it.
+ *
+ * @param header - The header value.
+ * @returns `"*"`, the listed tags, or `null` when it is malformed.
+ */
+function readIfMatch(header: string): "*" | { weak: boolean; tag: string }[] | null {
+  if (header === "*") return "*";
+  const tags: { weak: boolean; tag: string }[] = [];
+  let at = 0;
+  for (;;) {
+    const weak = header.startsWith("W/", at);
+    if (weak) at += 2;
+    if (header[at] !== '"') return null;
+    let tag = "";
+    for (at += 1; header[at] !== '"'; at += 1) {
+      const code = header.charCodeAt(at);
+      if (Number.isNaN(code) || code <= 0x20 || code === 0x7f || code > 0xff) return null;
+      tag += header[at];
+    }
+    at += 1;
+    tags.push({ weak, tag });
+    while (header[at] === " " || header[at] === "\t") at += 1;
+    if (at === header.length) return tags;
+    if (header[at] !== ",") return null;
+    at += 1;
+    while (header[at] === " " || header[at] === "\t") at += 1;
+  }
+}
+
+/**
+ * An accepted identity must read back as one literal strong ETag, and only
+ * identities that are none may be refused.
+ *
+ * @param data - The input.
+ */
+function checkDeleteCondition(data: Uint8Array): void {
+  const etag = conditionEtag(data);
+  const got = deleteCondition(etag);
+  const inQuotes = etag.length >= 2 && etag[0] === '"' && etag[etag.length - 1] === '"';
+  const tag = inQuotes ? etag.slice(1, -1) : etag;
+  const plain =
+    tag !== "" && [...tag].every((c) => c > " " && c <= "~" && !['"', "*", ","].includes(c));
+  assert.equal(got !== null, plain, `${JSON.stringify(etag)} accepted: ${got !== null}`);
+  if (got === null) return;
+  assert.deepEqual(readIfMatch(got), [{ weak: false, tag }], "one literal strong ETag");
+  assert.equal(deleteCondition(got), got, "a sent condition names itself");
+}
+
+/**
  * Replays the seeds and their mutations through an oracle.
  *
  * @param target - The corpus.
@@ -896,6 +958,7 @@ function seedReads(target: string, name: string): boolean {
     const etag = SIDECAR_ETAGS[selector % SIDECAR_ETAGS.length] as string;
     return parseSidecar(rest, etag) !== null;
   }
+  if (target === "delete_condition") return deleteCondition(conditionEtag(data)) !== null;
   if (target === "r2_event") {
     const prefix = (selector & 2) === 0 ? "" : "library/";
     return selector % 2 === 0
@@ -932,6 +995,10 @@ test("r2_event seeds and their mutations hold the oracle", () => {
 
 test("cloudflare_reply seeds and their mutations hold the oracle", () => {
   fuzz("cloudflare_reply", checkCloudflareReply);
+});
+
+test("delete_condition seeds and their mutations hold the oracle", () => {
+  fuzz("delete_condition", checkDeleteCondition);
 });
 
 test("sidecar seeds and their mutations hold the oracle", () => {
@@ -1029,6 +1096,7 @@ test("named seeds keep their meaning", () => {
     "token_only",
     "wrong_types",
   ]);
+  assert.deepEqual(accepted("delete_condition"), ["bare_md5", "multipart", "quoted_md5"]);
   assert.deepEqual(accepted("cloudflare_reply"), [
     "accounts_one",
     "accounts_two",

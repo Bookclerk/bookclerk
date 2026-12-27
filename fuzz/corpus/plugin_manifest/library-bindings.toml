@@ -29,3 +29,7 @@ reason = "Posts what is new for you."
 
 [[events.consumers]]
 type = "book_acquired"
+
+[bindings.library.fingerprints]
+access = ["read"]
+reason = "Looks a recording up by its sound."

@@ -1406,17 +1406,22 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         code_challenge TEXT NOT NULL,
         code_challenge_method TEXT NOT NULL,
         scope TEXT NOT NULL,
+        session_id INTEGER,
         expires_at TEXT NOT NULL,
         consumed_at TEXT,
         created_at TEXT NOT NULL
     )",
     ),
+    // One row per grant: `grant_hash` stays and `token_hash` is the one
+    // token valid now, so a used token is recognized by its grant.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS oidc_refresh_tokens (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        token_hash TEXT NOT NULL UNIQUE,
+        grant_hash TEXT NOT NULL UNIQUE,
+        token_hash TEXT NOT NULL,
         client_id TEXT NOT NULL,
         user_id INTEGER NOT NULL,
+        session_id INTEGER,
         scope TEXT NOT NULL,
         expires_at TEXT NOT NULL,
         revoked_at TEXT,

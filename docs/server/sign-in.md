@@ -50,6 +50,11 @@ An Owner can **elevate** to operator, with an IdP step-up, a passkey or
 their password. Elevated, they get **Server** and **Plugins** settings and
 impersonation. Administrators can add users but cannot elevate.
 
+The IdP must confirm that the Owner signed in just now, which GitHub and
+Discord can't do; an Owner who signs in with those elevates with a passkey
+or a password (see
+[Elevation and sign-out](integrations.md#elevation-and-sign-out)).
+
 Some changes need elevation because each one decides who can sign in, or
 deletes something hard to rebuild. An Owner's everyday session can read
 these but not change them:
@@ -80,6 +85,16 @@ is locked each answers `429`. A correct password clears the count. It is
 apart from the counts [sign-in itself uses](#too-many-failed-sign-ins).
 
 ## Sign-in methods
+
+### Passwords
+
+- A new password has at least 8 characters and at most 1,024 bytes, and
+  isn't only spaces. This holds wherever one is set: a claim ticket, your
+  account, a reset link, or by an administrator.
+- A password is used exactly as typed, spaces at either end included.
+- Changing yours needs the current one. Setting a first one, on an account
+  that signs in another way, needs a session less than fifteen minutes
+  old: sign out and in again first.
 
 ### Passwords and second factors
 
@@ -813,12 +828,17 @@ A branch in Settings → Branches has **Use a library card instead**. See
 | Patron links (branch side) | `GET /api/me/linked-libraries`, `POST /api/me/linked-libraries/start`, `/callback`, `/unlink` (the signed-in patron; see [Patron links](#patron-links)) |
 
 `GET /api/auth/me` returns
-`{ authenticated, role, default_view, can_acquire, elevated, administers_nodes, impersonating?, portal?, user?, second_factor? }`:
+`{ authenticated, role, default_view, can_acquire, acquires_books, plays_books, elevated, administers_nodes, impersonating?, portal?, user?, second_factor? }`:
 
 - `role` is `operator`, `owner`, `administrator` or `member`.
 - `administers_nodes` is true for the operator, an Owner or Administrator,
   and a Member who owns a node. The web app shows Status, and the nodes in
   Settings, only when it is true.
+- `acquires_books` is about the library, not the caller: whether a storage
+  destination runs on any live node, so there is somewhere to download a
+  book to. `plays_books` is the same for the server that answers, whose
+  books are the ones it can play. The web app leaves out **Acquire** or
+  **Play** where they are false; a server that cannot tell answers true.
 - `user` is the first-party user, when there is one.
 - `default_view` comes from the caller's preferences.
 - Portal users also get
@@ -1118,12 +1138,13 @@ banner at the top names them (`Impersonating Alex as Owner`), with
 - The Settings pages follow the impersonated role: the patron pages for
   Owners and Administrators, all of Signing in for Owners.
 - The operator's pages, such as **Plugins**, stay operator-only until impersonation ends.
-- Starting ends the session you were signed in with in that browser, so it
-  leaves your list of sessions and no copy of its cookie works. Your other
-  devices stay signed in. The desktop app keeps its own session until you
-  sign out.
-- **Stop** signs an elevated Owner back in as themselves, so ending
+- Starting sets the session you were signed in with in that browser aside:
+  no copy of its cookie works. It stays in your list of sessions, where
+  ending it also signs out the apps you approved in it. Your other devices
+  stay signed in. The desktop app keeps its own session until you sign out.
+- **Stop** signs an elevated Owner back in to that session, so ending
   elevation afterwards leaves them signed in rather than signed out.
+- Signing out while impersonating ends that session and its apps too.
 - Impersonation ends with the operator session behind it: 15 minutes after an
   Owner elevated. A few seconds before, the web app stops it and ends the
   elevation, so the Owner is signed in as themselves again. When no tab was

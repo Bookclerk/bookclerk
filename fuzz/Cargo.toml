@@ -53,6 +53,8 @@ bookclerk-tags = { path = "../crates/bookclerk-tags" }
 bookclerk-genres = { path = "../crates/bookclerk-genres" }
 bookclerk-model-pack = { path = "../crates/bookclerk-model-pack" }
 bookclerk-sentencepiece = { path = "../crates/bookclerk-sentencepiece" }
+# sized_body reads an object body a storage plugin streams.
+bookclerk-storage = { path = "../crates/bookclerk-storage" }
 bookclerk-plugin-catalog = { path = "../crates/bookclerk-plugin-catalog" }
 bookclerk-archive = { path = "../crates/bookclerk-archive" }
 # media_decode drives the media worker's demux and decode path.
@@ -266,6 +268,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "cookie_write"
+path = "fuzz_targets/cookie_write.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "output_copies"
 path = "fuzz_targets/output_copies.rs"
 test = false
@@ -450,6 +459,13 @@ bench = false
 [[bin]]
 name = "delete_if_match"
 path = "fuzz_targets/delete_if_match.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sized_body"
+path = "fuzz_targets/sized_body.rs"
 test = false
 doc = false
 bench = false
@@ -912,6 +928,20 @@ bench = false
 [[bin]]
 name = "taste_request"
 path = "fuzz_targets/taste_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oidc_refresh_token"
+path = "fuzz_targets/oidc_refresh_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "provider_sign_in"
+path = "fuzz_targets/provider_sign_in.rs"
 test = false
 doc = false
 bench = false

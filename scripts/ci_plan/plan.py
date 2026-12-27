@@ -100,6 +100,8 @@ ABI_SYNC_PATHS = frozenset(
         "scripts/gen-plugin-abi.py",
         "scripts/sync-workerd-pin.py",
         "workerd.pin.json",
+        # Quotes the pinned compatibility date.
+        "docs/plugins/manifest.md",
     }
 )
 # Shared vectors the TypeScript and Python SDK tests read besides the owning

@@ -357,6 +357,15 @@ export const MAX_STORE_BOOK_PAGE = 48 as const;
 export const MAX_SEARCH_TEXT_BYTES = 256 as const;
 
 /**
+ * Most audio files in one `FingerprintedCopy`. A copy in more files is left
+ * out of the listing.
+ */
+export const MAX_FINGERPRINT_FILES = 2000 as const;
+
+/** Most bytes one `Library.fingerprint` call answers. */
+export const MAX_FINGERPRINT_READ_BYTES = 131072 as const;
+
+/**
  * Most data points one invocation may write across all its
  * `MetricsDataset` bindings; later writes answer `limit_exceeded`.
  */
@@ -763,7 +772,11 @@ export const FEATURE_STORAGE_MOVE = "storage.move" as const;
 /** Guest implements `Destination.moveMany` (`storage.moveMany`). */
 export const FEATURE_STORAGE_MOVE_MANY = "storage.moveMany" as const;
 
-/** Guest enforces object identity in the provider delete operation. */
+/**
+ * Guest enforces object identity in the provider delete operation. One that
+ * cannot tell until it asks the instance's service declares it and answers
+ * `deleteIfMatch` with `unsupported` where the service does not enforce it.
+ */
 export const FEATURE_STORAGE_DELETE_IF_MATCH = "storage.deleteIfMatch" as const;
 
 /** Guest implements `Destination.deleteMany` (`storage.deleteMany`). */

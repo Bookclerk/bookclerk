@@ -6,7 +6,7 @@ use std::future::Future;
 
 /// Marks a request the window handed to the router. The window refuses
 /// pages from other origins itself, before routing, so the cookie CSRF
-/// check (`csrf::require_csrf_for_cookie_api`), which compares `Origin` with
+/// check (`csrf::require_csrf_for_cookies`), which compares `Origin` with
 /// `integrations.public_origin`, does not apply. Starting to impersonate
 /// leaves the patron's own session alone, because the window keeps it
 /// sealed for its next launch. Only the embedded host can set the mark: it

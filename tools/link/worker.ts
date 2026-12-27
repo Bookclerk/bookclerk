@@ -17,6 +17,7 @@
 //   redirect, or sealed (seal.ts) for the library to fetch.
 // - GET /v1/sessions/<id>/pickup: a library fetches a sealed code.
 
+import { clientNetwork } from "./client-network.ts";
 import { STYLE_HASH, confirmPage, errorPage, linkedPage } from "./pages.ts";
 import {
   encodeBase64Url,
@@ -78,11 +79,11 @@ export interface Env {
   readonly HARDCOVER_CLIENT_ID?: string;
   /** The sessions. */
   readonly SESSIONS: SessionNamespace;
-  /** Registrations per client IP. */
+  /** Registrations per client network (client-network.ts). */
   readonly LIMIT_REGISTER: RateLimiter;
-  /** Browser requests (confirm, callback) per client IP. */
+  /** Browser requests (confirm, callback) per client network (client-network.ts). */
   readonly LIMIT_BROWSER: RateLimiter;
-  /** Pickup polls per client IP. */
+  /** Pickup polls per client network (client-network.ts). */
   readonly LIMIT_PICKUP: RateLimiter;
   /** All registrations together. */
   readonly LIMIT_TOTAL: RateLimiter;
@@ -273,11 +274,11 @@ async function readCapped(request: Request, cap: number): Promise<string | undef
  *
  * @param request - The request.
  * @param env - Bindings.
- * @param ip - Client IP, for rate limits only.
+ * @param network - The client's network, for rate limits only.
  * @returns 201 with the session, or a refusal.
  */
-async function register(request: Request, env: Env, ip: string): Promise<Response> {
-  if (!(await allowed(env.LIMIT_REGISTER, ip)) || !(await allowed(env.LIMIT_TOTAL, "all")))
+async function register(request: Request, env: Env, network: string): Promise<Response> {
+  if (!(await allowed(env.LIMIT_REGISTER, network)) || !(await allowed(env.LIMIT_TOTAL, "all")))
     return tooMany();
   const clientId = env.HARDCOVER_CLIENT_ID;
   if (clientId === undefined || clientId === "") return json({ error: "not_configured" }, 503);
@@ -471,25 +472,25 @@ async function pickup(request: Request, env: Env, id: string): Promise<Response>
  */
 export async function handle(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
-  const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+  const network = clientNetwork(request.headers.get("CF-Connecting-IP"));
   const path = url.pathname;
   if (path === "/robots.txt" && request.method === "GET")
     return respond("User-agent: *\nDisallow: /\n", 200, { "Content-Type": "text/plain" });
   if (path === SESSIONS_PATH) {
     if (request.method !== "POST") return respond(null, 405, { Allow: "POST" });
-    return register(request, env, ip);
+    return register(request, env, network);
   }
   if (path.startsWith(START_PREFIX)) {
     const id = path.slice(START_PREFIX.length);
     if (!isSessionId(id)) return html(errorPage("This sign-in link is not valid."), 404);
     if (request.method !== "GET" && request.method !== "POST")
       return respond(null, 405, { Allow: "GET, POST" });
-    if (!(await allowed(env.LIMIT_BROWSER, ip))) return tooMany();
+    if (!(await allowed(env.LIMIT_BROWSER, network))) return tooMany();
     return start(request, env, id);
   }
   if (path === HARDCOVER_CALLBACK_PATH) {
     if (request.method !== "GET") return respond(null, 405, { Allow: "GET" });
-    if (!(await allowed(env.LIMIT_BROWSER, ip))) return tooMany();
+    if (!(await allowed(env.LIMIT_BROWSER, network))) return tooMany();
     return callback(request, env);
   }
   const pickupMatch = PICKUP_PATH.exec(path);
@@ -497,7 +498,7 @@ export async function handle(request: Request, env: Env): Promise<Response> {
     const id = pickupMatch[1];
     if (id === undefined || !isSessionId(id)) return json({ error: "gone" }, 404);
     if (request.method !== "GET") return respond(null, 405, { Allow: "GET" });
-    if (!(await allowed(env.LIMIT_PICKUP, ip))) return tooMany();
+    if (!(await allowed(env.LIMIT_PICKUP, network))) return tooMany();
     return pickup(request, env, id);
   }
   return respond("Not found", 404, { "Content-Type": "text/plain" });

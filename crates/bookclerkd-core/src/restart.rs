@@ -7,7 +7,8 @@
 //! asks `main` to stop its listeners gracefully, as on SIGTERM, and `main`
 //! then [`reexec`]s the same binary with the same arguments and
 //! environment. Nothing new goes on argv; the environment is the one the
-//! operator started the daemon with.
+//! operator started the daemon with, including the secrets the daemon took
+//! out of it ([`bookclerk_config::hand_secrets_to_restart`]).
 //!
 //! On Unix the process image is replaced in place (same PID, so a
 //! supervisor sees no exit). Elsewhere a new process is started and this one
@@ -58,14 +59,17 @@ pub fn reexec() -> std::io::Result<()> {
     let exe = std::env::current_exe()?;
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     tracing::info!(exe = %exe.display(), "restarting bookclerkd on the new bootstrap");
+    let mut command = std::process::Command::new(exe);
+    command.args(args);
+    bookclerk_config::hand_secrets_to_restart(&mut command);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
-        Err(std::process::Command::new(exe).args(args).exec())
+        Err(command.exec())
     }
     #[cfg(not(unix))]
     {
-        std::process::Command::new(exe).args(args).spawn()?;
+        command.spawn()?;
         std::process::exit(0);
     }
 }

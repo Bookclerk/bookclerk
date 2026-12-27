@@ -207,6 +207,7 @@ jobs:
             crates/bookclerk-plugin-manifest/src/workerd_contract.rs
             crates/bookclerk-plugin-manifest/schema/plugin-toml.json
             crates/bookclerk-plugin-abi/schema/plugin-toml.json
+            docs/plugins/manifest.md
             packages/plugin-sdk/src/tools/validate.ts
             packages/plugin-sdk/workerd-pin.json
             packages/plugin-sdk/bridge/

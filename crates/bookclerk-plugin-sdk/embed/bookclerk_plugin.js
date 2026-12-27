@@ -945,6 +945,8 @@ function takeFetchStreamFailure(id) {
   return recorded.failure;
 }
 function withRemoteFailure(source, lookup) {
+  if (!(source instanceof ReadableStream))
+    return source;
   const reader = source.getReader();
   return new ReadableStream({
     type: "bytes",
@@ -7130,7 +7132,7 @@ var MetadataPersonReplyCodec = {
   }
 };
 var MediaDownloadParamsCodec = {
-  dataWords: 1,
+  dataWords: 3,
   pointerCount: 2,
   write(s, v, caps) {
     s.setTextList(0, v.urls ?? []);
@@ -7143,13 +7145,17 @@ var MediaDownloadParamsCodec = {
       }
     }
     s.setUint16(2, ord(REMOTE_MEDIAS, v.media ?? REMOTE_MEDIAS[0], "RemoteMedia"));
+    s.setUint64(1, BigInt(v.rangeStart ?? 0));
+    s.setUint32(4, v.rangeLength ?? 0);
   },
   read(s, caps) {
     return {
       urls: s.getTextList(0),
       maxBytes: s.getUint32(0),
       conditions: s.getStructList(1, 0, 2).map((item) => DownloadConditionCodec.read(item, caps)),
-      media: fromOrd(REMOTE_MEDIAS, s.getUint16(2), "RemoteMedia")
+      media: fromOrd(REMOTE_MEDIAS, s.getUint16(2), "RemoteMedia"),
+      rangeStart: Number(s.getUint64(1)),
+      rangeLength: s.getUint32(4)
     };
   }
 };
@@ -7180,7 +7186,7 @@ var DownloadConditionCodec = {
   }
 };
 var DownloadResultCodec = {
-  dataWords: 1,
+  dataWords: 2,
   pointerCount: 9,
   write(s, v, caps) {
     void caps;
@@ -7213,6 +7219,9 @@ var DownloadResultCodec = {
     }
     if (v.status !== void 0) {
       s.setUint16(1, v.status ?? 0);
+    }
+    if (v.completeLength !== void 0) {
+      s.setUint64(1, BigInt(v.completeLength ?? 0));
     }
   },
   read(s, caps) {
@@ -7258,6 +7267,10 @@ var DownloadResultCodec = {
     if (!(statusValue === 0)) {
       out.status = statusValue;
     }
+    const completeLengthValue = Number(s.getUint64(1));
+    if (!(completeLengthValue === 0)) {
+      out.completeLength = completeLengthValue;
+    }
     return out;
   }
 };
@@ -7267,7 +7280,7 @@ var DownloadResultsCodec = {
   write(s, v, caps) {
     {
       const list = v.downloads ?? [];
-      const items = s.initStructList(0, list.length, 1, 9);
+      const items = s.initStructList(0, list.length, 2, 9);
       for (let i = 0; i < items.length; i++) {
         DownloadResultCodec.write(items[i], list[i], caps);
       }
@@ -7275,7 +7288,7 @@ var DownloadResultsCodec = {
   },
   read(s, caps) {
     return {
-      downloads: s.getStructList(0, 1, 9).map((item) => DownloadResultCodec.read(item, caps))
+      downloads: s.getStructList(0, 2, 9).map((item) => DownloadResultCodec.read(item, caps))
     };
   }
 };
@@ -13703,7 +13716,7 @@ var MediaDownloaderDownloadMediaParamsCodec = {
   pointerCount: 2,
   write(s, v, caps) {
     if (v.params != null) {
-      MediaDownloadParamsCodec.write(s.initStruct(0, 1, 2), v.params, caps);
+      MediaDownloadParamsCodec.write(s.initStruct(0, 3, 2), v.params, caps);
     }
     if (v.sink != null) {
       s.setCap(1, caps.exportCap(v.sink));
@@ -13711,7 +13724,7 @@ var MediaDownloaderDownloadMediaParamsCodec = {
   },
   read(s, caps) {
     const out = {
-      params: MediaDownloadParamsCodec.read(s.getStruct(0, 1, 2), caps)
+      params: MediaDownloadParamsCodec.read(s.getStruct(0, 3, 2), caps)
     };
     const sinkValue = caps.importCap(s.getCapIndex(1));
     if (!(sinkValue == null)) {
@@ -17038,8 +17051,13 @@ var LIBRARY_METHODS = [
   "holdings",
   "stores",
   "shelves",
-  "shelf"
+  "shelf",
+  "fingerprints",
+  "fingerprint"
 ];
+function fromBase64(text2) {
+  return Uint8Array.from(atob(text2), (character2) => character2.charCodeAt(0));
+}
 function libraryTransport(post) {
   return {
     books: (search) => post("/library/search", search),
@@ -17050,7 +17068,12 @@ function libraryTransport(post) {
     holdings: (query) => post("/library/holdings", query),
     stores: (search) => post("/discover/search", search),
     shelves: (patronId) => post("/discover/shelves", { patronId }),
-    shelf: (query) => post("/discover/shelf", query)
+    shelf: (query) => post("/discover/shelf", query),
+    fingerprints: (query) => post("/library/fingerprints", query),
+    fingerprint: async (read) => {
+      const answer = await post("/library/fingerprint", read);
+      return { bytes: fromBase64(answer.bytes ?? ""), size: answer.size };
+    }
   };
 }
 function libraryBinding(call3, scopes) {
@@ -17071,6 +17094,12 @@ function libraryBinding(call3, scopes) {
   if (scopes.includes("library.holdings:read")) {
     binding.holdings = Object.freeze({
       list: async (query = {}) => await call3("holdings", query)
+    });
+  }
+  if (scopes.includes("library.fingerprints:read")) {
+    binding.fingerprints = Object.freeze({
+      list: async (query = {}) => await call3("fingerprints", query),
+      get: async (read) => await call3("fingerprint", { ...read, offset: read.offset ?? 0 })
     });
   }
   return Object.keys(binding).length > 0 ? Object.freeze(binding) : void 0;
@@ -18433,7 +18462,7 @@ function toBase64(bytes) {
     bin += String.fromCharCode(bytes[i]);
   return btoa(bin);
 }
-function fromBase64(text2) {
+function fromBase642(text2) {
   if (typeof text2 !== "string" || text2 === "")
     return new Uint8Array();
   const bin = atob(text2);
@@ -18543,7 +18572,7 @@ var HostSocket = class {
     this.url = typeof fields.url === "string" ? fields.url : "";
     this.protocol = typeof fields.protocol === "string" ? fields.protocol : "";
     this.#transport = transport;
-    this.#attachment = fields.attachment instanceof Uint8Array ? fields.attachment : fromBase64(fields.attachment);
+    this.#attachment = fields.attachment instanceof Uint8Array ? fields.attachment : fromBase642(fields.attachment);
   }
   async send(message) {
     await call(this.#transport, "send", { socket: this.id, frame: routeFrame(message) });
@@ -18906,7 +18935,7 @@ function checkLeases(leases) {
   }
   return list;
 }
-function fromBase642(text2) {
+function fromBase643(text2) {
   if (typeof text2 !== "string" || text2 === "")
     return new Uint8Array();
   const bin = atob(text2);
@@ -18959,7 +18988,7 @@ function messageOf2(wire) {
     timestamp: new Date(Number(wire.receivedAtUnixMs ?? 0) || 0),
     attempts: Number(wire.attempt ?? 0) || 0,
     headers: headersOf(wire.headers),
-    body: fromBase642(wire.body)
+    body: fromBase643(wire.body)
   });
 }
 function webhooksBinding(transport) {

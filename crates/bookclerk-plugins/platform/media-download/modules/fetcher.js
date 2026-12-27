@@ -91,9 +91,10 @@ function checkCondition(raw) {
  * @param params - `MediaDownloadParams` as received.
  * @returns The request.
  * @throws {DownloadFailure} When `urls` is not 1 to `MAX_URLS` strings,
- *   `media` is not `"image"` or `"audio"`, or `maxBytes` is not a whole
- *   number from 1 to that media's cap (`MAX_IMAGE_BYTES` or
- *   `MAX_AUDIO_BYTES`).
+ *   `media` is not `"image"` or `"audio"`, `maxBytes` is not a whole number
+ *   from 1 to that media's cap (`MAX_IMAGE_BYTES` or `MAX_AUDIO_BYTES`), or
+ *   a range is not of whole numbers within `maxBytes` or comes with
+ *   conditions.
  */
 export function checkParams(params) {
     const p = (params ?? {});
@@ -120,7 +121,61 @@ export function checkParams(params) {
     if (!Array.isArray(rawConditions) || rawConditions.length > urls.length) {
         throw new DownloadFailure("conditions must hold at most one entry per url");
     }
-    return { urls, media, maxBytes, conditions: rawConditions.map(checkCondition) };
+    const request = {
+        urls,
+        media,
+        maxBytes,
+        conditions: rawConditions.map(checkCondition),
+    };
+    const range = checkRange(p.rangeStart ?? 0, p.rangeLength ?? 0, maxBytes);
+    if (range === undefined)
+        return request;
+    if (rawConditions.length > 0)
+        throw new DownloadFailure("a range takes no conditions");
+    return { ...request, range };
+}
+/**
+ * Reads the params' range.
+ *
+ * @param start - `rangeStart` as received.
+ * @param length - `rangeLength` as received; 0 asks for whole bodies.
+ * @param maxBytes - Most bytes the host accepts for one body.
+ * @returns The range, or `undefined` for whole bodies.
+ * @throws {DownloadFailure} When a value is not a whole number a range can
+ *   have, or the range is longer than `maxBytes`.
+ */
+function checkRange(start, length, maxBytes) {
+    if (length === 0)
+        return undefined;
+    if (typeof start !== "number" ||
+        typeof length !== "number" ||
+        !Number.isInteger(length) ||
+        start < 0 ||
+        length < 1 ||
+        length > maxBytes ||
+        !Number.isSafeInteger(start) ||
+        !Number.isSafeInteger(start + length)) {
+        throw new DownloadFailure(`a range must be whole numbers, at most ${maxBytes} bytes long`);
+    }
+    return { start, length };
+}
+/**
+ * The complete length a `206` states, when it answers exactly `range`.
+ *
+ * @param headers - The response's headers.
+ * @param range - The range asked for.
+ * @returns The complete body's length, or `undefined` when the answer is
+ *   encoded, covers other bytes, or states no length.
+ */
+export function completeLength(headers, range) {
+    if (headers.get("content-encoding"))
+        return undefined;
+    const match = /^bytes ([0-9]{1,15})-([0-9]{1,15})\/([0-9]{1,15})$/i.exec(headers.get("content-range") ?? "");
+    if (match === null)
+        return undefined;
+    const [first, last, total] = match.slice(1).map(Number);
+    const end = range.start + range.length;
+    return first === range.start && last === end - 1 && total >= end ? total : undefined;
 }
 /**
  * Whether `url` is one the fetcher will request: absolute `https`, the
@@ -305,9 +360,10 @@ const REDIRECTS = new Set([301, 302, 303, 307, 308]);
  * @param sink - The host's destination.
  * @param condition - Validators to send, so an unchanged image answers `304`.
  * @param media - What the URL names: an image, or an audio sample.
+ * @param range - The part of the body to fetch; the whole of it when absent.
  * @returns What happened; a failure is an answer, never a throw.
  */
-export async function fetchOne(options, url, index, maxBytes, sink, condition = {}, media = "image") {
+export async function fetchOne(options, url, index, maxBytes, sink, condition = {}, media = "image", range) {
     const failed = (error) => ({
         url,
         stored: false,
@@ -328,6 +384,8 @@ export async function fetchOne(options, url, index, maxBytes, sink, condition = 
         headers["if-none-match"] = condition.ifNoneMatch;
     if (condition.ifModifiedSince !== undefined)
         headers["if-modified-since"] = condition.ifModifiedSince;
+    if (range !== undefined)
+        headers.range = `bytes=${range.start}-${range.start + range.length - 1}`;
     for (let hop = 0;; hop += 1) {
         try {
             response = await options.fetch(current, {
@@ -378,6 +436,14 @@ export async function fetchOne(options, url, index, maxBytes, sink, condition = 
         const kind = media === "audio" ? "audio" : "an image";
         return failed(`not ${kind} (${(contentType ?? "").slice(0, 100)})`);
     }
+    let complete;
+    if (range !== undefined) {
+        complete = response.status === 206 ? completeLength(response.headers, range) : undefined;
+        if (complete === undefined) {
+            await drop(response);
+            return failed("the server did not send the range asked for");
+        }
+    }
     const length = declaredLength(response.headers);
     if (length !== undefined && length > maxBytes) {
         await drop(response);
@@ -400,6 +466,8 @@ export async function fetchOne(options, url, index, maxBytes, sink, condition = 
     const image = { url, stored: true, notModified: false };
     if (contentType !== null)
         image.contentType = contentType;
+    if (complete !== undefined)
+        image.completeLength = complete;
     passHeaders(response.headers, image);
     return image;
 }
@@ -414,12 +482,12 @@ export async function fetchOne(options, url, index, maxBytes, sink, condition = 
  * @throws {DownloadFailure} When the params are malformed.
  */
 export async function downloadMedia(options, params, sink) {
-    const { urls, media, maxBytes, conditions } = checkParams(params);
+    const { urls, media, maxBytes, conditions, range } = checkParams(params);
     const out = new Array(urls.length);
     let next = 0;
     const worker = async () => {
         for (let i = next++; i < urls.length; i = next++) {
-            out[i] = await fetchOne(options, urls[i], i, maxBytes, sink, conditions[i], media);
+            out[i] = await fetchOne(options, urls[i], i, maxBytes, sink, conditions[i], media, range);
         }
     };
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, urls.length) }, worker));

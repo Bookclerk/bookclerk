@@ -14,13 +14,14 @@ use std::rc::Rc;
 
 use bookclerk_plugin_abi::library::{
     check_book_lookup, check_book_search, check_download_ask, check_download_query,
-    check_holding_query, check_name_query, check_shelf_patron, check_shelf_query,
-    check_store_search,
+    check_fingerprint_query, check_fingerprint_read, check_holding_query, check_name_query,
+    check_shelf_patron, check_shelf_query, check_store_search,
 };
 use bookclerk_plugin_abi::{
     BookLookup, BookPage, BookSearch, Discover, DownloadAsk, DownloadAsked, DownloadPage,
-    DownloadQuery, HoldingPage, HoldingQuery, Library, LibraryBook, NamePage, NameQuery,
-    PluginError, ShelfList, ShelfQuery, StoreBookPage, StoreSearch,
+    DownloadQuery, FingerprintBytes, FingerprintPage, FingerprintQuery, FingerprintRead,
+    HoldingPage, HoldingQuery, Library, LibraryBook, NamePage, NameQuery, PluginError, ShelfList,
+    ShelfQuery, StoreBookPage, StoreSearch,
 };
 use serde::{Deserialize, Serialize};
 
@@ -30,7 +31,7 @@ use crate::granted_activity::{
 };
 
 /// Paths the route serves.
-pub const LIBRARY_ROUTE_PATHS: [&str; 9] = [
+pub const LIBRARY_ROUTE_PATHS: [&str; 11] = [
     "/library/search",
     "/library/get",
     "/library/names",
@@ -40,6 +41,8 @@ pub const LIBRARY_ROUTE_PATHS: [&str; 9] = [
     "/discover/search",
     "/discover/shelves",
     "/discover/shelf",
+    "/library/fingerprints",
+    "/library/fingerprint",
 ];
 
 /// The host stubs behind `env.LIBRARY` and `env.DISCOVER`; the one the
@@ -101,6 +104,10 @@ pub enum LibraryCall {
     Shelves(String),
     /// `Discover.shelf`.
     Shelf(ShelfQuery),
+    /// `Library.fingerprints`.
+    Fingerprints(FingerprintQuery),
+    /// `Library.fingerprint`.
+    Fingerprint(FingerprintRead),
 }
 
 /// What the host answered one [`LibraryCall`] with.
@@ -123,6 +130,10 @@ pub enum LibraryReply {
     StoreBooks(StoreBookPage),
     /// A patron's shelves.
     Shelves(ShelfList),
+    /// A page of fingerprinted copies.
+    Fingerprints(FingerprintPage),
+    /// Part of a fingerprint; its bytes are base64.
+    Fingerprint(FingerprintBytes),
 }
 
 /// One checked call to any of the `[bindings]` bindings.
@@ -198,6 +209,16 @@ pub fn parse_library_call(path: &str, body: &[u8]) -> Result<LibraryCall, Plugin
             check_shelf_query(&params)?;
             LibraryCall::Shelf(params)
         }
+        "/library/fingerprints" => {
+            let params: FingerprintQuery = decode(path, body)?;
+            check_fingerprint_query(&params)?;
+            LibraryCall::Fingerprints(params)
+        }
+        "/library/fingerprint" => {
+            let params: FingerprintRead = decode(path, body)?;
+            check_fingerprint_read(&params)?;
+            LibraryCall::Fingerprint(params)
+        }
         other => {
             return Err(PluginError::not_found(format!(
                 "unknown library operation {other:?}"
@@ -268,6 +289,12 @@ async fn run_library_call(
         LibraryCall::Stores(params) => LibraryReply::StoreBooks(discover()?.search(params).await?),
         LibraryCall::Shelves(patron) => LibraryReply::Shelves(discover()?.shelves(patron).await?),
         LibraryCall::Shelf(params) => LibraryReply::StoreBooks(discover()?.shelf(params).await?),
+        LibraryCall::Fingerprints(params) => {
+            LibraryReply::Fingerprints(library()?.fingerprints(params).await?)
+        }
+        LibraryCall::Fingerprint(params) => {
+            LibraryReply::Fingerprint(library()?.fingerprint(params).await?)
+        }
     })
 }
 
@@ -304,7 +331,7 @@ mod tests {
     use super::*;
 
     /// One well-formed body for each path.
-    const CALLS: [(&str, &str); 9] = [
+    const CALLS: [(&str, &str); 11] = [
         ("/library/search", r#"{"query":"tide","limit":5}"#),
         ("/library/get", r#"{"book":{"asin":"B000000001"}}"#),
         ("/library/names", r#"{"kind":"series"}"#),
@@ -317,6 +344,11 @@ mod tests {
         ("/discover/search", r#"{"query":"tide"}"#),
         ("/discover/shelves", r#"{"patronId":"7"}"#),
         ("/discover/shelf", r#"{"patronId":"7","shelfId":"new"}"#),
+        ("/library/fingerprints", r#"{"limit":5}"#),
+        (
+            "/library/fingerprint",
+            r#"{"digest":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff","offset":131072}"#,
+        ),
     ];
 
     #[test]
@@ -345,6 +377,8 @@ mod tests {
             ("/discover/search", r#"{"query":"t"}"#),
             ("/discover/shelves", r#"{"patronId":"7","extra":1}"#),
             ("/discover/shelf", r#"{"patronId":"7"}"#),
+            ("/library/fingerprints", r#"{"workId":"w1","limit":201}"#),
+            ("/library/fingerprint", r#"{"digest":"tide"}"#),
             ("/library/burn", "{}"),
         ] {
             assert!(

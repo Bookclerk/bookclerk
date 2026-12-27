@@ -5962,6 +5962,16 @@ pub struct MediaDownloadParams {
     /// the host checks and re-encodes either kind regardless.
     #[serde(default)]
     pub media: RemoteMedia,
+    /// First byte to fetch of each body, when `rangeLength` is not zero.
+    #[serde(default)]
+    pub range_start: u64,
+    /// How many bytes to fetch of each body from `rangeStart` on; `0` (the
+    /// default) fetches whole bodies. At most `maxBytes`. A fetcher sends a
+    /// `Range` header and stores only a `206` for exactly these bytes, with
+    /// `DownloadResult.completeLength`; it stores nothing when the server
+    /// answers with the whole body. The host then does without the range.
+    #[serde(default)]
+    pub range_length: u32,
 }
 
 /// Validators the host already holds for one URL, sent as conditional request
@@ -6037,6 +6047,13 @@ pub struct DownloadResult {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
+    /// Length of the complete body in bytes, from the `Content-Range` of a
+    /// stored range (`MediaDownloadParams.rangeLength`); absent for a whole
+    /// body. The host refuses a range of a body of another length than the one
+    /// it is reading.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub complete_length: Option<u64>,
 }
 
 /// Success payload of `MediaDownloader.downloadMedia`.
@@ -8911,6 +8928,106 @@ pub struct HoldingPage {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+}
+
+/// Params of `Library.fingerprints`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FingerprintQuery {
+    /// The page's cursor of the call before; absent starts over.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// Most copies to return, at most `maxActivityPage`; 0 means that many. A
+    /// page can hold fewer while more follow.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// The fingerprint of one audio file: what it sounds like, not its bytes. Two
+/// files of the same recording have nearly the same one.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioFingerprint {
+    /// How it was made (`chromaprint-1`); fingerprints of different algorithms
+    /// cannot be compared.
+    #[serde(default)]
+    pub algorithm: String,
+    /// Lowercase hex SHA-256 of its bytes, which names it.
+    #[serde(default)]
+    pub digest: String,
+    /// Number of 32-bit hashes in it.
+    #[serde(default)]
+    pub hashes: u32,
+    /// Length of the audio it covers.
+    #[serde(default)]
+    pub duration_ms: u64,
+}
+
+/// One stored copy of an edition's audio, every file of which has a
+/// fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FingerprintedCopy {
+    /// The book; absent only while the edition moves between works.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_id: Option<String>,
+    /// The edition.
+    #[serde(default)]
+    pub edition_id: String,
+    /// The edition's own identifiers, without those of its work.
+    #[serde(default)]
+    pub identifiers: Vec<Identifier>,
+    /// The store the copy was downloaded from, as its plugin's plain id
+    /// (`libro`); absent for an upload or when the library does not know.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store: Option<String>,
+    /// Its audio files in playing order, at most `maxFingerprintFiles`.
+    #[serde(default)]
+    pub files: Vec<AudioFingerprint>,
+}
+
+/// Success payload of `Library.fingerprints`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FingerprintPage {
+    /// The copies, by edition id. Copies of one edition with the same
+    /// fingerprints are listed once.
+    #[serde(default)]
+    pub copies: Vec<FingerprintedCopy>,
+    /// Pass it to read the next page; absent on the last one.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+/// Params of `Library.fingerprint`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FingerprintRead {
+    /// `AudioFingerprint.digest`.
+    #[serde(default)]
+    pub digest: String,
+    /// First byte to answer; one past the end answers none.
+    #[serde(default)]
+    pub offset: u32,
+}
+
+/// Success payload of `Library.fingerprint`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FingerprintBytes {
+    /// At most `maxFingerprintReadBytes` of the fingerprint: a byte with the
+    /// algorithm's number, then every hash in time order, big-endian. All of
+    /// them hash to its digest.
+    #[serde(default, with = "crate::json_bytes::b64")]
+    pub bytes: Vec<u8>,
+    /// How long the whole fingerprint is.
+    #[serde(default)]
+    pub size: u32,
 }
 
 /// Params of `Discover.search`.
@@ -14551,6 +14668,8 @@ pub fn write_media_download_params(
         }
     }
     b.set_media(v.media.into());
+    b.set_range_start(v.range_start);
+    b.set_range_length(v.range_length);
     Ok(())
 }
 
@@ -14571,6 +14690,8 @@ pub fn read_media_download_params(
             .map(|item| read_download_condition(item))
             .collect::<capnp::Result<Vec<_>>>()?,
         media: r.get_media()?.into(),
+        range_start: r.get_range_start(),
+        range_length: r.get_range_length(),
     })
 }
 
@@ -14645,6 +14766,9 @@ pub fn write_download_result(
     if let Some(value) = v.status {
         b.set_status(value);
     }
+    if let Some(value) = v.complete_length {
+        b.set_complete_length(value);
+    }
     Ok(())
 }
 
@@ -14669,6 +14793,7 @@ pub fn read_download_result(
         date: opt_text(r.get_date()?)?,
         age: opt_text(r.get_age()?)?,
         status: opt_num(r.get_status()),
+        complete_length: opt_num(r.get_complete_length()),
     })
 }
 
@@ -21411,6 +21536,289 @@ pub fn read_holding_page_reply(
     }
 }
 
+/// Encode a [`FingerprintQuery`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_fingerprint_query(
+    mut b: plugin_capnp::fingerprint_query::Builder<'_>,
+    v: &FingerprintQuery,
+) -> capnp::Result<()> {
+    if let Some(value) = &v.cursor {
+        b.set_cursor(value);
+    }
+    if let Some(value) = v.limit {
+        b.set_limit(value);
+    }
+    Ok(())
+}
+
+/// Decode a [`FingerprintQuery`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_fingerprint_query(
+    r: plugin_capnp::fingerprint_query::Reader<'_>,
+) -> capnp::Result<FingerprintQuery> {
+    Ok(FingerprintQuery {
+        cursor: opt_text(r.get_cursor()?)?,
+        limit: opt_num(r.get_limit()),
+    })
+}
+
+/// Encode a [`AudioFingerprint`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_audio_fingerprint(
+    mut b: plugin_capnp::audio_fingerprint::Builder<'_>,
+    v: &AudioFingerprint,
+) -> capnp::Result<()> {
+    b.set_algorithm(&v.algorithm);
+    b.set_digest(&v.digest);
+    b.set_hashes(v.hashes);
+    b.set_duration_ms(v.duration_ms);
+    Ok(())
+}
+
+/// Decode a [`AudioFingerprint`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_audio_fingerprint(
+    r: plugin_capnp::audio_fingerprint::Reader<'_>,
+) -> capnp::Result<AudioFingerprint> {
+    Ok(AudioFingerprint {
+        algorithm: r.get_algorithm()?.to_string()?,
+        digest: r.get_digest()?.to_string()?,
+        hashes: r.get_hashes(),
+        duration_ms: r.get_duration_ms(),
+    })
+}
+
+/// Encode a [`FingerprintedCopy`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_fingerprinted_copy(
+    mut b: plugin_capnp::fingerprinted_copy::Builder<'_>,
+    v: &FingerprintedCopy,
+) -> capnp::Result<()> {
+    if let Some(value) = &v.work_id {
+        b.set_work_id(value);
+    }
+    b.set_edition_id(&v.edition_id);
+    {
+        let mut items = b
+            .reborrow()
+            .init_identifiers(list_len(v.identifiers.len())?);
+        for (i, item) in v.identifiers.iter().enumerate() {
+            write_identifier(items.reborrow().get(list_len(i)?), item)?;
+        }
+    }
+    if let Some(value) = &v.store {
+        b.set_store(value);
+    }
+    {
+        let mut items = b.reborrow().init_files(list_len(v.files.len())?);
+        for (i, item) in v.files.iter().enumerate() {
+            write_audio_fingerprint(items.reborrow().get(list_len(i)?), item)?;
+        }
+    }
+    Ok(())
+}
+
+/// Decode a [`FingerprintedCopy`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_fingerprinted_copy(
+    r: plugin_capnp::fingerprinted_copy::Reader<'_>,
+) -> capnp::Result<FingerprintedCopy> {
+    Ok(FingerprintedCopy {
+        work_id: opt_text(r.get_work_id()?)?,
+        edition_id: r.get_edition_id()?.to_string()?,
+        identifiers: r
+            .get_identifiers()?
+            .iter()
+            .map(|item| read_identifier(item))
+            .collect::<capnp::Result<Vec<_>>>()?,
+        store: opt_text(r.get_store()?)?,
+        files: r
+            .get_files()?
+            .iter()
+            .map(|item| read_audio_fingerprint(item))
+            .collect::<capnp::Result<Vec<_>>>()?,
+    })
+}
+
+/// Encode a [`FingerprintPage`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_fingerprint_page(
+    mut b: plugin_capnp::fingerprint_page::Builder<'_>,
+    v: &FingerprintPage,
+) -> capnp::Result<()> {
+    {
+        let mut items = b.reborrow().init_copies(list_len(v.copies.len())?);
+        for (i, item) in v.copies.iter().enumerate() {
+            write_fingerprinted_copy(items.reborrow().get(list_len(i)?), item)?;
+        }
+    }
+    if let Some(value) = &v.cursor {
+        b.set_cursor(value);
+    }
+    Ok(())
+}
+
+/// Decode a [`FingerprintPage`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_fingerprint_page(
+    r: plugin_capnp::fingerprint_page::Reader<'_>,
+) -> capnp::Result<FingerprintPage> {
+    Ok(FingerprintPage {
+        copies: r
+            .get_copies()?
+            .iter()
+            .map(|item| read_fingerprinted_copy(item))
+            .collect::<capnp::Result<Vec<_>>>()?,
+        cursor: opt_text(r.get_cursor()?)?,
+    })
+}
+
+/// Encode a `FingerprintPageReply` union from a typed result.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a nested field cannot be encoded.
+pub fn write_fingerprint_page_reply(
+    b: plugin_capnp::fingerprint_page_reply::Builder<'_>,
+    v: &Result<FingerprintPage, crate::PluginError>,
+) -> capnp::Result<()> {
+    match v {
+        Ok(ok) => write_fingerprint_page(b.init_ok(), ok),
+        Err(err) => {
+            crate::rpc::write_error(b.init_err(), err);
+            Ok(())
+        }
+    }
+}
+
+/// Decode a `FingerprintPageReply` union into a typed result.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
+pub fn read_fingerprint_page_reply(
+    r: plugin_capnp::fingerprint_page_reply::Reader<'_>,
+) -> capnp::Result<Result<FingerprintPage, crate::PluginError>> {
+    match r.which()? {
+        plugin_capnp::fingerprint_page_reply::Ok(ok) => Ok(Ok(read_fingerprint_page(ok?)?)),
+        plugin_capnp::fingerprint_page_reply::Err(err) => Ok(Err(crate::rpc::read_error(err?))),
+    }
+}
+
+/// Encode a [`FingerprintRead`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_fingerprint_read(
+    mut b: plugin_capnp::fingerprint_read::Builder<'_>,
+    v: &FingerprintRead,
+) -> capnp::Result<()> {
+    b.set_digest(&v.digest);
+    b.set_offset(v.offset);
+    Ok(())
+}
+
+/// Decode a [`FingerprintRead`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_fingerprint_read(
+    r: plugin_capnp::fingerprint_read::Reader<'_>,
+) -> capnp::Result<FingerprintRead> {
+    Ok(FingerprintRead {
+        digest: r.get_digest()?.to_string()?,
+        offset: r.get_offset(),
+    })
+}
+
+/// Encode a [`FingerprintBytes`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_fingerprint_bytes(
+    mut b: plugin_capnp::fingerprint_bytes::Builder<'_>,
+    v: &FingerprintBytes,
+) -> capnp::Result<()> {
+    b.set_bytes(&v.bytes);
+    b.set_size(v.size);
+    Ok(())
+}
+
+/// Decode a [`FingerprintBytes`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_fingerprint_bytes(
+    r: plugin_capnp::fingerprint_bytes::Reader<'_>,
+) -> capnp::Result<FingerprintBytes> {
+    Ok(FingerprintBytes {
+        bytes: r.get_bytes()?.to_vec(),
+        size: r.get_size(),
+    })
+}
+
+/// Encode a `FingerprintBytesReply` union from a typed result.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a nested field cannot be encoded.
+pub fn write_fingerprint_bytes_reply(
+    b: plugin_capnp::fingerprint_bytes_reply::Builder<'_>,
+    v: &Result<FingerprintBytes, crate::PluginError>,
+) -> capnp::Result<()> {
+    match v {
+        Ok(ok) => write_fingerprint_bytes(b.init_ok(), ok),
+        Err(err) => {
+            crate::rpc::write_error(b.init_err(), err);
+            Ok(())
+        }
+    }
+}
+
+/// Decode a `FingerprintBytesReply` union into a typed result.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
+pub fn read_fingerprint_bytes_reply(
+    r: plugin_capnp::fingerprint_bytes_reply::Reader<'_>,
+) -> capnp::Result<Result<FingerprintBytes, crate::PluginError>> {
+    match r.which()? {
+        plugin_capnp::fingerprint_bytes_reply::Ok(ok) => Ok(Ok(read_fingerprint_bytes(ok?)?)),
+        plugin_capnp::fingerprint_bytes_reply::Err(err) => Ok(Err(crate::rpc::read_error(err?))),
+    }
+}
+
 /// Encode a [`StoreSearch`] onto a Cap'n Proto builder.
 ///
 /// # Errors
@@ -21744,7 +22152,7 @@ pub fn read_shelf_query(r: plugin_capnp::shelf_query::Reader<'_>) -> capnp::Resu
 
 /// Number of root structs [`read_any_message`] can decode; selectors are
 /// `0..READ_ANY_COUNT` in schema order.
-pub const READ_ANY_COUNT: u16 = 334;
+pub const READ_ANY_COUNT: u16 = 342;
 
 /// Decodes `bytes` as an unpacked single-segment Cap'n Proto message whose
 /// root is the struct `selector` names, through that struct's `read_*`
@@ -23250,38 +23658,78 @@ pub fn read_any_message(selector: u16, bytes: &[u8]) -> capnp::Result<()> {
             )?;
         }
         325 => {
+            let _ = read_fingerprint_query(
+                reader.get_root::<plugin_capnp::fingerprint_query::Reader<'_>>()?,
+            )?;
+        }
+        326 => {
+            let _ = read_audio_fingerprint(
+                reader.get_root::<plugin_capnp::audio_fingerprint::Reader<'_>>()?,
+            )?;
+        }
+        327 => {
+            let _ = read_fingerprinted_copy(
+                reader.get_root::<plugin_capnp::fingerprinted_copy::Reader<'_>>()?,
+            )?;
+        }
+        328 => {
+            let _ = read_fingerprint_page(
+                reader.get_root::<plugin_capnp::fingerprint_page::Reader<'_>>()?,
+            )?;
+        }
+        329 => {
+            let _ = read_fingerprint_page_reply(
+                reader.get_root::<plugin_capnp::fingerprint_page_reply::Reader<'_>>()?,
+            )?;
+        }
+        330 => {
+            let _ = read_fingerprint_read(
+                reader.get_root::<plugin_capnp::fingerprint_read::Reader<'_>>()?,
+            )?;
+        }
+        331 => {
+            let _ = read_fingerprint_bytes(
+                reader.get_root::<plugin_capnp::fingerprint_bytes::Reader<'_>>()?,
+            )?;
+        }
+        332 => {
+            let _ = read_fingerprint_bytes_reply(
+                reader.get_root::<plugin_capnp::fingerprint_bytes_reply::Reader<'_>>()?,
+            )?;
+        }
+        333 => {
             let _ =
                 read_store_search(reader.get_root::<plugin_capnp::store_search::Reader<'_>>()?)?;
         }
-        326 => {
+        334 => {
             let _ =
                 read_store_listing(reader.get_root::<plugin_capnp::store_listing::Reader<'_>>()?)?;
         }
-        327 => {
+        335 => {
             let _ = read_store_book(reader.get_root::<plugin_capnp::store_book::Reader<'_>>()?)?;
         }
-        328 => {
+        336 => {
             let _ = read_store_book_page(
                 reader.get_root::<plugin_capnp::store_book_page::Reader<'_>>()?,
             )?;
         }
-        329 => {
+        337 => {
             let _ = read_store_book_page_reply(
                 reader.get_root::<plugin_capnp::store_book_page_reply::Reader<'_>>()?,
             )?;
         }
-        330 => {
+        338 => {
             let _ = read_shelf_info(reader.get_root::<plugin_capnp::shelf_info::Reader<'_>>()?)?;
         }
-        331 => {
+        339 => {
             let _ = read_shelf_list(reader.get_root::<plugin_capnp::shelf_list::Reader<'_>>()?)?;
         }
-        332 => {
+        340 => {
             let _ = read_shelf_list_reply(
                 reader.get_root::<plugin_capnp::shelf_list_reply::Reader<'_>>()?,
             )?;
         }
-        333 => {
+        341 => {
             let _ = read_shelf_query(reader.get_root::<plugin_capnp::shelf_query::Reader<'_>>()?)?;
         }
         _ => {
@@ -37239,6 +37687,358 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
             }
         }
         325 => {
+            let first = read_fingerprint_query(
+                reader.get_root::<plugin_capnp::fingerprint_query::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_fingerprint_query(
+                message.init_root::<plugin_capnp::fingerprint_query::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_fingerprint_query(
+                    again.get_root::<plugin_capnp::fingerprint_query::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_fingerprint_query(
+                    message.init_root::<plugin_capnp::fingerprint_query::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded FingerprintQuery value".to_string(),
+                    ));
+                }
+            }
+        }
+        326 => {
+            let first = read_audio_fingerprint(
+                reader.get_root::<plugin_capnp::audio_fingerprint::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_audio_fingerprint(
+                message.init_root::<plugin_capnp::audio_fingerprint::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_audio_fingerprint(
+                    again.get_root::<plugin_capnp::audio_fingerprint::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_audio_fingerprint(
+                    message.init_root::<plugin_capnp::audio_fingerprint::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded AudioFingerprint value".to_string(),
+                    ));
+                }
+            }
+        }
+        327 => {
+            let first = read_fingerprinted_copy(
+                reader.get_root::<plugin_capnp::fingerprinted_copy::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_fingerprinted_copy(
+                message.init_root::<plugin_capnp::fingerprinted_copy::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_fingerprinted_copy(
+                    again.get_root::<plugin_capnp::fingerprinted_copy::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_fingerprinted_copy(
+                    message.init_root::<plugin_capnp::fingerprinted_copy::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded FingerprintedCopy value".to_string(),
+                    ));
+                }
+            }
+        }
+        328 => {
+            let first = read_fingerprint_page(
+                reader.get_root::<plugin_capnp::fingerprint_page::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_fingerprint_page(
+                message.init_root::<plugin_capnp::fingerprint_page::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_fingerprint_page(
+                    again.get_root::<plugin_capnp::fingerprint_page::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_fingerprint_page(
+                    message.init_root::<plugin_capnp::fingerprint_page::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded FingerprintPage value".to_string(),
+                    ));
+                }
+            }
+        }
+        329 => {
+            let first = read_fingerprint_page_reply(
+                reader.get_root::<plugin_capnp::fingerprint_page_reply::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_fingerprint_page_reply(
+                message.init_root::<plugin_capnp::fingerprint_page_reply::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_fingerprint_page_reply(
+                    again.get_root::<plugin_capnp::fingerprint_page_reply::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_fingerprint_page_reply(
+                    message.init_root::<plugin_capnp::fingerprint_page_reply::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded FingerprintPageReply value".to_string(),
+                    ));
+                }
+            }
+        }
+        330 => {
+            let first = read_fingerprint_read(
+                reader.get_root::<plugin_capnp::fingerprint_read::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_fingerprint_read(
+                message.init_root::<plugin_capnp::fingerprint_read::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_fingerprint_read(
+                    again.get_root::<plugin_capnp::fingerprint_read::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_fingerprint_read(
+                    message.init_root::<plugin_capnp::fingerprint_read::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded FingerprintRead value".to_string(),
+                    ));
+                }
+            }
+        }
+        331 => {
+            let first = read_fingerprint_bytes(
+                reader.get_root::<plugin_capnp::fingerprint_bytes::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_fingerprint_bytes(
+                message.init_root::<plugin_capnp::fingerprint_bytes::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_fingerprint_bytes(
+                    again.get_root::<plugin_capnp::fingerprint_bytes::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_fingerprint_bytes(
+                    message.init_root::<plugin_capnp::fingerprint_bytes::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded FingerprintBytes value".to_string(),
+                    ));
+                }
+            }
+        }
+        332 => {
+            let first = read_fingerprint_bytes_reply(
+                reader.get_root::<plugin_capnp::fingerprint_bytes_reply::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_fingerprint_bytes_reply(
+                message.init_root::<plugin_capnp::fingerprint_bytes_reply::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_fingerprint_bytes_reply(
+                    again.get_root::<plugin_capnp::fingerprint_bytes_reply::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_fingerprint_bytes_reply(
+                    message.init_root::<plugin_capnp::fingerprint_bytes_reply::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded FingerprintBytesReply value".to_string(),
+                    ));
+                }
+            }
+        }
+        333 => {
             let first =
                 read_store_search(reader.get_root::<plugin_capnp::store_search::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -37279,7 +38079,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        326 => {
+        334 => {
             let first =
                 read_store_listing(reader.get_root::<plugin_capnp::store_listing::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -37320,7 +38120,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        327 => {
+        335 => {
             let first =
                 read_store_book(reader.get_root::<plugin_capnp::store_book::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -37361,7 +38161,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        328 => {
+        336 => {
             let first = read_store_book_page(
                 reader.get_root::<plugin_capnp::store_book_page::Reader<'_>>()?,
             )?;
@@ -37403,7 +38203,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        329 => {
+        337 => {
             let first = read_store_book_page_reply(
                 reader.get_root::<plugin_capnp::store_book_page_reply::Reader<'_>>()?,
             )?;
@@ -37447,7 +38247,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        330 => {
+        338 => {
             let first =
                 read_shelf_info(reader.get_root::<plugin_capnp::shelf_info::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -37488,7 +38288,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        331 => {
+        339 => {
             let first =
                 read_shelf_list(reader.get_root::<plugin_capnp::shelf_list::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -37529,7 +38329,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        332 => {
+        340 => {
             let first = read_shelf_list_reply(
                 reader.get_root::<plugin_capnp::shelf_list_reply::Reader<'_>>()?,
             )?;
@@ -37573,7 +38373,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        333 => {
+        341 => {
             let first =
                 read_shelf_query(reader.get_root::<plugin_capnp::shelf_query::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();

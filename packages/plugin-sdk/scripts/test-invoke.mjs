@@ -837,6 +837,9 @@ class Ai extends AiEntrypoint {
           downloads: await LIBRARY.downloads.list(),
           failed: await LIBRARY.downloads.list({ state: "failed" }),
           asked: await LIBRARY.downloads.request({ book, forPatron: "7" }),
+          prints: await LIBRARY.fingerprints.list(),
+          print: await LIBRARY.fingerprints.get({ digest: "ab" }),
+          printEnd: await LIBRARY.fingerprints.get({ digest: "ab", offset: 9 }),
           stores: await DISCOVER.search({ query: "wolf" }),
           shelves: await DISCOVER.shelves.list("7"),
           shelf: await DISCOVER.shelves.get({ patronId: "7", shelfId: "new" }),
@@ -1186,6 +1189,10 @@ const granted = {
           "/library/names": { names: [] },
           "/library/downloads": { downloads: [] },
           "/library/request": { outcome: "queued" },
+          "/library/fingerprints": { copies: [{ editionId: "e1" }] },
+          // Bytes travel as base64, and no bytes may be left out.
+          "/library/fingerprint":
+            JSON.parse(init.body).offset === 0 ? { bytes: "AQD/", size: 9 } : { size: 9 },
           "/discover/search": books,
           "/discover/shelves": { shelves: [{ shelfId: "new", title: "New", books: 3 }] },
           "/discover/shelf": books,
@@ -3467,6 +3474,7 @@ const jobParams = (commandType) => ({
     scopes: [
       "library.books:read",
       "library.downloads:write",
+      "library.fingerprints:read",
       "discover.search:read",
       "discover.shelves:read",
     ],
@@ -3474,7 +3482,7 @@ const jobParams = (commandType) => ({
   assert.equal((await run("tiny", ["call"], libraryCtx)).kind, "ok");
   assert.deepEqual(calls.library, {
     parts: [
-      ["books", "downloads"],
+      ["books", "downloads", "fingerprints"],
       ["search", "shelves"],
     ],
     walked: { books: [{ title: "/library/search" }] },
@@ -3483,6 +3491,9 @@ const jobParams = (commandType) => ({
     downloads: { downloads: [] },
     failed: { downloads: [] },
     asked: "queued",
+    prints: { copies: [{ editionId: "e1" }] },
+    print: { bytes: Uint8Array.of(1, 0, 255), size: 9 },
+    printEnd: { bytes: new Uint8Array(), size: 9 },
     stores: { books: [{ title: "/discover/search" }] },
     shelves: [{ shelfId: "new", title: "New", books: 3 }],
     shelf: { books: [{ title: "/discover/shelf" }] },
@@ -3497,6 +3508,9 @@ const jobParams = (commandType) => ({
       ["/library/downloads", { state: "all" }],
       ["/library/downloads", { state: "failed" }],
       ["/library/request", { book, forPatron: "7" }],
+      ["/library/fingerprints", {}],
+      ["/library/fingerprint", { digest: "ab", offset: 0 }],
+      ["/library/fingerprint", { digest: "ab", offset: 9 }],
       ["/discover/search", { query: "wolf" }],
       ["/discover/shelves", { patronId: "7" }],
       ["/discover/shelf", { patronId: "7", shelfId: "new" }],

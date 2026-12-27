@@ -513,6 +513,10 @@ export function takeFetchStreamFailure(id: string): SettledFailure | null {
  * RPC hop, so when `source` fails, `lookup` asks the storefront for what
  * its body failed with and the stream fails with that.
  *
+ * Bytes and a `Response` (how a Python storefront may answer) pass through
+ * as they are: the reader checks a `Response` against the file's offset, and
+ * neither has a recorded failure to ask for.
+ *
  * @param source - The body as it crossed the hop.
  * @param lookup - Asks the storefront for the body's recorded failure.
  * @returns The same bytes, failing with the storefront's error when it
@@ -520,9 +524,10 @@ export function takeFetchStreamFailure(id: string): SettledFailure | null {
  * @internal
  */
 export function withRemoteFailure(
-  source: ReadableStream<Uint8Array>,
+  source: FetchBodyValue,
   lookup: () => Promise<unknown>,
-): ReadableStream<Uint8Array> {
+): FetchBodyValue {
+  if (!(source instanceof ReadableStream)) return source;
   const reader = source.getReader();
   return new ReadableStream<Uint8Array>({
     type: "bytes",
@@ -640,7 +645,7 @@ export async function settleOpenFetchStream(id: string): Promise<SettledOpen> {
  *   neither arm.
  * @internal
  */
-export function openedFetchBody(reply: unknown): ReadableStream<Uint8Array> {
+export function openedFetchBody(reply: unknown): FetchBodyValue {
   const settled = reply as { ok?: unknown; err?: Partial<SettledFailure> } | null;
   if (settled && typeof settled === "object" && settled.err && typeof settled.err === "object") {
     const { code, message, details } = settled.err;
@@ -651,7 +656,7 @@ export function openedFetchBody(reply: unknown): ReadableStream<Uint8Array> {
     );
   }
   if (settled && typeof settled === "object" && "ok" in settled && settled.ok != null) {
-    return settled.ok as ReadableStream<Uint8Array>;
+    return settled.ok as FetchBodyValue;
   }
   throw PluginError.fromWire("internal", "openFetchStream answered neither a body nor an error");
 }
@@ -1118,7 +1123,7 @@ export function prepareFetchReply(fetched: StreamedFetch): MarkedFetch {
  */
 export function adoptFetchReply(
   marked: MarkedFetch,
-  open: (id: string) => Promise<ReadableStream<Uint8Array>>,
+  open: (id: string) => Promise<FetchBodyValue>,
   release?: (ids: string[]) => Promise<void>,
 ): PlainFetch {
   const listed = Array.isArray(marked?.files) ? marked.files : [];

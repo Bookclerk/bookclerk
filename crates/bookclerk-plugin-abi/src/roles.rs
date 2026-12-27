@@ -11,13 +11,14 @@ use crate::generated::{
     CliInvokeParams, CliInvokeResult, CliSchema, DatabaseAdapterConfig, DeprovisionRequest,
     DownloadAsk, DownloadAsked, DownloadPage, DownloadQuery, DownloadResult, EntityListing,
     EventAckParams, EventPollParams, ExpandCandidatesParams, ExternalUser, FeedList, FeedPage,
-    FetchTitleParams, HoldingPage, HoldingQuery, IngressHealth, Invocation, LibraryBook,
-    ListContributorParams, ListDealsParams, ListSeriesParams, ListWantedTitlesParams,
-    ListeningProgress, ListeningSessionsParams, ListeningSessionsResult, LoginCompleteParams,
-    LoginParams, LoginResult, LoginStartResult, MediaDownloadParams, MetadataChapters,
-    MetadataChaptersParams, MetadataEditions, MetadataEditionsParams, MetadataFileParseParams,
-    MetadataFileParsed, MetadataFileRenderParams, MetadataFileRendered, MetadataLookupParams,
-    MetadataPassages, MetadataPassagesParams, MetadataPerson, MetadataPersonParams, MetadataRecord,
+    FetchTitleParams, FingerprintBytes, FingerprintPage, FingerprintQuery, FingerprintRead,
+    HoldingPage, HoldingQuery, IngressHealth, Invocation, LibraryBook, ListContributorParams,
+    ListDealsParams, ListSeriesParams, ListWantedTitlesParams, ListeningProgress,
+    ListeningSessionsParams, ListeningSessionsResult, LoginCompleteParams, LoginParams,
+    LoginResult, LoginStartResult, MediaDownloadParams, MetadataChapters, MetadataChaptersParams,
+    MetadataEditions, MetadataEditionsParams, MetadataFileParseParams, MetadataFileParsed,
+    MetadataFileRenderParams, MetadataFileRendered, MetadataLookupParams, MetadataPassages,
+    MetadataPassagesParams, MetadataPerson, MetadataPersonParams, MetadataRecord,
     MetadataSearchParams, NamePage, NameQuery, NotifyRaiseParams, NotifyRaised, NotifyReportParams,
     NotifyReported, NotifySendParams, NotifySent, NotifyValidateParams, NotifyValidated,
     ObservabilityBatch, ObservabilityHotReply, ObservabilityHotRequest, ObservabilityOutcome,
@@ -879,6 +880,12 @@ pub trait Library {
     /// Who has which editions. Without `library.holdings.identity:read` the
     /// entries name nobody. Needs `library.holdings:read`.
     async fn holdings(&self, params: HoldingQuery) -> Result<HoldingPage>;
+    /// The stored copies whose every audio file has a fingerprint. Needs
+    /// `library.fingerprints:read`.
+    async fn fingerprints(&self, params: FingerprintQuery) -> Result<FingerprintPage>;
+    /// One fingerprint's bytes, a stretch at a time. Needs
+    /// `library.fingerprints:read`.
+    async fn fingerprint(&self, params: FingerprintRead) -> Result<FingerprintBytes>;
 }
 
 /// Books in the stores and a patron's recommendations, granted on

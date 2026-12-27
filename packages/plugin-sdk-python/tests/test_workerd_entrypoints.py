@@ -914,6 +914,14 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(echo.seen["list"], [b"x"])
         self.assertIsInstance(echo.seen["bytes"], bytes)
 
+        # The Workers runtime hands over arguments it already converted, with
+        # the ``memoryview`` values still inside.
+        converted = JsParams().to_py()
+        record = await echo.bookclerkInvoke({}, "parse", converted)
+        self.assertEqual(record, {"present": ["title"], "title": "Nested"})
+        self.assertEqual(echo.seen["list"], [b"x"])
+        self.assertIsInstance(echo.seen["bytes"], bytes)
+
     async def test_ai_defaults_and_dispatch(self) -> None:
         """AiEntrypoint is healthy, lists nothing, refuses run, and dispatches overrides."""
         from bookclerk_plugin_sdk.workerd import pack_embedding_vectors, unpack_embedding_vectors
@@ -1117,7 +1125,14 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
             def __getattr__(self, method: str) -> Any:
                 async def call(argument: Any) -> dict:
                     self.calls.append((method, argument))
-                    return {"method": method, "outcome": "queued", "shelves": [method]}
+                    return {
+                        "method": method,
+                        "outcome": "queued",
+                        "shelves": [method],
+                        # As the adapter hands them over: any bytes-like object.
+                        "bytes": bytearray(b"\x01\x00"),
+                        "size": 9,
+                    }
 
                 return call
 
@@ -1138,6 +1153,8 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 seen.append((await library.downloads.list(work_id="w1"))["method"])
                 seen.append(await library.downloads.request(book))
                 seen.append((await library.holdings.list(patron_id="7"))["method"])
+                seen.append((await library.fingerprints.list(limit=3))["method"])
+                seen.append(await library.fingerprints.get("ab", 4))
                 seen.append((await discover.search("wolf", cursor="c"))["method"])
                 seen.append(await discover.shelves.list("7"))
                 seen.append((await discover.shelves.get("7", "new"))["method"])
@@ -1148,6 +1165,7 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
             "library.books:read",
             "library.downloads:write",
             "library.holdings:read",
+            "library.fingerprints:read",
             "discover.search:read",
             "discover.shelves:read",
         ]
@@ -1163,6 +1181,8 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 "downloads",
                 "queued",
                 "holdings",
+                "fingerprints",
+                {"bytes": b"\x01\x00", "size": 9},
                 "stores",
                 ["shelves"],
                 "shelf",
@@ -1179,6 +1199,8 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 ("downloads", {"state": "all", "workId": "w1"}),
                 ("requestDownload", {"book": book}),
                 ("holdings", {"patronId": "7"}),
+                ("fingerprints", {"limit": 3}),
+                ("fingerprint", {"digest": "ab", "offset": 4}),
                 ("stores", {"query": "wolf", "cursor": "c"}),
                 ("shelves", "7"),
                 ("shelf", {"patronId": "7", "shelfId": "new"}),

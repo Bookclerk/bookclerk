@@ -69,11 +69,13 @@ pub use bookclerk_secrets::local_access;
 pub use bookclerk_secrets::local_identity;
 pub use bookclerk_secrets::master_key;
 pub use bookclerk_secrets::master_key_recovery;
+pub use oidc_refresh_token::OidcRefreshToken;
 pub use passkey_claim::{
     claimed_passkey, passkey_user_handle, ClaimedPasskey, MAX_CREDENTIAL_ID_BYTES,
 };
 mod named_atomic;
 pub mod notifications;
+mod oidc_refresh_token;
 pub mod operator_token;
 pub mod pacing;
 mod passkey_claim;
@@ -81,9 +83,11 @@ mod password_work;
 pub use bookclerk_library_schema::proxy_txn;
 pub use bookclerk_secrets::password;
 mod playing_order;
+mod provider_sign_in;
 pub use playing_order::{
     compare_numbered, numbered_before, order_is_recorded, sort_in_playing_order, PlayingPosition,
 };
+pub use provider_sign_in::signed_in_since;
 pub mod quality;
 #[doc(hidden)]
 pub use bookclerk_library_schema::schema_state;
@@ -150,7 +154,7 @@ pub use bookclerk_storefront::text::{
 };
 pub use db_atomic::{
     db_atomic_operation_id, db_atomic_request_hash, db_consume_operation_id, execute_db_atomic,
-    execute_named_atomic, ConsumeCallId,
+    execute_named_atomic, ConsumeCallId, OidcRpState,
 };
 pub use email::gravatar_hash;
 pub use error::{EntityKind, LibraryError, Missing, Result};
@@ -226,7 +230,10 @@ pub use operator_token::{
     read_or_create_operator_token, resolve_operator_token, rotate_operator_token,
     ResolveOperatorToken,
 };
-pub use password::{hash_password, verify_password};
+pub use password::{
+    check_new_password, hash_password, verify_password, NewPasswordProblem, MAX_PASSWORD_BYTES,
+    MIN_PASSWORD_CHARS,
+};
 pub use password_work::{check_password, check_recovery_code, hash_new_password};
 pub use proxy_txn::{
     consume_begin_injection, consume_commit_injection, current_exec_budget,
@@ -240,8 +247,9 @@ pub use schema_walk::{plan_schema_walk, plan_schema_walk_from_state, SchemaWalk}
 pub use scope::{RefreshKeeping, SourceScope};
 pub use secrets::{
     b64_string_to_bytes, build_sealed_record, bytes_to_b64_string, delete_secret,
-    delete_secrets_for_account, get_secret, list_secrets, secret_account_type, secret_kind,
-    unseal_secret, upsert_secret, EncryptedSecretRecord, SecretStore, FORMAT_SEALED_V2,
+    delete_secrets_for_account, delete_secrets_for_instance, get_secret, insert_secret_if_absent,
+    list_secrets, secret_account_type, secret_kind, unseal_secret, upsert_secret,
+    EncryptedSecretRecord, SecretStore, FORMAT_SEALED_V2,
 };
 pub use session_client::{classify_session_client, SessionClientInfo};
 pub use sql_plan::{
@@ -331,6 +339,7 @@ pub use store::{
         ListeningSettingsEdit, OutsideSession, Run, Sitting, SlotListening, StatsZone,
         LISTENED_DAY_MS, MAX_GOAL_TARGET, MAX_OUTSIDE_SESSION_ID_BYTES, SLOT_SECS,
     },
+    oidc_grants::{NewOidcRefreshGrant, OidcAuthCode, OidcCodeClient, OidcRefreshGrant},
     other_language_files,
     overrides::{ConflictCursor, PinOutcome, ResolutionConflict, MAX_CONFLICT_PAGE},
     pacing::{AccountPaceState, DownloadId, DownloadStarter},
@@ -378,6 +387,7 @@ pub use store::{
     },
     player_catalog::{PlayerCatalogTotals, PlayerFacet, PlayerItem},
     plugin_databases::PluginDatabaseRecord,
+    plugin_fingerprints::PrintSegments,
     plugin_kv::{KvEntry, KvListPage, KvPutOutcome, KvWriteSpec, KV_LIST_DEFAULT_LIMIT},
     plugin_library::book_summary,
     retention::{

@@ -71,9 +71,30 @@ impl Paths {
 /// 2. `BOOKCLERK_FILES_DIR`
 /// 3. XDG data dir: `$XDG_DATA_HOME/bookclerk` (or platform equivalent)
 /// 4. Fallback: `./BookclerkFiles` (cwd-relative, Docker-friendly)
+///
+/// The result is absolute: a relative path is taken from the folder the
+/// process runs in now. A plugin guest starts in its own folder, where the
+/// same relative path would name something else.
 #[must_use]
 pub fn resolve_files_dir(cli_override: Option<PathBuf>) -> PathBuf {
-    resolve_files_dir_with(cli_override, env::var(BOOKCLERK_FILES_DIR_ENV).ok())
+    absolute(resolve_files_dir_with(
+        cli_override,
+        env::var(BOOKCLERK_FILES_DIR_ENV).ok(),
+    ))
+}
+
+/// `path` from the root, without asking whether it exists or following links.
+///
+/// # Arguments
+///
+/// * `path` - A path the operator gave, or a fallback.
+///
+/// # Returns
+///
+/// The absolute path, or `path` as given when the working folder cannot be
+/// read; opening it then fails with the system's own error.
+fn absolute(path: PathBuf) -> PathBuf {
+    std::path::absolute(&path).unwrap_or(path)
 }
 
 /// Testable core of [`resolve_files_dir`].
@@ -136,6 +157,17 @@ mod tests {
         let path = resolve_files_dir_with(None, Some("   ".into()));
         // Either XDG project dir or cwd fallback — never blank.
         assert!(!path.as_os_str().is_empty());
+    }
+
+    #[test]
+    fn a_relative_folder_is_taken_from_the_working_folder() {
+        let cwd = env::current_dir().unwrap();
+        for given in ["BookclerkFiles", "./BookclerkFiles"] {
+            let path = resolve_files_dir(Some(PathBuf::from(given)));
+            assert_eq!(path, cwd.join("BookclerkFiles"));
+        }
+        let given = cwd.join("elsewhere");
+        assert_eq!(resolve_files_dir(Some(given.clone())), given);
     }
 
     #[test]

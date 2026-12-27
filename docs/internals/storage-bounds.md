@@ -14,6 +14,7 @@ make destination publication exactly-once. See [jobs.md](jobs.md).
 | Boundary | Cap | Notes |
 | --- | --- | --- |
 | Scalar get/put | 256 KiB (`MAX_SCALAR_BYTES`) | HEAD/content-length is an early hint. The body is counted. `limit+1` is `PayloadTooLarge`, not a short success. The advertised size is not allocated. |
+| Stored cover read | 10 MiB (`MAX_IMAGE_BYTES`) | Covers are written with `put_file`, which takes any size, so they are read with `read_object`: `get_stream` under a limit the caller names. A larger cover, or one whose body differs from the size the storage gave, is an error, not a cut-off image. |
 | Stream window | 1 MiB | ABI `ByteSource` pull. Unchanged. |
 | List page | 256 objects | `limit` is clamped. Oversized pages are errors. |
 | Checkpoint JSON | 64 KiB | Cursor and identity only. Per-object rows live in `storage_scan_rows`. |
@@ -35,6 +36,8 @@ A local file's ETag is its change signature: size and modification time, plus in
 A local move with `ifSourceMatch` pins the opened body and its metadata. On one trusted filesystem it claims both in a private recovery directory, verifies their file identities, and publishes each by kernel rename. This multi-step move reports `atomic: false`. A conditioned copy publishes verified archive bytes without overwriting existing keys and reports a conflict with the source retained. A missing conditioned source and an existing archive also return a conflict. See [local recovery in drop folders](../server/drop-folders.md).
 
 An S3 object's change signature is its ETag, from `HeadObject` or `ListObjectsV2`. The `s3` and `r2` guests share one bucket store (`src/store.ts`). Amazon S3 and R2 enforce `If-None-Match` / `If-Match` on `PutObject` and `CompleteMultipartUpload`, so a conditional write sends the condition with the request. A custom (S3-compatible) endpoint may accept the headers and ignore them, so the store probes once, under `.bookclerk-probe/`: `PutObject` onto an existing scratch object must refuse `If-None-Match: *` and a wrong `If-Match`, and `CompleteMultipartUpload` (each condition on its own upload, aborted afterwards) must refuse both too. A conditional write goes to the service only when all four were refused, because the object's size picks the single-request or multipart path; otherwise the store heads the object, checks the condition and writes unconditionally, which is not atomic. A probe that errors is asked again on the next conditional write. A copy pins every `CopyObject` and `UploadPartCopy` to the source ETag with `x-amz-copy-source-if-match`; S3 answers a refused copy with 412, reported as `Conflict`.
+
+`deleteIfMatch` on the same store sends `If-Match` with the `DeleteObject`, for exactly one strong ETag (never `*`, a list or a weak tag). A 412, 409 or 404 is followed by a HEAD: an object that is gone counts as removed (a retry may find its first try succeeded), anything else is `Conflict` and is kept. Amazon S3 enforces the header. R2 documents no conditional delete and some compatible stores ignore it, so both get their own probe, separate from the write probe: `DeleteObject` with a wrong `If-Match` must be refused with the scratch object still there, and one with the right ETag must remove it. A store that fails answers `unsupported` to every call; there is no head-then-delete fallback. An S3 ETag names content rather than an upload, so a re-upload of the same bytes in between counts as the listed version. Only the removed body's integrity record is dropped with it, because a newer upload may already have its own.
 
 Local integrity lives in `{key}.bookclerk-meta.json` for that exact object. `book.m4b` and `book.jpg` do not share a stem sidecar. `probe` loads `sha256_hex` and `commit_token` from that record. Descriptive fields (ASIN, title, timestamps) stay descriptive; they are not integrity. A missing stage plus an existing destination counts as commit success only when that object's `commit_token` equals the retry-stable token and the stored digest is the one commit returns.
 
@@ -72,7 +75,9 @@ Destination publish remains at-least-once relative to the database lease. A lost
 
 ## What was measured
 
-Ignored tests (not the default `cargo test` suite):
+Ignored tests (not the default `cargo test` suite). The [storage bounds
+workflow](../contributing/ci.md#other-workflows) runs them, and the
+production-path acceptance below, every week:
 
 ```text
 cargo test -p bookclerk-storage --lib list_page_one_hundred_thousand_objects -- --ignored --nocapture

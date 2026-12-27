@@ -188,6 +188,7 @@ __all__ = [
     "LibraryBinding",
     "LibraryBooks",
     "LibraryDownloads",
+    "LibraryFingerprints",
     "LibraryHoldings",
     "PatronsBinding",
     "ProgressActivity",
@@ -317,14 +318,19 @@ def _plain_bytes(value: Any) -> Any:
         value: A value ``to_py()`` returned.
 
     Returns:
-        The same value with every ``memoryview`` copied into ``bytes``.
+        The same value with every ``memoryview`` copied into ``bytes``; the
+        very same object when it holds none.
     """
     if isinstance(value, memoryview):
         return bytes(value)
     if isinstance(value, dict):
-        return {key: _plain_bytes(item) for key, item in value.items()}
+        plain = {key: _plain_bytes(item) for key, item in value.items()}
+        return plain if any(plain[key] is not item for key, item in value.items()) else value
     if isinstance(value, list):
-        return [_plain_bytes(item) for item in value]
+        items = [_plain_bytes(item) for item in value]
+        return (
+            items if any(new is not old for new, old in zip(items, value, strict=True)) else value
+        )
     return value
 
 
@@ -332,7 +338,10 @@ def py(value: Any) -> Any:
     """Convert a JS value delivered over Workers RPC into plain Python.
 
     ``JsProxy`` objects are converted with ``to_py()`` (``Uint8Array`` →
-    ``bytes`` at any depth); Python values pass through unchanged.
+    ``bytes`` at any depth). The Workers runtime converts the arguments of a
+    call before the handler sees them, so a ``dict`` or ``list`` may hold
+    ``memoryview`` values too, and those become ``bytes`` the same way. Other
+    Python values pass through unchanged.
 
     Args:
         value: A JsProxy or Python value.
@@ -340,8 +349,10 @@ def py(value: Any) -> Any:
     Returns:
         A plain Python value (``dict`` / ``list`` / ``bytes`` / scalars).
     """
-    if value is None or isinstance(value, (str, int, float, bool, bytes, dict, list)):
+    if value is None or isinstance(value, (str, int, float, bool, bytes)):
         return value
+    if isinstance(value, (dict, list)):
+        return _plain_bytes(value)
     to_py = getattr(value, "to_py", None)
     if callable(to_py):
         return _plain_bytes(to_py())
@@ -2167,6 +2178,46 @@ class LibraryHoldings:
         return await _settle(self._stub, "holdings", query)
 
 
+class LibraryFingerprints:
+    """``env.LIBRARY.fingerprints``: what the stored audio sounds like.
+
+    A fingerprint identifies a recording and cannot be played.
+    """
+
+    def __init__(self, stub: Any) -> None:
+        self._stub = stub
+
+    async def list(
+        self, *, cursor: str | None = None, limit: int | None = None
+    ) -> abi.FingerprintPage:
+        """List the stored copies whose every audio file has a fingerprint.
+
+        Args:
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most copies to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            One page, by edition; it can hold fewer copies than asked for
+            while more follow.
+        """
+        return await _settle(self._stub, "fingerprints", _sent(cursor=cursor, limit=limit))
+
+    async def get(self, digest: str, offset: int = 0) -> abi.FingerprintBytes:
+        """Read one fingerprint's bytes, which together hash to its digest.
+
+        Args:
+            digest: ``digest`` of the fingerprint.
+            offset: First byte wanted.
+
+        Returns:
+            At most ``MAX_FINGERPRINT_READ_BYTES`` bytes, and the size of the
+            whole fingerprint.
+        """
+        read = {"digest": digest, "offset": offset}
+        answer = await _settle(self._stub, "fingerprint", read)
+        return {"bytes": bytes(answer["bytes"]), "size": answer["size"]}
+
+
 class LibraryBinding:
     """``LIBRARY`` binding, present when an Administrator approved any part of it.
 
@@ -2183,6 +2234,7 @@ class LibraryBinding:
         books: The books the library has.
         downloads: How far downloads are, and asking for one.
         holdings: Who bought or shared which editions.
+        fingerprints: What the stored audio sounds like.
     """
 
     def __init__(self, stub: Any, scopes: list[str]) -> None:
@@ -2190,10 +2242,12 @@ class LibraryBinding:
         self.books = LibraryBooks(stub) if "library.books:read" in scopes else None
         self.downloads = LibraryDownloads(stub) if downloads else None
         self.holdings = LibraryHoldings(stub) if "library.holdings:read" in scopes else None
+        prints = "library.fingerprints:read" in scopes
+        self.fingerprints = LibraryFingerprints(stub) if prints else None
 
     def __bool__(self) -> bool:
         """Whether any part is approved."""
-        return any((self.books, self.downloads, self.holdings))
+        return any((self.books, self.downloads, self.holdings, self.fingerprints))
 
 
 class DiscoverShelves:
