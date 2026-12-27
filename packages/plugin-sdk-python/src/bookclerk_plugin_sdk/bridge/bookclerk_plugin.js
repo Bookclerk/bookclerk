@@ -944,6 +944,8 @@ function takeFetchStreamFailure(id) {
   return recorded.failure;
 }
 function withRemoteFailure(source, lookup) {
+  if (!(source instanceof ReadableStream))
+    return source;
   const reader = source.getReader();
   return new ReadableStream({
     type: "bytes",
