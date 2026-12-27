@@ -207,14 +207,15 @@ test("every attempt getting the listing answers nothing; a person search is kept
 });
 
 /**
- * A full page of the store's grid (50 products), as its toolbar counts it.
+ * A full page of the store's grid, as its toolbar counts it.
  *
  * @param start - The place of its first product in the answer, from 1.
  * @param total - Products in the whole answer.
+ * @param size - Products on a full page.
  * @returns The page.
  */
-function fullPage(start: number, total: number): string {
-  const last = Math.min(start + 49, total);
+function fullPage(start: number, total: number, size = 50): string {
+  const last = Math.min(start + size - 1, total);
   const rows = Array.from({ length: last - start + 1 }, (_, i) =>
     item(start + i, `Mistborn part ${start + i}`),
   );
@@ -245,6 +246,33 @@ test("later pages are cut from the store's own pages, each read once", async () 
   }
   assert.deepEqual(await page(5), [[], []], "nothing past the end");
   assert.deepEqual(asked(fake), ["Mistborn Sanderson", "Mistborn", "Mistborn|2", "Mistborn|3"]);
+});
+
+test("small store pages still fill a whole page", async () => {
+  let size = 12;
+  fake = installFake((seen) => {
+    const page = Number(seen.query.get("p") ?? "1");
+    return html(fullPage((page - 1) * size + 1, 120, size));
+  });
+  const catalog = new Catalog(STORE);
+  const found: string[] = [];
+  for (const [page, count] of [
+    [1, 50],
+    [2, 50],
+    [3, 20],
+  ] as const) {
+    const hits = await catalog.search(search("Mistborn", { page, limit: 50 }));
+    assert.equal(hits.length, count, `page ${page}`);
+    found.push(...hits.map((h) => h.productId));
+  }
+  assert.deepEqual(
+    found,
+    Array.from({ length: 120 }, (_, i) => String(i + 1)),
+  );
+  // Pages too small to fill one are an error: a short page would say that
+  // there is nothing after it.
+  size = 5;
+  await assert.rejects(catalog.search(search("Elantris", { limit: 50 })), { code: "unavailable" });
 });
 
 test("a first page that is the whole answer has no later pages", async () => {

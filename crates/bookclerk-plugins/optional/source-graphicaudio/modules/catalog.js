@@ -27,8 +27,11 @@ const LONGER_FORM_WAIT_MS = 1_000;
 const GRID_PAGE_SIZE = 50;
 /** Most products per grid page a page is believed to have. */
 const MAX_GRID_PAGE_SIZE = 200;
-/** Most store pages one host page is read from. */
-const MAX_PAGES_PER_SEARCH = 4;
+/**
+ * Most store pages one host page is read from. The host asks for at most 50
+ * hits, which eight pages hold for any store page of eight products or more.
+ */
+const MAX_PAGES_PER_SEARCH = 8;
 /** How long a search page is kept, in milliseconds. */
 export const SEARCH_CACHE_MS = 5 * 60_000;
 /** Search pages kept at once; the oldest is dropped first. */
@@ -910,7 +913,8 @@ export class Catalog {
      * @param params - Query, page, limit and field.
      * @returns The hits.
      * @throws `rate_limited` when the store asks to slow down; `unavailable`
-     *   when it did not answer, so the host can say so.
+     *   when it did not answer, or its pages are too small to fill this one,
+     *   so the host can say so.
      */
     async search(params) {
         const words = searchWords(params.query);
@@ -931,7 +935,12 @@ export class Catalog {
         if (start >= end)
             return [];
         const from = Math.floor(start / size) + 1;
-        const to = Math.min(Math.ceil(end / size), from + MAX_PAGES_PER_SEARCH - 1);
+        const to = Math.ceil(end / size);
+        // The host reads a short page as the last one, so a page that would take
+        // too many requests to fill is an error, not a shorter answer.
+        if (to - from >= MAX_PAGES_PER_SEARCH) {
+            throw storeError(`catalog search pages hold too few products (${size})`);
+        }
         const pages = await Promise.all(Array.from({ length: to - from + 1 }, (_, i) => from + i).map(async (page) => {
             if (page === 1)
                 return { page, products: first.products };
