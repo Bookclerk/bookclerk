@@ -30,7 +30,7 @@ use uuid::Uuid;
 
 use super::library_model::{find_chunked_columns, find_chunked_paged};
 use super::library_stats::Keyed;
-use super::recording_tracks::WorkRecording;
+use super::recording_tracks::{Revision, WorkRecording};
 use super::work_join::JoinEvidence;
 use super::work_split::entity_merge_events;
 use super::{now_str, LibraryStore};
@@ -1162,10 +1162,12 @@ impl LibraryStore {
                     .iter()
                     .chain([&work])
                     .flat_map(|work| work.recordings)
-                    .map(|recording| recording.revised_at.as_str())
-                    .max()
-                    .unwrap_or_default();
-                let evidence = JoinEvidence::SeriesPlace { series_id, read_to };
+                    .map(|recording| recording.revised.clone())
+                    .fold(Revision::default(), Revision::latest);
+                let evidence = JoinEvidence::SeriesPlace {
+                    series_id,
+                    read_to: &read_to,
+                };
                 pass.hold().await?;
                 if self.join_works(kept.id, work.id, evidence).await? {
                     gone.insert(work.id.to_string());
@@ -1279,7 +1281,7 @@ mod tests {
                 listing_ids: Vec::new(),
                 title: Some("Journey".into()),
                 published_at: None,
-                revised_at: String::new(),
+                revised: Revision::default(),
             }]
         };
         let anywhere = BTreeSet::from([String::new()]);

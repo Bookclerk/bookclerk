@@ -60,9 +60,36 @@ pub struct WorkRecording {
     /// When its first edition came or comes out, as stored; `None` when any
     /// of them names no date, which reads as out.
     pub published_at: Option<String>,
-    /// When it, one of its editions or a listing of one last changed, as
-    /// stored.
-    pub revised_at: String,
+    /// When what it was read from last changed.
+    pub revised: Revision,
+}
+
+/// The latest change of the rows that recordings were read from, as stored,
+/// for telling later whether any changed since.
+///
+/// The three tables are read one after another, so each has a time of its
+/// own: a listing changed between two of the reads says nothing about an
+/// edition changed there too. Empty text for a table with no row.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Revision {
+    /// Of the recordings (`expressions.updated_at`).
+    pub expressions: String,
+    /// Of their editions (`editions.updated_at`).
+    pub editions: String,
+    /// Of the editions' listings (`store_listings.updated_at`).
+    pub listings: String,
+}
+
+impl Revision {
+    /// The later of both, table by table.
+    #[must_use]
+    pub fn latest(self, other: Self) -> Self {
+        Self {
+            expressions: self.expressions.max(other.expressions),
+            editions: self.editions.max(other.editions),
+            listings: self.listings.max(other.listings),
+        }
+    }
 }
 
 /// The columns [`LibraryStore::work_recordings`] reads of a listing.
@@ -188,14 +215,12 @@ impl LibraryStore {
             let mut own = editions_of.remove(&x.id).unwrap_or_default();
             own.sort_by(|a, b| a.id.cmp(&b.id));
             let dates: Option<Vec<String>> = own.iter().map(|e| e.published_at.clone()).collect();
-            let revised_at = own
-                .iter()
-                .map(|edition| &edition.updated_at)
-                .chain([&x.updated_at])
-                .chain(listed_at.get(&x.id))
-                .max()
-                .cloned()
-                .unwrap_or_default();
+            let edited = own.iter().map(|edition| &edition.updated_at).max();
+            let revised = Revision {
+                editions: edited.cloned().unwrap_or_default(),
+                listings: listed_at.remove(&x.id).unwrap_or_default(),
+                expressions: x.updated_at,
+            };
             let subtitle_of = |edition: &editions::Model| {
                 let own = edition.subtitle.clone();
                 own.filter(|text| !text.trim().is_empty())
@@ -219,7 +244,7 @@ impl LibraryStore {
                 listing_ids,
                 title,
                 published_at: dates.and_then(|dates| dates.into_iter().min()),
-                revised_at,
+                revised,
             });
         }
         Ok(out)

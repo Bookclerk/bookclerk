@@ -37,6 +37,7 @@ use bookclerk_resolve as resolve;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use uuid::Uuid;
 
+use super::recording_tracks::Revision;
 use super::taste_rows::{mark_time, taste_mark_of_work, taste_row_of_joined};
 use super::vectors::{VECTOR_KIND_NARRATIVE, VECTOR_KIND_WORK};
 use super::work_split::{edition_updated_when, entity_merge_events, EditionUpdated};
@@ -116,12 +117,12 @@ pub enum JoinEvidence<'a> {
     SeriesPlace {
         /// The series (`series.id`).
         series_id: &'a str,
-        /// The latest change of a recording, edition or listing of either
+        /// The latest change of a recording, edition and listing of either
         /// work when their titles were compared
-        /// ([`super::recording_tracks::WorkRecording::revised_at`]). A join
+        /// ([`super::recording_tracks::WorkRecording::revised`]). A join
         /// over anything changed since writes nothing: the titles may
         /// differ now.
-        read_to: &'a str,
+        read_to: &'a Revision,
     },
 }
 
@@ -165,7 +166,14 @@ impl<'a> JoinEvidence<'a> {
                 survivor,
             ],
             Self::SeriesPlace { series_id, read_to } => vec![
-                series_id, survivor, loser, survivor, loser, read_to, read_to, read_to,
+                series_id,
+                survivor,
+                loser,
+                survivor,
+                loser,
+                &read_to.expressions,
+                &read_to.editions,
+                &read_to.listings,
             ],
         }
     }

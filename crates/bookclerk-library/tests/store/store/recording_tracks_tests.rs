@@ -30,7 +30,7 @@ fn recording(track: RecordingTrack, held: bool, listings: &[&str]) -> WorkRecord
         listing_ids: listings.iter().map(|l| (*l).to_string()).collect(),
         title: None,
         published_at: None,
-        revised_at: String::new(),
+        revised: crate::Revision::default(),
     }
 }
 

@@ -8,12 +8,11 @@ use sea_orm::{
 
 use super::*;
 use crate::entities::{
-    contributors, domain_events, entity_merges, expressions, series, series_entries,
-    store_listings, works,
+    contributors, domain_events, entity_merges, expressions, series, series_entries, works,
 };
 use crate::store::work_join::JoinEvidence;
 use crate::test_support::{sqlite::memory, Profile};
-use crate::EntitiesJoined;
+use crate::{EntitiesJoined, Revision};
 
 /// A narrated book as `store` sells it.
 struct Sold {
@@ -646,35 +645,27 @@ async fn a_join_by_place_holds_only_for_what_was_read() {
             .unwrap()
             .unwrap()
             .id;
-        let join = |read_to| JoinEvidence::SeriesPlace {
-            series_id: &series_id,
-            read_to,
-        };
-        // Both copies were stored after what this comparison read.
-        assert!(
-            !store
-                .join_works(&found[0], &found[1], join("2020-01-01T00:00:00+00:00"))
-                .await
-                .unwrap(),
-            "{name}: a copy changed since"
-        );
-        // A listing can lend its edition the subtitle that was compared.
-        store_listings::Entity::update_many()
-            .col_expr(
-                store_listings::Column::UpdatedAt,
-                "2990-01-01T00:00:00+00:00".into(),
-            )
-            .filter(store_listings::Column::ProductId.eq("A2"))
-            .exec(store.db())
-            .await
-            .unwrap();
-        assert!(
-            !store
-                .join_works(&found[0], &found[1], join("2980-01-01T00:00:00+00:00"))
-                .await
-                .unwrap(),
-            "{name}: a listing changed since"
-        );
+        // Every row was stored after "then". A table read before one of its
+        // rows changed is seen, however late the others were read.
+        let [then, late] = ["2020-01-01T00:00:00+00:00", "2990-01-01T00:00:00+00:00"];
+        for (stale, times) in [
+            ("a recording", [then, late, late]),
+            ("an edition", [late, then, late]),
+            ("a listing", [late, late, then]),
+        ] {
+            let [expressions, editions, listings] = times.map(String::from);
+            let read_to = Revision {
+                expressions,
+                editions,
+                listings,
+            };
+            let evidence = JoinEvidence::SeriesPlace {
+                series_id: &series_id,
+                read_to: &read_to,
+            };
+            let joined = store.join_works(&found[0], &found[1], evidence);
+            assert!(!joined.await.unwrap(), "{name}: {stale} changed since");
+        }
         expressions::Entity::update_many()
             .col_expr(
                 expressions::Column::Language,
