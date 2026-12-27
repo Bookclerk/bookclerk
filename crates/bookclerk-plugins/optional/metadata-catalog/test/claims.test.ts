@@ -195,7 +195,15 @@ test("a listing without a public source, an id of the store's or a title is not 
       ["asin", "b0036i54i6"],
       ["asin", "B0036I54I6"],
     )?.map((id) => id.join(" ")),
-    ["asin B0036I54I6", "isbn 9781603935470", "librivox 12", "shop 7:b"],
+    ["asin B0036I54I6", "isbn 9781603935470", "shop 7:b"],
+    "LibriVox's numbers are its own plugin's to state",
+  );
+  assert.deepEqual(
+    stated({
+      sourcePackage: "bookclerk/bookclerk-plugin-source-librivox",
+      identifiers: [{ scheme: "sourceEdition", value: "librivox:12" }],
+    })?.ids,
+    [["librivox", "12"]],
   );
   const many = Array.from({ length: 9 }, (_, n): [string, string] => ["isbn", isbn(n)]);
   assert.equal(ids(...many)?.length, CLAIM_LIMITS.ids);

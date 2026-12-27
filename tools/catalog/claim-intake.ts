@@ -5,11 +5,13 @@
 // is published.
 
 import { claimSubject, statementJson, type EditionClaim } from "./edition-claim.ts";
-import { dayOf, marks, runs } from "./intake.ts";
+import { dayOf, marks, MAX_BOUND, runs } from "./intake.ts";
 
 /**
  * Most keys whose claims about one edition are kept. Two are enough to
- * publish a fact; more let the majority hold against a few that lie.
+ * publish a fact; more let the majority hold against a few that lie. A key
+ * registered on an earlier day takes the place of the youngest, so new keys
+ * cannot keep an edition from those with more weight.
  */
 export const MAX_SUBJECT_KEYS = 16;
 
@@ -23,7 +25,8 @@ export const MAX_KEY_CLAIMS = 50_000;
  * What the catalog answers to one claim:
  *
  * - `accepted`: the claim is recorded.
- * - `known`: enough other libraries have stated this edition.
+ * - `known`: enough libraries, none registered later, have stated this
+ *   edition.
  * - `later`: this key has as many claims, in all or about this edition, as
  *   the catalog keeps of one.
  */
@@ -37,10 +40,12 @@ interface ClaimRow {
   readonly key_id: string;
   /** The package it was read through. */
   readonly source: string;
-  /** The claim's JSON. */
-  readonly statement: string;
+  /** The claim's JSON; null for another key's, which is not read. */
+  readonly statement: string | null;
   /** The day it was last stated. */
   readonly stated_day: number;
+  /** The day the key registered; null when it is gone. */
+  readonly registered_day: number | null;
 }
 
 /**
@@ -62,7 +67,9 @@ export async function answerClaims(
   now: number,
 ): Promise<ClaimAnswer[]> {
   const today = dayOf(now);
-  const keys = new Map<string, Set<string>>();
+  // The day each key behind a subject registered; a key that is gone counts
+  // as the youngest.
+  const keys = new Map<string, Map<string, number>>();
   // This key's own rows, by subject and source.
   const own = new Map<string, Map<string, Pick<ClaimRow, "statement" | "stated_day">>>();
   const mine = (subject: string): Map<string, Pick<ClaimRow, "statement" | "stated_day">> => {
@@ -70,26 +77,31 @@ export async function answerClaims(
     if (sources === undefined) own.set(subject, (sources = new Map()));
     return sources;
   };
-  for (const run of runs([...new Set(claims.map(claimSubject))])) {
+  for (const run of runs([...new Set(claims.map(claimSubject))], MAX_BOUND - 1)) {
     const { results } = await db
       .prepare(
-        `SELECT subject, key_id, source, statement, stated_day FROM edition_claims
+        `SELECT subject, c.key_id AS key_id, source, stated_day, registered_day,
+                CASE WHEN c.key_id = ? THEN statement END AS statement
+           FROM edition_claims AS c LEFT JOIN contributor_keys AS k ON k.key_id = c.key_id
           WHERE subject IN (${marks(run.length)})`,
       )
-      .bind(...run)
+      .bind(keyId, ...run)
       .all<ClaimRow>();
     for (const row of results) {
-      const known = keys.get(row.subject);
-      if (known === undefined) keys.set(row.subject, new Set([row.key_id]));
-      else known.add(row.key_id);
+      const known = keys.get(row.subject) ?? new Map<string, number>();
+      keys.set(row.subject, known.set(row.key_id, row.registered_day ?? Infinity));
       if (row.key_id === keyId) mine(row.subject).set(row.source, row);
     }
   }
   const counted = await db
-    .prepare("SELECT COUNT(*) AS claims FROM edition_claims WHERE key_id = ?")
+    .prepare(
+      `SELECT (SELECT COUNT(*) FROM edition_claims WHERE key_id = ?1) AS claims,
+              (SELECT registered_day FROM contributor_keys WHERE key_id = ?1) AS registered`,
+    )
     .bind(keyId)
-    .first<{ claims: number }>();
+    .first<{ claims: number; registered: number | null }>();
   let held = counted?.claims ?? 0;
+  const registered = counted?.registered ?? Infinity;
 
   const writes: D1PreparedStatement[] = [];
   const answers = claims.map((claim): ClaimAnswer => {
@@ -98,11 +110,21 @@ export async function answerClaims(
     const statement = statementJson(claim);
     const before = sources.get(claim.source);
     if (before === undefined) {
-      const known = keys.get(subject) ?? new Set<string>();
-      if (!known.has(keyId) && known.size >= MAX_SUBJECT_KEYS) return "known";
+      const known = keys.get(subject) ?? new Map<string, number>();
+      const full = !known.has(keyId) && known.size >= MAX_SUBJECT_KEYS;
+      const [youngest] = full ? [...known].sort(([, a], [, b]) => (a < b ? 1 : -1)) : [];
+      if (youngest !== undefined && youngest[1] <= registered) return "known";
       if (held >= MAX_KEY_CLAIMS || sources.size >= MAX_KEY_SOURCES) return "later";
+      if (youngest !== undefined) {
+        known.delete(youngest[0]);
+        writes.push(
+          db
+            .prepare("DELETE FROM edition_claims WHERE subject = ? AND key_id = ?")
+            .bind(subject, youngest[0]),
+        );
+      }
       held++;
-      keys.set(subject, known.add(keyId));
+      keys.set(subject, known.set(keyId, registered));
     }
     const changed = before?.statement !== statement;
     if (changed || before.stated_day !== today) {

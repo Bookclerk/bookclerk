@@ -131,8 +131,14 @@ export const PRINT_LOOKUP_PATH = `${BASE_PATH}/v1/fingerprints/lookup`;
 /** Path of the match of a clip of audio against the published prints. */
 export const MATCH_PATH = `${BASE_PATH}/v1/fingerprints/match`;
 
-/** The cron in wrangler.toml that runs the folds of prints and claims, every hour. */
+/** The cron in wrangler.toml that runs the fingerprint fold, every hour. */
 export const FOLD_CRON = "17 * * * *";
+
+/**
+ * The cron in wrangler.toml that runs the fold of edition claims, every hour
+ * in an invocation of its own: either fold may use up what one is given.
+ */
+export const CLAIM_CRON = "47 * * * *";
 
 /**
  * The cron that merges layers of the published fingerprint set between
@@ -1269,17 +1275,18 @@ export default {
   // a start while a run is going, apart from giving a run whose ticks
   // stopped a new one.
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
-    // The hourly cron publishes what libraries agree on: vested edition
-    // claims, then vested fingerprints. It and the ten-minute cron merge the
-    // fingerprint set's layers. One that fails does not keep the others
-    // from running, and is reported once they have.
+    // Edition claims two libraries agree on are published by a cron of
+    // their own.
+    if (controller.cron === CLAIM_CRON) {
+      await runClaimFold(env, deployedDeps(env), crypto.randomUUID());
+      return;
+    }
+    // The hourly cron folds vested fingerprints into the published set,
+    // and it and the ten-minute cron merge that set's layers.
     if (controller.cron === FOLD_CRON || controller.cron === MERGE_CRON) {
       const deps = deployedDeps(env);
-      const failed: unknown[] = [];
-      const steps = controller.cron === FOLD_CRON ? [runClaimFold, runFold, runMerge] : [runMerge];
-      for (const step of steps)
-        await step(env, deps, crypto.randomUUID()).catch((err: unknown) => failed.push(err));
-      if (failed.length > 0) throw failed[0];
+      if (controller.cron === FOLD_CRON) await runFold(env, deps, crypto.randomUUID());
+      await runMerge(env, deps, crypto.randomUUID());
       return;
     }
     if (env.WIKIDATA_IMPORT === undefined) return;

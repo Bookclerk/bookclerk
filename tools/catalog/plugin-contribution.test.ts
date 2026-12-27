@@ -10,6 +10,7 @@ import { beforeEach, describe, it } from "vitest";
 
 import {
   CLAIM_LIMITS,
+  LABEL_SOURCES as LISTED_LABELS,
   claimListings,
   claimOf,
   type ClaimResult,
@@ -40,6 +41,7 @@ import {
   MAX_CLAIM_POSITION,
   MAX_CLAIM_SERIES,
   MAX_CLAIM_TITLE,
+  LABEL_SOURCES,
   MAX_CLAIMS,
   MAX_FACTS_JSON,
   parseClaimRequest,
@@ -195,6 +197,7 @@ describe("the catalog plugin's contributions", () => {
       claims: CLAIMS_PATH,
     });
     assert.equal(plugin.MAX_CLAIMS, MAX_CLAIMS);
+    assert.deepEqual(LISTED_LABELS, LABEL_SOURCES);
     assert.deepEqual(CLAIM_LIMITS, {
       ids: MAX_CLAIM_IDS,
       title: MAX_CLAIM_TITLE,
@@ -349,6 +352,7 @@ describe("the catalog plugin's contributions", () => {
       "0-593-13520-2",
       "b0036i54i6",
       "librivox:12",
+      "bookclerk/bookclerk-plugin-source-librivox",
       "goodreads:012",
       "librarything:5",
       "isbn:9780593135204",

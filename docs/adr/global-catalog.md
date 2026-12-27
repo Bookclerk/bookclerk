@@ -1156,14 +1156,19 @@ It signs the claims with the same key, headers and rate limit as its
   (`["librivox", "47"]`). OCLC, LCCN and Open Library numbers are refused,
   because no store gives them: a library can only have looked them up, and
   a catalog that took them back would confirm its own guesses. LibraryThing
-  numbers are refused because they name works.
+  numbers are refused because they name works. LibriVox numbers are taken
+  only from the plugin that reads LibriVox, because the facts join the
+  record of the catalog's own import; `source` is the sender's word, so this
+  stops mistakes, not lies. Every other label is open to every package.
 - `data` holds a title and any of the fields above and `subtitle`. A field
   the store does not give is absent. There is no price, description,
   cover, account or patron, and a field the catalog does not know is
   refused. Texts are composed (NFC) with their white space collapsed, so
   that two libraries can state the same.
 - The answer is `{"answers": [...]}`, one per claim: `accepted`, `known`
-  (16 other keys have stated the edition, which is enough), `later` (this
+  (16 other keys, none younger, have stated the edition, which is enough;
+  an older key replaces the youngest, so sixteen new keys cannot shut out
+  the rest), `later` (this
   key has 50,000 claims, or four stores' word about this edition) or
   `refused`. A claim that breaks a rule is refused by itself, and only a
   body malformed as a whole answers 400.
@@ -1185,12 +1190,13 @@ state is published. An edition is published once its title has vested. A fact
 stays published until two libraries say otherwise, and what one library alone
 said is in no file. Claims do not change the weight of a key yet.
 
-**The fold.** The hourly cron weighs the editions whose claims changed, under
-a lease of its own (`leases/claim-fold`). An edition whose leading identifier
+**The fold.** An hourly cron of its own, at 47 past, weighs the editions whose
+claims changed, under a lease of its own (`leases/claim-fold`). It reads at
+most 4 million characters of claims at once. An edition whose leading identifier
 Open Library already has keeps that id, and the facts join its record. Any
 other gets an id derived from its leading identifier: a LibriVox recording
 the one its import gives it, the rest one of their own (`claim:asin:…`). It is
-linked to a work when an edition with one of its identifiers *and* the same
+linked to a work when an edition with one of its identifiers _and_ the same
 title belongs to exactly one, so an ISBN printed on two books links nothing.
 An identifier the base has goes on leading to the base's edition.
 

@@ -50,6 +50,7 @@ const FRAGMENTS = [
   '"asin"',
   '"isbn"',
   '"libro"',
+  '"librivox"',
   '"title":"x",',
   '"minutes":1,',
   '"minutes":1.5,',
@@ -106,6 +107,11 @@ function checkClaim(claim: EditionClaim, label: string): void {
     assert.deepEqual(normalize(id.scheme, id.value), id, `${label}: ${id.value} is normalized`);
     assert.ok(!["oclc", "lccn", "olid", "librarything"].includes(id.scheme), `${label}: scheme`);
   }
+  assert.ok(
+    !names.some((n) => n.startsWith("librivox:")) ||
+      claim.source === "bookclerk/bookclerk-plugin-source-librivox",
+    `${label}: LibriVox's numbers are its plugin's`,
+  );
   const leading =
     names.find((n) => n.startsWith("asin:")) ??
     names.find((n) => n.startsWith("isbn:")) ??
@@ -199,7 +205,13 @@ describe("edition claim fuzz", () => {
     const accepted = seeds("edition_claim")
       .filter(([name, text]) => check(text, name) > 0)
       .map(([name]) => name);
-    assert.deepEqual(accepted, ["bare.json", "full.json", "mixed.json", "scoped_package.json"]);
+    assert.deepEqual(accepted, [
+      "bare.json",
+      "full.json",
+      "librivox.json",
+      "mixed.json",
+      "scoped_package.json",
+    ]);
     // A bad claim costs only itself.
     const mixed = parseClaimRequest(seed("edition_claim", "mixed.json"));
     assert.ok(mixed.ok);

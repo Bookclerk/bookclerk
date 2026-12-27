@@ -62,6 +62,13 @@ import {
 /** Subjects one page of the walk weighs. */
 export const CLAIM_PAGE = 80;
 
+/**
+ * Most characters of claims one page reads. An edition's claims are at most
+ * 16 keys' word about four stores of 8 KB each, so a page of the longest
+ * would not fit in memory.
+ */
+export const MAX_PAGE_TEXT = 4_000_000;
+
 /** Most pages one run weighs. */
 export const MAX_CLAIM_PAGES = 12;
 
@@ -542,6 +549,35 @@ async function editionId(subject: string): Promise<Uint8Array> {
 }
 
 /**
+ * Cuts a page to what can be read at once. The rest stays where it was
+ * read from, for the next page.
+ *
+ * @param db - The intake database.
+ * @param page - The editions.
+ * @returns Its first editions, at least one, whose claims come to
+ *   MAX_PAGE_TEXT characters at most.
+ */
+async function fitting<T extends Pick<Queued, "subject">>(
+  db: D1Database,
+  page: readonly T[],
+): Promise<readonly T[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT subject, SUM(LENGTH(statement)) AS size FROM edition_claims
+        WHERE subject IN (${marks(page.length)}) GROUP BY subject`,
+    )
+    .bind(...page.map(({ subject }) => subject))
+    .all<{ subject: string; size: number }>();
+  const sizes = new Map(results.map(({ subject, size }) => [subject, size]));
+  let total = 0;
+  const over = page.findIndex(({ subject }, i) => {
+    total += sizes.get(subject) ?? 0;
+    return i > 0 && total > MAX_PAGE_TEXT;
+  });
+  return over < 0 ? page : page.slice(0, over);
+}
+
+/**
  * Weighs one page of editions, publishes what changed into D1 and settles
  * their places in the queue.
  *
@@ -853,8 +889,9 @@ export async function foldClaims(deps: ClaimFoldDeps): Promise<ClaimFoldResult> 
       .bind(today, CLAIM_PAGE)
       .all<Queued>();
     if (results.length === 0) break;
-    published += await weighPage(deps, base, results);
-    weighed += results.length;
+    const page = await fitting(db, results);
+    published += await weighPage(deps, base, page);
+    weighed += page.length;
   }
   // What time is left goes to the editions placed in an older base.
   const { generation } = base;
@@ -864,12 +901,13 @@ export async function foldClaims(deps: ClaimFoldDeps): Promise<ClaimFoldResult> 
       .bind(generation, generation, CLAIM_PAGE)
       .all<Pick<Queued, "subject">>();
     if (results.length === 0) break;
+    const page = await fitting(db, results);
     published += await weighPage(
       deps,
       base,
-      results.map(({ subject }) => ({ subject, version: NOT_QUEUED, queued_day: 0, due_day: 0 })),
+      page.map(({ subject }) => ({ subject, version: NOT_QUEUED, queued_day: 0, due_day: 0 })),
     );
-    weighed += results.length;
+    weighed += page.length;
   }
   const files = await writeFiles(deps);
   return files === undefined

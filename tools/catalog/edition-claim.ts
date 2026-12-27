@@ -61,6 +61,16 @@ const MAX_ID_TEXT = 128;
 const SOURCE_PATTERN =
   /^(?:(?:bookclerk|cargo|pypi)\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}|npm\/(?:@[a-z0-9~-][a-z0-9._~-]{0,99}\/)?[a-z0-9~-][a-z0-9._~-]{0,99})$/;
 
+/**
+ * The packages whose word is taken on a label whose recordings the catalog
+ * imports by itself: facts filed under such an id join the import's own
+ * record, so another package that gives its ids that label by mistake must
+ * not reach it. Every other label is open.
+ */
+export const LABEL_SOURCES: ReadonlyMap<string, readonly string[]> = new Map([
+  ["librivox", ["bookclerk/bookclerk-plugin-source-librivox"]],
+]);
+
 /** A language tag: a two or three letter code and what narrows it, lowercase. */
 const LANGUAGE_PATTERN = /^[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,3}$/;
 
@@ -330,7 +340,8 @@ function readClaim(value: unknown): EditionClaim | ClaimFault {
   const { source } = fields;
   if (typeof source !== "string" || !SOURCE_PATTERN.test(source)) return "source";
   const ids = readIds(fields["ids"]);
-  if (ids === undefined) return "ids";
+  if (ids?.every(({ scheme }) => LABEL_SOURCES.get(scheme)?.includes(source) ?? true) !== true)
+    return "ids";
   const facts = readFacts(fields["data"]);
   return facts === undefined ? "data" : { source, ids, facts };
 }

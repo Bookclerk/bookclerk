@@ -29,7 +29,7 @@ export const MAX_KEY_PRINTS = 2;
 export const RAMP_DAYS = 30;
 
 /** Most values bound into one statement, under D1's limit of 100. */
-const MAX_BOUND = 90;
+export const MAX_BOUND = 90;
 
 /**
  * What the catalog answers to one offer:

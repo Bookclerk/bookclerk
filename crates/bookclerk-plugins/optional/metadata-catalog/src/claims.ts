@@ -131,6 +131,14 @@ const NO_LABEL: ReadonlySet<string> = new Set([
   "librarything",
 ]);
 
+/**
+ * The packages whose word the service takes on a label whose recordings it
+ * imports by itself (`LABEL_SOURCES` in `tools/catalog/edition-claim.ts`).
+ */
+export const LABEL_SOURCES: ReadonlyMap<string, readonly string[]> = new Map([
+  ["librivox", ["bookclerk/bookclerk-plugin-source-librivox"]],
+]);
+
 /** Key of the walk's place. */
 const WALK_KEY = "walk:listings";
 
@@ -213,10 +221,11 @@ function sourceId(raw: string): readonly [string, string] | undefined {
  * The identifiers an edition is stated under.
  *
  * @param listing - The listing.
+ * @param source - The package it was read through.
  * @returns `[scheme, value]` pairs, normalized, distinct and sorted, ASIN and
  *   ISBN first, at most the service's cap.
  */
-function idsOf(listing: StoredListing): (readonly [string, string])[] {
+function idsOf(listing: StoredListing, source: string): (readonly [string, string])[] {
   const ids = new Map<string, readonly [string, string]>();
   for (const { scheme, value } of listing.identifiers) {
     let id: readonly [string, string | undefined] | undefined;
@@ -224,6 +233,7 @@ function idsOf(listing: StoredListing): (readonly [string, string])[] {
     else if (scheme === "isbn") id = ["isbn", normalizeIsbn(value)];
     else if (scheme === "sourceEdition") id = sourceId(value);
     if (id?.[1] === undefined) continue;
+    if (LABEL_SOURCES.get(id[0])?.includes(source) === false) continue;
     const rank = ["asin", "isbn"].indexOf(id[0]);
     ids.set(`${rank < 0 ? 2 : rank}:${id.join(":")}`, [id[0], id[1]]);
   }
@@ -246,7 +256,7 @@ function idsOf(listing: StoredListing): (readonly [string, string])[] {
 export function claimOf(listing: StoredListing, language: LanguageReader): Claim | undefined {
   const { sourcePackage: source, lengthMinutes: minutes } = listing;
   if (source === undefined || !SOURCE.test(source)) return undefined;
-  const ids = idsOf(listing);
+  const ids = idsOf(listing, source);
   const title = line(listing.title, CLAIM_LIMITS.title);
   if (ids.length === 0 || title === undefined) return undefined;
   const subtitle = line(listing.subtitle, CLAIM_LIMITS.title);

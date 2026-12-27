@@ -19,6 +19,7 @@ import {
   CLAIM_PAGE,
   foldClaims,
   MAX_CLAIM_FILES,
+  MAX_PAGE_TEXT,
   readClaimManifest,
   weighClaims,
   type ClaimFoldResult,
@@ -385,6 +386,16 @@ describe("claim intake", () => {
     assert.deepEqual(await state("late", [claimOf()]), ["known"]);
     // A key that is already heard may still correct itself.
     assert.deepEqual(await state("key0", [claimOf({ minutes: 9 })]), ["accepted"]);
+    // One that registered before the youngest takes its place.
+    for (let i = 0; i < MAX_SUBJECT_KEYS; i++) await registerKey(db, `key${i}`, `key${i}`, NOW);
+    assert.deepEqual(await state("new1", [claimOf()]), ["known"], "as young as they are");
+    assert.deepEqual(await state("a", [claimOf(), claimOf({}, [ASIN], LIBRO)]), [
+      "accepted",
+      "accepted",
+    ]);
+    const heard = await rows("SELECT DISTINCT key_id FROM edition_claims");
+    assert.equal(heard.length, MAX_SUBJECT_KEYS);
+    assert.ok(heard.some((row) => row["key_id"] === "a"));
 
     const stores = Array.from({ length: MAX_KEY_SOURCES + 1 }, (_, i) =>
       claimOf({}, [OTHER_ISBN], `npm/store${i}`),
@@ -657,6 +668,20 @@ describe("claim fold", () => {
     const { records, index } = await readClaimManifest(bucket);
     assert.equal(records.length + index.length, MAX_CLAIM_FILES + left.length);
     assert.equal((await lookUp({ scheme: "libro", value: "77" })).length, 1);
+  });
+
+  it("reads no more claims at once than fit in memory", async () => {
+    const long = { narrators: Array.from({ length: 38 }, (_, i) => `${i}`.padEnd(200, "x")) };
+    const subject = (i: number): Identifier => ({ scheme: "libro", value: String(i) });
+    for (const key of ["a", "b", "c", "d"])
+      for (const store of [AUDIBLE, LIBRO])
+        await state(
+          key,
+          Array.from({ length: CLAIM_PAGE }, (_, i) => claimOf(long, [subject(i)], store)),
+        );
+    const sizes = await rows("SELECT SUM(LENGTH(statement)) AS size FROM edition_claims");
+    assert.ok(Number(sizes[0]?.["size"]) > MAX_PAGE_TEXT);
+    assert.equal((await fold()).published, CLAIM_PAGE);
   });
 
   it("lets no shard that changes every hour keep another waiting", async () => {

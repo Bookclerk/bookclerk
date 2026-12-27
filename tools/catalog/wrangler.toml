@@ -80,14 +80,14 @@ class_name = "OpenLibraryImport"
 # UTC on the 2nd of January, May and September. Nothing deploys this
 # Worker yet (see the top of this file).
 #
-# The second cron runs the folds of edition claims (claim-fold.ts) and of
-# fingerprints (fingerprint-fold.ts) every hour, at 17 past; worker.ts
-# tells the crons apart by their text. The folds do nothing until the
-# intake database is bound. The third merges the
+# The second cron runs the fold of fingerprints (fingerprint-fold.ts) every
+# hour, at 17 past, and the fourth the fold of edition claims (claim-fold.ts)
+# at 47 past; worker.ts tells the crons apart by their text. The folds do
+# nothing until the intake database is bound. The third merges the
 # layers the fold publishes (fingerprint-merge.ts), a few shards a run,
 # every ten minutes from 2 past; the fold's own run merges too.
 [triggers]
-crons = ["0 4 2 1,5,9 *", "17 * * * *", "2-52/10 * * * *"]
+crons = ["0 4 2 1,5,9 *", "17 * * * *", "2-52/10 * * * *", "47 * * * *"]
 
 [[containers]]
 class_name = "WikidataImport"

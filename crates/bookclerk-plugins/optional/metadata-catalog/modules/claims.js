@@ -45,6 +45,13 @@ const NO_LABEL = new Set([
     "catalog",
     "librarything",
 ]);
+/**
+ * The packages whose word the service takes on a label whose recordings it
+ * imports by itself (`LABEL_SOURCES` in `tools/catalog/edition-claim.ts`).
+ */
+export const LABEL_SOURCES = new Map([
+    ["librivox", ["bookclerk/bookclerk-plugin-source-librivox"]],
+]);
 /** Key of the walk's place. */
 const WALK_KEY = "walk:listings";
 /**
@@ -128,10 +135,11 @@ function sourceId(raw) {
  * The identifiers an edition is stated under.
  *
  * @param listing - The listing.
+ * @param source - The package it was read through.
  * @returns `[scheme, value]` pairs, normalized, distinct and sorted, ASIN and
  *   ISBN first, at most the service's cap.
  */
-function idsOf(listing) {
+function idsOf(listing, source) {
     const ids = new Map();
     for (const { scheme, value } of listing.identifiers) {
         let id;
@@ -142,6 +150,8 @@ function idsOf(listing) {
         else if (scheme === "sourceEdition")
             id = sourceId(value);
         if (id?.[1] === undefined)
+            continue;
+        if (LABEL_SOURCES.get(id[0])?.includes(source) === false)
             continue;
         const rank = ["asin", "isbn"].indexOf(id[0]);
         ids.set(`${rank < 0 ? 2 : rank}:${id.join(":")}`, [id[0], id[1]]);
@@ -165,7 +175,7 @@ export function claimOf(listing, language) {
     const { sourcePackage: source, lengthMinutes: minutes } = listing;
     if (source === undefined || !SOURCE.test(source))
         return undefined;
-    const ids = idsOf(listing);
+    const ids = idsOf(listing, source);
     const title = line(listing.title, CLAIM_LIMITS.title);
     if (ids.length === 0 || title === undefined)
         return undefined;
