@@ -960,12 +960,17 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   bytes again. A file whose footer places a column chunk at a negative
   offset or past its end is refused before any page is read (the
   `parquet` reader would panic on it; regression input
-  `regression_negative_column_offset.bin`). When the Parquet crate's own
+  `regression_negative_column_offset.bin`). So is one whose page headers
+  do not fit together, such as page encodings or level sizes the store
+  never writes (regression input `regression_page_encoding.bin`). When the
+  Parquet crate's own
   page reader can walk its pages, they must decompress to no more than the
   page check counted (a file that reader cannot walk skips this
   comparison). A page
   check held one byte short of the file's largest row group must refuse
-  it, no accepted row group may declare more than the fixed 32 MiB, and a
+  it, no accepted row group may declare more than the fixed 32 MiB, the
+  rows read may not outnumber the rows its pages declare or the most one
+  file may hold, and a
   read with half the budget its rows take must be refused or stay within
   it. The shared oracle is
   `fuzz/oracles/observability_store_file.rs`, replayed from
@@ -3110,21 +3115,27 @@ The tests and corpora live in `tools/catalog/` (see the
     the same alignments.
 - **Fingerprint manifests** (`parseFingerprintManifest` in
   `fingerprint-files.ts`). It reads `fingerprints/manifest.json`, which the
-  fold writes and the fold, the lookup and the match read back from the
-  bucket.
+  fold and the merge write and both, the lookup and the match read back
+  from the bucket.
   - Test and corpus: `fingerprint-manifest.fuzz.test.ts`,
     `corpus/fingerprint_manifest/`.
   - Oracle: an independent validator (version 1, at most 16 layers with
     distinct names of lowercase letters, digits and dashes, a sequence no
     less than the layer count, whole sizes and row counts in range, and one
-    shard size per value of the layer's 1 to 12 shard bits) accepts exactly
-    the same documents and yields the same sequence and layers, and
+    shard size per value of the layer's 1 to 12 shard bits; at most 4
+    merges, each over 2 to 8 published layers that are not marked `apart`
+    and that no other merge names,
+    with no more shard sizes than its bits allow; at most 16 retired
+    layers; no name used twice) accepts exactly
+    the same documents and yields the same sequence, layers, merges and
+    retired layers, and
     `fingerprintManifestBytes` spells an accepted manifest so that it reads
     back the same.
-- **Published fingerprint files** (`readPrintPrefix`, `readPrintRow` and
-  `readPostings` in `fingerprint-files.ts`). They read a layer's prints
-  file and its postings files, Parquet files the fold wrote, back from the
-  bucket for every lookup and match.
+- **Published fingerprint files** (`readPrintPrefix`, `readPrintRow`,
+  `readPostings`, `readPrintsFile` and `readPostingsFile` in
+  `fingerprint-files.ts`). They read a layer's prints file and its
+  postings files, Parquet files the fold or the merge wrote, back from the
+  bucket for every lookup and match and, whole, for a merge.
   - Test and corpus: `fingerprint-layer-files.fuzz.test.ts`,
     `corpus/fingerprint_files/` (hex; two small files from the Worker's own
     writers).
@@ -3133,7 +3144,20 @@ The tests and corpora live in `tools/catalog/` (see the
     or added, a reader may refuse the file by throwing, and whatever it
     returns is still usable: digests of 32 bytes under the prefix asked
     for, counts and positions in range, lists of subject strings, no more
-    postings than the limit and no more row groups than the budget.
+    postings than the limit and no more row groups than the budget. The
+    whole-file readers return only what a merge can write again: prints
+    with rising digests and 1 to 256 subjects, and postings whose hashes
+    do not fall and stay inside the shard, of prints the layer has.
+- **Snappy pages** (`snappyDecode` in `snappy.ts`). It unpacks each page
+  of a published fingerprint file. The Parquet library's own decoder
+  trusts the lengths in a stream, and a damaged one keeps it looping for
+  seconds, so the fingerprint readers use this one, whose work is bounded
+  by the page's two sizes.
+  - Test and corpus: `snappy.fuzz.test.ts`, `corpus/snappy/` (plain files
+    the test compresses with the Parquet writer's compressor).
+  - Oracle: the seeds decode to their plain bytes. A damaged stream is
+    refused with `SnappyError` or decodes to exactly what the library's
+    decoder gives for it, at the length asked for.
 - **Clips to match** (`parseClip` in `prints.ts`). It reads the bytes of
   the clip a match request sends.
   - Test and corpus: `clips.fuzz.test.ts`, `corpus/clips/` (hex).
