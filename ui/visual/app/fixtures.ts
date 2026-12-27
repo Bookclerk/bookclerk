@@ -871,6 +871,11 @@ function hintsFor(title: string) {
     const [best] = SIGN_OF_FOUR.purchase_hints;
     return { hints: [best], best, incomplete: false };
   }
+  const translation = TRANSLATIONS.find((card) => card.title === title);
+  if (translation) {
+    const hints = translation.purchase_hints;
+    return { hints, best: hints[0]!, incomplete: false };
+  }
   if (!t) return { hints: [], best: null, incomplete: false };
   const hint = {
     source: t.store,
