@@ -8,15 +8,15 @@ use std::net::TcpListener;
 use std::process::{Command, Output};
 
 /// Runs the command against a collector that gives `status` and `body` to
-/// every request. Returns what the command printed and how many reports came.
-fn upload(status: &str, body: &str) -> (Output, usize) {
+/// every request. Returns what the command printed and the requests it sent.
+fn upload(status: &str, body: &str) -> (Output, Vec<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let answer = format!(
         "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    // Ends with the test process; it counts each request it read.
+    // Ends with the test process; it passes on each request it read.
     let (seen, requests) = std::sync::mpsc::channel();
     let _collector = bookclerk_config::task::thread(move || {
         for stream in listener.incoming() {
@@ -30,8 +30,13 @@ fn upload(status: &str, body: &str) -> (Output, usize) {
                     break;
                 }
             }
-            // Counted before the answer lets the command end.
-            if seen.send(()).is_err() {
+            // A connection that sends nothing is no report.
+            if request.is_empty() {
+                continue;
+            }
+            // Passed on before the answer lets the command end.
+            let request = String::from_utf8_lossy(&request).into_owned();
+            if seen.send(request).is_err() {
                 break;
             }
             stream.write_all(answer.as_bytes()).unwrap();
@@ -54,7 +59,7 @@ fn upload(status: &str, body: &str) -> (Output, usize) {
         .args(["--format", "json", "diagnostics", "upload"])
         .output()
         .unwrap();
-    (output, requests.try_iter().count())
+    (output, requests.try_iter().collect())
 }
 
 /// Whether `request` holds its headers and the whole body they announce.
@@ -78,7 +83,7 @@ fn an_accepted_report_prints_its_id() {
         &format!(r#"{{"ok":true,"report_id":"{id}","received_at_unix_ms":1}}"#),
     );
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(reports, 1);
+    assert_eq!(reports.len(), 1, "{reports:#?}\n{output:?}");
     let printed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(printed["uploaded"], true);
     assert_eq!(printed["report_id"], id);
@@ -92,5 +97,5 @@ fn a_refused_report_fails_the_command() {
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("refused the report (HTTP 429)"), "{error}");
     // The failure itself is not sent as another report.
-    assert_eq!(reports, 1);
+    assert_eq!(reports.len(), 1, "{reports:#?}\n{output:?}");
 }
