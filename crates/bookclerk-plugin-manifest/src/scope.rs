@@ -45,6 +45,8 @@ pub enum ScopeArea {
     LibraryDownloads,
     /// `library.holdings`: who has a book.
     LibraryHoldings,
+    /// `library.fingerprints`: what the stored audio sounds like.
+    LibraryFingerprints,
     /// `activity.wishlist`: wishes.
     ActivityWishlist,
     /// `activity.follows`: followed series, authors and narrators.
@@ -165,9 +167,11 @@ impl ScopeArea {
         match self {
             // The names are what `patrons:read` is about, and a shelf is always
             // one patron's.
-            Self::LibraryBooks | Self::DiscoverSearch | Self::DiscoverShelves | Self::Patrons => {
-                false
-            }
+            Self::LibraryBooks
+            | Self::LibraryFingerprints
+            | Self::DiscoverSearch
+            | Self::DiscoverShelves
+            | Self::Patrons => false,
             Self::LibraryDownloads
             | Self::LibraryHoldings
             | Self::ActivityWishlist
@@ -192,6 +196,7 @@ impl ScopeArea {
             Self::LibraryBooks
             | Self::LibraryDownloads
             | Self::LibraryHoldings
+            | Self::LibraryFingerprints
             | Self::DiscoverSearch
             | Self::DiscoverShelves
             | Self::Patrons
@@ -252,6 +257,7 @@ impl ScopeArea {
             Self::Plugins { from: Some(_), .. }
             | Self::LibraryBooks
             | Self::LibraryHoldings
+            | Self::LibraryFingerprints
             | Self::DiscoverSearch
             | Self::DiscoverShelves => false,
         }
@@ -265,6 +271,7 @@ impl ScopeArea {
             Self::LibraryBooks => "library.books".into(),
             Self::LibraryDownloads => "library.downloads".into(),
             Self::LibraryHoldings => "library.holdings".into(),
+            Self::LibraryFingerprints => "library.fingerprints".into(),
             Self::ActivityWishlist => "activity.wishlist".into(),
             Self::ActivityFollows => "activity.follows".into(),
             Self::ActivityProgress => "activity.progress".into(),
@@ -284,6 +291,7 @@ impl ScopeArea {
             Self::LibraryBooks
             | Self::LibraryDownloads
             | Self::LibraryHoldings
+            | Self::LibraryFingerprints
             | Self::ActivityWishlist
             | Self::ActivityFollows
             | Self::ActivityProgress
@@ -307,6 +315,7 @@ impl ScopeArea {
             "library.books" => Self::LibraryBooks,
             "library.downloads" => Self::LibraryDownloads,
             "library.holdings" => Self::LibraryHoldings,
+            "library.fingerprints" => Self::LibraryFingerprints,
             "activity.wishlist" => Self::ActivityWishlist,
             "activity.follows" => Self::ActivityFollows,
             "activity.progress" => Self::ActivityProgress,
@@ -470,6 +479,7 @@ impl Scope {
                     format!("See who each `{event}` event is about")
                 }
                 ScopeArea::LibraryBooks
+                | ScopeArea::LibraryFingerprints
                 | ScopeArea::ActivityWishlist
                 | ScopeArea::ActivityFollows
                 | ScopeArea::ActivityProgress
@@ -489,6 +499,11 @@ impl Scope {
             }
             (ScopeArea::LibraryDownloads, ScopeAccess::Write) => {
                 "Ask for downloads of books that accounts here hold".into()
+            }
+            (ScopeArea::LibraryFingerprints, _) => {
+                "Read audio fingerprints of the books stored here, which say what a \
+                 recording sounds like but cannot be played"
+                    .into()
             }
             (ScopeArea::LibraryHoldings, _) => {
                 "Know which books are bought or shared, and when one is lost".into()
@@ -851,6 +866,7 @@ mod tests {
             "library.downloads.identity:read",
             "library.downloads:write",
             "library.holdings:read",
+            "library.fingerprints:read",
             "discover.search:read",
             "discover.shelves:read",
             "activity.wishlist.identity:read",
@@ -887,6 +903,8 @@ mod tests {
             "library.books.identity:read",
             "library.books:write",
             "library.holdings:write",
+            "library.fingerprints:write",
+            "library.fingerprints.identity:read",
             "library.downloads.identity:write",
             "discover:read",
             "discover.search:write",

@@ -775,6 +775,10 @@ frozen `ScheduledController` (`cron`, `scheduled_time`, `fire_id`,
   handler makes after that is refused. A native guest holds its bindings
   for the whole session and must stop on its own.
 
+- **Beside other calls.** A fire runs beside the plugin's other calls, so
+  a fire that works for minutes does not hold up a lookup or an event.
+  Expect both to be running at once.
+
 - **Schedules.** Each entry has five fields (minute, hour, day of month,
   month, day of week) and is read in UTC. Fields take `*`, values, ranges,
   lists and `/step`; months and weekdays also take `JAN`–`DEC` and
@@ -3248,6 +3252,7 @@ if (book) {
 | `books` | `search`, `get`, `names` | |
 | `downloads` | `list` | `request` |
 | `holdings` | `list` | |
+| `fingerprints` | `list`, `get` | |
 
 As with [`env.ACTIVITY`](#what-patrons-do-envactivity), a part is missing
 when no access to it was approved, books are named by one id, and an event
@@ -3282,6 +3287,19 @@ branches and patrons have, and whether each can still be downloaded. Entries
 carry `patronId` only when the row's `identity` was approved, and without it
 a `patronId` filter is `forbidden`.
 
+**Fingerprints.** `fingerprints.list` walks the stored copies whose every
+audio file has a current [fingerprint](../server/media.md#audio-fingerprints).
+A copy names its edition with the edition's own identifiers, the `store` it
+was downloaded from (absent for an upload), and its `files` in playing
+order, each with an `algorithm`, a `digest`, a number of `hashes` and a
+`durationMs`. It names no account, patron or path. A page can hold fewer
+copies than asked for while `cursor` says more follow.
+`fingerprints.get({ digest, offset })` reads one fingerprint's bytes, at
+most 128 KiB (`MAX_FINGERPRINT_READ_BYTES`) at a time, with the `size` of
+the whole: a byte with the algorithm's number, then every 32-bit hash,
+big-endian. Together they hash to `digest`. One the library no longer
+stores is `not_found`.
+
 **Limits.** Pages hold at most 200 entries (the default), and a plugin can
 make 120 calls a minute on each computer, over all its sessions, then
 `rate_limited`. Finding books by words, asking
@@ -3291,7 +3309,8 @@ answer `unavailable` when it is not there yet.
 Python has the same parts with snake-case names
 (`env.LIBRARY.books.search("tide clock", for_patron=...)`). Native guests
 receive the `Library` capability as `Bindings.library`, with `search`,
-`get`, `names`, `downloads`, `request_download` and `holdings`.
+`get`, `names`, `downloads`, `request_download`, `holdings`, `fingerprints`
+and `fingerprint`.
 
 ### Stores and recommendations (`env.DISCOVER`)
 

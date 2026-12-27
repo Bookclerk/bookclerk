@@ -2464,6 +2464,7 @@ dependencies = [
  "bookclerk-control-plane",
  "bookclerk-db-exec",
  "bookclerk-db-testkit-store",
+ "bookclerk-fingerprint",
  "bookclerk-integrations",
  "bookclerk-library",
  "bookclerk-media",

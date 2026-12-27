@@ -1,6 +1,7 @@
 # ADR: Bindings for what the library and the stores hold
 
-- **Status:** Accepted (2026-12-23)
+- **Status:** Accepted (2026-12-23). `env.LIBRARY` later gained
+  `fingerprints` ([Contributing audio fingerprints](fingerprint-contribution.md))
 - **Date:** 2026-12-23
 - **Related:** [Plugin activity bindings](plugin-activity-bindings.md),
   [Plugin consent scopes](plugin-consent-scopes.md),

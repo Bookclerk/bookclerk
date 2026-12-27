@@ -240,8 +240,9 @@ pub use schema_walk::{plan_schema_walk, plan_schema_walk_from_state, SchemaWalk}
 pub use scope::{RefreshKeeping, SourceScope};
 pub use secrets::{
     b64_string_to_bytes, build_sealed_record, bytes_to_b64_string, delete_secret,
-    delete_secrets_for_account, get_secret, list_secrets, secret_account_type, secret_kind,
-    unseal_secret, upsert_secret, EncryptedSecretRecord, SecretStore, FORMAT_SEALED_V2,
+    delete_secrets_for_account, delete_secrets_for_instance, get_secret, insert_secret_if_absent,
+    list_secrets, secret_account_type, secret_kind, unseal_secret, upsert_secret,
+    EncryptedSecretRecord, SecretStore, FORMAT_SEALED_V2,
 };
 pub use session_client::{classify_session_client, SessionClientInfo};
 pub use sql_plan::{
@@ -382,6 +383,7 @@ pub use store::{
     },
     player_catalog::{PlayerCatalogTotals, PlayerFacet, PlayerItem},
     plugin_databases::PluginDatabaseRecord,
+    plugin_fingerprints::PrintSegments,
     plugin_kv::{KvEntry, KvListPage, KvPutOutcome, KvWriteSpec, KV_LIST_DEFAULT_LIMIT},
     plugin_library::book_summary,
     retention::{

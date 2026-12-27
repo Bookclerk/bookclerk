@@ -12,19 +12,23 @@ use super::from_capnp;
 use crate::generated::{
     read_book_lookup, read_book_page_reply, read_book_search, read_download_ask,
     read_download_ask_reply, read_download_page_reply, read_download_query,
-    read_holding_page_reply, read_holding_query, read_library_book_reply, read_name_page_reply,
-    read_name_query, read_shelf_list_reply, read_shelf_query, read_store_book_page_reply,
-    read_store_search, write_book_lookup, write_book_page_reply, write_book_search,
-    write_download_ask, write_download_ask_reply, write_download_page_reply, write_download_query,
-    write_holding_page_reply, write_holding_query, write_library_book_reply, write_name_page_reply,
-    write_name_query, write_shelf_list_reply, write_shelf_query, write_store_book_page_reply,
-    write_store_search, BookLookup, BookPage, BookSearch, DownloadAsk, DownloadAsked, DownloadPage,
-    DownloadQuery, HoldingPage, HoldingQuery, LibraryBook, NamePage, NameQuery, ShelfList,
-    ShelfQuery, StoreBookPage, StoreSearch,
+    read_fingerprint_bytes_reply, read_fingerprint_page_reply, read_fingerprint_query,
+    read_fingerprint_read, read_holding_page_reply, read_holding_query, read_library_book_reply,
+    read_name_page_reply, read_name_query, read_shelf_list_reply, read_shelf_query,
+    read_store_book_page_reply, read_store_search, write_book_lookup, write_book_page_reply,
+    write_book_search, write_download_ask, write_download_ask_reply, write_download_page_reply,
+    write_download_query, write_fingerprint_bytes_reply, write_fingerprint_page_reply,
+    write_fingerprint_query, write_fingerprint_read, write_holding_page_reply, write_holding_query,
+    write_library_book_reply, write_name_page_reply, write_name_query, write_shelf_list_reply,
+    write_shelf_query, write_store_book_page_reply, write_store_search, BookLookup, BookPage,
+    BookSearch, DownloadAsk, DownloadAsked, DownloadPage, DownloadQuery, FingerprintBytes,
+    FingerprintPage, FingerprintQuery, FingerprintRead, HoldingPage, HoldingQuery, LibraryBook,
+    NamePage, NameQuery, ShelfList, ShelfQuery, StoreBookPage, StoreSearch,
 };
 use crate::library::{
     check_book_lookup, check_book_page, check_book_search, check_download_ask, check_download_page,
-    check_download_query, check_holding_page, check_holding_query, check_name_page,
+    check_download_query, check_fingerprint_bytes, check_fingerprint_page, check_fingerprint_query,
+    check_fingerprint_read, check_holding_page, check_holding_query, check_name_page,
     check_name_query, check_shelf_patron, check_shelf_query, check_store_book_page,
     check_store_search,
 };
@@ -155,6 +159,46 @@ impl library_capnp::Server for LibraryServer {
             })
         )
     }
+
+    async fn fingerprints(
+        self: Rc<Self>,
+        params: library_capnp::FingerprintsParams,
+        mut results: library_capnp::FingerprintsResults,
+    ) -> capnp::Result<()> {
+        serve!(
+            params,
+            results,
+            read_fingerprint_query,
+            write_fingerprint_page_reply,
+            check_fingerprint_query,
+            |ask, checked| self.inner.fingerprints(ask.clone()).await.and_then(|page| {
+                check_fingerprint_page(&page, checked.limit)?;
+                Ok(page)
+            })
+        )
+    }
+
+    async fn fingerprint(
+        self: Rc<Self>,
+        params: library_capnp::FingerprintParams,
+        mut results: library_capnp::FingerprintResults,
+    ) -> capnp::Result<()> {
+        serve!(
+            params,
+            results,
+            read_fingerprint_read,
+            write_fingerprint_bytes_reply,
+            check_fingerprint_read,
+            |ask, ()| self
+                .inner
+                .fingerprint(ask.clone())
+                .await
+                .and_then(|answer| {
+                    check_fingerprint_bytes(&answer, ask.offset)?;
+                    Ok(answer)
+                })
+        )
+    }
 }
 
 /// Runs one client call: checks `$params`, sends them as the request's
@@ -249,6 +293,28 @@ impl Library for LibraryClient {
             check_holding_query,
             write_holding_query,
             read_holding_page_reply
+        )
+    }
+
+    async fn fingerprints(&self, params: FingerprintQuery) -> Result<FingerprintPage> {
+        call!(
+            self.client,
+            fingerprints_request,
+            params,
+            check_fingerprint_query,
+            write_fingerprint_query,
+            read_fingerprint_page_reply
+        )
+    }
+
+    async fn fingerprint(&self, params: FingerprintRead) -> Result<FingerprintBytes> {
+        call!(
+            self.client,
+            fingerprint_request,
+            params,
+            check_fingerprint_read,
+            write_fingerprint_read,
+            read_fingerprint_bytes_reply
         )
     }
 }

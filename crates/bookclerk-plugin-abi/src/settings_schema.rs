@@ -31,6 +31,11 @@ pub const MAX_TABLE_COLUMNS: usize = 16;
 /// Maximum rows one [`SettingKind::Table`] value may hold.
 pub const MAX_TABLE_ROWS: usize = 64;
 
+/// Random bytes in a secret the library makes ([`SettingSpec::generated`]):
+/// as many as an Ed25519 or HMAC-SHA-256 key takes. The plugin gets them as
+/// 43 characters of base64url without padding.
+pub const GENERATED_SECRET_BYTES: usize = 32;
+
 /// Value type of one setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -169,6 +174,13 @@ pub struct SettingSpec {
     /// with `network`; 1-65535.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_port: Option<u16>,
+    /// Whether the library makes the value itself: [`GENERATED_SECRET_BYTES`]
+    /// random bytes in base64url, sealed before the plugin first gets them
+    /// and the same from then on. Nobody can set or read it; clearing it
+    /// makes a new one. Only a top-level [`SettingKind::Secret`] entry that
+    /// is not [`Self::required`] may declare it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub generated: bool,
 }
 
 impl SettingSpec {
@@ -375,6 +387,11 @@ impl SettingSpec {
                      `default_port`"
                 ));
             }
+            if column.generated {
+                return Err(format!(
+                    "table setting `{key}` column `{name}` may not be `generated`"
+                ));
+            }
             column
                 .validate_values()
                 .map_err(|err| format!("table setting `{key}`: {err}"))?;
@@ -406,6 +423,30 @@ impl SettingSpec {
             (Some(_), Some(0)) => Err(format!("setting `{key}` `default_port` must be 1-65535")),
             (Some(_), _) => Ok(()),
         }
+    }
+
+    /// Validates `generated`: only on a secret, which cannot be `required`
+    /// too, because it is never missing.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message describing the first failed rule.
+    fn validate_generated(&self) -> Result<(), String> {
+        let key = &self.key;
+        if !self.generated {
+            return Ok(());
+        }
+        if !self.is_secret() {
+            return Err(format!(
+                "setting `{key}` declares `generated` but is not a secret"
+            ));
+        }
+        if self.required {
+            return Err(format!(
+                "setting `{key}` is `generated`, so it may not be `required`"
+            ));
+        }
+        Ok(())
     }
 
     /// Validates the `values` list: present and well formed for an enum,
@@ -502,6 +543,7 @@ impl SettingsSchema {
             spec.validate_values()?;
             spec.validate_columns()?;
             spec.validate_network()?;
+            spec.validate_generated()?;
             if spec.kind == SettingKind::Account {
                 if let Some(first) = first_picker {
                     return Err(format!(
@@ -614,17 +656,28 @@ impl SettingsSchema {
         }
     }
 
-    /// Checks one secret ref key against the schema.
+    /// Checks one secret ref key against the schema: a secret somebody sets.
     ///
     /// # Errors
     ///
-    /// Returns a message when `key` is not a declared secret.
+    /// Returns a message when `key` is not a declared secret, or is one the
+    /// library makes itself.
     pub fn check_secret_key(&self, key: &str) -> Result<(), String> {
         match self.get(key) {
+            Some(spec) if spec.is_secret() && spec.generated => Err(format!(
+                "secret `{key}` is made by the library and cannot be set"
+            )),
             Some(spec) if spec.is_secret() => Ok(()),
             Some(_) => Err(format!("setting `{key}` is not a secret")),
             None => Err(format!("secret `{key}` is not declared by the plugin")),
         }
+    }
+
+    /// Keys of the secrets the library makes itself.
+    pub fn generated_secret_keys(&self) -> impl Iterator<Item = &str> {
+        self.secret_entries()
+            .filter(|spec| spec.generated)
+            .map(|spec| spec.key.as_str())
     }
 
     /// Keys of `secret` entries marked `required`.
@@ -708,7 +761,44 @@ mod tests {
             columns: Vec::new(),
             network: None,
             default_port: None,
+            generated: false,
         }
+    }
+
+    #[test]
+    fn only_a_secret_nobody_sets_is_generated() {
+        let check = |spec: SettingSpec| SettingsSchema::new(vec![spec]).validate(true, true);
+        let key = SettingSpec {
+            generated: true,
+            ..spec("signing_key", SettingKind::Secret)
+        };
+        assert_eq!(check(key.clone()), Ok(()));
+        for refused in [
+            SettingSpec {
+                required: true,
+                ..key.clone()
+            },
+            SettingSpec {
+                kind: SettingKind::String,
+                ..key.clone()
+            },
+            SettingSpec {
+                columns: vec![SettingSpec {
+                    generated: true,
+                    ..spec("host", SettingKind::String)
+                }],
+                ..spec("servers", SettingKind::Table)
+            },
+        ] {
+            assert!(check(refused.clone()).is_err(), "{refused:?}");
+        }
+        let schema = SettingsSchema::new(vec![key, spec("token", SettingKind::Secret)]);
+        assert_eq!(
+            schema.generated_secret_keys().collect::<Vec<_>>(),
+            ["signing_key"]
+        );
+        assert!(schema.check_secret_key("token").is_ok());
+        assert!(schema.check_secret_key("signing_key").is_err());
     }
 
     fn enum_spec(key: &str, ids: &[&str], default: Option<&str>) -> SettingSpec {

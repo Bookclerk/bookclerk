@@ -8270,6 +8270,7 @@ test_visible_mod! {
     mod pacing;
     mod patron_activity;
     mod patron_activity_lists;
+    mod plugin_fingerprints;
     mod plugin_library;
     mod patron_links;
     mod patron_places;

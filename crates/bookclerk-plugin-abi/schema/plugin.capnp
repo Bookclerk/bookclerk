@@ -237,6 +237,11 @@ const discoverCallsPerMinute :UInt32 = 20;
 const maxStoreBookPage :UInt32 = 48;
 # Longest `BookSearch.query` or `StoreSearch.query`, in UTF-8 bytes.
 const maxSearchTextBytes :UInt32 = 256;
+# Most audio files in one `FingerprintedCopy`. A copy in more files is left
+# out of the listing.
+const maxFingerprintFiles :UInt32 = 2000;
+# Most bytes one `Library.fingerprint` call answers.
+const maxFingerprintReadBytes :UInt32 = 131072;
 # Most data points one invocation may write across all its
 # `MetricsDataset` bindings; later writes answer `limit_exceeded`.
 const maxDataPointsPerInvocation :UInt32 = 250;
@@ -2546,10 +2551,10 @@ interface Patrons {
 }
 
 # `LIBRARY` binding: looks up the books the library knows, how far their
-# downloads are and who has them, and asks for a download. Each part belongs to
-# one consent scope (`library.books`, `library.downloads`,
-# `library.holdings`); a call whose scope the operator did not approve answers
-# `forbidden`.
+# downloads are, who has them and what their stored audio sounds like, and asks
+# for a download. Each part belongs to one consent scope (`library.books`,
+# `library.downloads`, `library.holdings`, `library.fingerprints`); a call whose
+# scope the operator did not approve answers `forbidden`.
 interface Library {
   # Find books by words, or walk all of them. Needs `library.books:read`.
   search @0 (
@@ -2578,6 +2583,16 @@ interface Library {
   holdings @5 (
       params :HoldingQuery  # Filters and page.
   ) -> (result :HoldingPageReply);
+  # The audio fingerprints of the copies the library stores, copy by copy.
+  # Needs `library.fingerprints:read`.
+  fingerprints @6 (
+      params :FingerprintQuery  # The page.
+  ) -> (result :FingerprintPageReply);
+  # One fingerprint's bytes, a stretch at a time. Needs
+  # `library.fingerprints:read`.
+  fingerprint @7 (
+      params :FingerprintRead  # Which one, and from where.
+  ) -> (result :FingerprintBytesReply);
 }
 
 # `DISCOVER` binding: books in the stores the library is connected to, and
@@ -7782,6 +7797,93 @@ struct HoldingPageReply {
   union {
     # One page.
     ok @0 :HoldingPage;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Library.fingerprints`.
+struct FingerprintQuery {
+  # The page's cursor of the call before; absent starts over.
+  cursor @0 :Text $optional;
+  # Most copies to return, at most `maxActivityPage`; 0 means that many. A
+  # page can hold fewer while more follow.
+  limit @1 :UInt32 $optional;
+}
+
+# The fingerprint of one audio file: what it sounds like, not its bytes. Two
+# files of the same recording have nearly the same one.
+struct AudioFingerprint {
+  # How it was made (`chromaprint-1`); fingerprints of different algorithms
+  # cannot be compared.
+  algorithm @0 :Text;
+  # Lowercase hex SHA-256 of its bytes, which names it.
+  digest @1 :Text;
+  # Number of 32-bit hashes in it.
+  hashes @2 :UInt32;
+  # Length of the audio it covers.
+  durationMs @3 :UInt64;
+}
+
+# One stored copy of an edition's audio, every file of which has a
+# fingerprint.
+struct FingerprintedCopy {
+  # The book; absent only while the edition moves between works.
+  workId @0 :Text $optional;
+  # The edition.
+  editionId @1 :Text;
+  # The edition's own identifiers, without those of its work.
+  identifiers @2 :List(Identifier);
+  # The store the copy was downloaded from, as its plugin's plain id
+  # (`libro`); absent for an upload or when the library does not know.
+  store @3 :Text $optional;
+  # Its audio files in playing order, at most `maxFingerprintFiles`.
+  files @4 :List(AudioFingerprint);
+}
+
+# Success payload of `Library.fingerprints`.
+struct FingerprintPage {
+  # The copies, by edition id. Copies of one edition with the same
+  # fingerprints are listed once.
+  copies @0 :List(FingerprintedCopy);
+  # Pass it to read the next page; absent on the last one.
+  cursor @1 :Text $optional;
+}
+
+# Result union of `Library.fingerprints`.
+struct FingerprintPageReply {
+  union {
+    # One page.
+    ok @0 :FingerprintPage;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Library.fingerprint`.
+struct FingerprintRead {
+  # `AudioFingerprint.digest`.
+  digest @0 :Text;
+  # First byte to answer; one past the end answers none.
+  offset @1 :UInt32;
+}
+
+# Success payload of `Library.fingerprint`.
+struct FingerprintBytes {
+  # At most `maxFingerprintReadBytes` of the fingerprint: a byte with the
+  # algorithm's number, then every hash in time order, big-endian. All of
+  # them hash to its digest.
+  bytes @0 :Data;
+  # How long the whole fingerprint is.
+  size @1 :UInt32;
+}
+
+# Result union of `Library.fingerprint`. One the library no longer stores is
+# `not_found`.
+struct FingerprintBytesReply {
+  union {
+    # The bytes asked for.
+    ok @0 :FingerprintBytes;
     # Typed failure; `code` is a `PluginErrorCode` wire string.
     err @1 :PluginError;
   }
