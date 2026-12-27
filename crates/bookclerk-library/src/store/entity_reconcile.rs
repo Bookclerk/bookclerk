@@ -1193,6 +1193,7 @@ mod tests {
     use sea_orm::{ActiveModelTrait as _, ActiveValue::Set};
 
     use super::*;
+    use crate::store::recording_tracks::RecordingTrack;
     use crate::test_support::{sqlite::memory, Profile};
 
     /// A row named `id` that worked with `partners`, with a store's id when
@@ -1264,6 +1265,39 @@ mod tests {
             plan_merges(vec![proven]),
             [merge("b", "a", false), merge("c", "a", true)]
         );
+    }
+
+    /// A kind this version does not know may be anything, on either side; a
+    /// language that is not known may be any.
+    #[test]
+    fn a_recording_of_an_unknown_kind_is_like_no_other() {
+        let copy = |kind: &str, language: Option<&str>| {
+            [WorkRecording {
+                expression_id: String::new(),
+                track: RecordingTrack::of_expression(kind, "unabridged", language),
+                held: true,
+                listing_ids: Vec::new(),
+                title: Some("Journey".into()),
+                published_at: None,
+                revised_at: String::new(),
+            }]
+        };
+        let anywhere = BTreeSet::from([String::new()]);
+        let one_book = |a: &[WorkRecording], b: &[WorkRecording]| {
+            let work = |recordings| PlacedWork {
+                id: "",
+                recordings,
+                languages: &anywhere,
+                keep: Default::default(),
+            };
+            same_book(&work(a), &work(b), "Saga")
+        };
+        let known = copy("narration", Some("en"));
+        let unknown = copy("hologram", Some("en"));
+        assert!(one_book(&known, &copy("narration", None)));
+        assert!(!one_book(&known, &unknown));
+        assert!(!one_book(&unknown, &known));
+        assert!(!one_book(&unknown, &unknown));
     }
 
     /// A scan can give two rows different ids after a pass read them.
