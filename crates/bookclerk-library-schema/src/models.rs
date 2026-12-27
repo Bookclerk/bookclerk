@@ -2280,11 +2280,17 @@ impl JobKind {
                 payload.node_id.as_deref().unwrap_or("-")
             ),
             // One queued or running transcript walk per node, and one job
-            // per edition an operator named.
+            // per edition an operator named. A walk someone asked for is
+            // a job of its own: folded into a scheduled walk it would
+            // stop when that one gives way.
             Self::Transcribe => format!(
-                "transcribe:node={}:edition={}",
+                "transcribe:node={}:edition={}{}",
                 payload.node_id.as_deref().unwrap_or("-"),
-                payload.title.as_deref().unwrap_or("-")
+                payload.title.as_deref().unwrap_or("-"),
+                match payload.trigger {
+                    JobTrigger::Api => ":asked",
+                    JobTrigger::Scheduler => "",
+                }
             ),
             // One queued or running sync per work and store account: the
             // edits made while one waits are read by it.

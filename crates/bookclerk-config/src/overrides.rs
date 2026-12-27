@@ -667,6 +667,14 @@ mod tests {
         ("plugins.jail.extra_processes", "7"),
     ];
 
+    /// A value that names no transcript mode leaves the setting alone.
+    #[test]
+    fn an_unknown_transcript_mode_changes_nothing() {
+        let mut config = Config::default();
+        apply_setting_overrides(&mut config, &[("media.transcripts", "sometimes")]);
+        assert_eq!(config.media.transcripts, crate::Transcripts::Idle);
+    }
+
     #[test]
     fn every_dotted_override_changes_the_written_config() {
         let default = Config::default().to_toml_string().expect("default");

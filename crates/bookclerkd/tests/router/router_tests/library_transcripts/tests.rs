@@ -210,4 +210,20 @@ async fn an_administrator_queues_one_transcript_per_edition() {
         let (status, _) = call(&app, None, "POST", gone).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
+
+    // A session that is not signed in is told so.
+    let (status, json) = call(&app, Some("bookclerk_session=nobody"), "POST", &uri).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{json}");
+
+    // A full job queue is reported, not answered as queued.
+    let other = scan(&library, "B002", "Emma").await;
+    state.config.write().await.jobs.max_pending = 0;
+    let (status, json) = call(
+        &app,
+        None,
+        "POST",
+        &format!("/api/library/editions/{other}/transcript"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{json}");
 }

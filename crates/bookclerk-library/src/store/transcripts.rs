@@ -15,7 +15,7 @@
 use bookclerk_transcript::plan::Mode;
 use sea_orm::sea_query::{Expr, Query};
 use sea_orm::{
-    ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
+    ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
 };
 
 use super::edition_files::{stale_write_before, FileRole};
@@ -448,35 +448,37 @@ impl LibraryStore {
             ))
             .await?;
         }
-        // Only this write knows its id, so the rows counted here are its
-        // own; one that did not land, or left with its file since, leaves
-        // the rest unreadable.
-        let landed = transcripts::Entity::find()
-            .filter(transcripts::Column::WriteId.eq(write.as_str()))
-            .count(self.db())
-            .await
-            .map_err(LibraryError::Orm)?;
-        if usize::try_from(landed).ok() != Some(transcript.files.len()) {
-            self.execute_host_batch(batch::request(
-                &format!("transcript-{write}-undo"),
-                vec![batch::exec(
-                    "DELETE FROM edition_file_transcripts WHERE write_id = ?",
-                    vec![batch::text(&write)],
-                )],
-            ))
-            .await?;
-            return Ok(false);
-        }
+        // Only this write knows its id, so the rows counted are its own.
+        // The count is checked by the statement that publishes them: a
+        // row that did not land, or left with its file meanwhile, leaves
+        // none of them complete.
+        let wanted = i64::try_from(transcript.files.len()).unwrap_or(i64::MAX);
         let reply = self
             .execute_host_batch(batch::request(
                 &format!("transcript-{write}-complete"),
                 vec![batch::exec(
-                    "UPDATE edition_file_transcripts SET complete = 1 WHERE write_id = ?",
-                    vec![batch::text(&write)],
+                    "UPDATE edition_file_transcripts SET complete = 1 WHERE write_id = ? \
+                     AND (SELECT COUNT(*) FROM edition_file_transcripts WHERE write_id = ?) = ?",
+                    vec![
+                        batch::text(&write),
+                        batch::text(&write),
+                        batch::int(wanted),
+                    ],
                 )],
             ))
             .await?;
-        Ok(batch::rows_affected(&reply, 0) == landed)
+        if batch::rows_affected(&reply, 0) > 0 {
+            return Ok(true);
+        }
+        self.execute_host_batch(batch::request(
+            &format!("transcript-{write}-undo"),
+            vec![batch::exec(
+                "DELETE FROM edition_file_transcripts WHERE write_id = ?",
+                vec![batch::text(&write)],
+            )],
+        ))
+        .await?;
+        Ok(false)
     }
 
     /// The stored transcript of `edition_id`: one entry for each audio

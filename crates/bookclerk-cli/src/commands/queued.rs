@@ -1169,6 +1169,26 @@ mod tests {
         assert!(err.contains("--no-wait"), "{err}");
         assert!(pending(&store, JobKind::Transcribe).await.is_empty());
 
+        // A scheduled walk that waits does not take the place of the one
+        // asked for here, which must run to its end.
+        let here_now = bookclerk_control_plane::load_or_create_node_identity(dir.path())
+            .unwrap()
+            .node_id;
+        store
+            .enqueue_job(bookclerk_library::EnqueueJobSpec {
+                kind: JobKind::Transcribe,
+                payload: bookclerk_library::JobPayload {
+                    trigger: bookclerk_library::JobTrigger::Scheduler,
+                    node_id: Some(here_now),
+                    ..Default::default()
+                },
+                priority: -10,
+                max_attempts: 1,
+                max_pending: 100,
+                run_after: None,
+            })
+            .await
+            .unwrap();
         transcribe(&store, &config, args(false)).await.unwrap();
         // Asking again folds into the walk already queued.
         transcribe(&store, &config, args(false)).await.unwrap();
@@ -1181,8 +1201,10 @@ mod tests {
             .unwrap()
             .into_iter()
             .filter(|job| job.kind == JobKind::Transcribe)
+            .filter(|job| job.payload.trigger == bookclerk_library::JobTrigger::Api)
             .map(|job| (job.payload.title, job.payload.node_id))
             .collect();
         assert_eq!(jobs, vec![(None, Some(here))]);
+        assert_eq!(pending(&store, JobKind::Transcribe).await.len(), 2);
     }
 }
