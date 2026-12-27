@@ -2996,7 +2996,9 @@ export class Notifier extends NotifierEntrypoint<Env> {
 
 The host gives `send` 30 seconds and `validateDestination` 6 seconds;
 a call that runs longer is dropped and answers `unavailable`, so a send
-is retried.
+is retried. Keep your own time limit under it: a notifier that has handed
+the message over and is still waiting for the answer should return
+`ambiguous` before the host drops the call, or the message may go out twice.
 
 The host calls `send` from one `notify_send` job per delivery and
 records the answer in the delivery log; see
@@ -3039,7 +3041,9 @@ async webhookRequest(request: IncomingWebhookRequest): Promise<Response> {
 - `eventId` is the service's id for the report. The host applies each id
   once per instance, so a repeated or replayed request does nothing.
 - `message` is the `providerId` or `messageId` the send answered.
-- `recipient` names one row of a message to several, by its key.
+- `recipient` names one row of a message to several, by its key. Without it
+  the report is about the whole message: recipients that got no answer are
+  settled by it, and ones the service put off are still tried again.
 - `code` is a short machine code. Never pass the service's text on: it can
   hold addresses.
 - `occurredAtMs` is stored as now when it is missing or in the future.

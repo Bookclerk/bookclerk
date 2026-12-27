@@ -21,8 +21,13 @@ import {
   unavailable,
 } from "./smtp.ts";
 
-/** How long the server may take to answer one step, in milliseconds. */
-export const STEP_TIMEOUT_MS = 30_000;
+/**
+ * How long one submission may take from the first line to the last, in
+ * milliseconds. It stays under the 30 seconds the host gives `send`, so a
+ * server that takes the whole message and then says nothing is answered as
+ * `ambiguous` here, not dropped by the host as a send to try again.
+ */
+export const SESSION_TIMEOUT_MS = 25_000;
 
 /** Most unread bytes held from the server; a server that sends more without waiting for us is refused. */
 export const MAX_BUFFERED_BYTES = 64 * 1024;
@@ -124,7 +129,8 @@ async function closeQuietly(socket: TcpSocket): Promise<void> {
  * @param server - The approved server.
  * @param security - How the connection is protected.
  * @param session - The protocol state.
- * @param limitMs - How long each step may take ({@link STEP_TIMEOUT_MS} in the guest).
+ * @param limitMs - How long the whole session may take (at most
+ *   {@link SESSION_TIMEOUT_MS} in the guest).
  * @throws {SmtpFailure} When the server refuses, misbehaves, or can't be
  *   reached; the session's mapping decides which errors the host retries.
  */
@@ -135,6 +141,16 @@ export async function converse(
   session: Session,
   limitMs: number,
 ): Promise<void> {
+  const ends = performance.now() + limitMs;
+  /**
+   * Waits for one step within what is left of the session's time.
+   *
+   * @param step - What it is, for the error.
+   * @param promise - The step.
+   * @returns What the step resolves to.
+   */
+  const within = <T>(step: string, promise: Promise<T>): Promise<T> =>
+    timed(Math.max(0, ends - performance.now()), step, promise);
   let socket: TcpSocket;
   try {
     socket = connect(
@@ -151,7 +167,7 @@ export async function converse(
   // A refused grant or failed TLS shows on `opened`; read it so the reason
   // is the right one rather than a read error.
   try {
-    await timed(limitMs, "the connection", socket.opened);
+    await within("the connection", socket.opened);
   } catch (err) {
     await closeQuietly(socket);
     if (err instanceof SmtpFailure) throw err;
@@ -164,7 +180,7 @@ export async function converse(
       while (found === undefined) {
         let chunk: ReadableStreamReadResult<Uint8Array>;
         try {
-          chunk = await timed(limitMs, "in time", io.reader.read());
+          chunk = await within("in time", io.reader.read());
         } catch (err) {
           if (err instanceof SmtpFailure) throw err;
           throw session.isTls() || security === "tls"
@@ -192,7 +208,7 @@ export async function converse(
         socket = secure;
         io = link(secure);
         try {
-          await timed(limitMs, "the TLS handshake", secure.opened);
+          await within("the TLS handshake", secure.opened);
         } catch (err) {
           if (err instanceof SmtpFailure) throw err;
           throw tlsFailed();
@@ -200,7 +216,7 @@ export async function converse(
         step = session.tlsStarted();
       }
       if (step.kind === "starttls") throw unavailable("STARTTLS was asked for twice");
-      const written = timed(limitMs, "a write", io.writer.write(ASCII.encode(step.data))).catch(
+      const written = within("a write", io.writer.write(ASCII.encode(step.data))).catch(
         (err: unknown) => {
           throw err instanceof SmtpFailure
             ? err

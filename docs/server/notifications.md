@@ -348,8 +348,8 @@ What the server answers decides what happens next:
 
 - Accepted: the message is **accepted**. The mail server has it; SMTP
   never says whether it reaches the recipient, so neither does Bookclerk.
-- A `4xx` reply, a timeout after 30 seconds before the message was handed
-  over, or no connection: retried on the job's backoff.
+- A `4xx` reply, no connection, or a server that has not taken the message
+  within 25 seconds of the attempt starting: retried on the job's backoff.
 - No answer after the whole message was handed over (the connection dropped
   or timed out there): **ambiguous**. The server may have taken it. See
   [Retries](#retries-pausing-and-the-delivery-log) for what happens next.

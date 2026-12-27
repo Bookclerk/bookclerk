@@ -9,7 +9,7 @@ import { test } from "node:test";
 
 import { createTestConnect, type TestTcpConnection } from "@bookclerk/plugin-sdk/testkit";
 import type { TcpConnect } from "@bookclerk/plugin-sdk/workerd";
-import { MAX_BUFFERED_BYTES, converse, refused } from "../src/client.ts";
+import { MAX_BUFFERED_BYTES, SESSION_TIMEOUT_MS, converse, refused } from "../src/client.ts";
 import { Session, SmtpFailure, type Security } from "../src/smtp.ts";
 import { accepting, seen } from "./server.ts";
 
@@ -268,6 +268,34 @@ test("a connection lost while the message is written is a failure to retry", asy
   const err = await failure(() => converse(failing, SERVER, "none", sent, 1000));
   assert.equal(err.code, "unavailable");
   assert.ok(!sent.finished());
+});
+
+test("a server that spends the session's time before the last answer still leaves an unknown one", async () => {
+  // Each reply is well inside the limit; only the session as a whole is not.
+  const connect = createTestConnect({
+    serve: async (conn) => {
+      await conn.write("220 mx\r\n");
+      for (let line = await conn.readLine(); line !== null; line = await conn.readLine()) {
+        if (line === ".\r\n") {
+          await conn.readLine();
+          return;
+        }
+        if (/^(EHLO|MAIL|RCPT|DATA)/.test(line)) await new Promise((done) => setTimeout(done, 100));
+        if (/^(EHLO|MAIL|RCPT)/.test(line)) await conn.write("250 ok\r\n");
+        if (line === "DATA\r\n") await conn.write("354 go\r\n");
+      }
+    },
+  });
+  const sent = session("none");
+  const started = performance.now();
+  await converse(connect, SERVER, "none", sent, 1000);
+  assert.equal(sent.results()[0]?.state, "ambiguous");
+  // Four slow replies and then a full limit of its own would be 1400 ms.
+  assert.ok(performance.now() - started < 1300);
+});
+
+test("the session ends before the host's own limit on a send", () => {
+  assert.ok(SESSION_TIMEOUT_MS <= 25_000);
 });
 
 test("a server silent after the message, or answering nonsense, is unknown too", async () => {

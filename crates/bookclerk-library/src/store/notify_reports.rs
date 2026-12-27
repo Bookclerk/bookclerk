@@ -818,8 +818,14 @@ impl LibraryStore {
                             "notify_deliveries",
                             vec![batch::text(&row.id)],
                         ));
-                        // The service had it after all, so a send waiting to
-                        // go out again is not needed.
+                        // The service had it after all, so nobody it gave
+                        // no answer about is sent it again. Recipients it
+                        // put off stay waiting: this says nothing of them.
+                        statements.push(gated(
+                            "UPDATE notify_delivery_recipients SET state = 'accepted' \
+                             WHERE delivery_id = ? AND state = 'ambiguous'",
+                            vec![batch::text(&row.id)],
+                        ));
                         statements.push(gated(
                             "UPDATE notify_deliveries SET state = 'accepted', reason = NULL, \
                              updated_at = ? WHERE id = ? AND (state = 'ambiguous' OR \

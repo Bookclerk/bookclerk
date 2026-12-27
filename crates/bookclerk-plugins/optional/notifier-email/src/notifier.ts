@@ -25,7 +25,7 @@ import type {
 } from "@bookclerk/plugin-sdk/workerd";
 import { messageId, rfc5322Date, trimWhiteSpace } from "@bookclerk/email/mime";
 import { CheckerFailure, type Checkers } from "./checkers.ts";
-import { STEP_TIMEOUT_MS, converse } from "./client.ts";
+import { SESSION_TIMEOUT_MS, converse } from "./client.ts";
 import { type BrandedRenderer, compose } from "./compose.ts";
 import {
   MAIL_TESTER,
@@ -205,8 +205,8 @@ export interface Outside {
   readonly now: () => number;
   /** A monotonic clock, milliseconds, for the check's deadline. */
   readonly clock: () => number;
-  /** How long each SMTP step may take, in milliseconds. */
-  readonly stepTimeoutMs?: number;
+  /** How long one submission may take, in milliseconds. */
+  readonly sessionTimeoutMs?: number;
 }
 
 /**
@@ -345,6 +345,8 @@ export class EmailNotifier {
     destinationId: string,
     perRecipient = false,
   ): Promise<readonly RecipientResult[]> {
+    // Composing counts too: the host's own limit runs from the call.
+    const started = performance.now();
     const composed = await this.#compose(settings, message, recipients, destinationId);
     const at = settings.from.lastIndexOf("@");
     const session = new Session({
@@ -366,7 +368,7 @@ export class EmailNotifier {
       settings.server,
       settings.security,
       session,
-      this.#outside.stepTimeoutMs ?? STEP_TIMEOUT_MS,
+      (this.#outside.sessionTimeoutMs ?? SESSION_TIMEOUT_MS) - (performance.now() - started),
     );
     return session.results();
   }

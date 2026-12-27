@@ -337,6 +337,35 @@ async fn a_report_that_settles_the_last_recipient_leaves_nobody_to_send_to_under
 }
 
 #[tokio::test]
+async fn a_report_about_the_whole_message_settles_who_got_no_answer_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let fx = Fixture::channel(profile).await;
+        let id = fx.deliver().await;
+        fx.sent(
+            &id,
+            &split(&[
+                ("a", NotifySendState::Accepted),
+                ("b", NotifySendState::Ambiguous),
+                ("c", NotifySendState::Deferred),
+            ]),
+        )
+        .await;
+        let told = report("e-1", "split-1", NotifyReportKind::Delivered);
+        assert_eq!(
+            fx.report(INSTANCE, &told).await,
+            ReportEffect::Recorded,
+            "{name}"
+        );
+        // The service had the message, so `b` is not sent it again; `c`,
+        // which it put off, still is.
+        let work = fx.store.notify_send_work(&id).await.unwrap().unwrap();
+        assert_eq!(work.remaining, Remaining::Only(vec!["c".into()]), "{name}");
+        assert_eq!(fx.record(&id).await.state, DeliveryState::Pending, "{name}");
+    }
+}
+
+#[tokio::test]
 async fn a_report_about_an_earlier_attempt_finds_its_message_under_every_profile() {
     for profile in Profile::ALL {
         let name = profile.name();

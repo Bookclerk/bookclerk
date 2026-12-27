@@ -164,7 +164,7 @@ function outside(connect: TestConnect, over: Partial<Outside> = {}): Outside {
     boundary: () => "=_b",
     now: () => 1_795_410_000,
     clock: () => 0,
-    stepTimeoutMs: 1000,
+    sessionTimeoutMs: 1000,
     ...over,
   };
 }
