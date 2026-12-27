@@ -510,8 +510,8 @@ pub(crate) async fn post_redeem(
     connection: ConnectionType,
 ) -> Result<(OwnerEndpoint, OAuthEnrollAnswer), JoinError> {
     let endpoint = OwnerEndpoint::new(redeem.origin, redeem.spki_pin)?;
-    bookclerk_config::register_secret(redeem.code);
-    bookclerk_config::register_secret(redeem.verifier);
+    bookclerk_config::register_temporary_secret(redeem.code);
+    bookclerk_config::register_temporary_secret(redeem.verifier);
     let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
     let body = Zeroizing::new(
         serde_json::to_vec(&OAuthEnrollRequest {

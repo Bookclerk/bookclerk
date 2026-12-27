@@ -176,15 +176,20 @@ pub(crate) struct NewTokens {
 }
 
 impl NewTokens {
-    /// A fresh pair, registered for redaction.
+    /// A fresh pair. Call [`Self::register`] once a card holds it.
     fn generate() -> Self {
-        let tokens = Self {
+        Self {
             access: random_token(),
             refresh: random_token(),
-        };
-        bookclerk_config::register_secret(tokens.access.as_str());
-        bookclerk_config::register_secret(tokens.refresh.as_str());
-        tokens
+        }
+    }
+
+    /// Registers the pair for redaction. Not before the card is made or
+    /// refreshed: a stranger's failed attempts would push live tokens out of
+    /// the registry.
+    fn register(&self) {
+        bookclerk_config::register_temporary_secret(self.access.as_str());
+        bookclerk_config::register_temporary_secret(self.refresh.as_str());
     }
 }
 
@@ -385,6 +390,7 @@ async fn issue_card(
         .await
         .map_err(|err| PlayerError::failed(ROUTE, &err))?
         .ok_or_else(PlayerError::unauthorized)?;
+    tokens.register();
     let detail =
         json!({ "card": card, "label": label, "browser": password_id.is_none() }).to_string();
     let _ = library
@@ -551,6 +557,10 @@ pub(crate) async fn post_refresh(
         .await
         .map_err(|err| PlayerError::failed(ROUTE, &err))?
         .ok_or_else(PlayerError::unauthorized)?;
+    tokens.register();
+    // It may be older than its claim, and an app that missed the answer
+    // sends it again.
+    bookclerk_config::register_temporary_secret(presented);
     let user_id = card
         .identity
         .user_id
@@ -786,7 +796,7 @@ pub(crate) async fn get_openid_callback(
         audit_refusal(&library, &format!("user:{user_id}"), "code_mismatch").await;
         return Err(PlayerError::unauthorized());
     };
-    bookclerk_config::register_secret(&exchange.code_verifier);
+    bookclerk_config::register_temporary_secret(&exchange.code_verifier);
     let user = signing_in_user(&state, &library, user_id).await?;
     let label = app.strip_prefix("the ").unwrap_or(app);
     issue_card(&state, &library, &user, None, label, &headers).await
@@ -1189,7 +1199,7 @@ pub(crate) async fn post_player_consent(
     let mut issued: Option<Zeroizing<String>> = None;
     if body.approve {
         let code = random_token();
-        bookclerk_config::register_secret(code.as_str());
+        bookclerk_config::register_temporary_secret(code.as_str());
         let expires = chrono::Utc::now() + chrono::Duration::seconds(PLAYER_CODE_TTL_SECS);
         if let Err(err) = library
             .insert_oidc_auth_code(

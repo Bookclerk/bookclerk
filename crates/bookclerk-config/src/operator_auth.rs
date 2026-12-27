@@ -5,7 +5,7 @@
 //! `BOOKCLERK_OPERATOR_TOKEN` env override.
 
 use crate::error::{ConfigError, Result};
-use crate::redact::register_secret;
+use crate::register_secret;
 
 /// Shortest operator token accepted, in bytes. The token opens everything,
 /// so it has to be out of reach of guessing. Generated tokens are 64 bytes
