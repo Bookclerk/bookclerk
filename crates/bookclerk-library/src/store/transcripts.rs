@@ -15,7 +15,7 @@
 use bookclerk_transcript::plan::Mode;
 use sea_orm::sea_query::{Expr, Query};
 use sea_orm::{
-    ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
+    ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
 };
 
 use super::edition_files::{stale_write_before, FileRole};
@@ -637,8 +637,9 @@ impl LibraryStore {
     /// Returns an error when the read fails.
     pub async fn edition_transcript(&self, edition_id: &str) -> Result<Vec<FileTranscript>> {
         // A copy of many files is read in pages, and a transcript made
-        // again between two pages would give rows of both. Such a read
-        // is made again; one that keeps changing answers as "none yet".
+        // again between two pages would give rows of both, or only the
+        // pages read before the old rows went. Such a read is made
+        // again; one that keeps changing answers as "none yet".
         let mut rows = Vec::new();
         for _ in 0..GENERATION_READS {
             rows = crate::store::keyset::read_keyset(
@@ -652,7 +653,7 @@ impl LibraryStore {
                 ],
             )
             .await?;
-            if one_write(&rows) {
+            if one_write(&rows) && self.still_whole(edition_id, &rows).await? {
                 break;
             }
             rows.clear();
@@ -662,6 +663,27 @@ impl LibraryStore {
             (a.offset_ms, &a.storage_key).cmp(&(b.offset_ms, &b.storage_key))
         });
         Ok(files)
+    }
+
+    /// Whether `rows`, read in pages, are still every complete row of
+    /// their write: rows removed between two pages leave fewer than were
+    /// read, and a write's rows never come back once removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the read fails.
+    async fn still_whole(&self, edition_id: &str, rows: &[transcripts::Model]) -> Result<bool> {
+        let Some(first) = rows.first() else {
+            return Ok(true);
+        };
+        let standing = transcripts::Entity::find()
+            .filter(transcripts::Column::EditionId.eq(edition_id))
+            .filter(transcripts::Column::WriteId.eq(first.write_id.as_str()))
+            .filter(transcripts::Column::Complete.eq(1))
+            .count(self.db())
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(u64::try_from(rows.len()).is_ok_and(|read| read == standing))
     }
 
     /// The audio files of `edition_id` on `destination` with the
