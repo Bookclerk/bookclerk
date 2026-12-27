@@ -353,3 +353,81 @@ async fn a_filled_destination_gets_its_records_without_a_download() {
         assert_eq!(sidecar(&first, ".clips.json"), None, "it keeps none");
     }
 }
+
+/// A store that asks to slow down at the records is not asked for the
+/// companion PDF next, and the filled copy still counts as made.
+#[tokio::test]
+async fn a_slow_down_at_the_records_leaves_the_pdf_for_later() {
+    media_in_process();
+    let store = test_store().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+    tokio::fs::create_dir_all(&cache).await.unwrap();
+    let (first, second) = (tmp.path().join("first"), tmp.path().join("second"));
+    let mut destinations = title_named_destinations(&first, Arc::default());
+    let mut other = title_named_destinations(&second, Arc::default())
+        .items
+        .remove(0);
+    other.id = DestinationId::new("second").unwrap();
+    other.options.download_clips_bookmarks = true;
+    destinations.items.push(other);
+    destinations.multi_destination = MultiDestinationMode::SyncMissing;
+    for item in &mut destinations.items {
+        item.options.download_cover = false;
+    }
+    let job = job_id(&store).await;
+    // With a record wanted the fill goes through the pipeline, without one
+    // straight from one destination to the other.
+    for (at, (answer, record)) in [
+        (Records::Sent, false),
+        (Records::Throttled, false),
+        (Records::Sent, true),
+        (Records::Throttled, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        destinations.items[1].options.save_metadata_json = record;
+        let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let source = RecordsStore::new(
+            RealAudioSource {
+                fetches: fetches.clone(),
+                companion_pdf: None,
+                mp3: false,
+                chapters: Vec::new(),
+            },
+            answer,
+        );
+        let product = format!("B00SLOW{at}");
+        edition_book(&store, &product, "user-1", "Slow", None).await;
+        let _ = std::fs::remove_dir_all(&second);
+        std::fs::write(&second, b"not a folder").unwrap();
+        let req = edition_req(&cache, job.clone(), &product, "user-1");
+        Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+        std::fs::remove_file(&second).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        // The PDF is wanted only from now on.
+        for item in &mut destinations.items {
+            item.options.download_pdf = true;
+        }
+        let mut req = edition_req(&cache, job.clone(), &product, "user-1");
+        req.options.download_pdf = true;
+        let filled = Box::pin(acquire_book(&store, &destinations, req, &source))
+            .await
+            .unwrap();
+        for item in &mut destinations.items {
+            item.options.download_pdf = false;
+        }
+        assert_eq!(source.asked(), [(record, true)]);
+        assert!(!filled.written_keys.is_empty(), "the copy was made");
+        let asked_for_pdf = fetches.load(Ordering::SeqCst) - 1;
+        assert_eq!(
+            asked_for_pdf,
+            usize::from(answer == Records::Sent),
+            "{answer:?}, record {record}"
+        );
+    }
+}

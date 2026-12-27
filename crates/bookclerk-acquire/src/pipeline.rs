@@ -166,8 +166,8 @@ pub struct AcquireRequest {
     /// meantime.
     pub edition: Option<String>,
     /// Raised when the store asks to slow down in a way the acquire's result
-    /// does not say: it refused only the companion PDF. The default is a
-    /// signal nobody else reads.
+    /// does not say: it refused only the companion PDF or its records of the
+    /// title. The default is a signal nobody else reads.
     pub slow_down: StoreSlowDown,
 }
 
@@ -1899,9 +1899,10 @@ async fn fetch_title_enforcing_quota(
 }
 
 /// Records the store's cool-down for the request's account, when the store
-/// refused only the companion PDF for asking too often.
+/// refused only the companion PDF, or its records of the title, for asking
+/// too often.
 ///
-/// The audio that came with it is kept, so the acquire goes on and may end
+/// The audio is kept, so the acquire goes on and may end
 /// in success: the job then sees no `RateLimited` to act on, and the next
 /// download on the account must still wait. A cool-down that cannot be
 /// written is logged; it never costs the audio.
@@ -1922,7 +1923,7 @@ async fn pause_account(
             id = %status_key(req),
             account = %req.account_id,
             %until,
-            "the store asked to slow down at the companion PDF; downloads on this account pause"
+            "the store asked to slow down; downloads on this account pause"
         ),
         Err(err) => tracing::warn!(
             id = %status_key(req),
@@ -5676,7 +5677,8 @@ async fn record_companion_pdf_failure(
 ///
 /// Dedicated [`acquire_pdf_only`] still fails hard when PDF is the primary job.
 /// This path swallows PDF errors so an existing-media acquire cannot flip the
-/// book back to [`AcquireStatus::Error`].
+/// book back to [`AcquireStatus::Error`]. A store that already asked this
+/// acquire to slow down is not asked; a later acquire fetches the PDF.
 ///
 /// # Returns
 ///
@@ -5708,6 +5710,13 @@ async fn resume_missing_companion_pdf(
                 return Ok(false);
             }
         }
+    }
+    if req.slow_down.is_raised() {
+        tracing::info!(
+            id = %status_key(req),
+            "not asking for the companion PDF: the store asked to slow down"
+        );
+        return Ok(false);
     }
     match acquire_pdf_only_recorded(library, destinations, req, source).await {
         Ok(result) => Ok(result.store_fetches > 0),
