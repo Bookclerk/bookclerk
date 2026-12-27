@@ -11324,14 +11324,14 @@
             }
           },
           "500": {
-            "description": "The configuration could not be read or written, or a secret was not stored.",
+            "description": "The configuration could not be read or written. The document and its secrets are saved together or not at all.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorMessage"
                 },
                 "example": {
-                  "error": "document revision 8 was saved but secret `api_token` was not stored (the secret store refused the write); submit the secret again"
+                  "error": "database error: disk I/O error"
                 }
               }
             }
