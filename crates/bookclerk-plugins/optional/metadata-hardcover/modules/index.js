@@ -197,6 +197,7 @@ export class Storefront extends StorefrontEntrypoint {
             ],
             body: answer.body,
             finished: answer.finished,
+            form: [],
         });
     }
     /**
