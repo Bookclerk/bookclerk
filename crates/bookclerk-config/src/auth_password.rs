@@ -100,7 +100,7 @@ impl std::fmt::Debug for EnvAuthPassword {
 /// present credential can't be read, is larger than 4 KiB, isn't UTF-8 or
 /// holds only whitespace. The message names the path, never the contents.
 pub fn auth_password_from_env() -> Result<Option<String>> {
-    let password = resolve_auth_password(|key| std::env::var_os(key))?;
+    let password = resolve_auth_password(crate::secret_var_os)?;
     if let Some(pw) = &password {
         crate::redact::register_secret(pw);
     }

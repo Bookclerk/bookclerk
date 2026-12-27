@@ -148,7 +148,7 @@ impl HostGrants {
     /// `(host_env, host_files)`.
     #[must_use]
     pub fn read(&self) -> (HostValues, HostValues) {
-        self.read_with(|variable| std::env::var(variable).ok())
+        self.read_with(bookclerk_config::secret_var)
     }
 
     /// Also keeps `files` out of reach: the configuration file and database

@@ -214,6 +214,7 @@ enum Commands {
 /// larger than that, so `bookclerk version` overflows before it prints. Linux
 /// main threads are 8 MiB, which fits the same future.
 fn main() -> ExitCode {
+    bookclerk_config::take_environment_secrets();
     const CLI_STACK_BYTES: usize = 8 * 1024 * 1024;
     bookclerk_config::task::spawn_thread(
         std::thread::Builder::new()
