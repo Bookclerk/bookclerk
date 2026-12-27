@@ -129,7 +129,9 @@ async function path(conn) {
     all.find((s) => s.type === "candidate-pair" && s.nominated && s.state === "succeeded");
   if (!pair) return "unknown";
   const [here, there] = [stats.get(pair.localCandidateId), stats.get(pair.remoteCandidateId)];
-  const family = (there?.address ?? there?.ip ?? "").includes(":") ? "IPv6" : "IPv4";
+  // Browsers may hide the address. The host's log then has the IP version.
+  const address = there?.address ?? there?.ip ?? "";
+  const family = !address ? "IP version hidden" : address.includes(":") ? "IPv6" : "IPv4";
   return `${here?.candidateType} to ${there?.candidateType}, ${family}`;
 }
 

@@ -152,17 +152,29 @@ pub async fn accept(app: Arc<App>, body: &[u8]) -> Result<Vec<u8>> {
     let answer = rtc.sdp_api().accept_offer(offer)?;
     let answer = serde_json::to_vec(&answer)?;
     tokio::spawn(async move {
-        let end = run(&app, rtc, v4, v6).await;
+        let mut packets = [0u64; 2];
+        let end = run(&app, rtc, v4, v6, &mut packets).await;
         app.log(
             "host",
-            json!({ "connection_ended": end.err().map(|e| e.to_string()) }),
+            json!({
+                "connection_ended": end.err().map(|e| e.to_string()),
+                "packets_v4": packets[0],
+                "packets_v6": packets[1],
+            }),
         );
     });
     Ok(answer)
 }
 
-/// Drives one connection until it closes.
-async fn run(app: &App, mut rtc: Rtc, v4: UdpSocket, v6: Option<UdpSocket>) -> Result<()> {
+/// Drives one connection until it closes, counting the packets that arrive
+/// over IPv4 and IPv6.
+async fn run(
+    app: &App,
+    mut rtc: Rtc,
+    v4: UdpSocket,
+    v6: Option<UdpSocket>,
+    packets: &mut [u64; 2],
+) -> Result<()> {
     let (local4, local6) = (
         v4.local_addr()?,
         v6.as_ref().map(UdpSocket::local_addr).transpose()?,
@@ -200,20 +212,22 @@ async fn run(app: &App, mut rtc: Rtc, v4: UdpSocket, v6: Option<UdpSocket>) -> R
             return Ok(());
         }
         tokio::select! {
-            got = receive(Some(&v4), &mut buf4) => {
-                let (n, source) = got?;
-                take(&mut rtc, source, local4, &buf4[..n])?;
-            }
-            got = receive(v6.as_ref(), &mut buf6) => {
-                let (n, source) = got?;
-                if let Some(local) = local6 {
-                    take(&mut rtc, source, local, &buf6[..n])?;
-                }
-            }
-            () = tokio::time::sleep_until(deadline.into()) => {
-                rtc.handle_input(Input::Timeout(Instant::now()))?;
-            }
-        }
+                   got = receive(Some(&v4), &mut buf4) => {
+                       let (n, source) = got?;
+                       packets[0] += 1;
+        take(&mut rtc, source, local4, &buf4[..n])?;
+                   }
+                   got = receive(v6.as_ref(), &mut buf6) => {
+                       let (n, source) = got?;
+                       if let Some(local) = local6 {
+                           packets[1] += 1;
+        take(&mut rtc, source, local, &buf6[..n])?;
+                       }
+                   }
+                   () = tokio::time::sleep_until(deadline.into()) => {
+                       rtc.handle_input(Input::Timeout(Instant::now()))?;
+                   }
+               }
     }
 }
 
