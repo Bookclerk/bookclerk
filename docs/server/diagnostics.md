@@ -88,10 +88,15 @@ bookclerk diagnostics reports
 
 The API is `GET /api/diagnostics/reports` (operator only), newest first.
 
-`bookclerk diagnostics upload` sends a report now and prints the ID the
-collector stored it under. When the collector refuses it, for example
-because it has reached its limit, or can't be reached, the command says why
-and exits with an error.
+To send a report by hand, with the recent log lines of that command:
+
+```sh
+bookclerk diagnostics upload
+```
+
+It prints the report's ID once the collector accepted it. When the
+collector refused the report (its daily quota is used up, for example) or
+could not be reached, the command says why and exits with an error.
 
 ### Reading a report back
 

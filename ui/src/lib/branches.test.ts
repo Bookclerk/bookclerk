@@ -144,9 +144,23 @@ describe("branchMeters", () => {
     ]);
   });
 
-  it("stops at the end when more is set aside than allowed", () => {
-    const [processor] = branchMeters({ ...status, cpu_budget_millicores: 500 });
-    expect(processor).toMatchObject({ fill: 100, mark: 100, over: true });
+  it("says so when the plugins' limits pass what they share", () => {
+    const [processor, memory] = branchMeters({
+      ...status,
+      cpu_budget_millicores: 500,
+      memory_budget_bytes: GIB / 2,
+    });
+    expect(processor).toMatchObject({
+      text: "Limits add up to 0.6 cores, sharing 0.5 cores",
+      fill: 100,
+      mark: 100,
+      over: false,
+    });
+    expect(memory).toMatchObject({
+      text: "Limits add up to 1.0 GiB, sharing 512 MiB",
+      fill: 100,
+      over: true,
+    });
   });
 
   it("draws no line for what was not measured", () => {

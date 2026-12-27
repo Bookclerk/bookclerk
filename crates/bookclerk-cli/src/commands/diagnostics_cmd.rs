@@ -17,6 +17,9 @@ pub enum DiagnosticsCommand {
         limit: usize,
     },
     /// Upload the current diagnostics ring (requires share_reports + collector URL).
+    ///
+    /// Prints the report's ID once the collector accepted it, and fails when
+    /// the collector refused it or was not reached.
     Upload {
         /// Trigger label recorded with the report.
         #[arg(long, default_value = "cli_manual")]
@@ -259,7 +262,9 @@ pub fn run(
                     "diagnostics upload not configured (set diagnostics.share_reports=true and collector URL)"
                 );
             }
-            let report_id = diag.upload_now(&trigger)?;
+            let report_id = diag
+                .upload_blocking(&trigger)
+                .map_err(|err| anyhow::Error::new(err).context("the report was not sent"))?;
             let report_id = report_id.as_ref().map(bookclerk_config::ReportId::as_str);
             let payload = json!({
                 "uploaded": true,
@@ -269,8 +274,8 @@ pub fn run(
             });
             emit(format, &payload, || {
                 println!(
-                    "uploaded report {}",
-                    report_id.unwrap_or("(the collector named no ID)")
+                    "report sent trigger={trigger} report_id={}",
+                    report_id.unwrap_or("- (the collector gave none)")
                 );
             })
         }

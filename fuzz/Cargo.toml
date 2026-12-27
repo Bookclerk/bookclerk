@@ -53,6 +53,8 @@ bookclerk-tags = { path = "../crates/bookclerk-tags" }
 bookclerk-genres = { path = "../crates/bookclerk-genres" }
 bookclerk-model-pack = { path = "../crates/bookclerk-model-pack" }
 bookclerk-sentencepiece = { path = "../crates/bookclerk-sentencepiece" }
+# sized_body reads an object body a storage plugin streams.
+bookclerk-storage = { path = "../crates/bookclerk-storage" }
 bookclerk-plugin-catalog = { path = "../crates/bookclerk-plugin-catalog" }
 bookclerk-archive = { path = "../crates/bookclerk-archive" }
 # libation_db reads each input as an import reads a LibationContext.db.
@@ -445,6 +447,13 @@ bench = false
 [[bin]]
 name = "delete_if_match"
 path = "fuzz_targets/delete_if_match.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sized_body"
+path = "fuzz_targets/sized_body.rs"
 test = false
 doc = false
 bench = false
