@@ -933,3 +933,45 @@ hits in the first 20, mean of three seeds. Measuring only, on the same public da
 
 These are simple uses of vectors; a better one may exist. None of the three gave a
 clear gain for books nobody has rated yet.
+
+### Word matching: what the app has today, and whether it can be trained in
+
+The app's search on main already blends words and vectors (0.6 and 0.4,
+`crates/bookclerk-search/src/blend.rs`). Its words cover names only: title, authors,
+series, narrators, subtitles. A model of that blend (`product_blend.py`; stems and
+misspellings left out), with descriptions cut to 1,000 bytes as queries against
+transcript vectors. Right series first, in percent:
+
+| | stock, 109 | stock, 545 | checkpoint, 109 | checkpoint, 545 (436 trained on) |
+| --- | --- | --- | --- | --- |
+| vectors alone | 77.1 | 76.9 | 88.1 | 95.2 |
+| the app today, names | 78.0 | 77.2 | 88.1 | 94.5 |
+| the app's formula, book text added | 79.8 | 82.4 | 89.9 | 95.8 |
+| vectors and BM25 over book text, half and half | 81.7 | 86.4 | 92.7 | 92.3 |
+
+On the 109 these differences are within the noise. In the app a book's vector comes
+from its description, so a pasted description would find itself; this stands for text
+the app has not stored.
+
+A query over 1,024 bytes is not embedded and goes by names alone
+(`MAX_QUERY_BYTES`, `library_meaning.rs`). 280 of the 545 descriptions are longer. On
+those, names alone put the right series first for 42.5 (36.8 to 48.2), against 81.4
+for stock vectors and 97.5 for the checkpoint's (`product_long.py`).
+
+Training the word signal in (`words_cv.py`): from the model before its last step,
+five folds of whole authors inside the 436, two rounds with different seeds. The
+target is the fused order of vectors and BM25; hard examples are the wrong books by
+other authors that it puts first. Volumes of one series were not pushed apart.
+
+| right series first | alone, round 1 / 2 | with BM25, round 1 / 2 | same genre, round 1 |
+| --- | --- | --- | --- |
+| before the last step | 75.2 / 75.2 | 88.8 / 88.8 | |
+| last step as it is | 85.6 / 86.2 | 90.4 / 90.6 | 56.0 |
+| + copying the fused order | 86.5 / 86.2 | 91.1 / 90.8 | 55.9 |
+| + hard examples | 85.6 / not run | 91.1 / not run | 56.0 |
+| + both, and 2,500 old public books, twice the steps | 86.7 / 87.4 | 91.1 / 91.1 | 55.3 |
+
+The best arm gains about 1 point alone and about half a point beside word matching.
+In round 1 its interval was -0.4 to 3.0 alone. It also trained twice as long, so the
+gain may not come from the words. A third round was started and stopped. No arm was
+taken to the 109 or the full bar, and public books alone were not tried.
