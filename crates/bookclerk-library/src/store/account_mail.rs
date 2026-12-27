@@ -19,7 +19,7 @@ use chrono::{DateTime, Duration, Utc};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use super::notifications::{before_cursor, fenced, split_page, NotifyCursor, NotifyPage};
-use super::notify_reports::{provider_id_write, replaced_message_id_write, NO_ANSWER};
+use super::notify_reports::{sent_id_writes, NO_ANSWER};
 use super::LibraryStore;
 use crate::entities::{
     account_mail, account_mail_settings, email_verifications, jobs, password_resets, users,
@@ -713,22 +713,12 @@ impl LibraryStore {
                 fence,
             ));
         }
-        if let Some(provider_id) = sent.provider_id.as_deref() {
-            statements.push(provider_id_write(
-                &row.plugin_instance_id,
-                provider_id,
-                id,
-                &now,
-                fence,
-            ));
-        }
-        // Every attempt at a message with a link makes a new one, and so may
-        // have a new message id.
-        statements.extend(replaced_message_id_write(
+        // Kept whether or not a report has settled the message meanwhile, and
+        // for each attempt: one with a new link has a new message id.
+        statements.extend(sent_id_writes(
             &row.plugin_instance_id,
-            row.message_id.as_deref(),
-            sent.message_id.as_deref(),
             id,
+            sent,
             &now,
             fence,
         ));

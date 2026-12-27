@@ -3303,11 +3303,6 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_notify_deliveries_instance ON notify_deliveries(plugin_instance_id, created_at)",
     ),
-    // A delivery report names its message by one of the service's ids
-    // (`notify_provider_ids`) or by the notifier's own, within one instance.
-    MigrationOp::Schema(
-        r"CREATE INDEX IF NOT EXISTS idx_notify_deliveries_message ON notify_deliveries(plugin_instance_id, message_id)",
-    ),
     // What became of each recipient of a delivery to several (a channel
     // that mails a list). `recipient` is the notifier's own key and `label`
     // a masked name; no address is stored.
@@ -3342,21 +3337,21 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_notify_report_events_created ON notify_report_events(created_at)",
     ),
-    // Every id a service gave a message, and every one of the notifier's own
-    // that a later attempt replaced: a report may be about any attempt. `owner_id` is a `notify_deliveries`
-    // or `account_mail` id; a row left behind by a deleted owner matches
-    // nothing until it is pruned.
+    // Every id a service or its notifier gave a message: each attempt may
+    // get its own, and a report may be about any of them. `owner_id` is a
+    // `notify_deliveries` or `account_mail` id; a row left behind by a
+    // deleted owner matches nothing until it is pruned.
     MigrationOp::Schema(
-        r"CREATE TABLE IF NOT EXISTS notify_provider_ids (
+        r"CREATE TABLE IF NOT EXISTS notify_sent_ids (
         plugin_instance_id TEXT NOT NULL,
-        provider_id TEXT NOT NULL,
+        sent_id TEXT NOT NULL,
         owner_id TEXT NOT NULL,
         created_at TEXT NOT NULL,
-        PRIMARY KEY (plugin_instance_id, provider_id, owner_id)
+        PRIMARY KEY (plugin_instance_id, sent_id, owner_id)
     )",
     ),
     MigrationOp::Schema(
-        r"CREATE INDEX IF NOT EXISTS idx_notify_provider_ids_created ON notify_provider_ids(created_at)",
+        r"CREATE INDEX IF NOT EXISTS idx_notify_sent_ids_created ON notify_sent_ids(created_at)",
     ),
     // The in-app inbox: every patron-audience notification reaches its
     // patron here whatever else they set up.
@@ -3424,9 +3419,6 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_account_mail_user ON account_mail(user_id, created_at)",
-    ),
-    MigrationOp::Schema(
-        r"CREATE INDEX IF NOT EXISTS idx_account_mail_message ON account_mail(plugin_instance_id, message_id)",
     ),
     // The live verification link of each user's email address: hashed,
     // single use, 24 hours, and voided by the next one.

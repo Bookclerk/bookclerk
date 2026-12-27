@@ -26,7 +26,7 @@ pub struct Model {
     /// Sends that ended with no answer.
     pub ambiguous_attempts: i64,
     /// The service's id for the last attempt that got one; every one is in
-    /// `notify_provider_ids`.
+    /// `notify_sent_ids`.
     pub provider_id: Option<String>,
     /// The id the notifier gave the message itself (its `Message-ID`).
     pub message_id: Option<String>,

@@ -26,7 +26,7 @@ use super::notifications::fenced;
 use super::LibraryStore;
 use crate::entities::{
     account_mail, notifications, notify_deliveries, notify_delivery_recipients,
-    notify_provider_ids, notify_report_events,
+    notify_sent_ids, notify_report_events,
 };
 use crate::error::{LibraryError, Result};
 use crate::models::JobFence;
@@ -123,56 +123,40 @@ pub(super) fn remaining(
     })
 }
 
-/// The write that remembers `provider_id` as an id of the message `owner`
-/// sent through `instance`, so a report about any attempt finds it.
+/// The writes that keep the ids `sent` gave the message `owner` stands for,
+/// so a report about any attempt finds it: the service's own and the
+/// notifier's, which may both differ from one attempt to the next.
 ///
 /// # Arguments
 ///
+/// * `instance` - The notifier instance that sent it.
 /// * `owner` - The `notify_deliveries` or `account_mail` id.
 /// * `fence` - The send job's claim.
-pub(super) fn provider_id_write(
+pub(super) fn sent_id_writes(
     instance: &str,
-    provider_id: &str,
     owner: &str,
+    sent: &SentMessage,
     now: &str,
     fence: Option<&JobFence>,
-) -> TypedDbStatement {
-    fenced(
-        "INSERT OR IGNORE INTO notify_provider_ids \
-         (plugin_instance_id, provider_id, owner_id, created_at) \
-         SELECT ?, ?, ?, ? WHERE 1 = 1",
-        vec![
-            batch::text(instance),
-            batch::text(provider_id),
-            batch::text(owner),
-            batch::text(now),
-        ],
-        fence,
-    )
-}
-
-/// The write that keeps `stored`, the message id an earlier attempt had,
-/// as an id of the message once `sent` replaces it: a notifier may name each
-/// attempt anew, and a report about the earlier one may still come.
-///
-/// # Arguments
-///
-/// * `owner` - The `notify_deliveries` or `account_mail` id.
-/// * `fence` - The send job's claim.
-///
-/// # Returns
-///
-/// `None` when the id stays, or there was none.
-pub(super) fn replaced_message_id_write(
-    instance: &str,
-    stored: Option<&str>,
-    sent: Option<&str>,
-    owner: &str,
-    now: &str,
-    fence: Option<&JobFence>,
-) -> Option<TypedDbStatement> {
-    let (stored, sent) = (stored?, sent?);
-    (stored != sent).then(|| provider_id_write(instance, stored, owner, now, fence))
+) -> Vec<TypedDbStatement> {
+    [sent.provider_id.as_deref(), sent.message_id.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(|id| {
+            fenced(
+                "INSERT OR IGNORE INTO notify_sent_ids \
+                 (plugin_instance_id, sent_id, owner_id, created_at) \
+                 SELECT ?, ?, ?, ? WHERE 1 = 1",
+                vec![
+                    batch::text(instance),
+                    batch::text(id),
+                    batch::text(owner),
+                    batch::text(now),
+                ],
+                fence,
+            )
+        })
+        .collect()
 }
 
 /// Keys of the recipients the next attempt is for.
@@ -539,10 +523,25 @@ impl LibraryStore {
             .one(&self.db)
             .await
             .map_err(LibraryError::Orm)?
-            .filter(|row| row.state == DeliveryState::Pending.as_str())
         else {
             return Ok(None);
         };
+        let now = super::now_str();
+        let ids = sent.map_or_else(Vec::new, |sent| {
+            sent_id_writes(&row.plugin_instance_id, delivery_id, sent, &now, fence)
+        });
+        if row.state != DeliveryState::Pending.as_str() {
+            // A report settled it while this attempt was under way. The
+            // attempt still reached the service, which may report on it.
+            if !ids.is_empty() {
+                self.execute_host_batch(batch::request(
+                    &format!("notify-sent-ids-{delivery_id}-{}", uuid::Uuid::new_v4()),
+                    ids,
+                ))
+                .await?;
+            }
+            return Ok(None);
+        }
         let Some(note) = notifications::Entity::find_by_id(&row.notification_id)
             .one(&self.db)
             .await
@@ -577,7 +576,6 @@ impl LibraryStore {
                     .collect()
             }
         };
-        let now = super::now_str();
         let mut merged: BTreeMap<String, Merged> = BTreeMap::new();
         for row in &known {
             merged.insert(
@@ -589,7 +587,7 @@ impl LibraryStore {
                 },
             );
         }
-        let mut statements = Vec::new();
+        let mut statements = ids;
         for result in &results {
             let old = merged.get(&result.recipient);
             let answers = old.map_or(0, |o| o.answers);
@@ -693,23 +691,6 @@ impl LibraryStore {
         }
         let provider_id = sent.and_then(|sent| sent.provider_id.as_deref());
         let message_id = sent.and_then(|sent| sent.message_id.as_deref());
-        if let Some(id) = provider_id {
-            statements.push(provider_id_write(
-                &row.plugin_instance_id,
-                id,
-                delivery_id,
-                &now,
-                fence,
-            ));
-        }
-        statements.extend(replaced_message_id_write(
-            &row.plugin_instance_id,
-            row.message_id.as_deref(),
-            message_id,
-            delivery_id,
-            &now,
-            fence,
-        ));
         let settle = statements.len();
         // Nobody known to be reached may be out of date by now, like the
         // recipients' own standing ([`recipient_write`]).
@@ -761,8 +742,7 @@ impl LibraryStore {
     /// Applies one report a notifier made about a message it had sent.
     ///
     /// The message is looked for only among the ones `instance_id` sent, by
-    /// the service's ids first (each attempt may have its own) and the
-    /// notifier's own second. A bounce or a
+    /// the ids the service or the notifier gave any attempt. A bounce or a
     /// complaint pauses the patron's own address it was about, unless they
     /// resumed it after the message was sent; a library channel stays on,
     /// since one address of its list is not the channel. Account mail is
@@ -950,11 +930,11 @@ impl LibraryStore {
     ) -> Result<Option<Subject>> {
         let message = report.message.as_str();
         let key = report.recipient.as_deref().filter(|key| !key.is_empty());
-        let owners: Vec<String> = notify_provider_ids::Entity::find()
-            .filter(notify_provider_ids::Column::PluginInstanceId.eq(instance_id))
-            .filter(notify_provider_ids::Column::ProviderId.eq(message))
-            .order_by_desc(notify_provider_ids::Column::CreatedAt)
-            .order_by_desc(notify_provider_ids::Column::OwnerId)
+        let owners: Vec<String> = notify_sent_ids::Entity::find()
+            .filter(notify_sent_ids::Column::PluginInstanceId.eq(instance_id))
+            .filter(notify_sent_ids::Column::SentId.eq(message))
+            .order_by_desc(notify_sent_ids::Column::CreatedAt)
+            .order_by_desc(notify_sent_ids::Column::OwnerId)
             .limit(MAX_CANDIDATES.min(self.result_row_cap()))
             .all(&self.db)
             .await
@@ -962,13 +942,12 @@ impl LibraryStore {
             .into_iter()
             .map(|row| row.owner_id)
             .collect();
+        if owners.is_empty() {
+            return Ok(None);
+        }
         let candidates = notify_deliveries::Entity::find()
             .filter(notify_deliveries::Column::PluginInstanceId.eq(instance_id))
-            .filter(if owners.is_empty() {
-                notify_deliveries::Column::MessageId.eq(message)
-            } else {
-                notify_deliveries::Column::Id.is_in(owners.clone())
-            })
+            .filter(notify_deliveries::Column::Id.is_in(owners.clone()))
             .order_by_desc(notify_deliveries::Column::CreatedAt)
             .order_by_desc(notify_deliveries::Column::Id)
             .limit(MAX_CANDIDATES.min(self.result_row_cap()))
@@ -1002,11 +981,7 @@ impl LibraryStore {
         }
         let mut mails = account_mail::Entity::find()
             .filter(account_mail::Column::PluginInstanceId.eq(instance_id))
-            .filter(if owners.is_empty() {
-                account_mail::Column::MessageId.eq(message)
-            } else {
-                account_mail::Column::Id.is_in(owners)
-            })
+            .filter(account_mail::Column::Id.is_in(owners))
             .limit(2)
             .all(&self.db)
             .await

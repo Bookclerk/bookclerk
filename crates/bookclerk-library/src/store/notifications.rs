@@ -2934,7 +2934,7 @@ impl LibraryStore {
                         vec![batch::text(&cutoff)],
                     ),
                     batch::exec(
-                        "DELETE FROM notify_provider_ids WHERE created_at < ?",
+                        "DELETE FROM notify_sent_ids WHERE created_at < ?",
                         vec![batch::text(&cutoff)],
                     ),
                     batch::exec(

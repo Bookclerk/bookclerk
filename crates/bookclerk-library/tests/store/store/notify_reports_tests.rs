@@ -529,6 +529,41 @@ async fn a_report_about_an_earlier_attempt_finds_its_message_under_every_profile
 }
 
 #[tokio::test]
+async fn an_attempt_that_ends_after_a_report_settled_its_message_is_still_known_under_every_profile(
+) {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let fx = Fixture::channel(profile).await;
+        let id = fx.deliver().await;
+        fx.sent(&id, &whole(WholeState::Ambiguous, "s-1")).await;
+        // The second copy is on its way when the first turns out delivered.
+        fx.report(INSTANCE, &report("e-1", "s-1", NotifyReportKind::Delivered))
+            .await;
+        let settled = fx.record(&id).await;
+        assert_ne!(settled.state, DeliveryState::Pending, "{name}");
+        assert_eq!(
+            fx.sent(&id, &whole(WholeState::Accepted, "s-2")).await,
+            None,
+            "{name}"
+        );
+        assert_eq!(fx.record(&id).await.state, settled.state, "{name}");
+        for (event, message) in [("e-2", "s-2"), ("e-3", "<s-2@example.com>")] {
+            assert_ne!(
+                fx.report(INSTANCE, &report(event, message, NotifyReportKind::Bounced))
+                    .await,
+                ReportEffect::Unmatched,
+                "{name}: {message}"
+            );
+        }
+        assert_eq!(
+            said(&fx.record(&id).await),
+            Some(NotifyReportKind::Bounced),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn reaching_one_recipient_starts_the_failure_count_over_under_every_profile() {
     for profile in Profile::ALL {
         let name = profile.name();
