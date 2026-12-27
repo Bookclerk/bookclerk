@@ -125,6 +125,16 @@ fn copies_box_sets_and_books_to_come_are_no_books_of_their_own() {
         ]),
         (2, 3)
     );
+    // One holds its books also when no store sells them on their own; two
+    // sets of one book hold it once.
+    let sets = [
+        Row("Onyx Storm", Some("3"), false, None),
+        Row("Book Four", Some("4"), false, None),
+        Row("The Empyrean Box Set", Some("1-3"), true, None),
+        Row("The Empyrean Box Set, Again", Some("1-2"), true, None),
+    ];
+    assert_eq!(counted(&sets), (3, 4));
+    assert_eq!(counted(&sets[1..]), (3, 4));
     // Sold only as box sets, the sets are what there is to have.
     assert_eq!(
         counted(&[
@@ -181,7 +191,8 @@ fn each_language_numbers_the_series_its_own_way() {
     german.track.language = Some("de".into());
     let count = |track| series.count(track, None, "2026-12-26");
     assert_eq!(count(&english), SeriesCount { held: 2, books: 2 });
-    assert_eq!(count(&german), SeriesCount { held: 1, books: 2 });
+    // The German set's second book is one that is not sold on its own.
+    assert_eq!(count(&german), SeriesCount { held: 2, books: 3 });
     let order = |language| {
         let mut entries = series.entries.clone();
         sort_entries(&mut entries, language);

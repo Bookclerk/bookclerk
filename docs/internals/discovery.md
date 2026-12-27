@@ -2891,8 +2891,8 @@ stored.
   series to finish by the same count (`SeriesBooks::count`). Entries at one
   place whose titles name one book are one book. A box set (a place such as
   `1-3`, or a title that says so) is none; one the library holds counts for
-  the books at the places it names, and sets are counted only in a series
-  sold no other way. A book whose every edition comes out later counts once
+  the books at the places it names, also where no store sells the book on its
+  own, and sets are counted only in a series sold no other way. A book whose every edition comes out later counts once
   it is held. A patron's count leaves out what their scope hides.
 - **Rows.** A series page counts its held books against the books it has,
   names its authors, and sums what is missing: the currency is the

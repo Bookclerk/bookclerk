@@ -60,8 +60,9 @@ impl SeriesBooks {
     /// - Works at one place with one title are one book, however many
     ///   stores sell it.
     /// - A box set is no book of its own. One the library holds counts for
-    ///   the books at the places it names; it is counted itself only in a
-    ///   series that is sold no other way.
+    ///   the books at the places it names, also for those no store sells on
+    ///   their own; it is counted itself only in a series that is sold no
+    ///   other way.
     /// - A book or box set that is not out yet counts once the library holds
     ///   it.
     ///
@@ -139,17 +140,24 @@ impl SeriesBooks {
                 books: sets,
             };
         }
+        // The places of held sets that no book above stands at.
+        let mut only_in_sets: Vec<f64> = Vec::new();
         for set in held_sets {
             let Some(set) = set.filter(|place| matches!(place, Place::Several(_))) else {
                 continue;
             };
+            for at in set.named() {
+                if !only_in_sets.contains(&at) && books.iter().all(|book| book.place != Some(at)) {
+                    only_in_sets.push(at);
+                }
+            }
             for book in &mut books {
                 book.held |= book.place.is_some_and(|at| set.covers(at));
             }
         }
         SeriesCount {
-            held: books.iter().filter(|book| book.held).count(),
-            books: books.len(),
+            held: books.iter().filter(|book| book.held).count() + only_in_sets.len(),
+            books: books.len() + only_in_sets.len(),
         }
     }
 }

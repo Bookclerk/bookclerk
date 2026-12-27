@@ -45,6 +45,9 @@ const BOX_SET_WORDS: [&[&str]; 10] = [
     &["trilogy", "collection"],
 ];
 
+/// The longest run of places read as the books of one set.
+const MAX_RUN: u8 = 100;
+
 /// What a position label says about where in its series a listing stands.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Place {
@@ -121,6 +124,32 @@ impl Place {
             [(first, last)] if first >= last => Some(Self::One(*first)),
             _ => Some(Self::Several(runs)),
         }
+    }
+
+    /// The places it names one by one: the ends of each run and the whole
+    /// numbers between them. A run of more than a hundred places is left
+    /// out, as no set of books is that long.
+    #[must_use]
+    pub fn named(&self) -> Vec<f64> {
+        let runs = match self {
+            Self::One(place) => return vec![*place],
+            Self::Several(runs) => runs,
+        };
+        let mut places = Vec::new();
+        for (first, last) in runs {
+            if last - first > f64::from(MAX_RUN) {
+                continue;
+            }
+            places.extend([*first, *last]);
+            places.extend(
+                (0..=MAX_RUN)
+                    .map(|n| first.ceil() + f64::from(n))
+                    .take_while(|at| at < last),
+            );
+        }
+        places.sort_by(f64::total_cmp);
+        places.dedup();
+        places
     }
 
     /// Whether `at` is this place or one of these.
@@ -536,6 +565,16 @@ mod tests {
             "Fourth Wing: A Novel of the Empyrean",
             "Fourth Wing: A Novel"
         ));
+    }
+
+    #[test]
+    fn a_label_names_its_places_one_by_one() {
+        let named = |label: &str| Place::read(label).unwrap().named();
+        assert_eq!(named("2.5"), [2.5]);
+        assert_eq!(named("1-3"), [1.0, 2.0, 3.0]);
+        assert_eq!(named("0.5-2"), [0.5, 1.0, 2.0]);
+        assert_eq!(named("1-2 & 5"), [1.0, 2.0, 5.0]);
+        assert_eq!(named("1-999999999999 & 5"), [5.0]);
     }
 
     #[test]
