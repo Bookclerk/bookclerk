@@ -8,6 +8,11 @@ CREATE TABLE clubs (
   guild_id TEXT PRIMARY KEY,
   -- 1 while a poll decides, when nothing can be nominated.
   voting INTEGER NOT NULL DEFAULT 0 CHECK (voting IN (0, 1)),
+  -- Counts the votes started, so a late note about an older poll is told
+  -- from one about the newest.
+  vote INTEGER NOT NULL DEFAULT 0,
+  -- When the newest vote started, Unix ms.
+  voted_at INTEGER NOT NULL DEFAULT 0,
   -- The channel and message of the newest poll; null when unknown.
   poll_channel TEXT,
   poll_message TEXT,
@@ -30,7 +35,9 @@ CREATE TABLE nominations (
   title TEXT NOT NULL,
   -- Names in one line; empty when unknown.
   authors TEXT NOT NULL,
-  -- Discord user id of who nominated it. Emptied when the vote starts.
+  -- 1 for a book of the running vote. The others wait for the next round.
+  in_poll INTEGER NOT NULL DEFAULT 0 CHECK (in_poll IN (0, 1)),
+  -- Discord user id of who nominated it. Emptied once it is in a poll.
   user_id TEXT,
   -- When it was nominated, Unix ms.
   nominated_at INTEGER NOT NULL,

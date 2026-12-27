@@ -122,7 +122,7 @@ async function nominate(
 }
 
 /**
- * Closes the list and posts the poll.
+ * Starts the vote and posts the poll.
  *
  * @param context - Bindings and database.
  * @param origin - Who started it.
@@ -137,17 +137,17 @@ async function startPoll(
   ids: readonly number[],
 ): Promise<FirstAnswer> {
   const { guild } = origin.server;
-  const books = await context.clubs.startVote(guild, ids);
-  if (books === undefined) return say(CLUB_TEXT.changed);
+  const started = await context.clubs.startVote(guild, ids);
+  if (started === undefined) return say(CLUB_TEXT.changed);
   // Discord says where the answer went only when it is asked. Without that,
   // `/pick` still works, but cannot count the votes.
   context.later(
     (async () => {
       const place = await answeredMessage(origin.application, origin.token);
-      if (place !== undefined) await context.clubs.setPoll(guild, place);
+      if (place !== undefined) await context.clubs.setPoll(guild, started.number, place);
     })(),
   );
-  return show(pollMessage(books, days));
+  return show(pollMessage(started.books, days));
 }
 
 /**
@@ -161,7 +161,10 @@ async function startPoll(
  */
 async function vote(context: Context, origin: ServerOrigin, days: number): Promise<FirstAnswer> {
   if (!origin.server.canPoll) return say(CLUB_TEXT.cannotPoll);
-  const { nominations } = await context.clubs.round(origin.server.guild);
+  const round = await context.clubs.round(origin.server.guild);
+  if (round.poll !== undefined) return say(CLUB_TEXT.running);
+  // A vote whose poll never showed up starts over with the whole list.
+  const nominations = [...round.nominations, ...round.waiting].toSorted((a, b) => a.id - b.id);
   if (nominations.length < MIN_POLL) return say(CLUB_TEXT.tooFew);
   if (nominations.length > MAX_POLL) return show(voteMessage(nominations, days));
   const ids = nominations.map((book) => book.id);

@@ -312,7 +312,7 @@ no Bookclerk library. Nothing has to be linked or paired for it.
    that is not suggested they give its title and author. `/nominations` shows
    the list, and `/withdraw` takes a book back. One person can have up to 3
    books on it.
-2. Someone with **Manage Server** types `/vote`. The list closes and the bot
+2. Someone with **Manage Server** types `/vote`. Nominations close and the bot
    posts a Discord poll. It needs **Create Polls** in that channel.
 3. The same person types `/pick` to see how the poll stands and to announce
    the next read. Nominations then open again. `/picks` shows earlier reads.
@@ -325,7 +325,7 @@ Searches, answers and posts pass through the bot, which the Bookclerk project
 runs. It keeps which Discord accounts and servers belong to which library,
 and the library's name. It does not keep or log what is searched, answered or
 posted. For a book club it keeps the server's list and its earlier reads, and
-until the vote starts who nominated each book. `/forget` deletes what it keeps
+who nominated each book until that book is in a vote. `/forget` deletes what it keeps
 about you. The [Discord bot ADR](../adr/discord-bot.md) has the details.
 
 ## Open Library, Audnexus and Hardcover

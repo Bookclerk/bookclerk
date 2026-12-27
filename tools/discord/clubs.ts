@@ -67,8 +67,18 @@ export interface Round {
   readonly voting: boolean;
   /** The newest poll, absent when there is none or its place is unknown. */
   readonly poll?: PollPlace;
-  /** The list, oldest first. During a vote, the poll's books in its order. */
+  /** The books to choose from, oldest first: the poll's during a vote. */
   readonly nominations: readonly Nomination[];
+  /** During a vote, the books that wait for the next round. */
+  readonly waiting: readonly Nomination[];
+}
+
+/** A vote that was started. */
+export interface Vote {
+  /** Its number, for {@link Clubs.setPoll}. */
+  readonly number: number;
+  /** Its books, in the poll's order. */
+  readonly books: readonly Nomination[];
 }
 
 /** What became of a nomination. */
@@ -99,6 +109,11 @@ function keyOf(book: ClubBook): string {
   if (book.work !== undefined) return `w:${book.work}`;
   return `t:${JSON.stringify([book.title.toLowerCase(), book.authors.toLowerCase()])}`;
 }
+
+/** Ends every vote whose books are gone. */
+const END_VOTES = `UPDATE clubs SET voting = 0, poll_channel = NULL, poll_message = NULL
+  WHERE voting = 1 AND NOT EXISTS
+    (SELECT 1 FROM nominations n WHERE n.guild_id = clubs.guild_id AND n.in_poll = 1)`;
 
 /** Reads and writes club rows. */
 export class Clubs {
@@ -190,21 +205,28 @@ export class Clubs {
         )
         .bind(guild),
       this.#db
-        .prepare("SELECT id, title, authors FROM nominations WHERE guild_id = ? ORDER BY id")
+        .prepare(
+          "SELECT id, title, authors, in_poll FROM nominations WHERE guild_id = ? ORDER BY id",
+        )
         .bind(guild),
     ]);
     const row = club?.results[0] as
       { voting: number; channel: string | null; message: string | null } | undefined;
+    const voting = row?.voting === 1;
+    const all = ((list?.results ?? []) as (Nomination & { in_poll: number })[]).map(
+      ({ in_poll: polled, ...book }) => ({ book, chosen: !voting || polled === 1 }),
+    );
     const placed = row !== undefined && row.channel !== null && row.message !== null;
     return {
-      voting: row?.voting === 1,
+      voting,
       ...(placed ? { poll: { channel: row.channel ?? "", message: row.message ?? "" } } : {}),
-      nominations: (list?.results ?? []) as Nomination[],
+      nominations: all.filter((one) => one.chosen).map((one) => one.book),
+      waiting: all.filter((one) => !one.chosen).map((one) => one.book),
     };
   }
 
   /**
-   * The books a person may take off a server's list.
+   * The books a person may take off a server's list. None of a running vote.
    *
    * @param guild - Server id.
    * @param user - Discord user id, or undefined for someone who may remove
@@ -216,7 +238,7 @@ export class Clubs {
       .prepare(
         `SELECT id, title, authors FROM nominations
          WHERE guild_id = ?1 AND (?2 IS NULL OR user_id = ?2)
-           AND (SELECT voting FROM clubs WHERE guild_id = ?1) = 0
+           AND in_poll = 0
          ORDER BY id`,
       )
       .bind(guild, user ?? null)
@@ -225,7 +247,7 @@ export class Clubs {
   }
 
   /**
-   * Takes a book off a server's list. Not during a vote, whose poll it is in.
+   * Takes a book off a server's list. Not one of a running vote.
    *
    * @param guild - Server id.
    * @param id - The nomination.
@@ -237,7 +259,7 @@ export class Clubs {
       .prepare(
         `DELETE FROM nominations
          WHERE guild_id = ?1 AND id = ?2 AND (?3 IS NULL OR user_id = ?3)
-           AND (SELECT voting FROM clubs WHERE guild_id = ?1) = 0`,
+           AND in_poll = 0`,
       )
       .bind(guild, id, user ?? null)
       .run();
@@ -245,61 +267,72 @@ export class Clubs {
   }
 
   /**
-   * Closes a server's list for a vote. The books left out of it, and who
-   * nominated the others, are deleted.
+   * Starts a vote. Who nominated its books is deleted. The other books stay
+   * for the next round. While the place of the running vote's poll is
+   * unknown, because Discord may not have shown it, a vote can be started
+   * again.
    *
    * @param guild - Server id.
-   * @param ids - The poll's books, all on the list.
-   * @returns The books in the poll's order, or undefined when one of them is
-   *   no longer on the list. Nothing is changed then.
+   * @param ids - The poll's books, each once and on the list.
+   * @returns The vote, or undefined when a poll is running already or one of
+   *   the books is no longer on the list. Nothing is changed then.
    */
-  async startVote(guild: string, ids: readonly number[]): Promise<Nomination[] | undefined> {
-    const chosen = JSON.stringify(ids);
-    const complete = `(SELECT COUNT(*) FROM nominations
-      WHERE guild_id = ?1 AND id IN (SELECT value FROM json_each(?2))) = ?3`;
-    const [, started, kept] = await this.#db.batch([
+  async startVote(guild: string, ids: readonly number[]): Promise<Vote | undefined> {
+    const chosen = "id IN (SELECT value FROM json_each(?2))";
+    const [started, books] = await this.#db.batch([
       this.#db
         .prepare(
-          `DELETE FROM nominations
-           WHERE guild_id = ?1 AND id NOT IN (SELECT value FROM json_each(?2)) AND ${complete}`,
+          `UPDATE clubs
+           SET voting = 1, vote = vote + 1, voted_at = ?4, poll_channel = NULL, poll_message = NULL
+           WHERE guild_id = ?1 AND (voting = 0 OR poll_message IS NULL)
+             AND (SELECT COUNT(*) FROM nominations WHERE guild_id = ?1 AND ${chosen}) = ?3
+           RETURNING vote`,
         )
-        .bind(guild, chosen, ids.length),
+        .bind(guild, JSON.stringify(ids), ids.length, this.#now()),
+      // A vote without a poll was started just now, by the statement before
+      // or by one it lost to; the second changes nothing then.
       this.#db
         .prepare(
-          `UPDATE clubs SET voting = 1, poll_channel = NULL, poll_message = NULL
-           WHERE guild_id = ?1 AND ${complete}`,
+          `UPDATE nominations
+           SET in_poll = ${chosen}, user_id = iif(${chosen}, NULL, user_id)
+           WHERE guild_id = ?1
+             AND (SELECT COUNT(*) FROM nominations WHERE guild_id = ?1 AND ${chosen}) = ?3
+             AND EXISTS (SELECT 1 FROM clubs
+                         WHERE guild_id = ?1 AND voting = 1 AND poll_message IS NULL)
+           RETURNING id, title, authors, in_poll`,
         )
-        .bind(guild, chosen, ids.length),
-      this.#db
-        .prepare(
-          `UPDATE nominations SET user_id = NULL
-           WHERE guild_id = ?1 AND (SELECT voting FROM clubs WHERE guild_id = ?1) = 1
-           RETURNING id, title, authors`,
-        )
-        .bind(guild),
+        .bind(guild, JSON.stringify(ids), ids.length),
     ]);
-    if (started?.meta.changes !== 1) return undefined;
-    return ((kept?.results ?? []) as Nomination[]).toSorted((a, b) => a.id - b.id);
+    const number = (started?.results[0] as { vote: number } | undefined)?.vote;
+    if (number === undefined) return undefined;
+    const polled = ((books?.results ?? []) as (Nomination & { in_poll: number })[])
+      .filter((book) => book.in_poll === 1)
+      .map(({ id, title, authors }) => ({ id, title, authors }))
+      .toSorted((one, two) => one.id - two.id);
+    return { number, books: polled };
   }
 
   /**
-   * Notes where the poll of a vote is.
+   * Notes where the poll of a vote is, unless a newer vote was started.
    *
    * @param guild - Server id.
+   * @param vote - The vote's number.
    * @param poll - The poll.
    */
-  async setPoll(guild: string, poll: PollPlace): Promise<void> {
+  async setPoll(guild: string, vote: number, poll: PollPlace): Promise<void> {
     await this.#db
       .prepare(
-        "UPDATE clubs SET poll_channel = ?, poll_message = ? WHERE guild_id = ? AND voting = 1",
+        `UPDATE clubs SET poll_channel = ?, poll_message = ?
+         WHERE guild_id = ? AND vote = ? AND voting = 1`,
       )
-      .bind(poll.channel, poll.message, guild)
+      .bind(poll.channel, poll.message, guild, vote)
       .run();
   }
 
   /**
-   * Picks a book from a server's list and ends the round: the list is
-   * emptied and nominations open again. Only one caller ever ends a round.
+   * Picks a book and ends the round: the book and the others of the vote
+   * leave the list, and nominations open again. Only one caller ever ends a
+   * round. During a vote only its books can be picked.
    *
    * @param guild - Server id.
    * @param id - The nomination that was picked.
@@ -312,22 +345,20 @@ export class Clubs {
           `INSERT INTO picks (guild_id, book_key, work_id, title, authors, picked_at)
            SELECT guild_id, book_key, work_id, title, authors, ?3 FROM nominations
            WHERE guild_id = ?1 AND id = ?2
+             AND in_poll = (SELECT voting FROM clubs WHERE guild_id = ?1)
            RETURNING title, authors, picked_at AS pickedAt`,
         )
         .bind(guild, id, this.#now()),
+      // Deletes nothing when the book could not be picked.
       this.#db
         .prepare(
-          `UPDATE clubs SET voting = 0, poll_channel = NULL, poll_message = NULL
-           WHERE guild_id = ?1
-             AND EXISTS (SELECT 1 FROM nominations WHERE guild_id = ?1 AND id = ?2)`,
+          `DELETE FROM nominations WHERE guild_id = ?1 AND (id = ?2 OR in_poll = 1)
+             AND EXISTS (SELECT 1 FROM nominations
+                         WHERE guild_id = ?1 AND id = ?2
+                           AND in_poll = (SELECT voting FROM clubs WHERE guild_id = ?1))`,
         )
         .bind(guild, id),
-      this.#db
-        .prepare(
-          `DELETE FROM nominations WHERE guild_id = ?1
-             AND EXISTS (SELECT 1 FROM nominations WHERE guild_id = ?1 AND id = ?2)`,
-        )
-        .bind(guild, id),
+      this.#db.prepare(`${END_VOTES} AND guild_id = ?`).bind(guild),
       this.#db
         .prepare(
           `DELETE FROM picks WHERE guild_id = ?1 AND id NOT IN
@@ -365,8 +396,8 @@ export class Clubs {
   }
 
   /**
-   * Takes everything a person nominated off every list. In a vote that has
-   * started, nothing says who nominated what.
+   * Takes everything a person nominated off every list. For the books of a
+   * running vote, nothing says who nominated them.
    *
    * @param user - Discord user id.
    */
@@ -397,13 +428,14 @@ export class Clubs {
   async purge(): Promise<void> {
     const now = this.#now();
     await this.#db.batch([
-      this.#db.prepare("DELETE FROM nominations WHERE nominated_at < ?").bind(now - STALE_MS),
-      // Without its books a vote could never be finished.
-      this.#db.prepare(
-        `UPDATE clubs SET voting = 0, poll_channel = NULL, poll_message = NULL
-         WHERE voting = 1
-           AND NOT EXISTS (SELECT 1 FROM nominations n WHERE n.guild_id = clubs.guild_id)`,
-      ),
+      // The books of a vote stay together until the vote itself is old.
+      this.#db
+        .prepare(
+          `DELETE FROM nominations WHERE nominated_at < ?1 AND (in_poll = 0 OR guild_id IN
+             (SELECT guild_id FROM clubs WHERE voted_at < ?1))`,
+        )
+        .bind(now - STALE_MS),
+      this.#db.prepare(END_VOTES),
       this.#db.prepare("DELETE FROM catalog_calls WHERE day < ?").bind(Math.floor(now / DAY_MS)),
     ]);
   }
@@ -423,7 +455,7 @@ export class Clubs {
   }
 
   /**
-   * Notes that the bot is still in a server.
+   * Notes that a server was checked, so that others come first next time.
    *
    * @param guild - Server id.
    */

@@ -541,6 +541,8 @@ export function nominationsMessage(round: Round): Message {
     ? "The vote is on, between these books:"
     : `Nominated so far (${String(round.nominations.length)} of at most ${String(MAX_NOMINATIONS)}):`;
   const lines = round.nominations.map((book) => `- ${named(book)}`);
+  if (round.waiting.length > 0)
+    lines.push(`${String(round.waiting.length)} more wait for the next round.`);
   return message(listText(heading, lines), EPHEMERAL);
 }
 
@@ -567,7 +569,7 @@ export function picksMessage(picks: readonly PastPick[]): Message {
  * @returns The message, for the manager who asked.
  */
 export function voteMessage(books: readonly Nomination[], days: number): Message {
-  const content = `A poll holds at most ${String(MAX_POLL)} of the ${String(books.length)} books. Choose which. The others leave the list.`;
+  const content = `A poll holds at most ${String(MAX_POLL)} of the ${String(books.length)} books. Choose which. The others wait for the next round.`;
   return {
     ...message(content, EPHEMERAL),
     components: menu(`vote:${String(days)}`, "Choose the books", books, [MIN_POLL, MAX_POLL]),
@@ -682,7 +684,8 @@ export const CLUB_TEXT = {
   again: "That book is already on the list.",
   empty: "Nothing is nominated yet. `/nominate` adds a book.",
   withdrawn: "The book is off the list.",
-  notYours: "No book you can take off the list matches. During a vote, none can be.",
+  notYours: "No book you can take off the list matches. The books of a running vote stay.",
+  running: "A poll is running already. `/pick` shows how it stands and ends the round.",
   tooFew: `A vote needs at least ${String(MIN_POLL)} books. \`/nominate\` adds one.`,
   cannotPoll: "I can't post a poll in this channel. Give me Create Polls here, then try again.",
   changed: "The list has changed since. Use the command again.",

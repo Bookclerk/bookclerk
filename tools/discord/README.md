@@ -78,12 +78,13 @@ library, and the server needs no pairing.
 | `/nominations` | Everyone | Shows the list |
 | `/withdraw` | Everyone | Takes back one's own book. Someone who manages the server can take off any |
 | `/picks` | Everyone | Shows what the server picked before |
-| `/vote` | Manage Server | Closes the list and posts a Discord poll for 1 to 32 days, 3 by default |
+| `/vote` | Manage Server | Closes nominations and posts a Discord poll for 1 to 32 days, 3 by default |
 | `/pick` | Manage Server | Shows how the poll stands, then announces the book that is chosen and opens nominations again |
 | `/clearclub` | Manage Server | Deletes the list and the past picks |
 
 A list holds 25 books, at most 3 from one person. A poll holds 10, so with
-more on the list `/vote` asks which ones to use. The others leave the list.
+more on the list `/vote` asks which ones to use. The others wait for the next
+round.
 
 The catalog is reached through the `CATALOG` binding, which is commented out
 in `wrangler.toml` until the catalog is deployed. Without it nothing is

@@ -191,6 +191,28 @@ export async function readTally(
   return parseTally(readObject(await send("GET", path, { botToken })), answers);
 }
 
+/** Discord error codes that say the bot is not in a server. */
+const LEFT_CODES: readonly unknown[] = [10004, 50001];
+
+/**
+ * Reads whether the bot is in a server.
+ *
+ * @param status - HTTP status.
+ * @param body - Reply body.
+ * @returns True or false when Discord says so in its own words. A refusal
+ *   without its code can come from anything in between, and is undefined.
+ */
+export function readMembership(status: number, body: string): boolean | undefined {
+  if (readOutcome(status, body) === "ok") return true;
+  if (status !== 403 && status !== 404) return undefined;
+  try {
+    const json: unknown = JSON.parse(body.slice(0, MAX_REPLY));
+    return isObject(json) && LEFT_CODES.includes(json["code"]) ? false : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Whether the bot is still in a server.
  *
@@ -200,17 +222,7 @@ export async function readTally(
  */
 export async function stillIn(botToken: string, guild: string): Promise<boolean | undefined> {
   const reply = await send("GET", `/guilds/${encodeURIComponent(guild)}`, { botToken });
-  switch (readOutcome(reply.status, reply.body)) {
-    case "ok":
-      return true;
-    case "gone":
-    case "forbidden":
-      return false;
-    case "missing":
-    case "later":
-    case "failed":
-      return undefined;
-  }
+  return readMembership(reply.status, reply.body);
 }
 
 /**

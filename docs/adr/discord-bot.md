@@ -116,10 +116,11 @@ learn it, and posting it in a server must be the patron's own choice.
 17. **A club's list is the one exception to decision 9.** The database keeps
     a server's current nominations and its last 200 picks. Who nominated a
     book is needed for the limit per person and for taking it back, so it is
-    kept until the vote starts and then deleted. `/forget` takes a person's
+    kept until the book is in a vote and then deleted. `/forget` takes a person's
     nominations off every list. `/clearclub` deletes everything of a server,
     and so does the daily clean-up once Discord says the bot is no longer in
-    it. A nomination is deleted after 180 days in any case.
+    it. A nomination or a vote nobody settles is deleted after
+    180 days.
 18. **The bot limits what it asks the catalog.** It calls the catalog's
     Worker over a private binding, past the public sign-in and its limits.
     The bot counts instead: 120 suggestions a minute per person, 300

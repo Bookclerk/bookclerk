@@ -118,6 +118,16 @@ async function fill(count: number, guild: string = ID.guild): Promise<void> {
 }
 
 /**
+ * How far the numbers of the list are from its positions.
+ *
+ * @returns Turns a position, from 1, into the number of that book.
+ */
+async function offset(): Promise<(position: number) => number> {
+  const first = (await clubs.round(ID.guild)).nominations[0]?.id ?? 0;
+  return (position) => first + position - 1;
+}
+
+/**
  * The text of an answer.
  *
  * @param answer - The answer.
@@ -350,9 +360,17 @@ describe("a vote", () => {
     const posted = await choose("vote:3", ids.slice(1, 4));
     assert.equal(posted.data?.poll?.answers.length, 3);
     assert.deepEqual(await titles(), ["Book 2", "Book 3", "Book 4"]);
-    // The menu still names books that have left the list.
+    const during = textOf(await type("nominations", {}, MEMBER)) ?? "";
+    assert.match(during, /\n9 more wait for the next round\.$/);
+    // The menu is still there, but a second poll would split the votes.
     assert.equal(textOf(await choose("vote:3", ids.slice(0, 3))), CLUB_TEXT.changed);
-    assert.equal((await titles()).length, 3);
+    assert.equal(textOf(await type("vote", {}, MANAGER)), CLUB_TEXT.running);
+    assert.deepEqual(await titles(), ["Book 2", "Book 3", "Book 4"]);
+    // A book that waits cannot win, and is on the list again afterwards.
+    assert.equal(textOf(await choose("pick", ids.slice(0, 1))), CLUB_TEXT.changed);
+    assert.match(textOf(await choose("pick", ids.slice(1, 2))) ?? "", /^The next read is/);
+    assert.equal((await titles()).length, MAX_POLL - 1);
+    assert.ok((await titles()).includes("Book 1"));
   });
 
   it("works on when Discord does not say where the poll is", async () => {
@@ -361,6 +379,14 @@ describe("a vote", () => {
     await type("vote", {}, MANAGER);
     assert.equal((await clubs.round(ID.guild)).voting, true);
     assert.ok((textOf(await type("pick", {}, MANAGER)) ?? "").startsWith(CLUB_TEXT.noTally));
+    // The poll may never have shown up, so it can be posted again.
+    const again = await clubs.startVote(ID.guild, [1, 2].map(await offset()));
+    assert.equal(again?.number, 2);
+    const place = { channel: ID.channel, message: POLL_MESSAGE };
+    await clubs.setPoll(ID.guild, 1, place);
+    assert.equal((await clubs.round(ID.guild)).poll, undefined);
+    await clubs.setPoll(ID.guild, 2, place);
+    assert.deepEqual((await clubs.round(ID.guild)).poll, place);
   });
 });
 
@@ -410,7 +436,11 @@ describe("picking", () => {
     assert.equal(picked.type, 4);
     assert.match(textOf(picked) ?? "", /^The next read is \*\*Book 2\*\* by Writer 2\./);
     assert.equal(textOf(await choose("pick", [id])), CLUB_TEXT.changed);
-    assert.deepEqual(await clubs.round(ID.guild), { voting: false, nominations: [] });
+    assert.deepEqual(await clubs.round(ID.guild), {
+      voting: false,
+      nominations: [],
+      waiting: [],
+    });
 
     const picks = textOf(await type("picks", {}, MEMBER)) ?? "";
     assert.match(picks, /^This server's picks\n- \*\*Book 2\*\* by Writer 2, <t:[0-9]+:D>$/);
@@ -465,9 +495,15 @@ describe("what is kept", () => {
     await bindings.ROUTING.prepare("UPDATE clubs SET checked_at = 0").run();
     reply = () => new Response("", { status: 500 });
     await purge(testEnv());
-    assert.equal((await clubs.unchecked(10)).length, 2);
-    // One answer is enough to see that Discord is unwell.
-    assert.equal(discord.length, 1);
+    // Checked again another day, behind the others.
+    assert.deepEqual(await clubs.unchecked(10), []);
+    assert.equal((await titles()).length, 1);
+    await bindings.ROUTING.prepare("UPDATE clubs SET checked_at = 0").run();
+    // A block on the way there is not Discord saying that the bot left.
+    reply = () => new Response("<html>", { status: 403 });
+    await purge(testEnv());
+    assert.equal((await titles()).length, 1);
+    await bindings.ROUTING.prepare("UPDATE clubs SET checked_at = 0").run();
     reply = (line) =>
       line.endsWith(ID.guild) ? Response.json({}) : Response.json({ code: 10004 }, { status: 404 });
     await purge(testEnv());
@@ -476,13 +512,38 @@ describe("what is kept", () => {
     assert.deepEqual(await clubs.unchecked(10), []);
   });
 
+  it("stops asking Discord when it does not answer", async () => {
+    for (let i = 0; i < 5; i++) await fill(1, `31000000000000000${String(i)}`);
+    await bindings.ROUTING.prepare("UPDATE clubs SET checked_at = 0").run();
+    reply = () => new Response("", { status: 500 });
+    await purge(testEnv());
+    assert.equal(discord.length, 3);
+    assert.equal((await clubs.unchecked(10)).length, 2);
+  });
+
+  it("keeps the books of a running vote together", async () => {
+    now -= STALE_MS + 1000;
+    await fill(1);
+    now = Date.now();
+    await type("nominate", { book: "New", author: "Me" }, MEMBER);
+    await type("vote", {}, MANAGER);
+    await purge(testEnv());
+    assert.deepEqual(await titles(), ["Book 1", "New"]);
+  });
+
   it("does not grow old on a list nobody finishes", async () => {
     now -= STALE_MS + 1000;
     await fill(2);
     await clubs.countCall(1);
-    await type("vote", {}, MANAGER);
-    await purge(testEnv());
-    assert.deepEqual(await clubs.round(ID.guild), { voting: false, nominations: [] });
+    const position = await offset();
+    assert.ok(await clubs.startVote(ID.guild, [position(1), position(2)]));
+    const { DISCORD_BOT_TOKEN: _, ...untold } = testEnv();
+    await purge(untold);
+    assert.deepEqual(await clubs.round(ID.guild), {
+      voting: false,
+      nominations: [],
+      waiting: [],
+    });
     const days = await bindings.ROUTING.prepare("SELECT COUNT(*) AS n FROM catalog_calls").first(
       "n",
     );
@@ -505,7 +566,7 @@ describe("club messages", () => {
     const tally = { final: true, votes: ten.map(() => 7) };
     const poll = pollMessage(ten, 32);
     for (const { content } of [
-      nominationsMessage({ voting: false, nominations: books }),
+      nominationsMessage({ voting: false, nominations: books, waiting: [] }),
       picksMessage(books),
       pickMessage(ten, tally),
       poll,

@@ -48,6 +48,9 @@ export const MAX_PURGE = 200;
 /** Most servers whose membership one daily run checks. */
 export const MAX_SERVER_CHECKS = 500;
 
+/** After how many checks in a row without an answer the run stops. */
+const MAX_FAILURES = 3;
+
 /** Headers on every answer. */
 const SECURITY_HEADERS: Readonly<Record<string, string>> = {
   "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
@@ -271,13 +274,15 @@ export async function handle(
  * @param botToken - The bot token.
  */
 async function purgeClubs(clubs: Clubs, botToken: string): Promise<void> {
-  await clubs.purge();
+  let failures = 0;
   for (const guild of await clubs.unchecked(MAX_SERVER_CHECKS)) {
     const answer = await stillIn(botToken, guild);
-    // Discord is unwell or refuses the token: that says nothing about the
-    // server, and asking on would not help.
-    if (answer === undefined) return;
-    await (answer ? clubs.checked(guild) : clubs.clear(guild));
+    failures = answer === undefined ? failures + 1 : 0;
+    if (answer === false) await clubs.clear(guild);
+    // Also when Discord did not say, so one server cannot hold up the rest.
+    else await clubs.checked(guild);
+    // Discord is unwell or refuses the token: asking on would not help.
+    if (failures === MAX_FAILURES) return;
   }
 }
 
@@ -303,7 +308,9 @@ export async function purge(env: Env): Promise<void> {
     await library.remove();
   }
   const botToken = env.DISCORD_BOT_TOKEN;
-  if (botToken !== undefined) await purgeClubs(new Clubs(env.ROUTING), botToken);
+  const clubs = new Clubs(env.ROUTING);
+  await clubs.purge();
+  if (botToken !== undefined) await purgeClubs(clubs, botToken);
 }
 
 export default {

@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import { parseTally, readOutcome } from "./discord.ts";
+import { parseTally, readMembership, readOutcome } from "./discord.ts";
 import {
   MAX_AUTHORS,
   MAX_BOOKS,
@@ -622,10 +622,16 @@ describe("a post of new books", () => {
 
 describe("Discord's replies", () => {
   it("calls a place gone only when Discord names it so", () => {
-    fuzz("reply", [...JSON_PARTS, "10004", "10003", '"code":10004,'], (text) => {
+    fuzz("reply", [...JSON_PARTS, "10004", "10003", "50001", '"code":10004,'], (text) => {
       const code = at(read(text), "code");
       const gone = code === 10003 || code === 10004;
       assert.equal(readOutcome(404, text), gone ? "gone" : "missing");
+      const left = code === 10004 || code === 50001 ? false : undefined;
+      assert.equal(readMembership(404, text), left);
+      assert.equal(readMembership(403, text), left);
+      assert.equal(readMembership(200, text), true);
+      assert.equal(readMembership(401, text), undefined);
+      assert.equal(readMembership(500, text), undefined);
       assert.equal(readOutcome(200, text), "ok");
       assert.equal(readOutcome(204, text), "ok");
       assert.equal(readOutcome(403, text), "forbidden");
