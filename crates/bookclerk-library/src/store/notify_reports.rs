@@ -917,11 +917,31 @@ impl LibraryStore {
                 covers,
                 sent_at,
             } => {
+                // Asked before the writes below settle anyone: a send this
+                // report answers for ends the destination's run of
+                // failures, as it would have with an answer of its own.
+                let reached = |unsettled: &str, keys: Vec<DbValue>| {
+                    let mut parameters =
+                        vec![batch::text(&written), batch::text(&row.destination_id)];
+                    parameters.extend(keys);
+                    gated(
+                        &format!(
+                            "UPDATE notify_destinations SET failure_count = 0, updated_at = ? \
+                             WHERE id = ? AND failure_count > 0 AND ({unsettled})"
+                        ),
+                        parameters,
+                    )
+                };
                 match recipient {
                     Some(key) => {
                         statements.push(said(
                             "delivery_id = ? AND recipient = ?",
                             "notify_delivery_recipients",
+                            vec![batch::text(&row.id), batch::text(key)],
+                        ));
+                        statements.push(reached(
+                            "EXISTS (SELECT 1 FROM notify_delivery_recipients \
+                             WHERE delivery_id = ? AND recipient = ? AND state = 'ambiguous')",
                             vec![batch::text(&row.id), batch::text(key)],
                         ));
                         statements.push(gated(
@@ -965,6 +985,23 @@ impl LibraryStore {
                                 )
                             }
                         };
+                        let unsettled = format!(
+                            "EXISTS (SELECT 1 FROM notify_delivery_recipients \
+                             WHERE delivery_id = ?{only} AND state = 'ambiguous')"
+                        );
+                        statements.push(if covers.is_none() {
+                            let mut keys = whom.clone();
+                            keys.push(batch::text(&row.id));
+                            reached(
+                                &format!(
+                                    "{unsettled} OR EXISTS (SELECT 1 FROM notify_deliveries \
+                                     WHERE id = ? AND {ended})"
+                                ),
+                                keys,
+                            )
+                        } else {
+                            reached(&unsettled, whom.clone())
+                        });
                         statements.push(gated(
                             &format!(
                                 "UPDATE notify_delivery_recipients SET state = 'accepted' \

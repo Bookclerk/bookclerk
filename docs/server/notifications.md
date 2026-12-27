@@ -608,7 +608,8 @@ The web API (no sign-in needed; the link is the proof):
   (`POST /api/notifications/channels/{id}/resume`), a patron's address by
   that patron (`POST /api/me/notifications/destinations/{id}/resume`). A
   message the service takes for anyone clears the count, even while other
-  recipients of it are still tried again.
+  recipients of it are still tried again. So does a later report about a
+  send that had no answer.
 - A patron's own address is also paused as soon as its service reports
   that a message **bounced** for good or was marked as **spam**, so nothing
   more is sent there until the patron resumes it. A report about a message

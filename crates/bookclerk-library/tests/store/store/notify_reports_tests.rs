@@ -776,6 +776,60 @@ async fn reaching_one_recipient_starts_the_failure_count_over_under_every_profil
 }
 
 #[tokio::test]
+async fn a_report_that_answers_for_a_send_starts_the_failure_count_over_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let fx = Fixture::channel(profile).await;
+        let failures = || async {
+            fx.store
+                .notify_destination(&fx.destination)
+                .await
+                .unwrap()
+                .unwrap()
+                .failure_count
+        };
+        let refuse = || async {
+            let refused = fx.deliver().await;
+            fx.store
+                .record_notify_failed(&refused, "refused", FailedAttempt::New, None)
+                .await
+                .unwrap();
+        };
+        let delivered = |event: &str, message: &str, recipient: Option<&str>| {
+            let mut said = report(event, message, NotifyReportKind::Delivered);
+            said.recipient = recipient.map(Into::into);
+            said
+        };
+
+        // The whole message had no answer until the service reported it.
+        refuse().await;
+        let id = fx.deliver().await;
+        fx.sent(&id, &whole(WholeState::Ambiguous, "m-1")).await;
+        assert_eq!(failures().await, 1, "{name}");
+        fx.report(INSTANCE, &delivered("e-1", "m-1", None)).await;
+        assert_eq!(failures().await, 0, "{name}");
+
+        // A second report about it answers for nothing new.
+        refuse().await;
+        fx.report(INSTANCE, &delivered("e-2", "m-1", None)).await;
+        assert_eq!(failures().await, 1, "{name}");
+
+        // One recipient had no answer, and the report names them.
+        let id = fx.deliver().await;
+        let mut sent = split(&[
+            ("a", NotifySendState::Ambiguous),
+            ("b", NotifySendState::Ambiguous),
+        ]);
+        sent.provider_id = Some("m-2".into());
+        fx.sent(&id, &sent).await;
+        assert_eq!(failures().await, 1, "{name}");
+        fx.report(INSTANCE, &delivered("e-3", "m-2", Some("a")))
+            .await;
+        assert_eq!(failures().await, 0, "{name}");
+    }
+}
+
+#[tokio::test]
 async fn a_send_with_no_answer_goes_out_once_more_to_a_channel_only_under_every_profile() {
     for profile in Profile::ALL {
         let name = profile.name();
