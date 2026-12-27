@@ -301,9 +301,13 @@ mod tests {
                         assert_eq!(u64::from(sample.size), layout.unit_bytes, "{what}");
                         assert_eq!(sample.duration, timing.unit, "{what}");
                     }
-                    let rolls = file
-                        .windows(18)
-                        .any(|at| at == b"sgpd\x01\0\0\0roll\0\0\0\x02\0\0");
+                    // One description of four packets back, then every frame in it.
+                    let mut roll = b"\0\0\0\x1asgpd\x01\0\0\0roll\0\0\0\x02\0\0\0\x01\xff\xfc\
+                        \0\0\0\x1csbgp\0\0\0\0roll\0\0\0\x01"
+                        .to_vec();
+                    roll.extend(u32::try_from(layout.units).unwrap().to_be_bytes());
+                    roll.extend(1_u32.to_be_bytes());
+                    let rolls = file.windows(roll.len()).any(|at| at == roll);
                     assert_eq!(rolls, codec == SampleCodec::Opus, "{what}");
                     assert_eq!(timing.heard, 3 * timing.scale, "{what}");
                     assert!(
