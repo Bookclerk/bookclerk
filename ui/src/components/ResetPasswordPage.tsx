@@ -133,7 +133,11 @@ export function ResetPasswordPage() {
     e.preventDefault();
     const value = token;
     if (!value) return;
-    if (password.trim() !== confirm.trim()) {
+    if (password.length < 8) {
+      setError("Password must be at least 8 characters.");
+      return;
+    }
+    if (password !== confirm) {
       setError("The passwords do not match.");
       return;
     }
@@ -270,8 +274,8 @@ export function ResetPasswordPage() {
   const lost = chosen === "lost";
   const passkeyBlocked = chosen === "factor" && factor === "passkey" && !passkeysSupported();
   const ready =
-    password.trim().length > 0 &&
-    confirm.trim().length > 0 &&
+    password.length > 0 &&
+    confirm.length > 0 &&
     (lost ||
       (recovering
         ? recoverySymbols(recoveryCode).length === 16

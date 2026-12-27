@@ -62,12 +62,11 @@ pub trait AtomicTxnBackend: Send + Sync {
     ///
     /// `call` is the request's id: a retry with the same id replays the
     /// first attempt's payload (see [`crate::db_consume_operation_id`]).
-    /// Tuple is `(provider_id, pkce_verifier, nonce, purpose, user_id)`.
     async fn take_oidc_rp_state(
         &self,
         state_hash: &str,
         call: &crate::ConsumeCallId,
-    ) -> Result<Option<(String, String, String, String, Option<i64>)>>;
+    ) -> Result<Option<crate::OidcRpState>>;
 
     /// Consume a one-time WebAuthn challenge. `Ok(None)` if missing,
     /// expired or consumed by another request.

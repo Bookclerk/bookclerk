@@ -14,6 +14,7 @@ pub use bookclerk_library::store::*;
 mod account_mail_tests;
 mod entity_identity_tests;
 mod notifications_tests;
+mod oidc_grants_tests;
 mod paging_tests;
 mod patron_activity_tests;
 mod personal_events_tests;
