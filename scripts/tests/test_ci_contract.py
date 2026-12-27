@@ -710,7 +710,10 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(
             own, {"docs-markdown": "docs-publish.yml", "model-packs": "model-packs.yml", "mutants": "mutation.yml"}
         )
-        self.assertEqual(restoring, {"envelope-calibration.yml", "sql-v1-proptest.yml", "workerd-pin-bump.yml"})
+        self.assertEqual(
+            restoring,
+            {"envelope-calibration.yml", "sql-v1-proptest.yml", "storage-bounds.yml", "workerd-pin-bump.yml"},
+        )
 
     def test_cache_actions_never_delete_on_restore(self) -> None:
         """Restoring runs no cleanup: only the save action prunes, from Cargo's reports."""

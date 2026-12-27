@@ -2591,7 +2591,9 @@ Options:
 
 ### `bookclerk diagnostics upload`
 
-Upload the current diagnostics ring (requires share_reports + collector URL)
+Upload the current diagnostics ring (requires share_reports + collector URL).
+
+Prints the report's ID once the collector accepted it, and fails when the collector refused it or was not reached.
 
 ```text
 bookclerk diagnostics upload [OPTIONS]

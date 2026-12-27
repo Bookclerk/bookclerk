@@ -5,10 +5,10 @@
 //! seeded data instead of seeding it again. The library rows are shared by
 //! every copy, so nothing that belongs to one install may stay in it: the
 //! library secret fingerprint (it pins the data-encryption key in
-//! `master.key`, which each copy mints for itself), library leases and node
-//! heartbeats from the build. Sealed secrets and sign-in sessions would be
-//! readable by everyone holding the image, so a library that has any is
-//! refused rather than cleaned.
+//! `master.key`, which each copy mints for itself), library leases, node
+//! heartbeats and event-delivery timings from the build. Sealed secrets and
+//! sign-in sessions would be readable by everyone holding the image, so a
+//! library that has any is refused rather than cleaned.
 
 use bookclerk_plugin_abi::DbValue;
 
@@ -37,6 +37,9 @@ pub struct TemplateStrip {
     pub leases: u64,
     /// Node heartbeat rows deleted.
     pub node_status: u64,
+    /// `event_outbox_stats` rows deleted (0 or 1): how long the build's own
+    /// deliveries took, and how many failed.
+    pub event_stats: u64,
 }
 
 /// Removes this install's own state from the library so that copies of it
@@ -44,8 +47,10 @@ pub struct TemplateStrip {
 ///
 /// Deletes the library secret fingerprint, so the first daemon of each copy
 /// records the key it mints instead of refusing it as a mismatch, plus the
-/// library leases and node heartbeats left by the build. Library data,
-/// plugin instances, deployments and the node rows stay. Run it only on a
+/// library leases and node heartbeats left by the build, and the averages of
+/// its event deliveries: a build machine working through a whole seed at once
+/// says nothing about the copies, which start counting from nothing. Library
+/// data, plugin instances, deployments and the node rows stay. Run it only on a
 /// library no daemon has open.
 ///
 /// # Errors
@@ -83,6 +88,8 @@ pub async fn strip_install_state(store: &LibraryStore) -> Result<TemplateStrip> 
                 exec("DELETE FROM library_identity", Vec::new()),
                 exec("DELETE FROM library_leases", Vec::new()),
                 exec("DELETE FROM node_status", Vec::new()),
+                // Counted anew from the first delivery, which adds the row.
+                exec("DELETE FROM event_outbox_stats", Vec::new()),
                 super::bump(super::LiveTopic::Nodes),
             ],
         ))
@@ -91,6 +98,7 @@ pub async fn strip_install_state(store: &LibraryStore) -> Result<TemplateStrip> 
         identity_rows: batch::rows_affected(&reply, 0),
         leases: batch::rows_affected(&reply, 1),
         node_status: batch::rows_affected(&reply, 2),
+        event_stats: batch::rows_affected(&reply, 3),
     })
 }
 
@@ -142,9 +150,28 @@ mod tests {
             TemplateStrip {
                 identity_rows: 0,
                 leases: 0,
-                node_status: 0
+                node_status: 0,
+                event_stats: 0,
             }
         );
+    }
+
+    #[tokio::test]
+    async fn the_builds_delivery_times_are_not_averaged_into_a_copys() {
+        let store = store().await;
+        store.record_event_handler_latency(15_389).await.unwrap();
+        let built = store.event_delivery_metrics().await.unwrap();
+        assert_eq!(built.handler_latency_ms_avg, Some(15_389));
+
+        assert_eq!(strip_install_state(&store).await.unwrap().event_stats, 1);
+        let copied = store.event_delivery_metrics().await.unwrap();
+        assert_eq!(copied.handler_latency_ms_avg, None);
+
+        // A copy counts its own from its first delivery.
+        strip_install_state(&store).await.unwrap();
+        store.record_event_handler_latency(40).await.unwrap();
+        let own = store.event_delivery_metrics().await.unwrap();
+        assert_eq!(own.handler_latency_ms_avg, Some(40));
     }
 
     #[tokio::test]

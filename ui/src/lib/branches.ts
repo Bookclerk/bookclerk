@@ -61,13 +61,15 @@ export function mergeBranches(
  * What to call a branch.
  *
  * @param branch - The branch.
- * @returns The name it was given, whose it is, or its id.
+ * @returns The name it was given, whose it is, `This server` for the one that
+ *   answers, or its id.
  */
 export function branchName(branch: Branch): string {
   const label = branch.node?.runtime.label.trim();
   if (label) return label;
   const owner = branch.node?.owner?.display_name?.trim() || branch.books?.owner_name?.trim();
-  return owner ? `${owner}'s branch` : branch.id;
+  if (owner) return `${owner}'s branch`;
+  return branch.node?.this_node ? "This server" : branch.id;
 }
 
 /** The systems a branch can run on, by a part of the name it was built for. */
@@ -126,7 +128,10 @@ export interface BranchMeter {
   fill: number;
   /** In use on the machine now, on the same scale; `null` when not measured. */
   mark: number | null;
-  /** More is set aside than allowed. */
+  /**
+   * The plugins' limits pass the memory they share, so one can be stopped
+   * when all are busy. Too little processor only makes them slower.
+   */
   over: boolean;
 }
 
@@ -151,6 +156,8 @@ export function branchMeters(status: NodeStatusView): BranchMeter[] {
   const cpu = status.cpu_budget_millicores;
   // Zero when the machine's memory could not be read: nothing to fill a bar of.
   const memory = status.memory_budget_bytes ?? status.memory_bytes ?? 0;
+  const cpuShared = `${cores(cpu)} ${cpu === 1000 ? "core" : "cores"}`;
+  const over = memory > 0 && status.reserved.memory_bytes > memory;
   const used =
     status.memory_bytes != null && status.memory_available_bytes != null
       ? status.memory_bytes - status.memory_available_bytes
@@ -158,17 +165,22 @@ export function branchMeters(status: NodeStatusView): BranchMeter[] {
   return [
     {
       label: "Processor",
-      text: `${cores(status.reserved.cpu_millicores)} of ${cores(cpu)} ${cpu === 1000 ? "core" : "cores"} set aside`,
+      text:
+        status.reserved.cpu_millicores > cpu
+          ? `Limits add up to ${cores(status.reserved.cpu_millicores)} cores, sharing ${cpuShared}`
+          : `${cores(status.reserved.cpu_millicores)} of ${cpuShared} set aside`,
       fill: percent(status.reserved.cpu_millicores, cpu),
       mark: status.cpu_used_millicores == null ? null : percent(status.cpu_used_millicores, cpu),
-      over: status.reserved.cpu_millicores > cpu,
+      over: false,
     },
     {
       label: "Memory",
-      text: `${size(status.reserved.memory_bytes)} of ${size(memory || null)} set aside`,
+      text: over
+        ? `Limits add up to ${size(status.reserved.memory_bytes)}, sharing ${size(memory)}`
+        : `${size(status.reserved.memory_bytes)} of ${size(memory || null)} set aside`,
       fill: percent(status.reserved.memory_bytes, memory),
       mark: used === null ? null : percent(used, memory),
-      over: memory > 0 && status.reserved.memory_bytes > memory,
+      over,
     },
   ];
 }

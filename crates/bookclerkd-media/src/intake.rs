@@ -36,6 +36,8 @@ use bookclerk_intake::{
     signature_of, step, ItemGrouper, ItemMember, ListedObject, ObservedItem, Step,
 };
 use bookclerk_library::LibraryStore;
+use bookclerk_plugin_host::DeployedIntake;
+use bookclerk_storage::intent::enforces_delete_if_match;
 use bookclerk_storage::{
     ListRequest, MoveOptions, StorageBackend, StorageError, WriteCondition, MAX_LIST_PAGE,
 };
@@ -1252,10 +1254,11 @@ async fn relocate(
             // A failure other than a conflict may have lost the reply to a
             // move or removal that happened. The delete path cannot tell;
             // a native move can, by whether the listed source is still there.
-            let uncertain = !matches!(err, StorageError::Conflict(_))
-                && (via_delete
-                    || !source_still_listed(backend, &from, options.if_source_match.as_deref())
-                        .await);
+            let uncertain = !matches!(
+                err,
+                StorageError::Conflict(_) | StorageError::Unsupported(_)
+            ) && (via_delete
+                || !source_still_listed(backend, &from, options.if_source_match.as_deref()).await);
             if uncertain {
                 return Cleanup::unconfirmed(
                     format!("moving {} to {target}/ failed: {err}", member.key),
@@ -1454,7 +1457,10 @@ async fn remove(
             };
             if let Err(err) = backend.delete_if_match(&key, listed).await {
                 let reason = format!("deleting {} failed: {err}", member.key);
-                if matches!(err, StorageError::Conflict(_)) {
+                if matches!(
+                    err,
+                    StorageError::Conflict(_) | StorageError::Unsupported(_)
+                ) {
                     return stopped(reason);
                 }
                 return Cleanup::unconfirmed(reason, &item.members[index..], index > 0);
@@ -1619,6 +1625,69 @@ struct FolderClock {
     /// Unix milliseconds of the last `_imported/` prune; zero before the
     /// first.
     last_prune_ms: u64,
+    /// Whether the folder's storage was found to delete only a listed
+    /// version, and the config revision it was asked under; `None` until it
+    /// answers.
+    deletes_listed_version: Option<(i64, bool)>,
+}
+
+impl FolderClock {
+    /// The folder's settings with the cleanup its storage can do safely.
+    ///
+    /// Storage whose plugin declares a version-checked delete is asked once
+    /// per config revision whether its service enforces it, before anything
+    /// is copied to an archive. An answer that did not arrive leaves the
+    /// settings as they are (the cleanup itself still refuses an unchecked
+    /// delete) and is asked for again on the next pass.
+    ///
+    /// # Arguments
+    ///
+    /// * `intake` - The drop folder.
+    /// * `settings` - Its stored settings.
+    async fn supported_settings(
+        &mut self,
+        intake: &DeployedIntake,
+        settings: IntakeSettings,
+    ) -> IntakeSettings {
+        let mut capabilities = intake.backend.capabilities();
+        if settings.after_ingest == AfterIngest::Leave || !capabilities.delete_if_match {
+            return intake.settings.effective_intake(settings, capabilities);
+        }
+        let revision = intake.settings.config_revision;
+        let known = self
+            .deletes_listed_version
+            .filter(|(asked, _)| *asked == revision)
+            .map(|(_, answer)| answer);
+        let answer = match known {
+            Some(answer) => answer,
+            None => {
+                match enforces_delete_if_match(intake.backend.as_ref(), &intake.settings.prefix)
+                    .await
+                {
+                    Ok(answer) => {
+                        self.deletes_listed_version = Some((revision, answer));
+                        if !answer {
+                            warn!(
+                                plugin_instance_id = %intake.id.as_str(),
+                                "this drop folder's storage cannot delete only the listed version of a file, so files stay in place after ingest"
+                            );
+                        }
+                        answer
+                    }
+                    Err(err) => {
+                        debug!(
+                            plugin_instance_id = %intake.id.as_str(),
+                            error = %err,
+                            "could not ask the drop folder's storage about version-checked deletes"
+                        );
+                        true
+                    }
+                }
+            }
+        };
+        capabilities.delete_if_match = answer;
+        intake.settings.effective_intake(settings, capabilities)
+    }
 }
 
 /// Starts the runner: every [`TICK`] it passes over each drop folder this
@@ -1636,15 +1705,15 @@ pub fn spawn_intake_runner(state: Arc<AppState>) {
             for intake in intakes {
                 let id = intake.id.as_str().to_string();
                 let settings = match intake_settings_cached(&library, &id).await {
-                    Ok(Some(settings)) => intake
-                        .settings
-                        .effective_intake(settings, intake.backend.capabilities()),
+                    Ok(Some(settings)) => settings,
                     Ok(None) => continue,
                     Err(err) => {
                         warn!(plugin_instance_id = %id, error = %err, "drop folder settings unreadable");
                         continue;
                     }
                 };
+                let clock = clocks.entry(id.clone()).or_default();
+                let settings = clock.supported_settings(&intake, settings).await;
                 let folder = Folder {
                     store: &library,
                     instance_id: &id,
@@ -1652,7 +1721,6 @@ pub fn spawn_intake_runner(state: Arc<AppState>) {
                     prefix: &intake.settings.prefix,
                     settings: &settings,
                 };
-                let clock = clocks.entry(id.clone()).or_default();
                 let feed_news = match intake
                     .backend
                     .changes(clock.feed_cursor.as_deref(), FEED_PAGE)
@@ -1840,8 +1908,9 @@ mod tests {
 
     /// A bucket that withholds one object's identity and replaces another
     /// immediately after listing it. Cleanup must name the listed version.
+    /// Version-checked deletes give the queued errors first, last one first.
     #[derive(Clone)]
-    struct VersionedBucket(LocalFsBackend);
+    struct VersionedBucket(LocalFsBackend, Arc<Mutex<Vec<StorageError>>>);
 
     #[async_trait]
     impl StorageBackend for VersionedBucket {
@@ -1881,6 +1950,9 @@ mod tests {
         }
 
         async fn delete_if_match(&self, key: &str, expected: &str) -> StorageResult<()> {
+            if let Some(answer) = self.1.lock().unwrap().pop() {
+                return Err(answer);
+            }
             if self.0.probe(key).await?.etag.as_deref() == Some(expected) {
                 if key.ends_with("unconfirmed.mp3") {
                     return Err(StorageError::Remote("no delete response".into()));
@@ -2123,7 +2195,7 @@ mod tests {
         for key in ["stable.m4b", "replaced.m4b", "unidentified.m4b"] {
             write(dir, &format!("{prefix}{key}"), b"original");
         }
-        VersionedBucket(LocalFsBackend::new(dir.to_owned()).unwrap())
+        VersionedBucket(LocalFsBackend::new(dir.to_owned()).unwrap(), Arc::default())
     }
 
     #[tokio::test]
@@ -2235,7 +2307,10 @@ mod tests {
             (titled(Some("Book"), None), true),
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let bucket = VersionedBucket(LocalFsBackend::new(dir.path().to_owned()).unwrap());
+            let bucket = VersionedBucket(
+                LocalFsBackend::new(dir.path().to_owned()).unwrap(),
+                Arc::default(),
+            );
             let body = Bytes::from_static(b"original");
             let source = "drop/stable.m4b";
             let archive = "drop/_imported/2026-11-20/stable.m4b";
@@ -2272,7 +2347,10 @@ mod tests {
     async fn a_finished_copied_move_with_a_lost_removal_reply_stays_unconfirmed() {
         let prefix = "drop/";
         let dir = tempfile::tempdir().unwrap();
-        let bucket = VersionedBucket(LocalFsBackend::new(dir.path().to_owned()).unwrap());
+        let bucket = VersionedBucket(
+            LocalFsBackend::new(dir.path().to_owned()).unwrap(),
+            Arc::default(),
+        );
         write(dir.path(), "drop/Book/01-lost-reply.mp3", b"first");
         write(dir.path(), "drop/Book/02.mp3", b"second");
         write(
@@ -2322,7 +2400,10 @@ mod tests {
                 let dir = tempfile::tempdir().unwrap();
                 write(dir.path(), first, b"first");
                 write(dir.path(), "Book/02.mp3", b"second");
-                let backend = VersionedBucket(LocalFsBackend::new(dir.path().to_owned()).unwrap());
+                let backend = VersionedBucket(
+                    LocalFsBackend::new(dir.path().to_owned()).unwrap(),
+                    Arc::default(),
+                );
                 let settings = IntakeSettings {
                     after_ingest: policy,
                     ..IntakeSettings::for_patron(5)
@@ -2404,6 +2485,81 @@ mod tests {
             std::fs::read(day.join("unidentified.m4b")).unwrap(),
             b"original"
         );
+    }
+
+    #[tokio::test]
+    async fn a_folder_is_cleaned_up_only_where_the_service_checks_the_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let bucket = versioned_bucket(dir.path(), "drop/");
+        let answers = Arc::clone(&bucket.1);
+        let mut intake = DeployedIntake {
+            id: bookclerk_config::DestinationId::new("drop").unwrap(),
+            backend: Arc::new(bucket),
+            settings: bookclerk_plugin_host::DestinationSettings::from_granted_config(
+                &serde_json::json!({"prefix": "drop/"}),
+            ),
+        };
+        intake.settings.config_revision = 1;
+        let stored = IntakeSettings {
+            prune_imported_days: Some(7),
+            ..IntakeSettings::for_patron(5)
+        };
+        let mut clock = FolderClock::default();
+
+        // A folder that keeps its files has nothing to ask.
+        let keep = IntakeSettings {
+            after_ingest: AfterIngest::Leave,
+            ..stored.clone()
+        };
+        let kept = clock.supported_settings(&intake, keep.clone()).await;
+        assert_eq!(kept, keep);
+        assert_eq!(clock.deletes_listed_version, None);
+
+        // No answer: nothing is decided for good, and it is asked again.
+        answers.lock().unwrap().extend([
+            StorageError::NotFound("absent".into()),
+            StorageError::Unsupported("If-Match".into()),
+            StorageError::Remote("down".into()),
+        ]);
+        let kept = clock.supported_settings(&intake, stored.clone()).await;
+        assert_eq!(kept.after_ingest, AfterIngest::Move);
+        assert_eq!(clock.deletes_listed_version, None);
+
+        let left = clock.supported_settings(&intake, stored.clone()).await;
+        assert_eq!(left.after_ingest, AfterIngest::Leave);
+        assert_eq!(left.prune_imported_days, None);
+
+        // The answer is kept until the instance's configuration changes.
+        let left = clock.supported_settings(&intake, stored.clone()).await;
+        assert_eq!(left.after_ingest, AfterIngest::Leave);
+        intake.settings.config_revision = 2;
+        let moved = clock.supported_settings(&intake, stored.clone()).await;
+        assert_eq!(moved.after_ingest, AfterIngest::Move);
+        assert_eq!(moved.prune_imported_days, Some(7));
+        assert_eq!(clock.deletes_listed_version, Some((2, true)));
+    }
+
+    #[tokio::test]
+    async fn a_delete_the_service_cannot_check_leaves_the_file_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let bucket = versioned_bucket(dir.path(), "drop/");
+        let settings = IntakeSettings::for_patron(1);
+        let listing = observe(&bucket, "drop/", &settings).await.unwrap();
+        let refusal = StorageError::Unsupported("If-Match".into());
+        bucket.1.lock().unwrap().push(refusal);
+        let item = listing.item("stable.m4b").unwrap();
+        let result = remove(&bucket, "drop/", &listing, Some(item)).await;
+        assert!(
+            matches!(
+                result,
+                Cleanup::Stopped {
+                    moved_any: false,
+                    ..
+                }
+            ),
+            "{result:?}"
+        );
+        assert!(dir.path().join("drop/stable.m4b").exists());
     }
 
     #[tokio::test]

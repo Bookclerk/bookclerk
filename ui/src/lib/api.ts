@@ -115,6 +115,13 @@ export interface AuthSession {
    * store links of its own either.
    */
   see_prices: boolean;
+  /**
+   * Whether the library has a storage destination to acquire books to;
+   * absent from a server that does not say. See `lib/serverCan.ts`.
+   */
+  acquires_books?: boolean;
+  /** Whether this server has one, so books can play from it. */
+  plays_books?: boolean;
 }
 
 /** What a work is: a book, or a podcast (its show). */
@@ -1052,6 +1059,8 @@ function toAuthSession(body: {
   user?: AuthMeUser;
   second_factor?: AuthSecondFactor;
   see_prices?: boolean;
+  acquires_books?: boolean;
+  plays_books?: boolean;
 }): AuthSession {
   return {
     authenticated: body.authenticated,
@@ -1066,6 +1075,8 @@ function toAuthSession(body: {
     second_factor: body.second_factor,
     // An older server that does not send it never hid prices.
     see_prices: body.see_prices !== false,
+    acquires_books: body.acquires_books,
+    plays_books: body.plays_books,
   };
 }
 
@@ -1150,6 +1161,8 @@ export async function authMe(): Promise<AuthSession> {
     user?: AuthMeUser;
     second_factor?: AuthSecondFactor;
     see_prices?: boolean;
+    acquires_books?: boolean;
+    plays_books?: boolean;
   }>(res);
   return toAuthSession(body);
 }
@@ -4958,9 +4971,9 @@ export interface TasteRadarExample {
   title: string;
   /** The subtitle taken off `title`, when there was one. */
   subtitle?: string;
-  /** Same-origin path of the work's cover, when it has one. */
+  /** Same-origin path of the work's cover, when it has one; a wish's too. */
   cover_path?: string;
-  /** Whether the library holds the work, so its details can be opened. */
+  /** Whether the library holds the work; a wish for one it lacks is not held. */
   held: boolean;
   /** Why the work is part of the viewer's taste. */
   evidence: TasteEvidence[];

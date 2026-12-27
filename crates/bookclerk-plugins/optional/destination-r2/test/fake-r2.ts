@@ -171,6 +171,13 @@ export class FakeR2 {
   canGrant = true;
   /** The pasted token the setup accepts. */
   readonly pasted = "pasted-token";
+  /**
+   * Whether `DELETE` ignores `If-Match`. R2 documents no conditional
+   * delete, so the fake ignores it unless a test turns this off.
+   */
+  ignoreDeleteConditions = true;
+  /** Runs as a `DELETE` of a full key arrives, before it is judged. */
+  beforeDelete: ((fullKey: string) => void) | null = null;
   /** Upload ids handed out. */
   #nextUpload = 1;
   /** Tokens minted. */
@@ -485,6 +492,12 @@ export class FakeR2 {
         return new Response(null, { status: 200, headers: { etag: object.etag } });
       }
       case "DELETE":
+        this.beforeDelete?.(key);
+        if (!this.ignoreDeleteConditions && headers["if-match"] !== undefined) {
+          const now = this.objects.get(key);
+          if (now === undefined) return s3Error(404, "NoSuchKey");
+          if (now.etag !== headers["if-match"]) return s3Error(412, "PreconditionFailed");
+        }
         this.objects.delete(key);
         return new Response(null, { status: 204 });
       default:
