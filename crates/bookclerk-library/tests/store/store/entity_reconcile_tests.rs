@@ -751,8 +751,27 @@ async fn a_join_by_place_holds_only_for_what_was_read() {
             }
         }
         if by_hand {
+            // `Journey|Dawn: Dusk` is not `Journey: Dawn|Dusk`, though both
+            // have the same characters.
+            let named = |title: &'static str, subtitle: Option<&'static str>| {
+                store_listings::Entity::update_many()
+                    .col_expr(store_listings::Column::Title, title.into())
+                    .col_expr(store_listings::Column::Subtitle, subtitle.into())
+                    .filter(store_listings::Column::ProductId.eq("A1"))
+                    .exec(store.db())
+            };
+            named("Journey|Dawn", Some("Dusk")).await.unwrap();
+            let read = store.work_recordings(&found).await.unwrap();
+            let both: BTreeSet<String> = read[&found[0]]
+                .iter()
+                .flat_map(|one| one.evidence.clone())
+                .collect();
+            assert_eq!(both.len(), 2, "{name}");
+            named("Journey", Some("Dawn|Dusk")).await.unwrap();
+            assert!(!join(both.clone(), second.clone()).await, "{name}: moved");
+            named("Journey|Dawn", Some("Dusk")).await.unwrap();
             // Nothing but that kept the two apart.
-            assert!(join(first, second).await, "{name}: nothing changed");
+            assert!(join(both, second).await, "{name}: nothing changed");
             continue;
         }
         expressions::Entity::update_many()

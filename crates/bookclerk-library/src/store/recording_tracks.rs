@@ -68,9 +68,31 @@ pub struct WorkRecording {
 }
 
 /// What SQL makes a text of [`WorkRecording::evidence`] with, of a recording
-/// `x` and an edition or listing `n` of it.
-pub(super) const EVIDENCE_TEXT: &str = "x.kind || '|' || COALESCE(x.language, '') || '|' \
-     || n.title || '|' || COALESCE(n.subtitle, '')";
+/// `x` and an edition or listing `n` of it: its kind, language, title and
+/// subtitle with `||` between them. A `|` within one is written `|-`, so no
+/// two names make one text. [`evidence_text`] makes the same.
+pub(super) const EVIDENCE_TEXT: &str = "x.kind || '||' \
+     || REPLACE(COALESCE(x.language, ''), '|', '|-') || '||' \
+     || REPLACE(n.title, '|', '|-') || '||' \
+     || REPLACE(COALESCE(n.subtitle, ''), '|', '|-')";
+
+/// [`EVIDENCE_TEXT`] of a recording of `kind` in `language` that an edition
+/// or a listing names `title` and `subtitle`.
+fn evidence_text(
+    kind: &str,
+    language: Option<&str>,
+    title: &str,
+    subtitle: Option<&str>,
+) -> String {
+    [
+        kind,
+        language.unwrap_or_default(),
+        title,
+        subtitle.unwrap_or_default(),
+    ]
+    .map(|part| part.replace('|', "|-"))
+    .join("||")
+}
 
 /// The columns [`LibraryStore::work_recordings`] reads of a listing.
 #[derive(Debug, sea_orm::FromQueryResult)]
@@ -196,9 +218,7 @@ impl LibraryStore {
                         .chain(stores.map(|(title, subtitle)| (title, subtitle)))
                 })
                 .map(|(title, subtitle)| {
-                    let subtitle = subtitle.as_deref().unwrap_or_default();
-                    let language = x.language.as_deref().unwrap_or_default();
-                    [&x.kind, language, title, subtitle].join("|")
+                    evidence_text(&x.kind, x.language.as_deref(), title, subtitle.as_deref())
                 })
                 .collect();
             let titles = titles_of(&own, &listed);
