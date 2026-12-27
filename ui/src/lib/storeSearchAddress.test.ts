@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   newStoreSearch,
+  personSearch,
   readStoreSearchAddress,
   searchForText,
   storeSearchFromHandoff,
@@ -114,5 +115,22 @@ describe("a search another page asks for", () => {
 
   it("is none for a single letter", () => {
     expect(storeSearchFromHandoff({ q: " a " })).toBeNull();
+  });
+});
+
+describe("a search for one person's books", () => {
+  it("looks for the name in its role and keeps to the books crediting it", () => {
+    const search = writeStoreSearchAddress("", personSearch("narrators", "Theo Marsh"));
+    expect(readStoreSearchAddress(search)).toMatchObject({
+      q: "Theo Marsh",
+      field: "narrator",
+      narrators: ["Theo Marsh"],
+      authors: [],
+    });
+    expect(personSearch("authors", "Bram Stoker")).toMatchObject({
+      field: "author",
+      authors: ["Bram Stoker"],
+      narrators: [],
+    });
   });
 });

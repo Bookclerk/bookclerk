@@ -952,12 +952,17 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   bytes again. A file whose footer places a column chunk at a negative
   offset or past its end is refused before any page is read (the
   `parquet` reader would panic on it; regression input
-  `regression_negative_column_offset.bin`). When the Parquet crate's own
+  `regression_negative_column_offset.bin`). So is one whose page headers
+  do not fit together, such as page encodings or level sizes the store
+  never writes (regression input `regression_page_encoding.bin`). When the
+  Parquet crate's own
   page reader can walk its pages, they must decompress to no more than the
   page check counted (a file that reader cannot walk skips this
   comparison). A page
   check held one byte short of the file's largest row group must refuse
-  it, no accepted row group may declare more than the fixed 32 MiB, and a
+  it, no accepted row group may declare more than the fixed 32 MiB, the
+  rows read may not outnumber the rows its pages declare or the most one
+  file may hold, and a
   read with half the budget its rows take must be refused or stay within
   it. The shared oracle is
   `fuzz/oracles/observability_store_file.rs`, replayed from
@@ -3935,6 +3940,15 @@ same S3 protocol modules from `packages/bucket-store` (`s3-xml`, `store`,
   Records written as the store writes them read back exactly and are
   dropped under any other ETag. Reader `parseSidecar` in `src/store.ts`;
   corpus `fuzz/sidecar/`.
+- **`delete_condition`** (`r2`): an even byte 0 takes the rest as the ETag
+  a version-checked delete is conditioned on, an odd one puts it in quotes
+  first. The ETag comes from the service's listing. An accepted one must
+  read back, through the oracle's own character-by-character `If-Match`
+  parser, as exactly one strong ETag equal to the identity: never `*`, a
+  list or a weak tag. An ETag is refused exactly when it is empty or holds
+  a quote, `*`, a comma, a space, a control or a non-ASCII character.
+  Reader `deleteCondition` in `src/store.ts`; corpus
+  `fuzz/delete_condition/`.
 
 - **`s3_event`** (`s3`): byte 0 picks the destination's key prefix
   (even: none, odd: `library/`) and the rest is one message from the
@@ -4383,9 +4397,10 @@ The `media_download` guest decides which URLs it requests: the host's URLs and e
 redirect `Location` an upstream server sends. It also passes header values
 both ways: the host's validators out as request headers, and an upstream
 server's caching headers back in its answer, and it decides from an answer's
-`Content-Type` whether to keep an image or an audio sample. Its
-`test/fuzz.test.ts` replays `fuzz/url/`, `fuzz/location/`, `fuzz/header/` and
-`fuzz/content-type/` and runs seeded text mutations in
+`Content-Type` whether to keep an image or an audio sample, and from its
+`Content-Range` whether a body is the range the host asked for. Its
+`test/fuzz.test.ts` replays `fuzz/url/`, `fuzz/location/`, `fuzz/header/`,
+`fuzz/content-type/` and `fuzz/content-range/` and runs seeded text mutations in
 `npm test` (the `workerd_guests` check); `FUZZ_SEED` and `FUZZ_ITERATIONS`
 pick another run.
 
@@ -4415,6 +4430,11 @@ pick another run.
   image, an `audio/` type, `video/mp4` or `application/ogg` for audio, or a
   generic octet stream for either. Each kind sends its own `Accept`. A
   `media` other than `image`, `audio` or absent is refused.
+- **Content ranges** (`completeLength` and `fetchOne` with a range). Oracle,
+  written from RFC 9110's `bytes` range grammar with exact integers: a body
+  is kept only from a `206` whose `Content-Range` names exactly the first
+  and last byte asked for and a longer complete length of at most 15
+  digits. That length is the one answered.
 
 ### Cloudflare relay guest
 

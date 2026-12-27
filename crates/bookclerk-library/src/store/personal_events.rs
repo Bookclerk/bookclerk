@@ -272,7 +272,13 @@ impl LibraryStore {
 
     /// Publishes `reading_status_changed` when the write stamped `now`
     /// moved the work to another shelf, as finishing a book does.
-    pub(super) async fn publish_shelf_moved_at(&self, user_id: i64, work_id: &str, now: &str) {
+    pub(super) async fn publish_shelf_moved_at(
+        &self,
+        user_id: i64,
+        work_id: &str,
+        now: &str,
+        origin: ChangeOrigin<'_>,
+    ) {
         match user_title_state::Entity::find_by_id((user_id, work_id.to_owned()))
             .one(self.db())
             .await
@@ -283,7 +289,7 @@ impl LibraryStore {
                     user_id,
                     Some(work_id),
                     reading_fields(&[row.reading_status, row.started_on, row.finished_on]),
-                    ChangeOrigin::Patron,
+                    origin,
                 )
                 .await;
             }

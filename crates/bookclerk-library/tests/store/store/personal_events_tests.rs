@@ -419,6 +419,7 @@ async fn listening_publishes_the_shelf_it_moves_to_under_every_profile() {
             let heard = |listened| crate::OfflineListening {
                 at: chrono::Utc::now(),
                 listened: ms(listened),
+                origin: crate::ChangeOrigin::Patron,
             };
             for (listened, moves) in [(1_000, false), (90_000, true), (90_000, false)] {
                 store
@@ -485,6 +486,7 @@ async fn offline_listening_alone_publishes_the_shelf() {
     let heard = crate::OfflineListening {
         at: chrono::Utc::now(),
         listened: ms(90_000),
+        origin: crate::ChangeOrigin::Patron,
     };
     for moves in [true, false] {
         let moved = reader

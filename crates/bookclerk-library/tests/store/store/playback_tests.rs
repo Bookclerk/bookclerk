@@ -1169,7 +1169,11 @@ async fn offline_listening_keeps_a_newer_shelf_under_every_profile() {
 /// `listened` heard in a session that ended `at`, which the library did not
 /// see.
 fn heard(listened: PlaybackMs, at: chrono::DateTime<chrono::Utc>) -> crate::OfflineListening {
-    crate::OfflineListening { at, listened }
+    crate::OfflineListening {
+        at,
+        listened,
+        origin: crate::ChangeOrigin::Patron,
+    }
 }
 
 /// A place an app reports afterwards moves the shelf in the same write, on

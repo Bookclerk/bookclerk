@@ -19,6 +19,11 @@ mod tickets;
 mod traits;
 mod types;
 
+// The browser a sign-in started in: who may open its pages and finish it.
+pub use portal::{
+    carries_page_cookie, opens_kept_answer, sign_in_visit, SignInAdmission, SignInVisit,
+};
+
 pub use ai::{AiRouter, RoutedModel, AI_LIST_TIMEOUT, AI_RUN_TIMEOUT};
 pub use bookclerk_plugin_abi::{
     DomainEvent, EventResult, QueueBatch, QueueMessage, QueueResult, QueueRetry,
@@ -28,11 +33,10 @@ pub use error::{IntegrationError, Result};
 pub use factory::{from_config, register_builtins};
 pub use listening::{import_listening_history, upsert_listening_snapshots};
 pub use portal::{
-    carries_page_cookie, clerk_store_router, clerk_store_routes, mint_for_external_user,
-    opens_kept_answer, portal_identity_from_headers, portal_spa_router, portal_spa_routes,
-    redeem_lose_next_responses, sign_in_visit, AttemptOutcome, CardIdentity, ConnectedAccount,
-    CountedAttempt, ImageSrc, PortalAttempt, PortalState, RawSignInTarget, SignInAdmission,
-    SignInBrowser, SignInBrowserHook, SignInEndHook, SignInGate, SignInRoutes, SignInVisit,
+    clerk_store_router, clerk_store_routes, mint_for_external_user, portal_identity_from_headers,
+    portal_spa_router, portal_spa_routes, redeem_lose_next_responses, AttemptOutcome, CardIdentity,
+    ConnectedAccount, CountedAttempt, ImageSrc, PortalAttempt, PortalState, RawSignInTarget,
+    SignInBrowser, SignInBrowserHook, SignInEndHook, SignInGate, SignInRoutes,
     CLAIM_REDEEM_TIMEOUT, CLERK_STORES_MOUNT, INTEGRATION_SIGN_IN_TIMEOUT, SIGN_IN_MOUNT,
 };
 pub use registry::{IntegrationRegistry, MAX_REGISTERED_INTEGRATIONS};

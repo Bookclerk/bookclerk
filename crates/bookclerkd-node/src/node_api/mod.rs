@@ -859,7 +859,7 @@ pub async fn post_enroll(State(state): State<Arc<AppState>>, request: Request) -
     // a link it had already spent.
     let identity = match library_identity(&library).await {
         Ok(identity) => identity,
-        Err(err) => return redeem_refusal(err),
+        Err(err) => return redeem_answer(err),
     };
     match redeem_enrollment_link(&library, &request).await {
         Ok(enrolled) => {
@@ -879,7 +879,7 @@ pub async fn post_enroll(State(state): State<Arc<AppState>>, request: Request) -
             })
             .into_response()
         }
-        Err(err) => redeem_refusal(err),
+        Err(err) => redeem_answer(err),
     }
 }
 
@@ -887,7 +887,7 @@ pub async fn post_enroll(State(state): State<Arc<AppState>>, request: Request) -
 /// one generic 403 `enrollment_refused` for anything that does
 /// not redeem, 400 for malformed keys.
 #[doc(hidden)]
-pub fn redeem_refusal(err: LibraryError) -> Response {
+pub fn redeem_answer(err: LibraryError) -> Response {
     match err {
         LibraryError::Forbidden(_) => enroll_error(StatusCode::FORBIDDEN, "enrollment_refused"),
         LibraryError::Invalid(detail) => enroll_error(StatusCode::BAD_REQUEST, &detail),
