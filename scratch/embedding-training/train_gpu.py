@@ -103,7 +103,7 @@ def own_query(g, d):
     b = BLURB.get(d["gutenberg"]); n = len(d["passages"])
     if b and (not d["text"] or g.rand() < 0.5): return (b["blurb"] if g.rand() < 0.7 else b["line"]), g.choice(np.arange(1, n, 2), 3, replace=False)
     return d["text"], g.choice(n, 3, replace=False)
-if a.ws: SD = [{**x, "authors": [x["g"]]} for x in map(json.loads, open(a.second)) if x["g"] not in DROP]; BT = [{"a": d["text"], "b": BLURB[d["gutenberg"]]["blurb"], "authors": d["authors"]} for f in a.own.split(",") for d in map(json.loads, open(f)) if BLURB and d["text"] and d["gutenberg"] in BLURB]; SD += BT; print("second descriptions", len(SD), "of them blurbs", len(BT), flush=True)
+if a.ws: SD = [{**x, "authors": [x["g"]]} for x in map(json.loads, open(a.second)) if x["g"] not in DROP]; BT = [{"a": d["text"], "b": BLURB[d["gutenberg"]]["blurb"], "authors": d["authors"]} for f in (a.own.split(",") if BLURB else []) for d in map(json.loads, open(f)) if d["text"] and d["gutenberg"] in BLURB]; SD += BT; print("second descriptions", len(SD), "of them blurbs", len(BT), flush=True)
 if a.wt2: TG = json.load(open("data/tags.json"))[:N]; ti = np.array([i for i in use if TG[i]]); print("books with tags", len(ti), flush=True)
 def tag_loss(g, m=64):
     """A book against up to three of its tags; another book that has one of the same tags is not a wrong answer."""
