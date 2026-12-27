@@ -118,6 +118,14 @@ async fn or_interrupted<F: Future>(work: F) -> anyhow::Result<F::Output> {
 fn is_stdout(path: &Path) -> bool {
     use std::os::fd::AsFd as _;
     use std::os::unix::fs::MetadataExt as _;
+    // On macOS the names in `/dev/fd` have an identity of their own, not that
+    // of the open file.
+    let names = ["/dev/stdout", "/dev/fd/1"].map(Path::new);
+    if names.contains(&path)
+        || std::fs::canonicalize(path).is_ok_and(|found| names.contains(&found.as_path()))
+    {
+        return true;
+    }
     let stdout = std::io::stdout()
         .as_fd()
         .try_clone_to_owned()

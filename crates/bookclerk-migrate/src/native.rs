@@ -397,16 +397,15 @@ fn write_archive(
     let enc = builder
         .into_inner()
         .map_err(|e| err(format!("tar finish: {e}")))?;
-    enc.finish()
+    let written = enc
+        .finish()
         .map_err(|e| err(format!("gzip finish: {e}")))?
         .into_inner()
-        .map_err(|e| err(format!("write the archive: {e}")))?
-        .sync_all()
-        .or_else(|source| match source.kind() {
-            // A pipe or a device has nothing to sync.
-            std::io::ErrorKind::InvalidInput => Ok(()),
-            _ => Err(source),
-        })?;
+        .map_err(|e| err(format!("write the archive: {e}")))?;
+    // A pipe or a device has nothing to sync.
+    if written.metadata()?.is_file() {
+        written.sync_all()?;
+    }
 
     if let Some(before) = before {
         let mut now = Vec::new();

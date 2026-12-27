@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest]
+        os: [windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,8 +72,9 @@ jobs:
       - name: Build guests and helpers
         shell: bash
         run: |
-          cargo build -p bookclerk-cli
+          cargo build -p bookclerk-cli -p bookclerk-jail -p bookclerk-workerd -p bookclerk-plugin-database-sqlite
+          cargo ensure-workerd
       - name: Test
         shell: bash
         run: |
-          for n in 1 2 3; do cargo nextest run --no-fail-fast -p bookclerk-cli -E "binary(diagnostics_upload)" || bad=1; done; test -z "${bad:-}"
+          for n in 1 2 3; do cargo nextest run --no-fail-fast -p bookclerk-cli -p bookclerk-migrate -E "binary(diagnostics_upload) | binary(native_backup) | test(native)" || bad=1; done; test -z "${bad:-}"
