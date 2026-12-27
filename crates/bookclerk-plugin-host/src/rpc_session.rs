@@ -6908,6 +6908,9 @@ impl PluginStorage {
             PluginError::Abi { code, message, .. } if code == "conflict" => {
                 StorageError::Conflict(message)
             }
+            PluginError::Abi { code, message, .. } if code == "unsupported" => {
+                StorageError::Unsupported(message)
+            }
             PluginError::Abi { message, .. } if message.starts_with("integrity:") => {
                 StorageError::Integrity(message)
             }
@@ -8126,6 +8129,15 @@ mod tests {
             host_err_to_abi(PluginError::message("odd")).wire_str(),
             "internal"
         );
+    }
+
+    #[test]
+    fn a_storage_guests_unsupported_answer_is_not_an_outage() {
+        let abi = bookclerk_sdk_error("unsupported", "no If-Match");
+        assert!(matches!(
+            super::PluginStorage::map_err(map_abi(abi)),
+            bookclerk_storage::StorageError::Unsupported(message) if message.contains("no If-Match")
+        ));
     }
 
     /// A guest ABI error with `code` and `message`.

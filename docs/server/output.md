@@ -275,6 +275,14 @@ object. When the bucket does not refuse all four, Bookclerk checks each
 condition just before the write instead, and a writer outside Bookclerk
 can slip into that moment.
 
+A [drop folder](drop-folders.md) removes a file only while it is still the
+version Bookclerk listed, by sending `If-Match` with the delete. Amazon S3
+enforces that; it needs `s3:GetObject` besides `s3:DeleteObject`. Many
+S3-compatible services ignore the header and delete anyway, even some that
+enforce it on uploads, so on a custom `endpoint` the plugin tries it on a
+scratch object of its own first. Where the service fails that test, the
+plugin refuses such deletes and the drop folder keeps its files.
+
 Large files go up in parts. A failed upload is cancelled, but one the
 plugin was stopped in the middle of stays in the bucket until a lifecycle
 rule removes it, so give the bucket a rule that aborts incomplete
@@ -358,7 +366,11 @@ The `r2` plugin writes to a Cloudflare R2 bucket through R2's S3 API. R2
 enforces the `If-None-Match` and `If-Match` headers, so a write that must
 not replace an object, or must replace only the object Bookclerk last
 read, sends the condition with the upload and R2 refuses it if another
-writer got there first; unlike the `s3` plugin, it needs no probe. A move
+writer got there first; unlike the `s3` plugin, it needs no probe. R2 does
+not document a condition on deletes, so a drop folder on R2 keeps its files
+after ingest unless R2 passes the same delete test as an S3-compatible
+service (see [Moves and conditional writes](#moves-and-conditional-writes)).
+A move
 copies the object and then deletes the original, as for `s3`. The plugin
 follows the bucket's changes through a Cloudflare Queue instead of Amazon
 SQS.

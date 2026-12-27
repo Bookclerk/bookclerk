@@ -568,3 +568,15 @@ test("settings are checked when the store is made", () => {
   assert.equal(partSizeFor(5, 5 * PART_REQUEST_BUDGET + 1), 1024 * 1024);
   assert.throws(() => partSizeFor(5, MAX_OBJECT_BYTES + 1), /too large/);
 });
+
+test("a version-checked delete needs R2 to prove it enforces the condition", async () => {
+  const object = r2.store("library/a", bytes("one"));
+  await rejectsWith(store().deleteIfMatch("a", object.etag), "unsupported", /If-Match/);
+  assert.deepEqual([...r2.objects.keys()], ["library/a"], "the object stays, the probe goes");
+  // Once R2 does enforce it, the same store uses it without a new release.
+  r2.ignoreDeleteConditions = false;
+  const s = store();
+  await rejectsWith(s.deleteIfMatch("a", '"stale"'), "conflict", /kept/);
+  await s.deleteIfMatch("a", object.etag);
+  assert.equal(r2.objects.size, 0);
+});

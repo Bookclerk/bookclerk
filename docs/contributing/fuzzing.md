@@ -3905,6 +3905,15 @@ same S3 protocol modules from `packages/bucket-store` (`s3-xml`, `store`,
   Records written as the store writes them read back exactly and are
   dropped under any other ETag. Reader `parseSidecar` in `src/store.ts`;
   corpus `fuzz/sidecar/`.
+- **`delete_condition`** (`r2`): an even byte 0 takes the rest as the ETag
+  a version-checked delete is conditioned on, an odd one puts it in quotes
+  first. The ETag comes from the service's listing. An accepted one must
+  read back, through the oracle's own character-by-character `If-Match`
+  parser, as exactly one strong ETag equal to the identity: never `*`, a
+  list or a weak tag. An ETag is refused exactly when it is empty or holds
+  a quote, `*`, a comma, a space, a control or a non-ASCII character.
+  Reader `deleteCondition` in `src/store.ts`; corpus
+  `fuzz/delete_condition/`.
 
 - **`s3_event`** (`s3`): byte 0 picks the destination's key prefix
   (even: none, odd: `library/`) and the rest is one message from the
