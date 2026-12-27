@@ -621,7 +621,7 @@ pub(crate) async fn fetch_library_copy(
         cover_path: None,
         chapters: Vec::new(),
         chapter_kind: bookclerk_source::ChapterKind::Unknown,
-        pdf_url: None,
+        companion_pdf: None,
         store_records: Default::default(),
         // Known for this node's own stored copy; no library says it of its.
         timeline_cut: copy.timeline_cut().map(fetched_cut),
@@ -1202,7 +1202,7 @@ pub(crate) mod tests {
     /// the store listed; audio with chapters keeps its own.
     #[tokio::test]
     async fn audio_without_chapters_takes_the_ones_its_store_listed() {
-        let media = MediaPool::in_process();
+        let media = bookclerk_codecs::in_process_pool();
         let tmp = tempfile::tempdir().unwrap();
         // The same MP3 with its chapter frames renamed to ones no reader
         // knows.
@@ -1241,7 +1241,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn the_one_audio_file_keeps_its_chapters() {
-        let media = MediaPool::in_process();
+        let media = bookclerk_codecs::in_process_pool();
         let tmp = tempfile::tempdir().unwrap();
 
         // The library's names are never paths here: files land as
@@ -1273,7 +1273,7 @@ pub(crate) mod tests {
             fetch.cover_path.as_deref(),
             Some(dir.join("002.jpg").as_path())
         );
-        assert_eq!(fetch.pdf_url, None);
+        assert_eq!(fetch.companion_pdf, None);
         assert_eq!(taken.pdf.as_deref(), Some(dir.join("003.pdf").as_path()));
         // The sidecar was not asked for.
         assert_eq!(copy.fetched.load(Ordering::SeqCst), 3);
@@ -1390,7 +1390,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_copy_that_does_not_arrive_as_listed_is_refused() {
-        let media = MediaPool::in_process();
+        let media = bookclerk_codecs::in_process_pool();
         let tmp = tempfile::tempdir().unwrap();
 
         // Larger than the scratch budget: nothing is asked for.
@@ -1457,7 +1457,7 @@ pub(crate) mod tests {
         assert!(none.copies().is_none());
         assert_eq!(format!("{none:?}"), "LibraryCopySource(none)");
         let asked = LibraryCopySource::new(OneCopy::of(MemoryCopy::new(None, Vec::new())))
-            .read_by(Arc::new(MediaPool::in_process()));
+            .read_by(Arc::new(bookclerk_codecs::in_process_pool()));
         assert!(asked.copies().is_some());
         assert_eq!(format!("{asked:?}"), "LibraryCopySource(asked)");
     }

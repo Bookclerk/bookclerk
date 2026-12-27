@@ -83,6 +83,12 @@ MAX_EVENT_CURSOR_BYTES: int = 512
 MAX_IDENTIFIER_BYTES: int = 64
 """Maximum plugin / account identifier length (bytes)."""
 
+MAX_EXTERNAL_ID_BYTES: int = 193
+"""Maximum length (bytes) of an `Identifier.value` in the replies the host
+checks (`MetadataEditions`, `WantedTitles`): a source id's 64-byte label,
+a colon and 128 bytes of value.
+"""
+
 MAX_CRON_BYTES: int = 128
 """Maximum `[triggers] crons` source length (bytes), as in `ScheduledController.cron`."""
 
@@ -257,6 +263,63 @@ MAX_DATA_POINT_BLOB_BYTES: int = 16384
 MAX_DATA_POINT_INDEX_BYTES: int = 96
 """Largest `DataPoint` index, in bytes."""
 
+ACTIVITY_CALLS_PER_MINUTE: int = 120
+"""Most `Activity` calls (lookups and changes together) one plugin session may
+make in a minute; later calls answer `rate_limited`.
+"""
+
+PATRON_CALLS_PER_MINUTE: int = 60
+"""Most `Patrons` calls one plugin session may make in a minute; later calls
+answer `rate_limited`.
+"""
+
+MAX_ACTIVITY_PAGE: int = 200
+"""Most entries in one `ActivityPage` or `PatronPage`; also what a `limit` of 0
+asks for.
+"""
+
+MAX_ACTIVITY_CURSOR_BYTES: int = 512
+"""Longest cursor of an `ActivityPage` or `PatronPage`, in UTF-8 bytes."""
+
+MAX_ACTIVITY_ID_BYTES: int = 256
+"""Longest book, series or person identifier in an `Activity` call, in UTF-8
+bytes.
+"""
+
+MAX_WISH_TEXT_BYTES: int = 1024
+"""Longest `WishAdd.title` or `WishAdd.authors`, in UTF-8 bytes."""
+
+MAX_PATRON_EXTERNAL_ID_BYTES: int = 256
+"""Longest `PatronLinkParams.externalId`, in UTF-8 bytes."""
+
+MAX_PATRON_LINK_LABEL_BYTES: int = 128
+"""Longest `PatronLinkParams.label`, in UTF-8 bytes."""
+
+LIBRARY_CALLS_PER_MINUTE: int = 120
+"""Most `Library` calls one plugin session may make in a minute; later calls
+answer `rate_limited`.
+"""
+
+DISCOVER_CALLS_PER_MINUTE: int = 20
+"""Most `Discover` calls one plugin session may make in a minute; later calls
+answer `rate_limited`. Lower than the others because a search asks the
+stores.
+"""
+
+MAX_STORE_BOOK_PAGE: int = 48
+"""Most books in one `StoreBookPage`; also what a `limit` of 0 asks for."""
+
+MAX_SEARCH_TEXT_BYTES: int = 256
+"""Longest `BookSearch.query` or `StoreSearch.query`, in UTF-8 bytes."""
+
+MAX_FINGERPRINT_FILES: int = 2000
+"""Most audio files in one `FingerprintedCopy`. A copy in more files is left
+out of the listing.
+"""
+
+MAX_FINGERPRINT_READ_BYTES: int = 131072
+"""Most bytes one `Library.fingerprint` call answers."""
+
 MAX_DATA_POINTS_PER_INVOCATION: int = 250
 """Most data points one invocation may write across all its
 `MetricsDataset` bindings; later writes answer `limit_exceeded`.
@@ -327,6 +390,29 @@ MAX_AI_EMBED_DIMENSIONS: int = 4096
 
 MAX_AI_LANGUAGES: int = 64
 """Most language tags on one `AiModel`."""
+
+AI_SPEECH_SAMPLE_RATE_HZ: int = 16000
+"""Samples per second of the audio in an `AiSpeechToTextInput`."""
+
+MAX_AI_SPEECH_AUDIO_BYTES: int = 1920000
+"""Longest audio in one `AiSpeechToTextInput`, in bytes: 60 seconds of
+16-bit samples at `aiSpeechSampleRateHz`.
+"""
+
+MAX_AI_SPEECH_HINTS: int = 64
+"""Most hints in one `AiSpeechToTextInput`."""
+
+MAX_AI_SPEECH_HINT_BYTES: int = 128
+"""Longest hint in an `AiSpeechToTextInput`, in UTF-8 bytes."""
+
+MAX_AI_SPEECH_TEXT_BYTES: int = 16384
+"""Longest `AiSpeechToTextOutput.text`, in UTF-8 bytes."""
+
+MAX_AI_SPEECH_WORDS: int = 1024
+"""Most words in one `AiSpeechToTextOutput`."""
+
+MAX_AI_SPEECH_WORD_BYTES: int = 128
+"""Longest `AiSpeechWord.text`, in UTF-8 bytes."""
 
 MAX_METADATA_AUDIO_FILES: int = 4096
 """Most entries in `MetadataFileRenderParams.audioFiles`."""
@@ -607,7 +693,10 @@ FEATURE_STORAGE_MOVE_MANY: str = "storage.moveMany"
 """Guest implements `Destination.moveMany` (`storage.moveMany`)."""
 
 FEATURE_STORAGE_DELETE_IF_MATCH: str = "storage.deleteIfMatch"
-"""Guest enforces object identity in the provider delete operation."""
+"""Guest enforces object identity in the provider delete operation. One that
+cannot tell until it asks the instance's service declares it and answers
+`deleteIfMatch` with `unsupported` where the service does not enforce it.
+"""
 
 FEATURE_STORAGE_DELETE_MANY: str = "storage.deleteMany"
 """Guest implements `Destination.deleteMany` (`storage.deleteMany`)."""
@@ -732,7 +821,7 @@ alone. `unspecified` is refused.
 Ordinal-ordered ``MediaKind`` wire names (index = Cap'n Proto ordinal).
 """
 
-IDENTIFIER_SCHEMES: tuple[str, ...] = ("isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition")
+IDENTIFIER_SCHEMES: tuple[str, ...] = ("isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition", "catalogEdition", "catalogWork", "sourceEdition", "sourceWork")
 """Scheme of an external identifier. The scheme fixes whether the id names a
 work or an edition, and whether it is strong (unique) or weak (shared).
 
@@ -765,7 +854,7 @@ HOLDING_ACCESSS: tuple[str, ...] = ("unspecified", "available", "ended")
 Ordinal-ordered ``HoldingAccess`` wire names (index = Cap'n Proto ordinal).
 """
 
-FETCHED_FILE_ROLES: tuple[str, ...] = ("unspecified", "part", "whole", "cover", "catalogRecord", "annotations", "archive")
+FETCHED_FILE_ROLES: tuple[str, ...] = ("unspecified", "part", "whole", "cover", "catalogRecord", "annotations", "archive", "companionPdf")
 """What one fetched file is to the edition it belongs to.
 
 Ordinal-ordered ``FetchedFileRole`` wire names (index = Cap'n Proto ordinal).
@@ -885,7 +974,7 @@ NOTIFY_CHECK_OUTCOMES: tuple[str, ...] = ("passed", "warning", "failed", "skippe
 Ordinal-ordered ``NotifyCheckOutcome`` wire names (index = Cap'n Proto ordinal).
 """
 
-AI_TASKS: tuple[str, ...] = ("textEmbeddings")
+AI_TASKS: tuple[str, ...] = ("textEmbeddings", "speechToText")
 """What a model does. A model has exactly one task, and the task fixes the
 shape of `AiRunParams.input` and of the reply.
 
@@ -897,6 +986,25 @@ AI_TEXT_ROLES: tuple[str, ...] = ("document", "query")
 differently from the documents it is matched against.
 
 Ordinal-ordered ``AiTextRole`` wire names (index = Cap'n Proto ordinal).
+"""
+
+ACTIVITY_KINDS: tuple[str, ...] = ("wish", "follow", "progress", "readingStatus", "rating", "review")
+"""What an `ACTIVITY` entry or change is about. Each kind belongs to one
+consent scope.
+
+Ordinal-ordered ``ActivityKind`` wire names (index = Cap'n Proto ordinal).
+"""
+
+ACTIVITY_FOLLOW_KINDS: tuple[str, ...] = ("series", "author", "narrator")
+"""What a follow follows.
+
+Ordinal-ordered ``ActivityFollowKind`` wire names (index = Cap'n Proto ordinal).
+"""
+
+ACTIVITY_OUTCOMES: tuple[str, ...] = ("saved", "unchanged", "outdated")
+"""What came of a change.
+
+Ordinal-ordered ``ActivityOutcome`` wire names (index = Cap'n Proto ordinal).
 """
 
 PROVISION_GRANT_KINDS: tuple[str, ...] = ("none", "apiToken", "oauthAccessToken")
@@ -934,6 +1042,26 @@ PERSONAL_WRITE_STATUSS: tuple[str, ...] = ("unknown", "applied", "refused", "fai
 """What happened to one change of `ContentSource.writePersonalState`.
 
 Ordinal-ordered ``PersonalWriteStatus`` wire names (index = Cap'n Proto ordinal).
+"""
+
+DOWNLOAD_STATES: tuple[str, ...] = ("queued", "downloading", "acquired", "failed")
+"""How far the download of an edition is. A download just asked for shows once
+its account's pace lets it start; until then the edition keeps the state of
+the attempt before, or has none.
+
+Ordinal-ordered ``DownloadState`` wire names (index = Cap'n Proto ordinal).
+"""
+
+DOWNLOAD_FILTERS: tuple[str, ...] = ("all", "queued", "downloading", "acquired", "failed")
+"""Which downloads `Library.downloads` answers.
+
+Ordinal-ordered ``DownloadFilter`` wire names (index = Cap'n Proto ordinal).
+"""
+
+DOWNLOAD_ASK_OUTCOMES: tuple[str, ...] = ("queued", "unchanged")
+"""What came of asking for a download.
+
+Ordinal-ordered ``DownloadAskOutcome`` wire names (index = Cap'n Proto ordinal).
 """
 
 DB_TYPES: tuple[str, ...] = ("unspecified", "bool", "int64", "float64", "text", "bytes")
@@ -996,6 +1124,7 @@ __all__ = [
     "MAX_REFRESHED_CREDENTIAL_BYTES",
     "MAX_EVENT_CURSOR_BYTES",
     "MAX_IDENTIFIER_BYTES",
+    "MAX_EXTERNAL_ID_BYTES",
     "MAX_CRON_BYTES",
     "MAX_CONFIG_PAYLOAD_BYTES",
     "MAX_EVENT_PAYLOAD_BYTES",
@@ -1039,6 +1168,20 @@ __all__ = [
     "MAX_DATA_POINT_INDEXES",
     "MAX_DATA_POINT_BLOB_BYTES",
     "MAX_DATA_POINT_INDEX_BYTES",
+    "ACTIVITY_CALLS_PER_MINUTE",
+    "PATRON_CALLS_PER_MINUTE",
+    "MAX_ACTIVITY_PAGE",
+    "MAX_ACTIVITY_CURSOR_BYTES",
+    "MAX_ACTIVITY_ID_BYTES",
+    "MAX_WISH_TEXT_BYTES",
+    "MAX_PATRON_EXTERNAL_ID_BYTES",
+    "MAX_PATRON_LINK_LABEL_BYTES",
+    "LIBRARY_CALLS_PER_MINUTE",
+    "DISCOVER_CALLS_PER_MINUTE",
+    "MAX_STORE_BOOK_PAGE",
+    "MAX_SEARCH_TEXT_BYTES",
+    "MAX_FINGERPRINT_FILES",
+    "MAX_FINGERPRINT_READ_BYTES",
     "MAX_DATA_POINTS_PER_INVOCATION",
     "DATA_POINTS_PER_MINUTE",
     "MAX_DATASET_SERIES",
@@ -1054,6 +1197,13 @@ __all__ = [
     "MAX_AI_EMBED_TEXT_BYTES",
     "MAX_AI_EMBED_DIMENSIONS",
     "MAX_AI_LANGUAGES",
+    "AI_SPEECH_SAMPLE_RATE_HZ",
+    "MAX_AI_SPEECH_AUDIO_BYTES",
+    "MAX_AI_SPEECH_HINTS",
+    "MAX_AI_SPEECH_HINT_BYTES",
+    "MAX_AI_SPEECH_TEXT_BYTES",
+    "MAX_AI_SPEECH_WORDS",
+    "MAX_AI_SPEECH_WORD_BYTES",
     "MAX_METADATA_AUDIO_FILES",
     "MAX_KV_KEY_BYTES",
     "MAX_SOCKET_FRAME_BYTES",
@@ -1178,12 +1328,18 @@ __all__ = [
     "NOTIFY_CHECK_OUTCOMES",
     "AI_TASKS",
     "AI_TEXT_ROLES",
+    "ACTIVITY_KINDS",
+    "ACTIVITY_FOLLOW_KINDS",
+    "ACTIVITY_OUTCOMES",
     "PROVISION_GRANT_KINDS",
     "OBSERVABILITY_SIGNALS",
     "OBSERVABILITY_ENCODINGS",
     "METRICS_TEMPORALITYS",
     "FINISHED_STATES",
     "PERSONAL_WRITE_STATUSS",
+    "DOWNLOAD_STATES",
+    "DOWNLOAD_FILTERS",
+    "DOWNLOAD_ASK_OUTCOMES",
     "DB_TYPES",
     "DB_STATEMENT_KINDS",
     "DB_RESULT_SELECTIONS",

@@ -1,6 +1,7 @@
 # ADR: Project licensing
 
-- **Status:** Accepted
+- **Status:** Accepted. The [FDK AAC exception ADR](fdk-aac-exception.md)
+  adds a permission under section 7 to the license of the project's own code
 - **Date:** 2026-10-27
 - **Related:** [Licensing and the CLA](../contributing/licensing.md),
   [Plugin capabilities v3](plugin-capabilities-v3.md)

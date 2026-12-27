@@ -9,6 +9,7 @@ use bookclerkd::embedded::{
     LiveRefusal, Navigation, MAIN_WINDOW_LABEL,
 };
 use tauri::ipc::Channel;
+use tauri::webview::PageLoadEvent;
 use tauri::{
     AppHandle, Manager as _, RunEvent, State, Url, Webview, WebviewUrl, WebviewWindowBuilder,
     WindowEvent,
@@ -177,7 +178,8 @@ async fn notify(webview: Webview, title: String, body: String) -> Result<(), Str
     let alert = Alert::new(&title, &body)?;
     // The notification server answers over D-Bus (or the platform's own
     // service); keep that wait off the main thread.
-    tauri::async_runtime::spawn_blocking(move || alert.show())
+    let app_id = webview.config().identifier.clone();
+    tauri::async_runtime::spawn_blocking(move || alert.show(&app_id))
         .await
         .map_err(|err| format!("the notification did not run: {err}"))?
 }
@@ -473,6 +475,7 @@ pub fn run() -> anyhow::Result<()> {
 fn open_window(app: &AppHandle, visible: bool) -> anyhow::Result<()> {
     let start = Url::parse(&format!("{APP_ORIGIN}/"))?;
     let host = Arc::clone(&app.state::<Arc<EmbeddedHost>>());
+    let shows = Arc::clone(&host);
     let handle = app.clone();
     WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::CustomProtocol(start))
         .title("Bookclerk")
@@ -488,6 +491,13 @@ fn open_window(app: &AppHandle, visible: bool) -> anyhow::Result<()> {
             Navigation::Refuse => {
                 tracing::info!(url = %url, "window refused to navigate away from the app");
                 false
+            }
+        })
+        // Called with `Started` once the new page has replaced the last one
+        // and before it runs, on every platform's webview.
+        .on_page_load(move |_, load| {
+            if load.event() == PageLoadEvent::Started {
+                shows.page_shown(load.url().as_str());
             }
         })
         .build()?;
@@ -531,8 +541,11 @@ async fn end_for_restart(app: AppHandle) {
 /// Starts this app again as its host stops, with its window in view: the
 /// person was just using it to join a library.
 fn start_again(app: &AppHandle) {
-    let started = tauri::process::current_binary(&app.env())
-        .and_then(|binary| std::process::Command::new(binary).spawn());
+    let started = tauri::process::current_binary(&app.env()).and_then(|binary| {
+        let mut command = std::process::Command::new(binary);
+        bookclerk_config::hand_secrets_to_restart(&mut command);
+        command.spawn()
+    });
     match started {
         Ok(_) => tracing::info!("starting again on the library's files"),
         Err(err) => tracing::error!(error = %err, "could not start again; open the app again"),

@@ -61,6 +61,24 @@ Refresh button calls a wrapper that shows the read in progress, then reads.
 For a value React does not own, such as the OS color scheme or the live
 socket's state, use `useSyncExternalStore`.
 
+## Plugin names
+
+A plugin key is an identity, not a name: for a plugin loaded from a folder
+it is the path to that folder. No page shows one.
+
+- A store goes through `storeLabel` (`ui/src/lib/catalogTitle.ts`).
+- Any other plugin goes through `pluginLabel`, and a longer text that may
+  hold a key, such as an error or a log line, through `namePluginKeys`
+  (`ui/src/lib/pluginNames.ts`). `useReadPluginNames` reads the names from
+  `GET /api/plugins/names`; without them a plugin goes by its package or
+  its folder's own name.
+- Where a plugin came from is said in words with `pluginOrigin`.
+- On the server, `bookclerkd_core::plugin_names` does the same for answers
+  that already carry a name.
+
+The sample data of the [visual checks](visual-testing.md) loads plugins from
+a folder, and every page is checked for keys.
+
 ## Window sizes
 
 Every page uses the whole window, from 320 to 3440 px and beyond. No page
@@ -144,8 +162,13 @@ See the [install setup ADR](../../adr/install-setup.md). In the window:
   replaces the earlier feed, so a reloaded page doesn't leave one running.
 - A request a page from anywhere else sends to the scheme (its `Origin`, or
   for a write its `Referer`, is not the app's) is refused with `403`, since
-  the host would otherwise add its own credential to it. Because of that
-  check, the window's cookie requests skip the web app's CSRF origin check.
+  the host would otherwise add its own credential to it. A webview does not
+  always say which page a request came from, so the host keeps track too:
+  while the window shows a library's own sign-in page, no page may read or
+  write anything but the app's files, and a write whose page the webview
+  didn't name needs the `x-bookclerk-app` header, which
+  `ui/src/lib/windowRequests.ts` adds and another site's page cannot. Because of these checks, the window's cookie
+  requests skip the web app's CSRF origin check.
 - The window only shows pages from the scheme, with one exception: joining a
   library, or signing in to one with a library card, opens the library's own
   sign-in pages in the window until the library sends it back, and that
@@ -188,6 +211,10 @@ See the [install setup ADR](../../adr/install-setup.md). In the window:
   trims both to what a notification shows (120 and 500 characters) and
   posts it with `notify-rust` (D-Bus on Linux over the same `zbus` as the
   media controls, the notification center on macOS, a toast on Windows).
+  On Windows the installer registers the app's id, `app.bookclerk.desktop`,
+  with its name and icon, and toasts are sent under it. A build that was
+  never installed has no registered id, and Windows may not show toasts from
+  an unknown one, so its toasts show PowerShell as the sender.
   The title and text were bounded by the library's notification rules
   before they reached the inbox.
 - These rules (which requests are refused, the headers the router sees,
@@ -496,12 +523,15 @@ Left-clicking opens
 `http://localhost:<port>/api/auth/tray-handoff?code=…`, with no durable
 token in the URL:
 
-1. The tray first `POST`s `/api/auth/tray-handoff/prepare` with the
-   durable Bearer token, to mint a hashed one-time code. Its lifetime is
+1. The tray runs in `bookclerkd` and asks it directly for a one-time code
+   (`TrayDaemon` in `crates/bookclerkd/src/tray_companion.rs`), so it never
+   reads the token or calls the port. The code's lifetime is
    `[daemon.auth] tray_handoff_ttl_secs`: 180 by default, clamped to
    30–900.
 2. The GET consumes that exact code and sets `bookclerk_operator_session`
-   on localhost (`Referrer-Policy: no-referrer`).
+   on localhost (`Referrer-Policy: no-referrer`). On Linux it refuses a
+   connection from another user's program, since the browser's command line
+   shows the code to every user.
 
 - Wildcard `0.0.0.0` and `::` binds still use `localhost`.
 - **Copy sign-in link** and **Open Bookclerk** each replace any unused
@@ -539,15 +569,23 @@ TypeScript under `ui/src/lib`, tested without a browser:
 | `playback.ts`       | The daemon's playback routes ([Playback reference](../../server/playback.md))           |
 | `player.ts`         | The engine: one audio element, one play session, position reports, the sleep timer      |
 | `playerTimeline.ts` | One timeline over an edition's files, clock text, speeds                                |
+| `playerNow.ts`      | The words and times both players show for the place being heard                         |
+| `playerSettings.ts` | Skip length, what the timeline covers and going on, kept in the browser                 |
+| `playerLayout.ts`   | Which kind of screen it is: phone, short, medium or wide                                |
+| `playerAddress.ts`  | The full player's address, `?player=<list>`                                             |
+| `playerExtras.ts`   | What the lists show around the book; `usePlayerExtras.ts` loads it                      |
+| `patronPlaces.ts`   | What is said about the other patrons in the book                                        |
+| `upNext.ts`         | The Up next list, shared by the page; `goOn.ts` plays the next book from it             |
 | `playTarget.ts`     | Which edition of a work plays; the Continue listening shelf                             |
 | `mediaSession.ts`   | The browser's Media Session: lock screen, OS media panel, media keys                    |
 | `webPlayer.ts`      | The page's one engine, wired to `fetch`, `Audio` and `localStorage`, and its React hook |
 | `nativePlayer.ts` | The desktop window's engine and system media controls behind the same interfaces |
 
 `Player` takes its routes, clock and audio element as `PlayerDeps`, so
-`player.test.ts` drives it with a fake element. The components
-(`PlayerBar`, `NowPlaying`, `PlayerControls`, `ContinueListening`) only
-render `Player.state` and call its methods.
+`player.test.ts` drives it with a fake element. `PlayerBar` is the one
+component that reads these modules; the views under
+`ui/src/components/player/` (`MiniPlayer`, `FullPlayer` and their lists and
+tools) take everything as props and only render it and call commands.
 
 Rules the engine keeps:
 

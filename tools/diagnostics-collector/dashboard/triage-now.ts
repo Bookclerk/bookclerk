@@ -18,6 +18,13 @@
 import { telemetryOf, triageTelemetry } from "../report-telemetry.ts";
 import { asObject, type JsonObject } from "../json.ts";
 import { REPORT_BLOCK_CLOSE, REPORT_BLOCK_OPEN, TRIAGE_MARKER } from "./report-ids.ts";
+import {
+  eventKey,
+  problemLevel,
+  reportTitle,
+  summarizeTrigger,
+  trippingEvents,
+} from "./signature.ts";
 import { defang } from "./summary.ts";
 
 /** Prefix every filed issue title carries (`validate_plan.py`'s). */
@@ -35,8 +42,11 @@ export const MAX_REPLY_CHARS = 32_768;
 /** Deepest JSON nesting read; a plan needs four levels. */
 export const MAX_DEPTH = 32;
 
-/** Most events, message characters and fields per event the model sees (the ingest batch's caps). */
+/** Most events, message characters and fields per event the model sees. */
 const EVENT_CAPS = { events: 40, message: 500, fields: 20 } as const;
+
+/** Most examples of one event group among the events picked for the model. */
+const EXAMPLES_PER_GROUP = 3;
 
 /** A lowercase report UUID. */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -128,9 +138,48 @@ export function forTriage(e: unknown): boolean {
 }
 
 /**
- * The one-report batch the model reads, shaped as the ingest run shapes
- * each report (`scripts/triage-and-file.sh`): the fields triage uses, the
- * first 40 events with messages cut to 500 characters and 20 fields.
+ * Picks the events the model sees, so a full log's startup lines do not
+ * crowd out what tripped the report: up to {@link EXAMPLES_PER_GROUP} of each
+ * group of tripping events, then as many of each other group of errors and
+ * warnings, then the latest remaining events.
+ *
+ * @param trigger - The report's trigger.
+ * @param events - The report's events (untrusted).
+ * @returns At most 40 positions in `events`, in ascending order, and which
+ *   events tripped the trigger.
+ */
+function pickEvents(
+  trigger: unknown,
+  events: readonly unknown[],
+): { shown: number[]; tripping: Set<number> } {
+  const tripping = new Set(trippingEvents(trigger, events).at);
+  const eligible = events.flatMap((ev, i) => (forTriage(ev) || tripping.has(i) ? [i] : []));
+  const shown = new Set<number>();
+  const examples = new Map<string, number>();
+  const takeExamples = (at: readonly number[]): void => {
+    for (const i of at) {
+      if (shown.size >= EVENT_CAPS.events) return;
+      const key = eventKey(events[i]);
+      const n = examples.get(key) ?? 0;
+      if (n >= EXAMPLES_PER_GROUP) continue;
+      examples.set(key, n + 1);
+      shown.add(i);
+    }
+  };
+  takeExamples(eligible.filter((i) => tripping.has(i)));
+  takeExamples(eligible.filter((i) => !tripping.has(i) && problemLevel(events[i]) !== null));
+  for (const i of eligible.toReversed()) {
+    if (shown.size >= EVENT_CAPS.events) break;
+    shown.add(i);
+  }
+  return { shown: [...shown].sort((a, b) => a - b), tripping };
+}
+
+/**
+ * One report as the triage model reads it, for **Triage now** and for the
+ * ingest run (`GET /report` returns it as `triage_item`): the fields triage
+ * uses, what tripped the report with counts, and up to 40 events
+ * ({@link pickEvents}) with messages cut to 500 characters and 20 fields.
  * Database statement trace events (target `sql_trace`) are left out
  * unless their request failed, so a report's routine queries do not fill
  * the model's 40.
@@ -140,14 +189,22 @@ export function forTriage(e: unknown): boolean {
  * @param stored - The stored report (untrusted payload).
  * @returns The batch entry.
  */
-export function triageItem(reportId: string, fileName: string, stored: unknown): JsonObject {
+export async function triageItem(
+  reportId: string,
+  fileName: string,
+  stored: unknown,
+): Promise<JsonObject> {
   const s = asObject(stored);
   const p = asObject(s.payload);
   const text = (v: unknown, fallback: string | null): string | null =>
     typeof v === "string" ? v : fallback;
-  const events = Array.isArray(p.events) ? p.events : [];
+  const events: unknown[] = Array.isArray(p.events) ? p.events : [];
   const telemetry = telemetryOf(p);
-  const item = {
+  const tripped = await summarizeTrigger(p.trigger, events);
+  const { shown, tripping } = pickEvents(p.trigger, events);
+  const groups = (list: typeof tripped.groups): JsonObject[] =>
+    list.map((g) => ({ what: g.label, count: g.count, slowest_ms: g.peakLatencyMs }));
+  return {
     report_id: reportId,
     file_name: fileName,
     trigger: text(p.trigger, "report"),
@@ -158,21 +215,26 @@ export function triageItem(reportId: string, fileName: string, stored: unknown):
     rustc_channel: text(p.rustc_channel, null),
     received_at_unix_ms: typeof s.received_at_unix_ms === "number" ? s.received_at_unix_ms : null,
     event_count: events.length,
+    tripped_by: {
+      summary: reportTitle(tripped),
+      events: tripped.events,
+      groups: groups(tripped.groups),
+      other_errors: tripped.otherErrors,
+      other_warnings: tripped.otherWarnings,
+      other_groups: groups(tripped.context),
+    },
     telemetry: telemetry === null ? null : triageTelemetry(telemetry),
-    events: events
-      .filter(forTriage)
-      .slice(0, EVENT_CAPS.events)
-      .map((e) => {
-        const ev = asObject(e);
-        return {
-          level: ev.level ?? null,
-          target: ev.target ?? null,
-          message: typeof ev.message === "string" ? ev.message.slice(0, EVENT_CAPS.message) : "",
-          fields: Array.isArray(ev.fields) ? ev.fields.slice(0, EVENT_CAPS.fields) : [],
-        };
-      }),
+    events: shown.map((i) => {
+      const ev = asObject(events[i]);
+      return {
+        level: ev.level ?? null,
+        target: ev.target ?? null,
+        message: typeof ev.message === "string" ? ev.message.slice(0, EVENT_CAPS.message) : "",
+        fields: Array.isArray(ev.fields) ? ev.fields.slice(0, EVENT_CAPS.fields) : [],
+        ...(tripping.has(i) ? { tripped: true } : {}),
+      };
+    }),
   };
-  return item;
 }
 
 /**

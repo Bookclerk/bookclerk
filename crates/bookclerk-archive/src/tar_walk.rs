@@ -9,7 +9,7 @@ use tar::{Archive, EntryType};
 
 use crate::report::{RefusalReason, StopReason};
 use crate::sink::Sink;
-use crate::walk::{Copied, Walker};
+use crate::walk::{is_executable, Copied, Walker};
 
 /// A reader that fails once it has handed out `cap` bytes, and says so.
 ///
@@ -115,7 +115,13 @@ fn walk_entries<R: Read, S: Sink>(
         let raw = entry.path_bytes().into_owned();
         match entry.header().entry_type() {
             EntryType::Regular | EntryType::Continuous => {}
-            EntryType::Directory => continue,
+            EntryType::Directory => {
+                walker.folder(sink, &raw, None);
+                continue;
+            }
+            // Attributes for the whole archive (`git archive` writes one),
+            // not a file.
+            EntryType::XGlobalHeader => continue,
             EntryType::Symlink | EntryType::Link => {
                 walker.report.refuse(&raw, RefusalReason::Link);
                 continue;
@@ -135,7 +141,8 @@ fn walk_entries<R: Read, S: Sink>(
         };
         // Tar stores entries uncompressed; the gzip stream as a whole is
         // bounded by the cap on the reader.
-        match walker.copy(sink, &raw, &path, entry, u64::MAX) {
+        let executable = entry.header().mode().is_ok_and(is_executable);
+        match walker.copy(sink, &raw, &path, entry, u64::MAX, executable) {
             Copied::Written | Copied::Refused => {}
             Copied::Stop => return,
         }

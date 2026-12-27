@@ -55,6 +55,55 @@ pub struct PluginsJailConfig {
     /// Ceiling on **extra** processes/threads beyond launcher overhead. Defaults to 2.
     #[serde(default = "default_jail_extra_processes")]
     pub extra_processes: Option<u32>,
+    /// Whether each plugin session gets a cgroup of its own on Linux.
+    #[serde(default, skip_serializing_if = "SessionCgroups::is_default")]
+    pub session_cgroups: SessionCgroups,
+}
+
+/// `plugins.jail.session_cgroups`: whether the host makes a cgroup for each
+/// plugin session on Linux.
+///
+/// The cgroup enforces the memory, CPU and thread ceilings and owns every
+/// process the session starts. The file, system call and network limits do
+/// not depend on it.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum SessionCgroups {
+    /// Make one, and warn once per process when the system refuses. The
+    /// default.
+    #[default]
+    Auto,
+    /// Never try. For a host known to have no delegated cgroup, such as a
+    /// container that is itself the limit, where the warning says nothing
+    /// new.
+    Off,
+}
+
+impl SessionCgroups {
+    /// Canonical spelling, as written in `config.toml`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Off => "off",
+        }
+    }
+
+    /// Parses a config or environment value; `None` when unrecognized.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    /// True for [`Self::Auto`], so serde can omit the key.
+    #[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+    fn is_default(&self) -> bool {
+        *self == Self::Auto
+    }
 }
 
 /// Default per-jail CPU ceiling: 80% of one logical core.
@@ -73,6 +122,7 @@ impl Default for PluginsJailConfig {
             memory_mib: None,
             cpu_rate_percent: Some(80),
             extra_processes: Some(2),
+            session_cgroups: SessionCgroups::Auto,
         }
     }
 }
@@ -259,6 +309,11 @@ impl PluginsConfig {
                 self.jail.extra_processes = Some(extra.min(62));
             }
         }
+        if let Ok(value) = std::env::var("BOOKCLERK_PLUGIN_JAIL_SESSION_CGROUPS") {
+            if let Some(session_cgroups) = SessionCgroups::parse(&value) {
+                self.jail.session_cgroups = session_cgroups;
+            }
+        }
         self.jail.clamp();
     }
 }
@@ -375,6 +430,26 @@ extra_processes = 6
             encoded.contains("memory_mib = 768"),
             "expected jail memory in {encoded}"
         );
+    }
+
+    #[test]
+    fn session_cgroups_are_automatic_unless_the_operator_turns_them_off() {
+        let config: Config = toml::from_str("[plugins.jail]\nmemory_mib = 768\n").expect("parse");
+        assert_eq!(config.plugins.jail.session_cgroups, SessionCgroups::Auto);
+        let encoded = toml::to_string(&config.plugins).expect("encode");
+        assert!(!encoded.contains("session_cgroups"), "{encoded}");
+
+        let config: Config =
+            toml::from_str("[plugins.jail]\nsession_cgroups = \"off\"\n").expect("parse");
+        assert_eq!(config.plugins.jail.session_cgroups, SessionCgroups::Off);
+        let encoded = toml::to_string(&config.plugins).expect("encode");
+        assert!(encoded.contains("session_cgroups = \"off\""), "{encoded}");
+
+        for mode in [SessionCgroups::Auto, SessionCgroups::Off] {
+            assert_eq!(SessionCgroups::parse(mode.as_str()), Some(mode));
+        }
+        assert_eq!(SessionCgroups::parse(" OFF "), Some(SessionCgroups::Off));
+        assert_eq!(SessionCgroups::parse("never"), None);
     }
 
     #[test]

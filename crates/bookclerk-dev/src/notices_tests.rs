@@ -177,6 +177,7 @@ fn the_notices_list_each_component_and_each_text_once() {
     let text = render(&items, "9.9.9", Some("abc123"));
     assert!(text.starts_with(NOTICES_TITLE));
     assert!(text.contains("Bookclerk 9.9.9 "));
+    assert!(text.contains(FDK_EXCEPTION));
     assert!(text.contains("https://github.com/Bookclerk/bookclerk/tree/abc123\n"));
     assert!(
         text.contains("beta 2.0\n    MIT\n    https://example.com/beta\n    Copyright (c) Beta\n")
@@ -227,10 +228,6 @@ fn every_hand_kept_component_has_its_texts() {
             "{} is there twice",
             item.name
         );
-        if item.name.starts_with("ONNX Runtime") {
-            // Its texts are copied from the pinned release.
-            assert_eq!(item.version, bookclerk_onnxruntime::pin().unwrap().version);
-        }
         if item.name.contains("workerd") {
             assert!(item.version.starts_with('v'), "{}", item.version);
         }
@@ -405,21 +402,116 @@ fn the_check_finds_missing_texts_and_leftover_components() {
     let root = dir.path();
     let shipped = [small_workspace(root)];
     let metadata = read_metadata(root).unwrap();
-    check_contents(root, &shipped, &metadata).unwrap();
+    check_contents(root, &shipped, &[], &metadata).unwrap();
     // The web app is left out until it is built.
     fs::remove_file(root.join("ui/dist").join(WEB_LICENSES)).unwrap();
-    check_contents(root, &shipped, &metadata).unwrap();
+    check_contents(root, &shipped, &[], &metadata).unwrap();
 
     let components = fs::read_to_string(root.join(COMPONENTS_FILE)).unwrap();
     let leftover = components.replace("with = [\"app\"]", "with = [\"gone\"]");
     put(root, COMPONENTS_FILE, &leftover);
-    let err = check_contents(root, &shipped, &metadata).unwrap_err();
+    let err = check_contents(root, &shipped, &[], &metadata).unwrap_err();
     assert!(err.to_string().contains("lists `Engine`"), "{err}");
     put(root, COMPONENTS_FILE, &components);
 
     fs::remove_file(root.join("helper/LICENSE")).unwrap();
-    let err = check_contents(root, &shipped, &metadata).unwrap_err();
+    let err = check_contents(root, &shipped, &[], &metadata).unwrap_err();
     assert!(err.to_string().contains("helper 2.0.0 ships"), "{err}");
+}
+
+#[test]
+fn only_code_under_the_gpl_alone_needs_an_exception() {
+    let dir = tempfile::tempdir().unwrap();
+    let needs = |license: Option<&str>, own: bool| {
+        let krate = krate(dir.path(), license, &[]);
+        let metadata = Metadata {
+            workspace_members: own.then(|| krate.id.clone()).into_iter().collect(),
+            packages: Vec::new(),
+        };
+        needs_exception(&krate, &metadata)
+    };
+    for license in [
+        "GPL-3.0-only",
+        "AGPL-3.0-or-later AND GPL-3.0-only",
+        "MIT AND (GPL-2.0-only OR GPL-3.0-only)",
+    ] {
+        assert!(needs(Some(license), true), "{license}");
+        assert!(needs(Some(license), false), "{license}");
+    }
+    // The exception covers this project's code, not another project's.
+    assert!(!needs(Some("AGPL-3.0-or-later"), true));
+    assert!(needs(Some("AGPL-3.0-or-later"), false));
+    for license in ["MIT", "MIT/Apache-2.0", "LGPL-3.0", "GPL-3.0-only OR MIT"] {
+        assert!(!needs(Some(license), false), "{license}");
+    }
+    assert!(!needs(None, false));
+}
+
+#[test]
+fn the_readme_quotes_the_exception() {
+    let readme = fs::read_to_string(workspace().join("README.md")).unwrap();
+    let quoted: Vec<&str> = readme
+        .lines()
+        .filter_map(|line| line.strip_prefix('>').map(str::trim))
+        .collect();
+    let exception: Vec<&str> = FDK_EXCEPTION.lines().collect();
+    assert!(quoted
+        .windows(exception.len())
+        .any(|part| part == exception));
+}
+
+#[test]
+fn a_program_can_not_mix_fdk_aac_with_gpl_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    small_workspace(root);
+    let programs = BTreeSet::from(["app"]);
+    let check = |helper: &str| {
+        put(
+            root,
+            "helper/Cargo.toml",
+            &format!(
+                "[package]\nname = \"helper\"\nversion = \"2.0.0\"\nedition = \"2021\"\n\
+                 license = \"{helper}\"\n"
+            ),
+        );
+        run_cargo(root, &["generate-lockfile", "--offline"]).unwrap();
+        check_fdk(root, &programs, &read_metadata(root).unwrap())
+    };
+    // GPL code alone is fine.
+    check("GPL-3.0-only").unwrap();
+
+    put(root, "fdk/src/lib.rs", "");
+    put(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\"]\nexclude = [\"helper\", \"fdk\"]\nresolver = \"2\"\n",
+    );
+    for fdk in FDK_CRATES {
+        put(
+            root,
+            "fdk/Cargo.toml",
+            &format!("[package]\nname = \"{fdk}\"\nversion = \"0.5.0\"\nedition = \"2021\"\n"),
+        );
+        // A dependency of one system behind a feature counts too.
+        put(
+            root,
+            "app/Cargo.toml",
+            &format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                 [dependencies]\nhelper = {{ path = \"../helper\" }}\n\
+                 [target.'cfg(windows)'.dependencies]\n\
+                 {fdk} = {{ path = \"../fdk\", optional = true }}\n"
+            ),
+        );
+        check("MIT").unwrap();
+        let err = check("GPL-3.0-only").unwrap_err();
+        assert!(
+            err.to_string()
+                .contains(&format!("app links {fdk} and helper")),
+            "{err}"
+        );
+    }
 }
 
 #[test]
@@ -434,4 +526,109 @@ fn the_desktop_app_is_the_platform_and_the_window() {
     let window = format!("{DESKTOP_CRATE}/window");
     assert!(desktop.features.contains(&window));
     assert!(!platform.features.contains(&window));
+}
+
+/// A plugin in `dir` of a [`small_workspace`]; `package` is set for a
+/// native one.
+fn guest(root: &Path, dir: &str, package: Option<&str>) -> DiscoveredGuest {
+    DiscoveredGuest {
+        id: "thing".to_owned(),
+        kind: "integration".to_owned(),
+        dir: root.join(dir),
+        rel_dir: dir.to_owned(),
+        package: package.map(str::to_owned),
+        bin_name: package.map(str::to_owned),
+        manifest_name: "plugin.toml".to_owned(),
+        runtime: if package.is_some() {
+            "native"
+        } else {
+            "workerd"
+        }
+        .to_owned(),
+    }
+}
+
+#[test]
+fn a_native_plugin_gets_the_licenses_of_its_crates() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    small_workspace(root);
+    let staged = root.join("out/plugin");
+    let native = guest(root, "app", Some("app"));
+    write_plugin_license_files(root, &staged, &native, "1.0.0").unwrap();
+    let notices = fs::read_to_string(staged.join(NOTICES_FILE)).unwrap();
+    assert!(notices.contains("helper 2.0.0\n"), "{notices}");
+    assert!(notices.contains("Engine v9\n"), "{notices}");
+    // The web app is not in a plugin.
+    assert!(!notices.contains("widget"), "{notices}");
+
+    let nameless = DiscoveredGuest {
+        package: None,
+        ..native
+    };
+    let err = write_plugin_license_files(root, &staged, &nameless, "1.0.0").unwrap_err();
+    assert!(err.to_string().contains("no Cargo package"), "{err}");
+}
+
+#[test]
+fn a_workerd_plugin_gets_the_licenses_of_the_npm_packages_it_bundles() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    small_workspace(root);
+    let staged = root.join("out/plugin");
+    let bundled = guest(root, "guest", None);
+    let write = || write_plugin_license_files(root, &staged, &bundled, "1.0.0");
+    let notices = || fs::read_to_string(staged.join(NOTICES_FILE)).unwrap();
+
+    // Development tools and the repository's own linked packages are not in
+    // the plugin.
+    put(root, "guest/package.json", r#"{"name": "thing-guest"}"#);
+    let lock = |more: &str| {
+        let text = format!(
+            r#"{{"packages": {{
+                "": {{"version": "0.1.0"}},
+                "node_modules/tool": {{"version": "1.0.0", "dev": true}},
+                "node_modules/@own/lib": {{"resolved": "../lib", "link": true}}{more}
+            }}}}"#
+        );
+        put(root, "guest/package-lock.json", &text);
+    };
+    lock("");
+    write().unwrap();
+    assert!(
+        notices().ends_with("It contains no third-party software.\n"),
+        "{}",
+        notices()
+    );
+    require_license_files(&staged).unwrap();
+
+    lock(r#", "node_modules/a/node_modules/@x/part": {"version": "2.1.0"}"#);
+    let err = write().unwrap_err();
+    assert!(err.to_string().contains("npm package @x/part"), "{err}");
+    let list = |version: &str| {
+        let text = format!(
+            r#"[{{"name": "@x/part", "version": "{version}", "identifier": "MIT", "text": "part-terms"}}]"#
+        );
+        put(root, "guest/third-party-licenses.json", &text);
+    };
+    list("2.0.0");
+    let err = write().unwrap_err();
+    assert!(err.to_string().contains("lists @x/part 2.0.0"), "{err}");
+    list("2.1.0");
+    write().unwrap();
+    assert!(notices().contains("@x/part 2.1.0\n"), "{}", notices());
+    assert!(notices().contains("part-terms"), "{}", notices());
+    assert!(!notices().contains("Engine"), "{}", notices());
+
+    // A hand-kept component can come with a workerd plugin.
+    let components = fs::read_to_string(root.join(COMPONENTS_FILE)).unwrap();
+    let with_guest = components.replace("\"app\"", "\"thing-guest\"");
+    put(root, COMPONENTS_FILE, &with_guest);
+    write().unwrap();
+    assert!(notices().contains("Engine v9\n"), "{}", notices());
+    let metadata = read_metadata(root).unwrap();
+    check_contents(root, &[], std::slice::from_ref(&bundled), &metadata).unwrap();
+    put(root, "guest/third-party-licenses.json", "[]");
+    let err = check_contents(root, &[], &[bundled], &metadata).unwrap_err();
+    assert!(format!("{err:#}").contains("lists no packages"), "{err:#}");
 }

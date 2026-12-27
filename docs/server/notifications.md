@@ -312,10 +312,10 @@ headers and an unsubscribe line in its footer (see
 
 ### Checking deliverability
 
-An email instance's settings page has a **Check deliverability** button.
-It sends the `test` notification, built as a real one is, through up to
-three checkers and turns what they find into a list of recommendations,
-most urgent first:
+An email instance's page in **Settings → Plugins** has **Does the mail
+arrive**, with a **Check now** button. It sends the `test` notification,
+built as a real one is, through up to three checkers and turns what they
+find into a list of recommendations, most urgent first:
 
 - **Postmark spam check** (`spamcheck.postmarkapp.com`) scores the message
   with SpamAssassin. Rules about the sending domain are left to the DNS
@@ -445,7 +445,8 @@ a link.
    has that address verified. A new link voids the last. The password
    does not change until the link is used, so asking for links cannot
    lock anyone out.
-4. Opening the link asks for a new password. An account with an
+4. Opening the link asks for a new password (see
+   [Passwords](sign-in.md#passwords)). An account with an
    authenticator app also asks for its current code; one with passkeys
    and no authenticator asks for a passkey. Either account can enter one
    of its [recovery codes](sign-in.md#recovery-codes) instead. A wrong
@@ -466,9 +467,13 @@ a link.
    Resetting with a second factor or a recovery code cancels a pending
    recovery.
 
-Links that do not work and wrong codes count toward a per-client limit,
-the same one failed sign-ins use, so repeated tries are answered `429`
-with `Retry-After`. Asking for links has a limit of its own, so asking
+Links that do not work and wrong codes count toward a per-client limit.
+It has the same size as the one for failed sign-ins and a count of its own,
+and repeated tries are answered `429` with `Retry-After`. Wrong
+authenticator codes also count toward the account, from any address; wrong
+recovery codes count for the client only. See
+[Too many failed sign-ins](sign-in.md#too-many-failed-sign-ins).
+Asking for links has a limit of its own, so asking
 several times cannot lock a patron out of the link that arrives. When
 the notification queue is full, a request is answered `503` with
 `Retry-After` and nothing is queued; the answer is the same for every

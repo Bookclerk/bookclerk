@@ -183,14 +183,16 @@ fn search_doc(
     })
 }
 
-/// Every author, narrator, series and publisher name of a work, each once.
+/// Every author, series and publisher name of a work, and the narrators of
+/// the recordings the library holds, each once.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkNames {
     /// Authors (hosts, for a podcast), from the model's credits on the work
     /// and its editions and the listings' author text.
     pub authors: BTreeSet<String>,
-    /// Narrators, from the credits on the editions and expressions and the
-    /// listings' narrator text.
+    /// Narrators of the held recordings, from the credits on their editions
+    /// and expressions and their listings' narrator text; of every
+    /// recording when none is held.
     pub narrators: BTreeSet<String>,
     /// Series names, from the model and the listings.
     pub series: BTreeSet<String>,

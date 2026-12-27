@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { bindingWarnings, type SourceLanguage } from "./binding-scan.js";
 import { readManifestText } from "./toml-exact.js";
 import {
   assertPathInside,
@@ -157,8 +158,8 @@ export function checkPlugin(pluginDir: string): string {
   validateManifest(m);
   if (requiresEveryScope(m)) {
     console.warn(
-      "warning: plugin.toml says the plugin cannot run without any of its [events] rows, " +
-        "so an Administrator can only accept them all or leave the plugin off. Mark only " +
+      "warning: plugin.toml says the plugin cannot run without any of its [events] and " +
+        "[bindings] rows, so an Administrator can only accept them all or leave the plugin off. Mark only " +
         "the ones it cannot do without as `required`.",
     );
   }
@@ -195,6 +196,7 @@ export function checkPlugin(pluginDir: string): string {
       checkMainModuleSource(path.basename(main), src, entrypoints, "python");
     }
     enforceWorkerdLoadSet(m, modulesDir);
+    for (const warning of bindingWarnings(m, authorSources(modulesDir))) console.warn(warning);
   } else if (runtime === "native") {
     const cmd = m.command!;
     const resolved = path.isAbsolute(cmd) ? path.resolve(cmd) : assertPathInside(root, cmd);
@@ -238,6 +240,21 @@ function enforceWorkerdLoadSet(m: Manifest, modulesDir: string): void {
       throw new Error("plugin.toml: undeclared Python file in the workerd modules tree");
     }
   }
+}
+
+/**
+ * Reads the plugin's own JavaScript and Python modules.
+ *
+ * @param modulesDir - Absolute modules directory.
+ * @returns The text of each module, with its language.
+ */
+function authorSources(modulesDir: string): Array<{ language: SourceLanguage; source: string }> {
+  return [...collectAuthorModuleKeys(modulesDir)].sort().flatMap((key) => {
+    const language = /\.m?js$/i.test(key) ? "js" : /\.py$/i.test(key) ? "python" : undefined;
+    return language === undefined
+      ? []
+      : [{ language, source: fs.readFileSync(path.join(modulesDir, key), "utf8") }];
+  });
 }
 
 function collectAuthorModuleKeys(modulesDir: string): Set<string> {

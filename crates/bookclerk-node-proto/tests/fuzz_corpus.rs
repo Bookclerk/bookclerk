@@ -2,7 +2,7 @@
 //! `linked_feed`,
 //! `shared_branch_bootstrap`,
 //! `clerk_authorization`, `clerk_authorize`, `clerk_token_request`,
-//! `patron_link_request`,
+//! `patron_link_request`, `branch_confirm_request`,
 //! `clerk_token_answer`, `clerk_stores_answer`, `clerk_store_request`, `clerk_socket_frame`, `copy_range`, `copy_answer`
 //! `upload_part` and `tunnel_policy` fuzz corpora
 //! in PR CI (no libFuzzer required), through the same oracles the targets
@@ -41,6 +41,10 @@ mod clerk_authorization_oracle;
 /// The `clerk_authorize` oracle, shared with the fuzz target.
 #[path = "../../../fuzz/oracles/clerk_authorize.rs"]
 mod clerk_authorize_oracle;
+
+/// The `branch_confirm_request` oracle, shared with the fuzz target.
+#[path = "../../../fuzz/oracles/branch_confirm_request.rs"]
+mod branch_confirm_oracle;
 
 /// The `clerk_token_request` oracle, shared with the fuzz target.
 #[path = "../../../fuzz/oracles/clerk_token_request.rs"]
@@ -548,4 +552,26 @@ fn fuzz_corpus_tunnel_policy_replays() {
         assert_eq!(verdict, named, "{name}");
     }
     assert!(seen.iter().all(|&count| count > 0), "{seen:?}");
+}
+
+#[test]
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_branch_confirm_request_replays() {
+    let (mut accepted, mut refused) = (0usize, 0usize);
+    for path in corpus_files("branch_confirm_request") {
+        let took = branch_confirm_oracle::check(&std::fs::read(&path).expect("read"));
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        // Seeds say what they are answered with in their name.
+        assert_eq!(took, name.starts_with("accepted"), "{name}");
+        if took {
+            accepted += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    assert!(accepted > 0, "no branch_confirm_request seed was accepted");
+    assert!(
+        refused > 0,
+        "every branch_confirm_request seed was accepted"
+    );
 }

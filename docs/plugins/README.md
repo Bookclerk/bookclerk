@@ -27,6 +27,8 @@ through `bookclerk-workerd`. There is no in-process fallback.
   and how the operator approves it.
 - [Entrypoints, events and the ABI](abi.md): the Workers RPC surface,
   events, KV, queues and every capability's methods.
+- [Workers compatibility](compatibility.md): which Workers features work on
+  the pinned `workerd`, and which are clamped or refused.
 - [Plugin registry](registry.md): crate naming, release assets and the
   planned registry.
 - [SQL contract](sql-contract/README.md): what a database adapter must
@@ -361,24 +363,25 @@ Audible, Libro.fm, Chirp, GraphicAudio and Audiobookshelf ship as
   display alias from a different PluginKey on the same host is invalid
   (fail closed).
 
-The Audiobookshelf integration, the Open Library, Audnexus, Wikipedia and Hardcover
-metadata providers, the `metadata_files` reader, the
+The Audiobookshelf integration, the Open Library, Audnexus, Wikipedia, Hardcover
+and Bookclerk catalog metadata providers, the `metadata_files` reader, the
 `cloudflare_relay`, `ngrok`, `cloudflare_tunnel` and `cloudflare_dns`
 ingresses, the `b2` and `r2` destinations, the
 `webhook` and `email` notifiers, the `otlp`, `cloudwatch`, `google_cloud`,
 `azure_monitor`, `loki`, `splunk_hec`, `syslog` and `gelf` observability
-destinations, the `chirp`, `libro` and `graphicaudio`
+destinations, the `chirp`, `libro`, `graphicaudio` and `librivox`
 storefronts and the `bestsellers` list storefront are
 first-party **workerd TypeScript** guests in the same tree
 (`crates/bookclerk-plugins/optional/integration-audiobookshelf`,
 `metadata-openlibrary`, `metadata-audnexus`, `metadata-wikipedia`, `metadata-hardcover`,
+`metadata-catalog`,
 `ingress-cloudflare`, `ingress-ngrok`, `ingress-cloudflare-tunnel`,
 `ingress-cloudflare-dns`, `destination-b2`, `destination-r2`, `notifier-webhook`,
 `notifier-email`, `observability-otlp`, `observability-cloudwatch`,
 `observability-google-cloud`, `observability-azure-monitor`,
 `observability-loki`, `observability-splunk-hec`, `observability-syslog`,
 `observability-gelf`, `source-chirp`, `source-libro`,
-`source-graphicaudio` and `feeds-bestsellers`). The `store` observability store
+`source-graphicaudio`, `source-librivox` and `feeds-bestsellers`). The `store` observability store
 (`observability-store`) is a native Rust guest with its own Cargo package,
 like the Audible storefront and the PostgreSQL adapter.
 The `media_download` downloader and the `metadata_files` reader and writer

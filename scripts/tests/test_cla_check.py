@@ -555,10 +555,11 @@ class MutationFuzzTests(unittest.TestCase):
         # them; draw them (and the assistant flag) at random instead.
         pool = [
             cla.parse_account(a)
-            for a in (ALICE, BOB, DEPENDABOT, account("carol", 103), account("evil[bot]", 104, "Bot"))
+            for a in (ALICE, BOB, DEPENDABOT, account("carol", 103), account("evil[bot]", 104, "Bot"),
+                      account("dependabot[bot]", 106, "Bot"))
         ]
         assistant = cla.parse_account(account("assistant", 105))
-        allowed_bots = {"dependabot[bot]", "bookclerk[bot]", "github-actions[bot]"}
+        allowed_bots = {("dependabot[bot]", 49699333), ("bookclerk[bot]", 333113714), ("github-actions[bot]", 41898282)}
         rng = random.Random(491)
         checked = 0
         for _ in range(self.ITERATIONS):
@@ -588,7 +589,7 @@ class MutationFuzzTests(unittest.TestCase):
                 if a is not None
             ]
             # Independent of cla.is_exempt: only allowlisted Bot accounts skip.
-            required = {a.id for a in linked if not (a.type.value == "Bot" and a.login in allowed_bots)}
+            required = {a.id for a in linked if not (a.type.value == "Bot" and (a.login, a.id) in allowed_bots)}
             self.assertEqual({a.id for a in verdict.unsigned}, required - book.signed_ids)
             self.assertEqual(set(verdict.unlinked), {c.sha for c in commits if c.author is None})
             self.assertEqual(verdict.passed, not verdict.unsigned and not verdict.unlinked)
@@ -626,7 +627,7 @@ ALICE = account("alice", 101)
 BOB = account("bob", 102)
 DEPENDABOT = account("dependabot[bot]", 49699333, "Bot")
 ACTIONS = account("github-actions[bot]", 41898282, "Bot")
-APP = account("bookclerk[bot]", 900, "Bot")
+APP = account("bookclerk[bot]", 333113714, "Bot")
 
 
 class FakeGitHub:

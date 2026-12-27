@@ -40,7 +40,8 @@ pub(crate) struct PooledCandidate {
 /// * `marketplace` - Marketplace the store was asked about.
 /// * `hit` - The hit as the store returned it.
 /// * `now` - When the store answered.
-pub(crate) fn catalog_listing(
+#[must_use]
+pub fn catalog_listing(
     plugin_key: &str,
     marketplace: &str,
     hit: &CatalogHit,

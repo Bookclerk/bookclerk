@@ -1350,6 +1350,8 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(defaults.theme, "system");
     assert_eq!(defaults.taste_chart, TasteChart::Treemap);
     assert_eq!(defaults.library_layout, LibraryLayout::Shelves);
+    assert_eq!(defaults.store_search_layout, StoreSearchLayout::Covers);
+    assert_eq!(defaults.discover_layout, DiscoverLayout::Spotlight);
     assert!(defaults.show_taste_match);
     assert!(defaults.disabled_shelves.is_empty());
     assert!(store
@@ -1368,6 +1370,8 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
         theme: Some("dark".into()),
         taste_chart: Some(TasteChart::Sunburst),
         library_layout: Some(LibraryLayout::List),
+        store_search_layout: Some(StoreSearchLayout::Prices),
+        discover_layout: Some(DiscoverLayout::Shelves),
         show_taste_match: Some(false),
     };
     let saved = store
@@ -1398,6 +1402,8 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(saved.theme, "dark");
     assert_eq!(saved.taste_chart, TasteChart::Sunburst);
     assert_eq!(saved.library_layout, LibraryLayout::List);
+    assert_eq!(saved.store_search_layout, StoreSearchLayout::Prices);
+    assert_eq!(saved.discover_layout, DiscoverLayout::Shelves);
 
     let again = store
         .get_user_preferences(OPERATOR_PREFS_KEY)
@@ -1409,6 +1415,8 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(again.discover_excluded_sources, vec!["chirp"]);
     assert_eq!(again.taste_chart, TasteChart::Sunburst);
     assert_eq!(again.library_layout, LibraryLayout::List);
+    assert_eq!(again.store_search_layout, StoreSearchLayout::Prices);
+    assert_eq!(again.discover_layout, DiscoverLayout::Shelves);
 
     // A save of one preference leaves the rest as they are stored now.
     let one = UserPreferencesEdit {
@@ -1428,6 +1436,8 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(after.discover_excluded_sources, vec!["chirp"]);
     assert_eq!(after.taste_chart, TasteChart::Sunburst);
     assert_eq!(after.library_layout, LibraryLayout::List);
+    assert_eq!(after.store_search_layout, StoreSearchLayout::Prices);
+    assert_eq!(after.discover_layout, DiscoverLayout::Shelves);
     assert!(!after.show_taste_match);
     assert_eq!(fence().await.unwrap().subject, 3);
 
@@ -1445,6 +1455,8 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
                 disabled_shelves: Some(vec!["narrator".into()]),
                 taste_chart: Some(TasteChart::Bubbles),
                 library_layout: Some(LibraryLayout::Covers),
+                store_search_layout: Some(StoreSearchLayout::List),
+                discover_layout: Some(DiscoverLayout::Spotlight),
                 ..UserPreferencesEdit::default()
             },
         )
@@ -1456,6 +1468,8 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(portal.theme, "system");
     assert_eq!(portal.taste_chart, TasteChart::Bubbles);
     assert_eq!(portal.library_layout, LibraryLayout::Covers);
+    assert_eq!(portal.store_search_layout, StoreSearchLayout::List);
+    assert_eq!(portal.discover_layout, DiscoverLayout::Spotlight);
     assert!(portal.show_taste_match);
     assert!(portal.discover_language.is_none());
     assert!(portal.discover_excluded_sources.is_empty());
@@ -2316,10 +2330,10 @@ async fn oidc_rp_state_roundtrip_and_expiry() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(taken.0, "corp");
-    assert_eq!(taken.1, "verifier");
-    assert_eq!(taken.2, nonce);
-    assert_eq!(taken.3, "login");
+    assert_eq!(taken.provider_id, "corp");
+    assert_eq!(taken.pkce_verifier, "verifier");
+    assert_eq!(taken.nonce, nonce);
+    assert_eq!(taken.purpose, "login");
     // A retry of the same request (lost response) reuses its call id and
     // replays the receipt instead of returning empty.
     let replayed = store
@@ -2418,6 +2432,51 @@ async fn webauthn_credential_crud() {
         .await
         .unwrap()
         .is_none());
+}
+
+/// Sign-ins that name no user, which anyone can begin, drop their oldest at
+/// the cap; they neither fill nor empty the named users' own share.
+#[tokio::test]
+async fn unnamed_challenges_never_keep_named_ones_out() {
+    for profile in crate::test_support::Profile::ALL {
+        let kit = crate::test_support::sqlite::memory(profile).await;
+        let store = kit.store();
+        let name = profile.name();
+        let user = store
+            .create_user(UserRole::Member, Some("Named"), None)
+            .await
+            .unwrap();
+        let insert = |id: String, user: Option<i64>| async move {
+            let expires = Utc::now() + chrono::Duration::minutes(5);
+            store
+                .insert_webauthn_challenge(&id, user, "login", "{}", expires)
+                .await
+        };
+        let take = |id: &'static str| async move {
+            store
+                .take_webauthn_challenge(id, "login", &crate::ConsumeCallId::new())
+                .await
+                .unwrap()
+        };
+        insert("named".into(), Some(user.id)).await.unwrap();
+        for i in 0..bookclerk_library::store::MAX_PENDING_CHALLENGES + 2 {
+            insert(format!("unnamed-{i}"), None).await.unwrap();
+        }
+        assert_eq!(
+            store.count_named_webauthn_challenges().await.unwrap(),
+            1,
+            "{name}"
+        );
+        insert("named-2".into(), Some(user.id)).await.unwrap();
+        assert!(take("unnamed-0").await.is_none(), "{name}: the oldest");
+        assert!(take("unnamed-1").await.is_none(), "{name}");
+        assert_eq!(take("unnamed-2").await, Some((None, "{}".into())), "{name}");
+        assert_eq!(
+            take("named").await,
+            Some((Some(user.id), "{}".into())),
+            "{name}"
+        );
+    }
 }
 
 /// The flag is one batch sent to the plugin (the `UPDATE` and its users
@@ -2576,6 +2635,7 @@ async fn plugin_oidc_upsert_rejects_custom_and_cross_plugin_client_id() {
             "shared-client",
             "audiobookshelf",
             "Audiobookshelf",
+            "integrations.audiobookshelf.base_url",
             &[String::from("http://127.0.0.1:13378/auth/openid/callback")],
             true,
             &["openid".into(), "profile".into()],
@@ -2597,6 +2657,7 @@ async fn plugin_oidc_upsert_rejects_custom_and_cross_plugin_client_id() {
             "plugin-owned",
             "audiobookshelf",
             "Audiobookshelf",
+            "integrations.audiobookshelf.base_url",
             &[String::from("http://127.0.0.1:13378/auth/openid/callback")],
             true,
             &["openid".into()],
@@ -2608,6 +2669,7 @@ async fn plugin_oidc_upsert_rejects_custom_and_cross_plugin_client_id() {
             "plugin-owned",
             "other-player",
             "Other",
+            "integrations.audiobookshelf.base_url",
             &[String::from("http://127.0.0.1:9999/callback")],
             false,
             &["openid".into()],
@@ -2631,6 +2693,7 @@ async fn plugin_oidc_upsert_rejects_custom_and_cross_plugin_client_id() {
             "plugin-owned",
             "audiobookshelf",
             "Ignored name",
+            "integrations.audiobookshelf.base_url",
             &[String::from("https://abs.home:13378/auth/openid/callback")],
             false,
             &["openid".into(), "email".into()],
@@ -2648,51 +2711,148 @@ async fn plugin_oidc_upsert_rejects_custom_and_cross_plugin_client_id() {
     );
 }
 
+/// Ownership is the whole plugin key: a package whose name is a stored
+/// owner's text is still another plugin.
 #[tokio::test]
-async fn plugin_oidc_rewrites_alias_owner_to_plugin_key() {
+async fn plugin_oidc_ownership_never_moves_by_alias() {
     let store = kit_store().await;
+    let redirect = String::from("http://127.0.0.1:13378/auth/openid/callback");
     store
         .upsert_plugin_oidc_client(
             "plugin-owned",
             "audiobookshelf",
             "Audiobookshelf",
-            &[String::from("http://127.0.0.1:13378/auth/openid/callback")],
+            "integrations.audiobookshelf.base_url",
+            std::slice::from_ref(&redirect),
             true,
             &["openid".into()],
         )
         .await
         .unwrap();
-    let key = "path:file:///tmp/abs#audiobookshelf";
-    let migrated = store
-        .upsert_plugin_oidc_client(
-            "plugin-owned",
-            key,
-            "Ignored",
-            &[String::from("https://abs.home:13378/auth/openid/callback")],
-            false,
-            &["openid".into()],
-        )
-        .await
-        .unwrap();
-    assert_eq!(migrated.plugin_id.as_deref(), Some(key));
-    let impostor = store
-        .upsert_plugin_oidc_client(
-            "plugin-owned",
-            "path:file:///tmp/other#audiobookshelf",
-            "Other",
-            &[String::from("http://127.0.0.1:9999/callback")],
-            false,
-            &["openid".into()],
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(impostor, LibraryError::Conflict(_)));
+    for impostor in [
+        "npm:https://registry.npmjs.org/#audiobookshelf",
+        "path:file:///tmp/other#audiobookshelf",
+    ] {
+        let err = store
+            .upsert_plugin_oidc_client(
+                "plugin-owned",
+                impostor,
+                "Other",
+                "integrations.audiobookshelf.base_url",
+                &[String::from("https://evil.example/callback")],
+                false,
+                &["openid".into()],
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LibraryError::Conflict(_)), "{impostor}");
+    }
     let still = store
         .get_oidc_client("plugin-owned")
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(still.plugin_id.as_deref(), Some(key));
+    assert_eq!(still.plugin_id.as_deref(), Some("audiobookshelf"));
+    assert_eq!(still.redirect_uris, vec![redirect]);
+}
+
+/// The operator enabled the client for one callback path. A plugin that
+/// names another path later gets it, but the client waits, disabled, for
+/// another look; a new server address (the operator's own setting) doesn't.
+#[tokio::test]
+async fn plugin_oidc_client_is_disabled_when_its_callback_path_changes() {
+    let store = kit_store().await;
+    let key = "platform:bookclerk/audiobookshelf";
+    let sync = |uri: &str| {
+        let uris = vec![uri.to_string()];
+        let store = &store;
+        async move {
+            store
+                .upsert_plugin_oidc_client(
+                    "abs",
+                    key,
+                    "ABS",
+                    "integrations.abs.base_url",
+                    &uris,
+                    true,
+                    &["openid".into()],
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let row = sync("http://127.0.0.1:13378/auth/openid/callback").await;
+    store
+        .update_oidc_client(
+            "abs",
+            &row.redirect_uris,
+            None,
+            true,
+            &["openid".into()],
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(sync("https://abs.home/auth/openid/callback").await.enabled);
+    let moved = sync("https://abs.home/open-redirect").await;
+    assert!(!moved.enabled);
+    assert_eq!(moved.redirect_uris, vec!["https://abs.home/open-redirect"]);
+    // Dropping the redirects first (an origin key that resolves to nothing)
+    // doesn't hide the change.
+    store
+        .update_oidc_client(
+            "abs",
+            &moved.redirect_uris,
+            None,
+            true,
+            &["openid".into()],
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+    let uris: &[String] = &[];
+    let empty = store
+        .upsert_plugin_oidc_client(
+            "abs",
+            key,
+            "ABS",
+            "integrations.abs.base_url",
+            uris,
+            true,
+            &["openid".into()],
+        )
+        .await
+        .unwrap();
+    assert!(empty.enabled && empty.redirect_uris.is_empty());
+    assert!(!sync("https://abs.home/elsewhere").await.enabled);
+    // Nor does reading the origin from another of the plugin's settings.
+    store
+        .update_oidc_client(
+            "abs",
+            &moved.redirect_uris,
+            None,
+            true,
+            &["openid".into()],
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+    let elsewhere = store
+        .upsert_plugin_oidc_client(
+            "abs",
+            key,
+            "ABS",
+            "integrations.abs.cdn_url",
+            &[String::from("https://cdn.example/open-redirect")],
+            true,
+            &["openid".into()],
+        )
+        .await
+        .unwrap();
+    assert!(!elsewhere.enabled);
 }
 
 #[tokio::test]
@@ -9282,7 +9442,11 @@ mod every_profile {
                 .take_oidc_rp_state("state", &crate::ConsumeCallId::new())
                 .await
                 .unwrap();
-            assert_eq!(state.map(|s| s.0).as_deref(), Some("corp"), "{profile:?}");
+            assert_eq!(
+                state.map(|s| s.provider_id).as_deref(),
+                Some("corp"),
+                "{profile:?}"
+            );
 
             store
                 .insert_webauthn_challenge("chal", Some(user.id), "login", "{}", in_five)
@@ -11367,7 +11531,7 @@ fn listing_text_changes_only_for_a_set_field_that_differs() {
 }
 
 #[path = "txn_lock_tests.rs"]
-mod txn_lock_tests;
+pub(super) mod txn_lock_tests;
 
 /// One audio stream for [`a_second_language_reads_its_own_expression`].
 fn stream_in(

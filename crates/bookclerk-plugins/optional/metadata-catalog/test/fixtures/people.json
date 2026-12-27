@@ -1,0 +1,153 @@
+{
+  "generation": "ol-2026-12-01",
+  "sources": {
+    "wikidata": "wd-2026-12-02"
+  },
+  "records": {
+    "74347": [
+      {
+        "id": "P3M6HWVY2VZXWQCGM64G4KFV8RB",
+        "type": "person",
+        "data": {
+          "name": "Author 3",
+          "alternateNames": []
+        },
+        "bio": {
+          "text": "Biography of book 3. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while.",
+          "article": "Article 3",
+          "revision": "1003",
+          "licence": "CC-BY-SA-4.0"
+        }
+      }
+    ],
+    "17a25": [
+      {
+        "id": "P0QM9DQZ48P05JNH4NFHMC4EECZ",
+        "type": "person",
+        "data": {
+          "name": "Author 2",
+          "alternateNames": []
+        },
+        "bio": {
+          "text": "Biography of book 2. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while.",
+          "article": "Article 2",
+          "revision": "1002",
+          "licence": "CC-BY-SA-4.0"
+        }
+      }
+    ],
+    "2126f": [
+      {
+        "id": "P114VWSF1BZKXAECF07TTAB5XHZ",
+        "type": "person",
+        "data": {
+          "name": "Author 7",
+          "alternateNames": []
+        },
+        "bio": {
+          "text": "Biography of book 7. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while.",
+          "article": "Article 7",
+          "revision": "1007",
+          "licence": "CC-BY-SA-4.0"
+        }
+      }
+    ],
+    "48a62": [
+      {
+        "id": "P28MRJAGNAK19HEDZN3YGHP9XV1",
+        "type": "person",
+        "data": {
+          "name": "Andy Weir",
+          "alternateNames": ["Weir, Andy"]
+        },
+        "bio": {
+          "text": "Biography of book 5. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while.",
+          "article": "Article 5",
+          "revision": "1005",
+          "licence": "CC-BY-SA-4.0"
+        }
+      }
+    ],
+    "69bda": [
+      {
+        "id": "P39QPPEYWJQNYZX8GCYCMJ16X5N",
+        "type": "person",
+        "data": {
+          "name": "Author 8",
+          "alternateNames": []
+        },
+        "bio": {
+          "text": "Biography of book 8. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while.",
+          "article": "Article 8",
+          "revision": "1008",
+          "licence": "CC-BY-SA-4.0"
+        }
+      }
+    ],
+    "77d07": [
+      {
+        "id": "P3QT1Y64KDCJC3SX68EHP86FYMB",
+        "type": "person",
+        "data": {
+          "name": "Author 6",
+          "alternateNames": []
+        },
+        "bio": {
+          "text": "Biography of book 6. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while.",
+          "article": "Article 6",
+          "revision": "1006",
+          "licence": "CC-BY-SA-4.0"
+        }
+      }
+    ],
+    "9965a": [
+      {
+        "id": "P4SCPNJ0ASPDYHCFT0HNF5372HZ",
+        "type": "person",
+        "data": {
+          "name": "Author 1",
+          "alternateNames": []
+        },
+        "bio": {
+          "text": "Biography of book 1. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while.",
+          "article": "Article 1",
+          "revision": "1001",
+          "licence": "CC-BY-SA-4.0"
+        }
+      }
+    ],
+    "bf56c": [
+      {
+        "id": "P5ZAV50ZXGB6H0KMAXCWA8REE49",
+        "type": "person",
+        "data": {
+          "name": "Author 4",
+          "alternateNames": []
+        },
+        "bio": {
+          "text": "Biography of book 4. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while.",
+          "article": "Article 4",
+          "revision": "1004",
+          "licence": "CC-BY-SA-4.0"
+        }
+      }
+    ],
+    "fabae": [
+      {
+        "id": "P7TQBGMZC8KA5MCS7RKFXGAMWXN",
+        "type": "person",
+        "data": {
+          "name": "Author 0",
+          "alternateNames": []
+        },
+        "bio": {
+          "text": "Biography of book 0. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while.",
+          "article": "Article 0",
+          "revision": "1000",
+          "licence": "CC-BY-SA-4.0"
+        }
+      }
+    ]
+  },
+  "truncated": []
+}

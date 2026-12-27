@@ -3,7 +3,8 @@ import { ArrowLeft } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import { BookChapters } from "@/components/BookChapters";
-import { BookFacts, type MetaSearch } from "@/components/BookFacts";
+import { BookFacts } from "@/components/BookFacts";
+import { useNameLinks, type MetaSearch } from "@/components/useNameLinks";
 import { BookHero } from "@/components/BookHero";
 import { BookRatings } from "@/components/BookRatings";
 import { Folded } from "@/components/BookReviewCards";
@@ -30,13 +31,15 @@ import {
   type WorkEntities,
 } from "@/lib/api";
 import { storeLinksOf, storeOffers } from "@/lib/bookDetail";
-import { titleFromWork, useOpenBook } from "@/lib/bookNav";
+import { titleFromExample, titleFromWork, useOpenBook } from "@/lib/bookNav";
 import type { SourceRating } from "@/lib/bookPage";
 import { combineRatings, ratersOf } from "@/lib/bookRatings";
 import type { BookRoute, BookSeed } from "@/lib/bookRoute";
 import { storeLabel } from "@/lib/catalogTitle";
+import { bestOffer } from "@/lib/playerExtras";
 import { playableEdition } from "@/lib/playTarget";
 import { prepareDescriptionHtml } from "@/lib/safeHtml";
+import { useServerCan } from "@/lib/serverCan";
 import { storeBadgeSources } from "@/lib/storeBadges";
 import type { TitleDetail } from "@/lib/titleDetail";
 import { pageHeaderClass, pageWidthClass, proseClass } from "@/lib/utils";
@@ -144,7 +147,9 @@ function BookBody({
   back: ReactNode;
 } & Pick<BookPageProps, "role" | "library" | "onSearch">) {
   const openBook = useOpenBook();
+  const serverCan = useServerCan();
   const { work, names } = data;
+  const link = useNameLinks(names, data.namesBusy, onSearch);
   const state = useOwnState(work?.id ?? "", work?.state ?? null, data.setOwnState);
   const own = work && detail.can_edit_state ? state : null;
   const manifest = useBookListening(work, library.canListen);
@@ -174,18 +179,37 @@ function BookBody({
       <BookHero
         detail={detail}
         work={work}
-        names={names}
+        {...link}
         rating={combineRatings(raters)}
+        ratingsRead={sources !== null && (patrons.read !== null || !data.workId)}
         own={own}
         manifest={manifest}
-        playable={Boolean(library.canListen && work && playableEdition(work))}
-        onAcquire={library.canAcquire && work ? () => void data.acquire() : undefined}
+        playable={Boolean(library.canListen && serverCan.play && work && playableEdition(work))}
+        sampleOffer={
+          data.recordingHeld || detail.library_edition_id
+            ? undefined
+            : {
+                narrators: detail.narrators ?? null,
+                price: bestOffer(data.hints),
+                wished: Boolean(detail.wishlist_uuid),
+                wish: detail.wishlist_uuid ? null : data.sendWish,
+              }
+        }
+        onAcquire={
+          library.canAcquire && serverCan.acquire && work ? () => void data.acquire() : undefined
+        }
+        onAddFree={
+          // Acquire downloads a recording the library already lists.
+          serverCan.acquire && data.freeEdition && !(data.recordingHeld && library.canAcquire)
+            ? () => void data.addFree()
+            : undefined
+        }
+        freeHeld={data.recordingHeld}
         onWish={data.recordingHeld || detail.wishlist_uuid ? undefined : () => void data.wish()}
         onUnwish={detail.wishlist_uuid ? () => void data.unwish() : undefined}
         busy={data.busy}
         problem={data.problem ?? own?.failed ?? null}
         onProblem={data.setProblem}
-        onSearch={onSearch}
         back={back}
       />
       <div className="space-y-10 px-4 pb-12 pt-2 sm:px-5 lg:px-8">
@@ -224,16 +248,7 @@ function BookBody({
               genres={detail.categories}
               description={detail.description}
               onOpenWork={(near) =>
-                openBook(
-                  { work: near.work_id },
-                  {
-                    title: titleFromWork({
-                      id: near.work_id,
-                      title: near.title,
-                      cover_path: near.cover_path ?? null,
-                    }),
-                  },
-                )
+                openBook({ work: near.work_id }, { title: titleFromExample(near) })
               }
             />
             {own ? <BookTags own={own} /> : null}
@@ -244,7 +259,7 @@ function BookBody({
               <h2 id="book-details" className="font-display text-2xl font-semibold">
                 Details
               </h2>
-              <BookFacts detail={detail} names={names} onSearch={onSearch} />
+              <BookFacts detail={detail} {...link} onSearch={onSearch} />
             </section>
             {keeper && work ? (
               <LibrarianTools work={work} onChanged={() => void data.reload()} />

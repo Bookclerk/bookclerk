@@ -1,13 +1,18 @@
-# Builds, checks and publishes the embedding model packs the first-party
-# `embedder` plugin reads (docs/internals/model-packs.md):
+# Builds, checks and publishes the model packs the first-party model plugins
+# read: embedding packs for `embedder` (docs/internals/model-packs.md) and
+# speech packs for `transcriber` (docs/internals/speech-model-packs.md):
 #
 #   ghcr.io/<owner>/models/<model id>   one OCI artifact per model
 #
 # Each model is built from upstream files pinned by revision and SHA-256 in
-# scripts/model-packs/models.json, then every check text is tokenized and
-# embedded twice: by the published tokenizer and ONNX graph, and by the
-# plugin's own code from the pack. Token ids must be equal and vectors equal
-# to rounding. The build must also be the pinned one: the SHA-256 of its
+# scripts/model-packs/models.json, then checked against the published model
+# through the plugin's own code. For an embedding model every check text is
+# tokenized and embedded by the published tokenizer and ONNX graph and by
+# the plugin from the pack: token ids must be equal and vectors as close as
+# the pack's 8-bit weights allow. For a speech model every pinned recording
+# is transcribed by ONNX Runtime with the published feature graph and by the
+# plugin from the pack: the texts must agree but for a word in 25 (8-bit sums
+# differ by processor). The build must also be the pinned one: the SHA-256 of its
 # `model.json` and of its OCI manifest are in models.json, so what a node
 # downloads is what this workflow built from the reviewed sources.
 #
@@ -41,12 +46,10 @@ on:
       - ".github/workflows/model-packs.yml"
       - "scripts/model_packs.py"
       - "scripts/model-packs/**"
-      - "scripts/vendor-sentencepiece-lite.sh"
-      - "third_party/sentencepiece-lite/**"
       - "crates/bookclerk-model-pack/**"
       - "crates/bookclerk-sentencepiece/**"
-      - "crates/bookclerk-onnxruntime/**"
       - "crates/bookclerk-plugins/platform/ai-embedder/**"
+      - "crates/bookclerk-plugins/optional/ai-transcriber/**"
   pull_request:
     # Drafts skip this workflow's jobs; `ready_for_review` runs them
     # (docs/contributing/ci.md#draft-pull-requests).
@@ -55,12 +58,10 @@ on:
       - ".github/workflows/model-packs.yml"
       - "scripts/model_packs.py"
       - "scripts/model-packs/**"
-      - "scripts/vendor-sentencepiece-lite.sh"
-      - "third_party/sentencepiece-lite/**"
       - "crates/bookclerk-model-pack/**"
       - "crates/bookclerk-sentencepiece/**"
-      - "crates/bookclerk-onnxruntime/**"
       - "crates/bookclerk-plugins/platform/ai-embedder/**"
+      - "crates/bookclerk-plugins/optional/ai-transcriber/**"
   workflow_dispatch:
 
 permissions:
@@ -88,6 +89,7 @@ jobs:
   # with `!cancelled()` or `always()` and checks its needs' results itself.
   carry:
     name: Look for a visual approval commit
+    cache-mode: none
     if: github.event_name == 'pull_request' && !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name != ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -131,7 +133,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [bekko-a8m, harrier-270m-q4]
+        model: [bekko-a8m, parakeet-tdt-v3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -140,7 +142,16 @@ jobs:
       - name: The matrix lists every pinned model
         run: |
           set -euo pipefail
-          test "$(python3 scripts/model_packs.py list)" = '["bekko-a8m", "harrier-270m-q4"]'
+          test "$(python3 scripts/model_packs.py list)" = '["bekko-a8m", "parakeet-tdt-v3"]'
+
+      # `embedding` or `speech`: an embedding pack needs the tokenizer
+      # converter and the embedder's examples, a speech pack the
+      # transcriber's.
+      - name: Read the model's kind
+        id: kind
+        env:
+          MODEL: ${{ matrix.model }}
+        run: python3 scripts/model_packs.py kind --model "$MODEL" >> "$GITHUB_OUTPUT"
 
       - name: Read tool pins
         id: pins
@@ -183,9 +194,9 @@ jobs:
       # the pinned build, that pack is restored instead of compiling the
       # converter and building it again. The key hashes every file that can
       # change the pack's bytes: models.json (upstream pins and the pack
-      # digests), the builder, its Python lock, the converter's build script
-      # and the SentencePiece revision it is built from. Changing any of
-      # them misses, so a pull request that changes the recipe always gets
+      # digests), the builder, its Python lock and the converter's build
+      # script, which pins the SentencePiece revision. Changing any of them
+      # misses, so a pull request that changes the recipe always gets
       # a real build. Only main saves this cache, after `check` and `pin`
       # pass; a restored pack is still measured by `pin` against the
       # reviewed digests and run through `check`, so a cache entry can skip
@@ -197,34 +208,36 @@ jobs:
           path: |
             target/model-packs/out/${{ matrix.model }}/
             target/model-packs/out/${{ matrix.model }}.oci-manifest.json
-          key: model-pack-v1-${{ matrix.model }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/model-packs/models.json', 'scripts/model_packs.py', 'scripts/model-packs/requirements.txt', 'scripts/model-packs/build-spm-to-fb.sh', 'scripts/vendor-sentencepiece-lite.sh', 'third_party/sentencepiece-lite/**') }}
+          key: model-pack-v1-${{ matrix.model }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/model-packs/models.json', 'scripts/model_packs.py', 'scripts/model-packs/requirements.txt', 'scripts/model-packs/build-spm-to-fb.sh') }}
 
       # Saved right after its build, not at the job's end: saving the cargo
       # cache prunes `target/` first.
       - name: Restore the tokenizer converter
-        if: steps.pack.outputs.cache-hit != 'true'
+        if: steps.kind.outputs.kind == 'embedding' && steps.pack.outputs.cache-hit != 'true'
         id: converter
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/model-packs/tools
-          key: spm-to-fb-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/model-packs/build-spm-to-fb.sh', 'scripts/vendor-sentencepiece-lite.sh') }}
+          key: spm-to-fb-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/model-packs/build-spm-to-fb.sh') }}
 
       - name: Build the tokenizer converter
-        if: steps.pack.outputs.cache-hit != 'true' && steps.converter.outputs.cache-hit != 'true'
+        if: steps.kind.outputs.kind == 'embedding' && steps.pack.outputs.cache-hit != 'true' && steps.converter.outputs.cache-hit != 'true'
         run: scripts/model-packs/build-spm-to-fb.sh target/model-packs/tools
 
       - name: Save the tokenizer converter
-        if: steps.pack.outputs.cache-hit != 'true' && steps.converter.outputs.cache-hit != 'true'
+        if: steps.kind.outputs.kind == 'embedding' && steps.pack.outputs.cache-hit != 'true' && steps.converter.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/model-packs/tools
           key: ${{ steps.converter.outputs.cache-primary-key }}
 
-      - name: Build the plugin's examples and fetch ONNX Runtime
-        run: |
-          set -euo pipefail
-          python3 scripts/cargo_cache.py run -- cargo build --release --locked -p bookclerk-plugin-ai-embedder --example embed --example tokens
-          python3 scripts/cargo_cache.py run -- cargo ensure-onnxruntime
+      - name: Build the embedder's examples
+        if: steps.kind.outputs.kind == 'embedding'
+        run: python3 scripts/cargo_cache.py run -- cargo build --release --locked -p bookclerk-plugin-ai-embedder --example embed --example tokens
+
+      - name: Build the transcriber's example
+        if: steps.kind.outputs.kind == 'speech'
+        run: python3 scripts/cargo_cache.py run -- cargo build --release --locked -p bookclerk-plugin-ai-transcriber --example transcribe
 
       # The upstream files are pinned by revision, size and SHA-256, so they
       # are cached under a key made of those pins and are downloaded only
@@ -273,15 +286,15 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python" scripts/model_packs.py build --model "$MODEL" \
             --spm-to-fb target/model-packs/tools/spm_to_fb
 
-      - name: Check token ids and vectors against the published model
+      # Token ids and vectors for an embedding pack, transcripts for a
+      # speech pack.
+      - name: Check the plugin's answers against the published model
         env:
           MODEL: ${{ matrix.model }}
         run: |
           set -euo pipefail
-          version="$(python3 -c 'import json; print(json.load(open("crates/bookclerk-onnxruntime/onnxruntime-pin.json"))["version"])')"
           "$RUNNER_TEMP/venv/bin/python" scripts/model_packs.py check --model "$MODEL" \
-            --examples target/release/examples \
-            --onnxruntime "target/onnxruntime-$version/libonnxruntime.so" | tee -a "$GITHUB_STEP_SUMMARY"
+            --examples target/release/examples | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: The build is the pinned one
         env:
@@ -323,6 +336,7 @@ jobs:
 
   publish:
     name: publish ${{ matrix.model }}
+    cache-mode: none
     needs: build
     # From main only, and only from the repository the pins name: a fork
     # builds and checks but has nowhere pinned to publish to.
@@ -338,7 +352,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [bekko-a8m, harrier-270m-q4]
+        model: [bekko-a8m, parakeet-tdt-v3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -381,6 +395,7 @@ jobs:
 
   attest:
     name: attest ${{ matrix.model }}
+    cache-mode: none
     needs: [build, publish]
     if: >-
       !cancelled() && needs.build.result == 'success' && needs.publish.result == 'success'
@@ -394,7 +409,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [bekko-a8m, harrier-270m-q4]
+        model: [bekko-a8m, parakeet-tdt-v3]
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

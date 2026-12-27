@@ -36,8 +36,12 @@ uuid.workspace = true
 
 [dev-dependencies]
 bookclerk-db-testkit.workspace = true
+# Fixture PostgreSQL server for the transport tests: a private authority and
+# the TLS side of the handshake.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
 
 [lints]
 workspace = true

@@ -14,8 +14,12 @@ pub use bookclerk_library::store::*;
 mod account_mail_tests;
 mod entity_identity_tests;
 mod notifications_tests;
+mod oidc_grants_tests;
 mod paging_tests;
+mod patron_activity_tests;
 mod personal_events_tests;
+mod plugin_fingerprints_tests;
+mod plugin_library_tests;
 mod recovery_codes_tests;
 mod recovery_requests_tests;
 /// The store's own tests, and helpers the other test modules share.
@@ -37,6 +41,8 @@ pub mod entity_pages;
 pub mod event_outbox;
 /// The library's `evidence_checks` module, re-exported with its tests beside it.
 pub mod evidence_checks;
+/// The library's `file_fingerprints` module, re-exported with its tests beside it.
+pub mod file_fingerprints;
 /// The library's `follows` module, re-exported with its tests beside it.
 pub mod follows;
 /// The library's `library_index` module, re-exported with its tests beside it.
@@ -55,6 +61,8 @@ pub mod patron_reviews;
 pub mod person_records;
 /// The library's `playback` module, re-exported with its tests beside it.
 pub mod playback;
+/// The tests of the library's `playback_queue` module.
+pub mod playback_queue;
 /// The library's `player_cards` module, re-exported with its tests beside it.
 pub mod player_cards;
 /// The library's `player_catalog` module, re-exported with its tests beside it.
@@ -83,10 +91,10 @@ use crate::entities::{
 };
 use crate::error::{LibraryError, Result};
 use crate::models::{
-    user_prefs_key, AccountRecord, AcquireStatus, AcquireStatusCounts, GlobalQueueEntry,
-    LibraryLayout, ListeningProgressRecord, OidcClientRecord, PortalIdentity, QueueWisher,
-    RequestStatus, StoredPasskey, TasteChart, TitleRequestRecord, TitleRequestSourceRecord,
-    UserPreferences, UserRecord, UserRole, UserStatus,
+    user_prefs_key, AccountRecord, AcquireStatus, AcquireStatusCounts, DiscoverLayout,
+    GlobalQueueEntry, LibraryLayout, ListeningProgressRecord, OidcClientRecord, PortalIdentity,
+    QueueWisher, RequestStatus, StoreSearchLayout, StoredPasskey, TasteChart, TitleRequestRecord,
+    TitleRequestSourceRecord, UserPreferences, UserRecord, UserRole, UserStatus,
 };
 use crate::store_support::{batch, Bump, LiveTopic};
 use crate::AtomicTxnBackend;
@@ -121,6 +129,8 @@ pub mod retention;
 pub mod taste_titles;
 /// The library's `user_title_state` module, re-exported with its tests beside it.
 pub mod user_title_state;
+/// The library's `work_join` module, re-exported with its tests beside it.
+pub mod work_join;
 /// The library's `work_passages` module, re-exported with its tests beside it.
 pub mod work_passages;
 /// The library's `work_split` module, re-exported with its tests beside it.

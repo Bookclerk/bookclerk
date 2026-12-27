@@ -8,10 +8,12 @@
 //! (`packaging/demo/bake-seed.sh`):
 //!
 //! 1. With bookclerkd stopped, `--list-covers <file>` reads the library and
-//!    writes the cover URLs those pages can show ([`cover_urls`]): each held
-//!    work's cover, then the covers of the store listings Discover ranks
-//!    from (the cached store calls and the stored candidates), then every
-//!    stored work cover, at most [`MAX_BAKED_COVERS`].
+//!    writes the picture URLs those pages can show ([`cover_urls`]), the
+//!    ones a visitor sees first at the front, at most [`MAX_BAKED_COVERS`]:
+//!    the first cards of each of the visitor's stored Discover shelves, the
+//!    held works, the wished books, the pictures of authors and series, the
+//!    rest of the visitor's shelves, and then whatever else Discover's store
+//!    listings and the library name.
 //! 2. With bookclerkd running again, `--bake-covers <file> <base-url>` signs
 //!    each URL with the bake's cover key and requests it from bookclerkd
 //!    ([`warm`]), which downloads and processes it into `cache/covers/`.
@@ -28,17 +30,24 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use bookclerk_cover::token::{self, TokenKey};
+use bookclerk_discover::{stored_subject_feed, FeedWindow};
 use bookclerk_library::entities::{
-    discover_candidates, discover_store_call_hits, store_listings, works,
+    discover_candidates, discover_store_call_hits, store_entities, store_listings, works,
 };
-use bookclerk_library::{LibraryStore, WorkPageQuery};
+use bookclerk_library::{DiscoverSubject, LibraryStore, RequestStatus, WorkPageQuery};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 
-/// Most covers a bake warms. The seeded library and the store calls
-/// Discover caches name about 300; the cap keeps a larger seed from
-/// growing the image without bound (each cover is three JPEGs, about
-/// 100 KiB together).
-pub const MAX_BAKED_COVERS: usize = 400;
+use crate::VISITOR_LOGIN;
+
+/// Most covers a bake warms: room for the library and every card of the
+/// visitor's shelves (about 420 together). The store calls Discover caches
+/// name over a thousand, so the cap keeps the image from growing with
+/// covers nobody lands on (each is three JPEGs, about 180 KiB together).
+pub const MAX_BAKED_COVERS: usize = 500;
+
+/// Cards of each Discover shelf whose covers are baked ahead of anything
+/// else: about what a wide screen shows of a row before it is scrolled.
+const ROW_CARDS: usize = 12;
 
 /// Library rows read per page while listing covers.
 const PAGE: u64 = 100;
@@ -68,8 +77,10 @@ const WARM_SIZE: &str = "128";
 ///
 /// # Returns
 ///
-/// Absolute `https` URLs, in the order: held works' covers (as the Library
-/// page shows them), covers of the listings Discover's cached store calls
+/// Absolute `https` URLs, in the order: the first twelve cards of each
+/// of the visitor's shelves, held works' covers (as the Library page shows
+/// them), open wishes' covers, author and series pictures, the rest of the
+/// visitor's shelves, covers of the listings Discover's cached store calls
 /// and stored candidates name, then any other stored work cover.
 ///
 /// # Errors
@@ -77,6 +88,13 @@ const WARM_SIZE: &str = "128";
 /// Returns an error when a library read fails.
 pub async fn cover_urls(store: &LibraryStore) -> anyhow::Result<Vec<String>> {
     let mut urls = CoverList::default();
+
+    let shelves = visitor_shelf_covers(store).await?;
+    for shelf in &shelves {
+        for cover in shelf.iter().take(ROW_CARDS) {
+            urls.push(cover.as_deref());
+        }
+    }
 
     let mut query = WorkPageQuery {
         limit: PAGE,
@@ -105,7 +123,31 @@ pub async fn cover_urls(store: &LibraryStore) -> anyhow::Result<Vec<String>> {
         }
     }
 
+    for wish in store
+        .list_title_requests(Some(RequestStatus::Open))
+        .await
+        .context("read the wishes")?
+    {
+        urls.push(wish.cover_url.as_deref());
+    }
+
     let db = store.db();
+    for page in store_entities::Entity::find()
+        .filter(store_entities::Column::ImageUrl.is_not_null())
+        .order_by_asc(store_entities::Column::Kind)
+        .order_by_asc(store_entities::Column::Scheme)
+        .order_by_asc(store_entities::Column::Value)
+        .all(db)
+        .await
+        .context("read author and series pictures")?
+    {
+        urls.push(page.image_url.as_deref());
+    }
+
+    for cover in shelves.iter().flatten() {
+        urls.push(cover.as_deref());
+    }
+
     let mut listing_ids: Vec<String> = Vec::new();
     for hit in discover_store_call_hits::Entity::find()
         .order_by_asc(discover_store_call_hits::Column::CallKey)
@@ -152,6 +194,34 @@ pub async fn cover_urls(store: &LibraryStore) -> anyhow::Result<Vec<String>> {
         urls.push(work.cover_url.as_deref());
     }
     Ok(urls.into_vec())
+}
+
+/// The covers of the cards on each of the visitor's stored Discover
+/// shelves, in the order the page shows them; empty when the library has no
+/// visitor or no shelves are stored yet.
+///
+/// # Errors
+///
+/// Returns an error when a library read fails.
+async fn visitor_shelf_covers(store: &LibraryStore) -> anyhow::Result<Vec<Vec<Option<String>>>> {
+    let Some(visitor) = store.get_user_by_login_name(VISITOR_LOGIN).await? else {
+        return Ok(Vec::new());
+    };
+    let stored = stored_subject_feed(
+        store,
+        &DiscoverSubject::User(visitor.id),
+        &[],
+        &FeedWindow::Rows(usize::MAX),
+        None,
+    )
+    .await
+    .context("read the visitor's shelves")?;
+    Ok(stored
+        .map(|stored| stored.feed.shelves)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|shelf| shelf.items.into_iter().map(|card| card.cover_url).collect())
+        .collect())
 }
 
 /// Cover URLs in first-seen order, deduplicated and capped.

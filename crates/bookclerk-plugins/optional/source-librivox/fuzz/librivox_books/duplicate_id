@@ -1,0 +1,118 @@
+{
+ "books": [
+  {
+   "id": "47",
+   "title": "Count of Monte Cristo",
+   "description": "<i>The Count of Monte Cristo</i> (French: <i>Le Comte de Monte-Cristo</i>) is an adventure novel by Alexandre Dumas, père. It is often considered, along with <i>The Three Musketeers</i>, as Dumas's mo",
+   "url_text_source": "https://www.gutenberg.org/etext/1184",
+   "language": "English",
+   "copyright_year": "1844",
+   "num_sections": "128",
+   "url_rss": "https://librivox.org/rss/47",
+   "url_zip_file": "https://archive.org/compress/count_monte_cristo_0711_librivox/formats=64KBPS MP3&file=/count_monte_cristo_0711_librivox.zip",
+   "url_project": "https://en.wikipedia.org/wiki/Count_of_Monte_Cristo",
+   "url_librivox": "https://librivox.org/the-count-of-monte-cristo-by-alexandre-dumas/",
+   "url_other": "",
+   "totaltime": "49:43:15",
+   "totaltimesecs": 178995,
+   "authors": [
+    {
+     "id": "431",
+     "first_name": "Alexandre",
+     "last_name": "Dumas",
+     "dob": "1802",
+     "dod": "1870"
+    }
+   ],
+   "coverart_jpg": "https://www.archive.org/download/LibrivoxCdCoverArt12/Count_Monte_Cristo_1110.jpg",
+   "coverart_pdf": "https://www.archive.org/download/LibrivoxCdCoverArt12/Count_Monte_Cristo_1110.pdf",
+   "coverart_thumbnail": "https://www.archive.org/download/LibrivoxCdCoverArt12/Count_Monte_Cristo_1110_thumb.jpg",
+   "url_iarchive": "https://www.archive.org/details/count_monte_cristo_0711_librivox",
+   "sections": [
+    {
+     "id": "121010",
+     "section_number": "1",
+     "title": "Marseilles–The Arrival ",
+     "listen_url": "https://www.archive.org/download/count_monte_cristo_0711_librivox/count_of_monte_cristo_001_dumas_64kb.mp3",
+     "language": "English",
+     "playtime": "1179",
+     "file_name": null,
+     "readers": [
+      {
+       "reader_id": "14",
+       "display_name": "Kristin LeMoine"
+      }
+     ]
+    }
+   ],
+   "genres": [
+    {
+     "id": "20",
+     "name": "Literary Fiction"
+    },
+    {
+     "id": "53",
+     "name": "Published 1800 -1900"
+    }
+   ],
+   "translators": []
+  },
+  {
+   "id": "47",
+   "title": "Count of Monte Cristo",
+   "description": "<i>The Count of Monte Cristo</i> (French: <i>Le Comte de Monte-Cristo</i>) is an adventure novel by Alexandre Dumas, père. It is often considered, along with <i>The Three Musketeers</i>, as Dumas's mo",
+   "url_text_source": "https://www.gutenberg.org/etext/1184",
+   "language": "English",
+   "copyright_year": "1844",
+   "num_sections": "128",
+   "url_rss": "https://librivox.org/rss/47",
+   "url_zip_file": "https://archive.org/compress/count_monte_cristo_0711_librivox/formats=64KBPS MP3&file=/count_monte_cristo_0711_librivox.zip",
+   "url_project": "https://en.wikipedia.org/wiki/Count_of_Monte_Cristo",
+   "url_librivox": "https://librivox.org/the-count-of-monte-cristo-by-alexandre-dumas/",
+   "url_other": "",
+   "totaltime": "49:43:15",
+   "totaltimesecs": 178995,
+   "authors": [
+    {
+     "id": "431",
+     "first_name": "Alexandre",
+     "last_name": "Dumas",
+     "dob": "1802",
+     "dod": "1870"
+    }
+   ],
+   "coverart_jpg": "https://www.archive.org/download/LibrivoxCdCoverArt12/Count_Monte_Cristo_1110.jpg",
+   "coverart_pdf": "https://www.archive.org/download/LibrivoxCdCoverArt12/Count_Monte_Cristo_1110.pdf",
+   "coverart_thumbnail": "https://www.archive.org/download/LibrivoxCdCoverArt12/Count_Monte_Cristo_1110_thumb.jpg",
+   "url_iarchive": "https://www.archive.org/details/count_monte_cristo_0711_librivox",
+   "sections": [
+    {
+     "id": "121010",
+     "section_number": "1",
+     "title": "Marseilles–The Arrival ",
+     "listen_url": "https://www.archive.org/download/count_monte_cristo_0711_librivox/count_of_monte_cristo_001_dumas_64kb.mp3",
+     "language": "English",
+     "playtime": "1179",
+     "file_name": null,
+     "readers": [
+      {
+       "reader_id": "14",
+       "display_name": "Kristin LeMoine"
+      }
+     ]
+    }
+   ],
+   "genres": [
+    {
+     "id": "20",
+     "name": "Literary Fiction"
+    },
+    {
+     "id": "53",
+     "name": "Published 1800 -1900"
+    }
+   ],
+   "translators": []
+  }
+ ]
+}

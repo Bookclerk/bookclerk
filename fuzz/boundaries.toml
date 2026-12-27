@@ -308,6 +308,13 @@ input_from = "storage"
 side = "guest"
 artifacts = ["bookclerk"]
 
+[targets.exponential_histogram]
+crate = "bookclerk-observability"
+boundary = "The doubles, blobs and sampling weights of a plugin's data points as the host aggregates them into explicit and exponential histograms: bucket budgets, merges and weighted counts"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.observability_query_tables]
 crate = "bookclerk-observability"
 boundary = "The SQL an operator sends to an observability query, read to choose which store tables other replicas send their unwritten rows of"
@@ -345,14 +352,14 @@ artifacts = ["bookclerk"]
 
 [targets.ai_run_reply]
 crate = "bookclerk-plugin-abi"
-boundary = "A model plugin's AiModels.run reply (vector count, length, finite values, revision and fallback indexes against the run it answers) and its AiModels.models listing"
+boundary = "A model plugin's AiModels.run reply (for text embeddings the vector count, length, finite values, revision and fallback indexes against the run it answers; for speech to text the text, revision, language, confidence and word times against the audio it answers) and its AiModels.models listing"
 input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
 [targets.ai_run]
 crate = "bookclerk-plugin-abi"
-boundary = "A plugin's AI.run: the /ai/run JSON body and the Cap'n Proto run, their model name and the input for one task"
+boundary = "A plugin's AI.run: the /ai/run JSON body and the Cap'n Proto run, their model name and the input for one task (texts to embed, or audio with its language and hints)"
 input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
@@ -399,6 +406,20 @@ input_from = "any process on the daemon's machine (direct loopback)"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.local_access]
+crate = "bookclerk-secrets"
+boundary = "Whether a request comes straight from this computer, from its headers, and whether it may have a recovery copy of the library key, POST /api/config/master-key/recovery-copy"
+input_from = "anyone who can reach the library (the headers), the operator (the password)"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.local_identity]
+crate = "bookclerk-secrets"
+boundary = "The daemon's proof to a local program before the operator token is sent: the challenge in POST /api/local/identity, and the answer the CLI reads"
+input_from = "any process on the daemon's machine (direct loopback), and whatever program listens on the daemon's port"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.entity_browse_cursor]
 crate = "bookclerk-library"
 boundary = "The cursor query parameter of the Library's series, authors and narrators lists, and of its works ordered or filtered by taste: a token the caller sends back"
@@ -434,6 +455,13 @@ input_from = "guest"
 # The host serves Destination bindings and output capabilities to guests.
 side = "host"
 artifacts = ["bookclerk", "rust-sdk"]
+
+[targets.sized_body]
+crate = "bookclerk-storage"
+boundary = "An object body a storage guest streams, such as a stored cover, with the size the guest gave for it"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
 
 [targets.storage_reply]
 crate = "bookclerk-plugin-abi"
@@ -473,6 +501,20 @@ artifacts = ["bookclerk"]
 [targets.socket_route]
 crate = "bookclerk-workerd"
 boundary = "A workerd isolate's env.SOCKETS calls on the granted reverse channel: the POST /sockets/<op> JSON body for connect, send, close, attachment and list"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.activity_route]
+crate = "bookclerk-workerd"
+boundary = "A workerd plugin's env.ACTIVITY and env.PATRONS calls: the /activity/<op> and /patrons/<op> JSON bodies"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.library_route]
+crate = "bookclerk-workerd"
+boundary = "A workerd plugin's env.LIBRARY and env.DISCOVER calls: the /library/<op> and /discover/<op> JSON bodies"
 input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
@@ -541,23 +583,30 @@ side = "host"
 artifacts = ["bookclerk"]
 
 [targets.media_decode]
-crate = "bookclerk-media"
+crate = "bookclerk-codecs"
 boundary = "Audio the media worker demuxes and decodes before encoding or repackaging it (store downloads and store samples, library copies, files on storage)"
 input_from = "store"
 side = "host"
 artifacts = ["bookclerk"]
 
 [targets.chapter_write]
-crate = "bookclerk-media"
+crate = "bookclerk-codecs"
 boundary = "M4B files the media worker writes a chapter list into: track ids, chapter references and chunk offsets in moov, and the boxes around the media"
 input_from = "store"
 side = "host"
 artifacts = ["bookclerk"]
 
 [targets.media_keep_codec]
-crate = "bookclerk-media"
+crate = "bookclerk-codecs"
 boundary = "Audio parts the media worker copies into an M4B without re-encoding (output.keep_codec_in_m4b): MP4 sample entries and tables, Ogg and FLAC headers and packets"
 input_from = "store"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.media_job_reply]
+crate = "bookclerk-media"
+boundary = "A media worker's reply to one job: the kind of result, chapters, stream ranges and an archive expansion's report"
+input_from = "media worker"
 side = "host"
 artifacts = ["bookclerk"]
 
@@ -584,7 +633,7 @@ artifacts = ["bookclerk"]
 
 [targets.archive_extract]
 crate = "bookclerk-archive"
-boundary = "Archives people upload (ZIP and tar, plain or gzip): entry names, links, sizes and ratios, expanded in the media worker's extract job"
+boundary = "Archives people upload (ZIP and tar, plain or gzip): entry names, links, sizes and ratios, expanded in the media worker's extract job; and the plugin packages a registry serves, expanded by the installer"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
@@ -652,6 +701,13 @@ input_from = "storage"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.cookie_write]
+crate = "bookclerk-config"
+boundary = "The method, path and Cookie, Origin, Referer and Host headers that decide whether a state-changing request may use a session cookie"
+input_from = "anyone who can reach the library, and any site a signed-in person visits"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.output_copies]
 crate = "bookclerk-config"
 boundary = "A library's extra copies as an operator sends them: the copies array of PUT /api/config/domains/core.output and the stored core.output document"
@@ -712,6 +768,13 @@ artifacts = ["bookclerk"]
 crate = "bookclerk-node-proto"
 boundary = "A library card's token exchange, the POST /api/clerk/v1/token body and its match against the stored code"
 input_from = "peer"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.branch_confirm_request]
+crate = "bookclerk-node-proto"
+boundary = "What a signed-in caller sends to let a branch in: the body of POST /api/config/node-invites, and the second factor that body and the one of POST /api/auth/branch-consent carry"
+input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
@@ -806,6 +869,13 @@ input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.take_title_request]
+crate = "bookclerk-control-plane"
+boundary = "A user's request to add a free title from an open store, from POST /api/store-books/take"
+input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.embed_text]
 crate = "bookclerk-discover"
 boundary = "The text a book is embedded from: a store's title, genre line and description, cut into pieces at sentence ends and parted by control characters"
@@ -885,7 +955,7 @@ artifacts = ["bookclerk"]
 
 [targets.playback_request]
 crate = "bookclerk-library"
-boundary = "What a player sends the playback routes: the bodies that open a session, report or set progress and add or change a bookmark, the progress page cursor, and the stream path of GET /api/playback/sessions/{id}/tracks/{n}"
+boundary = "What a player sends the playback routes: the bodies that open a session, report or set progress and add or change a bookmark, the list of what is up next, the progress page cursor, and the stream path of GET /api/playback/sessions/{id}/tracks/{n}"
 input_from = "any signed-in patron"
 side = "host"
 artifacts = ["bookclerk"]
@@ -901,6 +971,13 @@ artifacts = ["bookclerk"]
 crate = "bookclerk-player-api"
 boundary = "What a player app sends the /player API: sign-in bodies, card tokens, list and detail queries, ids in paths, session, progress and bookmark bodies, and the browser sign-in's queries"
 input_from = "anyone who can reach the library (sign-in), any patron with a player card (the rest)"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.access_token]
+crate = "bookclerk-player-api"
+boundary = "The access token an app sends in the Authorization header of GET /oidc/userinfo"
+input_from = "anyone who can reach the library"
 side = "host"
 artifacts = ["bookclerk"]
 
@@ -981,6 +1058,34 @@ input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.oidc_refresh_token]
+crate = "bookclerk-library"
+boundary = "The refresh token an app presents to POST /oidc/token and POST /oidc/revoke"
+input_from = "anyone who can reach the library"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.provider_sign_in]
+crate = "bookclerk-library"
+boundary = "The ID token claims that show whether an Owner just signed in at an identity provider, from the callback of GET /api/auth/oidc/elevate"
+input_from = "a configured identity provider"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.passkey_claim]
+crate = "bookclerk-library"
+boundary = "The user handle and credential id of a passkey sign-in with no username, from POST /api/auth/passkeys/login/finish"
+input_from = "anyone who can reach the library"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.queue_entry_request]
+crate = "bookclerk-library"
+boundary = "The request-queue entry a wish joins, the queue_entry field of POST /api/wishlist"
+input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.pace_request]
 crate = "bookclerk-library"
 boundary = "A person's pace for one of their store accounts, from POST /api/portal/sources/{source}/connections/{account_id}/pace"
@@ -992,6 +1097,13 @@ artifacts = ["bookclerk"]
 crate = "bookclerk-library"
 boundary = "Account mail's notifier from PUT /api/notifications/account-mail, and the token of a verification link from POST /api/auth/verify-email"
 input_from = "Administrator, Owner or operator (settings); anyone who can reach the library (verify)"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.connected_services_request]
+crate = "bookclerk-library"
+boundary = "What a patron's browser sends the connected services routes: a link address's one-time token from POST /api/me/connected-services/pending and /confirm, and the link to end from /remove"
+input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
@@ -1027,6 +1139,13 @@ artifacts = ["bookclerk"]
 crate = "bookclerk-plugin-source-audible"
 boundary = "The Audible plugin's progressive decrypt of a download: each audio track's tenc, auxiliary IV tables and sample tables"
 input_from = "store"
+side = "guest"
+artifacts = ["bookclerk"]
+
+[targets.widevine_device]
+crate = "bookclerk-plugin-source-audible"
+boundary = "A Widevine device file (.wvd) as the provisioning service answers it, which is sealed with the account and used for its later Widevine downloads; and the base64 text of an operator's own file in the plugin's widevine_device setting"
+input_from = "third-party service"
 side = "guest"
 artifacts = ["bookclerk"]
 
@@ -1125,7 +1244,7 @@ artifacts = ["bookclerk"]
 
 [targets.plan_authz]
 crate = "bookclerk-control-plane"
-boundary = "Scan and acquire requests a Member sends (over HTTP or through their Host), authorized against the store accounts linked to them"
+boundary = "Scan, acquire and fill requests a Member sends (over HTTP or through their Host), authorized against the store accounts linked to them, and an operator's fill request"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
@@ -1140,14 +1259,28 @@ artifacts = ["bookclerk"]
 
 [targets.model_pack]
 crate = "bookclerk-model-pack"
-boundary = "Embedding model files in the embedder plugin's data directory: the model description (model.json) and the token-row packs"
+boundary = "Model files in a model plugin's data directory: an embedding or speech model description (model.json) and the token-row packs"
 input_from = "store"
 side = "guest"
 artifacts = ["bookclerk"]
 
+[targets.sentencepiece_model]
+crate = "bookclerk-sentencepiece"
+boundary = "The embedder plugin's tokenizer: a tokenizer file, and the book descriptions and search queries it is given"
+input_from = "store"
+side = "guest"
+artifacts = ["bookclerk"]
+
+[targets.artifact_url]
+crate = "bookclerk-plugin-catalog"
+boundary = "The address a registry's package manifest names for its archive, and the recorded package coordinate that says whether a file on this host may be named instead"
+input_from = "store"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.model_fetch]
 crate = "bookclerk-plugin-catalog"
-boundary = "What the host parses while it downloads an embedding model: the registry's token reply and the plugin package's model list (models.json)"
+boundary = "What the host parses while it downloads a model for a model plugin: the registry's token reply and the plugin package's model list (models.json)"
 input_from = "store"
 side = "host"
 artifacts = ["bookclerk"]
@@ -1182,7 +1315,14 @@ artifacts = ["bookclerk"]
 
 [targets.personal_request]
 crate = "bookclerk-library"
-boundary = "What a patron sends about their store sync and reviews: the review of PUT /api/library/works/{id}/state (left out, null or an object) and the body of POST /api/portal/sources/{source}/connections/{account_id}/personal-sync"
+boundary = "What a patron sends about their store sync and reviews: the review of PUT /api/library/works/{id}/state (left out, null or an object) and the body of POST /api/portal/sources/{source}/connections/{account_id}/personal-sync or /scan"
 input_from = "signed-in patron"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.fingerprint_segment]
+crate = "bookclerk-fingerprint"
+boundary = "One stored segment of an audio fingerprint, as the database plugin hands it back (and, later, as another library or the catalog sends it)"
+input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]

@@ -99,11 +99,14 @@ export function titleOk(title: unknown): title is string {
 /**
  * The URL reading one English article's plain text and revision.
  *
- * @param title - The article title from the book's sitelink.
+ * @param title - The article title from the book's or person's sitelink.
+ * @param intro - Whether to ask only for the text before the first
+ *   heading (a person's bio) instead of the whole article.
  * @returns The action API URL on English Wikipedia.
  */
-export function plotUrl(title: string): string {
+export function plotUrl(title: string, intro = false): string {
   const query = new URLSearchParams({
+    ...(intro ? { exintro: "1" } : {}),
     action: "query",
     format: "json",
     formatversion: "2",
@@ -208,7 +211,21 @@ export function plotSection(extract: string): string | undefined {
     }
     if (inside) body.push(line.replace(CONTROL, " "));
   }
-  const text = body
+  const text = paragraphs(body).join("\n\n");
+  if (text.length < MIN_PLOT_CHARS) return undefined;
+  if (new TextEncoder().encode(text).length > MAX_PLOT_BYTES) return undefined;
+  return text;
+}
+
+/**
+ * The paragraphs of a section's lines: blank lines part them, and each
+ * line is trimmed and empty ones dropped.
+ *
+ * @param lines - The section's lines, control characters already spaces.
+ * @returns The paragraphs, none of them empty.
+ */
+function paragraphs(lines: readonly string[]): string[] {
+  return lines
     .join("\n")
     .split(/\n\s*\n/)
     .map((p) =>
@@ -218,11 +235,71 @@ export function plotSection(extract: string): string | undefined {
         .filter((l) => l.length > 0)
         .join("\n"),
     )
-    .filter((p) => p.length > 0)
-    .join("\n\n");
-  if (text.length < MIN_PLOT_CHARS) return undefined;
-  if (new TextEncoder().encode(text).length > MAX_PLOT_BYTES) return undefined;
-  return text;
+    .filter((p) => p.length > 0);
+}
+
+/** Shortest article introduction kept as a bio, in characters. */
+export const MIN_BIO_CHARS = 200;
+
+/** Most UTF-8 bytes of a bio: the introduction's leading paragraphs that fit. */
+export const MAX_BIO_BYTES = 8000;
+
+/**
+ * The introduction of an article: the text before its first heading,
+ * which for a person's article says who they are.
+ *
+ * @param extract - The article's plain-text extract.
+ * @returns The introduction's leading paragraphs, as many whole ones as
+ *   fit in MAX_BIO_BYTES bytes of UTF-8, separated by blank lines;
+ *   undefined when that is shorter than MIN_BIO_CHARS characters (a stub,
+ *   or a first paragraph too long to keep whole).
+ */
+export function introSection(extract: string): string | undefined {
+  const body: string[] = [];
+  for (const line of extract.replace(LONE_SURROGATES, "\uFFFD").split(/\r\n?|\n/)) {
+    if (HEADING.test(line)) break;
+    body.push(line.replace(CONTROL, " "));
+  }
+  const encoder = new TextEncoder();
+  let text = "";
+  for (const paragraph of paragraphs(body)) {
+    const next = text === "" ? paragraph : `${text}\n\n${paragraph}`;
+    if (encoder.encode(next).length > MAX_BIO_BYTES) break;
+    text = next;
+  }
+  return text.length < MIN_BIO_CHARS ? undefined : text;
+}
+
+/**
+ * The bio of an article reply, shaped like a plot fact.
+ *
+ * @param reply - A parsed reply.
+ * @returns The introduction with the article's title, revision and
+ *   licence, or undefined when the reply holds no article or the
+ *   introduction is not kept.
+ */
+export function bioFact(reply: ArticleReply): PlotFact | undefined {
+  if (reply.kind !== "article") return undefined;
+  const text = introSection(reply.extract);
+  if (text === undefined) return undefined;
+  return { text, article: reply.title, revision: reply.revision, licence: PLOT_LICENCE };
+}
+
+/**
+ * Validates a bio read back from storage or from a fetch's output.
+ *
+ * @param value - Untrusted value.
+ * @returns The fact, or undefined when any field breaks the rules: text
+ *   that introSection would keep unchanged, a usable title, a positive
+ *   decimal revision and the licence.
+ */
+export function parseBioFact(value: unknown): PlotFact | undefined {
+  if (!isObject(value)) return undefined;
+  const { text, article, revision, licence } = value;
+  if (licence !== PLOT_LICENCE || !titleOk(article)) return undefined;
+  if (typeof revision !== "string" || !/^[1-9]\d{0,15}$/.test(revision)) return undefined;
+  if (typeof text !== "string" || introSection(text) !== text) return undefined;
+  return { text, article, revision, licence };
 }
 
 /**

@@ -142,6 +142,16 @@
   --color-card-strong: #fffefa;
   /* Modal/drawer overlay — always darkens; not inverted ink. */
   --color-scrim: color-mix(in srgb, #0b3553 40%, transparent);
+  /* The players stay dark on both themes: the full player, the small one,
+     what opens over them, their text and quieter text, what is heard, and
+     the bookmarks. */
+  --color-player: #0d1620;
+  --color-player-bar: #17222d;
+  --color-player-panel: #1d2a37;
+  --color-player-text: #fbf7ee;
+  --color-player-dim: #d9d3c4;
+  --color-player-accent: #ec8a6f;
+  --color-player-mark: #f4c95d;
   --font-display:
     "Literata", "Literata Fallback", "Iowan Old Style", "Palatino Linotype", Palatino, serif;
   --font-sans: "Source Sans 3", "Source Sans 3 Fallback", "Segoe UI", Candara, sans-serif;
@@ -181,6 +191,15 @@ html.dark {
   --color-card-strong: #2b3a49;
   --color-scrim: color-mix(in srgb, #000000 72%, transparent);
   --shadow-xl: 0 25px 50px -12px rgb(0 0 0 / 0.82), 0 12px 24px -8px rgb(0 0 0 / 0.7);
+}
+
+:root {
+  /* The book in front of Discover: how tall its part of the page is at
+     least, its cover and its title. They grow with the window, and the title gives
+     way on a window with little height, such as a phone on its side. */
+  --spotlight-height: min(clamp(26rem, 23.5rem + 6vw, 40rem), 100dvh - 11rem);
+  --spotlight-cover: min(33vw, 16.2rem + 7vw, 31.25rem);
+  --spotlight-title: max(1.75rem, min(clamp(2.25rem, 1.6rem + 2.6vw, 4.125rem), 8.5dvh));
 }
 
 /* Chart series, in this fixed order, outside @theme so every one is
@@ -328,4 +347,32 @@ html.dark ::selection {
   textarea {
     font-size: max(16px, 1em);
   }
+}
+
+/* The players' timelines draw their own line, so the range input over it
+   shows only its thumb. */
+.player-range::-webkit-slider-runnable-track {
+  height: 100%;
+  background: transparent;
+}
+.player-range::-moz-range-track {
+  height: 100%;
+  background: transparent;
+}
+.player-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 1rem;
+  height: 1rem;
+  margin-top: calc((var(--player-range-height, 1.75rem) - 1rem) / 2);
+  border-radius: 50%;
+  background: var(--color-player-thumb, var(--color-player-accent));
+  box-shadow: 0 0 0 3px var(--color-player-bar);
+}
+.player-range::-moz-range-thumb {
+  width: 1rem;
+  height: 1rem;
+  border: 0;
+  border-radius: 50%;
+  background: var(--color-player-thumb, var(--color-player-accent));
+  box-shadow: 0 0 0 3px var(--color-player-bar);
 }

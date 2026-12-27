@@ -1,11 +1,50 @@
-//! Replays the checked-in `audible_decrypt` fuzz corpus in PR CI (no
-//! libFuzzer required), through the same oracle as the fuzz target.
+//! Replays the checked-in `audible_decrypt` and `widevine_device` fuzz
+//! corpora in PR CI (no libFuzzer required), through the same oracles as the
+//! fuzz targets.
 
 // Test code: a broken invariant panics.
 #![allow(clippy::missing_panics_doc, clippy::expect_used, clippy::unwrap_used)]
 
+use bookclerk_plugin_source_audible::{check_wvd, OwnDevice, OWN_DEVICE_SETTING};
+
 #[path = "../../../../../fuzz/oracles/audible_decrypt.rs"]
 mod oracle;
+
+#[path = "../../../../../fuzz/oracles/widevine_device.rs"]
+mod widevine_device;
+
+#[test]
+fn fuzz_corpus_widevine_device_holds_its_invariants() {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../fuzz/corpus/widevine_device")
+        .canonicalize()
+        .expect("canonicalize fuzz corpus");
+    let mut accepted = Vec::new();
+    for entry in std::fs::read_dir(&dir).expect("fuzz corpus") {
+        let path = entry.expect("entry").path();
+        let bytes = std::fs::read(&path).expect("read");
+        if bytes.len() > widevine_device::MAX_INPUT_BYTES {
+            continue;
+        }
+        widevine_device::check(&bytes);
+        let own = std::str::from_utf8(&bytes).ok().and_then(|text| {
+            OwnDevice::from_secrets(&serde_json::json!({ OWN_DEVICE_SETTING: text }))
+        });
+        if own.is_some_and(|own| own.check().is_ok()) || check_wvd(&bytes).is_ok() {
+            accepted.push(path.file_name().unwrap().to_str().unwrap().to_string());
+        }
+    }
+    // The checks on accepted files ran, on each valid form.
+    for name in [
+        "v2_android_l3",
+        "v1_with_vmp_tail",
+        "chrome_empty_client_id",
+        "setting_one_line",
+        "setting_wrapped",
+    ] {
+        assert!(accepted.iter().any(|seed| seed == name), "refused {name}");
+    }
+}
 
 #[test]
 fn fuzz_corpus_audible_decrypt_holds_its_invariants() {

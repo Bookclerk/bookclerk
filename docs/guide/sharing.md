@@ -32,11 +32,35 @@ and make a new one.
 | Shared with everyone | Each person's own |
 | --- | --- |
 | The library: every book anyone's accounts own | Their store accounts and passwords |
-| The Global queue of wanted books | Their wishlist |
+| The list of books everyone wishes for | Their wishlist |
 | Where books are saved | Their Discover rows and preferences |
+| Listening, unless they [hide it](stats.md#keep-your-listening-to-yourself) | Their ratings |
 
 Each person connects their own store accounts on **Accounts**. Their books
 join the shared library; their passwords stay theirs.
+
+### What patrons see of each other
+
+Patrons who have started the same book can be told how far the others are,
+by chapter number, so nobody gives the story away. It starts on.
+
+- To hide your own place, open **Settings → Your account** and turn off
+  **Show my place in books** under **What other patrons see**. Others no
+  longer see yours, and you no longer see theirs.
+- To turn it off for everyone, an Owner, or an Administrator who may set
+  patron limits, opens **Settings → What patrons can do** and turns off
+  **Show each other's place in a book** under **Between patrons**. Each
+  patron's own choice is kept for when it is on again.
+
+What each patron has listened to is shared the same way, with a switch
+beside each of those: **Show me on the Stats page**, and **Let patrons see
+each other on the Stats page**.
+
+Reviews are shared this way too: other patrons read what you wrote about a
+book, with your name and stars, on its page. The switches are **Show my
+reviews** and **Show patrons' reviews to each other**. Turning off your own
+also hides the other patrons' reviews from you. Stars without a review stay
+yours alone.
 
 ## Limit what a patron sees
 
@@ -91,6 +115,8 @@ are judged by what the store says about them (authors, narrators,
 series, genres and the explicit mark), because the library doesn't hold
 them. A title can't carry a library tag or a collection, so a scope that
 only includes certain tags or collections shows no store titles at all.
+A store title can still be the store's copy of a book you hid with a tag or
+a collection; the search then doesn't say that the library has it.
 
 The scope also decides what a patron can take with them. Playing a book,
 downloading a copy to a branch or a clerk, and a player app signed in
@@ -159,7 +185,7 @@ on out of the box except **Upload**, which is off until you turn it on.
 
 | Control | Turning it off stops |
 | --- | --- |
-| Link store accounts | Connecting a store, signing in to one again, and bringing connections from another library. Connections already here keep working. |
+| Link store accounts | Connecting a store, signing in to one again, bringing connections from another library, and adding a free book from LibriVox. Connections already here keep working. |
 | Download | Taking copies of the library's files to a branch or a clerk app. Listening in the web app stays allowed |
 | Edit metadata | Changing a book's details |
 | Upload | Adding books by uploading files, folders or ZIP and tar archives |
@@ -204,7 +230,7 @@ all are on out of the box. Owners are never limited.
 | --- | --- |
 | Manage members | Inviting, adding, changing, resetting the password of, or removing Members. An Administrator can still change their own profile. |
 | Set patron limits | Changing a Member's scope or member controls, the library's defaults for them, and library tags |
-| Scan and acquire library-wide | Scanning or acquiring with every store account. They still reach the accounts linked to them. |
+| Scan and acquire library-wide | Scanning, acquiring or filling destinations with every store account. They still reach the accounts linked to them. |
 | Run the job queue | Cancelling jobs, retrying, cancelling or resuming event deliveries, and starting a listening sync |
 | Fix the catalog | Pinning a listing to an edition, removing a pin, splitting a work, editing or pinning an edition's chapters, and writing an author's or narrator's biography. The conflicts list and chapter claims stay readable. |
 | Invite branches | Creating invites that let a new branch join the library |

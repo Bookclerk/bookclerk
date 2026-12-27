@@ -2,7 +2,8 @@
 //!
 //! Exactly one backend is active (`plugin`). Default is local SQLite.
 
-use std::path::PathBuf;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -206,6 +207,11 @@ impl Default for DatabaseSqliteConfig {
 /// The URL contains credentials — prefer `url_file` (pointing at a secrets volume)
 /// or the `BOOKCLERK_DATABASE_POSTGRES_URL` environment variable over embedding the
 /// URL in TOML.
+///
+/// A server on another machine is reached over TLS with its certificate
+/// checked, unless the URL's `sslmode` asks for a weaker check; `sslrootcert`
+/// names a file with a private authority's certificate, relative to
+/// `$BOOKCLERK_FILES_DIR`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct DatabasePostgresConfig {
@@ -371,25 +377,137 @@ impl std::fmt::Debug for ConnectedPostgresUrl {
     }
 }
 
-/// Resolve the Postgres connection URL from config (env already applied).
+/// The longest certificate file `sslrootcert` may name, in bytes.
+const MAX_ROOT_CERT_FILE_BYTES: u64 = 1024 * 1024;
+
+/// The most PEM text the certificates of one `sslrootcert` file may take,
+/// in bytes. The URL carries them, and a shared branch receives and seals
+/// that URL whole.
+const MAX_ROOT_CERT_PEM_BYTES: usize = 24 * 1024;
+
+/// Replaces a file named by the URL's `sslrootcert` with the certificates
+/// it holds, as PEM text in the same parameter.
 ///
-/// A running verified adapter uses its pinned connection URL. For freshly
-/// loaded settings, `url_file` takes precedence over `url`.
+/// The database guest is jailed and cannot read the operator's files, and a
+/// shared branch gets the URL without them. Only `CERTIFICATE` blocks are
+/// taken, so a private key in the same file, or a wrong path, never leaves
+/// the host.
+///
+/// # Arguments
+///
+/// * `url` - The configured URL.
+/// * `base` - Folder a relative path is read from; `None` for the working
+///   directory.
+///
+/// # Returns
+///
+/// The URL as given when it names no file (no `sslrootcert`, `system`, PEM
+/// text already, or text that is not a URL, which the adapter refuses).
 ///
 /// # Errors
 ///
-/// Returns an error when the operation fails.
+/// [`ConfigError::Invalid`] when the file cannot be read, holds no
+/// certificate or holds too many. The message names the file, never the URL.
+pub fn inline_postgres_root_cert(url: &str, base: Option<&Path>) -> Result<String> {
+    let is_root_cert = |key: &str| matches!(key, "sslrootcert" | "ssl-root-cert" | "ssl-ca");
+    let Ok(mut parsed) = url::Url::parse(url) else {
+        return Ok(url.to_string());
+    };
+    let named = parsed
+        .query_pairs()
+        .filter(|(key, _)| is_root_cert(key))
+        .last()
+        .map(|(_, value)| value.into_owned());
+    let path = match named {
+        Some(value) if value != "system" && !value.trim_start().starts_with("-----BEGIN") => {
+            PathBuf::from(value)
+        }
+        _ => return Ok(url.to_string()),
+    };
+    let path = match base {
+        Some(base) => base.join(path),
+        None => path,
+    };
+    let invalid = |what: String| {
+        ConfigError::Invalid(format!("postgres sslrootcert {}: {what}", path.display()))
+    };
+    let mut text = String::new();
+    std::fs::File::open(&path)
+        .and_then(|file| {
+            file.take(MAX_ROOT_CERT_FILE_BYTES)
+                .read_to_string(&mut text)
+        })
+        .map_err(|err| invalid(err.to_string()))?;
+    let pem = certificate_blocks(&text);
+    if pem.is_empty() {
+        return Err(invalid("the file holds no PEM certificate".into()));
+    }
+    if pem.len() > MAX_ROOT_CERT_PEM_BYTES {
+        return Err(invalid(format!(
+            "the certificates take more than {MAX_ROOT_CERT_PEM_BYTES} bytes; keep only the \
+             authorities that sign your server's certificate"
+        )));
+    }
+    let rest: Vec<(String, String)> = parsed
+        .query_pairs()
+        .filter(|(key, _)| !is_root_cert(key))
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    parsed
+        .query_pairs_mut()
+        .clear()
+        .extend_pairs(&rest)
+        .append_pair("sslrootcert", &pem);
+    Ok(parsed.into())
+}
+
+/// The `CERTIFICATE` blocks of PEM text, without anything between them.
+fn certificate_blocks(text: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    // The block being read. It joins `out` only once it is whole, so a
+    // cut-off one never brings along what follows it, such as a key.
+    let mut block = String::new();
+    for line in text.lines().map(str::trim) {
+        if line.starts_with("-----BEGIN ") {
+            inside = line == "-----BEGIN CERTIFICATE-----";
+            block.clear();
+        }
+        if inside {
+            block.push_str(line);
+            block.push('\n');
+        }
+        if inside && line == "-----END CERTIFICATE-----" {
+            out.push_str(&block);
+            inside = false;
+        }
+    }
+    out
+}
+
+/// Resolve the Postgres connection URL from config (env already applied).
+///
+/// A running verified adapter uses its pinned connection URL. For freshly
+/// loaded settings, `url_file` takes precedence over `url`. A certificate
+/// file the URL names in `sslrootcert` (a relative path is under the files
+/// folder) is read here and returned inside the URL.
+///
+/// # Errors
+///
+/// Returns an error, without the URL, when none is configured, or when
+/// `url_file` or the `sslrootcert` file cannot be read.
 pub fn resolve_postgres_url(config: &crate::Config) -> Result<String> {
     if let Some(url) = &config.connected_postgres_url {
         return Ok(url.as_str().to_owned());
     }
+    let files_dir = config.paths.as_ref().map(|paths| paths.files_dir.as_path());
     if let Some(path) = &config.database.postgres.url_file {
         let raw = std::fs::read_to_string(path).map_err(|e| {
             ConfigError::Invalid(format!("reading postgres url_file {}: {e}", path.display()))
         })?;
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
-            return Ok(trimmed.to_string());
+            return inline_postgres_root_cert(trimmed, files_dir);
         }
         return Err(ConfigError::Invalid(format!(
             "postgres url_file {} is empty",
@@ -399,7 +517,7 @@ pub fn resolve_postgres_url(config: &crate::Config) -> Result<String> {
     if let Some(url) = &config.database.postgres.url {
         let trimmed = url.trim();
         if !trimmed.is_empty() {
-            return Ok(trimmed.to_string());
+            return inline_postgres_root_cert(trimmed, files_dir);
         }
     }
     if config.database.postgres.stored_credential {
@@ -624,6 +742,96 @@ mod tests {
         };
         db.postgres.url = Some("postgres://user:pass@localhost/db".into());
         assert!(db.validate().is_ok());
+    }
+
+    /// Two certificates and a private key, with text between them.
+    const BUNDLE: &str = "# notes\n-----BEGIN CERTIFICATE-----\nQUE+/w==\n\
+        -----END CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----\nU0VDUkVU\n\
+        -----END PRIVATE KEY-----\n-----BEGIN CERTIFICATE-----\r\nQkI=\r\n\
+        -----END CERTIFICATE-----\n";
+
+    /// The last `sslrootcert` of `url`.
+    fn root_cert(url: &str) -> Option<String> {
+        url::Url::parse(url)
+            .unwrap()
+            .query_pairs()
+            .filter(|(key, _)| key == "sslrootcert")
+            .last()
+            .map(|(_, value)| value.into_owned())
+    }
+
+    #[test]
+    fn a_root_certificate_file_travels_inside_the_url_without_its_private_key() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ca.pem"), BUNDLE).unwrap();
+        let absolute = dir.path().join("ca.pem");
+        for named in ["ca.pem", absolute.to_str().unwrap()] {
+            let url = format!("postgres://u:p%40@db/lib?application_name=x&sslrootcert={named}");
+            let out = inline_postgres_root_cert(&url, Some(dir.path())).unwrap();
+            assert_eq!(
+                root_cert(&out).unwrap(),
+                "-----BEGIN CERTIFICATE-----\nQUE+/w==\n-----END CERTIFICATE-----\n\
+                 -----BEGIN CERTIFICATE-----\nQkI=\n-----END CERTIFICATE-----\n"
+            );
+            assert!(out.starts_with("postgres://u:p%40@db/lib?application_name=x&"));
+            // A shared branch stores the URL, which must hold no whitespace.
+            assert!(!out.contains(char::is_whitespace));
+            // Reading the result again changes nothing.
+            assert_eq!(inline_postgres_root_cert(&out, None).unwrap(), out);
+        }
+        let mut config = crate::Config {
+            paths: Some(crate::Paths::from_files_dir(dir.path().to_path_buf())),
+            ..crate::Config::default()
+        };
+        config.database.postgres.url = Some("postgres://u@db/lib?sslrootcert=ca.pem".into());
+        assert!(root_cert(&resolve_postgres_url(&config).unwrap())
+            .unwrap()
+            .starts_with("-----BEGIN"));
+    }
+
+    #[test]
+    fn an_unusable_root_certificate_file_is_refused_without_the_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+        write(
+            "key.pem",
+            "-----BEGIN PRIVATE KEY-----\nU0VDUkVU\n-----END PRIVATE KEY-----\n",
+        );
+        write("cut.pem", "-----BEGIN CERTIFICATE-----\nQUE=\n");
+        write(
+            "merged.pem",
+            "-----BEGIN CERTIFICATE-----\nQUE=\n-----BEGIN PRIVATE KEY-----\nU0VDUkVU\n\
+             -----END PRIVATE KEY-----\n-----END CERTIFICATE-----\n",
+        );
+        write("huge.pem", &BUNDLE.repeat(1000));
+        for (name, why) in [
+            ("missing.pem", "missing.pem"),
+            ("key.pem", "no PEM certificate"),
+            ("cut.pem", "no PEM certificate"),
+            ("merged.pem", "no PEM certificate"),
+            ("huge.pem", "keep only the authorities"),
+        ] {
+            let url = format!("postgres://u:hunter2@db/lib?sslrootcert={name}");
+            let err = inline_postgres_root_cert(&url, Some(dir.path()))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(why), "{err}");
+            assert!(
+                !err.contains("hunter2") && !err.contains("U0VDUkVU"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_url_that_names_no_certificate_file_is_left_alone() {
+        for url in [
+            "postgres://u:p@db/lib",
+            "postgres://u:p@db/lib?sslmode=require&sslrootcert=system",
+            "not a url",
+        ] {
+            assert_eq!(inline_postgres_root_cert(url, None).unwrap(), url);
+        }
     }
 
     #[test]

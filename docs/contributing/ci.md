@@ -482,8 +482,8 @@ suite on Windows and macOS. Each is saved by one job on `main` and restored by t
   compiles a `debug` check.
 
 Three workflows outside CI only restore one of these, under CI's exact
-compiler environment: the SQL-v1 property tests and the workerd pin bump
-restore `debug`, and the small-VPS calibration restores `release`. The
+compiler environment and with `cache-mode: read`: the SQL-v1 property tests
+and the test job of the workerd pin bump restore `debug`, and the small-VPS calibration restores `release`. The
 contract test compares their environment with CI's, because one variable
 more or less gives a key nothing ever saves.
 
@@ -504,6 +504,37 @@ stop missing their cache. GitHub Team lets the repository raise that limit
 above the included 10 GB (Settings > Actions > General > Cache settings),
 billed for the storage above it; the limit is about 25 GB since
 20 November 2026, so the `debug-tests` caches fit beside the others.
+
+#### Who may write the cache
+
+A cache decides what the jobs that restore it run. `actions/cache` unpacks
+an archive wherever its paths point, so whoever can save one entry on `main`
+can put a file of their choice into every later run that reads it. Every
+workflow therefore says what its jobs may do with
+[`cache-mode`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#cache-mode),
+which GitHub enforces on the run's cache token:
+
+| Mode | Used by |
+| --- | --- |
+| None set (`main` reads and writes; a pull request or merge group writes only for itself) | CI, CodeQL's analysis, the docs build, the model pack build and the Rust mutation run |
+| `write` | `desktop-debs` in `images-publish.yml`, which runs only `apt` |
+| `read` | Jobs that build with `main`'s caches and must not change them, such as the test of a new workerd |
+| `none` | Everything else |
+
+Two rules follow, and `CiTrustTests` in
+[`scripts/tests/test_ci_contract.py`](../../scripts/tests/test_ci_contract.py)
+checks both:
+
+1. A job on `main` that runs code nobody has reviewed (a pull request's
+   merge commit, a new release of a tool, a downloaded app) may not write
+   the cache. That is why the [visual recheck](ui/visual-testing.md#rechecks-after-main-moves)
+   has no cache.
+2. A job outside CI that holds a secret, or whose token can write, restores
+   none. So the published images, installers and Worker deploys build
+   everything from scratch, and never install a `.deb` file from a cache.
+
+A new workflow starts with `cache-mode: none`. Add a job to the test's lists
+only when it needs the cache, and only when what it runs is on `main`.
 
 #### Restoring and saving
 
@@ -618,8 +649,9 @@ which no cache holds, so the cached dependencies match. The build-only
 The workspace `Cargo.toml` builds every dependency at `opt-level = 1` in the
 dev and test profiles, for local builds and CI alike. Workspace crates stay
 at `opt-level = 0`, so they rebuild quickly, debug fully and carry the
-coverage instrumentation. `fdk-aac-sys` is the one exception: GCC refuses
-libfdk-aac's forced inlines at `-O1`, so it stays at `opt-level = 0`. Measured on the `bookclerk-library` unit tests
+coverage instrumentation. `fdk-aac-sys`, the C library a codec test compares with, is the one
+exception: GCC refuses its forced inlines at `-O1`, so it stays at
+`opt-level = 0`. Measured on the `bookclerk-library` unit tests
 (4 cores), the suite ran in 432 s instead of 573 s, for a cold dependency
 build 67 s longer; `opt-level = 2` gained only 8 s more for another 100 s of
 cold build. The cost is paid once per cache key, since the caches hold the
@@ -755,6 +787,7 @@ paths):
 | `tools/demo/**` and the files the demo copies | The hosted demo Worker's tests (`demo_test`) |
 | `tools/catalog/**` | The global catalog Worker's tests (`catalog_test`) |
 | `tools/link/**` | The sign-in relay Worker's tests (`link_test`) |
+| `tools/discord/**` | The Discord bot Worker's tests (`discord_test`) |
 | Markdown, TypeScript, JavaScript, JSON, YAML or CSS anywhere (not lockfiles) | Formatting and Markdown lint (`lint`), on top of whatever else the file selects |
 | `.prettierrc.json`, `.prettierignore`, `.markdownlint-cli2.jsonc`, `tools/lint/**` | Only `lint` |
 | Root `Cargo.toml` or `Cargo.lock` changes confined to workspace members (see below) | The members whose entries changed, as if their own manifests changed |
@@ -919,12 +952,13 @@ when a step matches no test. Name such tests `postgres_*`.
 | `macOS (sandbox, gateway, tray)` | Any of the three jobs above runs, outside a pull request other than a dependency bump | The macOS run of each of them, one step each; see [macOS job](#macos-job) |
 | `postgres 16/17/18` | An owning package's unit tests are affected | Only the owners' steps, on every supported major |
 | `windows cluster startup + identity` | A `[windows_cluster].paths` input changed, or the full suite; never on a pull request other than a dependency bump | See [Windows cluster](#windows-cluster-startup-and-identity) |
-| `website + collector Workers` | See [Workers](#website-and-collector-workers) | `site_test`, `site_audit`, `collector_test`, `demo_test`, `catalog_test`, `link_test`; no Rust toolchain |
+| `website + collector Workers` | See [Workers](#website-and-collector-workers) | `site_test`, `site_audit`, `collector_test`, `demo_test`, `catalog_test`, `link_test`, `discord_test`; no Rust toolchain |
 | `UI visual and accessibility` | A file under `ui/`, `tools/site/`, `tools/diagnostics-collector/` or `assets/brand/` changed, `SECURITY.md` or `crates/bookclerkd/openapi.json` changed, or the full suite | `ui_visual` in the pinned Playwright image; see [UI visual job](#ui-visual-job) |
 | `CI Gate` | Always | The stable required check (see the [contract](#plan--execution-contract)) |
 
 The postgres owners are the library, the control plane, the db guest, the
-postgres guest and the plugin host's RPC `LIKE`.
+postgres guest, the CLI's PostgreSQL export and the plugin host's RPC
+`LIKE`.
 
 ### Tool versions
 
@@ -976,6 +1010,10 @@ major: a TypeScript major, like a Node.js major, moves by hand, because it
 can break peer ranges and compiler options, and one directory's failed
 `npm install` would hold back every tool's bump that day.
 For Rust it also rewrites `rust-toolchain.toml`. It
+runs in three jobs: `bump` picks the releases and rewrites the pins, `lock`
+runs npm and the tests without a secret, and `publish`, which holds the
+[App key](automation.md#where-the-app-key-may-be-used), applies the pins and
+the lockfiles as data. It
 opens one pull request for every tool due that day, on the
 `deps/tool-versions` branch, with the
 [automation App](automation.md#automation-app), and turns on auto-merge. Dependabot ignores the uv image, Node.js majors, and
@@ -1037,13 +1075,16 @@ are only what the fetching system lacked, so it also checks that every
 requested package ends up installed; a set cached before a runner image
 dropped one of them falls back to apt instead of passing.
 
-Only `main` saves, so a pull request can't plant packages that another run
-installs. The package sets:
+Only `main` saves, and only from the jobs that
+[may write the cache](#who-may-write-the-cache), so a pull request can't
+plant packages that another run installs. Jobs that publish or deploy
+pass `cache: "false"`: they restore none and always fetch from apt, which
+checks each package against the archive's signature. The package sets:
 
 | Set | Where | Packages |
 | --- | --- | --- |
 | `capnproto` | Every Linux job that needs only the Cap'n Proto compiler, through [`.github/actions/install-capnproto`](../../.github/actions/install-capnproto/action.yml) | `capnproto` |
-| `desktop` | The [desktop job](#desktop-job) and the desktop packages' Linux leg (whose nightly run on `main` seeds it, since `main`'s build-only push skips the desktop job) | `capnproto`, the WebKitGTK development files and `libfuse2` |
+| `desktop` | The [desktop job](#desktop-job), and the desktop packages' Linux leg, which fetches it from apt. The nightly `desktop-debs` job of `images-publish.yml` caches it, since `main`'s build-only push skips the desktop job | `capnproto`, the WebKitGTK development files and `libfuse2` |
 | `envelope` | The [small-VPS envelope](#small-vps-envelope)'s `ubuntu` container | The list in `scripts/bench/envelope-container.sh` |
 
 The envelope installs inside a container, so the action fetches its set
@@ -1154,14 +1195,9 @@ The release job runs at one of two scopes:
   assertions. It runs when a packaging input changes (`bookclerk-dev`, the
   workerd pins, the platform manifests) or on the full suite.
 
-The `full` scope builds the media worker with its `libav` feature, as
-release archives and the Docker image do, so it also compiles the pinned
-FFmpeg decoders (`bookclerk-libav`; about half a minute on 4 cores). The
-`affected` scope leaves the feature off. Test builds turn it on through
-`bookclerk-media`'s dev-dependencies, so the test jobs cover the FFmpeg
-path on every OS. Windows jobs that compile `bookclerk-media` install
-MSYS2's `make` first (FFmpeg's `configure` runs under the runner's MSYS2
-with MSVC; see [media.md](../server/media.md#ffmpeg-decoders)).
+Test builds on Linux compile the pinned FFmpeg decoders
+(`bookclerk-libav`; about half a minute on 4 cores), which
+`bookclerk-codecs` compares its own decoders with. No release build does.
 
 The release profile ships fat LTO with one codegen unit, which links on a
 single core. On pull requests the job sets
@@ -1245,8 +1281,8 @@ A change under `ui/`, `tools/site/`, `tools/diagnostics-collector/` or
 selects it; any other change to the host that serves `ui/dist`, or to
 `docs/`, doesn't. Baselines live in a separate repository, and
 `ui/visual/baselines.lock` names the approved image of each screenshot;
-the job records a set every run and compares with the locked images when
-there are any. See
+the job records a set every run and compares the recorded images with the
+locked ones when there are any, without opening the pages again. See
 [Visual and accessibility testing](ui/visual-testing.md#baselines).
 
 After a push to main that the job would see, the `Visual recheck` workflow
@@ -1372,16 +1408,20 @@ The job's checks are selected by path, with no Rust toolchain:
   `npm run lint` (oxlint) and `npm test` in
   `tools/diagnostics-collector`. Selected by its folder.
 - **`demo_test`**: `npm run typecheck` (strict `tsc --noEmit`),
-  `npm run lint` (oxlint) and `npm test` in `tools/demo`.
-  Selected by its folder.
+  `npm run lint` (oxlint) and `npm test` in `tools/demo`. The tests of
+  the launch page's check widget run in the runner's Chrome and reach no
+  other host. Selected by its folder.
 - **`catalog_test`**: `npm run typecheck` (strict `tsc --noEmit`),
   `npm run lint` (oxlint) and `npm test` in `tools/catalog`, the global
   catalog Worker. Selected by its folder.
 - **`link_test`**: `npm run typecheck` (strict `tsc --noEmit`),
   `npm run lint` (oxlint) and `npm test` in `tools/link`, the sign-in
   relay Worker. Selected by its folder.
+- **`discord_test`**: `npm run typecheck` (strict `tsc --noEmit`),
+  `npm run lint` (oxlint) and `npm test` in `tools/discord`, the Discord
+  bot Worker. Selected by its folder.
 
-The full suite runs all six.
+The full suite runs all seven.
 
 `npm test` is Vitest in every Worker, configured in each one's
 `vitest.config.ts` with up to two projects (the sign-in relay has only
@@ -1425,7 +1465,7 @@ These run outside `CI Gate`:
   same expiry, the root exceptions that the fuzz lockfile shares. The scan
   also flags deprecated packages. The Workers' `osv-scanner.toml`
   files (`tools/demo`, `tools/diagnostics-collector`, `tools/site`,
-  `tools/catalog`, `tools/link`) exempt
+  `tools/catalog`, `tools/link`, `tools/discord`) exempt
   `node-domexception`, which reaches them only through wrangler's
   Cloudflare SDK, with an `effectiveUntil` review date. The two
   TypeDoc packages (`ui/typedoc`, `packages/plugin-sdk/typedoc`) exempt
@@ -1440,6 +1480,13 @@ These run outside `CI Gate`:
   runs on `workflow_dispatch` and weekly. Pull-request CI keeps the modest
   in-crate case counts, deterministic corpus replay, and the postgres
   matrix (binding UTF8 readiness and the sqlite/postgres differential).
+- **Storage bounds** (`.github/workflows/storage-bounds.yml`) runs the
+  large-storage tests that `cargo test` ignores: listing 100,000 objects,
+  a transfer whose memory must not grow with the object, and a jailed local
+  destination inside a memory cgroup (see
+  [Bounded storage](../internals/storage-bounds.md#what-was-measured)). It
+  runs weekly, on `workflow_dispatch`, and on pull requests that change the
+  workflow or a file that holds one of the tests, drafts included.
 - **Docker image** (`.github/workflows/docker-image.yml`) builds and
   smoke-tests the release image (see below).
 - **Desktop packages** (`.github/workflows/desktop-packages.yml`) builds
@@ -1454,10 +1501,10 @@ These run outside `CI Gate`:
 - **ABS Integration** (`.github/workflows/abs-integration.yml`) tests the
   `audiobookshelf` plugin against a real Audiobookshelf server (see below).
 - **Model packs** (`.github/workflows/model-packs.yml`) builds the
-  embedding models, checks them against the published ones and, on `main`,
+  embedding and speech models, checks them against the published ones and, on `main`,
   publishes them (see [Model packs](packaging.md#model-packs)). A pull
   request runs it only when it changes the builder, the pack layout, the
-  tokenizer or the `embedder` plugin, and skips drafts. It keeps the pinned
+  tokenizer or the `embedder` or `transcriber` plugin, and skips drafts. It keeps the pinned
   upstream model files in the Actions cache, keyed by their pins, so an
   unchanged model is not downloaded again, and reuses the pack `main` built
   while the build recipe is unchanged, so only a change to the recipe
@@ -1487,8 +1534,7 @@ input reuses `main`'s Rust results instead:
    treats a path as a Rust input when it is a `.rs` file, a `.capnp` or
    `.proto` schema that a build script compiles into Rust, a `.c`, `.cc`
    or `.h` file (C or C++ a build script compiles into a crate: the FFmpeg
-   shim, the SentencePiece tokenizer), a `Cargo.toml`,
-   `Cargo.lock`, `rust-toolchain.toml`, anything under a `.cargo/`
+   shim), a `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, anything under a `.cargo/`
    directory at any depth, the workflow, or the scripts that choose and
    reuse. A name that isn't UTF-8 also counts. A test fails when a
    `build.rs` reads a file the chooser doesn't count, because CodeQL runs
@@ -1680,7 +1726,7 @@ extra test run:
 | Area | Measured by | Tool |
 | --- | --- | --- |
 | `rust` | `test` (`rust_test`) | [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov), source-based LLVM coverage |
-| `site`, `collector`, `demo`, `catalog`, `link` | Workers (`site_test`, `collector_test`, `demo_test`, `catalog_test`, `link_test`) | Vitest V8 coverage (`npm run coverage`) |
+| `site`, `collector`, `demo`, `catalog`, `link`, `discord` | Workers (`site_test`, `collector_test`, `demo_test`, `catalog_test`, `link_test`, `discord_test`) | Vitest V8 coverage (`npm run coverage`) |
 | `python-sdk` | `fmt / clippy / docs` (`python_sdk`) | pytest-cov |
 | `workerd-guests` | `fmt / clippy / docs` (`workerd_guests`) | Node's test runner coverage (`node --test --experimental-test-coverage`) |
 
@@ -1723,7 +1769,10 @@ every area in full,
 that run's coverage and runs `scripts/coverage_gate.py --ratchet` on `main`
 once `main` contains the commit that run measured. It waits up to five minutes
 for that commit to land and skips the run if it does not. Only code already on
-`main` runs in the job, because the job also holds the automation App token:
+`main` runs. The jobs that read the coverage and check the areas file hold no
+secret; a third one, `publish`, holds the App key and gets only the areas
+file (see
+[Where the App key may be used](automation.md#where-the-app-key-may-be-used)):
 
 1. Each floor rises to the area's measured coverage rounded down, less one
    point, so noise does not fail a run.
@@ -1936,7 +1985,7 @@ at least 1 KiB. That gives early notice before a Worker nears Cloudflare's
 script size limit.
 
 1. The `ui` check keeps `ui/dist` after its build. The Worker checks
-   (`site_audit`, `collector_test`, `demo_test`, `catalog_test`, `link_test`) bundle each Worker with
+   (`site_audit`, `collector_test`, `demo_test`, `catalog_test`, `link_test`, `discord_test`) bundle each Worker with
    `wrangler deploy --dry-run --outdir`, the same bundling a deploy does,
    without deploying or needing an account. Each lands in
    `$CI_BUNDLE_DIR/<bundle>/`, uploaded as a `bundle-*` artifact.
@@ -2247,7 +2296,7 @@ the budgets in
 [`scripts/worker_startup.toml`](../../scripts/worker_startup.toml).
 
 - **Pull requests:** each Worker check (`site_audit`, `collector_test`,
-  `demo_test`, `catalog_test`, `link_test`) bundles its Worker and runs `wrangler check startup` on it
+  `demo_test`, `catalog_test`, `link_test`, `discord_test`) bundles its Worker and runs `wrangler check startup` on it
   seven times. That profiles startup locally in workerd and needs no
   Cloudflare account, so forks get it too. The step summary shows each
   run's active CPU time and the median, and a median over the Worker's
@@ -2505,10 +2554,11 @@ With `SELECTIVE_CI=1`, a pull request should see these jobs after `plan`:
 | `tools/demo/**` only | Workers (`demo_test`), `fmt / clippy / docs` (`lint` only) | No Rust toolchain; `packaging/demo/**` selects nothing |
 | `tools/catalog/**` only | Workers (`catalog_test`), `fmt / clippy / docs` (`lint` only) | No Rust toolchain |
 | `tools/link/**` only | Workers (`link_test`), `fmt / clippy / docs` (`lint` only) | No Rust toolchain |
+| `tools/discord/**` only | Workers (`discord_test`), `fmt / clippy / docs` (`lint` only) | No Rust toolchain |
 | `README.md`, `AGENTS.md`, other top-level prose, `config/config.example.toml`, `scripts/tests/**` | `fmt / clippy / docs` (`lint` only) for Markdown and JSON | The plan job runs the planner and lint tests on every event |
 | `ui/**` only | `fmt / clippy / docs` (UI, UI API docs and `lint`) | No Rust toolchain checks |
-| `crates/bookclerk-cli/src/**` | check, test (`-p bookclerk-cli`), release (`bookclerk-cli`) | No postgres, no E2E |
-| `crates/bookclerk-plugin-host/src/**` | check, test (host and dependents), e2e (runtime smoke), release (hosts), native gateway (Linux; Windows and macOS in the queue), postgres (`rpc_like` only) | No sandbox matrix |
+| `crates/bookclerk-cli/src/**` | check, test (`-p bookclerk-cli`), release (`bookclerk-cli`), postgres (`cli_export` only) | No E2E |
+| `crates/bookclerk-plugin-host/src/**` | check, test (host and dependents), e2e (runtime smoke), release (hosts), native gateway (Linux; Windows and macOS in the queue), postgres (`cli_export` and `rpc_like`) | No sandbox matrix |
 | One optional guest (such as Libro) | check, test (guest tests), e2e (`libro` only) | Other storefronts are neither built nor staged |
 | `packages/plugin-sdk/embed/**` | check (SDK ABI), test (workerd tests), e2e (workerd-runtime subset), release (launcher), native gateway (Linux; Windows and macOS in the queue) | Not the full installation |
 

@@ -1,0 +1,352 @@
+{
+  "generation": "ol-2026-12-01",
+  "sources": {
+    "wikidata": "wd-2026-12-02"
+  },
+  "records": {
+    "76456": [
+      {
+        "id": "E3P8NNBJTAPJSFZJJVJ7TQN33X4",
+        "type": "edition",
+        "data": {
+          "title": "Project Hail Mary",
+          "subtitle": "A Novel",
+          "publishers": ["Ballantine Books"],
+          "published": "May 4, 2021",
+          "media": "print",
+          "pages": 496,
+          "work": "W14JV21GZ8C7CH9FMVD3RCS3HB9",
+          "authors": ["P28MRJAGNAK19HEDZN3YGHP9XV1"],
+          "series": [],
+          "inSeries": [],
+          "languages": ["eng"],
+          "covers": [11200092],
+          "identifiers": [
+            ["olid", "OL305M"],
+            ["isbn", "9780593135204"],
+            ["oclc", "1176322138"]
+          ]
+        },
+        "resolved": {
+          "published": {
+            "value": "May 4, 2021",
+            "source": "openlibrary"
+          },
+          "media": {
+            "value": "print",
+            "source": "openlibrary"
+          },
+          "pages": {
+            "value": 496,
+            "source": "openlibrary"
+          }
+        }
+      }
+    ],
+    "82879": [
+      {
+        "id": "E42GYDSFPC92J3SPWVTTXNTQBH9",
+        "type": "edition",
+        "data": {
+          "title": "Neighbour 0",
+          "publishers": ["Ballantine Books"],
+          "published": "May 4, 2021",
+          "media": "print",
+          "pages": 496,
+          "work": "W13DYJ8A843K5AE4JRYWHVAARC5",
+          "authors": ["P7TQBGMZC8KA5MCS7RKFXGAMWXN"],
+          "series": [],
+          "inSeries": [],
+          "languages": ["eng"],
+          "covers": [11200092],
+          "identifiers": [
+            ["olid", "OL300M"],
+            ["isbn", "9780306406157"],
+            ["oclc", "1176322138"]
+          ]
+        },
+        "resolved": {
+          "published": {
+            "value": "May 4, 2021",
+            "source": "openlibrary"
+          },
+          "media": {
+            "value": "print",
+            "source": "openlibrary"
+          },
+          "pages": {
+            "value": 496,
+            "source": "openlibrary"
+          }
+        }
+      }
+    ],
+    "00212": [
+      {
+        "id": "E0044ND48PH66GX7FEF34BBWDRW",
+        "type": "edition",
+        "data": {
+          "title": "Neighbour 6",
+          "publishers": ["Ballantine Books"],
+          "published": "May 4, 2021",
+          "media": "print",
+          "pages": 496,
+          "work": "W7J8J59EPQXTSVNKC53550PCG0X",
+          "authors": ["P3QT1Y64KDCJC3SX68EHP86FYMB"],
+          "series": [],
+          "inSeries": [],
+          "languages": ["eng"],
+          "covers": [11200092],
+          "identifiers": [
+            ["olid", "OL306M"],
+            ["isbn", "9780306406157"],
+            ["oclc", "1176322138"]
+          ]
+        },
+        "resolved": {
+          "published": {
+            "value": "May 4, 2021",
+            "source": "openlibrary"
+          },
+          "media": {
+            "value": "print",
+            "source": "openlibrary"
+          },
+          "pages": {
+            "value": 496,
+            "source": "openlibrary"
+          }
+        }
+      }
+    ],
+    "235f2": [
+      {
+        "id": "E13BWGYB53NZSCS32T2G3S4TYB8",
+        "type": "edition",
+        "data": {
+          "title": "Neighbour 8",
+          "publishers": ["Ballantine Books"],
+          "published": "May 4, 2021",
+          "media": "print",
+          "pages": 496,
+          "work": "W4248YMH56E3TK7BBM5ZTXG2YCD",
+          "authors": ["P39QPPEYWJQNYZX8GCYCMJ16X5N"],
+          "series": [],
+          "inSeries": [],
+          "languages": ["eng"],
+          "covers": [11200092],
+          "identifiers": [
+            ["olid", "OL308M"],
+            ["isbn", "9780306406157"],
+            ["oclc", "1176322138"]
+          ]
+        },
+        "resolved": {
+          "published": {
+            "value": "May 4, 2021",
+            "source": "openlibrary"
+          },
+          "media": {
+            "value": "print",
+            "source": "openlibrary"
+          },
+          "pages": {
+            "value": 496,
+            "source": "openlibrary"
+          }
+        }
+      }
+    ],
+    "612ed": [
+      {
+        "id": "E315V8YZG01DVCS3CX001Z7TAEE",
+        "type": "edition",
+        "data": {
+          "title": "Neighbour 4",
+          "publishers": ["Ballantine Books"],
+          "published": "May 4, 2021",
+          "media": "print",
+          "pages": 496,
+          "work": "W52KWC1CTE9ZVBA6ZV2XAGQDCHJ",
+          "authors": ["P5ZAV50ZXGB6H0KMAXCWA8REE49"],
+          "series": [],
+          "inSeries": [],
+          "languages": ["eng"],
+          "covers": [11200092],
+          "identifiers": [
+            ["olid", "OL304M"],
+            ["isbn", "9780306406157"],
+            ["oclc", "1176322138"]
+          ]
+        },
+        "resolved": {
+          "published": {
+            "value": "May 4, 2021",
+            "source": "openlibrary"
+          },
+          "media": {
+            "value": "print",
+            "source": "openlibrary"
+          },
+          "pages": {
+            "value": 496,
+            "source": "openlibrary"
+          }
+        }
+      }
+    ],
+    "6bc24": [
+      {
+        "id": "E3BR968WPEQ54FA37S0BSGEZPN1",
+        "type": "edition",
+        "data": {
+          "title": "Neighbour 2",
+          "publishers": ["Ballantine Books"],
+          "published": "May 4, 2021",
+          "media": "print",
+          "pages": 496,
+          "work": "W5JEBHXT2FQ33JA0CZXMX2BMKQ0",
+          "authors": ["P0QM9DQZ48P05JNH4NFHMC4EECZ"],
+          "series": [],
+          "inSeries": [],
+          "languages": ["eng"],
+          "covers": [11200092],
+          "identifiers": [
+            ["olid", "OL302M"],
+            ["isbn", "9780306406157"],
+            ["oclc", "1176322138"]
+          ]
+        },
+        "resolved": {
+          "published": {
+            "value": "May 4, 2021",
+            "source": "openlibrary"
+          },
+          "media": {
+            "value": "print",
+            "source": "openlibrary"
+          },
+          "pages": {
+            "value": 496,
+            "source": "openlibrary"
+          }
+        }
+      }
+    ],
+    "8f9fe": [
+      {
+        "id": "E4FKZHFD6CTJ9Y1H9N6ZTTJ48X5",
+        "type": "edition",
+        "data": {
+          "title": "Neighbour 3",
+          "publishers": ["Ballantine Books"],
+          "published": "May 4, 2021",
+          "media": "print",
+          "pages": 496,
+          "work": "W3AAZET5KD5958YZYC4MS6D04GA",
+          "authors": ["P3M6HWVY2VZXWQCGM64G4KFV8RB"],
+          "series": [],
+          "inSeries": [],
+          "languages": ["eng"],
+          "covers": [11200092],
+          "identifiers": [
+            ["olid", "OL303M"],
+            ["isbn", "9780306406157"],
+            ["oclc", "1176322138"]
+          ]
+        },
+        "resolved": {
+          "published": {
+            "value": "May 4, 2021",
+            "source": "openlibrary"
+          },
+          "media": {
+            "value": "print",
+            "source": "openlibrary"
+          },
+          "pages": {
+            "value": 496,
+            "source": "openlibrary"
+          }
+        }
+      }
+    ],
+    "bdfa4": [
+      {
+        "id": "E5XZ95JBFJRHP9XG96ST5H0C4YQ",
+        "type": "edition",
+        "data": {
+          "title": "Neighbour 1",
+          "publishers": ["Ballantine Books"],
+          "published": "May 4, 2021",
+          "media": "print",
+          "pages": 496,
+          "work": "W05TADJKYZ6GN51NS4CS481YW5A",
+          "authors": ["P4SCPNJ0ASPDYHCFT0HNF5372HZ"],
+          "series": [],
+          "inSeries": [],
+          "languages": ["eng"],
+          "covers": [11200092],
+          "identifiers": [
+            ["olid", "OL301M"],
+            ["isbn", "9780306406157"],
+            ["oclc", "1176322138"]
+          ]
+        },
+        "resolved": {
+          "published": {
+            "value": "May 4, 2021",
+            "source": "openlibrary"
+          },
+          "media": {
+            "value": "print",
+            "source": "openlibrary"
+          },
+          "pages": {
+            "value": 496,
+            "source": "openlibrary"
+          }
+        }
+      }
+    ],
+    "f7dd8": [
+      {
+        "id": "E7QVP2Y03M7RH0FP8Z0F3PZTRVP",
+        "type": "edition",
+        "data": {
+          "title": "Neighbour 7",
+          "publishers": ["Ballantine Books"],
+          "published": "May 4, 2021",
+          "media": "print",
+          "pages": 496,
+          "work": "W6YT9ZGGWVQEENQJ9A6R6GTPDK0",
+          "authors": ["P114VWSF1BZKXAECF07TTAB5XHZ"],
+          "series": [],
+          "inSeries": [],
+          "languages": ["eng"],
+          "covers": [11200092],
+          "identifiers": [
+            ["olid", "OL307M"],
+            ["isbn", "9780306406157"],
+            ["oclc", "1176322138"]
+          ]
+        },
+        "resolved": {
+          "published": {
+            "value": "May 4, 2021",
+            "source": "openlibrary"
+          },
+          "media": {
+            "value": "print",
+            "source": "openlibrary"
+          },
+          "pages": {
+            "value": 496,
+            "source": "openlibrary"
+          }
+        }
+      }
+    ]
+  },
+  "truncated": []
+}

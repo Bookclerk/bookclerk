@@ -66,6 +66,18 @@ export interface Env {
    */
   LOOKUP_LIMIT?: RateLimiter;
   /**
+   * Rate limit on `/submit`, keyed by the sender's network
+   * (client-network.ts). Unset, only the daily quota holds.
+   */
+  SUBMIT_LIMIT?: RateLimiter;
+  /**
+   * The rate a network may keep up on `/submit` all day, keyed like
+   * SUBMIT_LIMIT. Past it, reports use only the quota's burst share.
+   */
+  SUBMIT_STEADY_LIMIT?: RateLimiter;
+  /** Rate limit on `/checkin`, like SUBMIT_LIMIT. */
+  CHECKIN_LIMIT?: RateLimiter;
+  /**
    * Rate limit on MCP tool calls, keyed by GitHub user id (mcp-server.ts).
    * Unset, calls are not limited.
    */
@@ -80,14 +92,14 @@ export interface Env {
 }
 
 /**
- * The slice of Cloudflare's Rate Limiting binding `/lookup` uses. A
+ * The slice of Cloudflare's Rate Limiting binding the collector uses. A
  * `ratelimits` binding satisfies it; tests pass a counter.
  */
 export interface RateLimiter {
   /**
    * Counts one attempt against a key.
    *
-   * @param options - The key, here a report ID.
+   * @param options - The key: a report ID, a member or a sender's network.
    * @returns Whether the attempt is within the limit.
    */
   limit(options: { key: string }): Promise<{ success: boolean }>;

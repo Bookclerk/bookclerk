@@ -54,12 +54,16 @@ Constraints:
    chart included: such a store sells nothing, so its entries can only
    point at audiobooks other stores sell. A recommendation's ISBN goes
    to metadata providers through a new `MetadataProvider.editions` method, which places the ISBN in a work
-   and names the work's audio editions. The host finds or creates the
+   and names the work's audio editions. When several providers know the
+   ISBN, their work ids and audio editions are added together; one that
+   knows the ISBN but not its work still adds its audio editions. The host finds or creates the
    catalog work by strong identifiers, as it does for a wished listing,
    and storefronts that declare ISBN lookup price the audio ISBNs. Whole
    feeds are looked up through a queue (`edition_lookups` and the
-   `edition_lookup` job), so a provider's rate limits pace the work and
-   a miss is retried with backoff. An entry nothing resolves stays off
+   `edition_lookup` job), 20 ISBNs a call, so a provider that spaces its
+   requests to a rate limit still answers in time. A failure is retried
+   with backoff, and a refresh that finds nothing keeps the earlier
+   placement. An entry nothing resolves stays off
    the shelf until a later pass finds it. Discover shows audio today, so
    the shelf is the audio shelf; ebook and print shelves follow when
    Discover shows those formats.

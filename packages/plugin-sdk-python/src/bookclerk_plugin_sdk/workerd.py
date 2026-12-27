@@ -181,6 +181,20 @@ __all__ = [
     "provisioned",
     "MetadataEntrypoint",
     "NamedEntrypoint",
+    "ActivityBinding",
+    "DiscoverBinding",
+    "DiscoverShelves",
+    "FollowsActivity",
+    "LibraryBinding",
+    "LibraryBooks",
+    "LibraryDownloads",
+    "LibraryFingerprints",
+    "LibraryHoldings",
+    "PatronsBinding",
+    "ProgressActivity",
+    "RatingsActivity",
+    "ReviewsActivity",
+    "WishlistActivity",
     "AiBinding",
     "AiEntrypoint",
     "NotifierEntrypoint",
@@ -220,6 +234,8 @@ __all__ = [
     "NotifyBinding",
     "pack_embedding_vectors",
     "unpack_embedding_vectors",
+    "pack_speech_samples",
+    "unpack_speech_samples",
     "OidcEntrypoint",
     "PluginError",
     "QueueBatch",
@@ -300,14 +316,19 @@ def _plain_bytes(value: Any) -> Any:
         value: A value ``to_py()`` returned.
 
     Returns:
-        The same value with every ``memoryview`` copied into ``bytes``.
+        The same value with every ``memoryview`` copied into ``bytes``; the
+        very same object when it holds none.
     """
     if isinstance(value, memoryview):
         return bytes(value)
     if isinstance(value, dict):
-        return {key: _plain_bytes(item) for key, item in value.items()}
+        plain = {key: _plain_bytes(item) for key, item in value.items()}
+        return plain if any(plain[key] is not item for key, item in value.items()) else value
     if isinstance(value, list):
-        return [_plain_bytes(item) for item in value]
+        items = [_plain_bytes(item) for item in value]
+        return (
+            items if any(new is not old for new, old in zip(items, value, strict=True)) else value
+        )
     return value
 
 
@@ -315,7 +336,10 @@ def py(value: Any) -> Any:
     """Convert a JS value delivered over Workers RPC into plain Python.
 
     ``JsProxy`` objects are converted with ``to_py()`` (``Uint8Array`` →
-    ``bytes`` at any depth); Python values pass through unchanged.
+    ``bytes`` at any depth). The Workers runtime converts the arguments of a
+    call before the handler sees them, so a ``dict`` or ``list`` may hold
+    ``memoryview`` values too, and those become ``bytes`` the same way. Other
+    Python values pass through unchanged.
 
     Args:
         value: A JsProxy or Python value.
@@ -323,8 +347,10 @@ def py(value: Any) -> Any:
     Returns:
         A plain Python value (``dict`` / ``list`` / ``bytes`` / scalars).
     """
-    if value is None or isinstance(value, (str, int, float, bool, bytes, dict, list)):
+    if value is None or isinstance(value, (str, int, float, bool, bytes)):
         return value
+    if isinstance(value, (dict, list)):
+        return _plain_bytes(value)
     to_py = getattr(value, "to_py", None)
     if callable(to_py):
         return _plain_bytes(to_py())
@@ -685,6 +711,21 @@ def _invocation_env(raw_env: Any, context: Any) -> _EnvView:
     ai = _get(ctx, "ai")
     if ai is not None:
         granted["AI"] = transport_ai(ai)
+    bindings = _get(ctx, "bindings")
+    if bindings is not None:
+        scopes = py(_get(ctx, "scopes"))
+        scopes = scopes if isinstance(scopes, list) else []
+        doings = ActivityBinding(bindings, scopes)
+        if doings:
+            granted["ACTIVITY"] = doings
+        if "patrons:read" in scopes or "patrons:write" in scopes:
+            granted["PATRONS"] = PatronsBinding(bindings)
+        library = LibraryBinding(bindings, scopes)
+        if library:
+            granted["LIBRARY"] = library
+        discover = DiscoverBinding(bindings, scopes)
+        if discover:
+            granted["DISCOVER"] = discover
     databases = _get(ctx, "databases")
     if databases is not None:
         for entry in databases:
@@ -1425,6 +1466,874 @@ def unpack_embedding_vectors(data: bytes, dimensions: int) -> list[list[float]]:
     ]
 
 
+def pack_speech_samples(samples: Sequence[int]) -> bytes:
+    """Pack audio samples into the wire form of ``AiSpeechToTextInput["audio"]``.
+
+    Args:
+        samples: One channel of signed 16-bit samples at
+            ``AI_SPEECH_SAMPLE_RATE_HZ``.
+
+    Returns:
+        Signed 16-bit little-endian samples, concatenated.
+
+    Raises:
+        PluginError: ``invalid_params`` when a sample does not fit 16 bits.
+    """
+    try:
+        return struct.pack(f"<{len(samples)}h", *samples)
+    except struct.error as err:
+        raise PluginError("invalid_params", "audio samples must fit 16 bits") from err
+
+
+def unpack_speech_samples(data: bytes) -> list[int]:
+    """Split the wire form of ``AiSpeechToTextInput["audio"]`` into samples.
+
+    Args:
+        data: Signed 16-bit little-endian samples, concatenated.
+
+    Returns:
+        The samples.
+
+    Raises:
+        PluginError: ``invalid_params`` when the bytes are not whole samples.
+    """
+    if len(data) % 2 != 0:
+        raise PluginError("invalid_params", "audio bytes are not whole samples")
+    return list(struct.unpack(f"<{len(data) // 2}h", data))
+
+
+def _sent(**fields: Any) -> dict[str, Any]:
+    """The given fields without those left out.
+
+    Args:
+        **fields: Wire field names with their values; ``None`` is left out.
+
+    Returns:
+        The fields to send.
+    """
+    return {name: value for name, value in fields.items() if value is not None}
+
+
+class _ActivityPart:
+    """One part of ``env.ACTIVITY`` over the adapter's grant."""
+
+    def __init__(self, stub: Any) -> None:
+        self._stub = stub
+
+    async def _change(self, patron_id: str, kind: str, value: Any) -> abi.ActivityOutcome:
+        """Make one change.
+
+        Args:
+            patron_id: The patron to act for.
+            kind: ``ActivityChange`` member name.
+            value: That member's value.
+
+        Returns:
+            What came of it.
+        """
+        edit = {"patronId": patron_id, "change": {"kind": kind, "value": value}}
+        return (await _settle(self._stub, "change", edit))["outcome"]
+
+    async def _list(
+        self,
+        kind: abi.ActivityKind,
+        patron_id: str | None,
+        work_id: str | None,
+        cursor: str | None,
+        limit: int | None,
+    ) -> dict[str, Any]:
+        """Look up one page of a kind.
+
+        Args:
+            kind: The kind of entry.
+            patron_id: Only this patron's entries.
+            work_id: Only entries about this work.
+            cursor: Where the page before ended.
+            limit: Most entries to return.
+
+        Returns:
+            ``{"entries": [...], "cursor": ...}``.
+        """
+        query = _sent(kind=kind, patronId=patron_id, workId=work_id, cursor=cursor, limit=limit)
+        page = await _settle(self._stub, "list", query)
+        entries = [entry["value"] for entry in page["entries"] if entry["kind"] == kind]
+        return {"entries": entries, "cursor": page.get("cursor") or None}
+
+
+class WishlistActivity(_ActivityPart):
+    """``env.ACTIVITY.wishlist``: the books patrons wish for."""
+
+    async def list(
+        self,
+        *,
+        patron_id: str | None = None,
+        work_id: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Look up open wishes (``activity.wishlist:read``).
+
+        Args:
+            patron_id: Only this patron's; needs ``activity.wishlist.identity:read``.
+            work_id: Only entries about this work.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most entries to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            ``{"entries": [...], "cursor": ...}``; each entry is an
+            ``abi.WishEntry`` and ``cursor`` is ``None`` on the last page.
+        """
+        return await self._list("wish", patron_id, work_id, cursor, limit)
+
+    async def add(
+        self,
+        patron_id: str,
+        book: abi.BookRef,
+        *,
+        title: str | None = None,
+        authors: str | None = None,
+    ) -> abi.ActivityOutcome:
+        """Wish for a book (``activity.wishlist:write``).
+
+        A book the library does not know is looked up in the stores by its
+        ``asin``, ``isbn`` or ``productId``.
+
+        Args:
+            patron_id: The patron to act for.
+            book: The book, by exactly one id.
+            title: Title to show until the stores answer.
+            authors: Authors to show until the stores answer.
+
+        Returns:
+            ``unchanged`` when the patron already wished for it.
+        """
+        return await self._change(
+            patron_id, "addWish", _sent(book=book, title=title, authors=authors)
+        )
+
+    async def remove(self, patron_id: str, book: abi.BookRef) -> abi.ActivityOutcome:
+        """Stop wishing for a book (``activity.wishlist:write``).
+
+        Args:
+            patron_id: The patron to act for.
+            book: The book, by exactly one id.
+
+        Returns:
+            ``unchanged`` when there was no such wish.
+        """
+        return await self._change(patron_id, "removeWish", book)
+
+
+class FollowsActivity(_ActivityPart):
+    """``env.ACTIVITY.follows``: the series, authors and narrators patrons follow."""
+
+    async def list(
+        self,
+        *,
+        patron_id: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Look up follows (``activity.follows:read``).
+
+        Args:
+            patron_id: Only this patron's; needs ``activity.follows.identity:read``.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most entries to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            ``{"entries": [...], "cursor": ...}``; each entry is an
+            ``abi.FollowEntry`` and ``cursor`` is ``None`` on the last page.
+        """
+        return await self._list("follow", patron_id, None, cursor, limit)
+
+    async def add(
+        self, patron_id: str, kind: abi.ActivityFollowKind, followed_id: str
+    ) -> abi.ActivityOutcome:
+        """Follow a series, author or narrator (``activity.follows:write``).
+
+        Args:
+            patron_id: The patron to act for.
+            kind: What it is followed as.
+            followed_id: The library's series or person id, as events carry it.
+
+        Returns:
+            ``unchanged`` when the patron already follows it.
+        """
+        return await self._change(patron_id, "addFollow", {"kind": kind, "id": followed_id})
+
+    async def remove(
+        self, patron_id: str, kind: abi.ActivityFollowKind, followed_id: str
+    ) -> abi.ActivityOutcome:
+        """Stop following one (``activity.follows:write``).
+
+        Args:
+            patron_id: The patron to act for.
+            kind: What it is followed as.
+            followed_id: The library's series or person id.
+
+        Returns:
+            ``unchanged`` when the patron did not follow it.
+        """
+        return await self._change(patron_id, "removeFollow", {"kind": kind, "id": followed_id})
+
+
+class ProgressActivity(_ActivityPart):
+    """``env.ACTIVITY.progress``: how far patrons are, and their shelves."""
+
+    async def list(
+        self,
+        *,
+        patron_id: str | None = None,
+        work_id: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Look up positions (``activity.progress:read``).
+
+        Args:
+            patron_id: Only this patron's; needs ``activity.progress.identity:read``.
+            work_id: Only entries about this work.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most entries to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            ``{"entries": [...], "cursor": ...}``; each entry is an
+            ``abi.ProgressEntry`` and ``cursor`` is ``None`` on the last page.
+        """
+        return await self._list("progress", patron_id, work_id, cursor, limit)
+
+    async def list_statuses(
+        self,
+        *,
+        patron_id: str | None = None,
+        work_id: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Look up reading statuses (``activity.progress:read``).
+
+        Args:
+            patron_id: Only this patron's; needs ``activity.progress.identity:read``.
+            work_id: Only entries about this work.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most entries to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            ``{"entries": [...], "cursor": ...}``; each entry is an
+            ``abi.ReadingStatusEntry`` and ``cursor`` is ``None`` on the last page.
+        """
+        return await self._list("readingStatus", patron_id, work_id, cursor, limit)
+
+    async def set_position(
+        self,
+        patron_id: str,
+        book: abi.BookRef,
+        position_ms: int,
+        *,
+        changed_at_unix_ms: int | None = None,
+    ) -> abi.ActivityOutcome:
+        """Set how far a patron is (``activity.progress:write``).
+
+        Args:
+            patron_id: The patron to act for.
+            book: The book; an edition is the clearest name.
+            position_ms: Milliseconds from the start of the library's copy.
+            changed_at_unix_ms: When the patron did it; ``None`` means now.
+
+        Returns:
+            ``outdated`` when the library holds a newer position.
+        """
+        value = _sent(book=book, positionMs=position_ms, changedAtUnixMs=changed_at_unix_ms)
+        return await self._change(patron_id, "setPosition", value)
+
+    async def set_finished(
+        self,
+        patron_id: str,
+        book: abi.BookRef,
+        finished: bool,
+        *,
+        changed_at_unix_ms: int | None = None,
+    ) -> abi.ActivityOutcome:
+        """Mark a book finished, or not (``activity.progress:write``).
+
+        Args:
+            patron_id: The patron to act for.
+            book: The book, by exactly one id.
+            finished: Whether the patron finished it.
+            changed_at_unix_ms: When the patron did it; ``None`` means now.
+
+        Returns:
+            ``outdated`` when the library holds a newer change.
+        """
+        value = _sent(book=book, finished=finished, changedAtUnixMs=changed_at_unix_ms)
+        return await self._change(patron_id, "setFinished", value)
+
+    async def set_status(
+        self,
+        patron_id: str,
+        book: abi.BookRef,
+        status: abi.ReadingStatus,
+        *,
+        started_on: str | None = None,
+        finished_on: str | None = None,
+        changed_at_unix_ms: int | None = None,
+    ) -> abi.ActivityOutcome:
+        """Put a book on a shelf, or take it off (``activity.progress:write``).
+
+        Args:
+            patron_id: The patron to act for.
+            book: The book, by exactly one id.
+            status: The shelf; ``none`` takes the book off every shelf.
+            started_on: The day the patron started, ``YYYY-MM-DD``; ``None`` keeps it.
+            finished_on: The day the patron finished; ``None`` keeps it.
+            changed_at_unix_ms: When the patron did it; ``None`` means now.
+
+        Returns:
+            ``outdated`` when the library holds a newer change.
+        """
+        value = _sent(
+            book=book,
+            status=status,
+            startedOn=started_on,
+            finishedOn=finished_on,
+            changedAtUnixMs=changed_at_unix_ms,
+        )
+        return await self._change(patron_id, "setReadingStatus", value)
+
+
+class RatingsActivity(_ActivityPart):
+    """``env.ACTIVITY.ratings``: the stars patrons gave books."""
+
+    async def list(
+        self,
+        *,
+        patron_id: str | None = None,
+        work_id: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Look up ratings (``activity.ratings:read``).
+
+        Args:
+            patron_id: Only this patron's; needs ``activity.ratings.identity:read``.
+            work_id: Only entries about this work.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most entries to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            ``{"entries": [...], "cursor": ...}``; each entry is an
+            ``abi.RatingEntry`` and ``cursor`` is ``None`` on the last page.
+        """
+        return await self._list("rating", patron_id, work_id, cursor, limit)
+
+    async def save(
+        self,
+        patron_id: str,
+        book: abi.BookRef,
+        *,
+        overall: float | None = None,
+        performance: float | None = None,
+        story: float | None = None,
+        changed_at_unix_ms: int | None = None,
+    ) -> abi.ActivityOutcome:
+        """Rate a book (``activity.ratings:write``).
+
+        Args:
+            patron_id: The patron to act for.
+            book: The book, by exactly one id.
+            overall: Stars for the book, 0.5 to 5 in half steps; ``None`` keeps them.
+            performance: Stars for the narration; ``None`` keeps them.
+            story: Stars for the story; ``None`` keeps them.
+            changed_at_unix_ms: When the patron did it; ``None`` means now.
+
+        Returns:
+            ``outdated`` when the library holds a newer rating.
+        """
+        value = _sent(
+            book=book,
+            overall=overall,
+            performance=performance,
+            story=story,
+            changedAtUnixMs=changed_at_unix_ms,
+        )
+        return await self._change(patron_id, "setRating", value)
+
+    async def remove(
+        self, patron_id: str, book: abi.BookRef, *, changed_at_unix_ms: int | None = None
+    ) -> abi.ActivityOutcome:
+        """Remove the ratings of a book (``activity.ratings:write``).
+
+        Args:
+            patron_id: The patron to act for.
+            book: The book, by exactly one id.
+            changed_at_unix_ms: When the patron did it; ``None`` means now.
+
+        Returns:
+            ``unchanged`` when there was none.
+        """
+        value = _sent(book=book, changedAtUnixMs=changed_at_unix_ms)
+        return await self._change(patron_id, "removeRating", value)
+
+
+class ReviewsActivity(_ActivityPart):
+    """``env.ACTIVITY.reviews``: which books patrons reviewed."""
+
+    async def list(
+        self,
+        *,
+        patron_id: str | None = None,
+        work_id: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Look up reviews, without their text (``activity.reviews:read``).
+
+        Args:
+            patron_id: Only this patron's; needs ``activity.reviews.identity:read``.
+            work_id: Only entries about this work.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most entries to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            ``{"entries": [...], "cursor": ...}``; each entry is an
+            ``abi.ReviewEntry`` and ``cursor`` is ``None`` on the last page.
+        """
+        return await self._list("review", patron_id, work_id, cursor, limit)
+
+    async def save(
+        self,
+        patron_id: str,
+        book: abi.BookRef,
+        text: str,
+        *,
+        title: str | None = None,
+        changed_at_unix_ms: int | None = None,
+    ) -> abi.ActivityOutcome:
+        """Write a review, which stays in the library (``activity.reviews:write``).
+
+        Args:
+            patron_id: The patron to act for.
+            book: The book, by exactly one id.
+            text: The review, plain text.
+            title: Headline, plain text.
+            changed_at_unix_ms: When the patron did it; ``None`` means now.
+
+        Returns:
+            ``outdated`` when the library holds a newer review.
+        """
+        value = _sent(book=book, title=title, text=text, changedAtUnixMs=changed_at_unix_ms)
+        return await self._change(patron_id, "setReview", value)
+
+    async def remove(
+        self, patron_id: str, book: abi.BookRef, *, changed_at_unix_ms: int | None = None
+    ) -> abi.ActivityOutcome:
+        """Remove a review (``activity.reviews:write``).
+
+        Args:
+            patron_id: The patron to act for.
+            book: The book, by exactly one id.
+            changed_at_unix_ms: When the patron did it; ``None`` means now.
+
+        Returns:
+            ``unchanged`` when there was none.
+        """
+        value = _sent(book=book, changedAtUnixMs=changed_at_unix_ms)
+        return await self._change(patron_id, "removeReview", value)
+
+
+class ActivityBinding:
+    """``ACTIVITY`` binding, present when an Administrator approved any part of it.
+
+    A plugin asks for each part under ``[bindings.activity.*]``. A part is
+    ``None`` when neither reading nor changing it is approved. Every method
+    raises :class:`PluginError`: ``forbidden`` for what was not approved,
+    ``invalid_params`` for a malformed call, ``not_found`` for a book or
+    patron the library does not know, ``rate_limited`` past
+    ``ACTIVITY_CALLS_PER_MINUTE``, ``unavailable`` when it is worth trying
+    again.
+
+    Attributes:
+        wishlist: The books patrons wish for.
+        follows: What patrons follow.
+        progress: How far patrons are, and their shelves.
+        ratings: The stars patrons gave.
+        reviews: Which books patrons reviewed.
+    """
+
+    def __init__(self, stub: Any, scopes: list[str]) -> None:
+        def approved(area: str) -> bool:
+            """Whether reading or changing ``area`` is approved."""
+            return f"activity.{area}:read" in scopes or f"activity.{area}:write" in scopes
+
+        self.wishlist = WishlistActivity(stub) if approved("wishlist") else None
+        self.follows = FollowsActivity(stub) if approved("follows") else None
+        self.progress = ProgressActivity(stub) if approved("progress") else None
+        self.ratings = RatingsActivity(stub) if approved("ratings") else None
+        self.reviews = ReviewsActivity(stub) if approved("reviews") else None
+
+    def __bool__(self) -> bool:
+        """Whether any part is approved."""
+        return any((self.wishlist, self.follows, self.progress, self.ratings, self.reviews))
+
+
+class PatronsBinding:
+    """``PATRONS`` binding, present when an Administrator approved ``[bindings.patrons]``.
+
+    Each call counts against ``PATRON_CALLS_PER_MINUTE``; what is not
+    approved raises ``forbidden``.
+    """
+
+    def __init__(self, stub: Any) -> None:
+        self._stub = stub
+
+    async def list(self, *, cursor: str | None = None, limit: int | None = None) -> abi.PatronPage:
+        """List the active patrons by name (``patrons:read``).
+
+        Args:
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most patrons to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            One page.
+        """
+        return await _settle(self._stub, "patrons", _sent(cursor=cursor, limit=limit))
+
+    async def link_url(self, external_id: str, label: str) -> abi.PatronLinkUrl:
+        """Make a one-time address that links an outside account (``patrons:write``).
+
+        Args:
+            external_id: The outside account's id.
+            label: The name the patron knows the account by.
+
+        Returns:
+            The address, to be handed to that person alone.
+        """
+        params = {"externalId": external_id, "label": label}
+        return await _settle(self._stub, "linkUrl", params)
+
+    async def linked(self, external_id: str) -> str | None:
+        """Find the patron an outside account is linked to (``patrons:write``).
+
+        Args:
+            external_id: The outside account's id.
+
+        Returns:
+            The patron, or ``None`` when it is linked to nobody.
+        """
+        reply = await _settle(self._stub, "linked", external_id) or {}
+        return reply.get("patronId") or None
+
+    async def unlink(self, external_id: str) -> None:
+        """Remove the link of an outside account, if there is one (``patrons:write``).
+
+        Args:
+            external_id: The outside account's id.
+        """
+        await _settle(self._stub, "unlink", external_id)
+
+
+class LibraryBooks:
+    """``env.LIBRARY.books``: the books the library has."""
+
+    def __init__(self, stub: Any) -> None:
+        self._stub = stub
+
+    async def search(
+        self,
+        query: str | None = None,
+        *,
+        for_patron: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> abi.BookPage:
+        """Find books by words, the best first, or walk all of them by title.
+
+        Args:
+            query: Words of a title, author, narrator or series; ``None``
+                walks every book.
+            for_patron: Only what this patron may see.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most books to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            One page.
+        """
+        params = _sent(query=query, forPatron=for_patron, cursor=cursor, limit=limit)
+        return await _settle(self._stub, "books", params)
+
+    async def get(self, book: abi.BookRef, *, for_patron: str | None = None) -> abi.LibraryBook:
+        """Read one book with its editions, series and people.
+
+        Args:
+            book: The book, by exactly one id.
+            for_patron: Only if this patron may see it.
+
+        Returns:
+            The book; an episode answers its podcast.
+        """
+        return await _settle(self._stub, "book", _sent(book=book, forPatron=for_patron))
+
+    async def names(
+        self,
+        kind: abi.ActivityFollowKind,
+        *,
+        for_patron: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> abi.NamePage:
+        """List the series, authors or narrators of the library's books by name.
+
+        Args:
+            kind: Which: ``series``, ``author`` or ``narrator``.
+            for_patron: Only those of books this patron may see.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most names to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            One page.
+        """
+        query = _sent(kind=kind, forPatron=for_patron, cursor=cursor, limit=limit)
+        return await _settle(self._stub, "names", query)
+
+
+class LibraryDownloads:
+    """``env.LIBRARY.downloads``: how far downloads are, and asking for one."""
+
+    def __init__(self, stub: Any) -> None:
+        self._stub = stub
+
+    async def list(
+        self,
+        state: abi.DownloadFilter = "all",
+        *,
+        work_id: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> abi.DownloadPage:
+        """List downloads (``library.downloads:read``).
+
+        Args:
+            state: Which states.
+            work_id: Only the editions of this book.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most downloads to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            One page, in an order that does not say when they were asked for.
+        """
+        query = _sent(state=state, workId=work_id, cursor=cursor, limit=limit)
+        return await _settle(self._stub, "downloads", query)
+
+    async def request(
+        self, book: abi.BookRef, *, for_patron: str | None = None
+    ) -> abi.DownloadAskOutcome:
+        """Ask for a download of a book that a store account here holds.
+
+        Needs ``library.downloads:write``. It waits its turn like any other.
+
+        Args:
+            book: The book, by exactly one id.
+            for_patron: The patron it is for, within their own limits.
+
+        Returns:
+            ``unchanged`` when the library has the book, or was asked before.
+        """
+        ask = _sent(book=book, forPatron=for_patron)
+        return (await _settle(self._stub, "requestDownload", ask))["outcome"]
+
+
+class LibraryHoldings:
+    """``env.LIBRARY.holdings``: who bought or shared which editions."""
+
+    def __init__(self, stub: Any) -> None:
+        self._stub = stub
+
+    async def list(
+        self,
+        *,
+        work_id: str | None = None,
+        patron_id: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> abi.HoldingPage:
+        """List holdings.
+
+        They name patrons only when ``library.holdings.identity:read`` is
+        approved too.
+
+        Args:
+            work_id: Only holdings of this book.
+            patron_id: Only this patron's; needs
+                ``library.holdings.identity:read``.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most holdings to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            One page, in an order that says nothing about who they belong to.
+        """
+        query = _sent(workId=work_id, patronId=patron_id, cursor=cursor, limit=limit)
+        return await _settle(self._stub, "holdings", query)
+
+
+class LibraryFingerprints:
+    """``env.LIBRARY.fingerprints``: what the stored audio sounds like.
+
+    A fingerprint identifies a recording and cannot be played.
+    """
+
+    def __init__(self, stub: Any) -> None:
+        self._stub = stub
+
+    async def list(
+        self, *, cursor: str | None = None, limit: int | None = None
+    ) -> abi.FingerprintPage:
+        """List the stored copies whose every audio file has a fingerprint.
+
+        Args:
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most copies to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            One page, by edition; it can hold fewer copies than asked for
+            while more follow.
+        """
+        return await _settle(self._stub, "fingerprints", _sent(cursor=cursor, limit=limit))
+
+    async def get(self, digest: str, offset: int = 0) -> abi.FingerprintBytes:
+        """Read one fingerprint's bytes, which together hash to its digest.
+
+        Args:
+            digest: ``digest`` of the fingerprint.
+            offset: First byte wanted.
+
+        Returns:
+            At most ``MAX_FINGERPRINT_READ_BYTES`` bytes, and the size of the
+            whole fingerprint.
+        """
+        read = {"digest": digest, "offset": offset}
+        answer = await _settle(self._stub, "fingerprint", read)
+        return {"bytes": bytes(answer["bytes"]), "size": answer["size"]}
+
+
+class LibraryBinding:
+    """``LIBRARY`` binding, present when an Administrator approved any part of it.
+
+    A plugin asks for each part under ``[bindings.library.*]``. A part is
+    ``None`` when neither reading nor changing it is approved. A lookup with
+    ``for_patron`` answers only what that patron may see. Every method
+    raises :class:`PluginError`: ``forbidden`` for what was not approved,
+    ``invalid_params`` for a malformed call, ``not_found`` for a book or
+    patron the library does not know, ``rate_limited`` past
+    ``LIBRARY_CALLS_PER_MINUTE``, ``unavailable`` when it is worth trying
+    again.
+
+    Attributes:
+        books: The books the library has.
+        downloads: How far downloads are, and asking for one.
+        holdings: Who bought or shared which editions.
+        fingerprints: What the stored audio sounds like.
+    """
+
+    def __init__(self, stub: Any, scopes: list[str]) -> None:
+        downloads = "library.downloads:read" in scopes or "library.downloads:write" in scopes
+        self.books = LibraryBooks(stub) if "library.books:read" in scopes else None
+        self.downloads = LibraryDownloads(stub) if downloads else None
+        self.holdings = LibraryHoldings(stub) if "library.holdings:read" in scopes else None
+        prints = "library.fingerprints:read" in scopes
+        self.fingerprints = LibraryFingerprints(stub) if prints else None
+
+    def __bool__(self) -> bool:
+        """Whether any part is approved."""
+        return any((self.books, self.downloads, self.holdings, self.fingerprints))
+
+
+class DiscoverShelves:
+    """``env.DISCOVER.shelves``: what the library recommends to a patron."""
+
+    def __init__(self, stub: Any) -> None:
+        self._stub = stub
+
+    async def list(self, patron_id: str) -> list[abi.ShelfInfo]:
+        """List a patron's shelves in the order they see them.
+
+        Args:
+            patron_id: Whose.
+
+        Returns:
+            The shelves; none while the library has not worked them out yet.
+        """
+        return (await _settle(self._stub, "shelves", patron_id))["shelves"]
+
+    async def get(
+        self,
+        patron_id: str,
+        shelf_id: str,
+        *,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> abi.StoreBookPage:
+        """List the books on one shelf, the best first.
+
+        Args:
+            patron_id: Whose shelf.
+            shelf_id: ``shelfId`` of the shelf.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most books to return, at most ``MAX_STORE_BOOK_PAGE``.
+
+        Returns:
+            One page.
+        """
+        query = _sent(patronId=patron_id, shelfId=shelf_id, cursor=cursor, limit=limit)
+        return await _settle(self._stub, "shelf", query)
+
+
+class DiscoverBinding:
+    """``DISCOVER`` binding, present when an Administrator approved any part of it.
+
+    A plugin asks for ``[bindings.discover.search]`` and
+    ``[bindings.discover.shelves]``. No answer carries a price. Every method
+    raises :class:`PluginError` as :class:`LibraryBinding`'s do, with
+    ``DISCOVER_CALLS_PER_MINUTE`` as its budget.
+
+    Attributes:
+        shelves: What the library recommends to a patron; ``None`` when that
+            is not approved.
+    """
+
+    def __init__(self, stub: Any, scopes: list[str]) -> None:
+        self._stub = stub
+        self._searches = "discover.search:read" in scopes
+        self.shelves = DiscoverShelves(stub) if "discover.shelves:read" in scopes else None
+
+    def __bool__(self) -> bool:
+        """Whether any part is approved."""
+        return self._searches or self.shelves is not None
+
+    async def search(
+        self,
+        query: str,
+        *,
+        for_patron: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> abi.StoreBookPage:
+        """Search the stores the library is connected to (``discover.search:read``).
+
+        Args:
+            query: What to look for, at least 2 bytes.
+            for_patron: Only what this patron may see.
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most books to return, at most ``MAX_STORE_BOOK_PAGE``.
+
+        Returns:
+            One page, the best first. With ``for_patron`` it can hold fewer
+            books than asked for, or none, while more follow.
+        """
+        params = _sent(query=query, forPatron=for_patron, cursor=cursor, limit=limit)
+        return await _settle(self._stub, "stores", params)
+
+
 class AiBinding:
     """``AI`` binding, present when ``plugin.toml`` lists tasks under ``[ai].calls``.
 
@@ -1440,22 +2349,40 @@ class AiBinding:
         self,
         model: str,
         *,
-        text: str | list[str],
+        text: str | list[str] | None = None,
         role: abi.AiTextRole = "document",
+        audio: bytes | Sequence[int] | None = None,
+        language: str | None = None,
+        hints: Sequence[str] | None = None,
     ) -> dict[str, Any]:
-        """Run one text-embedding model on one input (``env.AI.run``).
+        """Run one model on one input (``env.AI.run``).
+
+        Pass ``text`` to a text-embedding model, or ``audio`` to a
+        speech-to-text model.
 
         Args:
-            model: ``@<plugin id>/<model id>``, or a task alias such as
-                ``@library/text-embeddings`` for the model the library chose.
+            model: ``@<plugin id>/<model id>``, or a task alias
+                (``@library/text-embeddings``, ``@library/speech-to-text``)
+                for the model the library chose.
             text: One text or a batch (at most ``MAX_AI_EMBED_TEXTS``), none empty.
             role: ``document`` for stored content, ``query`` for a search
                 query matched against documents.
+            audio: One channel at ``AI_SPEECH_SAMPLE_RATE_HZ``, as signed
+                16-bit little-endian ``bytes`` or as a sequence of samples:
+                at most ``MAX_AI_SPEECH_AUDIO_BYTES`` bytes and no longer
+                than the model's ``maxAudioMs``.
+            language: BCP 47 tag of the language spoken, when known.
+            hints: Names and unusual words likely to be spoken, at most
+                ``MAX_AI_SPEECH_HINTS``. A model may ignore them.
 
         Returns:
-            ``{"shape": [texts, dimensions], "data": [[...], ...], "model":
-            ..., "revision": ..., "fallbacks": [...]}``. Vectors are
-            comparable only when their model and revision match.
+            For text, ``{"shape": [texts, dimensions], "data": [[...], ...],
+            "model": ..., "revision": ..., "fallbacks": [...]}``; vectors are
+            comparable only when their model and revision match. For audio,
+            ``{"text": ..., "words": [{"text", "startMs", "endMs"}, ...],
+            "model": ..., "revision": ...}`` with ``language`` and
+            ``confidence`` (1 to 100) when the model states them; ``words``
+            is empty when the model lists no word times.
 
         Raises:
             PluginError: ``invalid_params`` for a malformed run, ``not_found``
@@ -1466,6 +2393,10 @@ class AiBinding:
         """
         if not isinstance(model, str) or not model:
             raise PluginError("invalid_params", "run requires a model name")
+        if audio is not None:
+            if text is not None:
+                raise PluginError("invalid_params", "run takes text or audio, not both")
+            return await self._transcribe(model, audio, language, hints)
         texts = [text] if isinstance(text, str) else text
         if not isinstance(texts, list) or any(not isinstance(t, str) for t in texts):
             raise PluginError("invalid_params", "run requires text as a string or strings")
@@ -1478,6 +2409,60 @@ class AiBinding:
             "revision": str(_get(reply, "revision", "")),
             "fallbacks": [int(n) for n in (_get(reply, "fallbacks") or [])],
         }
+
+    async def _transcribe(
+        self,
+        model: str,
+        audio: bytes | Sequence[int],
+        language: str | None,
+        hints: Sequence[str] | None,
+    ) -> dict[str, Any]:
+        """Run one speech-to-text model on one stretch of audio.
+
+        Args:
+            model: Model name or task alias.
+            audio: Sample bytes or samples.
+            language: Language spoken, when known.
+            hints: Words likely to be spoken.
+
+        Returns:
+            The text, its words and the model that wrote them.
+
+        Raises:
+            PluginError: ``invalid_params`` for audio or hints of the wrong
+                type; otherwise the host's refusal.
+        """
+        if isinstance(audio, (bytes, bytearray, memoryview)):
+            data = bytes(audio)
+        elif isinstance(audio, Sequence) and not isinstance(audio, str):
+            data = pack_speech_samples(audio)
+        else:
+            raise PluginError("invalid_params", "run requires audio as bytes or samples")
+        listed = list(hints or [])
+        if isinstance(hints, str) or any(not isinstance(h, str) for h in listed):
+            raise PluginError("invalid_params", "run requires hints as strings")
+        request = _sent(audio=data, language=language or None, hints=listed)
+        reply = await _settle(self._stub, "run", model, request) or {}
+        heard: dict[str, Any] = {
+            "text": str(_get(reply, "text", "")),
+            "words": [
+                {
+                    "text": str(_get(word, "text", "")),
+                    "startMs": int(_get(word, "startMs", 0)),
+                    "endMs": int(_get(word, "endMs", 0)),
+                }
+                for word in (_get(reply, "words") or [])
+            ],
+            "model": str(_get(reply, "model", model)),
+            "revision": str(_get(reply, "revision", "")),
+        }
+        spoken = _get(reply, "language")
+        if spoken:
+            heard["language"] = str(spoken)
+        sure = _get(reply, "confidence")
+        if sure:
+            heard["confidence"] = int(sure)
+        return heard
 
 
 def transport_ai(stub: Any) -> AiBinding:
@@ -4518,7 +5503,12 @@ class AiEntrypoint(NamedEntrypoint):
         ``invalid_params`` for an input of another task. For text embeddings
         return one vector per text, in input order
         (:func:`pack_embedding_vectors`), with the model's listed
-        ``dimensions`` and ``revision``; leave ``model`` unset.
+        ``dimensions`` and ``revision``. For speech to text read the samples
+        with :func:`unpack_speech_samples` and return the text as one line
+        with the model's listed ``revision``, and the words with their times
+        only when the model lists ``wordTimes``; audio without speech is an
+        empty text. Return only the output of the model's task and leave
+        ``model`` unset.
         """
         raise _unsupported("run")
 

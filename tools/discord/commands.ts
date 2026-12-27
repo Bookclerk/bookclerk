@@ -1,0 +1,114 @@
+// The bot's slash commands, as Discord's "bulk overwrite global commands"
+// call takes them. Registering them is a step of setting the application up
+// (README.md); nothing here calls Discord.
+
+/** Where a command may be used. 0: servers, 1: direct messages with the bot. */
+const ANYWHERE: readonly number[] = [0, 1];
+
+/** Servers only. */
+const SERVERS: readonly number[] = [0];
+
+/** The Manage Server permission, which Discord asks for by default. */
+const MANAGE_SERVER = "32";
+
+/** One option of a command. */
+interface CommandOption {
+  /** Option type: a string. */
+  readonly type: 3;
+  /** Its name. */
+  readonly name: string;
+  /** What it is, shown while typing. */
+  readonly description: string;
+  /** Whether it must be given. */
+  readonly required: boolean;
+  /** Longest text Discord lets a person type. */
+  readonly max_length: number;
+}
+
+/** One slash command. */
+export interface CommandDefinition {
+  /** Command type: a slash command. */
+  readonly type: 1;
+  /** Its name. */
+  readonly name: string;
+  /** What it does, shown while typing. */
+  readonly description: string;
+  /** Its options. */
+  readonly options?: readonly CommandOption[];
+  /** Where it can be used. */
+  readonly contexts: readonly number[];
+  /** How the bot is added: 0, to a server. */
+  readonly integration_types: readonly number[];
+  /** Who sees it in a server by default. */
+  readonly default_member_permissions?: string;
+}
+
+/**
+ * A string option.
+ *
+ * @param name - Its name.
+ * @param description - What it is.
+ * @param required - Whether it must be given.
+ * @returns The option.
+ */
+function text(name: string, description: string, required: boolean): CommandOption {
+  return { type: 3, name, description, required, max_length: 100 };
+}
+
+/**
+ * A slash command.
+ *
+ * @param name - Its name.
+ * @param description - What it does.
+ * @param options - Its options.
+ * @returns The command, usable anywhere.
+ */
+function command(
+  name: string,
+  description: string,
+  ...options: CommandOption[]
+): CommandDefinition {
+  return { type: 1, name, description, options, contexts: ANYWHERE, integration_types: [0] };
+}
+
+/**
+ * Limits a command to people who manage the server.
+ *
+ * @param definition - The command.
+ * @returns The limited command.
+ */
+function managers(definition: CommandDefinition): CommandDefinition {
+  return { ...definition, contexts: SERVERS, default_member_permissions: MANAGE_SERVER };
+}
+
+/** Every command. */
+export const COMMANDS: readonly CommandDefinition[] = [
+  command(
+    "link",
+    "Link your Discord account to your Bookclerk library",
+    text("code", "The code Bookclerk shows under Connected services", true),
+  ),
+  command(
+    "unlink",
+    "End the link to a library",
+    text("library", "Its name or number, if you linked more than one", false),
+  ),
+  command("libraries", "List the libraries you linked"),
+  command(
+    "default",
+    "Choose the library your commands go to",
+    text("library", "Its name, or its number in /libraries", true),
+  ),
+  command("search", "Find books in your library", text("query", "A title, author or series", true)),
+  command("recommend", "Show books picked for you"),
+  command("forget", "Delete everything the bot keeps about you"),
+  command("help", "What the bot can do"),
+  managers(
+    command(
+      "pair",
+      "Post a library's new books in this channel",
+      text("code", "The code from the Discord plugin's page in Bookclerk", true),
+    ),
+  ),
+  managers(command("unpair", "Stop posting a library's new books in this server")),
+];

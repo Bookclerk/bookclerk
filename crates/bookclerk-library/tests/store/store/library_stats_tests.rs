@@ -7,8 +7,8 @@ use crate::models::UserRole;
 use crate::store::{LibraryStore, UserBookFields};
 use crate::test_support::{sqlite::memory, Profile};
 use crate::{
-    NewBook, NewPlaybackSession, PlaybackMs, PlaybackSession, PlaybackSync, PlayedCopy, PlayerKind,
-    WorkFacet, WorkScope,
+    FieldEdit, NewBook, NewPlaybackSession, PlaybackMs, PlaybackSession, PlaybackSync, PlayedCopy,
+    PlayerKind, Review, UserStateEdit, WorkFacet, WorkScope,
 };
 
 /// Saves a title by `author` on the shared account and answers its edition
@@ -345,5 +345,53 @@ async fn ratings_are_the_ones_patrons_gave_under_every_profile() {
         );
         assert_eq!(store.ratings_by(&[sam]).await.unwrap().len(), 1, "{name}");
         assert!(store.ratings_by(&[]).await.unwrap().is_empty(), "{name}");
+    }
+}
+
+/// Only written reviews are told, by the patrons asked about and from the
+/// time asked for on.
+#[tokio::test]
+async fn written_reviews_are_told_and_stars_alone_are_not() {
+    for profile in Profile::ALL {
+        let store = memory(profile).await.into_store();
+        let (_, first) = title(&store, "B0REVIEW01", "Ann Author", |_| {}).await;
+        let (_, second) = title(&store, "B0REVIEW02", "Bob Writer", |_| {}).await;
+        let riley = member(&store, "Riley").await;
+        let sam = member(&store, "Sam").await;
+        let review = Review {
+            title: None,
+            text: "Kept me awake.".into(),
+        };
+        for user in [riley, sam] {
+            store
+                .write_user_review(user, &first, Some(&review), None)
+                .await
+                .unwrap();
+        }
+        store
+            .edit_user_title_state(
+                riley,
+                &second,
+                &UserStateEdit {
+                    rating_overall: FieldEdit::Set(4.0),
+                    ..UserStateEdit::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let since = Utc::now() - TimeDelta::hours(1);
+        let told = store.reviews_since(&[riley], since).await.unwrap();
+        assert_eq!(told.len(), 1, "{profile:?}: {told:?}");
+        assert_eq!(told[0].user_id, riley, "{profile:?}");
+        assert_eq!(told[0].work_id, first, "{profile:?}");
+        assert!(told[0].written_at >= since, "{profile:?}");
+        let both = store.reviews_since(&[riley, sam], since).await.unwrap();
+        assert_eq!(both.len(), 2, "{profile:?}");
+        let later = Utc::now() + TimeDelta::hours(1);
+        let none = store.reviews_since(&[riley, sam], later).await.unwrap();
+        assert_eq!(none, [], "{profile:?}");
+        let nobody = store.reviews_since(&[], since).await.unwrap();
+        assert_eq!(nobody, [], "{profile:?}");
     }
 }

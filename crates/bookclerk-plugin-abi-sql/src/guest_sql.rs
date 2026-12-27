@@ -7,6 +7,10 @@
 
 #![allow(clippy::missing_docs_in_private_items)]
 
+mod ddl;
+
+use ddl::{validate_binding_create_index_v1, validate_binding_create_table_v1};
+
 use crate::{
     sql_proof::{ResolvedStatement, PHYSICAL_STAR_COLUMN},
     sql_types::{
@@ -2061,54 +2065,6 @@ fn deny_binding_v1_operators(index: usize, sql: &str) -> Result<()> {
     Ok(())
 }
 
-const V1_COLUMN_TYPES: &[&str] = &["integer", "real", "text", "blob", "boolean"];
-
-/// # Errors
-///
-/// Returns [`PluginError::invalid_params`] when the column list or table tail
-/// is not portable SQL v1.
-fn validate_binding_create_table_v1(index: usize, inner: &str, tail: &str) -> Result<()> {
-    deny_v1_ddl_tail(index, tail, false)?;
-    let mut scan = Scan { sql: inner, i: 0 };
-    let mut saw_column = false;
-    loop {
-        scan.skip();
-        if scan.i >= inner.len() {
-            break;
-        }
-        if scan.peek_kw("CONSTRAINT")
-            || scan.peek_kw("PRIMARY")
-            || scan.peek_kw("UNIQUE")
-            || scan.peek_kw("CHECK")
-            || scan.peek_kw("FOREIGN")
-        {
-            parse_table_constraint(index, &mut scan)?;
-        } else {
-            parse_column_def(index, &mut scan)?;
-            saw_column = true;
-        }
-        scan.skip();
-        if scan.take_byte(b',') {
-            continue;
-        }
-        scan.skip();
-        if scan.i < inner.len() {
-            return Err(v1_grammar_err(
-                index,
-                "CREATE TABLE column list has trailing tokens",
-            ));
-        }
-        break;
-    }
-    if !saw_column {
-        return Err(v1_grammar_err(
-            index,
-            "CREATE TABLE requires at least one column",
-        ));
-    }
-    Ok(())
-}
-
 /// # Errors
 ///
 /// Returns [`PluginError::invalid_params`] when `tail` is a non-portable
@@ -2126,176 +2082,6 @@ fn deny_v1_ddl_tail(index: usize, tail: &str, allow_where: bool) -> Result<()> {
         index,
         "SQLite-only or engine-specific table/index tail is not portable",
     ))
-}
-
-/// # Errors
-///
-/// Returns [`PluginError::invalid_params`] when the index column list or tail
-/// is not portable SQL v1.
-fn validate_binding_create_index_v1(index: usize, inner: &str, tail: &str) -> Result<()> {
-    deny_v1_ddl_tail(index, tail, true)?;
-    deny_binding_v1_operators(index, inner)?;
-    let mut scan = Scan { sql: inner, i: 0 };
-    loop {
-        parse_v1_ident(index, &mut scan)?;
-        let _ = scan.take_kw("ASC");
-        let _ = scan.take_kw("DESC");
-        if scan.take_byte(b',') {
-            continue;
-        }
-        scan.skip();
-        if scan.i < inner.len() {
-            return Err(v1_grammar_err(
-                index,
-                "CREATE INDEX column list has trailing tokens",
-            ));
-        }
-        break;
-    }
-    Ok(())
-}
-
-/// # Errors
-///
-/// Returns [`PluginError::invalid_params`] when the column name, type, or
-/// constraints are not portable SQL v1.
-fn parse_column_def(index: usize, scan: &mut Scan<'_>) -> Result<()> {
-    parse_v1_ident(index, scan)?;
-    let ty = parse_v1_ident(index, scan)?;
-    if !V1_COLUMN_TYPES.contains(&ty.as_str()) {
-        return Err(v1_grammar_err(
-            index,
-            &format!("column type {ty} is not portable; use INTEGER, REAL, TEXT, BLOB, or BOOLEAN"),
-        ));
-    }
-    if scan.peek_byte(b'(') {
-        return Err(v1_grammar_err(
-            index,
-            "column type parameters (VARCHAR(n), NUMERIC(p,s)) are not portable",
-        ));
-    }
-    parse_column_constraints(index, scan, &ty)
-}
-
-/// # Errors
-///
-/// Returns [`PluginError::invalid_params`] when a column constraint is not
-/// portable SQL v1.
-fn parse_column_constraints(index: usize, scan: &mut Scan<'_>, ty: &str) -> Result<()> {
-    let mut saw_autoincrement = false;
-    loop {
-        scan.skip();
-        if scan.i >= scan.sql.len() || scan.peek_byte(b',') {
-            return Ok(());
-        }
-        if scan.peek_kw("FOREIGN") {
-            return Ok(());
-        }
-        if scan.take_kw("CONSTRAINT") {
-            parse_v1_ident(index, scan)?;
-            continue;
-        }
-        if scan.take_kw("PRIMARY") {
-            if !scan.take_kw("KEY") {
-                return Err(v1_grammar_err(index, "PRIMARY KEY required"));
-            }
-            if scan.take_kw("AUTOINCREMENT") {
-                if ty != "integer" {
-                    return Err(v1_grammar_err(
-                        index,
-                        "AUTOINCREMENT is only valid as INTEGER PRIMARY KEY AUTOINCREMENT",
-                    ));
-                }
-                if saw_autoincrement {
-                    return Err(v1_grammar_err(index, "AUTOINCREMENT may appear only once"));
-                }
-                saw_autoincrement = true;
-            }
-            continue;
-        }
-        if scan.take_kw("AUTOINCREMENT") {
-            return Err(v1_grammar_err(
-                index,
-                "AUTOINCREMENT is only valid immediately after INTEGER PRIMARY KEY",
-            ));
-        }
-        if scan.take_kw("NOT") {
-            if !scan.take_kw("NULL") {
-                return Err(v1_grammar_err(index, "NOT NULL required"));
-            }
-            continue;
-        }
-        if scan.take_kw("NULL") {
-            continue;
-        }
-        if scan.take_kw("UNIQUE") {
-            continue;
-        }
-        if scan.take_kw("CHECK") {
-            skip_paren_group(index, scan)?;
-            continue;
-        }
-        if scan.take_kw("DEFAULT") {
-            parse_default_value(index, scan, ty)?;
-            continue;
-        }
-        if scan.take_kw("REFERENCES") {
-            parse_references(index, scan)?;
-            continue;
-        }
-        let unknown = scan.read_ident().unwrap_or_else(|| "token".to_string());
-        return Err(v1_grammar_err(
-            index,
-            &format!("constraint {unknown} is not portable"),
-        ));
-    }
-}
-
-/// # Errors
-///
-/// Returns [`PluginError::invalid_params`] when a table constraint is not
-/// portable SQL v1.
-fn parse_table_constraint(index: usize, scan: &mut Scan<'_>) -> Result<()> {
-    if scan.take_kw("CONSTRAINT") {
-        parse_v1_ident(index, scan)?;
-    }
-    if scan.take_kw("PRIMARY") {
-        if !scan.take_kw("KEY") {
-            return Err(v1_grammar_err(index, "PRIMARY KEY required"));
-        }
-        return skip_paren_group(index, scan);
-    }
-    if scan.take_kw("UNIQUE") {
-        return skip_paren_group(index, scan);
-    }
-    if scan.take_kw("CHECK") {
-        return skip_paren_group(index, scan);
-    }
-    if scan.take_kw("FOREIGN") {
-        if !scan.take_kw("KEY") {
-            return Err(v1_grammar_err(index, "FOREIGN KEY required"));
-        }
-        skip_paren_group(index, scan)?;
-        if !scan.take_kw("REFERENCES") {
-            return Err(v1_grammar_err(index, "FOREIGN KEY requires REFERENCES"));
-        }
-        return parse_references(index, scan);
-    }
-    Err(v1_grammar_err(index, "unsupported table constraint"))
-}
-
-/// # Errors
-///
-/// Returns [`PluginError::invalid_params`] when parentheses are missing or
-/// unbalanced.
-fn skip_paren_group(index: usize, scan: &mut Scan<'_>) -> Result<()> {
-    if !scan.take_byte(b'(') {
-        return Err(v1_grammar_err(index, "expected '('"));
-    }
-    if scan.take_balanced_inner().is_none() {
-        return Err(v1_grammar_err(index, "unbalanced parentheses"));
-    }
-    Ok(())
 }
 
 /// # Errors
@@ -2358,36 +2144,12 @@ fn parse_default_literal(index: usize, scan: &mut Scan<'_>) -> Result<SqlType> {
             SqlType::Integer
         });
     }
-    if scan.take_kw("CAST") {
-        if !scan.take_byte(b'(') {
-            return Err(v1_grammar_err(index, "DEFAULT CAST ("));
-        }
-        let from = parse_default_literal(index, scan)?;
-        if !scan.take_kw("AS") {
-            return Err(v1_grammar_err(index, "DEFAULT CAST AS"));
-        }
-        let ty = parse_v1_ident(index, scan)?;
-        if !scan.take_byte(b')') {
-            return Err(v1_grammar_err(index, "DEFAULT CAST )"));
-        }
-        let to = SqlType::from_column_ident(&ty)
-            .ok_or_else(|| v1_grammar_err(index, "DEFAULT CAST type"))?;
-        if !crate::sql_types::cast_is_legal(from, to) {
-            return Err(v1_grammar_err(
-                index,
-                &format!(
-                    "DEFAULT CAST from {} to {} is not SQL v1",
-                    from.as_str(),
-                    to.as_str()
-                ),
-            ));
-        }
-        return Ok(to);
-    }
-    if scan.take_byte(b'(') {
+    if scan.peek_byte(b'(') || scan.peek_kw("CAST") {
+        // SQLite compiles an expression only in parentheses, and keeps it
+        // unevaluated.
         return Err(v1_grammar_err(
             index,
-            "parenthesized DEFAULT is not SQL v1 unless CAST",
+            "DEFAULT takes a literal, not an expression",
         ));
     }
     Err(v1_grammar_err(index, "DEFAULT value is not portable"))
@@ -2421,41 +2183,6 @@ fn take_v1_blob_hex(scan: &mut Scan<'_>) -> bool {
         i += 1;
     }
     false
-}
-
-/// # Errors
-///
-/// Returns [`PluginError::invalid_params`] when `REFERENCES` is missing a
-/// table or uses a non-portable action.
-fn parse_references(index: usize, scan: &mut Scan<'_>) -> Result<()> {
-    if scan.read_ident().is_none() {
-        return Err(v1_grammar_err(index, "REFERENCES requires a table"));
-    }
-    if scan.peek_byte(b'(') {
-        skip_paren_group(index, scan)?;
-    }
-    while scan.take_kw("ON") {
-        if !scan.take_kw("DELETE") && !scan.take_kw("UPDATE") {
-            return Err(v1_grammar_err(index, "ON DELETE/UPDATE required"));
-        }
-        if scan.take_kw("NO") {
-            if !scan.take_kw("ACTION") {
-                return Err(v1_grammar_err(index, "NO ACTION required"));
-            }
-            continue;
-        }
-        if scan.take_kw("SET") {
-            if !scan.take_kw("NULL") && !scan.take_kw("DEFAULT") {
-                return Err(v1_grammar_err(index, "SET NULL/DEFAULT required"));
-            }
-            continue;
-        }
-        if scan.take_kw("CASCADE") || scan.take_kw("RESTRICT") {
-            continue;
-        }
-        return Err(v1_grammar_err(index, "unsupported REFERENCES action"));
-    }
-    Ok(())
 }
 
 /// Fails closed when `sql` contains a schema-qualified `ident.ident` (the
@@ -2648,7 +2375,8 @@ fn ddl_type_name(name: &str) -> bool {
     )
 }
 
-/// Reads one DDL object name off `scan`, denying reserved and qualified names.
+/// Reads one DDL object name off `scan`, denying host-reserved names, SQL
+/// reserved words and qualified names.
 ///
 /// A trailing `.` after the identifier means a schema-qualified name,
 /// which could name another catalog — fail closed.
@@ -2656,7 +2384,8 @@ fn ddl_type_name(name: &str) -> bool {
 /// # Errors
 ///
 /// Returns [`PluginError::invalid_params`] when the next token is missing, a
-/// reserved host bookkeeping name, or schema-qualified.
+/// reserved host bookkeeping name, a word an engine reads as syntax, or
+/// schema-qualified.
 fn check_binding_ddl_name(index: usize, scan: &mut Scan<'_>, what: &str) -> Result<()> {
     scan.skip();
     deny_quoted_ident(index, scan)?;
@@ -2670,6 +2399,12 @@ fn check_binding_ddl_name(index: usize, scan: &mut Scan<'_>, what: &str) -> Resu
         return Err(PluginError::invalid_params(format!(
             "statement {index} names reserved or qualified object {name}"
         )));
+    }
+    if is_v1_reserved_word(&name) {
+        return Err(v1_grammar_err(
+            index,
+            &format!("reserved word {name} cannot be used as a name"),
+        ));
     }
     Ok(())
 }
@@ -4513,12 +4248,6 @@ mod tests {
         )
         .unwrap();
         binding_check(
-            "CREATE TABLE IF NOT EXISTS casted (n INTEGER DEFAULT CAST(1 AS INTEGER))",
-            DbResultSelection::Discard,
-            0,
-        )
-        .unwrap();
-        binding_check(
             "INSERT OR IGNORE INTO ign_sel (id) WITH s(id) AS (SELECT 1) SELECT * FROM s RETURNING id",
             DbResultSelection::Rows,
             0,
@@ -4609,7 +4338,7 @@ mod tests {
             "CREATE TABLE IF NOT EXISTS t (n INTEGER DEFAULT 'x')",
             "CREATE TABLE IF NOT EXISTS t (flag BOOLEAN DEFAULT 1)",
             "CREATE TABLE IF NOT EXISTS t (n INTEGER DEFAULT (1))",
-            "CREATE TABLE IF NOT EXISTS t (n INTEGER DEFAULT CAST('x' AS INTEGER))",
+            "CREATE TABLE IF NOT EXISTS t (n INTEGER DEFAULT CAST(1 AS INTEGER))",
             "CREATE TABLE IF NOT EXISTS bookclerk_src (id INTEGER PRIMARY KEY)",
         ] {
             let err = binding_check(sql, DbResultSelection::Discard, 0).unwrap_err();

@@ -24,9 +24,10 @@ use uuid::Uuid;
 
 use crate::api::AppState;
 use crate::auth::{
-    issue_portal_session, require_portal_identity, require_recent_portal_reauth, CallerRefusal,
-    ClientIp,
+    issue_portal_session, require_portal_identity, require_recent_portal_reauth, too_many_requests,
+    CallerRefusal, ClientIp, OperatorAuthState,
 };
+use bookclerkd_core::account_throttle::{AccountAttempt, SignInAccount, SignInStep};
 
 /// Pending enroll secret name (replaced on confirm).
 #[doc(hidden)]
@@ -542,7 +543,7 @@ pub struct LoginVerify {
             ("invalid_code" = (summary = "The challenge or code is not accepted.", value = json!({"error": "invalid_code", "message": "Invalid authenticator code.", "status": 401}))),
             ("user_gone" = (summary = "The challenged user no longer exists.", value = json!({"error": "unauthorized", "message": "Sign in to use this, or check the credentials you sent.", "status": 401}))),
         )),
-        (status = 429, description = "Too many failed attempts from this client; try later."),
+        (status = 429, description = "Too many failed attempts from this client or for this account; retry after `Retry-After` seconds.", body = crate::auth::LoginThrottled, headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), example = json!({"error": "too_many_requests", "message": "Too many failed login attempts. Try again in 45 seconds.", "status": 429, "retry_after_secs": 45})),
         (status = 500, description = "The user or secret could not be read, or the session could not be stored."),
     ),
 )]
@@ -555,10 +556,49 @@ pub async fn login_verify(
     Json(body): Json<LoginVerify>,
 ) -> Result<Response, StatusCode> {
     let auth = state.auth_snapshot().await;
-    if auth.login_throttle_check(&client_key).await.is_some() {
-        return Err(StatusCode::TOO_MANY_REQUESTS);
-    }
+    let attempt = match auth.begin_login_attempt(&client_key).await {
+        Ok(attempt) => attempt,
+        Err(retry_after) => {
+            return Ok(too_many_requests(retry_after));
+        }
+    };
     let library = state.library_snapshot().await;
+    match login_verify_counted(&state, &auth, &library, &client_key, &headers, &body).await {
+        Ok((res, false)) => Ok(res),
+        Ok((res, true)) => {
+            auth.withdraw_login_attempt(&attempt).await;
+            Ok(res)
+        }
+        // A fault is not a wrong code.
+        Err(status) => {
+            if status.is_server_error() {
+                auth.withdraw_login_attempt(&attempt).await;
+            }
+            Err(status)
+        }
+    }
+}
+
+/// [`login_verify`] once the attempt is counted for the client; answers the
+/// response and whether the user is signed in.
+///
+/// Each guess needs a challenge of its own, which a right password gives
+/// out, so guesses are held back by the account's own count, which a right
+/// password does not clear.
+///
+/// # Errors
+///
+/// Returns 401 when the challenged user is gone, and 500 when the library or
+/// the secret cannot be read or the session cannot be stored; neither counts
+/// for the account.
+async fn login_verify_counted(
+    state: &AppState,
+    auth: &OperatorAuthState,
+    library: &LibraryStore,
+    client_key: &str,
+    headers: &HeaderMap,
+    body: &LoginVerify,
+) -> Result<(Response, bool), StatusCode> {
     let Some((Some(uid), _)) = library
         .take_webauthn_challenge(
             &body.challenge_id,
@@ -568,34 +608,137 @@ pub async fn login_verify(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     else {
-        let _ = auth.record_login_failure(&client_key).await;
-        return Ok(invalid_authenticator_code());
+        return Ok((invalid_authenticator_code(), false));
     };
     let user = library
         .get_user(uid)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
-    if !user.totp_enabled {
-        let _ = auth.record_login_failure(&client_key).await;
-        return Ok(invalid_authenticator_code());
-    }
-    let Some(secret) = load_totp_secret(&library, uid, TOTP_PRIMARY).await? else {
-        let _ = auth.record_login_failure(&client_key).await;
-        return Ok(invalid_authenticator_code());
+    let account = SignInAccount::User(uid);
+    let time_step = match check_code_counted(
+        auth,
+        library,
+        &user,
+        &body.code,
+        SignInStep::SecondFactor,
+        client_key,
+    )
+    .await?
+    {
+        CodeCheck::Right(time_step) => time_step,
+        CodeCheck::Wrong => return Ok((invalid_authenticator_code(), false)),
+        CodeCheck::Locked(retry_after) => return Ok((too_many_requests(retry_after), false)),
     };
-    let totp = totp_from_secret(&secret, &totp_account_label(&user))?;
-    if totp.check_current(body.code.trim()).is_none() {
-        let _ = auth.record_login_failure(&client_key).await;
-        return Ok(invalid_authenticator_code());
+    let res = match issue_portal_session(state, library, &user, headers, "totp_login").await {
+        Ok(res) => res,
+        Err(status) => {
+            auth.release_code_step(uid, time_step).await;
+            return Err(status);
+        }
+    };
+    auth.remember_sign_in_client(account, client_key).await;
+    Ok((res, true))
+}
+
+/// How a counted authenticator code check ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CodeCheck {
+    /// The code was right and is now used up; the account's count for the
+    /// step was cleared. Carries the code's time step, to release it
+    /// ([`OperatorAuthState::release_code_step`]) if what it was for fails.
+    Right(u64),
+    /// The code was wrong or already used, or the user has no authenticator;
+    /// the miss was counted.
+    Wrong,
+    /// The account is locked for this long; the code was not checked.
+    Locked(std::time::Duration),
+}
+
+/// Checks `code` for `user` under the account's count for `step`, and
+/// accepts each code only once.
+///
+/// # Arguments
+///
+/// * `auth` - Operator auth state holding the counts.
+/// * `library` - The library holding the sealed secret.
+/// * `user` - The user whose code it is.
+/// * `code` - The code as typed.
+/// * `step` - The step of signing in the code is for.
+/// * `client` - The client's throttle key.
+///
+/// # Errors
+///
+/// Returns 500 when the secret cannot be read or decoded; that does not
+/// count as a miss.
+pub(crate) async fn check_code_counted(
+    auth: &OperatorAuthState,
+    library: &LibraryStore,
+    user: &bookclerk_library::UserRecord,
+    code: &str,
+    step: SignInStep,
+    client: &str,
+) -> Result<CodeCheck, StatusCode> {
+    let account = SignInAccount::User(user.id);
+    let attempt = match auth.begin_account_attempt(account, step, client).await {
+        Ok(attempt) => attempt,
+        Err(retry_after) => return Ok(CodeCheck::Locked(retry_after)),
+    };
+    let time_step = check_admitted_code(auth, library, user, code, step, &attempt).await?;
+    Ok(time_step.map_or(CodeCheck::Wrong, CodeCheck::Right))
+}
+
+/// [`check_code_counted`] for an attempt the account's count already
+/// admitted, for a caller with work to do between the two. Settles the
+/// attempt.
+///
+/// # Arguments
+///
+/// * `auth` - Operator auth state holding the counts.
+/// * `library` - The library holding the sealed secret.
+/// * `user` - The user whose code it is.
+/// * `code` - The code as typed.
+/// * `step` - The step `attempt` was counted for.
+/// * `attempt` - The counted attempt, of `user`.
+///
+/// # Returns
+///
+/// The time step of a right code, which is now used up; `None` for a miss.
+///
+/// # Errors
+///
+/// Returns 500 when the secret cannot be read or decoded; the attempt is
+/// withdrawn then.
+pub(crate) async fn check_admitted_code(
+    auth: &OperatorAuthState,
+    library: &LibraryStore,
+    user: &bookclerk_library::UserRecord,
+    code: &str,
+    step: SignInStep,
+    attempt: &AccountAttempt,
+) -> Result<Option<u64>, StatusCode> {
+    let time_step = match verify_user_totp(library, user, code).await {
+        Ok(time_step) => time_step,
+        Err(status) => {
+            auth.withdraw_account_attempt(attempt).await;
+            return Err(status);
+        }
+    };
+    if let Some(time_step) = time_step {
+        if auth.use_code_step(user.id, time_step).await {
+            auth.account_attempt_succeeded(attempt).await;
+            return Ok(Some(time_step));
+        }
     }
-    auth.clear_login_failures(&client_key).await;
-    issue_portal_session(&state, &library, &user, &headers, "totp_login").await
+    let account = SignInAccount::User(user.id);
+    crate::auth::audit_account_lockout(library, account, step, attempt).await;
+    Ok(None)
 }
 
 /// Checks `code` against `user`'s confirmed authenticator secret: the
-/// step-up a shared branch join asks for on the consent page. False when the user
-/// has no confirmed TOTP or the code is wrong.
+/// step-up a shared branch join asks for on the consent page. Answers the
+/// code's time step, or `None` when the user has no confirmed TOTP or the
+/// code is wrong.
 ///
 /// # Errors
 ///
@@ -605,16 +748,16 @@ pub async fn verify_user_totp(
     library: &LibraryStore,
     user: &bookclerk_library::UserRecord,
     code: &str,
-) -> Result<bool, StatusCode> {
+) -> Result<Option<u64>, StatusCode> {
     if !user.totp_enabled {
-        return Ok(false);
+        return Ok(None);
     }
     let Some(secret) = load_totp_secret(library, user.id, TOTP_PRIMARY).await? else {
-        return Ok(false);
+        return Ok(None);
     };
     let secret = zeroize::Zeroizing::new(secret);
     let totp = totp_from_secret(&secret, &totp_account_label(user))?;
-    Ok(totp.check_current(code.trim()).is_some())
+    Ok(totp.check_current(code.trim()))
 }
 
 /// A current code for `secret_b32` (tests that step up with TOTP).

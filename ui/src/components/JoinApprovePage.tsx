@@ -1,19 +1,18 @@
 import { useEffect, useState } from "react";
+import { BranchConfirmButtons, BranchConfirmFields } from "@/components/BranchConfirm";
 import { JoinShell } from "@/components/JoinShell";
 import { Button } from "@/components/ui/button";
 import { SIGN_OUT_FAILED } from "@/lib/api";
-import { Input } from "@/components/ui/input";
 import {
   answerBranchConsent,
-  beginSharedBranchStepUp,
   fetchBranchConsent,
   isConsentRedirect,
   joinErrorMessage,
+  proveBranchStepUp,
   type BranchConsentView,
-  type SharedBranchStepUp,
   type ConnectionType,
+  type StepUpMethod,
 } from "@/lib/join";
-import { assertPasskey, passkeysSupported } from "@/lib/webauthn";
 
 /** Props for {@link JoinApprovePage}. */
 export interface JoinApprovePageProps {
@@ -34,6 +33,9 @@ export interface JoinApprovePageProps {
  * shared branch** (it shares this library's database and keys). The daemon decides
  * whether to offer it; choosing it needs a fresh authenticator code or
  * passkey, and the code it answers can only be redeemed as a shared branch.
+ *
+ * An Owner's or Administrator's own branch is trusted with every patron's
+ * work, so approving one asks for the same.
  */
 export function JoinApprovePage({ onSignOut }: JoinApprovePageProps) {
   const [search] = useState(() => window.location.search);
@@ -65,41 +67,16 @@ export function JoinApprovePage({ onSignOut }: JoinApprovePageProps) {
     };
   }, [search]);
 
-  /** The second factor for a shared branch approval, or `null` to stop. */
-  async function sharedBranchStepUp(
-    method: "totp" | "passkey",
-  ): Promise<SharedBranchStepUp | null> {
-    if (method === "totp") {
-      const code = totpCode.replace(/\s+/g, "");
-      if (!/^\d{6}$/.test(code)) {
-        setError("Enter the 6-digit code from your authenticator app.");
-        return null;
-      }
-      return { method: "totp", code };
-    }
-    const assertion = await assertPasskey(await beginSharedBranchStepUp());
-    return { method: "passkey", ...assertion };
-  }
-
-  async function answer(approve: boolean, method?: "totp" | "passkey") {
+  async function answer(approve: boolean, method?: StepUpMethod) {
     setBusy(true);
     setError(null);
     try {
-      let sharedBranch: { step_up: SharedBranchStepUp } | undefined;
-      if (approve && connection === "shared_branch" && method) {
-        const stepUp = await sharedBranchStepUp(method);
-        if (!stepUp) {
-          setBusy(false);
-          return;
-        }
-        sharedBranch = { step_up: stepUp };
-      }
-      const { redirect } = await answerBranchConsent(
-        search,
-        approve,
-        sharedBranch,
+      const stepUp = approve && method ? await proveBranchStepUp(method, totpCode) : undefined;
+      const { redirect } = await answerBranchConsent(search, approve, {
+        connection,
+        stepUp,
         bringConnections,
-      );
+      });
       if (!isConsentRedirect(redirect, search)) {
         setError("The answer pointed somewhere unexpected; nothing was sent.");
         setBusy(false);
@@ -141,8 +118,8 @@ export function JoinApprovePage({ onSignOut }: JoinApprovePageProps) {
   const choice = view.connection?.choice ? view.connection : null;
   const asSharedBranch =
     choice != null && choice.shared_branch_available && connection === "shared_branch";
-  const canTotp = asSharedBranch && choice.step_up.includes("totp");
-  const canPasskey = asSharedBranch && choice.step_up.includes("passkey") && passkeysSupported();
+  // `null` when this approval needs no confirmation.
+  const confirmBy = asSharedBranch ? choice.step_up : (view.branch_step_up ?? null);
   const connections = view.connections ?? [];
   const travelling = connections.filter((c) => c.travels);
   const staying = connections.filter((c) => !c.travels);
@@ -201,23 +178,6 @@ export function JoinApprovePage({ onSignOut }: JoinApprovePageProps) {
             <li>Whatever it held before is replaced.</li>
             <li>It shows under Settings → Branches here, where it can be removed once stopped.</li>
           </ul>
-          <p className="font-medium text-ink">Confirm it's you to continue.</p>
-          {canTotp ? (
-            <div className="space-y-1">
-              <label className="block text-sm font-medium text-ink" htmlFor="shared-branch-totp">
-                Authenticator code
-              </label>
-              <Input
-                id="shared-branch-totp"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                maxLength={8}
-                value={totpCode}
-                onChange={(e) => setTotpCode(e.target.value)}
-                disabled={busy}
-              />
-            </div>
-          ) : null}
         </div>
       ) : (
         <div className="space-y-2 text-sm text-ink/75">
@@ -228,6 +188,12 @@ export function JoinApprovePage({ onSignOut }: JoinApprovePageProps) {
             <li>
               This library can send that branch work for your accounts, such as scans and downloads.
             </li>
+            {confirmBy ? (
+              <li>
+                Because you are an Owner or Administrator, it can also be given other patrons' work
+                and the store sign-ins that work needs.
+              </li>
+            ) : null}
             <li>
               The branch's operator approves each of this library's plugins before it runs there,
               and can leave at any time.
@@ -287,43 +253,34 @@ export function JoinApprovePage({ onSignOut }: JoinApprovePageProps) {
           <p className="font-medium text-brick-text">This library isn't accepting new branches.</p>
         ) : null}
       </div>
+      {view.redirect_loopback === false ? (
+        <p className="text-sm text-ink">
+          Your answer goes to{" "}
+          <strong className="font-mono text-xs break-all">{view.redirect_origin}</strong>. Allow it
+          only if that is your own server and you started joining from there.
+        </p>
+      ) : null}
+      {confirmBy ? (
+        <BranchConfirmFields
+          confirmBy={confirmBy}
+          code={totpCode}
+          onCode={setTotpCode}
+          busy={busy}
+        />
+      ) : null}
       {error ? (
         <p className="text-sm font-medium text-brick-text" role="alert">
           {error}
         </p>
       ) : null}
       <div className="flex flex-wrap gap-2">
-        {asSharedBranch ? (
-          <>
-            {canTotp ? (
-              <Button
-                type="button"
-                disabled={busy || !view.enrollment || !totpCode.trim()}
-                onClick={() => void answer(true, "totp")}
-              >
-                Allow as a shared branch
-              </Button>
-            ) : null}
-            {canPasskey ? (
-              <Button
-                type="button"
-                variant={canTotp ? "secondary" : "primary"}
-                disabled={busy || !view.enrollment}
-                onClick={() => void answer(true, "passkey")}
-              >
-                Allow as a shared branch with a passkey
-              </Button>
-            ) : null}
-          </>
-        ) : (
-          <Button
-            type="button"
-            disabled={busy || !view.enrollment}
-            onClick={() => void answer(true)}
-          >
-            Allow
-          </Button>
-        )}
+        <BranchConfirmButtons
+          confirmBy={confirmBy}
+          code={totpCode}
+          disabled={busy || !view.enrollment}
+          label={asSharedBranch ? "Allow as a shared branch" : "Allow"}
+          onConfirm={(method) => void answer(true, method)}
+        />
         <Button
           type="button"
           variant="secondary"

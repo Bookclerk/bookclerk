@@ -5,9 +5,13 @@
 # network access, with BOOKCLERK_FILES_DIR pointing at an empty template dir.
 #
 #   1. bookclerk-demo-seed adds Sam, his books, wishlist and offline branch,
-#      and approves and deploys the storefronts. It also
+#      what he and the visitor have listened to, and approves and deploys
+#      the storefronts. It also
 #      adds the visitor's Owner account (public password, no ticket or
-#      session).
+#      session). bookclerk-demo-seed --fill-pages then asks the storefronts
+#      for the biographies, pictures and first books of those books'
+#      authors and series, which bookclerkd would otherwise read while the
+#      visitor waits on the page.
 #   2. bookclerkd runs until it has replayed the seed's events, downloaded
 #      the default embedding model into the embedder's data dir (verified
 #      against the digests pinned in the plugin package), embedded the
@@ -19,14 +23,15 @@
 #      beside it (step 5), so a container neither downloads the model nor
 #      embeds the library.
 #   3. With bookclerkd stopped, bookclerk-demo-seed --list-covers lists the
-#      covers a new session's first pages show (the Library and the store
-#      listings Discover ranks from); bookclerkd then runs again while
+#      pictures a new session's first pages show (the visitor's Discover
+#      shelves, the Library, its authors); bookclerkd then runs again while
 #      bookclerk-demo-seed --bake-covers requests each one, so the cover
 #      cache ships with them and a container does not download them while
 #      the visitor waits. The cache is keyed by image URL, not by the
 #      signing key step 4 deletes, so the entries stay valid.
 #   4. bookclerk-demo-seed --bake-finish strips this install's own state:
-#      the library secret fingerprint, leases and heartbeats in the library
+#      the library secret fingerprint, leases, heartbeats and delivery
+#      timings in the library
 #      (refusing a library that holds any sealed secret or session), and
 #      master.key, the covers URL key, plugin sessions and logs on disk.
 #   5. The model's files move out of the template into
@@ -71,6 +76,13 @@ done
 # crates/bookclerk-demo-seed checks both. It reaches the seed in its
 # environment only, never on argv.
 BOOKCLERK_DEMO_VISITOR_PASSWORD=bookclerk-demo /opt/bookclerk/bookclerk-demo-seed
+
+# Before bookclerkd starts: the pages filled here are not due again, so its
+# own fill does not list every book of every author, and the books pooled
+# here are embedded with the rest. Best effort: a page left out is read by
+# the container whose visitor opens it.
+/opt/bookclerk/bookclerk-demo-seed --fill-pages ||
+	echo "bake-seed: filling author and series pages failed; containers fill them" >&2
 
 # A token for this build step only: it lives in the environment of
 # bookclerkd and the CLI, never on argv or on disk, and the daemon does not

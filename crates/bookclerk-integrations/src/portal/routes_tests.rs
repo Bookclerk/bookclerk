@@ -39,6 +39,9 @@ const BRAND: SourceBrand = SourceBrand {
 /// The login URL the OAuth stub hands the portal.
 const LOGIN_URL: &str = "https://login.example/oauth?state=stub";
 
+/// The id of the [`StubSource`] whose titles are free to take.
+const OPEN_STORE: &str = "openbooks";
+
 /// A source that signs in however the test says, without a store.
 struct StubSource {
     /// Display id and alias target (`libro`, `audible`).
@@ -67,6 +70,10 @@ impl ContentSource for StubSource {
 
     fn portal_auth_mode(&self) -> PortalAuthMode {
         self.mode
+    }
+
+    fn offers_open_titles(&self) -> bool {
+        self.id == OPEN_STORE
     }
 
     fn portal_brand(&self) -> SourceBrand {
@@ -246,6 +253,7 @@ async fn harness_state(
             Arc::new(move |end| ends.lock().unwrap().push(end))
         },
         sign_in_browser: Arc::new(|| Box::pin(async { SignInBrowser::Here })),
+        sign_in_gate: Arc::new(OpenGate),
     };
     (state, library, format!("{SESSION_COOKIE}={session}"), ends)
 }
@@ -579,6 +587,54 @@ async fn catalog_only_storefronts_are_listed_only_when_asked_for() {
     );
 }
 
+/// A store with free titles says so in the list, and the account a
+/// patron's free titles are held through is no connection of theirs.
+#[tokio::test]
+async fn an_open_store_is_listed_as_one_and_shows_no_connection() {
+    let mut sources = stores();
+    sources.push(Arc::new(StubSource {
+        id: OPEN_STORE,
+        key: "test:source-openbooks",
+        mode: PortalAuthMode::None,
+        refusal: None,
+        stops_member: None,
+    }));
+    let (app, library, cookie) = harness(sources).await;
+    let all = "/sources?include_catalog_only=true";
+    let (_, _, body) = call(&app, "GET", all, Some(&cookie), None).await;
+    for source in body["sources"].as_array().unwrap() {
+        assert_eq!(source["open_titles"], source["id"] == OPEN_STORE, "{body}");
+    }
+
+    let (_, _, me) = call(&app, "GET", "/me", Some(&cookie), None).await;
+    let who = |field: &str| me[field].as_str().unwrap().to_string();
+    let identity = library
+        .get_portal_identity(&who("provider"), &who("external_user_id"))
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let account = bookclerk_control_plane::open_store_account(
+        &library,
+        Some(identity),
+        "test:source-openbooks",
+        OPEN_STORE,
+        "us",
+    )
+    .await
+    .unwrap();
+    let (_, _, body) = call(&app, "GET", "/connections", Some(&cookie), None).await;
+    assert_eq!(body["connections"], json!([]), "{body}");
+    let route = format!("/sources/{OPEN_STORE}/connections/{account}/scan");
+    let on = Some(json!({"enabled": true}));
+    let (status, _, body) = call(&app, "POST", &route, Some(&cookie), on).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body,
+        json!({"error": "this store keeps no library to check"})
+    );
+}
+
 /// Each refusal a password login documents carries its exact message.
 #[tokio::test]
 async fn password_login_refusals_name_their_cause() {
@@ -658,12 +714,18 @@ async fn oauth_start_returns_the_login_url() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body, json!({"url": LOGIN_URL}));
+    let address = body["url"].as_str().unwrap();
+    assert_eq!(introduced(&app, address).await, LOGIN_URL);
+    let host = url::Url::parse(LOGIN_URL).unwrap();
+    let (_, _, page) = sign_in_page(&app, "GET", address, None).await;
+    let says = format!("continues at <strong>{}</strong>", host.host_str().unwrap());
+    assert!(page.contains(&says), "{page}");
 
     // The legacy alias answers the same body.
     let (status, _, body) = call(&app, "POST", "/audible/start", Some(&cookie), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body, json!({"url": LOGIN_URL}));
+    let address = body["url"].as_str().unwrap();
+    assert_eq!(introduced(&app, address).await, LOGIN_URL);
 
     let (status, _, body) = call(
         &app,
@@ -1050,6 +1112,142 @@ async fn the_sync_switch_refuses_a_store_with_nothing_to_sync_before_writing() {
     assert!(stored.enabled, "the refused request changed nothing");
 }
 
+/// The device-service question appears once a download asked it, its owner
+/// answers it, and signing the account out forgets the answer.
+#[tokio::test]
+async fn only_the_owner_answers_the_widevine_device_question() {
+    const KEY: &str = "test:source-libro";
+    const ACCOUNT: &str = "reader@example.com";
+    let (app, library, cookie) = harness(stores()).await;
+    let route = "/sources/libro/connections/reader@example.com/widevine-device";
+    let unasked = format!("{route}?question=none");
+    let allow = || Some(json!({"enabled": true}));
+    let (status, _, body) = call(&app, "POST", &unasked, Some(&cookie), allow()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body,
+        json!({"error": "account not linked to this identity"})
+    );
+    let login = "/sources/libro/login";
+    let (status, _, body) = call(&app, "POST", login, Some(&cookie), Some(credentials())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _, body) = call(&app, "POST", &unasked, Some(&cookie), allow()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "nothing was asked: {body}");
+
+    let service = bookclerk_library::CdmService::Url("https://u:key@cdm.example/x?k=1".into());
+    library
+        .ask_cdm_consent(KEY, ACCOUNT, &service)
+        .await
+        .unwrap();
+    let (_, _, body) = call(&app, "GET", "/connections", Some(&cookie), None).await;
+    let question = library
+        .cdm_consent(KEY, ACCOUNT)
+        .await
+        .unwrap()
+        .unwrap()
+        .question
+        .as_str()
+        .to_owned();
+    assert_eq!(
+        body["connections"][0]["widevine_device"],
+        json!({"question": question, "answer": "asked", "service_host": "cdm.example"})
+    );
+    let shown = format!("{route}?question={question}");
+    let (status, _, _) = call(&app, "POST", &shown, None, allow()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // A page that showed another question answers nothing.
+    for stale in [route.to_owned(), format!("{route}?question=old")] {
+        let (status, _, body) = call(&app, "POST", &stale, Some(&cookie), allow()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(!library
+            .cdm_service_allowed(KEY, ACCOUNT, &service)
+            .await
+            .unwrap());
+    }
+    let (status, _, body) = call(&app, "POST", &shown, Some(&cookie), allow()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["answer"], "allowed");
+    assert!(library
+        .cdm_service_allowed(KEY, ACCOUNT, &service)
+        .await
+        .unwrap());
+
+    let revoke = "/sources/libro/connections/reader@example.com/revoke";
+    let (status, _, body) = call(&app, "POST", revoke, Some(&cookie), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(library.cdm_consent(KEY, ACCOUNT).await.unwrap().is_none());
+}
+
+/// A person turns the checks of their own account off and on; a stranger's
+/// or a revoked account is refused and stays as it was.
+#[tokio::test]
+async fn a_person_chooses_whether_their_account_is_checked_for_new_books() {
+    let (app, library, cookie) = harness(stores()).await;
+    let route = "/sources/libro/connections/reader@example.com/scan";
+    let off = || Some(json!({"enabled": false}));
+    let (status, _, body) = call(&app, "POST", route, Some(&cookie), off()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body,
+        json!({"error": "account not linked to this identity"})
+    );
+    let login = "/sources/libro/login";
+    let (status, _, body) = call(&app, "POST", login, Some(&cookie), Some(credentials())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let mut book = bookclerk_library::NewBook::minimal("L1", "reader@example.com", "us", "Emma");
+    book.plugin_key = "test:source-libro".into();
+    book.source = "libro".into();
+    library.upsert_book(&book).await.unwrap();
+    library
+        .finish_scan_pass("test:source-libro", "reader@example.com", "", true)
+        .await
+        .unwrap();
+    let (_, _, body) = call(&app, "GET", "/connections", Some(&cookie), None).await;
+    let scan = &body["connections"][0]["scan"];
+    assert_eq!(scan["enabled"], true, "{body}");
+    assert_eq!(scan["title_count"], 1, "{body}");
+    assert!(scan["checked_at"].is_string(), "{body}");
+
+    let (status, _, body) = call(&app, "POST", route, Some(&cookie), off()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["enabled"], false, "{body}");
+    let stored = library
+        .get_account("test:source-libro", "reader@example.com")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!stored.scan_enabled);
+    let (status, _, _) = call(&app, "POST", route, None, off()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // The write itself checks the link: an account another identity has is left alone.
+    let account = ("test:source-libro", "reader@example.com");
+    let changed = library
+        .set_connected_scan_enabled(i64::MAX, account.0, account.1, true)
+        .await
+        .unwrap();
+    assert!(!changed);
+    let stored = library.get_account(account.0, account.1).await.unwrap();
+    assert!(!stored.unwrap().scan_enabled);
+    let bad = Some(json!({"enabled": "yes"}));
+    let (status, _, body) = call(&app, "POST", route, Some(&cookie), bad).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    library
+        .revoke_credentials("test:source-libro", "reader@example.com")
+        .await
+        .unwrap();
+    let on = Some(json!({"enabled": true}));
+    let (status, _, body) = call(&app, "POST", route, Some(&cookie), on).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let stored = library
+        .get_account("test:source-libro", "reader@example.com")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!stored.scan_enabled, "a revoked account stays off");
+}
+
 /// Overrides the "Link store accounts" member control of `user_id`.
 async fn allow_linking(library: &bookclerk_library::LibraryStore, user_id: i64, allowed: bool) {
     bookclerk_control_plane::set_member_control_overrides(
@@ -1169,6 +1367,34 @@ impl ContentSource for SignInStub {
     }
 }
 
+/// Opens the address a started sign-in answered and returns where the
+/// library's own page there leads on to, once that page named the plugin.
+async fn introduced(app: &Router, address: &str) -> String {
+    let (status, headers, body) = sign_in_page(app, "GET", address, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let policy = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+    assert!(policy.starts_with("default-src 'none'"), "{policy}");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert!(
+        body.contains("The plugin <strong>audible</strong> runs this sign-in"),
+        "{body}"
+    );
+    assert!(
+        body.contains("Never enter your Bookclerk password"),
+        "{body}"
+    );
+    let (_, rest) = body.split_once("<a href=\"").expect("a way on");
+    rest.split_once('"').expect("an address").0.to_owned()
+}
+
+/// Visits a one-use address and returns the path it sends the browser on to.
+async fn sent_on(app: &Router, address: &str) -> String {
+    let (status, headers, body) = sign_in_page(app, "GET", address, None).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    headers[header::LOCATION].to_str().unwrap().to_owned()
+}
+
 /// Sends one sign-in page request the way bookclerkd does (the raw target
 /// kept beside the routed path) and returns the status, headers and body.
 async fn sign_in_page(
@@ -1238,7 +1464,11 @@ async fn browser_sign_in_pages_are_served_by_token() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let page = body["url"].as_str().unwrap().to_string();
+    // The library's own page comes first, as often as the person opens it.
+    let opened = body["url"].as_str().unwrap();
+    let page = introduced(&app, opened).await;
+    assert_eq!(introduced(&app, opened).await, page);
+    assert_ne!(page, opened);
     let token = page
         .strip_prefix(&format!("{}/", crate::portal::SIGN_IN_MOUNT))
         .unwrap();
@@ -1364,10 +1594,14 @@ async fn the_desktop_window_s_sign_in_opens_on_its_localhost_address() {
         .strip_prefix("http://localhost:8787")
         .expect("the app's own address")
         .to_string();
-    let (status, headers, _) = sign_in_page(&app, "GET", &opened, None).await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
-    let page = headers[header::LOCATION].to_str().unwrap().to_string();
-    assert_ne!(page, opened);
+    let again = sent_on(&app, &opened).await;
+    assert_ne!(again, opened);
+    let page = introduced(&app, &again).await;
+    assert_eq!(
+        introduced(&app, &again).await,
+        page,
+        "the browser can go back"
+    );
     let (status, _, _) = sign_in_page(&app, "GET", &opened, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "the address works once");
     let (status, _, body) = sign_in_page(&app, "GET", &format!("{page}/done"), None).await;
@@ -1458,11 +1692,9 @@ async fn a_clerk_starts_a_sign_in_through_a_one_use_path() {
         // Asking without visiting does not spend it; the visit does.
         let (status, _, _) = sign_in_page(&app, "HEAD", &path, None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        let (status, headers, _) = sign_in_page(&app, "GET", &path, None).await;
-        assert_eq!(status, StatusCode::SEE_OTHER);
-        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
-        let start = headers[header::LOCATION].to_str().unwrap().to_owned();
-        assert_ne!(start, path);
+        let again = sent_on(&app, &path).await;
+        assert_ne!(again, path);
+        let start = introduced(&app, &again).await;
         let (status, _, _) = sign_in_page(&app, "GET", &path, None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
 
@@ -1587,4 +1819,103 @@ async fn a_clerk_connects_a_password_store_under_the_accounts_rules() {
 
     let (status, _, _) = call(&bare, "GET", "/stores", Some(&cookie), None).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+/// A gate that holds nothing back; the daemon's own is tested there.
+struct OpenGate;
+
+#[async_trait::async_trait]
+impl crate::portal::SignInGate for OpenGate {
+    async fn begin(
+        &self,
+        _request: &axum::http::request::Parts,
+        _attempt: crate::portal::PortalAttempt<'_>,
+    ) -> std::result::Result<Box<dyn crate::portal::CountedAttempt>, std::time::Duration> {
+        Ok(Box::new(Self))
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::portal::CountedAttempt for OpenGate {
+    async fn settle(self: Box<Self>, _outcome: crate::portal::AttemptOutcome) {}
+}
+
+/// What a caller without a session reads names no database or address,
+/// while what they can act on stays.
+#[test]
+fn faults_before_sign_in_keep_their_detail_to_the_log() {
+    use crate::error::IntegrationError;
+    use bookclerk_library::LibraryError;
+    let answer = |err| {
+        let err = super::PortalError::before_sign_in("test", err);
+        (err.status, err.message)
+    };
+    for err in [
+        IntegrationError::Library(LibraryError::Schema("table secret_rows".into())),
+        IntegrationError::Library(LibraryError::Unavailable("secret_rows deadline".into())),
+        IntegrationError::Library(LibraryError::Other(anyhow::anyhow!("secret_rows"))),
+        IntegrationError::Other(anyhow::anyhow!("secret_rows")),
+    ] {
+        let (status, message) = answer(err);
+        assert!(!message.contains("secret_rows"), "{status} {message}");
+    }
+    for err in [
+        IntegrationError::message(super::CLAIM_REFUSED),
+        IntegrationError::Library(LibraryError::Other(anyhow::anyhow!(super::CLAIM_REFUSED))),
+    ] {
+        assert_eq!(
+            answer(err),
+            (StatusCode::BAD_REQUEST, super::CLAIM_REFUSED.to_string())
+        );
+    }
+}
+
+/// An integration whose system never answers a sign-in.
+struct Silent;
+
+#[async_trait::async_trait]
+impl crate::Integration for Silent {
+    fn id(&self) -> &str {
+        "silent"
+    }
+
+    async fn start(&self, _ctx: crate::IntegrationContext) -> crate::Result<()> {
+        Ok(())
+    }
+
+    async fn deliver_domain_event(
+        &self,
+        _event: bookclerk_plugin_abi::DomainEvent,
+    ) -> crate::Result<bookclerk_plugin_abi::EventResult> {
+        Ok(bookclerk_plugin_abi::EventResult::Ack)
+    }
+
+    async fn health(&self) -> crate::Result<crate::IntegrationHealth> {
+        Err(crate::error::IntegrationError::message("unused"))
+    }
+
+    async fn authenticate_user(
+        &self,
+        _username: &str,
+        _password: &str,
+    ) -> crate::Result<crate::ExternalUser> {
+        std::future::pending().await
+    }
+}
+
+/// No answer is an outage: it does not count as a wrong password.
+#[tokio::test(start_paused = true)]
+async fn an_integration_that_never_answers_a_sign_in_is_an_outage() {
+    let typed = format!("probe-{}", std::process::id());
+    let err = super::authenticate_in_time(&Silent, "dana", &typed)
+        .await
+        .expect_err("no answer");
+    assert!(
+        matches!(err, crate::error::IntegrationError::Unavailable(_)),
+        "{err:?}"
+    );
+    assert_eq!(
+        super::refusal_or_fault(&err),
+        crate::portal::AttemptOutcome::NotChecked
+    );
 }

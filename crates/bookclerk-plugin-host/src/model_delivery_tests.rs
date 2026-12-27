@@ -228,6 +228,7 @@ fn spawn(settings: &serde_json::Value) -> crate::DeploymentSpawn {
         config_revision: 1,
         installed: None,
         grant_revision: String::new(),
+        webhooks: std::collections::BTreeSet::new(),
     }
 }
 
@@ -242,7 +243,7 @@ fn only_a_platform_plugin_has_its_models_installed() {
         ..Default::default()
     };
     let mut plugin = embedder_tree(root.path());
-    let request = spawn(&serde_json::json!({ "model": "harrier-270m-q4" }));
+    let request = spawn(&serde_json::json!({ "model": "another-model" }));
 
     // A development tree is not a platform plugin, whatever it is named.
     assert!(model_want(&plugin, &config, &request).is_none());
@@ -264,11 +265,12 @@ fn only_a_platform_plugin_has_its_models_installed() {
     assert_eq!(want.plugin_instance_id, "pi_1");
     assert_eq!(want.plugin_id, "embedder");
     assert_eq!(want.serves, [AiTask::TextEmbeddings]);
-    assert_eq!(want.chosen.as_deref(), Some("harrier-270m-q4"));
-    assert_eq!(want.model_id(), "harrier-270m-q4");
+    assert_eq!(want.chosen.as_deref(), Some("another-model"));
+    // The package offers no such model, so its default is installed.
+    assert_eq!(want.model_id(), "bekko-a8m");
     assert_eq!(want.offers.default_model(), "bekko-a8m");
     assert!(want.data_dir.starts_with(files.path()));
-    // The default jail ceiling, which both published models fit.
+    // The default jail ceiling, which every published model fits.
     assert_eq!(want.memory_ceiling_bytes, 512 << 20);
     for (_, offer) in want.offers.models() {
         assert!(offer.memory_bytes <= want.memory_ceiling_bytes);
@@ -280,6 +282,108 @@ fn only_a_platform_plugin_has_its_models_installed() {
         (unset.chosen.as_deref(), unset.model_id()),
         (None, "bekko-a8m")
     );
+    std::fs::write(root.path().join("models.json"), b"[]").expect("write");
+    assert!(model_want(&plugin, &config, &request).is_none());
+    std::fs::remove_file(root.path().join("models.json")).expect("remove");
+    assert!(model_want(&plugin, &config, &request).is_none());
+}
+
+/// The transcriber's own package files, as a plugin tree under `root`.
+fn transcriber_tree(root: &Path) -> crate::DiscoveredPlugin {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../bookclerk-plugins/optional/ai-transcriber");
+    for name in ["plugin.toml", "models.json"] {
+        std::fs::copy(source.join(name), root.join(name)).expect("package file");
+    }
+    let text = std::fs::read_to_string(root.join("plugin.toml")).expect("plugin.toml");
+    let manifest = bookclerk_plugin_manifest::parse(&text).expect("manifest");
+    crate::DiscoveredPlugin::for_test(manifest, root.to_path_buf(), root.join("guest"))
+}
+
+#[test]
+fn a_first_party_model_plugin_has_its_models_installed_from_bookclerks_registry_only() {
+    use bookclerk_plugin_catalog::{PackageCoordinate, PluginKey, PluginProvenance};
+
+    let files = tempfile::tempdir().expect("tempdir");
+    let root = tempfile::tempdir().expect("tempdir");
+    let config = bookclerk_config::Config {
+        paths: Some(bookclerk_config::Paths::from_files_dir(
+            files.path().to_path_buf(),
+        )),
+        ..Default::default()
+    };
+    let mut plugin = transcriber_tree(root.path());
+    let request = spawn(&serde_json::json!({}));
+    let published = PluginKey::from_coordinate(
+        &PackageCoordinate::parse("cargo:bookclerk-plugin-ai-transcriber@0.1.0")
+            .expect("coordinate"),
+        "transcriber",
+    )
+    .expect("key");
+
+    // A development tree named `transcriber` is not the published package.
+    plugin.identity.provenance = PluginProvenance::VerifiedStaged;
+    assert!(model_want(&plugin, &config, &request).is_none());
+
+    // The published package, but not verified against a receipt.
+    plugin.identity.plugin_key = published.clone();
+    plugin.identity.artifact.plugin_key = published.clone();
+    for unverified in [
+        PluginProvenance::LocalDevelopment,
+        PluginProvenance::Modified,
+    ] {
+        plugin.identity.provenance = unverified;
+        assert!(
+            model_want(&plugin, &config, &request).is_none(),
+            "{unverified} must not have models installed"
+        );
+    }
+
+    // Verified, however it was installed.
+    for verified in [
+        PluginProvenance::VerifiedStaged,
+        PluginProvenance::Installed,
+    ] {
+        plugin.identity.provenance = verified;
+        let want = model_want(&plugin, &config, &request).expect("a first-party want");
+        assert_eq!(want.plugin_id, "transcriber");
+        assert_eq!(want.serves, [AiTask::SpeechToText]);
+        assert_eq!(want.model_id(), "parakeet-tdt-v3");
+        assert!(want
+            .offers
+            .is_published_under(bookclerk_plugin_catalog::FIRST_PARTY_MODEL_REGISTRY));
+        // The published model needs more than the default jail ceiling:
+        // the operator raises the plugin's memory before it can run.
+        let offer = want.offers.get("parakeet-tdt-v3").expect("offer");
+        assert_eq!(want.memory_ceiling_bytes, 512 << 20);
+        assert!(offer.memory_bytes > want.memory_ceiling_bytes);
+        assert!(offer.memory_bytes <= 4096 << 20, "above the largest grant");
+    }
+
+    // Under another alias the package is not the one the host knows.
+    let alias = PluginKey::from_coordinate(
+        &PackageCoordinate::parse("cargo:bookclerk-plugin-ai-transcriber@0.1.0")
+            .expect("coordinate"),
+        "listener",
+    )
+    .expect("key");
+    let honest = plugin.manifest.id.clone();
+    plugin.manifest.id = "listener".into();
+    plugin.identity.plugin_key = alias.clone();
+    plugin.identity.artifact.plugin_key = alias;
+    assert!(model_want(&plugin, &config, &request).is_none());
+    plugin.manifest.id = honest;
+    plugin.identity.plugin_key = published.clone();
+    plugin.identity.artifact.plugin_key = published;
+    assert!(model_want(&plugin, &config, &request).is_some());
+
+    // A list that names another registry is refused: the host would reach
+    // a host no consent covers.
+    let list = std::fs::read_to_string(root.path().join("models.json")).expect("list");
+    let elsewhere = list.replace("ghcr.io/bookclerk/models", "registry.example/acme/models");
+    assert_ne!(elsewhere, list);
+    std::fs::write(root.path().join("models.json"), elsewhere).expect("write");
+    assert!(model_want(&plugin, &config, &request).is_none());
     std::fs::write(root.path().join("models.json"), b"[]").expect("write");
     assert!(model_want(&plugin, &config, &request).is_none());
     std::fs::remove_file(root.path().join("models.json")).expect("remove");

@@ -97,8 +97,11 @@ pub const PROTECTED_WINDOWS_PATHS: &[&str] = &[
     "Recovery",
 ];
 
-/// Folders under the home folder no plugin may read: keys and keyrings of
-/// other programs.
+/// Files and folders under the home folder no plugin may read: keys,
+/// keyrings and saved sign-ins of other programs, and browser profiles.
+///
+/// `.aws` stays off the list on purpose: the S3 destination asks for it,
+/// and the operator approves it by name.
 pub const PROTECTED_HOME_PATHS: &[&str] = &[
     ".ssh",
     ".gnupg",
@@ -106,6 +109,33 @@ pub const PROTECTED_HOME_PATHS: &[&str] = &[
     ".password-store",
     ".local/share/keyrings",
     "Library/Keychains",
+    ".kube",
+    ".docker/config.json",
+    ".netrc",
+    "_netrc",
+    ".git-credentials",
+    ".config/git/credentials",
+    ".config/gh",
+    ".config/gcloud",
+    "AppData/Roaming/gcloud",
+    ".azure",
+    ".mozilla",
+    ".config/google-chrome",
+    ".config/chromium",
+    ".config/BraveSoftware",
+    ".config/microsoft-edge",
+    "Library/Application Support/Firefox",
+    "Library/Application Support/Google/Chrome",
+    "Library/Application Support/Chromium",
+    "Library/Application Support/BraveSoftware",
+    "Library/Application Support/Microsoft Edge",
+    "Library/Safari",
+    "Library/Cookies",
+    "AppData/Roaming/Mozilla",
+    "AppData/Local/Google/Chrome",
+    "AppData/Local/Chromium",
+    "AppData/Local/BraveSoftware",
+    "AppData/Local/Microsoft/Edge",
 ];
 
 /// Longest path a [`HostPath`] may be written as, in bytes.
@@ -233,9 +263,49 @@ impl HostPath {
             | HostPathRoot::XdgCache
             | HostPathRoot::XdgDocuments
             | HostPathRoot::XdgDownload
-            | HostPathRoot::XdgMusic => false,
+            | HostPathRoot::XdgMusic => {
+                protected_in(self.root).any(|rest| starts_with_parts(&self.parts, rest, false))
+            }
         }
     }
+}
+
+/// The [`PROTECTED_HOME_PATHS`] that `root` also reaches, as paths inside it.
+///
+/// The user may have moved the folder elsewhere (`XDG_CONFIG_HOME`), and the
+/// programs that keep keys there moved with it, so these are protected
+/// wherever the folder is, not only at its usual place in the home folder.
+/// The names of every operating system count, as they do for a `~/` path.
+///
+/// # Arguments
+///
+/// * `root` - The folder a path starts from.
+///
+/// # Returns
+///
+/// The `/`-separated paths, relative to `root`; none for a root that is not
+/// a `xdg-config`, `xdg-data` or `xdg-cache` folder.
+pub fn protected_in(root: HostPathRoot) -> impl Iterator<Item = &'static str> {
+    let usual: &[&str] = match root {
+        HostPathRoot::XdgConfig => &[".config", "Library/Application Support", "AppData/Roaming"],
+        HostPathRoot::XdgData => &[
+            ".local/share",
+            "Library/Application Support",
+            "AppData/Roaming",
+        ],
+        HostPathRoot::XdgCache => &[".cache", "Library/Caches", "AppData/Local"],
+        HostPathRoot::Home
+        | HostPathRoot::UnixRoot
+        | HostPathRoot::Drive(_)
+        | HostPathRoot::XdgDocuments
+        | HostPathRoot::XdgDownload
+        | HostPathRoot::XdgMusic => &[],
+    };
+    PROTECTED_HOME_PATHS.iter().filter_map(|protected| {
+        usual
+            .iter()
+            .find_map(|folder| protected.strip_prefix(folder)?.strip_prefix('/'))
+    })
 }
 
 /// `C:/rest` split into the upper-cased drive letter and `rest`.
@@ -349,6 +419,11 @@ mod tests {
             "~/.ssh/id_ed25519",
             "~/.gnupg",
             "~/Library/Keychains/login.keychain-db",
+            "xdg-config/gh/hosts.yml",
+            "xdg-config/gcloud",
+            "xdg-data/keyrings/login.keyring",
+            "xdg-config/Mozilla/x",
+            "xdg-cache/Google/Chrome/x",
         ] {
             assert!(parse(protected).is_protected(), "{protected}");
         }
@@ -364,6 +439,9 @@ mod tests {
             "~/.aws",
             "~/.sshkeys",
             "xdg-config/rclone",
+            "xdg-config",
+            "xdg-data/gh",
+            "xdg-documents/gh",
         ] {
             assert!(!parse(open).is_protected(), "{open}");
         }

@@ -1,0 +1,1 @@
+4CREATE TABLE IF NOT EXISTS pairs (a INTEGER, b INTEGER, CHECK (max(a, b) > min(1, a)))

@@ -27,8 +27,10 @@ pub mod egress_starttls;
 pub mod ensure;
 pub mod grant;
 pub mod granted;
+pub mod granted_activity;
 pub mod granted_bucket;
 pub mod granted_http;
+pub mod granted_library;
 pub mod granted_metrics;
 pub mod granted_sockets;
 pub mod granted_webhooks;
@@ -44,6 +46,7 @@ pub mod state_sweep;
 #[cfg(unix)]
 pub mod unix_bind;
 pub mod webhook_request;
+pub mod workerd_peer;
 
 pub use bridge_http::generate_bridge_token;
 pub use config::{

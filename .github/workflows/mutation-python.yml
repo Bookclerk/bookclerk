@@ -46,6 +46,10 @@ env:
   MUTMUT_VERSION: "3.8.1"
   SDK: packages/plugin-sdk-python
 
+# These jobs restore main's caches and never save one
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: read
+
 jobs:
   mutants:
     name: Mutants (Python SDK)
@@ -186,6 +190,7 @@ jobs:
           retention-days: 7
 
   issue:
+    cache-mode: none
     needs: mutants
     if: ${{ !cancelled() }}
     permissions:

@@ -53,6 +53,8 @@ const {
   observabilityOutcome,
   packEmbeddingVectors,
   unpackEmbeddingVectors,
+  packSpeechSamples,
+  unpackSpeechSamples,
   PluginError,
   RemoteLibraryEntrypoint,
   StorageEntrypoint,
@@ -772,13 +774,77 @@ class Ai extends AiEntrypoint {
           maxTokens: 512,
           languages: ["en"],
         },
+        {
+          modelId: "ears",
+          task: "speechToText",
+          revision: "r2",
+          languages: ["en"],
+          maxAudioMs: 30000,
+          wordTimes: true,
+        },
       ],
     };
   }
   async run(params) {
     const texts = params.input.textEmbeddings.texts;
+    if (params.model === "ears") {
+      const { audio, language, hints } = params.input.speechToText;
+      const samples = unpackSpeechSamples(audio);
+      calls.heard = { samples: [...samples], language, hints };
+      if (samples.length === 1) return { output: { speechToText: { revision: "r2" } } };
+      return {
+        output: {
+          speechToText: {
+            text: "It was",
+            words: [
+              { text: "It", startMs: 0, endMs: 80 },
+              { text: "was", startMs: 80, endMs: 160 },
+            ],
+            language: "en",
+            revision: "r2",
+            confidence: 93,
+          },
+        },
+      };
+    }
     if (params.model !== "tiny") throw new PluginError("not_found", "no such model");
     if (texts[0].text === "call") {
+      // `env.ACTIVITY` and `env.PATRONS` go through the adapter's grant.
+      if (this.env.ACTIVITY) {
+        const { ACTIVITY, PATRONS } = this.env;
+        const book = { asin: "B0X" };
+        calls.activity = {
+          parts: Object.keys(ACTIVITY),
+          added: await ACTIVITY.wishlist.add({ patronId: "7", book, title: "T" }),
+          removed: await ACTIVITY.wishlist.remove({ patronId: "7", book }).catch((e) => e.code),
+          followed: await ACTIVITY.follows?.add({ patronId: "7", kind: "series", id: "s" }),
+          statuses: await ACTIVITY.progress.listStatuses({ limit: 5 }),
+          patrons: await PATRONS.list(),
+          link: await PATRONS.linkUrl({ externalId: "9", label: "@riley" }),
+          linked: [await PATRONS.linked("known"), await PATRONS.linked("other")],
+          unlinked: await PATRONS.unlink("9"),
+        };
+      }
+      // So do `env.LIBRARY` and `env.DISCOVER`.
+      if (this.env.LIBRARY) {
+        const { LIBRARY, DISCOVER } = this.env;
+        const book = { asin: "B0X" };
+        calls.library = {
+          parts: [Object.keys(LIBRARY), Object.keys(DISCOVER)],
+          walked: await LIBRARY.books.search(),
+          book: await LIBRARY.books.get({ book }),
+          names: await LIBRARY.books.names({ kind: "series", limit: 5 }),
+          downloads: await LIBRARY.downloads.list(),
+          failed: await LIBRARY.downloads.list({ state: "failed" }),
+          asked: await LIBRARY.downloads.request({ book, forPatron: "7" }),
+          prints: await LIBRARY.fingerprints.list(),
+          print: await LIBRARY.fingerprints.get({ digest: "ab" }),
+          printEnd: await LIBRARY.fingerprints.get({ digest: "ab", offset: 9 }),
+          stores: await DISCOVER.search({ query: "wolf" }),
+          shelves: await DISCOVER.shelves.list("7"),
+          shelf: await DISCOVER.shelves.get({ patronId: "7", shelfId: "new" }),
+        };
+      }
       // `env.AI` round-trips through the adapter's ai grant.
       calls.aiRun = await this.env.AI.run("@library/text-embeddings", {
         text: "a query",
@@ -789,6 +855,21 @@ class Ai extends AiEntrypoint {
       );
       calls.aiUnnamed = await this.env.AI.run("", { text: "a" }).catch((err) => err.code);
       calls.aiNoText = await this.env.AI.run("@embedder/tiny", {}).catch((err) => err.code);
+      calls.aiHeard = await this.env.AI.run("@library/speech-to-text", {
+        audio: new Int16Array([1, -2, 300]),
+        language: "en",
+        hints: ["Winston Smith"],
+      });
+      calls.aiHeardBytes = await this.env.AI.run("@ears/ears", {
+        audio: new Uint8Array([1, 0]),
+      });
+      calls.aiNoAudio = await this.env.AI.run("@ears/ears", { audio: [1, 2] }).catch(
+        (err) => err.code,
+      );
+      calls.aiBadHints = await this.env.AI.run("@ears/ears", {
+        audio: new Int16Array(1),
+        hints: [7],
+      }).catch((err) => err.code);
     }
     if (texts[0].text === "no bytes") return { output: { textEmbeddings: { dimensions: 2 } } };
     return {
@@ -1073,6 +1154,56 @@ const granted = {
       body: init.body,
     });
     if (u.pathname === "/progress") return new Response(null, { status: 200 });
+    if (u.pathname.startsWith("/library/") || u.pathname.startsWith("/discover/")) {
+      (this.library ??= []).push({
+        path: u.pathname,
+        auth: init.headers?.Authorization,
+        body: JSON.parse(init.body),
+      });
+      const books = { books: [{ title: u.pathname }] };
+      return Response.json(
+        {
+          "/library/search": books,
+          "/library/get": { workId: "w1" },
+          "/library/names": { names: [] },
+          "/library/downloads": { downloads: [] },
+          "/library/request": { outcome: "queued" },
+          "/library/fingerprints": { copies: [{ editionId: "e1" }] },
+          // Bytes travel as base64, and no bytes may be left out.
+          "/library/fingerprint":
+            JSON.parse(init.body).offset === 0 ? { bytes: "AQD/", size: 9 } : { size: 9 },
+          "/discover/search": books,
+          "/discover/shelves": { shelves: [{ shelfId: "new", title: "New", books: 3 }] },
+          "/discover/shelf": books,
+        }[u.pathname],
+      );
+    }
+    if (u.pathname.startsWith("/activity/") || u.pathname.startsWith("/patrons/")) {
+      const body = JSON.parse(init.body);
+      (this.activity ??= []).push({
+        path: u.pathname,
+        auth: init.headers?.Authorization,
+        body,
+      });
+      if (body.change?.kind === "removeWish") {
+        return Response.json(
+          { error: { code: "forbidden", message: "not approved" } },
+          { status: 403 },
+        );
+      }
+      return Response.json(
+        {
+          "/activity/list": {
+            entries: [{ kind: "readingStatus", value: { workId: "w1", status: "reading" } }],
+          },
+          "/activity/change": { outcome: "saved" },
+          "/patrons/list": { patrons: [{ patronId: "7", name: "Riley" }] },
+          "/patrons/link": { url: "https://l/#t", expiresAtUnixMs: 1 },
+          "/patrons/linked": { patronId: body.externalId === "known" ? "7" : null },
+          "/patrons/unlink": {},
+        }[u.pathname],
+      );
+    }
     if (u.pathname === "/ai/run") {
       const body = JSON.parse(init.body);
       (this.aiRuns ??= []).push({ auth: init.headers?.Authorization, body });
@@ -1081,6 +1212,23 @@ const granted = {
           { error: { code: "not_found", message: "no deployed plugin serves it" } },
           { status: 404 },
         );
+      }
+      if (body.input.speechToText) {
+        const bare = body.model === "@ears/ears";
+        return Response.json({
+          model: "@ears/ears",
+          output: {
+            speechToText: bare
+              ? { text: "", words: [], revision: "r2" }
+              : {
+                  text: "It was",
+                  words: [{ text: "It", startMs: 0, endMs: 80 }, {}],
+                  language: "en",
+                  revision: "r2",
+                  confidence: 93,
+                },
+          },
+        });
       }
       const vectors = Buffer.from(packEmbeddingVectors([[0.5, -1]])).toString("base64");
       return Response.json({
@@ -3110,8 +3258,56 @@ const jobParams = (commandType) => ({
       dimensions: 2,
       maxTokens: 512,
       languages: ["en"],
+      wordTimes: false,
+    },
+    {
+      modelId: "ears",
+      task: "speechToText",
+      revision: "r2",
+      languages: ["en"],
+      maxAudioMs: 30000,
+      wordTimes: true,
     },
   ]);
+
+  // A speech-to-text run: the audio arrives as bytes, the words go back.
+  const hear = async (samples) =>
+    decodeReply(
+      await invoke("AiModels", "run", W.AiModelsRunParamsCodec, {
+        params: {
+          model: "ears",
+          input: {
+            speechToText: {
+              audio: packSpeechSamples(samples),
+              language: "en",
+              hints: ["Winston Smith"],
+            },
+          },
+        },
+      }),
+      W.AiModelsRunResultsCodec,
+    );
+  const heard = await hear([1, -2, 300]);
+  assert.equal(heard.kind, "ok");
+  assert.deepEqual(calls.heard, {
+    samples: [1, -2, 300],
+    language: "en",
+    hints: ["Winston Smith"],
+  });
+  assert.deepEqual(heard.value.output.speechToText, {
+    text: "It was",
+    words: [
+      { text: "It", startMs: 0, endMs: 80 },
+      { text: "was", startMs: 80, endMs: 160 },
+    ],
+    language: "en",
+    revision: "r2",
+    confidence: 93,
+  });
+  assert.equal(heard.value.output.textEmbeddings.vectors.length, 0, "no vectors beside the text");
+  const noText = await hear([5]);
+  assert.equal(noText.kind, "err", "an answer without text is the plugin's bug");
+  assert.equal(noText.value.code, "internal");
 
   const run = async (model, texts, ctx = contextJson) =>
     decodeReply(
@@ -3159,15 +3355,141 @@ const jobParams = (commandType) => ({
   assert.equal(calls.aiRefused, "not_found", "host refusals reach the author typed");
   assert.equal(calls.aiUnnamed, "invalid_params", "a run without a model never leaves");
   assert.equal(calls.aiNoText, "invalid_params", "a run without text never leaves");
-  assert.equal(granted.aiRuns.length, 2);
+  assert.deepEqual(calls.aiHeard, {
+    text: "It was",
+    words: [
+      { text: "It", startMs: 0, endMs: 80 },
+      { text: "", startMs: 0, endMs: 0 },
+    ],
+    model: "@ears/ears",
+    revision: "r2",
+    language: "en",
+    confidence: 93,
+  });
+  assert.deepEqual(calls.aiHeardBytes, {
+    text: "",
+    words: [],
+    model: "@ears/ears",
+    revision: "r2",
+  });
+  assert.equal(calls.aiNoAudio, "invalid_params", "a run without sample bytes never leaves");
+  assert.equal(calls.aiBadHints, "invalid_params", "hints that are not strings never leave");
+  assert.equal(granted.aiRuns.length, 4);
+  assert.deepEqual(granted.aiRuns[2].body, {
+    model: "@library/speech-to-text",
+    input: {
+      speechToText: {
+        audio: Buffer.from(packSpeechSamples([1, -2, 300])).toString("base64"),
+        hints: ["Winston Smith"],
+        language: "en",
+      },
+    },
+  });
+  assert.deepEqual(granted.aiRuns[3].body, {
+    model: "@ears/ears",
+    input: { speechToText: { audio: "AQA=", hints: [] } },
+  });
   assert.ok(granted.aiRuns.every((r) => r.auth === "Bearer atok"));
   assert.deepEqual(granted.aiRuns[0].body, {
     model: "@library/text-embeddings",
     input: { textEmbeddings: { texts: [{ text: "a query", role: "query" }] } },
   });
 
+  // The bindings token becomes `env.ACTIVITY` and `env.PATRONS`, with the
+  // parts the approved scopes name.
+  assert.equal(calls.activity, undefined, "no token, no binding");
+  const activityCtx = JSON.stringify({
+    ...JSON.parse(aiCtx),
+    bindingsToken: "bindtok",
+    scopes: ["activity.wishlist:write", "activity.progress:read", "patrons:read", "patrons:write"],
+  });
+  assert.equal((await run("tiny", ["call"], activityCtx)).kind, "ok");
+  assert.deepEqual(calls.activity, {
+    parts: ["wishlist", "progress"],
+    added: "saved",
+    removed: "forbidden",
+    followed: undefined,
+    statuses: { entries: [{ workId: "w1", status: "reading" }] },
+    patrons: { patrons: [{ patronId: "7", name: "Riley" }] },
+    link: { url: "https://l/#t", expiresAtUnixMs: 1 },
+    linked: ["7", undefined],
+    unlinked: undefined,
+  });
+  assert.ok(granted.activity.every((r) => r.auth === "Bearer bindtok"));
+  const book = { asin: "B0X" };
+  assert.deepEqual(
+    granted.activity.map((r) => [r.path, r.body]),
+    [
+      [
+        "/activity/change",
+        { patronId: "7", change: { kind: "addWish", value: { book, title: "T" } } },
+      ],
+      ["/activity/change", { patronId: "7", change: { kind: "removeWish", value: book } }],
+      ["/activity/list", { limit: 5, kind: "readingStatus" }],
+      ["/patrons/list", {}],
+      ["/patrons/link", { externalId: "9", label: "@riley" }],
+      ["/patrons/linked", { externalId: "known" }],
+      ["/patrons/linked", { externalId: "other" }],
+      ["/patrons/unlink", { externalId: "9" }],
+    ],
+  );
+
+  // The same token becomes `env.LIBRARY` and `env.DISCOVER`.
+  assert.equal(calls.library, undefined, "no scope of theirs, no binding");
+  const libraryCtx = JSON.stringify({
+    ...JSON.parse(aiCtx),
+    bindingsToken: "bindtok",
+    scopes: [
+      "library.books:read",
+      "library.downloads:write",
+      "library.fingerprints:read",
+      "discover.search:read",
+      "discover.shelves:read",
+    ],
+  });
+  assert.equal((await run("tiny", ["call"], libraryCtx)).kind, "ok");
+  assert.deepEqual(calls.library, {
+    parts: [
+      ["books", "downloads", "fingerprints"],
+      ["search", "shelves"],
+    ],
+    walked: { books: [{ title: "/library/search" }] },
+    book: { workId: "w1" },
+    names: { names: [] },
+    downloads: { downloads: [] },
+    failed: { downloads: [] },
+    asked: "queued",
+    prints: { copies: [{ editionId: "e1" }] },
+    print: { bytes: Uint8Array.of(1, 0, 255), size: 9 },
+    printEnd: { bytes: new Uint8Array(), size: 9 },
+    stores: { books: [{ title: "/discover/search" }] },
+    shelves: [{ shelfId: "new", title: "New", books: 3 }],
+    shelf: { books: [{ title: "/discover/shelf" }] },
+  });
+  assert.ok(granted.library.every((r) => r.auth === "Bearer bindtok"));
+  assert.deepEqual(
+    granted.library.map((r) => [r.path, r.body]),
+    [
+      ["/library/search", {}],
+      ["/library/get", { book }],
+      ["/library/names", { kind: "series", limit: 5 }],
+      ["/library/downloads", { state: "all" }],
+      ["/library/downloads", { state: "failed" }],
+      ["/library/request", { book, forPatron: "7" }],
+      ["/library/fingerprints", {}],
+      ["/library/fingerprint", { digest: "ab", offset: 0 }],
+      ["/library/fingerprint", { digest: "ab", offset: 9 }],
+      ["/discover/search", { query: "wolf" }],
+      ["/discover/shelves", { patronId: "7" }],
+      ["/discover/shelf", { patronId: "7", shelfId: "new" }],
+    ],
+  );
+
   assert.throws(() => packEmbeddingVectors([[1, 2], [3]]), /differ in length/);
   assert.throws(() => unpackEmbeddingVectors(new Uint8Array(6), 2), /whole vectors/);
+  assert.deepEqual([...packSpeechSamples([1, -2])], [1, 0, 254, 255]);
+  assert.deepEqual([...unpackSpeechSamples(new Uint8Array([1, 0, 254, 255]))], [1, -2]);
+  assert.throws(() => unpackSpeechSamples(new Uint8Array(3)), /whole samples/);
 }
 
 // --- Provisioning ---------------------------------------------------------

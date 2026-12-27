@@ -51,6 +51,24 @@ fn an_unset_table_shows_its_default_rows_with_column_defaults() {
 }
 
 #[test]
+// The test's own literal value.
+#[allow(clippy::expect_used)]
+fn a_secret_the_library_makes_has_no_field() {
+    let mut view = view();
+    let secret = |key: &str, generated: bool| -> SettingSpec {
+        serde_json::from_value(serde_json::json!({
+            "key": key, "type": "secret", "generated": generated
+        }))
+        .expect("spec")
+    };
+    view.schema = vec![secret("api_key", false), secret("signing_key", true)];
+    let group = super::instance_settings_group(&view, None, "node-1", &[]);
+    let keys: Vec<&str> = group.settings.iter().map(|o| o.key.as_str()).collect();
+    assert!(keys.contains(&"api_key"), "{keys:?}");
+    assert!(!keys.contains(&"signing_key"), "{keys:?}");
+}
+
+#[test]
 // The test's own literal values.
 #[allow(clippy::expect_used)]
 fn an_account_setting_offers_the_plugins_active_accounts() {
@@ -132,8 +150,8 @@ fn model_status_carries_cost_fit_and_state() {
             "registry": "ghcr.io/bookclerk/models",
             "default": "bekko-a8m",
             "models": {
-                "bekko-a8m": offer("Bekko (fast)", 140_609_206, 220 << 20),
-                "harrier-270m-q4": offer("Harrier (most accurate)", 217_276_472, 380 << 20),
+                "bekko-a8m": offer("Bekko", 140_609_206, 220 << 20),
+                "bekko-large": offer("Bekko (large)", 217_276_472, 380 << 20),
             },
         }))
         .expect("json"),
@@ -158,7 +176,7 @@ fn model_status_carries_cost_fit_and_state() {
                     total_bytes: 140_609_206,
                 },
             ),
-            status("harrier-270m-q4", ModelState::NotInstalled),
+            status("bekko-large", ModelState::NotInstalled),
         ],
     });
     let json = serde_json::to_value(&view).expect("json");
@@ -167,16 +185,16 @@ fn model_status_carries_cost_fit_and_state() {
     assert_eq!(json["memory_ceiling_bytes"], 256 << 20);
     let bekko = &json["models"][0];
     assert_eq!(bekko["id"], "bekko-a8m");
-    assert_eq!(bekko["label"], "Bekko (fast)");
+    assert_eq!(bekko["label"], "Bekko");
     assert_eq!(bekko["download_bytes"], 140_609_206);
     assert_eq!(bekko["fits"], true);
     assert_eq!(bekko["state"], "downloading");
     assert_eq!(bekko["received_bytes"], 1024);
     assert!(bekko.get("detail").is_none());
-    let harrier = &json["models"][1];
-    assert_eq!(harrier["fits"], false);
-    assert_eq!(harrier["state"], "not_installed");
-    assert!(harrier.get("received_bytes").is_none());
+    let large = &json["models"][1];
+    assert_eq!(large["fits"], false);
+    assert_eq!(large["state"], "not_installed");
+    assert!(large.get("received_bytes").is_none());
 
     let state_of = |state: ModelState| {
         let view = super::PluginModelsView::from(PluginModels {

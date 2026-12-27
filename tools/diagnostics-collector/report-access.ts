@@ -310,7 +310,10 @@ export async function markDeleted(db: D1Database, reportId: string, now: number)
       .prepare("UPDATE report_access SET deleted_at = ? WHERE report_id = ? AND deleted_at IS NULL")
       .bind(now, reportId),
     db
-      .prepare("UPDATE reports SET deleted_at = ? WHERE report_id = ? AND deleted_at IS NULL")
+      // The counted groups of what it logged go with it; its name stays.
+      .prepare(
+        "UPDATE reports SET deleted_at = ?, tripped = NULL WHERE report_id = ? AND deleted_at IS NULL",
+      )
       .bind(now, reportId),
   ]);
 }

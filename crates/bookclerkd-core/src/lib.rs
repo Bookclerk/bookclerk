@@ -31,6 +31,7 @@
     clippy::expect_used
 )]
 
+pub mod account_throttle;
 pub mod api;
 pub mod auth;
 pub mod avatars;
@@ -64,6 +65,7 @@ pub mod origin;
 pub mod patron_scopes;
 pub mod patron_sharing;
 pub mod personal_sync;
+pub mod plugin_names;
 pub mod registry;
 pub mod remote_bindings;
 pub mod request_queue_job;

@@ -22,7 +22,7 @@ use bookclerk_config::{
 };
 use bookclerk_library::{
     build_sealed_record, hash_token, secret_account_type, secret_kind, EncryptedSecretRecord,
-    LibraryError, SecretStore, UserRecord, UserRole, UserStatus,
+    LibraryError, OidcRpState, SecretStore, UserRecord, UserRole, UserStatus,
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use rand::Rng;
@@ -39,6 +39,7 @@ use crate::auth::{
 use crate::oidc_verify::{
     apple_client_secret_jwt, github_verified_email, json_subject, verify_id_token, UpstreamProfile,
 };
+use bookclerkd_core::account_throttle::SignInAccount;
 use openidconnect::core::{CoreJwsSigningAlgorithm, CoreProviderMetadata};
 
 /// Maximum OIDC providers an operator may configure (enforced while deserializing).
@@ -223,7 +224,9 @@ pub struct OidcConfigResponse {
     /// Absolute revocation endpoint (`/oidc/revoke`) for Bookclerk-as-IdP.
     #[schema(example = "https://books.example.com/oidc/revoke")]
     revocation_endpoint: String,
-    /// Absolute `/api/auth/oidc/callback` derived from the effective issuer origin.
+    /// Absolute `/api/auth/oidc/callback` a sign-in started from this address
+    /// returns to: on the issuer origin, or on the loopback address the
+    /// browser is on.
     #[schema(example = "https://books.example.com/api/auth/oidc/callback")]
     callback_url: String,
     /// Configured IdPs with presence flags instead of secret material.
@@ -420,7 +423,7 @@ pub fn oidc_config_error(status: StatusCode, message: impl Into<String>) -> Resp
         .into_response()
 }
 
-/// Builds `{origin}/api/auth/oidc/callback` from an effective issuer origin.
+/// Builds `{origin}/api/auth/oidc/callback` from the origin a sign-in returns to.
 #[doc(hidden)]
 pub fn oidc_callback_url(origin: &str) -> String {
     format!("{origin}/api/auth/oidc/callback")
@@ -464,9 +467,8 @@ pub fn parse_public_origin_input(raw: &str) -> Result<Option<String>, String> {
 /// True when the provider's `BOOKCLERK_OIDC_*` env var is a non-empty secret.
 #[doc(hidden)]
 pub fn env_has_client_secret(provider_id: &str) -> bool {
-    std::env::var(oidc_client_secret_env_key(provider_id))
-        .map(|v| !v.trim().is_empty())
-        .unwrap_or(false)
+    bookclerk_config::secret_var(&oidc_client_secret_env_key(provider_id))
+        .is_some_and(|v| !v.trim().is_empty())
 }
 
 /// True when config.toml still embeds a non-empty client secret (legacy).
@@ -586,9 +588,8 @@ pub fn apple_key_secret_name(provider_id: &str) -> String {
 /// True when the provider's Apple PEM env var is non-empty.
 #[doc(hidden)]
 pub fn env_has_apple_private_key(provider_id: &str) -> bool {
-    std::env::var(oidc_apple_private_key_env_key(provider_id))
-        .map(|v| !v.trim().is_empty())
-        .unwrap_or(false)
+    bookclerk_config::secret_var(&oidc_apple_private_key_env_key(provider_id))
+        .is_some_and(|v| !v.trim().is_empty())
 }
 
 /// True when config.toml still embeds a non-empty Apple PEM (legacy).
@@ -698,7 +699,10 @@ pub async fn load_oidc_secret_row(
         .map_err(|e| format!("could not load secret snapshot: {e}"))
 }
 
-/// Copies a sealed OIDC row to the next generation name without unsealing plaintext.
+/// Seals a stored OIDC secret again under its next generation name.
+///
+/// A sealed value opens only under the name it was sealed for, so the old
+/// ciphertext can't be copied. An unreadable one stops the save.
 ///
 /// # Errors
 ///
@@ -712,11 +716,22 @@ pub async fn copy_oidc_secret_row(
     if from_name == to_name {
         return Ok(());
     }
-    let Some(mut row) = load_oidc_secret_row(state, from_name).await? else {
+    let Some(row) = load_oidc_secret_row(state, from_name).await? else {
         return Ok(());
     };
-    row.id = None;
-    row.name = to_name.to_string();
+    let plaintext = zeroize::Zeroizing::new(
+        bookclerk_library::unseal_secret(&row)
+            .map_err(|e| format!("could not copy secret: {e}"))?,
+    );
+    let row = build_sealed_record(
+        &plaintext,
+        secret_kind::OIDC_CLIENT,
+        "oidc",
+        secret_account_type::OPERATOR,
+        "operator",
+        to_name,
+    )
+    .map_err(|e| format!("could not seal secret: {e}"))?;
     let library = state.library_snapshot().await;
     SecretStore::new(library.db())
         .upsert(&row)
@@ -841,6 +856,7 @@ pub async fn get_oidc_config(
     let configured = cfg.auth.oidc.providers.clone();
     let detected_origin = crate::origin::detected_origin(&headers, &cfg.daemon.listen);
     let issuer_url = crate::origin::effective_origin_from_config(&cfg, Some(&headers));
+    let return_origin = crate::origin::sign_in_return_origin(&cfg, Some(&headers));
     drop(cfg);
     let mut providers = Vec::with_capacity(configured.len());
     for provider in &configured {
@@ -880,7 +896,7 @@ pub async fn get_oidc_config(
         token_endpoint: format!("{issuer_url}/oidc/token"),
         userinfo_endpoint: format!("{issuer_url}/oidc/userinfo"),
         revocation_endpoint: format!("{issuer_url}/oidc/revoke"),
-        callback_url: oidc_callback_url(&issuer_url),
+        callback_url: oidc_callback_url(&return_origin),
         providers,
     })
 }
@@ -1209,10 +1225,8 @@ pub async fn login_start(
         return Ok(too_many_requests(retry_after));
     }
     match start_authorize(&state, Some(&headers), q.provider.as_deref(), "login", None).await {
-        Ok(res) => {
-            auth.clear_login_failures(&client_key).await;
-            Ok(res)
-        }
+        // Starting a sign-in proves nothing, so the client's failures stay.
+        Ok(res) => Ok(res),
         Err(StatusCode::INTERNAL_SERVER_ERROR) => {
             if let Some(retry_after) = auth.record_login_failure(&client_key).await {
                 return Ok(too_many_requests(retry_after));
@@ -1226,13 +1240,15 @@ pub async fn login_start(
     }
 }
 
-/// Starts an Owner re-auth elevate flow against a linked IdP (`prompt=login`).
+/// Starts an Owner re-auth elevate flow against a linked IdP (`prompt=login`, `max_age=0`).
+/// The callback elevates only when the ID token's `auth_time` shows a sign-in made for this request, give or take a minute.
 #[utoipa::path(
     get,
     path = "/api/auth/oidc/elevate",
     params(ProviderQuery),
     security(("portalSession" = [])),
     responses(
+        (status = 303, description = "The provider cannot say when a person signed in (GitHub, Discord): redirects to `/settings?sso_error=reauth`."),
         (status = 307, description = "Redirects to the identity provider for re-authentication, with the transaction cookie set."),
         (status = 400, description = "No provider was named and the Owner has no linked OIDC identity. Browsers get an HTML page; a request that asks for JSON (`Accept` or `Content-Type`) gets the standard error body.", content(
             (crate::http_error::ErrorJson = "application/json"),
@@ -1302,23 +1318,36 @@ pub async fn elevate_start(
         return Err(StatusCode::FORBIDDEN.into());
     }
     let user = user.ok_or(StatusCode::FORBIDDEN)?;
-    let provider_id = match q
+    let named = q
         .provider
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(id) => id.to_string(),
-        None => {
-            let linked = library
-                .list_portal_identities_for_user(user.id)
-                .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-            linked
-                .into_iter()
-                .find_map(|p| p.provider.strip_prefix("oidc:").map(str::to_string))
-                .ok_or(StatusCode::BAD_REQUEST)?
-        }
+        .filter(|s| !s.is_empty());
+    let candidates: Vec<String> = match named {
+        Some(id) => vec![id.to_string()],
+        None => library
+            .list_portal_identities_for_user(user.id)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .into_iter()
+            .filter_map(|p| p.provider.strip_prefix("oidc:").map(str::to_string))
+            .collect(),
+    };
+    if candidates.is_empty() {
+        return Err(StatusCode::BAD_REQUEST.into());
+    }
+    let provider_id = {
+        let cfg = state.config.read().await;
+        // A provider that is not configured is `start_authorize`'s to refuse.
+        candidates.into_iter().find(|id| {
+            cfg.auth
+                .oidc
+                .provider(id)
+                .is_none_or(bookclerk_config::OidcProviderConfig::can_step_up)
+        })
+    };
+    let Some(provider_id) = provider_id else {
+        return Ok(sso_error_redirect(STEP_UP_NOT_FRESH));
     };
     Ok(start_authorize(
         &state,
@@ -1329,6 +1358,13 @@ pub async fn elevate_start(
     )
     .await?)
 }
+
+/// How long a sign-in at the provider may take, start to callback.
+const RP_STATE_TTL: ChronoDuration = ChronoDuration::minutes(10);
+
+/// Where an elevation goes when the provider did not show that the Owner
+/// just signed in there. Settings then offers the password or a passkey.
+const STEP_UP_NOT_FRESH: &str = "/settings?sso_error=reauth";
 
 /// Persists hashed RP state and redirects to the IdP authorize URL with PKCE.
 ///
@@ -1357,7 +1393,7 @@ pub async fn start_authorize(
         .provider(id)
         .cloned()
         .ok_or(StatusCode::NOT_FOUND)?;
-    let origin = crate::origin::effective_origin_from_config(&cfg, headers);
+    let origin = crate::origin::sign_in_return_origin(&cfg, headers);
     let tx_flags = oidc_transaction_cookie_flags(cfg.integrations.effective_public_origin());
     drop(cfg);
     let endpoints = resolve_endpoints(&provider)
@@ -1376,7 +1412,7 @@ pub async fn start_authorize(
             &nonce,
             purpose,
             user_id,
-            Utc::now() + ChronoDuration::minutes(10),
+            Utc::now() + RP_STATE_TTL,
         )
         .await
         .map_err(|err| {
@@ -1386,7 +1422,7 @@ pub async fn start_authorize(
                 StatusCode::INTERNAL_SERVER_ERROR
             }
         })?;
-    let redirect_uri = format!("{origin}/api/auth/oidc/callback");
+    let redirect_uri = oidc_callback_url(&origin);
     let mut url = format!(
         "{}?response_type=code&client_id={}&redirect_uri={}&state={}&scope={}&code_challenge={}&code_challenge_method=S256",
         endpoints.authorize,
@@ -1401,7 +1437,14 @@ pub async fn start_authorize(
         url.push_str(&urlencoding(&nonce));
     }
     if purpose == "elevate" {
-        url.push_str("&prompt=login");
+        url.push_str("&prompt=login&max_age=0");
+        if provider.social_preset() == Some("google") {
+            // Google leaves `auth_time` out unless it is asked for by name.
+            url.push_str("&claims=");
+            url.push_str(&urlencoding(
+                r#"{"id_token":{"auth_time":{"essential":true}}}"#,
+            ));
+        }
     }
     if provider.social_preset() == Some("apple") {
         url.push_str("&response_mode=form_post");
@@ -1441,7 +1484,7 @@ pub struct CallbackParams {
     path = "/api/auth/oidc/callback",
     params(CallbackParams),
     responses(
-        (status = 303, description = "Redirects into the app: to `/` signed in, to `/settings` after an elevation, or with `sso_error` naming why sign-in did not finish (`denied`, `csrf`, `expired`, `nonce`, `sub`, `disabled`, `no_role`, `conflict`, `mismatch`)."),
+        (status = 303, description = "Redirects into the app: to `/` signed in, to `/settings` after an elevation, or with `sso_error` naming why sign-in did not finish (`denied`, `csrf`, `expired`, `nonce`, `sub`, `disabled`, `no_role`, `conflict`, `mismatch`, `reauth`)."),
         (status = 400, description = "The code or the state is missing, or an elevation has no user. Browsers get an HTML page; a request that asks for JSON (`Accept` or `Content-Type`) gets the standard error body.", content(
             (crate::http_error::ErrorJson = "application/json"),
             (String = "text/html"),
@@ -1468,10 +1511,11 @@ pub struct CallbackParams {
 #[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn callback_get(
     State(state): State<Arc<AppState>>,
+    ClientIp(client): ClientIp,
     headers: HeaderMap,
     Query(q): Query<CallbackParams>,
 ) -> Result<Response, StatusCode> {
-    finish_callback(&state, &headers, q).await
+    finish_callback(&state, &client, &headers, q).await
 }
 
 /// POST callback (Apple `form_post`); finishes the code exchange.
@@ -1480,7 +1524,7 @@ pub async fn callback_get(
     path = "/api/auth/oidc/callback",
     request_body(content = CallbackParams, content_type = "application/x-www-form-urlencoded"),
     responses(
-        (status = 303, description = "Redirects into the app: to `/` signed in, to `/settings` after an elevation, or with `sso_error` naming why sign-in did not finish (`denied`, `csrf`, `expired`, `nonce`, `sub`, `disabled`, `no_role`, `conflict`, `mismatch`)."),
+        (status = 303, description = "Redirects into the app: to `/` signed in, to `/settings` after an elevation, or with `sso_error` naming why sign-in did not finish (`denied`, `csrf`, `expired`, `nonce`, `sub`, `disabled`, `no_role`, `conflict`, `mismatch`, `reauth`)."),
         (status = 400, description = "The code or the state is missing, or an elevation has no user. Browsers get an HTML page; a request that asks for JSON (`Accept` or `Content-Type`) gets the standard error body.", content(
             (crate::http_error::ErrorJson = "application/json"),
             (String = "text/html"),
@@ -1507,13 +1551,22 @@ pub async fn callback_get(
 #[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn callback_post(
     State(state): State<Arc<AppState>>,
+    ClientIp(client): ClientIp,
     headers: HeaderMap,
     Form(form): Form<CallbackParams>,
 ) -> Result<Response, StatusCode> {
-    finish_callback(&state, &headers, form).await
+    finish_callback(&state, &client, &headers, form).await
 }
 
 /// Consumes one-time RP state, verifies tokens, then provisions or elevates.
+///
+/// # Arguments
+///
+/// * `state` - Daemon state.
+/// * `client` - The client's throttle key; a completed sign-in makes it
+///   known to the account.
+/// * `headers` - Request headers.
+/// * `q` - What the provider sent back.
 ///
 /// # Errors
 ///
@@ -1521,6 +1574,7 @@ pub async fn callback_post(
 #[doc(hidden)]
 pub async fn finish_callback(
     state: &AppState,
+    client: &str,
     headers: &HeaderMap,
     q: CallbackParams,
 ) -> Result<Response, StatusCode> {
@@ -1544,7 +1598,14 @@ pub async fn finish_callback(
         return Ok(sso_error_redirect("/?sso_error=csrf"));
     }
     let library = state.library_snapshot().await;
-    let Some((provider_id, verifier, nonce, purpose, elevate_user_id)) = library
+    let Some(OidcRpState {
+        provider_id,
+        pkce_verifier: verifier,
+        nonce,
+        purpose,
+        user_id: elevate_user_id,
+        created_at: started_at,
+    }) = library
         .take_oidc_rp_state(
             &hash_token(state_raw),
             &bookclerk_library::ConsumeCallId::new(),
@@ -1558,14 +1619,14 @@ pub async fn finish_callback(
     let Some(provider) = cfg.auth.oidc.provider(&provider_id).cloned() else {
         return Err(StatusCode::NOT_FOUND);
     };
-    let origin = crate::origin::effective_origin_from_config(&cfg, Some(headers));
+    let origin = crate::origin::sign_in_return_origin(&cfg, Some(headers));
     let global_domains = cfg.auth.oidc.allowed_email_domains.clone();
     drop(cfg);
     let endpoints = resolve_endpoints(&provider)
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
     let secret = client_secret(state, &provider).await;
-    let redirect_uri = format!("{origin}/api/auth/oidc/callback");
+    let redirect_uri = oidc_callback_url(&origin);
     let token_json = exchange_code(
         &endpoints.token,
         &provider.client_id,
@@ -1665,6 +1726,28 @@ pub async fn finish_callback(
         if user.role != UserRole::Owner {
             return Err(StatusCode::FORBIDDEN);
         }
+        let fresh = chrono::DateTime::parse_from_rfc3339(&started_at).is_ok_and(|started_at| {
+            bookclerk_library::signed_in_since(
+                verified_claims.as_ref(),
+                started_at.to_utc(),
+                Utc::now(),
+            )
+        });
+        if !fresh {
+            tracing::warn!(
+                user_id = user.id,
+                provider = provider.id.trim(),
+                "operator access refused: the provider did not confirm a fresh sign-in"
+            );
+            let _ = library
+                .insert_security_audit_event(
+                    &format!("user:{}", user.id),
+                    "elevate_failed",
+                    Some(r#"{"reason":"stale_provider_sign_in"}"#),
+                )
+                .await;
+            return Ok(sso_error_redirect(STEP_UP_NOT_FRESH));
+        }
         let res = issue_elevation(state, &library, user.id, headers).await?;
         if res.status() == StatusCode::OK {
             if let Some(cookie) = res.headers().get(header::SET_COOKIE).cloned() {
@@ -1701,6 +1784,11 @@ pub async fn finish_callback(
             }
             let issued =
                 issue_portal_session(state, &library, &user, headers, "oidc_login").await?;
+            state
+                .auth_snapshot()
+                .await
+                .remember_sign_in_client(SignInAccount::User(user.id), client)
+                .await;
             if let Some(cookie) = issued.headers().get(header::SET_COOKIE).cloned() {
                 return Ok((
                     StatusCode::SEE_OTHER,
@@ -2146,7 +2234,7 @@ pub async fn client_secret(state: &AppState, provider: &OidcProviderConfig) -> O
     if provider.social_preset() == Some("apple") {
         return apple_client_secret(state, provider).await;
     }
-    if let Ok(v) = std::env::var(oidc_client_secret_env_key(&provider.id)) {
+    if let Some(v) = bookclerk_config::secret_var(&oidc_client_secret_env_key(&provider.id)) {
         let trimmed = v.trim().to_string();
         if !trimmed.is_empty() {
             return Some(trimmed);
@@ -2214,7 +2302,7 @@ pub async fn apple_private_key_pem(
     state: &AppState,
     provider: &OidcProviderConfig,
 ) -> Option<String> {
-    if let Ok(v) = std::env::var(oidc_apple_private_key_env_key(&provider.id)) {
+    if let Some(v) = bookclerk_config::secret_var(&oidc_apple_private_key_env_key(&provider.id)) {
         let trimmed = v.trim().to_string();
         if !trimmed.is_empty() {
             return Some(trimmed);

@@ -32,11 +32,18 @@ DEVELOPER_TOOLS = (
     "crates/bookclerk-plugin-tools/",
 )
 
+# Code that runs inside a plugin's process, whose environment the host picks.
+GUEST_SOURCES = (
+    "crates/bookclerk-plugin-sdk/",
+    "crates/bookclerk-plugins/",
+    "crates/bookclerk-workerd/",
+)
+
 # Reads whose name is an expression: (file, expression) to the names without
 # the prefix it can take. Add one only after reading the code behind it.
 DYNAMIC: dict[tuple[str, str], tuple[str, ...]] = {
     # AUTH_PASSWORD_ENV and AUTH_PASSWORD_FILE_ENV; the systemd folder.
-    ("crates/bookclerk-config/src/auth_password.rs", "key"): ("CREDENTIALS_DIRECTORY",),
+    ("crates/bookclerk-config/src/auth_password.rs", "secret_var_os"): ("CREDENTIALS_DIRECTORY",),
     ("crates/bookclerk-config/src/desktop.rs", "key"): (
         "DISPLAY",
         "WAYLAND_DISPLAY",
@@ -49,6 +56,8 @@ DYNAMIC: dict[tuple[str, str], tuple[str, ...]] = {
         "AWS_SESSION_TOKEN",
         "GITHUB_TOKEN",
     ),
+    # Whatever name the caller asked for, seen where it asks.
+    ("crates/bookclerk-config/src/secret_env.rs", "name"): (),
     # A sign-in provider's BOOKCLERK_OIDC_<ID>_* names.
     ("crates/bookclerk-config/src/settings.rs", "&env_key"): (),
     ("crates/bookclerk-config/src/settings.rs", "env_key"): (
@@ -56,15 +65,15 @@ DYNAMIC: dict[tuple[str, str], tuple[str, ...]] = {
         "AWS_SECRET_ACCESS_KEY",
         "AWS_SESSION_TOKEN",
     ),
-    ("crates/bookclerkd-auth/src/oidc_rp.rs", "oidc_client_secret_env_key(provider_id)"): (),
-    ("crates/bookclerkd-auth/src/oidc_rp.rs", "oidc_client_secret_env_key(&provider.id)"): (),
-    ("crates/bookclerkd-auth/src/oidc_rp.rs", "oidc_apple_private_key_env_key(provider_id)"): (),
-    ("crates/bookclerkd-auth/src/oidc_rp.rs", "oidc_apple_private_key_env_key(&provider.id)"): (),
+    ("crates/bookclerkd-auth/src/oidc_rp.rs", "&oidc_client_secret_env_key(provider_id)"): (),
+    ("crates/bookclerkd-auth/src/oidc_rp.rs", "&oidc_client_secret_env_key(&provider.id)"): (),
+    ("crates/bookclerkd-auth/src/oidc_rp.rs", "&oidc_apple_private_key_env_key(provider_id)"): (),
+    ("crates/bookclerkd-auth/src/oidc_rp.rs", "&oidc_apple_private_key_env_key(&provider.id)"): (),
     ("crates/bookclerk-desktop/src/window.rs", "name"): (),
     # The database settings under BOOKCLERK_DATABASE_.
-    ("crates/bookclerk-node-client/src/shared_branch.rs", "name"): (),
-    # A plugin's consented host values, always BOOKCLERK_PLUGIN_<ID>_*.
-    ("crates/bookclerk-plugin-host/src/host_grants.rs", "variable"): (),
+    ("crates/bookclerk-node-client/src/shared_branch.rs", "secret_var"): (),
+    # A plugin's consented host values, always BOOKCLERK_PLUGIN_<ID>__*.
+    ("crates/bookclerk-plugin-host/src/host_grants.rs", "secret_var"): (),
     ("crates/bookclerk-plugin-host/src/host_paths.rs", "var"): (
         "ProgramData",
         "ProgramFiles",
@@ -86,15 +95,25 @@ ENUMERATED: dict[str, str | None] = {
     "crates/bookclerk-media/src/pool.rs": "crates/bookclerk-media/src/pool.rs",
     "crates/bookclerk-media/src/tag_worker.rs": "crates/bookclerk-media/src/pool.rs",
     "crates/bookclerk-plugin-host/src/spawn_stdio.rs": "crates/bookclerk-plugin-host/src/rpc.rs",
+    # Takes the secrets out; hands them only to a restart of the same program.
+    "crates/bookclerk-config/src/secret_env.rs": None,
     # The jail hands on the environment the plugin host gave it.
     "crates/bookclerk-sandbox/src/platform/windows_spawn.rs": None,
 }
 
-READ = re.compile(r"(?<![\w.])(?:std::)?env::(?:var|var_os)\(\s*((?:[^()]|\([^()]*\))*?)\s*,?\s*\)")
+ARGUMENT = r"\(\s*((?:[^()]|\([^()]*\))*?)\s*,?\s*\)"
+PLAIN_READ = re.compile(rf"(?<![\w.])(?:std::)?env::(?:var|var_os){ARGUMENT}")
+# A variable that holds a secret is read through the module that takes those
+# out of the environment.
+SECRETS = "crates/bookclerk-config/src/secret_env.rs"
+SECRET_READ = re.compile(rf"(?<!fn )(?<![\w.:])(?:(?:crate|bookclerk_config)::)?secret_var(?:_os)?{ARGUMENT}")
+# The same function given to another one, which picks the names.
+SECRET_LOOKUP = re.compile(r"\((?:(?:crate|bookclerk_config)::)?(secret_var(?:_os)?)\)")
 ENUMERATION = re.compile(r"(?<![\w.])(?:std::)?env::vars(?:_os)?\(\)")
 ALLOW_LIST = re.compile(r"\bconst ALLOW: &\[&str\] = &\[(.*?)\];", re.DOTALL)
-# A string that looks like a variable's name, except one the compiler reads.
-NAME_LIKE = re.compile(r"(?<!env!\()\"([A-Z]+(?:_[A-Z0-9]+)*)\"")
+# A string that looks like a variable's name, except one the compiler reads
+# and an ABI's.
+NAME_LIKE = re.compile(r"(?<!env!\()(?<!extern )\"([A-Z]+(?:_[A-Z0-9]+)*)\"")
 # Imports that let a read be written without `env::` in front, or renamed.
 IMPORTED = re.compile(
     r"\buse (?:std::)?env(?:::(?:vars?(?:_os)?\b|\*|\{[^;]*\b(?:vars?(?:_os)?\b|\*))|\s+as\b)"
@@ -152,8 +171,8 @@ def reads(source: str, constants: dict[str, set[str]]) -> tuple[set[str], set[st
     """
     names: set[str] = set()
     unknown: set[str] = set()
-    for match in READ.finditer(source):
-        argument = match.group(1)
+    unknown |= set(SECRET_LOOKUP.findall(source))
+    for argument in PLAIN_READ.findall(source) + SECRET_READ.findall(source):
         if literal := re.fullmatch(r'"([^"]*)"', argument):
             names.add(literal.group(1))
         elif re.fullmatch(r"&?(?:\w+::)*[A-Z][A-Z0-9_]*", argument) and (
@@ -270,6 +289,13 @@ class ParserTest(unittest.TestCase):
         )
         self.assertEqual(reads(source, {"NAME": {"B"}}), ({"A", "B"}, {"key(&id)"}))
 
+    def test_reads_of_secrets_are_seen(self) -> None:
+        source = (
+            'crate::secret_var("A");\nbookclerk_config::secret_var_os(&key(id));\nlookup(crate::secret_var);\n'
+            "pub fn secret_var(name: &str) {}\n"
+        )
+        self.assertEqual(reads(source, {}), ({"A"}, {"&key(id)", "secret_var"}))
+
     def test_an_unknown_constant_is_an_expression(self) -> None:
         self.assertEqual(reads("env::var(OTHER)", {}), (set(), {"OTHER"}))
 
@@ -348,6 +374,29 @@ class EnvironmentReadsTest(unittest.TestCase):
         allowed = documented()
         bad = {n: sorted(p) for n, p in self.names.items() if not n.startswith(PREFIX) and n not in allowed}
         self.assertEqual(bad, {}, f"use a {PREFIX} name, or list it under {HEADING!r} in {DOC}")
+
+    def test_secrets_are_read_where_they_are_kept(self) -> None:
+        listed = re.search(r"\bconst SECRET_NAMES: \[&str; \d+\] = \[(.*?)\];", self.sources[SECRETS], re.DOTALL)
+        assert listed is not None
+        secret = {"BOOKCLERK_AUTH_PASSWORD", *re.findall(r'"([^"]+)"', listed.group(1))}
+        self.assertIn("BOOKCLERK_OPERATOR_TOKEN", secret)
+        bad = {
+            (path, argument)
+            for path, text in self.sources.items()
+            for argument in PLAIN_READ.findall(text)
+            if argument.strip('"') in secret or "_env_key(" in argument
+        }
+        self.assertEqual(bad, set(), "the variable is gone once the program runs; use bookclerk_config::secret_var")
+
+    def test_the_hosts_plugin_settings_are_not_taken_as_secrets(self) -> None:
+        read = {
+            name
+            for name, paths in self.names.items()
+            if name.startswith("BOOKCLERK_PLUGIN_") and any(not path.startswith(GUEST_SOURCES) for path in paths)
+        }
+        self.assertIn("BOOKCLERK_PLUGIN_DIRS", read)
+        taken = {name for name in read if "__" in name}
+        self.assertEqual(taken, set(), "a double underscore marks a value for one plugin")
 
     def test_every_documented_variable_is_read(self) -> None:
         self.assertEqual(documented() - set(self.names), set(), f"no longer read; drop it from {DOC}")

@@ -161,7 +161,10 @@ impl<T: JobTransport + 'static> HostJobRunner for TransportRunner<T> {
 
 /// The error kind a handed job reports for `err`: `cancelled` when the job
 /// was cancelled, [`bookclerk_node_proto::REFRESH_KEPT_ELSEWHERE`] when its
-/// guest refused a sign-in a branch keeps, otherwise `handler`.
+/// guest refused a sign-in a branch keeps,
+/// [`bookclerk_node_proto::CDM_SERVICE_NOT_ALLOWED`] when it needed a
+/// Widevine device service the account's owner has not allowed, otherwise
+/// `handler`.
 fn job_error_kind(cancelled: bool, err: &anyhow::Error) -> &'static str {
     if cancelled {
         "cancelled"
@@ -170,6 +173,8 @@ fn job_error_kind(cancelled: bool, err: &anyhow::Error) -> &'static str {
         .is_some()
     {
         bookclerk_node_proto::REFRESH_KEPT_ELSEWHERE
+    } else if err.downcast_ref::<host_jobs::CdmServiceRefused>().is_some() {
+        bookclerk_node_proto::CDM_SERVICE_NOT_ALLOWED
     } else {
         "handler"
     }

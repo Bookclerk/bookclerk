@@ -54,10 +54,11 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["GET", "/api/auth/clerk-consent", "deny"],
   ["POST", "/api/auth/clerk-consent", "deny"],
   // Player apps: making player passwords and approving an app's browser
-  // sign-in are refused, so no app signs in to a demo.
+  // sign-in are refused, so no app signs in to a demo. Account settings may
+  // list the passwords, of which a demo has none.
   ["GET", "/api/auth/player-consent", "deny"],
   ["POST", "/api/auth/player-consent", "deny"],
-  ["GET", "/api/auth/player-passwords", "deny"],
+  ["GET", "/api/auth/player-passwords", "allow"],
   ["POST", "/api/auth/player-passwords", "deny"],
   ["DELETE", "/api/auth/player-passwords/{id}", "deny"],
   ["GET", "/api/auth/mfa-policy", "allow"],
@@ -116,6 +117,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["GET", "/api/auth/tray-handoff", "deny"],
   ["POST", "/api/auth/tray-handoff/prepare", "deny"],
   // A local CLI's wake for the daemon's workers: loopback only, never a visitor.
+  ["POST", "/api/local/identity", "deny"],
   ["POST", "/api/local/wake", "deny"],
   ["POST", "/api/auth/verify-email", "deny"],
 
@@ -129,6 +131,8 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/api/branch-requests", "deny"],
   // Asking the library to download a book acquires it: never from the demo.
   ["POST", "/api/download-requests", "deny"],
+  // Adding a free book from a store downloads it: never from the demo.
+  ["POST", "/api/store-books/take", "deny"],
   ["POST", "/api/clerk/v1/token", "deny"],
   ["GET", "/api/clerk/v1/connect", "deny"],
   ["POST", "/api/clerk/v1/sign-out", "deny"],
@@ -238,6 +242,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["DELETE", "/api/config/plugins/{key}", "deny"],
   ["PUT", "/api/config/plugins/{key}/active", "deny"],
   ["POST", "/api/config/plugins/{key}/versions/{version}/approve", "deny"],
+  ["GET", "/api/plugins/names", "allow"],
   ["GET", "/api/plugins/{id}/consent", "allow"],
   ["POST", "/api/plugins/{id}/consent", "deny"],
   ["GET", "/api/plugins/{kind}/{id}/logo", "allow"],
@@ -312,6 +317,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/api/jobs/{id}/cancel", "allow"],
   ["POST", "/api/library/acquire", "deny"],
   ["POST", "/api/library/convert", "deny"],
+  ["POST", "/api/library/fill", "deny"],
   ["GET", "/api/library/works", "allow"],
   ["GET", "/api/library/series", "allow"],
   ["GET", "/api/library/authors", "allow"],
@@ -350,6 +356,9 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // no edition has audio to stream.
   ["GET", "/api/library/editions/{id}/playback", "allow"],
   ["GET", "/api/library/editions/{id}/patrons", "allow"],
+  ["GET", "/api/library/editions/{id}/history", "allow"],
+  ["GET", "/api/playback/queue", "allow"],
+  ["PUT", "/api/playback/queue", "allow"],
   // A few minutes cut from a held edition; records no listening.
   ["GET", "/api/library/editions/{id}/sample", "allow"],
   ["GET", "/api/library/editions/{id}/bookmarks", "allow"],
@@ -392,6 +401,12 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/api/me/linked-libraries/start", "deny"],
   ["POST", "/api/me/linked-libraries/callback", "deny"],
   ["POST", "/api/me/linked-libraries/unlink", "deny"],
+  // Accounts linked for a plugin: no plugin in the demo links any, so the
+  // list (empty) shows and linking or unlinking is refused.
+  ["GET", "/api/me/connected-services", "allow"],
+  ["POST", "/api/me/connected-services/pending", "deny"],
+  ["POST", "/api/me/connected-services/confirm", "deny"],
+  ["POST", "/api/me/connected-services/remove", "deny"],
   ["GET", "/api/me/notifications", "allow"],
   ["PUT", "/api/me/notifications/choices/{type}", "allow"],
   ["DELETE", "/api/me/notifications/choices/{type}", "allow"],
@@ -425,6 +440,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["PATCH", "/api/sharing/library", "deny"],
   ["GET", "/api/stats/me", "allow"],
   ["GET", "/api/stats/patrons", "allow"],
+  ["GET", "/api/stats/taste", "allow"],
   ["GET", "/api/stats/library", "allow"],
   ["PATCH", "/api/stats/settings", "allow"],
   ["PUT", "/api/stats/goal", "deny"],
@@ -462,6 +478,12 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // The store-sync switch only changes what syncs with the visitor's own
   // demo store accounts, which hold no real store data.
   ["POST", "/api/portal/sources/{source}/connections/{account_id}/personal-sync", "allow"],
+  // Whether the visitor's own account is checked for new books: a stored
+  // setting that contacts no store.
+  ["POST", "/api/portal/sources/{source}/connections/{account_id}/scan", "allow"],
+  // Whether the visitor's own account may get a Widevine device: a stored
+  // answer that only a download acts on, and the demo refuses acquire work.
+  ["POST", "/api/portal/sources/{source}/connections/{account_id}/widevine-device", "allow"],
   ["POST", "/api/portal/login/integration", "deny"],
   ["POST", "/api/portal/logout", "deny"],
   ["POST", "/api/portal/redeem", "deny"],
@@ -500,6 +522,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["GET", "/.well-known/openid-configuration", "deny"],
   ["GET", "/oidc/authorize", "deny"],
   ["POST", "/oidc/authorize", "deny"],
+  ["GET", "/oidc/jwks", "deny"],
   ["POST", "/oidc/revoke", "deny"],
   ["POST", "/oidc/token", "deny"],
   ["GET", "/oidc/userinfo", "deny"],

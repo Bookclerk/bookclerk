@@ -18,7 +18,7 @@ import { TomlDate } from "smol-toml";
 import { TomlDatetime } from "./toml-exact.js";
 import { MAX_OBSERVABILITY_BATCH_BYTES } from "../abi.js";
 
-import type { Manifest } from "./validate.js";
+import { BINDING_PARTS, SPLIT_BINDINGS, type Manifest } from "./validate.js";
 
 /**
  * A TOML table in emit order (insertion order is the key order). A `Map`
@@ -363,6 +363,7 @@ function settingSpec(src: Source, floats: boolean): Table {
     ["columns", nonEmptyTables(src, "columns", (c) => settingSpec(c, floats))],
     ["network", optString(src, "network")],
     ["default_port", optInt(src, "default_port")],
+    ["generated", trueOnly(src, "generated")],
   ]);
 }
 
@@ -466,6 +467,28 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
       ),
     ],
   ]);
+  const bindings = tableAt(m, "bindings") ?? {};
+  const bindingRow = (row: Source | undefined): Table | undefined =>
+    row &&
+    table([
+      ["access", strings(row, "access")],
+      ["required", trueOnly(row, "required")],
+      ["reason", optString(row, "reason")],
+      ["identity", identityTable(tableAt(row, "identity"))],
+    ]);
+  const bindingsTable = table([
+    ...SPLIT_BINDINGS.map((binding): [string, Table | undefined] => {
+      const rows = tableAt(bindings, binding) ?? {};
+      const parts = BINDING_PARTS.map(({ area }) => area.split("."))
+        .filter(([name]) => name === binding)
+        .map(([, part = ""]): [string, Table | undefined] => [
+          part,
+          bindingRow(tableAt(rows, part)),
+        ]);
+      return [binding, nonEmpty(table(parts))];
+    }),
+    ["patrons", bindingRow(tableAt(bindings, "patrons"))],
+  ]);
   const vars = tableAt(m, "vars");
   // `vars` is skipped only when absent: an empty `[vars]` is kept.
   const varsTable = vars ? (anyValue(vars, floats) as Table) : undefined;
@@ -497,6 +520,7 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
     ],
   ]);
   const media = tableAt(m, "media");
+  const sourceIds = tableAt(m, "source_ids");
   const acquire = tableAt(m, "acquire");
   const metadataFiles = tableAt(m, "metadata_files");
   const metadata = tableAt(m, "metadata");
@@ -588,6 +612,7 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
     ],
     ["triggers", nonEmpty(triggersTable)],
     ["events", nonEmpty(eventsTable)],
+    ["bindings", nonEmpty(bindingsTable)],
     ["databases", nonEmptyTables(m, "databases", (d) => table([["binding", str(d, "binding")]]))],
     ["vars", varsTable],
     ["settings", nonEmptyTables(m, "settings", (row) => settingSpec(row, floats))],
@@ -617,6 +642,15 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
             ["works", strings(media, "works")],
             ["lists", strings(media, "lists")],
             ["fetches", nonEmptyStrings(media, "fetches")],
+          ])
+        : undefined,
+    ],
+    [
+      "source_ids",
+      sourceIds
+        ? table([
+            ["editions", nonEmptyStrings(sourceIds, "editions")],
+            ["works", nonEmptyStrings(sourceIds, "works")],
           ])
         : undefined,
     ],
@@ -737,6 +771,7 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
             ["signals", strings(observability, "signals")],
             ["encoding", str(observability, "encoding", "otlp-json")],
             ["temporality", str(observability, "temporality", "cumulative")],
+            ["histograms", observability.histograms === "exponential" ? "exponential" : undefined],
             [
               "max_batch_bytes",
               int(observability, "max_batch_bytes", MAX_OBSERVABILITY_BATCH_BYTES),

@@ -11,7 +11,14 @@ from pathlib import Path
 
 from .path_guard import cli_user_path
 from .sparse_workerd import run_smoke
-from .tools import check_plugin, fmt_plugin_toml, generate_types, package_plugin, sync_embed
+from .tools import (
+    check_plugin,
+    fmt_plugin_toml,
+    generate_types,
+    license_files,
+    package_plugin,
+    sync_embed,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -100,6 +107,12 @@ def main(argv: list[str] | None = None) -> int:
             out_dir = cli_user_path(out)
             archive = package_plugin(directory, out_dir)
             print(f"packed {archive}")
+            if not license_files(directory):
+                print(
+                    "note: the plugin has no LICENSE file; add one, and THIRD-PARTY-NOTICES.txt "
+                    "when it bundles other software, before you publish the archive",
+                    file=sys.stderr,
+                )
             return 0
         if cmd == "smoke":
             directory = cli_user_path(args[1] if len(args) > 1 else ".")

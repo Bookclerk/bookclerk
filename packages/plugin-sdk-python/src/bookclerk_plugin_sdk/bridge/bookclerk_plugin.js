@@ -579,12 +579,12 @@ var CLI_ARG_KINDS = ["string", "bool", "int", "path"];
 var WORK_KINDS = ["unspecified", "book", "podcast"];
 var EXPRESSION_KINDS = ["unspecified", "text", "narration", "dramatisation", "graphic", "originalAudio"];
 var MEDIA_KINDS = ["unspecified", "audio", "ebook", "print"];
-var IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition"];
+var IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition", "catalogEdition", "catalogWork", "sourceEdition", "sourceWork"];
 var CREDIT_ROLES = ["author", "narrator", "translator", "editor", "illustrator", "publisher", "host", "cast", "adaptor"];
 var CREDIT_LEVELS = ["roleDefault", "work", "expression", "edition"];
 var SCAN_ENTITLEMENTS = ["unspecified", "purchase", "membership", "loan", "free"];
 var HOLDING_ACCESSS = ["unspecified", "available", "ended"];
-var FETCHED_FILE_ROLES = ["unspecified", "part", "whole", "cover", "catalogRecord", "annotations", "archive"];
+var FETCHED_FILE_ROLES = ["unspecified", "part", "whole", "cover", "catalogRecord", "annotations", "archive", "companionPdf"];
 var CHAPTER_KINDS = ["unknown", "chapters", "tracks"];
 var CATALOG_SORTS = ["relevance", "popularity", "rating", "title", "author"];
 var CATALOG_FIELDS = ["any", "author", "narrator", "series", "genre"];
@@ -601,7 +601,7 @@ var NOTIFICATION_SEVERITYS = ["info", "warning", "critical"];
 var NOTIFICATION_ALERT_ACTIONS = ["none", "trigger", "resolve"];
 var NOTIFY_DESTINATION_KINDS = ["channel", "personal"];
 var NOTIFY_CHECK_OUTCOMES = ["passed", "warning", "failed", "skipped"];
-var AI_TASKS = ["textEmbeddings"];
+var AI_TASKS = ["textEmbeddings", "speechToText"];
 var AI_TEXT_ROLES = ["document", "query"];
 var PROVISION_GRANT_KINDS = ["none", "apiToken", "oauthAccessToken"];
 var OBSERVABILITY_SIGNALS = ["logs", "traces", "metrics", "dataPoints", "tail"];
@@ -944,6 +944,8 @@ function takeFetchStreamFailure(id) {
   return recorded.failure;
 }
 function withRemoteFailure(source, lookup) {
+  if (!(source instanceof ReadableStream))
+    return source;
   const reader = source.getReader();
   return new ReadableStream({
     type: "bytes",
@@ -7129,7 +7131,7 @@ var MetadataPersonReplyCodec = {
   }
 };
 var MediaDownloadParamsCodec = {
-  dataWords: 1,
+  dataWords: 3,
   pointerCount: 2,
   write(s, v, caps) {
     s.setTextList(0, v.urls ?? []);
@@ -7142,13 +7144,17 @@ var MediaDownloadParamsCodec = {
       }
     }
     s.setUint16(2, ord(REMOTE_MEDIAS, v.media ?? REMOTE_MEDIAS[0], "RemoteMedia"));
+    s.setUint64(1, BigInt(v.rangeStart ?? 0));
+    s.setUint32(4, v.rangeLength ?? 0);
   },
   read(s, caps) {
     return {
       urls: s.getTextList(0),
       maxBytes: s.getUint32(0),
       conditions: s.getStructList(1, 0, 2).map((item) => DownloadConditionCodec.read(item, caps)),
-      media: fromOrd(REMOTE_MEDIAS, s.getUint16(2), "RemoteMedia")
+      media: fromOrd(REMOTE_MEDIAS, s.getUint16(2), "RemoteMedia"),
+      rangeStart: Number(s.getUint64(1)),
+      rangeLength: s.getUint32(4)
     };
   }
 };
@@ -7179,7 +7185,7 @@ var DownloadConditionCodec = {
   }
 };
 var DownloadResultCodec = {
-  dataWords: 1,
+  dataWords: 2,
   pointerCount: 9,
   write(s, v, caps) {
     void caps;
@@ -7212,6 +7218,9 @@ var DownloadResultCodec = {
     }
     if (v.status !== void 0) {
       s.setUint16(1, v.status ?? 0);
+    }
+    if (v.completeLength !== void 0) {
+      s.setUint64(1, BigInt(v.completeLength ?? 0));
     }
   },
   read(s, caps) {
@@ -7257,6 +7266,10 @@ var DownloadResultCodec = {
     if (!(statusValue === 0)) {
       out.status = statusValue;
     }
+    const completeLengthValue = Number(s.getUint64(1));
+    if (!(completeLengthValue === 0)) {
+      out.completeLength = completeLengthValue;
+    }
     return out;
   }
 };
@@ -7266,7 +7279,7 @@ var DownloadResultsCodec = {
   write(s, v, caps) {
     {
       const list = v.downloads ?? [];
-      const items = s.initStructList(0, list.length, 1, 9);
+      const items = s.initStructList(0, list.length, 2, 9);
       for (let i = 0; i < items.length; i++) {
         DownloadResultCodec.write(items[i], list[i], caps);
       }
@@ -7274,7 +7287,7 @@ var DownloadResultsCodec = {
   },
   read(s, caps) {
     return {
-      downloads: s.getStructList(0, 1, 9).map((item) => DownloadResultCodec.read(item, caps))
+      downloads: s.getStructList(0, 2, 9).map((item) => DownloadResultCodec.read(item, caps))
     };
   }
 };
@@ -7962,6 +7975,10 @@ var AiModelCodec = {
       s.setUint32(2, v.maxTokens ?? 0);
     }
     s.setTextList(2, v.languages ?? []);
+    if (v.maxAudioMs !== void 0) {
+      s.setUint32(3, v.maxAudioMs ?? 0);
+    }
+    s.setBool(16, v.wordTimes ?? false);
   },
   read(s, caps) {
     void caps;
@@ -7969,7 +7986,8 @@ var AiModelCodec = {
       modelId: s.getText(0),
       task: fromOrd(AI_TASKS, s.getUint16(0), "AiTask"),
       revision: s.getText(1),
-      languages: s.getTextList(2)
+      languages: s.getTextList(2),
+      wordTimes: s.getBool(16)
     };
     const dimensionsValue = s.getUint32(1);
     if (!(dimensionsValue === 0)) {
@@ -7978,6 +7996,10 @@ var AiModelCodec = {
     const maxTokensValue = s.getUint32(2);
     if (!(maxTokensValue === 0)) {
       out.maxTokens = maxTokensValue;
+    }
+    const maxAudioMsValue = s.getUint32(3);
+    if (!(maxAudioMsValue === 0)) {
+      out.maxAudioMs = maxAudioMsValue;
     }
     return out;
   }
@@ -8087,31 +8109,118 @@ var AiTextEmbeddingsOutputCodec = {
     };
   }
 };
+var AiSpeechToTextInputCodec = {
+  dataWords: 0,
+  pointerCount: 3,
+  write(s, v, caps) {
+    void caps;
+    s.setData(0, v.audio ?? EMPTY_BYTES);
+    if (v.language !== void 0) {
+      s.setText(1, v.language ?? "");
+    }
+    s.setTextList(2, v.hints ?? []);
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      audio: s.getData(0),
+      hints: s.getTextList(2)
+    };
+    const languageValue = s.getText(1);
+    if (!(languageValue === "")) {
+      out.language = languageValue;
+    }
+    return out;
+  }
+};
+var AiSpeechWordCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.text ?? "");
+    s.setUint32(0, v.startMs ?? 0);
+    s.setUint32(1, v.endMs ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      text: s.getText(0),
+      startMs: s.getUint32(0),
+      endMs: s.getUint32(1)
+    };
+  }
+};
+var AiSpeechToTextOutputCodec = {
+  dataWords: 1,
+  pointerCount: 4,
+  write(s, v, caps) {
+    s.setText(0, v.text ?? "");
+    {
+      const list = v.words ?? [];
+      const items = s.initStructList(1, list.length, 1, 1);
+      for (let i = 0; i < items.length; i++) {
+        AiSpeechWordCodec.write(items[i], list[i], caps);
+      }
+    }
+    if (v.language !== void 0) {
+      s.setText(2, v.language ?? "");
+    }
+    s.setText(3, v.revision ?? "");
+    if (v.confidence !== void 0) {
+      s.setUint32(0, v.confidence ?? 0);
+    }
+  },
+  read(s, caps) {
+    const out = {
+      text: s.getText(0),
+      words: s.getStructList(1, 1, 1).map((item) => AiSpeechWordCodec.read(item, caps)),
+      revision: s.getText(3)
+    };
+    const languageValue = s.getText(2);
+    if (!(languageValue === "")) {
+      out.language = languageValue;
+    }
+    const confidenceValue = s.getUint32(0);
+    if (!(confidenceValue === 0)) {
+      out.confidence = confidenceValue;
+    }
+    return out;
+  }
+};
 var AiInputCodec = {
   dataWords: 0,
-  pointerCount: 1,
+  pointerCount: 2,
   write(s, v, caps) {
     if (v.textEmbeddings != null) {
       AiTextEmbeddingsInputCodec.write(s.initStruct(0, 0, 1), v.textEmbeddings, caps);
     }
+    if (v.speechToText != null) {
+      AiSpeechToTextInputCodec.write(s.initStruct(1, 0, 3), v.speechToText, caps);
+    }
   },
   read(s, caps) {
     return {
-      textEmbeddings: AiTextEmbeddingsInputCodec.read(s.getStruct(0, 0, 1), caps)
+      textEmbeddings: AiTextEmbeddingsInputCodec.read(s.getStruct(0, 0, 1), caps),
+      speechToText: AiSpeechToTextInputCodec.read(s.getStruct(1, 0, 3), caps)
     };
   }
 };
 var AiOutputCodec = {
   dataWords: 0,
-  pointerCount: 1,
+  pointerCount: 2,
   write(s, v, caps) {
     if (v.textEmbeddings != null) {
       AiTextEmbeddingsOutputCodec.write(s.initStruct(0, 1, 3), v.textEmbeddings, caps);
     }
+    if (v.speechToText != null) {
+      AiSpeechToTextOutputCodec.write(s.initStruct(1, 1, 4), v.speechToText, caps);
+    }
   },
   read(s, caps) {
     return {
-      textEmbeddings: AiTextEmbeddingsOutputCodec.read(s.getStruct(0, 1, 3), caps)
+      textEmbeddings: AiTextEmbeddingsOutputCodec.read(s.getStruct(0, 1, 3), caps),
+      speechToText: AiSpeechToTextOutputCodec.read(s.getStruct(1, 1, 4), caps)
     };
   }
 };
@@ -8121,13 +8230,13 @@ var AiRunParamsCodec = {
   write(s, v, caps) {
     s.setText(0, v.model ?? "");
     if (v.input != null) {
-      AiInputCodec.write(s.initStruct(1, 0, 1), v.input, caps);
+      AiInputCodec.write(s.initStruct(1, 0, 2), v.input, caps);
     }
   },
   read(s, caps) {
     return {
       model: s.getText(0),
-      input: AiInputCodec.read(s.getStruct(1, 0, 1), caps)
+      input: AiInputCodec.read(s.getStruct(1, 0, 2), caps)
     };
   }
 };
@@ -8136,7 +8245,7 @@ var AiRunOkCodec = {
   pointerCount: 2,
   write(s, v, caps) {
     if (v.output != null) {
-      AiOutputCodec.write(s.initStruct(0, 0, 1), v.output, caps);
+      AiOutputCodec.write(s.initStruct(0, 0, 2), v.output, caps);
     }
     if (v.model !== void 0) {
       s.setText(1, v.model ?? "");
@@ -8144,7 +8253,7 @@ var AiRunOkCodec = {
   },
   read(s, caps) {
     const out = {
-      output: AiOutputCodec.read(s.getStruct(0, 0, 1), caps)
+      output: AiOutputCodec.read(s.getStruct(0, 0, 2), caps)
     };
     const modelValue = s.getText(1);
     if (!(modelValue === "")) {
@@ -13562,7 +13671,7 @@ var MediaDownloaderDownloadMediaParamsCodec = {
   pointerCount: 2,
   write(s, v, caps) {
     if (v.params != null) {
-      MediaDownloadParamsCodec.write(s.initStruct(0, 1, 2), v.params, caps);
+      MediaDownloadParamsCodec.write(s.initStruct(0, 3, 2), v.params, caps);
     }
     if (v.sink != null) {
       s.setCap(1, caps.exportCap(v.sink));
@@ -13570,7 +13679,7 @@ var MediaDownloaderDownloadMediaParamsCodec = {
   },
   read(s, caps) {
     const out = {
-      params: MediaDownloadParamsCodec.read(s.getStruct(0, 1, 2), caps)
+      params: MediaDownloadParamsCodec.read(s.getStruct(0, 3, 2), caps)
     };
     const sinkValue = caps.importCap(s.getCapIndex(1));
     if (!(sinkValue == null)) {
@@ -16803,6 +16912,167 @@ function bodyOf(source) {
 // dist/plugin.js
 import { WorkerEntrypoint, RpcTarget } from "cloudflare:workers";
 
+// dist/activity.js
+var ACTIVITY_METHODS = [
+  "list",
+  "change",
+  "patrons",
+  "linkUrl",
+  "linked",
+  "unlink"
+];
+function activityTransport(post) {
+  return {
+    list: (query) => post("/activity/list", query),
+    change: (edit) => post("/activity/change", edit),
+    patrons: (params) => post("/patrons/list", params),
+    linkUrl: (params) => post("/patrons/link", params),
+    linked: (externalId) => post("/patrons/linked", { externalId }),
+    unlink: (externalId) => post("/patrons/unlink", { externalId })
+  };
+}
+function activityBinding(call3, scopes) {
+  const lister = (kind) => async (options = {}) => {
+    const page = await call3("list", { ...options, kind });
+    const entries = page.entries.filter((entry) => entry.kind === kind).map((entry) => entry.value);
+    return page.cursor ? { entries, cursor: page.cursor } : { entries };
+  };
+  const change = async (patronId, change2) => {
+    const edit = { patronId, change: change2 };
+    return (await call3("change", edit)).outcome;
+  };
+  const changer = (kind) => ({ patronId, ...value }) => change(patronId, { kind, value });
+  const approved = (area) => scopes.includes(`activity.${area}:read`) || scopes.includes(`activity.${area}:write`);
+  const binding = {};
+  if (approved("wishlist")) {
+    binding.wishlist = Object.freeze({
+      list: lister("wish"),
+      add: changer("addWish"),
+      remove: ({ patronId, book }) => change(patronId, { kind: "removeWish", value: book })
+    });
+  }
+  if (approved("follows")) {
+    binding.follows = Object.freeze({
+      list: lister("follow"),
+      add: changer("addFollow"),
+      remove: changer("removeFollow")
+    });
+  }
+  if (approved("progress")) {
+    binding.progress = Object.freeze({
+      list: lister("progress"),
+      listStatuses: lister("readingStatus"),
+      setPosition: changer("setPosition"),
+      setFinished: changer("setFinished"),
+      setStatus: changer("setReadingStatus")
+    });
+  }
+  if (approved("ratings")) {
+    binding.ratings = Object.freeze({
+      list: lister("rating"),
+      save: changer("setRating"),
+      remove: changer("removeRating")
+    });
+  }
+  if (approved("reviews")) {
+    binding.reviews = Object.freeze({
+      list: lister("review"),
+      save: changer("setReview"),
+      remove: changer("removeReview")
+    });
+  }
+  return Object.keys(binding).length > 0 ? Object.freeze(binding) : void 0;
+}
+function patronsBinding(call3, scopes) {
+  if (!scopes.includes("patrons:read") && !scopes.includes("patrons:write"))
+    return void 0;
+  return Object.freeze({
+    list: async (params = {}) => await call3("patrons", params),
+    linkUrl: async (params) => await call3("linkUrl", params),
+    linked: async (externalId) => (await call3("linked", externalId)).patronId || void 0,
+    unlink: async (externalId) => {
+      await call3("unlink", externalId);
+    }
+  });
+}
+
+// dist/library.js
+var LIBRARY_METHODS = [
+  "books",
+  "book",
+  "names",
+  "downloads",
+  "requestDownload",
+  "holdings",
+  "stores",
+  "shelves",
+  "shelf",
+  "fingerprints",
+  "fingerprint"
+];
+function fromBase64(text2) {
+  return Uint8Array.from(atob(text2), (character2) => character2.charCodeAt(0));
+}
+function libraryTransport(post) {
+  return {
+    books: (search) => post("/library/search", search),
+    book: (lookup) => post("/library/get", lookup),
+    names: (query) => post("/library/names", query),
+    downloads: (query) => post("/library/downloads", query),
+    requestDownload: (ask) => post("/library/request", ask),
+    holdings: (query) => post("/library/holdings", query),
+    stores: (search) => post("/discover/search", search),
+    shelves: (patronId) => post("/discover/shelves", { patronId }),
+    shelf: (query) => post("/discover/shelf", query),
+    fingerprints: (query) => post("/library/fingerprints", query),
+    fingerprint: async (read) => {
+      const answer = await post("/library/fingerprint", read);
+      return { bytes: fromBase64(answer.bytes ?? ""), size: answer.size };
+    }
+  };
+}
+function libraryBinding(call3, scopes) {
+  const binding = {};
+  if (scopes.includes("library.books:read")) {
+    binding.books = Object.freeze({
+      search: async (search = {}) => await call3("books", search),
+      get: async (lookup) => await call3("book", lookup),
+      names: async (query) => await call3("names", query)
+    });
+  }
+  if (scopes.includes("library.downloads:read") || scopes.includes("library.downloads:write")) {
+    binding.downloads = Object.freeze({
+      list: async (query = {}) => await call3("downloads", { ...query, state: query.state ?? "all" }),
+      request: async (ask) => (await call3("requestDownload", ask)).outcome
+    });
+  }
+  if (scopes.includes("library.holdings:read")) {
+    binding.holdings = Object.freeze({
+      list: async (query = {}) => await call3("holdings", query)
+    });
+  }
+  if (scopes.includes("library.fingerprints:read")) {
+    binding.fingerprints = Object.freeze({
+      list: async (query = {}) => await call3("fingerprints", query),
+      get: async (read) => await call3("fingerprint", { ...read, offset: read.offset ?? 0 })
+    });
+  }
+  return Object.keys(binding).length > 0 ? Object.freeze(binding) : void 0;
+}
+function discoverBinding(call3, scopes) {
+  const binding = {};
+  if (scopes.includes("discover.search:read")) {
+    binding.search = async (search) => await call3("stores", search);
+  }
+  if (scopes.includes("discover.shelves:read")) {
+    binding.shelves = Object.freeze({
+      list: async (patronId) => (await call3("shelves", patronId)).shelves,
+      get: async (query) => await call3("shelf", query)
+    });
+  }
+  return Object.keys(binding).length > 0 ? Object.freeze(binding) : void 0;
+}
+
 // dist/metrics-datasets.js
 var METRICS_WRITE_CHUNK_BYTES = 1024 * 1024;
 var METRICS_DATASET_METHODS = ["writeDataPoints"];
@@ -17092,10 +17362,38 @@ var okProvisioned = (value) => {
     summary: asList(out.summary).map(String)
   });
 };
+var NO_VECTORS = {
+  dimensions: 0,
+  vectors: new Uint8Array(),
+  revision: "",
+  fallbacks: []
+};
+var NO_SPEECH = { text: "", words: [], revision: "" };
 var okAiRun = (value) => {
-  const out = (value ?? {}).output?.textEmbeddings;
+  const output = (value ?? {}).output;
+  const heard = output?.speechToText;
+  if (heard && !output?.textEmbeddings) {
+    if (typeof heard.text !== "string") {
+      throw PluginError.fromWire("internal", "run must return output.speechToText with text");
+    }
+    const speechToText = {
+      text: heard.text,
+      words: asList(heard.words).map((word) => ({
+        text: String(word.text ?? ""),
+        startMs: Number(word.startMs),
+        endMs: Number(word.endMs)
+      })),
+      revision: String(heard.revision ?? "")
+    };
+    if (heard.language)
+      speechToText.language = String(heard.language);
+    if (heard.confidence)
+      speechToText.confidence = Number(heard.confidence);
+    return okValue({ output: { textEmbeddings: NO_VECTORS, speechToText } });
+  }
+  const out = output?.textEmbeddings;
   if (!out || !(out.vectors instanceof Uint8Array)) {
-    throw PluginError.fromWire("internal", "run must return output.textEmbeddings with vectors as a Uint8Array");
+    throw PluginError.fromWire("internal", "run must return output.textEmbeddings with vectors as a Uint8Array, or output.speechToText");
   }
   return okValue({
     output: {
@@ -17104,7 +17402,8 @@ var okAiRun = (value) => {
         vectors: out.vectors,
         revision: String(out.revision ?? ""),
         fallbacks: Array.isArray(out.fallbacks) ? out.fallbacks.map(Number) : []
-      }
+      },
+      speechToText: NO_SPEECH
     }
   });
 };
@@ -18111,7 +18410,7 @@ function toBase64(bytes) {
     bin += String.fromCharCode(bytes[i]);
   return btoa(bin);
 }
-function fromBase64(text2) {
+function fromBase642(text2) {
   if (typeof text2 !== "string" || text2 === "")
     return new Uint8Array();
   const bin = atob(text2);
@@ -18221,7 +18520,7 @@ var HostSocket = class {
     this.url = typeof fields.url === "string" ? fields.url : "";
     this.protocol = typeof fields.protocol === "string" ? fields.protocol : "";
     this.#transport = transport;
-    this.#attachment = fields.attachment instanceof Uint8Array ? fields.attachment : fromBase64(fields.attachment);
+    this.#attachment = fields.attachment instanceof Uint8Array ? fields.attachment : fromBase642(fields.attachment);
   }
   async send(message) {
     await call(this.#transport, "send", { socket: this.id, frame: routeFrame(message) });
@@ -18584,7 +18883,7 @@ function checkLeases(leases) {
   }
   return list;
 }
-function fromBase642(text2) {
+function fromBase643(text2) {
   if (typeof text2 !== "string" || text2 === "")
     return new Uint8Array();
   const bin = atob(text2);
@@ -18637,7 +18936,7 @@ function messageOf2(wire) {
     timestamp: new Date(Number(wire.receivedAtUnixMs ?? 0) || 0),
     attempts: Number(wire.attempt ?? 0) || 0,
     headers: headersOf(wire.headers),
-    body: fromBase642(wire.body)
+    body: fromBase643(wire.body)
   });
 }
 function webhooksBinding(transport) {
@@ -19259,6 +19558,23 @@ function invocationEnv(rawEnv, context, waitUntil) {
     }
     if (context.notify) {
       merged.NOTIFY = settledBinding(context.notify, NOTIFY_METHODS);
+    }
+    if (context.bindings) {
+      const { bindings } = context;
+      const call3 = async (method, argument) => unwrapGrantedReply(await bindings.settle(method, [argument]));
+      const scopes = Array.isArray(context.scopes) ? context.scopes : [];
+      const doings = activityBinding(call3, scopes);
+      if (doings)
+        merged.ACTIVITY = doings;
+      const patrons = patronsBinding(call3, scopes);
+      if (patrons)
+        merged.PATRONS = patrons;
+      const library = libraryBinding(call3, scopes);
+      if (library)
+        merged.LIBRARY = library;
+      const discover = discoverBinding(call3, scopes);
+      if (discover)
+        merged.DISCOVER = discover;
     }
     if (context.ai)
       merged.AI = settledBinding(context.ai, AI_METHODS);
@@ -21097,10 +21413,14 @@ var AiEntrypoint = class extends NamedEntrypoint {
    * does not serve and `invalid_params` for an input of another task. For
    * text embeddings return one vector per text, in input order
    * ({@link packEmbeddingVectors}), with the model's listed `dimensions` and
-   * `revision`.
+   * `revision`. For speech to text read the samples with
+   * {@link unpackSpeechSamples} and return the text as one line with the
+   * model's listed `revision`, and the words with their times only when the
+   * model lists `wordTimes`; audio without speech is an empty text.
    *
-   * @param _params - The plugin's own model id and the input.
-   * @returns The output; leave `model` unset.
+   * @param _params - The plugin's own model id and the input. The input of
+   *   the model's task is set; the others are empty.
+   * @returns The output of the model's task.
    */
   run(_params) {
     return Promise.reject(unsupported("run"));
@@ -21564,6 +21884,23 @@ function packEmbeddingVectors(vectors) {
   });
   return out;
 }
+function packSpeechSamples(samples) {
+  const out = new Uint8Array(samples.length * 2);
+  const view = new DataView(out.buffer);
+  for (let i = 0; i < samples.length; i++)
+    view.setInt16(i * 2, samples[i], true);
+  return out;
+}
+function unpackSpeechSamples(bytes) {
+  if (bytes.length % 2 !== 0) {
+    throw PluginError.fromWire("invalid_params", "audio bytes are not whole samples");
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const out = new Int16Array(bytes.length / 2);
+  for (let i = 0; i < out.length; i++)
+    out[i] = view.getInt16(i * 2, true);
+  return out;
+}
 function unpackEmbeddingVectors(bytes, dimensions) {
   const width = dimensions * 4;
   if (!Number.isInteger(dimensions) || dimensions < 1 || bytes.length % width !== 0) {
@@ -21635,27 +21972,23 @@ var GrantedAi = class {
     this.#granted = granted;
     this.#auth = auth;
   }
-  /**
-   * Run one model on one input.
-   *
-   * @param model - Model name or task alias.
-   * @param input - The input of the model's task.
-   * @returns The model's output.
-   */
   async run(model, input) {
     if (typeof model !== "string" || !model) {
       throw PluginError.fromWire("invalid_params", "run requires a model name");
     }
-    const text2 = input?.text;
-    const list = typeof text2 === "string" ? [text2] : text2;
-    if (!Array.isArray(list) || list.some((t) => typeof t !== "string")) {
-      throw PluginError.fromWire("invalid_params", "run requires input.text as a string or strings");
-    }
-    const role = input.role ?? "document";
-    const wire = {
-      model,
-      input: { textEmbeddings: { texts: list.map((t) => ({ text: t, role })) } }
-    };
+    if (input && "audio" in input)
+      return this.#transcribe(model, input);
+    return this.#embed(model, input);
+  }
+  /**
+   * Posts one run to the host and reads its answer.
+   *
+   * @param wire - The run in its JSON wire form.
+   * @returns The answer's JSON.
+   * @throws {PluginError} The host's refusal, or `internal` for an answer
+   *   that is not one.
+   */
+  async #post(wire) {
     const resp = await this.#granted.fetch("http://granted/ai/run", {
       method: "POST",
       headers: { ...this.#auth, "content-type": "application/json" },
@@ -21668,6 +22001,70 @@ var GrantedAi = class {
     if (!resp.ok) {
       throw PluginError.fromWire("internal", `ai run HTTP ${resp.status}`);
     }
+    return value ?? {};
+  }
+  /**
+   * Runs a speech-to-text model.
+   *
+   * @param model - Model name or task alias.
+   * @param input - The audio, with its language and hints.
+   * @returns The text and its words.
+   */
+  async #transcribe(model, input) {
+    const audio = input.audio;
+    if (!(audio instanceof Int16Array) && !(audio instanceof Uint8Array)) {
+      throw PluginError.fromWire("invalid_params", "run requires input.audio as an Int16Array or a Uint8Array");
+    }
+    const hints = input.hints ?? [];
+    if (!Array.isArray(hints) || hints.some((h) => typeof h !== "string")) {
+      throw PluginError.fromWire("invalid_params", "run requires input.hints as strings");
+    }
+    const bytes = audio instanceof Int16Array ? packSpeechSamples(audio) : audio;
+    const speechToText = {
+      audio: bytesToBase64(bytes),
+      hints
+    };
+    if (input.language)
+      speechToText.language = input.language;
+    const value = await this.#post({ model, input: { speechToText } });
+    const out = value.output?.speechToText ?? {};
+    const words = Array.isArray(out.words) ? out.words : [];
+    const heard = {
+      text: String(out.text ?? ""),
+      words: words.map((word) => ({
+        text: String(word?.text ?? ""),
+        startMs: Number(word?.startMs ?? 0),
+        endMs: Number(word?.endMs ?? 0)
+      })),
+      model: String(value.model ?? model),
+      revision: String(out.revision ?? "")
+    };
+    if (typeof out.language === "string" && out.language)
+      heard.language = out.language;
+    if (typeof out.confidence === "number" && out.confidence > 0) {
+      heard.confidence = out.confidence;
+    }
+    return heard;
+  }
+  /**
+   * Runs a text-embedding model.
+   *
+   * @param model - Model name or task alias.
+   * @param input - The texts and their role.
+   * @returns One vector per text.
+   */
+  async #embed(model, input) {
+    const text2 = input?.text;
+    const list = typeof text2 === "string" ? [text2] : text2;
+    if (!Array.isArray(list) || list.some((t) => typeof t !== "string")) {
+      throw PluginError.fromWire("invalid_params", "run requires input.text as a string or strings");
+    }
+    const role = input.role ?? "document";
+    const wire = {
+      model,
+      input: { textEmbeddings: { texts: list.map((t) => ({ text: t, role })) } }
+    };
+    const value = await this.#post(wire);
     const out = value.output?.textEmbeddings ?? {};
     const dimensions = Number(out.dimensions ?? 0);
     const bytes = typeof out.vectors === "string" ? base64ToBytes(out.vectors) : new Uint8Array();
@@ -22655,7 +23052,7 @@ var InvocationAdapter = class extends WorkerEntrypoint {
    */
   #bindContext(ctx) {
     const source = ctx && typeof ctx === "object" ? ctx : {};
-    const { eventsToken, notifyToken, aiToken, databases, queues, kv, buckets, metricsDatasets, sockets, originToken, webhooksToken, ...rest } = source;
+    const { eventsToken, notifyToken, aiToken, bindingsToken, databases, queues, kv, buckets, metricsDatasets, sockets, originToken, webhooksToken, ...rest } = source;
     const bound = rest;
     const granted = this.env.GRANTED;
     if (typeof eventsToken === "string" && eventsToken && granted) {
@@ -22666,6 +23063,27 @@ var InvocationAdapter = class extends WorkerEntrypoint {
     }
     if (typeof aiToken === "string" && aiToken && granted) {
       bound.ai = new SettledTarget(new GrantedAi(granted, { Authorization: `Bearer ${aiToken}` }), AI_METHODS);
+    }
+    if (typeof bindingsToken === "string" && bindingsToken && granted) {
+      const headers = {
+        Authorization: `Bearer ${bindingsToken}`,
+        "content-type": "application/json"
+      };
+      const post = async (path, body) => {
+        const resp = await granted.fetch(`http://granted${path}`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(body ?? {})
+        });
+        const value = await resp.json().catch(() => void 0);
+        if (value?.error)
+          throw grantedError(value.error);
+        if (!resp.ok || value === void 0) {
+          throw PluginError.fromWire("internal", `${path} HTTP ${resp.status}`);
+        }
+        return value;
+      };
+      bound.bindings = new SettledTarget({ ...activityTransport(post), ...libraryTransport(post) }, [...ACTIVITY_METHODS, ...LIBRARY_METHODS]);
     }
     if (databases && typeof databases === "object" && !Array.isArray(databases) && granted) {
       const named2 = [];
@@ -23907,6 +24325,24 @@ function namedEntity(name) {
 
 // dist/storefront.js
 var NAME_SEPARATOR = ", ";
+var RESERVED_SOURCE_LABELS = [
+  "asin",
+  "catalog",
+  "hardcover",
+  "isbn",
+  "lccn",
+  "oclc",
+  "olid",
+  "openlibrary"
+];
+var NUMBERED_SOURCE_LABELS = [
+  "goodreads",
+  "gutenberg",
+  "librarything",
+  "librivox"
+];
+var SOURCE_LABEL = /^[a-z0-9_-]{1,64}$/;
+var MAX_SOURCE_VALUE_BYTES = 128;
 var NAME_SUFFIXES = /* @__PURE__ */ new Set([
   "jr",
   "jr.",
@@ -24032,8 +24468,35 @@ function normalizeIdentifier(scheme, raw) {
     case "hardcoverEdition":
       out = value;
       break;
+    case "catalogEdition":
+    case "catalogWork": {
+      out = value.replace(/[a-z]/g, (c) => c.toUpperCase());
+      const letter = scheme === "catalogEdition" ? "E" : "W";
+      if (out[0] !== letter || !/^.[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(out))
+        return void 0;
+      break;
+    }
+    case "sourceEdition":
+    case "sourceWork":
+      return sourceId(value);
   }
   return out === "" ? void 0 : out;
+}
+function sourceId(raw) {
+  const colon = raw.indexOf(":");
+  if (colon < 0)
+    return void 0;
+  const label = raw.slice(0, colon);
+  if (!SOURCE_LABEL.test(label) || RESERVED_SOURCE_LABELS.includes(label))
+    return void 0;
+  const value = trim(raw.slice(colon + 1)).normalize("NFC");
+  if (value === "" || /\p{Cc}/u.test(value))
+    return void 0;
+  if (new TextEncoder().encode(value).length > MAX_SOURCE_VALUE_BYTES)
+    return void 0;
+  if (NUMBERED_SOURCE_LABELS.includes(label) && !/^[1-9][0-9]{0,11}$/.test(value))
+    return void 0;
+  return `${label}:${value}`;
 }
 function isbn10To13(isbn10) {
   if (!/^[0-9]{9}[0-9X]$/.test(isbn10))
@@ -26062,6 +26525,7 @@ export {
   outcomeFromNetworkError,
   outcomeFromOtlpResponse,
   packEmbeddingVectors,
+  packSpeechSamples,
   parseDbValue,
   parseHostKey,
   parseHtml,
@@ -26105,6 +26569,7 @@ export {
   toBridgeJson,
   translateForObjectStore,
   unpackEmbeddingVectors,
+  unpackSpeechSamples,
   valueText,
   webhookQueue,
   wireDataPoint,

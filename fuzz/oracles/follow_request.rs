@@ -13,8 +13,8 @@
 //!   `:`, `-`, `_` and `*`). An accepted body notifies unless `notify` is
 //!   false and keeps the trimmed track, none when blank.
 //! - `s`: the rest is the body of `POST /api/series/{id}/wish`, read by
-//!   [`parse_series_wish_request`]. Accepted exactly when it is empty, or
-//!   one JSON object whose only key is `track`, written once, with the
+//!   [`parse_series_wish_request`]. Accepted exactly when it is empty,
+//!   `null` between JSON whitespace, or one JSON object whose only key is `track`, written once, with the
 //!   same rule as `wish_track`.
 //! - `i`: the rest is the `{id}` path part, read by
 //!   [`FollowEntityId::parse`]. Accepted exactly when it is 1 to 128 ASCII
@@ -131,7 +131,11 @@ fn check_follow(data: &[u8]) -> bool {
 /// Checks one series wish body.
 fn check_series_wish(data: &[u8]) -> bool {
     let got = parse_series_wish_request(data);
-    let want = if data.is_empty() {
+    let null = data.trim_ascii_start().strip_prefix(b"null");
+    // Form feed is ASCII whitespace but not JSON's.
+    let null = null.is_some_and(|rest| rest.iter().all(|b| b" \t\r\n".contains(b)))
+        && !data.contains(&b'\x0c');
+    let want = if data.is_empty() || null {
         Some(None)
     } else {
         object_once(data).and_then(|fields| {

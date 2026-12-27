@@ -218,7 +218,8 @@ enum Work {
         /// Typed call; replies through the sender it captured.
         call: MetadataCall,
     },
-    /// One typed `covers` method on the opened primary entrypoints.
+    /// One typed `mediaDownload` method. Its open takes its turn in the
+    /// queue; the download then runs beside it.
     MediaDownload {
         /// Typed call; replies through the sender it captured.
         call: CoversCall,
@@ -418,7 +419,7 @@ impl Work {
             Work::Storefront { .. } => "storefront",
             Work::StorefrontDetached { .. } => "storefront_detached",
             Work::Metadata { .. } => "metadata",
-            Work::MediaDownload { .. } => "media_download",
+            Work::MediaDownload { .. } => MEDIA_DOWNLOAD_LABEL,
             Work::MetadataFiles { .. } => "metadata_files",
             Work::Notifier { .. } => "notifier",
             Work::Ai { .. } => "ai",
@@ -851,8 +852,8 @@ pub struct SessionServices {
     pub origin: Option<Arc<dyn crate::LibraryOrigin>>,
     /// The deployed instance whose inbound webhooks back the `WEBHOOKS`
     /// binding. The session hands the binding out only when the manifest
-    /// declares `[[webhooks]]`, the covering grant has the `webhooks` token
-    /// and the library store is attached; `None` never exposes `WEBHOOKS`.
+    /// declares a `[[webhooks]]` row, the covering grant has its
+    /// `webhook:<name>` token and the library store is attached; `None` never exposes `WEBHOOKS`.
     pub webhooks: Option<bookclerk_control_plane::PluginInstanceId>,
     /// The node's storage destinations, behind `[[buckets]]` bindings.
     ///
@@ -923,13 +924,14 @@ pub struct PluginSession {
     db_tx: mpsc::Sender<Admitted<DbWork>>,
     /// Calls the guest answers beside the vat's loop, bounded by `admission`.
     beside_tx: mpsc::Sender<Admitted<BesideWork>>,
-    /// Whether the covering grant has the `webhooks` token. The webhook's URL
-    /// outlives a grant that lost it, so an answered request checks this.
-    webhooks_granted: bool,
     /// Asks the vat to stop, apart from the queues.
     stop: Arc<VatStop>,
     /// The vat's admission slots, taken before a call is queued.
     admission: Arc<VatAdmission>,
+    /// Lanes of [`Self::storefront_lookup`].
+    lookups: LookupLanes,
+    /// Lanes of the calls that hold a batch of pictures in memory.
+    picture_lanes: Arc<tokio::sync::Semaphore>,
     /// Provenance-qualified PluginKey (canonical text).
     id: String,
     /// Manifest display alias (`plugin.toml` `id`).
@@ -954,6 +956,8 @@ pub struct PluginSession {
     features: Vec<String>,
     /// Last `describe()` snapshot (identity + metadata JSON).
     describe: PluginDescribe,
+    /// Sources whose own ids the plugin may report (`[source_ids]`).
+    source_ids: bookclerk_plugin_manifest::SourceIdsManifest,
     /// Covering operator grant.
     grant: crate::PluginGrant,
     /// Guest TMPDIR.
@@ -1124,32 +1128,41 @@ impl PluginSession {
             .event_outbox
             .clone()
             .and_then(|store| QueueOutbox::new(store, &id, &manifest, &grant));
-        let webhooks_granted =
-            crate::consent::grant_has_binding(&grant, crate::WEBHOOKS_GRANT_BINDING);
-        // `WEBHOOKS` needs the library, the deployed instance, a
-        // `[[webhooks]]` row and the `webhooks` grant token.
+        // `WEBHOOKS` needs the library, the deployed instance, and a
+        // `[[webhooks]]` row with its `webhook:<name>` grant token.
         let webhooks = crate::webhook_binding::granted(
             services.event_outbox.clone(),
             services.webhooks.clone(),
             &manifest,
             &grant,
         );
-        // `NOTIFY` needs the library and a declared `[[notifications.types]]`
-        // row; the types themselves are the consent (the host decides who
+        // `NOTIFY` needs the library and a `[[notifications.types]]` row
+        // with its `notify:<type>` grant token (the host decides who
         // receives them).
         let notify = services.event_outbox.clone().and_then(|store| {
             NotifyOutbox::new(
                 store,
                 &id,
                 &manifest,
+                &grant,
                 bookclerk_library::NotifyQueueLimits {
                     max_pending: i64::from(config.jobs.max_pending),
                     max_attempts: i64::from(config.jobs.max_attempts),
                 },
             )
+            .map(NotifyOutbox::sharing_calls)
         });
-        // `[[kv_namespaces]]` rows live on the same library; the `plugin_kv`
-        // grant token covers every row.
+        // `ACTIVITY` and `PATRONS` need the library and an approved scope of
+        // theirs; the scopes decide each call.
+        let activity = services.event_outbox.clone().map(|store| {
+            crate::activity_binding::HostActivity::new(store, &id, &approved_scopes).sharing_calls()
+        });
+        // `LIBRARY` and `DISCOVER` likewise.
+        let library = services.event_outbox.clone().map(|store| {
+            crate::library_binding::HostLibrary::new(store, &id, &approved_scopes).sharing_calls()
+        });
+        // `[[kv_namespaces]]` rows live on the same library, each with its
+        // own `kv:<BINDING>` grant token.
         let kv = services
             .event_outbox
             .and_then(|store| KvNamespaces::new(store, &id, &manifest, &grant));
@@ -1179,8 +1192,10 @@ impl PluginSession {
         // `[[metrics.datasets]]` need the declared row and the
         // `metrics:<BINDING>` token.
         let datasets = crate::metrics_dataset::HostDatasets::new(&id, &manifest, &grant);
-        let host = crate::HostGrants::granted(&manifest, &grant, &spawned.files_dir)
-            .map(|host| host.with_state_files(crate::host_paths::state_files(config.paths())));
+        let host = crate::HostGrants::granted(&manifest, &grant, &spawned.files_dir).map(|host| {
+            host.with_state_files(crate::host_paths::state_files(config.paths()))
+                .with_scratch(crate::host_paths::scratch_folders(config))
+        });
         let spawn_config = spawned.spawn_config.clone();
         #[cfg(windows)]
         let package_sid = spawned.package_sid.clone();
@@ -1301,6 +1316,8 @@ impl PluginSession {
                         datasets,
                         sockets,
                         notify,
+                        activity,
+                        library,
                         origin,
                         webhooks,
                         network,
@@ -1353,7 +1370,6 @@ impl PluginSession {
             tx,
             db_tx,
             beside_tx,
-            webhooks_granted,
             stop,
             admission,
             id,
@@ -1368,12 +1384,15 @@ impl PluginSession {
             limits,
             features,
             describe: desc,
+            source_ids: plugin.manifest.source_ids.clone().unwrap_or_default(),
             grant,
             scratch,
             #[cfg(unix)]
             guest_ipc_dir,
             spawn_config,
             authority_fence,
+            lookups: LookupLanes::default(),
+            picture_lanes: Arc::new(tokio::sync::Semaphore::new(PICTURE_DOWNLOAD_LANES)),
             #[cfg(windows)]
             package_sid,
         })
@@ -1733,6 +1752,13 @@ impl PluginSession {
         &self.describe
     }
 
+    /// Sources whose own ids the plugin declares (`[source_ids]`); empty
+    /// when it has no such table.
+    #[must_use]
+    pub fn source_ids(&self) -> &bookclerk_plugin_manifest::SourceIdsManifest {
+        &self.source_ids
+    }
+
     /// Covering consent grant from spawn.
     #[must_use]
     pub fn grant(&self) -> &crate::PluginGrant {
@@ -1889,6 +1915,47 @@ impl PluginSession {
         .await
     }
 
+    /// One typed `storefront` method that only reads the store's public
+    /// catalog for a page someone is looking at: a search, a title's detail
+    /// or its prices.
+    ///
+    /// It runs beside the session's queue
+    /// ([`Self::storefront_beside_queue`]), so it waits neither for a scan or
+    /// a download nor, while a lane of its `kind` is free, for the page's
+    /// other lookups; past that, lookups of a kind follow in order. When the returned future is dropped (its deadline passed), the
+    /// guest's call is dropped with it, which tells the guest it is over and
+    /// frees the lane.
+    ///
+    /// # Errors
+    ///
+    /// Returns a plugin error when the guest did not export `storefront`, the
+    /// session has ended or the method fails.
+    pub async fn storefront_lookup<T, F, Fut>(&self, kind: LookupKind, call: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(Box<dyn bookclerk_plugin_sdk::ContentSource>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = std::result::Result<T, bookclerk_plugin_sdk::PluginError>>
+            + 'static,
+    {
+        let lane = Arc::clone(self.lookups.of(kind))
+            .acquire_owned()
+            .await
+            .map_err(|_| PluginError::unavailable("the plugin session has ended"))?;
+        // Held while the caller waits; dropping it ends the guest's call.
+        let (_waiting, gone) = oneshot::channel::<()>();
+        self.storefront_beside_queue(move |src| async move {
+            let _lane = lane;
+            tokio::select! {
+                biased;
+                out = call(src) => out,
+                _ = gone => Err(bookclerk_plugin_sdk::PluginError::cancelled(
+                    "the caller stopped waiting",
+                )),
+            }
+        })
+        .await
+    }
+
     /// One typed `metadata` method on the opened primary entrypoints.
     ///
     /// `call` runs on the vat thread; its output crosses back to the caller's
@@ -1909,15 +1976,20 @@ impl PluginSession {
             .await
     }
 
-    /// One typed `covers` method on the opened primary entrypoints.
+    /// One typed `mediaDownload` method, beside the session's queue.
+    ///
+    /// Downloads wait on servers, not on each other: a store's sample is
+    /// read while it is still arriving, and the end of its file is fetched
+    /// before the front has arrived, so one download must never hold back
+    /// the next. The caller bounds how many it starts.
     ///
     /// `call` runs on the vat thread; its output crosses back to the caller's
     /// runtime.
     ///
     /// # Errors
     ///
-    /// Returns a plugin error when the guest did not export `covers` or the
-    /// method fails.
+    /// Returns a plugin error when the guest did not export `mediaDownload`
+    /// or the method fails.
     pub async fn media_download<T, F, Fut>(&self, call: F) -> Result<T>
     where
         T: Send + 'static,
@@ -1925,8 +1997,29 @@ impl PluginSession {
         Fut: std::future::Future<Output = std::result::Result<T, bookclerk_plugin_sdk::PluginError>>
             + 'static,
     {
-        self.entrypoint_call(call, |call| Work::MediaDownload { call })
+        self.fence_check()?;
+        let admission = self
+            .admission
+            .admit(Ingress::Loop, &self.authority_fence)
+            .await?;
+        self.send_admitted(&self.beside_tx, admission, |reply| {
+            BesideWork::MediaDownload(erase_entrypoint_call(call, reply))
+        })
+        .await
+    }
+
+    /// Waits for one of the session's [`PICTURE_DOWNLOAD_LANES`]. Hold the
+    /// permit inside the download, so that a caller who leaves does not free
+    /// the lane while the guest still sends pictures.
+    ///
+    /// # Errors
+    ///
+    /// Returns `unavailable` when the session has ended.
+    pub(crate) async fn picture_lane(&self) -> Result<tokio::sync::OwnedSemaphorePermit> {
+        Arc::clone(&self.picture_lanes)
+            .acquire_owned()
             .await
+            .map_err(|_| PluginError::unavailable("the plugin session has ended"))
     }
 
     /// One typed `metadataFiles` method on the opened primary entrypoints.
@@ -2088,16 +2181,17 @@ impl PluginSession {
     /// Returns a plugin error when the guest did not export
     /// `webhookHandler`, its handler failed, or its response breaks the
     /// contract's bounds, and without calling the guest when the operator's
-    /// grant lacks the `webhooks` token or the one to answer this webhook.
+    /// grant lacks the token to receive this webhook or the one to answer it.
     pub async fn respond_webhook(
         &self,
         request: bookclerk_plugin_abi::WebhookRequest,
     ) -> Result<bookclerk_plugin_abi::WebhookResponse> {
         self.fence_check()?;
-        if !self.webhooks_granted {
-            return Err(PluginError::message(
-                "the operator's grant does not include `webhooks`",
-            ));
+        if !self.grant.allows_webhook(&request.name) {
+            return Err(PluginError::message(format!(
+                "the operator's grant does not include webhook `{}`",
+                request.name
+            )));
         }
         if !self.grant.allows_webhook_respond(&request.name) {
             return Err(PluginError::message(format!(
@@ -2309,7 +2403,8 @@ impl PluginSession {
     }
 
     /// Runs one cron fire through the guest's `scheduled(controller)`
-    /// trigger, aborted when `cancel` is set.
+    /// trigger, aborted when `cancel` is set. It runs beside the session's
+    /// queue, so other calls do not wait for it.
     ///
     /// # Errors
     ///
@@ -3718,8 +3813,68 @@ struct WebhookAsk {
     reply: oneshot::Sender<Result<bookclerk_plugin_abi::WebhookResponse>>,
 }
 
+/// What a catalog lookup asks a storefront, which decides the lanes it
+/// shares ([`PluginSession::storefront_lookup`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookupKind {
+    /// Prices, of a page of titles or of one. A batch may take the guest
+    /// several seconds and four store requests at a time.
+    Prices,
+    /// A search or one title's detail, usually a single store request.
+    Titles,
+}
+
+/// Price lookups one storefront session runs at once: a page asks for the
+/// prices of several shelves together.
+const PRICE_LOOKUP_LANES: usize = 3;
+
+/// Searches and title details one storefront session runs at once. With
+/// [`PRICE_LOOKUP_LANES`] full of four-request batches, a store sees at most
+/// sixteen requests from a node.
+const TITLE_LOOKUP_LANES: usize = 4;
+
+/// Batches of pictures one session downloads at once. The host holds a
+/// batch's bodies in memory until the batch ends, so more lanes would cost
+/// memory on a small server; audio is handed on as it arrives, or read a
+/// bounded range at a time, and takes no lane.
+const PICTURE_DOWNLOAD_LANES: usize = 4;
+
+/// The lanes of a session's catalog lookups. Each kind has its own, so a
+/// title's detail never waits behind a batch of prices. A lane is free again
+/// once the guest's call has ended.
+#[derive(Debug)]
+struct LookupLanes {
+    /// Lanes of [`LookupKind::Prices`].
+    prices: Arc<tokio::sync::Semaphore>,
+    /// Lanes of [`LookupKind::Titles`].
+    titles: Arc<tokio::sync::Semaphore>,
+}
+
+impl Default for LookupLanes {
+    fn default() -> Self {
+        Self {
+            prices: Arc::new(tokio::sync::Semaphore::new(PRICE_LOOKUP_LANES)),
+            titles: Arc::new(tokio::sync::Semaphore::new(TITLE_LOOKUP_LANES)),
+        }
+    }
+}
+
+impl LookupLanes {
+    /// The lanes lookups of `kind` share.
+    fn of(&self, kind: LookupKind) -> &Arc<tokio::sync::Semaphore> {
+        match kind {
+            LookupKind::Prices => &self.prices,
+            LookupKind::Titles => &self.titles,
+        }
+    }
+}
+
 /// `method` on the span of a storefront call run beside the loop.
 const STOREFRONT_BESIDE_LABEL: &str = "storefront_beside_queue";
+
+/// `method` on the span of a `mediaDownload` call, whether or not the guest
+/// had to be opened for it.
+const MEDIA_DOWNLOAD_LABEL: &str = "media_download";
 
 /// One call the vat runs beside its loop on the entrypoints already open.
 enum BesideWork {
@@ -3727,6 +3882,9 @@ enum BesideWork {
     Webhook(WebhookAsk),
     /// One typed `storefront` method; replies through the sender it captured.
     Storefront(ContentSourceCall),
+    /// One typed `mediaDownload` method; replies through the sender it
+    /// captured.
+    MediaDownload(CoversCall),
 }
 
 impl BesideWork {
@@ -3735,6 +3893,7 @@ impl BesideWork {
         match self {
             Self::Webhook(_) => WEBHOOK_ANSWER_LABEL,
             Self::Storefront(_) => STOREFRONT_BESIDE_LABEL,
+            Self::MediaDownload(_) => MEDIA_DOWNLOAD_LABEL,
         }
     }
 
@@ -3743,6 +3902,7 @@ impl BesideWork {
         match self {
             Self::Webhook(ask) => Work::WebhookAnswer { ask },
             Self::Storefront(call) => Work::StorefrontDetached { call },
+            Self::MediaDownload(call) => Work::MediaDownload { call },
         }
     }
 }
@@ -3759,6 +3919,8 @@ struct OpenedStubs {
     webhook_handler: Option<bookclerk_plugin_abi::WebhookHandlerClient>,
     /// The guest's storefront; `None` when it exports none.
     storefront: Option<bookclerk_plugin_abi::ContentSourceClient>,
+    /// The guest's media downloader; `None` when it exports none.
+    media_download: Option<bookclerk_plugin_abi::MediaDownloaderClient>,
     /// Host variables the open carried.
     host_env: bookclerk_plugin_abi::HostValues,
     /// Host files the open carried.
@@ -3771,6 +3933,7 @@ impl BesideStubs {
         *self.0.borrow_mut() = Some(OpenedStubs {
             webhook_handler: entrypoints.webhook_handler.clone(),
             storefront: entrypoints.storefront.clone(),
+            media_download: entrypoints.media_download.clone(),
             host_env: values.host_env.clone(),
             host_files: values.host_files.clone(),
         });
@@ -3836,6 +3999,37 @@ fn spawn_webhook_answer(
     bookclerk_config::task::spawn_local(tracing::Instrument::instrument(call, span));
 }
 
+/// Runs one cron fire to its end, or until its own or the session's fence
+/// is lost. Dropping the guest's call tells it to stop.
+///
+/// # Arguments
+///
+/// * `handler` - The guest's handler.
+/// * `controller` - The fire.
+/// * `cancel` - The fire's own fence.
+/// * `session_cancel` - The session's fence.
+///
+/// # Errors
+///
+/// Returns the handler's error, or a cancelled or fenced error.
+async fn run_scheduled_fire(
+    handler: &impl bookclerk_plugin_abi::ScheduledHandler,
+    controller: bookclerk_plugin_abi::ScheduledController,
+    cancel: Arc<AtomicBool>,
+    session_cancel: Arc<AtomicBool>,
+) -> Result<()> {
+    tokio::select! {
+        biased;
+        () = wait_flag(session_cancel) => Err(crate::authority::fenced_error()),
+        () = wait_flag(Arc::clone(&cancel)) => {
+            Err(PluginError::from_abi(Some("cancelled"), "fence lost"))
+        }
+        out = handler.scheduled(controller, Box::new(FlagCancel(Arc::clone(&cancel)))) => {
+            out.map_err(map_abi)
+        }
+    }
+}
+
 /// Primary entrypoints opened for the session plus the values they were
 /// opened with (re-open when values change).
 struct PrimaryOpen {
@@ -3864,6 +4058,10 @@ struct PrimaryState {
     sockets: Option<crate::SocketBroker>,
     /// `NOTIFY` hook; `None` when no type is declared.
     notify: Option<NotifyOutbox>,
+    /// `ACTIVITY` / `PATRONS` hook; `None` without a library.
+    activity: Option<crate::activity_binding::HostActivity>,
+    /// `LIBRARY` / `DISCOVER` hook; `None` without a library.
+    library: Option<crate::library_binding::HostLibrary>,
     /// `ORIGIN`; `None` unless this is the active relay ingress.
     origin: Option<Arc<dyn bookclerk_plugin_abi::Origin + Send + Sync>>,
     /// `WEBHOOKS` store; `None` unless `[[webhooks]]` is declared and granted.
@@ -3896,6 +4094,10 @@ struct BindingHooks {
     sockets: Option<crate::SocketBroker>,
     /// `NOTIFY` hook; `None` when no type is declared.
     notify: Option<NotifyOutbox>,
+    /// `ACTIVITY` / `PATRONS` hook.
+    activity: Option<crate::activity_binding::HostActivity>,
+    /// `LIBRARY` / `DISCOVER` hook.
+    library: Option<crate::library_binding::HostLibrary>,
     /// `ORIGIN`, already filtered by [`granted_origin`].
     origin: Option<Arc<dyn bookclerk_plugin_abi::Origin + Send + Sync>>,
     /// `WEBHOOKS` store.
@@ -3923,6 +4125,8 @@ impl PrimaryState {
             datasets: hooks.datasets,
             sockets: hooks.sockets,
             notify: hooks.notify,
+            activity: hooks.activity,
+            library: hooks.library,
             origin: hooks.origin,
             webhooks: hooks.webhooks,
             network: hooks.network,
@@ -4107,6 +4311,10 @@ async fn primary_entrypoints<'a>(
                     sockets: primary.sockets_binding(),
                     ai: primary.ai_binding(),
                     notify: primary.notify_for(&invocation),
+                    activity: primary.activity.as_ref().and_then(|a| a.activity()),
+                    patrons: primary.activity.as_ref().and_then(|a| a.patrons()),
+                    library: primary.library.as_ref().and_then(|l| l.library()),
+                    discover: primary.library.as_ref().and_then(|l| l.discover()),
                     origin: primary
                         .origin
                         .clone()
@@ -4963,31 +5171,44 @@ fn dispatch_beside_call(
             Arc::clone(session_cancel),
             call_span,
         ),
-        BesideWork::Storefront(call) => {
-            spawn_storefront_call(opened.storefront.as_ref(), call, held, call_span);
-        }
+        BesideWork::Storefront(call) => spawn_entrypoint_call(
+            opened
+                .storefront
+                .map(|stub| Box::new(stub) as Box<dyn bookclerk_plugin_sdk::ContentSource>)
+                .ok_or_else(|| missing_entrypoint("storefront")),
+            call,
+            held,
+            call_span,
+        ),
+        BesideWork::MediaDownload(call) => spawn_entrypoint_call(
+            opened
+                .media_download
+                .map(|stub| Box::new(stub) as Box<dyn bookclerk_plugin_sdk::MediaDownloader>)
+                .ok_or_else(|| missing_entrypoint("mediaDownload")),
+            call,
+            held,
+            call_span,
+        ),
     }
 }
 
-/// Runs one storefront call on a task of its own on the vat, so the loop
+/// Runs one entrypoint call on a task of its own on the vat, so the loop
 /// moves on. A sibling exit fails it through the dropped connection; a
 /// teardown drops it with the vat.
 ///
 /// # Arguments
 ///
-/// * `storefront` - The guest's storefront; `None` when it exports none.
+/// * `stub` - The guest's entrypoint, or why the call can't have it.
 /// * `call` - The erased call.
 /// * `held` - Freed when the call ends (its admission and call scope).
 /// * `span` - The call's `plugin.call` span.
-fn spawn_storefront_call(
-    storefront: Option<&bookclerk_plugin_abi::ContentSourceClient>,
-    call: ContentSourceCall,
+fn spawn_entrypoint_call<S: ?Sized + 'static>(
+    stub: Result<Box<S>>,
+    call: EntrypointCall<S>,
     held: impl Sized + 'static,
     span: tracing::Span,
 ) {
-    let stub = storefront
-        .map(|stub| Box::new(stub.clone()) as Box<dyn bookclerk_plugin_sdk::ContentSource>)
-        .ok_or_else(|| host_err_to_abi(missing_entrypoint("storefront")));
+    let stub = stub.map_err(host_err_to_abi);
     bookclerk_config::task::spawn_local(tracing::Instrument::instrument(
         async move {
             let _held = held;
@@ -5758,16 +5979,9 @@ fn vat_thread(
                                         Box::new(stub) as Box<dyn bookclerk_plugin_sdk::ContentSource>
                                     })
                                     .ok_or_else(|| missing_entrypoint("storefront"))
-                            })
-                            .map_err(host_err_to_abi);
+                            });
                             let held = (admission.take(), in_flight.clone());
-                            bookclerk_config::task::spawn_local(tracing::Instrument::instrument(
-                                async move {
-                                    let _held = held;
-                                    call(opened).await;
-                                },
-                                call_span.clone(),
-                            ));
+                            spawn_entrypoint_call(opened, call, held, call_span.clone());
                         }
                         Work::Metadata { call } => {
                             let open = run_entrypoint_call(
@@ -5787,21 +6001,24 @@ fn vat_thread(
                                 .await;
                         }
                         Work::MediaDownload { call } => {
-                            let open = run_entrypoint_call(
-                                &call_span,
-                                &client,
-                                &account_id,
-                                &mut primary,
-                                "mediaDownload",
-                                |eps| {
-                                    eps.media_download.clone().map(|stub| {
+                            // Only the open waits for its turn, as above.
+                            let opened = with_session(
+                                &session_cancel,
+                                &mut child,
+                                &mut guest,
+                                primary_entrypoints(&client, &account_id, &mut primary, None),
+                            )
+                            .await
+                            .and_then(|eps| {
+                                eps.media_download
+                                    .clone()
+                                    .map(|stub| {
                                         Box::new(stub) as Box<dyn bookclerk_plugin_sdk::MediaDownloader>
                                     })
-                                },
-                                call,
-                            );
-                            let _ = with_session(&session_cancel, &mut child, &mut guest, open)
-                                .await;
+                                    .ok_or_else(|| missing_entrypoint("mediaDownload"))
+                            });
+                            let held = (admission.take(), in_flight.clone());
+                            spawn_entrypoint_call(opened, call, held, call_span.clone());
                         }
                         Work::MetadataFiles { call } => {
                             let open = run_entrypoint_call(
@@ -6095,48 +6312,43 @@ fn vat_thread(
                             cancel,
                             reply,
                         } => {
-                            let out = tokio::select! {
-                                biased;
-                                () = wait_flag(Arc::clone(&session_cancel)) => {
-                                    Err(crate::authority::fenced_error())
-                                }
-                                () = sibling_exit(&mut child, &mut guest) => {
-                                    Err(PluginError::unavailable("plugin process exited"))
-                                }
-                                result = async {
-                                    let handler = primary_entrypoints(
-                                        &client,
-                                        &account_id,
-                                        &mut primary,
-                                        None,
-                                    )
-                                    .await
-                                    .and_then(|eps| {
-                                        eps.scheduled_handler
-                                            .clone()
-                                            .ok_or_else(|| missing_entrypoint("scheduledHandler"))
-                                    });
-                                    match handler {
+                            // A fire may work for minutes, so it runs on the
+                            // vat beside the queue, as `StorefrontDetached`
+                            // does: only its open waits in turn.
+                            let handler = with_session(
+                                &session_cancel,
+                                &mut child,
+                                &mut guest,
+                                primary_entrypoints(&client, &account_id, &mut primary, None),
+                            )
+                            .await
+                            .and_then(|eps| {
+                                eps.scheduled_handler
+                                    .clone()
+                                    .ok_or_else(|| missing_entrypoint("scheduledHandler"))
+                            });
+                            let held = (admission.take(), in_flight.clone());
+                            let session_cancel = Arc::clone(&session_cancel);
+                            bookclerk_config::task::spawn_local(tracing::Instrument::instrument(
+                                async move {
+                                    let _held = held;
+                                    let out = match handler {
                                         Err(err) => Err(err),
-                                        Ok(handler) => tokio::select! {
-                                            biased;
-                                            () = wait_flag(Arc::clone(&cancel)) => {
-                                                Err(PluginError::from_abi(
-                                                    Some("cancelled"),
-                                                    "fence lost",
-                                                ))
-                                            }
-                                            out = bookclerk_plugin_abi::ScheduledHandler::scheduled(
+                                        Ok(handler) => {
+                                            run_scheduled_fire(
                                                 &handler,
                                                 controller,
-                                                Box::new(FlagCancel(Arc::clone(&cancel))),
-                                            ) => out.map_err(map_abi),
-                                        },
-                                    }
-                                } => result,
-                            };
-                            record_outcome(&call_span, &out);
-                            let _ = reply.send(out);
+                                                cancel,
+                                                session_cancel,
+                                            )
+                                            .await
+                                        }
+                                    };
+                                    record_outcome(&tracing::Span::current(), &out);
+                                    let _ = reply.send(out);
+                                },
+                                call_span.clone(),
+                            ));
                         }
                         Work::CliDescribe { reply } => {
                             let out = with_session(
@@ -6475,6 +6687,10 @@ async fn run_stream_copy(
                 webhooks: None,
                 // Nor does it raise notifications or run models.
                 notify: None,
+                activity: None,
+                patrons: None,
+                library: None,
+                discover: None,
                 // Only the active relay ingress reaches the library.
                 origin: None,
                 ai: None,
@@ -6775,6 +6991,9 @@ impl PluginStorage {
             }
             PluginError::Abi { code, message, .. } if code == "conflict" => {
                 StorageError::Conflict(message)
+            }
+            PluginError::Abi { code, message, .. } if code == "unsupported" => {
+                StorageError::Unsupported(message)
             }
             PluginError::Abi { message, .. } if message.starts_with("integrity:") => {
                 StorageError::Integrity(message)
@@ -7994,6 +8213,15 @@ mod tests {
             host_err_to_abi(PluginError::message("odd")).wire_str(),
             "internal"
         );
+    }
+
+    #[test]
+    fn a_storage_guests_unsupported_answer_is_not_an_outage() {
+        let abi = bookclerk_sdk_error("unsupported", "no If-Match");
+        assert!(matches!(
+            super::PluginStorage::map_err(map_abi(abi)),
+            bookclerk_storage::StorageError::Unsupported(message) if message.contains("no If-Match")
+        ));
     }
 
     /// A guest ABI error with `code` and `message`.

@@ -43,8 +43,11 @@ const TIMELINE_MS: u64 = 3_600_000_000;
 /// The top of the largest rating scale (points out of 100), restated.
 const RATING_STEPS: u32 = 100;
 
-/// Longest identifier value or marketplace, restated.
-const IDENTIFIER_BYTES: usize = 64;
+/// Longest identifier value, restated.
+const IDENTIFIER_BYTES: usize = 193;
+
+/// Longest marketplace, restated.
+const MARKETPLACE_BYTES: usize = 64;
 
 /// Longest store reference, restated.
 const STORE_REF_BYTES: usize = 256;
@@ -178,11 +181,17 @@ fn line_kept(text: &str, max: usize) -> bool {
 
 /// Whether an identifier's value and marketplace fit, restated: without the
 /// white space around it, a value of 1 to `IDENTIFIER_BYTES` bytes, and a
-/// marketplace of at most as many, neither with a control character.
+/// marketplace of at most `MARKETPLACE_BYTES`, neither with a control
+/// character.
 fn identifier_kept(id: &Identifier) -> bool {
     let value = id.value.trim_matches(|c: char| c.is_whitespace());
-    let fits = |text: &str| text.len() <= IDENTIFIER_BYTES && !has_control(text, &[]);
-    !value.is_empty() && fits(value) && id.marketplace.as_deref().is_none_or(fits)
+    let fits = |text: &str, most: usize| text.len() <= most && !has_control(text, &[]);
+    !value.is_empty()
+        && fits(value, IDENTIFIER_BYTES)
+        && id
+            .marketplace
+            .as_deref()
+            .is_none_or(|m| fits(m, MARKETPLACE_BYTES))
 }
 
 /// A cover's address restated with a regular expression: `https://`, a host

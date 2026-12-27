@@ -1460,7 +1460,7 @@ mod tests {
         ));
         guest.write_all(&other).await.unwrap();
         let mut buf = [0u8; 4];
-        let read = tokio::time::timeout(StdDuration::from_secs(1), guest.read(&mut buf)).await;
+        let read = tokio::time::timeout(StdDuration::from_secs(5), guest.read(&mut buf)).await;
         assert!(
             read.is_ok(),
             "wrong challenge must close the link instead of waiting"

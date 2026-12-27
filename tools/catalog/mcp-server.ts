@@ -3,11 +3,17 @@
 // routes read. The transport checks are in mcp-request.ts, the tools'
 // argument checks in mcp-tools.ts.
 
-import { compareBytes, indexKey, SCHEMES } from "./identifiers.ts";
+import type { FingerprintManifest } from "./fingerprint-files.ts";
+import { matchClip } from "./fingerprint-match.ts";
+import { subjectFile } from "./fingerprint-offer.ts";
+import { compareBytes, indexKey, levelOf, rowCode } from "./identifiers.ts";
 import { formatId, type CatalogId } from "./ids.ts";
+import { librivoxEditionId } from "./librivox-records.ts";
 import { MCP_ERRORS, MCP_VERSION, META_SERVER, type McpError, type McpId } from "./mcp-request.ts";
 import { checkToolCall, TOOLS, type ToolCall } from "./mcp-tools.ts";
 import { NAME_KINDS } from "./names.ts";
+import type { NameFile } from "./name-files.ts";
+import { HASH_MICROS } from "./prints.ts";
 import { keyPrefix } from "./parquet-index.ts";
 import type { RecordAnswer } from "./records.ts";
 import {
@@ -29,6 +35,10 @@ const LIST_TTL_MS = 3_600_000;
 export interface McpContext {
   /** The live manifest, or undefined when the catalog is not loaded. */
   readonly manifest: Manifest | undefined;
+  /** The fingerprint manifest, or undefined when no print is published. */
+  readonly fingerprints?: FingerprintManifest | undefined;
+  /** Other sources' record files (storage.ts lookupRecords); none when omitted. */
+  readonly layers?: readonly (readonly NameFile[])[];
   /** Reads file blocks. */
   readonly readBlock: BlockReader;
   /** Footer cache. */
@@ -89,7 +99,7 @@ async function recordsFor(
 ): Promise<{ records: RecordAnswer[]; incomplete: string[] }> {
   const wanted = new Set(ids.map(formatId));
   const prefixes = [...new Set(ids.map((id) => keyPrefix(id.bytes)))];
-  const found = await lookupRecords(prefixes, manifest, ctx.readBlock, ctx.footers);
+  const found = await lookupRecords(prefixes, manifest, ctx.readBlock, ctx.footers, ctx.layers);
   const records: RecordAnswer[] = [];
   const cut = new Set<number>();
   for (const [prefix, { records: rows, truncated }] of found) {
@@ -109,7 +119,34 @@ const KIND_NAMES = new Map<number, keyof typeof NAME_KINDS>(
 );
 
 /**
- * Runs a checked tool call.
+ * Answers identify_audio: the files a clip is from.
+ *
+ * @param clip - The clip's hashes.
+ * @param fingerprints - The fingerprint manifest.
+ * @param ctx - Files and caches.
+ * @returns Each match's files, where in them the clip starts and how
+ *   closely it agrees.
+ */
+async function identify(
+  clip: Uint32Array,
+  fingerprints: FingerprintManifest,
+  ctx: McpContext,
+): Promise<Record<string, unknown>> {
+  const found = await matchClip(clip, fingerprints, ctx.readBlock, ctx.footers);
+  return {
+    matches: found.matches.map((m) => ({
+      files: m.subjects.flatMap((subject) => subjectFile(subject) ?? []),
+      moreFiles: m.more,
+      offsetSeconds: Math.round((m.offset * HASH_MICROS) / 100_000) / 10,
+      durationSeconds: Math.round((m.hashes * HASH_MICROS) / 1_000_000),
+      error: Math.round(m.error * 1000) / 1000,
+    })),
+    incomplete: found.truncated,
+  };
+}
+
+/**
+ * Runs a checked tool call over the catalog's records.
  *
  * @param call - The call.
  * @param ctx - Files and caches.
@@ -117,7 +154,7 @@ const KIND_NAMES = new Map<number, keyof typeof NAME_KINDS>(
  * @returns The tool's answer.
  */
 async function runTool(
-  call: ToolCall,
+  call: Exclude<ToolCall, { tool: "identify_audio" }>,
   ctx: McpContext,
   manifest: Manifest,
 ): Promise<Record<string, unknown>> {
@@ -125,16 +162,17 @@ async function runTool(
     case "lookup_identifier": {
       const key = await indexKey(call.identifier);
       const rows = await lookupPrefixes([keyPrefix(key)], manifest, ctx.readBlock, ctx.footers);
-      const editions = [...rows.values()]
+      const kind = levelOf(call.identifier);
+      const code = rowCode(call.identifier);
+      const ids = [...rows.values()]
         .flat()
-        .filter(
-          (r) => compareBytes(r.key, key) === 0 && r.scheme === SCHEMES[call.identifier.scheme],
-        )
-        .map((r): CatalogId => ({ kind: "edition", bytes: r.cid }));
+        .filter((r) => compareBytes(r.key, key) === 0 && r.scheme === code)
+        .map((r): CatalogId => ({ kind, bytes: r.cid }));
+      // LibriVox's own recordings have no index row: their ids come from the number.
+      if (call.identifier.scheme === "librivox" && kind === "edition")
+        ids.push(await librivoxEditionId(call.identifier.value));
       const read =
-        editions.length === 0
-          ? { records: [], incomplete: [] }
-          : await recordsFor(editions, ctx, manifest);
+        ids.length === 0 ? { records: [], incomplete: [] } : await recordsFor(ids, ctx, manifest);
       return { identifier: call.identifier, ...read };
     }
     case "search_names": {
@@ -178,7 +216,7 @@ export async function answerMcp(
         supportedVersions: [MCP_VERSION],
         capabilities: { tools: {} },
         instructions:
-          "Bookclerk's book catalog: look up editions by identifier, search titles, people and series by name, and read records by catalog id.",
+          "Bookclerk's book catalog: look up editions by identifier, search titles, people and series by name, read records by catalog id, and identify an audiobook from a clip's fingerprint.",
         ttlMs: LIST_TTL_MS,
         cacheScope: "public",
       });
@@ -196,6 +234,11 @@ export async function answerMcp(
           },
         };
       if ("error" in checked) return toolResult(id, checked.error, true);
+      if (checked.tool === "identify_audio") {
+        if (ctx.fingerprints === undefined)
+          return toolResult(id, "No fingerprints are published yet; try again later.", true);
+        return toolResult(id, await identify(checked.clip, ctx.fingerprints, ctx));
+      }
       if (ctx.manifest === undefined)
         return toolResult(id, "The catalog is not loaded yet; try again later.", true);
       return toolResult(id, await runTool(checked, ctx, ctx.manifest));

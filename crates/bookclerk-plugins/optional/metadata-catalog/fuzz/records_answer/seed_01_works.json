@@ -1,0 +1,153 @@
+{
+  "generation": "ol-2026-12-01",
+  "sources": {
+    "wikidata": "wd-2026-12-02"
+  },
+  "records": {
+    "82223": [
+      {
+        "id": "W4248YMH56E3TK7BBM5ZTXG2YCD",
+        "type": "work",
+        "data": {
+          "title": "Neighbour 8",
+          "authors": [
+            "P39QPPEYWJQNYZX8GCYCMJ16X5N"
+          ],
+          "subjects": [
+            "Astronauts"
+          ]
+        },
+        "editions": [
+          "E13BWGYB53NZSCS32T2G3S4TYB8"
+        ],
+        "description": {
+          "text": "Description 8.",
+          "source": "openlibrary"
+        },
+        "wikidata": {
+          "qid": "Q18",
+          "authors": [],
+          "series": [
+            {
+              "qid": "Q9",
+              "label": "Hail Mary",
+              "ordinal": "1"
+            }
+          ],
+          "genres": [
+            {
+              "qid": "Q8",
+              "label": "science fiction"
+            }
+          ],
+          "awards": [],
+          "published": "2021-05-04"
+        },
+        "plot": {
+          "text": "Plot of book 8. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while.",
+          "article": "Article 8",
+          "revision": "1008",
+          "licence": "CC-BY-SA-4.0"
+        },
+        "resolved": {
+          "genres": [
+            {
+              "value": "science fiction",
+              "source": "wikidata"
+            },
+            {
+              "value": "Astronauts",
+              "source": "openlibrary"
+            }
+          ],
+          "series": [
+            {
+              "value": {
+                "name": "Hail Mary",
+                "place": "1"
+              },
+              "source": "wikidata"
+            }
+          ],
+          "published": {
+            "value": "2021-05-04",
+            "source": "wikidata"
+          }
+        }
+      }
+    ],
+    "05d29": [
+      {
+        "id": "W05TADJKYZ6GN51NS4CS481YW5A",
+        "type": "work",
+        "data": {
+          "title": "Neighbour 1",
+          "authors": [
+            "P4SCPNJ0ASPDYHCFT0HNF5372HZ"
+          ],
+          "subjects": [
+            "Astronauts"
+          ]
+        },
+        "editions": [
+          "E5XZ95JBFJRHP9XG96ST5H0C4YQ"
+        ],
+        "description": {
+          "text": "Description 1.",
+          "source": "openlibrary"
+        },
+        "wikidata": {
+          "qid": "Q11",
+          "authors": [],
+          "series": [
+            {
+              "qid": "Q9",
+              "label": "Hail Mary",
+              "ordinal": "1"
+            }
+          ],
+          "genres": [
+            {
+              "qid": "Q8",
+              "label": "science fiction"
+            }
+          ],
+          "awards": [],
+          "published": "2021-05-04"
+        },
+        "plot": {
+          "text": "Plot of book 1. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while.",
+          "article": "Article 1",
+          "revision": "1001",
+          "licence": "CC-BY-SA-4.0"
+        },
+        "resolved": {
+          "genres": [
+            {
+              "value": "science fiction",
+              "source": "wikidata"
+            },
+            {
+              "value": "Astronauts",
+              "source": "openlibrary"
+            }
+          ],
+          "series": [
+            {
+              "value": {
+                "name": "Hail Mary",
+                "place": "1"
+              },
+              "source": "wikidata"
+            }
+          ],
+          "published": {
+            "value": "2021-05-04",
+            "source": "wikidata"
+          }
+        }
+      }
+    ]
+  },
+  "truncated": []
+}

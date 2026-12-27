@@ -55,6 +55,7 @@ fn plan(records: u32, encoding: ObservabilityEncodingKind) -> Plan {
                     signals: vec![ObservabilitySignalKind::Logs],
                     encoding,
                     temporality: TemporalityKind::Cumulative,
+                    histograms: HistogramKind::Explicit,
                     max_batch_bytes: 64 * 1024,
                     max_batch_records: records,
                     max_record_bytes: 4096,
@@ -256,7 +257,11 @@ async fn a_retry_that_would_outlive_the_age_limit_drops_the_batch() {
 /// The `bookclerk.observability.dropped` total in a cumulative collection.
 fn dropped_total(pipeline: &Pipeline) -> u64 {
     use opentelemetry_proto::tonic::metrics::v1::{metric::Data, number_data_point::Value};
-    let Some(request) = pipeline.inner.metrics.collect(TemporalityKind::Cumulative) else {
+    let Some(request) = pipeline
+        .inner
+        .metrics
+        .collect(TemporalityKind::Cumulative, HistogramKind::Explicit)
+    else {
         return 0;
     };
     request
@@ -370,6 +375,23 @@ fn plan_for(
     max_batch_bytes: u32,
     max_record_bytes: u32,
 ) -> Plan {
+    plan_with(
+        settings,
+        signals,
+        HistogramKind::Explicit,
+        max_batch_bytes,
+        max_record_bytes,
+    )
+}
+
+/// [`plan_for`] a destination that asks for `histograms`.
+fn plan_with(
+    settings: &str,
+    signals: Vec<ObservabilitySignalKind>,
+    histograms: HistogramKind,
+    max_batch_bytes: u32,
+    max_record_bytes: u32,
+) -> Plan {
     let settings: ObservabilitySettingsV1 = serde_json::from_str(settings).unwrap();
     Plan::resolve(
         &settings,
@@ -381,6 +403,7 @@ fn plan_for(
                     signals: signals.clone(),
                     encoding: ObservabilityEncodingKind::OtlpProtobuf,
                     temporality: TemporalityKind::Delta,
+                    histograms,
                     max_batch_bytes,
                     max_batch_records: 100,
                     max_record_bytes,
@@ -408,6 +431,58 @@ fn batches_of(script: &Script, signal: ObservabilitySignal) -> Vec<Observability
         .filter(|b| b.signal == signal)
         .cloned()
         .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_destination_that_asks_gets_exponential_histograms() {
+    use opentelemetry::KeyValue;
+    use opentelemetry_proto::tonic::metrics::v1::metric::Data;
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    // Whether each histogram of the last metrics batch is exponential.
+    let mut sent = 0;
+    for kind in [HistogramKind::Exponential, HistogramKind::Explicit] {
+        let signals = vec![ObservabilitySignalKind::Metrics];
+        pipeline.apply(plan_with(ALL_SIGNALS, signals, kind, 64 * 1024, 4096));
+        pipeline.span(crate::metrics::tests::finished(
+            "http.request",
+            vec![
+                KeyValue::new("method", "GET"),
+                KeyValue::new("route", "/api/works"),
+                KeyValue::new("status", 200_i64),
+            ],
+        ));
+        settle().await;
+        tokio::time::advance(Duration::from_secs(12)).await;
+        settle().await;
+        let metrics = batches_of(&script, ObservabilitySignal::Metrics);
+        assert!(metrics.len() > sent, "{kind:?}");
+        sent = metrics.len();
+        let body = metrics[sent - 1].body.as_slice();
+        let request = ExportMetricsServiceRequest::decode(body).unwrap();
+        let exponential: Vec<bool> = request
+            .resource_metrics
+            .iter()
+            .flat_map(|rm| &rm.scope_metrics)
+            .flat_map(|sm| &sm.metrics)
+            .filter_map(|m| match &m.data {
+                Some(Data::ExponentialHistogram(h)) => {
+                    assert_eq!(h.data_points[0].count, 1);
+                    Some(true)
+                }
+                Some(Data::Histogram(h)) => {
+                    // Only this interval's: the last one went out exponential.
+                    assert_eq!(h.data_points[0].count, 1);
+                    Some(false)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!exponential.is_empty());
+        let want = kind == HistogramKind::Exponential;
+        assert!(exponential.iter().all(|is| *is == want), "{kind:?}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -493,7 +568,9 @@ async fn metrics_too_large_for_one_batch_go_in_pieces() {
     for span in spans() {
         probe.record_span(&span);
     }
-    let whole = probe.collect(TemporalityKind::Delta).unwrap();
+    let whole = probe
+        .collect(TemporalityKind::Delta, HistogramKind::Explicit)
+        .unwrap();
     let size = |request: &ExportMetricsServiceRequest| {
         encode::metrics_request(
             encode::resource(
@@ -922,6 +999,7 @@ async fn dataset_points_reach_a_local_store_as_written() {
                     signals,
                     encoding: ObservabilityEncodingKind::OtlpProtobuf,
                     temporality: TemporalityKind::Cumulative,
+                    histograms: HistogramKind::Explicit,
                     max_batch_bytes: 64 * 1024,
                     max_batch_records: 100,
                     max_record_bytes: 4096,

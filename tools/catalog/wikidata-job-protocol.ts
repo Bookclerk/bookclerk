@@ -218,9 +218,11 @@ export async function importTick(state: ImportState, deps: TickDeps): Promise<Im
     }
     case "copying": {
       const { manifest } = state;
-      const end = Math.min(state.next + COPY_BATCH, manifest.files.length);
+      // The identifier-keyed files, then the record files.
+      const all = [...manifest.files, ...manifest.records];
+      const end = Math.min(state.next + COPY_BATCH, all.length);
       for (let i = state.next; i < end; i++) {
-        const file = manifest.files[i];
+        const file = all[i];
         if (file === undefined) continue;
         if (file.size > MAX_FILE_BYTES) return fail(`${file.path} is larger than any facts file`);
         const response = await deps.get(`/out/${file.path}`);
@@ -229,14 +231,18 @@ export async function importTick(state: ImportState, deps: TickDeps): Promise<Im
         if (bytes?.length !== file.size) return fail(`${file.path} is not its listed size`);
         await deps.put(file.path, bytes);
       }
-      if (end < manifest.files.length) return { ...state, next: end };
+      if (end < all.length) return { ...state, next: end };
       await deps.put(
         FACTS_MANIFEST_KEY,
         new TextEncoder().encode(
-          JSON.stringify({ version: 1, generation, files: manifest.files }, null, 2),
+          JSON.stringify(
+            { version: 1, generation, files: manifest.files, records: manifest.records },
+            null,
+            2,
+          ),
         ),
       );
-      return { phase: "published", generation, files: manifest.files.length };
+      return { phase: "published", generation, files: all.length };
     }
   }
 }

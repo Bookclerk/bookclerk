@@ -52,7 +52,7 @@ env:
   # step lists its own; test_ci_contract.py fails until they match the
   # planner (docs/contributing/ci.md#caches).
   CI_BUILD_PLAN_LINT: "1e82035ea6a37935"
-  CI_BUILD_PLAN_DEBUG: "9000ed4fa51591d5"
+  CI_BUILD_PLAN_DEBUG: "14d66169668da7bf"
   CI_BUILD_PLAN_RELEASE: "065d3a2b38c07a3a"
   # A failing test's panic prints its backtrace. Library backtraces stay off:
   # with RUST_BACKTRACE alone, every error built by an error library such as
@@ -120,6 +120,7 @@ jobs:
       check_demo_test: ${{ steps.resolve.outputs.check_demo_test }}
       check_catalog_test: ${{ steps.resolve.outputs.check_catalog_test }}
       check_link_test: ${{ steps.resolve.outputs.check_link_test }}
+      check_discord_test: ${{ steps.resolve.outputs.check_discord_test }}
       check_release: ${{ steps.resolve.outputs.check_release }}
       check_envelope: ${{ steps.resolve.outputs.check_envelope }}
       check_needs_cargo: ${{ steps.resolve.outputs.check_needs_cargo }}
@@ -135,6 +136,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       # Fail closed: without the commit id no job would check the bump out,
@@ -248,6 +250,7 @@ jobs:
           "$PY" scripts/tests/test_cargo_cache.py
           "$PY" scripts/tests/test_ci_lanes.py
           "$PY" scripts/tests/test_plugin_publisher.py
+          "$PY" scripts/tests/test_workerd_bump.py
           "$PY" scripts/tests/test_envelope.py
           "$PY" scripts/tests/test_source_apk_probe.py
           "$PY" scripts/tests/test_librofm_apk_probe.py
@@ -336,12 +339,12 @@ jobs:
           EXTRA=()
           # Full suite on merge_group / main push / OSV remediation regardless
           # of paths.
-          if [ "${{ github.event_name }}" = "merge_group" ] || [ "${{ github.ref }}" = "refs/heads/main" ] || [ "${{ inputs.private-head }}" = "true" ]; then
+          if [ "${{ github.event_name }}" = "merge_group" ] || [ "$GITHUB_REF" = "refs/heads/main" ] || [ "${{ inputs.private-head }}" = "true" ]; then
             EXTRA+=(--force-full)
           fi
           # main only advances through the merge queue, whose run already
           # tested this exact commit: the push run compiles and saves caches.
-          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+          if [ "${{ github.event_name }}" = "push" ] && [ "$GITHUB_REF" = "refs/heads/main" ]; then
             EXTRA+=(--build-only)
           fi
           # A draft pull request runs lints, docs and unit tests; the other
@@ -422,6 +425,8 @@ jobs:
       BOOKCLERK_SANDBOX_REQUIRE_SPAWN_ENFORCEMENT: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -476,6 +481,7 @@ jobs:
             crates/bookclerk-plugins/optional/ingress-ngrok/package-lock.json
             crates/bookclerk-plugins/optional/integration-audiobookshelf/package-lock.json
             crates/bookclerk-plugins/optional/metadata-audnexus/package-lock.json
+            crates/bookclerk-plugins/optional/metadata-catalog/package-lock.json
             crates/bookclerk-plugins/platform/metadata-files/package-lock.json
             crates/bookclerk-plugins/optional/metadata-hardcover/package-lock.json
             crates/bookclerk-plugins/optional/metadata-openlibrary/package-lock.json
@@ -492,6 +498,7 @@ jobs:
             crates/bookclerk-plugins/optional/observability-syslog/package-lock.json
             crates/bookclerk-plugins/optional/source-chirp/package-lock.json
             crates/bookclerk-plugins/optional/source-graphicaudio/package-lock.json
+            crates/bookclerk-plugins/optional/source-librivox/package-lock.json
             crates/bookclerk-plugins/optional/source-libro/package-lock.json
 
       # The Python SDK check and its API docs install from
@@ -642,6 +649,8 @@ jobs:
       BOOKCLERK_SANDBOX_REQUIRE_SPAWN_ENFORCEMENT: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -674,13 +683,13 @@ jobs:
           components: rustfmt, clippy, llvm-tools-preview
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
 
       - name: Install cargo-llvm-cov
         if: env.CI_BUILD_ONLY != 'true'
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-llvm-cov@0.9.1
 
@@ -815,6 +824,8 @@ jobs:
       CI_OS_SUITE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -851,7 +862,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
 
@@ -878,14 +889,6 @@ jobs:
       - name: Install capnproto (macOS)
         if: runner.os == 'macOS' && env.CI_SAVED_CACHE_CURRENT != 'true'
         run: brew install capnp
-
-      # FFmpeg's `configure` for the media worker's decoders runs under the
-      # runner's MSYS2, which has no `make` until it is added
-      # (docs/server/media.md#ffmpeg-decoders).
-      - name: Install MSYS2 make (Windows)
-        if: runner.os == 'Windows' && env.CI_SAVED_CACHE_CURRENT != 'true'
-        shell: pwsh
-        run: C:\msys64\usr\bin\pacman.exe -S --needed --noconfirm make
 
       - name: Install capnproto (Windows)
         if: runner.os == 'Windows' && env.CI_SAVED_CACHE_CURRENT != 'true'
@@ -951,6 +954,8 @@ jobs:
       CI_OS_SUITE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -987,7 +992,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
 
@@ -1080,6 +1085,8 @@ jobs:
       CI_OS_SUITE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -1118,7 +1125,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
 
@@ -1152,6 +1159,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -1227,6 +1236,8 @@ jobs:
       BOOKCLERK_DIAGNOSTICS_COLLECTOR_URL: ${{ vars.DOMAIN && format('https://diagnostics.{0}', vars.DOMAIN) || vars.DIAGNOSTICS_COLLECTOR_BASE_URL }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -1374,6 +1385,8 @@ jobs:
         os: ${{ fromJSON(needs.plan.outputs.os_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -1415,11 +1428,6 @@ jobs:
           name: debug
           env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_BUILD_PLAN_DEBUG
 
-      - name: Install MSYS2 make (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: C:\msys64\usr\bin\pacman.exe -S --needed --noconfirm make
-
       - name: Confinement clippy + enforcement tests
         run: python scripts/ci-exec.py run confinement
 
@@ -1445,6 +1453,8 @@ jobs:
         os: ${{ fromJSON(needs.plan.outputs.os_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -1505,14 +1515,6 @@ jobs:
         if: runner.os == 'Linux' && env.CI_SAVED_CACHE_CURRENT != 'true'
         uses: ./.github/actions/install-capnproto
 
-      # FFmpeg's `configure` for the media worker's decoders runs under the
-      # runner's MSYS2, which has no `make` until it is added
-      # (docs/server/media.md#ffmpeg-decoders).
-      - name: Install MSYS2 make (Windows)
-        if: runner.os == 'Windows' && env.CI_SAVED_CACHE_CURRENT != 'true'
-        shell: pwsh
-        run: C:\msys64\usr\bin\pacman.exe -S --needed --noconfirm make
-
       - name: Install capnproto (Windows)
         if: runner.os == 'Windows' && env.CI_SAVED_CACHE_CURRENT != 'true'
         shell: pwsh
@@ -1572,6 +1574,8 @@ jobs:
         os: ${{ fromJSON(needs.plan.outputs.os_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -1632,6 +1636,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -1709,6 +1715,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -1819,6 +1827,8 @@ jobs:
       BOOKCLERK_REQUIRE_POSTGRES_TESTS: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -1872,6 +1882,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Run by the OSV remediation workflow: test its unpublished lockfile
       # bump (see docs/contributing/automation.md#osv-remediation).
@@ -1914,14 +1926,6 @@ jobs:
         with:
           name: debug
           env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_BUILD_PLAN_DEBUG
-
-      # FFmpeg's `configure` for the media worker's decoders runs under the
-      # runner's MSYS2, which has no `make` until it is added
-      # (docs/server/media.md#ffmpeg-decoders).
-      - name: Install MSYS2 make (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: C:\msys64\usr\bin\pacman.exe -S --needed --noconfirm make
 
       - name: Install capnproto (Windows)
         shell: pwsh
@@ -1994,6 +1998,7 @@ jobs:
             tools/demo/package-lock.json
             tools/catalog/package-lock.json
             tools/link/package-lock.json
+            tools/discord/package-lock.json
 
       - name: Website tests
         if: needs.plan.outputs.check_site_test == 'true'
@@ -2053,9 +2058,17 @@ jobs:
           CI_WORKER_STARTUP: "1"
         run: python3 scripts/ci-exec.py run link_test
 
+      - name: Discord bot tests
+        if: needs.plan.outputs.check_discord_test == 'true'
+        env:
+          CI_COVERAGE_DIR: ${{ runner.temp }}/coverage
+          CI_BUNDLE_DIR: ${{ runner.temp }}/bundles
+          CI_WORKER_STARTUP: "1"
+        run: python3 scripts/ci-exec.py run discord_test
+
       # One artifact for the Workers that ran: site/, collector/, demo/,
-      # catalog/ and link/, each with its JUnit report. Failed tests still upload their
-      # results.
+      # catalog/, link/ and discord/, each with its JUnit report. Failed tests
+      # still upload their results.
       - name: Upload the Workers coverage reports
         if: ${{ !cancelled() && !inputs.private-head }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -2094,11 +2107,11 @@ jobs:
     needs: plan
     if: needs.plan.outputs.job_ui_visual == 'true'
     runs-on: ubuntu-latest
-    # Two full Playwright passes (record, then compare with the approved
-    # baselines) of about 9.5 minutes each, plus the builds.
+    # One pass over every page (record) of about 16 minutes, plus the builds.
+    # Comparing the recorded images with the approved ones opens no page.
     timeout-minutes: 35
     container:
-      image: mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
+      image: mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
     steps:
       # npm ci runs dependency code here; keep the token out of .git/config.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

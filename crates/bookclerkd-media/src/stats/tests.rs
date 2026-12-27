@@ -1,7 +1,7 @@
 //! What the stats pages add up, without a library: spans of days, a
 //! patron's history, the shelves and the patrons' boards.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bookclerk_library::{
     slot_of, EditionListening, FinishedWork, GoalKind, ListeningGoal, PatronRating, ShelfWork,
@@ -12,6 +12,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use super::me::{months, History};
 use super::readers::loved;
 use super::shelves::Shelf;
+use super::taste::heard_a_minute;
 use super::{broad_genres, most_heard, Span};
 
 /// A day, from `YYYY-MM-DD`.
@@ -296,4 +297,36 @@ fn the_fastest_finish_was_heard_here() {
     )
     .unwrap();
     assert_eq!((fastest.work_id.as_str(), fastest.days), ("quick", 2));
+}
+
+#[test]
+fn a_minute_of_a_book_counts_over_all_its_editions() {
+    let edition = |edition: &str, seconds: u64| EditionListening {
+        user_id: 1,
+        edition_id: edition.to_string(),
+        first_slot: slot_of(at("2026-12-01T09:00:00Z")),
+        last_slot: slot_of(at("2026-12-02T09:00:00Z")),
+        listened_ms: 0,
+        total_ms: seconds * 1000,
+    };
+    let works: BTreeMap<String, String> = [
+        ("e1", "halves"),
+        ("e2", "halves"),
+        ("e3", "whole"),
+        ("e4", "short"),
+    ]
+    .into_iter()
+    .map(|(edition, work)| (edition.to_string(), work.to_string()))
+    .collect();
+    let heard = [
+        edition("e1", 30),
+        edition("e2", 30),
+        edition("e3", 60),
+        edition("e4", 59),
+        edition("gone", 600),
+    ];
+    assert_eq!(
+        heard_a_minute(&heard, &works),
+        BTreeSet::from(["halves".to_string(), "whole".to_string()])
+    );
 }

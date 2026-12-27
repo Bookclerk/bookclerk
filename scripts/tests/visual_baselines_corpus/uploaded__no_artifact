@@ -1,0 +1,1 @@
+{"jobs": {"total_count": 1, "jobs": [{"name": "Recheck #7", "steps": [{"name": "Upload the visual results", "conclusion": "success", "started_at": "2026-12-25T10:00:00Z", "completed_at": "2026-12-25T10:00:09Z"}]}]}, "artifacts": {"total_count": 0, "artifacts": []}}

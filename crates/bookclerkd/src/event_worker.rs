@@ -774,7 +774,9 @@ fn granted_manifest_subscriptions(
     stored: Option<&bookclerk_plugin_host::PluginGrant>,
 ) -> Vec<EventCatalogSubscription> {
     let requested = bookclerk_plugin_host::consent_request(manifest, plugin_key);
-    let effective = stored.map(|g| bookclerk_plugin_host::effective_grant(g, &requested));
+    let effective = stored
+        .filter(|grant| bookclerk_plugin_host::grant_covers(grant, &requested))
+        .map(|grant| bookclerk_plugin_host::effective_grant(grant, &requested));
     let mut rows = effective
         .as_ref()
         .map(|grant| bookclerk_plugin_host::granted_event_subscriptions(manifest, grant))

@@ -6,7 +6,7 @@
 
 import { compareSemver, isPackagingDerivative, normalizeVersion } from "../version-filter.ts";
 import { sha256Hex } from "./session.ts";
-import type { summarizeReport } from "./signature.ts";
+import { SUMMARY_VERSION, type summarizeReport } from "./signature.ts";
 import type { LinkAction } from "./links.ts";
 
 /** One day, in milliseconds. */
@@ -77,6 +77,8 @@ export type ReportRow = {
   signature: string | null;
   /** Readable signature, `target · message`, then ` · route` when it has one. */
   signature_label: string | null;
+  /** What tripped the report ("" for nothing), or null until it is summarized by the current rules. */
+  title: string | null;
   /** HTTP route of the event behind the signature, or "". */
   route: string;
   /** Slowest `latency_ms` among the report's events, or null for none. */
@@ -113,6 +115,8 @@ export type ReportListRow = ReportRow & {
   issue_count: number;
   /** When the report's sender deleted its stored copy, Unix ms, or null. */
   deleted_at?: number | null;
+  /** The trigger summary as JSON (`storedTriggerSummary`); only `getReport` reads it. */
+  tripped?: string | null;
 };
 
 /** An `issues` row. */
@@ -137,6 +141,8 @@ export type IssueRow = {
   fixed_in_label: string | null;
   /** The closed issue a regression issue goes back to, or null. */
   regression_of: number | null;
+  /** The issue this one was closed as a duplicate of, or null. */
+  duplicate_of: number | null;
   /** Fingerprint of the summary comment last written, or null. */
   summary_sent: string | null;
   /** When the summary comment was last written, Unix ms. */
@@ -382,7 +388,8 @@ export function utcDayOf(ms: number): string {
 /**
  * The statement that adds one report row, ignoring a report already indexed.
  * It writes five D1 rows (the row, its primary-key index, `reports_received`,
- * `reports_signature` and `reports_triage`).
+ * `reports_signature` and `reports_triage`); `reports_resummarize` holds only
+ * rows summarized by older rules.
  *
  * @param db - Database.
  * @param row - The report and its summary.
@@ -402,8 +409,8 @@ export function reportInsert(
     .prepare(
       `INSERT OR IGNORE INTO reports (report_id, object_key, received_at, version, os, arch, distro,
          trigger, events, errors, warnings, signature, signature_label, route, peak_latency_ms,
-         install_key, deployment, rustc, build_commit)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         install_key, deployment, rustc, build_commit, title, tripped, summary_version)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       row.reportId,
@@ -425,7 +432,86 @@ export function reportInsert(
       s.deployment,
       s.rustc,
       s.buildCommit,
+      s.title,
+      JSON.stringify(s.tripped),
+      SUMMARY_VERSION,
     );
+}
+
+/**
+ * The oldest summary version still in the index, which the partial index
+ * `reports_resummarize` covers. Written into the statement, since SQLite
+ * uses a partial index only for a condition it can prove.
+ */
+const RESUMMARIZE_FROM = SUMMARY_VERSION - 1;
+
+/**
+ * Reports summarized by older rules, newest first.
+ *
+ * @param db - Database.
+ * @param limit - Most reports.
+ * @returns Report IDs with their object keys, and whether the sender
+ *   deleted the stored copy.
+ */
+export async function reportsToResummarize(
+  db: D1Database,
+  limit: number,
+): Promise<{ report_id: string; object_key: string; deleted: number }[]> {
+  return all(
+    db,
+    `SELECT report_id, object_key, deleted_at IS NOT NULL AS deleted FROM reports
+     WHERE summary_version = ${RESUMMARIZE_FROM} ORDER BY received_at DESC LIMIT ?`,
+    limit,
+  );
+}
+
+/**
+ * The statements that store a report's new summary. Links the report
+ * already has keep the signature it was linked under
+ * (`report_issue.signature`), so its issue goes on tracking that failure.
+ *
+ * @param db - Database.
+ * @param reportId - Report UUID.
+ * @param s - The new summary, or null when the stored copy cannot be read:
+ *   the row then keeps its old one and is not tried again.
+ * @returns The bound statements, to run in one batch in this order.
+ */
+export function resummarizeStatements(
+  db: D1Database,
+  reportId: string,
+  s: Awaited<ReturnType<typeof summarizeReport>> | null,
+): D1PreparedStatement[] {
+  if (s === null) {
+    return [
+      db
+        .prepare("UPDATE reports SET summary_version = ? WHERE report_id = ?")
+        .bind(SUMMARY_VERSION, reportId),
+    ];
+  }
+  return [
+    db
+      .prepare(
+        `UPDATE report_issue SET signature = COALESCE((SELECT r.signature FROM reports r WHERE r.report_id = ?1), '')
+         WHERE report_id = ?1 AND signature IS NULL AND source <> 'excluded'
+           AND EXISTS (SELECT 1 FROM reports r WHERE r.report_id = ?1 AND r.signature IS NOT ?2)`,
+      )
+      .bind(reportId, s.signature),
+    db
+      .prepare(
+        `UPDATE reports SET signature = ?, signature_label = ?, route = ?, title = ?,
+           tripped = CASE WHEN deleted_at IS NULL THEN ? END, summary_version = ?
+         WHERE report_id = ?`,
+      )
+      .bind(
+        s.signature,
+        s.signatureLabel,
+        s.route,
+        s.title,
+        JSON.stringify(s.tripped),
+        SUMMARY_VERSION,
+        reportId,
+      ),
+  ];
 }
 
 /**
@@ -622,7 +708,7 @@ const TRACKER = `(SELECT ri.issue_number FROM report_issue ri LEFT JOIN issues t
  * and how many issues link it in all, so a list can flag a conflict.
  */
 const REPORT_COLUMNS = `r.report_id, r.object_key, r.received_at, r.version, r.os, r.arch, r.distro,
-  r.trigger, r.events, r.errors, r.warnings, r.signature, r.signature_label,
+  r.trigger, r.events, r.errors, r.warnings, r.signature, r.signature_label, r.title,
   r.route, r.peak_latency_ms, r.deployment, r.rustc, r.build_commit, r.triage_state, r.triaged_by, r.deleted_at,
   r.injection_check, r.injection_screened, r.injection_total,
   (SELECT COUNT(*) FROM signature_mutes m WHERE m.signature = r.signature
@@ -656,13 +742,91 @@ export function sameVersionLine(a: unknown, b: unknown): boolean {
 const LINK_LOOKUP_CHUNK = 90;
 
 /**
+ * Common table expression `hits` (`report_id`, `version`, `tracked_version`,
+ * `issue_number`): for reports no issue links yet, the issues tracking their
+ * signature and the versions of the reports each tracks it by. A link tracks
+ * the signature it was made under (`report_issue.signature`), or the
+ * report's own when that is unset; the two cases are separate so each uses
+ * its index. Pairs a member excluded are left out.
+ *
+ * @param count - Reports looked up, bound as the first parameters.
+ * @returns The expression, without `WITH`.
+ */
+function signatureHits(count: number): string {
+  const wanted = Array.from({ length: count }, (_, i) => `?${i + 1}`).join(", ");
+  const open = `r.report_id IN (${wanted}) AND r.signature IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM report_issue x WHERE x.report_id = r.report_id
+        AND (x.source <> 'excluded' OR x.issue_number = ri.issue_number))`;
+  const columns =
+    "r.report_id AS report_id, r.version AS version, t.version AS tracked_version, ri.issue_number AS issue_number";
+  return `hits AS (
+     SELECT ${columns} FROM reports r
+       JOIN reports t ON t.signature = r.signature AND t.report_id <> r.report_id
+       JOIN report_issue ri ON ri.report_id = t.report_id AND ri.signature IS NULL AND ${LINKED}
+     WHERE ${open}
+     UNION
+     SELECT ${columns} FROM reports r
+       JOIN report_issue ri ON ri.signature = r.signature AND ri.signature IS NOT NULL AND ${LINKED}
+       JOIN reports t ON t.report_id = ri.report_id AND t.report_id <> r.report_id
+     WHERE ${open})`;
+}
+
+/** Steps from one duplicate to the next at which the issues count as a loop. */
+const MAX_DUPLICATE_STEPS = 8;
+
+/**
+ * Common table expressions over {@link signatureHits}, ending in `tracked`:
+ * the same columns, with an issue closed as a duplicate replaced by the
+ * issue it duplicates (`issues.duplicate_of`), and that one's in turn. An
+ * issue stands for itself when the one it duplicates is not a stored
+ * diagnostics issue or is the holding issue, and when following it takes
+ * `MAX_DUPLICATE_STEPS`, as any loop does.
+ * Reports a member excluded from the issue reached are left out. Needs
+ * `WITH RECURSIVE`.
+ *
+ * @param count - Reports looked up, bound as the first parameters.
+ * @returns The expressions, without `WITH`.
+ */
+function trackedHits(count: number): string {
+  return `${signatureHits(count)},
+     follow (issue_number, target, steps) AS (
+       SELECT number, number, 0 FROM issues WHERE state = 'closed' AND duplicate_of IS NOT NULL
+       UNION ALL
+       SELECT f.issue_number, n.number, f.steps + 1 FROM follow f
+         JOIN issues d ON d.number = f.target AND d.state = 'closed'
+         JOIN issues n ON n.number = d.duplicate_of AND n.kind <> 'fallback'
+       WHERE f.steps < ${MAX_DUPLICATE_STEPS}),
+     -- With one MAX(), SQLite reads target from the row that has the maximum.
+     final AS (SELECT issue_number, target, MAX(steps) AS steps FROM follow
+       GROUP BY issue_number HAVING MAX(steps) < ${MAX_DUPLICATE_STEPS}),
+     tracked AS (
+       SELECT h.report_id, h.version, h.tracked_version, COALESCE(f.target, h.issue_number) AS issue_number
+       FROM hits h LEFT JOIN final f ON f.issue_number = h.issue_number
+       WHERE NOT EXISTS (SELECT 1 FROM report_issue x WHERE x.report_id = h.report_id
+         AND x.issue_number = COALESCE(f.target, h.issue_number) AND x.source = 'excluded'))`;
+}
+
+/**
+ * Issues tracking the signature bound as `?1` (`issue_number`), by the same
+ * rule as {@link signatureHits}.
+ */
+const ISSUES_OF_SIGNATURE = `SELECT ri.issue_number AS issue_number FROM reports r
+    JOIN report_issue ri ON ri.report_id = r.report_id AND ri.signature IS NULL AND ${LINKED}
+  WHERE r.signature = ?1
+  UNION
+  SELECT ri.issue_number FROM report_issue ri
+  WHERE ri.signature = ?1 AND ri.signature IS NOT NULL AND ${LINKED}`;
+
+/**
  * Links reports to the open issue that already tracks their error
  * signature, source `signature`. A report qualifies when it is indexed with
  * a signature, is linked to no issue yet, and an open, triaged issue (not
  * the holding issue for untriaged reports) tracks a report with the same
  * signature on the same `major.minor` version line, and a member has not
  * excluded the report from that issue; with several such issues the oldest
- * wins. Writes nothing for reports that do not qualify.
+ * wins. What an issue closed as a duplicate tracks counts as tracked by the
+ * issue it duplicates (`trackedHits`). Writes nothing for reports that do
+ * not qualify.
  *
  * @param db - Database.
  * @param reportIds - Lowercase report UUIDs pulled by ingest.
@@ -681,16 +845,11 @@ export async function linkBySignature(
     // share the signature; the version-line rule needs each version once.
     const rows = await all(
       db,
-      `SELECT DISTINCT r.report_id AS report_id, r.version AS version, t.version AS tracked_version,
-         ri.issue_number AS issue
-       FROM reports r
-       JOIN reports t ON t.signature = r.signature AND t.report_id <> r.report_id
-       JOIN report_issue ri ON ri.report_id = t.report_id AND ${LINKED}
-       JOIN issues i ON i.number = ri.issue_number AND i.state = 'open' AND i.kind <> 'fallback'
-       WHERE r.signature IS NOT NULL AND r.report_id IN (${chunk.map(() => "?").join(", ")})
-         AND NOT EXISTS (SELECT 1 FROM report_issue x WHERE x.report_id = r.report_id AND x.source <> 'excluded')
-         AND NOT EXISTS (SELECT 1 FROM report_issue x WHERE x.report_id = r.report_id
-           AND x.issue_number = ri.issue_number AND x.source = 'excluded')`,
+      `WITH RECURSIVE ${trackedHits(chunk.length)}
+       SELECT h.report_id AS report_id, h.version AS version, h.tracked_version AS tracked_version,
+         h.issue_number AS issue
+       FROM tracked h
+       JOIN issues i ON i.number = h.issue_number AND i.state = 'open' AND i.kind <> 'fallback'`,
       ...chunk,
     );
     for (const row of rows) {
@@ -727,8 +886,10 @@ export async function linkBySignature(
  * issue without a fixed-in version (no fix, or one not released yet) can
  * only take the quiet link. With several closed issues the regression goes
  * back to the one with the newest fixed-in version, the quiet link to the
- * oldest issue; a member's exclusion of the pair is honored. Writes nothing
- * for reports that match neither way.
+ * oldest issue; a member's exclusion of the pair is honored. An issue closed
+ * as a duplicate stands for the issue it duplicates (`trackedHits`), so its
+ * reports regress, or join, that one. Writes nothing for reports that match
+ * neither way.
  *
  * @param db - Database.
  * @param reportIds - Lowercase report UUIDs pulled by ingest and
@@ -762,18 +923,12 @@ export async function matchClosedBySignature(
     const chunk = reportIds.slice(i, i + LINK_LOOKUP_CHUNK);
     const rows = await all(
       db,
-      `WITH ${LATEST_FIX}
-       SELECT DISTINCT r.report_id AS report_id, r.version AS version, t.version AS tracked_version,
-         ri.issue_number AS issue, i.title AS title, l.fixed_in AS fixed_in, l.pr_number AS pr_number
-       FROM reports r
-       JOIN reports t ON t.signature = r.signature AND t.report_id <> r.report_id
-       JOIN report_issue ri ON ri.report_id = t.report_id AND ${LINKED}
-       JOIN issues i ON i.number = ri.issue_number AND i.state = 'closed' AND i.kind <> 'fallback'
-       LEFT JOIN latest l ON l.issue_number = i.number
-       WHERE r.signature IS NOT NULL AND r.report_id IN (${chunk.map(() => "?").join(", ")})
-         AND NOT EXISTS (SELECT 1 FROM report_issue x WHERE x.report_id = r.report_id AND x.source <> 'excluded')
-         AND NOT EXISTS (SELECT 1 FROM report_issue x WHERE x.report_id = r.report_id
-           AND x.issue_number = ri.issue_number AND x.source = 'excluded')`,
+      `WITH RECURSIVE ${LATEST_FIX}, ${trackedHits(chunk.length)}
+       SELECT h.report_id AS report_id, h.version AS version, h.tracked_version AS tracked_version,
+         h.issue_number AS issue, i.title AS title, l.fixed_in AS fixed_in, l.pr_number AS pr_number
+       FROM tracked h
+       JOIN issues i ON i.number = h.issue_number AND i.state = 'closed' AND i.kind <> 'fallback'
+       LEFT JOIN latest l ON l.issue_number = i.number`,
       ...chunk,
     );
     const byReport = new Map<string, Record<string, unknown>[]>();
@@ -985,10 +1140,8 @@ export async function topSignatures(
         ),
         first<{ number: number; state: string }>(
           db,
-          `SELECT i.number AS number, i.state AS state FROM reports r
-           JOIN report_issue ri ON ri.report_id = r.report_id AND ${LINKED}
-           JOIN issues i ON i.number = ri.issue_number
-           WHERE r.signature = ? ORDER BY i.updated_at DESC LIMIT 1`,
+          `SELECT i.number AS number, i.state AS state FROM (${ISSUES_OF_SIGNATURE}) s
+           JOIN issues i ON i.number = s.issue_number ORDER BY i.updated_at DESC LIMIT 1`,
           s.signature,
         ),
       ]);
@@ -1074,7 +1227,7 @@ export async function getReport(
 } | null> {
   const report = await first<ReportListRow>(
     db,
-    `SELECT ${REPORT_COLUMNS} FROM reports r ${ISSUE_JOIN} WHERE r.report_id = ?`,
+    `SELECT ${REPORT_COLUMNS}, r.tripped FROM reports r ${ISSUE_JOIN} WHERE r.report_id = ?`,
     reportId,
   );
   if (!report) return null;
@@ -1146,7 +1299,8 @@ export const LATEST_FIX = `latest AS (
   WHERE f.recorded_at = (SELECT MAX(g.recorded_at) FROM issue_fix g WHERE g.issue_number = f.issue_number))`;
 
 /**
- * Issues tracking at least one report with a signature.
+ * Issues tracking a signature: those linking a report that has it, or had
+ * it when it was linked.
  *
  * @param db - Database.
  * @param signature - Signature.
@@ -1158,8 +1312,7 @@ export async function issuesTrackingSignature(
 ): Promise<number[]> {
   const rows = await all(
     db,
-    `SELECT DISTINCT ri.issue_number AS n FROM report_issue ri JOIN reports r ON r.report_id = ri.report_id
-     WHERE r.signature = ? AND ${LINKED} ORDER BY ri.issue_number`,
+    `SELECT s.issue_number AS n FROM (${ISSUES_OF_SIGNATURE}) s ORDER BY s.issue_number`,
     signature,
   );
   return rows.map((r) => Number(r.n));
@@ -1205,17 +1358,24 @@ export async function fixStatus(db: D1Database): Promise<Map<number, FixStatus>>
   if (!out.size) return out;
   // Reports sharing a signature with each fixed issue's tracked reports,
   // per version (a report counts once per issue even when it shares two
-  // signatures with it).
+  // signatures with it). A linked report that has another signature now
+  // still counts by the one it was linked under.
   const counts = await all(
     db,
     `${FIXED},
      sigs AS (
-       SELECT DISTINCT ri.issue_number, r.signature FROM report_issue ri
+       SELECT DISTINCT ri.issue_number, COALESCE(ri.signature, r.signature) AS signature FROM report_issue ri
        JOIN fixed f ON f.issue_number = ri.issue_number
-       JOIN reports r ON r.report_id = ri.report_id WHERE r.signature IS NOT NULL AND ${LINKED})
-     SELECT s.issue_number AS issue_number, r2.version AS version, COUNT(DISTINCT r2.report_id) AS n,
-       COUNT(DISTINCT CASE WHEN f.fix_at IS NOT NULL AND r2.received_at > f.fix_at THEN r2.report_id END) AS n_after
-     FROM sigs s JOIN fixed f ON f.issue_number = s.issue_number JOIN reports r2 ON r2.signature = s.signature
+       JOIN reports r ON r.report_id = ri.report_id
+       WHERE COALESCE(ri.signature, r.signature) IS NOT NULL AND ${LINKED}),
+     seen AS (
+       SELECT s.issue_number, r2.report_id FROM sigs s JOIN reports r2 ON r2.signature = s.signature
+       UNION
+       SELECT ri.issue_number, ri.report_id FROM report_issue ri JOIN fixed f ON f.issue_number = ri.issue_number
+       WHERE ri.signature <> '' AND ${LINKED})
+     SELECT s.issue_number AS issue_number, r2.version AS version, COUNT(*) AS n,
+       COUNT(CASE WHEN f.fix_at IS NOT NULL AND r2.received_at > f.fix_at THEN 1 END) AS n_after
+     FROM seen s JOIN fixed f ON f.issue_number = s.issue_number JOIN reports r2 ON r2.report_id = s.report_id
      GROUP BY s.issue_number, r2.version`,
   );
   for (const c of counts) {
@@ -1780,7 +1940,8 @@ export async function issueDetail(
         `${WITH_TRACKED_FOR}
        SELECT r.report_id, r.received_at, r.version, r.os, r.arch FROM reports r
        WHERE r.signature IS NOT NULL
-         AND r.signature IN (SELECT t.signature FROM tr JOIN reports t ON t.report_id = tr.report_id WHERE tr.issue_number = ?)
+         AND r.signature IN (SELECT COALESCE(ri.signature, t.signature) FROM tr JOIN reports t ON t.report_id = tr.report_id
+           JOIN report_issue ri ON ri.report_id = tr.report_id AND ri.issue_number = tr.issue_number WHERE tr.issue_number = ?)
          AND NOT EXISTS (SELECT 1 FROM report_issue x WHERE x.report_id = r.report_id AND (x.source <> 'excluded' OR x.issue_number = ?))
        ORDER BY r.received_at DESC, r.report_id LIMIT ?`,
         number,
@@ -1891,7 +2052,8 @@ export async function attachByTriage(
 /**
  * The statement that writes one ledger row by a member's hand: inserted
  * when the pair has none, else updated only where `guard` holds on the
- * existing row.
+ * existing row. The link is made on the report as it is now, so it tracks
+ * the report's current signature.
  *
  * @param db - Database.
  * @param source - The row's source.
@@ -1914,7 +2076,7 @@ function ledgerUpsert(
   return db
     .prepare(
       `INSERT INTO report_issue (report_id, issue_number, source, linked_by, linked_at) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT (report_id, issue_number) DO UPDATE SET source = excluded.source, linked_by = excluded.linked_by, linked_at = excluded.linked_at
+       ON CONFLICT (report_id, issue_number) DO UPDATE SET source = excluded.source, linked_by = excluded.linked_by, linked_at = excluded.linked_at, signature = NULL
        WHERE ${guard}`,
     )
     .bind(reportId, issue, source, login, now);
@@ -2052,9 +2214,12 @@ export async function applyLinkAction(
     await db.batch([
       db
         .prepare(
-          `INSERT INTO report_issue (report_id, issue_number, source, linked_by, linked_at)
-           SELECT ri.report_id, ?, 'manual', ?, ? FROM report_issue ri WHERE ri.issue_number = ? AND ${LINKED}
-           ON CONFLICT (report_id, issue_number) DO UPDATE SET source = 'manual', linked_by = excluded.linked_by, linked_at = excluded.linked_at
+          // The other issue takes over what this one tracked, signatures
+          // included. A report it already links stays linked as it was.
+          `INSERT INTO report_issue (report_id, issue_number, source, linked_by, linked_at, signature)
+           SELECT ri.report_id, ?, 'manual', ?, ?, ri.signature FROM report_issue ri WHERE ri.issue_number = ? AND ${LINKED}
+           ON CONFLICT (report_id, issue_number) DO UPDATE SET source = 'manual', linked_by = excluded.linked_by, linked_at = excluded.linked_at,
+             signature = excluded.signature
            WHERE report_issue.source = 'excluded'`,
         )
         .bind(to, login, now, issue),

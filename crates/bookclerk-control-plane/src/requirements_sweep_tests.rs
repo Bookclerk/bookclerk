@@ -118,7 +118,16 @@ async fn admit_acquire(store: &LibraryStore, title: &str) -> String {
 }
 
 async fn sweep(store: &LibraryStore, at: chrono::DateTime<Utc>) -> RequirementsSweepReport {
-    sweep_job_requirements(store, &bound(), GRACE, at)
+    sweep_from(store, "node-sweeper", at).await
+}
+
+/// [`sweep`], run by `sweeper`.
+async fn sweep_from(
+    store: &LibraryStore,
+    sweeper: &str,
+    at: chrono::DateTime<Utc>,
+) -> RequirementsSweepReport {
+    sweep_job_requirements(store, sweeper, &bound(), GRACE, at)
         .await
         .unwrap()
 }
@@ -880,6 +889,37 @@ async fn pinned_job_of_a_silent_node_fails_after_grace() {
         .error_message
         .as_deref()
         .is_some_and(|reason| reason.contains("node-a")));
+}
+
+/// A node's own sweep never fails the work pinned to it for the node's
+/// silence: started again after a long stop, it may sweep before its first
+/// heartbeat.
+#[tokio::test]
+async fn a_node_never_fails_its_own_pinned_job_for_silence() {
+    let (_dir, store, _other) = sqlite_stores().await;
+    let outcome = store
+        .enqueue_job(EnqueueJobSpec {
+            kind: JobKind::CacheSweep,
+            payload: JobPayload {
+                node_id: Some("node-a".into()),
+                ..Default::default()
+            },
+            priority: 0,
+            max_attempts: 3,
+            max_pending: 16,
+            run_after: None,
+        })
+        .await
+        .unwrap();
+    let EnqueueOutcome::Created { id } = outcome else {
+        panic!("expected a new job: {outcome:?}");
+    };
+    let report = sweep_from(&store, "node-a", Utc::now()).await;
+    assert_eq!((report.examined, report.failed), (1, 0), "{report:?}");
+    let job = store.get_job(&id).await.unwrap().unwrap();
+    assert_eq!(job.state, JobState::Pending);
+    // Another node's sweep still fails it.
+    assert_eq!(sweep(&store, Utc::now()).await.failed, 1);
 }
 
 /// A job pinned to a live node still has its requirements reconciled: an

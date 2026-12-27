@@ -372,12 +372,19 @@ versions.
   the site was built with (`main` and every release tag); the default
   version's prefixed URLs redirect to `/docs/<path>`.
 - `/docs/v/<commit>/<path>` is a snapshot: the docs as they stood at any
-  commit of the docs repository, named by 7 to 40 lowercase hex digits of
-  its id. It is a permanent link to one state of a page. A snapshot says so
+  commit the docs repository published, named by 7 to 40 lowercase hex
+  digits of its id. It is a permanent link to one state of a page. A snapshot says so
   above the page with a link to the current one, names the commit in the
   version picker and is `noindex`. A docs commit does not say which source
-  commit it was built from, so a snapshot's source links go to `main`. A
-  commit the docs repository does not have is a miss like any other.
+  commit it was built from, so a snapshot's source links go to `main`.
+- GitHub answers for a commit pushed only to a fork under the docs
+  repository's own address, so the Worker never takes a commit id on trust.
+  `site-deploy.yml` lists every commit reachable from `main` and the release
+  tags (`SITE_DOCS_HISTORY_FILE`), the build writes them to
+  `dist/docs-commits.txt`, and the Worker reads a snapshot only at the full
+  id of the one listed commit the URL names. Any other commit, an ambiguous
+  start of an id, or a build without the list goes to the docs home (`/docs`)
+  like a version the site does not serve.
 - Every URL is slash-free: `<path>` is the file's path without `.md`, a
   directory's `README.md` is `<dir>` and the docs home is `/docs` (or
   `/docs/v/<ref>`). The slash spelling (`<dir>/`) and old `.html` URLs
@@ -398,7 +405,7 @@ versions.
   site does not serve) is a temporary redirect, `no-store`, to that
   version's docs home page, or `/docs` (its Markdown copy for a `.md`
   path). Only a missing home page itself is a 404.
-- Only refs in the version list, commit ids and paths of plain segments (letters,
+- Only refs in the version list, published commits and paths of plain segments (letters,
   digits, `.`, `_`, `-`, none starting with `.`) are fetched, from
   `raw.githubusercontent.com` with redirects refused (`redirect: "manual"`
   and any 3xx is an error; the Workers runtime throws on

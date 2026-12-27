@@ -5,6 +5,7 @@ use super::*;
 use crate::models::UserRole;
 use crate::store::FollowChoice;
 use crate::test_support::{sqlite::memory, Profile};
+use crate::BookmarkPlace;
 use sea_orm::{ConnectionTrait as _, EntityTrait as _};
 
 /// A library where a new member holds the title `asin`, ten hours long;
@@ -43,6 +44,14 @@ async fn library_of(
         .unwrap()
         .unwrap();
     (store, user, edition, work)
+}
+
+/// A place in an edition whose copy has no choice of languages.
+fn plain(position: PlaybackMs) -> BookmarkPlace<'static> {
+    BookmarkPlace {
+        position,
+        language: None,
+    }
 }
 
 /// Milliseconds on the timeline.
@@ -247,6 +256,7 @@ async fn the_furthest_place_heard_crosses_and_a_bare_position_is_not_one_under_e
                     listened.map(|listened| crate::OfflineListening {
                         at: chrono::Utc::now(),
                         listened: ms(listened),
+                        origin: crate::ChangeOrigin::Patron,
                     }),
                 )
                 .await
@@ -282,7 +292,15 @@ async fn bookmarks_follows_ratings_and_exclusions_cross_under_every_profile() {
         lib.bind_person_link("node:n1", l_user).await.unwrap();
 
         let mark = branch
-            .add_bookmark(b_user, &b_edition, ms(5_000), "Chapter 3")
+            .add_bookmark(
+                b_user,
+                &b_edition,
+                BookmarkPlace {
+                    position: ms(5_000),
+                    language: Some("es"),
+                },
+                "Chapter 3",
+            )
             .await
             .unwrap()
             .unwrap();
@@ -324,9 +342,10 @@ async fn bookmarks_follows_ratings_and_exclusions_cross_under_every_profile() {
             (
                 copied.user_id,
                 copied.edition_id.as_str(),
-                copied.title.as_str()
+                copied.title.as_str(),
+                copied.language.as_deref(),
             ),
-            (l_user, l_edition.as_str(), "Chapter 3"),
+            (l_user, l_edition.as_str(), "Chapter 3", Some("es")),
             "{name}"
         );
         let state = lib
@@ -444,6 +463,7 @@ async fn follows_and_their_removal_cross_under_every_profile() {
                     notify: Some(false),
                     wish_track: None,
                 },
+                crate::ChangeOrigin::Patron,
             )
             .await
             .unwrap()
@@ -508,7 +528,12 @@ async fn follows_and_their_removal_cross_under_every_profile() {
             .unwrap();
 
         assert!(branch
-            .remove_follow(&b_subject, FollowKind::Series, &b_series)
+            .remove_follow(
+                &b_subject,
+                FollowKind::Series,
+                &b_series,
+                crate::ChangeOrigin::Patron
+            )
             .await
             .unwrap());
         assert!(branch
@@ -862,7 +887,7 @@ async fn a_bookmark_on_another_runtime_is_not_carried() {
         .unwrap();
     lib.bind_person_link("node:n1", l_user).await.unwrap();
     branch
-        .add_bookmark(b_user, &b_edition, ms(5_000), "Chapter 3")
+        .add_bookmark(b_user, &b_edition, plain(ms(5_000)), "Chapter 3")
         .await
         .unwrap()
         .expect("bookmark");
@@ -898,7 +923,12 @@ async fn a_bookmark_title_with_line_breaks_crosses_as_plain_text() {
         .await
         .unwrap();
     branch
-        .add_bookmark(b_user, &b_edition, ms(5_000), "Chapter\t3\nthe storm ")
+        .add_bookmark(
+            b_user,
+            &b_edition,
+            plain(ms(5_000)),
+            "Chapter\t3\nthe storm ",
+        )
         .await
         .unwrap()
         .expect("bookmark");
@@ -1091,7 +1121,7 @@ async fn a_bookmark_past_the_limit_waits_for_room() {
     let mut local = Vec::new();
     for n in 0..MAX_BOOKMARKS_PER_EDITION {
         local.push(
-            lib.add_bookmark(l_user, &l_edition, ms(10_000 + n), "mine")
+            lib.add_bookmark(l_user, &l_edition, plain(ms(10_000 + n)), "mine")
                 .await
                 .unwrap()
                 .expect("room"),
@@ -1101,7 +1131,7 @@ async fn a_bookmark_past_the_limit_waits_for_room() {
         .await
         .unwrap();
     branch
-        .add_bookmark(b_user, &b_edition, ms(5_000), "theirs")
+        .add_bookmark(b_user, &b_edition, plain(ms(5_000)), "theirs")
         .await
         .unwrap()
         .expect("bookmark");
@@ -1148,6 +1178,7 @@ async fn unfollowing_after_a_merge_drops_the_follow_held_under_the_old_id() {
                 notify: Some(true),
                 wish_track: None,
             },
+            crate::ChangeOrigin::Patron,
         )
         .await
         .unwrap()
@@ -1189,7 +1220,12 @@ async fn unfollowing_after_a_merge_drops_the_follow_held_under_the_old_id() {
     .unwrap();
 
     assert!(lib
-        .remove_follow(&l_subject, FollowKind::Series, &survivor)
+        .remove_follow(
+            &l_subject,
+            FollowKind::Series,
+            &survivor,
+            crate::ChangeOrigin::Patron
+        )
         .await
         .unwrap());
     let gone = outgoing(&lib, "lib-l", "node:n1").await;
@@ -2474,7 +2510,12 @@ async fn a_review_pulled_from_a_store_crosses_and_so_does_its_removal() {
         };
         let written = branch
             .0
-            .apply_personal_pull(branch.1, "audible", &titles[0], &pull)
+            .apply_personal_pull(
+                branch.1,
+                crate::ChangeOrigin::Store("audible"),
+                &titles[0],
+                &pull,
+            )
             .await
             .unwrap();
         assert!(written.review, "{review:?}");

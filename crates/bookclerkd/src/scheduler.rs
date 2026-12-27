@@ -23,6 +23,7 @@ pub fn spawn_scheduler(state: Arc<AppState>) {
     crate::destination_sync::spawn_destination_sync_loop(state.clone());
     crate::quality_upgrades::spawn_quality_upgrade_loop(state.clone());
     crate::webhooks::spawn_origin_publisher(state.clone());
+    crate::plugin_library::install(&state);
     spawn_intake_sweep_loop(state.clone());
     spawn_edition_lookup_sweep_loop(state.clone());
     spawn_passage_lookup_sweep_loop(state.clone());
@@ -273,6 +274,7 @@ async fn scan_pass(state: &Arc<AppState>) {
         crate::jobs::AcquireAsk {
             paced: true,
             convert: None,
+            copies_only: false,
             ..crate::jobs::AcquireAsk::default()
         },
         JobTrigger::Scheduler,

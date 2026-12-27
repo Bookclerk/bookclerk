@@ -281,9 +281,9 @@ async fn job_pin_plugin(store: &LibraryStore, job: &JobRecord) -> Result<Option<
 }
 
 /// True when a `claimant` may run `job` at all, whatever it is trusted
-/// with: a forced, PDF-only, paced or convert acquire runs only on a node
+/// with: a forced, PDF-only, paced, convert or fill acquire runs only on a node
 /// that holds the library database, since the host acquire path does none
-/// of them (a convert reads the edition's recorded files; a
+/// of them (a convert or a fill reads the edition's recorded files; a
 /// paced acquire checks and records the account's pace in the library
 /// database before each download, `crate::pacing`). An
 /// interlibrary request ([`JobKind::BranchRequest`]) is never run through
@@ -316,6 +316,10 @@ pub fn claimant_may_run(claimant: Claimant, job: &JobRecord) -> bool {
     if job.kind == JobKind::FileProbe {
         return claimant == Claimant::Local;
     }
+    // A fingerprint walk reads the same rows and writes their prints.
+    if job.kind == JobKind::FileFingerprint {
+        return claimant == Claimant::Local;
+    }
     // A store sync merges the patron's reading state in the library
     // database with the store's.
     if job.kind == JobKind::PersonalSync {
@@ -326,7 +330,8 @@ pub fn claimant_may_run(claimant: Claimant, job: &JobRecord) -> bool {
             && (job.payload.force
                 || job.payload.pdf_only
                 || job.payload.paced
-                || job.payload.convert.is_some()))
+                || job.payload.convert.is_some()
+                || job.payload.copies_only))
 }
 
 /// False for an acquire of one title no store account holds: a title only a
@@ -983,6 +988,39 @@ pub async fn plan_connected_scan(
         ..Default::default()
     })
     .await
+}
+
+/// Plans the jobs that give each destination the stored books it lacks (an
+/// administrator's fill): acquire jobs carrying
+/// [`JobPayload::copies_only`].
+///
+/// They are planned as [`plan_acquire`] plans an acquire, except that with
+/// operator authority a title named without an account stays one job: it is
+/// filled from whichever stored edition its id names, a branch's too, and
+/// only nodes that hold the library run a fill, so no Host needs an account
+/// named.
+///
+/// # Errors
+///
+/// As [`plan_acquire`].
+pub async fn plan_fill(
+    store: &LibraryStore,
+    requester: ScanRequester,
+    account: Option<&str>,
+    titles: &[String],
+) -> Result<Vec<JobPayload>> {
+    let mut plan = plan_acquire(store, requester, account, titles, None).await?;
+    if account.is_none() && requester_scope(store, requester).await?.is_none() {
+        for payload in &mut plan {
+            payload.account = None;
+        }
+        // One title's jobs, one per account, are next to each other.
+        plan.dedup_by(|a, b| a.title == b.title);
+    }
+    for payload in &mut plan {
+        payload.copies_only = true;
+    }
+    Ok(plan)
 }
 
 /// Plans the acquire jobs one request admits.

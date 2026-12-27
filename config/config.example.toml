@@ -37,6 +37,9 @@ plugin = "sqlite"   # sqlite | postgres
 # [database.postgres]
 # PostgreSQL connection URL (contains credentials — prefer url_file in production).
 # url = "postgres://user:password@localhost:5432/bookclerk"
+# A server on another machine needs TLS with a certificate that is checked;
+# add ?sslrootcert=<file> for a private authority, or ?sslmode=disable to go
+# without TLS on a network you trust (docs/server/database.md).
 # url_file = "/run/secrets/postgres_url"
 # Env: BOOKCLERK_DATABASE_POSTGRES_URL / BOOKCLERK_DATABASE_POSTGRES_URL_FILE
 
@@ -92,11 +95,13 @@ plugin = "sqlite"   # sqlite | postgres
 # job declared. See docs/server/media.md.
 [media]
 # Reloadable: a change applies to new jobs and the previous pool drains.
+# Fingerprint stored audio in the background (one full read of each file).
+# fingerprints = true
 # Concurrent codec jobs. 0 derives one per core, capped at 8.
 workers = 0
 # required    — refuse media work when the jail does not engage (default)
 # best-effort — confine what the platform supports, log the rest
-# off         — run codecs in-process with no jail (development only)
+# off         — run the worker with no confinement (development only)
 # On Windows the pool launches workers through bookclerk-jail (AppContainer).
 # Keep the jail binary beside the worker (or set BOOKCLERK_PLUGIN_JAIL).
 isolation = "required"
@@ -114,6 +119,12 @@ isolation = "required"
 isolation = "required"
 # Normally unset: the launcher is found beside the running executable.
 # jail_bin = "/usr/local/bin/bookclerk-jail"
+
+# Linux: each plugin session gets a cgroup that enforces its memory, CPU and
+# thread limits. Where the system allows none, Bookclerk warns once and goes
+# on without. "off" stops trying (see docs/server/plugins.md).
+# [plugins.jail]
+# session_cgroups = "auto"
 
 # The embedding model (141 MB for the default) is downloaded by each node the
 # first time the embedder plugin starts, and verified against pinned digests.
@@ -138,7 +149,6 @@ format = "enriched_m4b"
 # Prefer Widevine/CENC; L3 CDM auto-provisions via AudibleCdm.
 widevine = false
 xhe_aac = false
-# widevine_cdm = "widevine.wvd"
 # widevine_cdm_provider = "off"
 
 # Naming profiles: audiobookshelf (default) | classic.

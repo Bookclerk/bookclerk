@@ -268,6 +268,20 @@ class ScenarioTests(unittest.TestCase):
             ["npm ci (tools/link)", "tsc (tools/link)", "oxlint (tools/link)", "npm test (tools/link)"],
         )
 
+    def test_discord_only_runs_its_tests(self) -> None:
+        p = plan("tools/discord/frames.ts", "tools/discord/corpus/frame/hello.json")
+        self.assertFalse(p.full_suite, p.reasons)
+        self.assertEqual(sorted(p.checks), ["discord_test", "lint"])
+        self.assertEqual({j for j, on in p.jobs.items() if on}, {"check", "site"})
+
+    def test_discord_test_type_checks_before_testing(self) -> None:
+        art = artifact(plan("tools/discord/worker.ts"))
+        labels = [c.label for _, c in planned_commands(art, "discord_test", CTX)]
+        self.assertEqual(
+            labels,
+            ["npm ci (tools/discord)", "tsc (tools/discord)", "oxlint (tools/discord)", "npm test (tools/discord)"],
+        )
+
     def test_openapi_change_runs_the_demo_tests(self) -> None:
         p = plan("crates/bookclerkd/openapi.json")
         self.assertIn("demo_test", p.checks)
@@ -390,7 +404,9 @@ class ScenarioTests(unittest.TestCase):
             self.assertTrue(cmds[-1].argv[1].endswith("record-complete"))
         with mock.patch.dict(os.environ, {"CI_VISUAL_BASELINES": "/b"}):
             cmds = [c for key, c in planned_commands(artifact(p), "ui_visual", CTX) if not key]
-            self.assertEqual([cmds[-3].argv, cmds[-1].argv], [record, ["npm", "run", "test:visual"]])
+            self.assertEqual([cmds[-3].argv, cmds[-1].argv], [record, ["npm", "run", "compare:visual"]])
+            # What is compared is what the recording run wrote.
+            self.assertEqual(cmds[-1].env["VISUAL_RECORDED_DIR"], cmds[-3].env["VISUAL_BASELINES_DIR"])
             self.assertEqual(cmds[-1].env["VISUAL_BASELINES_DIR"], "/b")
             self.assertNotEqual(cmds[-3].env["VISUAL_OUTPUT_DIR"], cmds[-1].env["VISUAL_OUTPUT_DIR"])
 
@@ -400,7 +416,7 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(check_argv(p, "rust_test"), [[*NEXTEST_RUN, "--no-fail-fast", "-p", "bookclerk-cli"]])
         self.assertNotIn("--lib", sum(check_argv(p, "rust_test"), []))
         self.assertFalse(p.selected("doctest"))
-        self.assertFalse(p.selected("postgres"))
+        self.assertEqual(p.params("postgres")["steps"], ["cli_export"])
         self.assertFalse(p.selected("e2e"))
         self.assertEqual(p.params("release"), {"mode": "affected", "packages": ["bookclerk-cli"]})
         self.assertEqual(
@@ -435,7 +451,7 @@ class ScenarioTests(unittest.TestCase):
         for pkg in ("bookclerk-plugin-database-sqlite", "bookclerk-plugin-database-postgres", "bookclerk-jail", "bookclerk-workerd"):
             self.assertIn(pkg, build["packages"])
         self.assertIn("ensure_workerd", [x["kind"] for x in p.prereqs("rust_test")])
-        self.assertEqual(p.params("postgres")["steps"], ["rpc_like"])
+        self.assertEqual(p.params("postgres")["steps"], ["cli_export", "rpc_like"])
         self.assertTrue(p.selected("native_gateway"))
         self.assertFalse(p.selected("confinement"))
         self.assertEqual(p.params("release")["packages"], ["bookclerk-cli", "bookclerkd"])
@@ -452,10 +468,12 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(
             sorted(p.lint_packages()),
             # host, cli, and the daemon: their tests spawn guests through the launcher.
+            # manifest: its compatibility page names tests in this file.
             [
                 "bookclerk-cli",
                 "bookclerk-dev",
                 "bookclerk-plugin-host",
+                "bookclerk-plugin-manifest",
                 "bookclerk-plugin-tools",
                 "bookclerk-workerd",
                 "bookclerkd",
@@ -516,7 +534,7 @@ class ScenarioTests(unittest.TestCase):
         e2e_cmd = [c for key, c in planned_commands(artifact(p), "e2e", CTX) if not key][0]
         self.assertEqual(
             e2e_cmd.argv,
-            ["cargo", "test", "-p", E2E_PACKAGE, "--lib", "--test", "staged_plugins", "--test", "installed_plugin_path", "--test", "cold_start", "--test", "workerd_isolate_egress", "--test", "workerd_email_notifier", "--test", "workerd_notifier_routes", "--test", "workerd_otlp_destination", "--test", "workerd_tail_consumer", "--test", "workerd_listening_history"],
+            ["cargo", "test", "-p", E2E_PACKAGE, "--lib", "--test", "staged_plugins", "--test", "installed_plugin_path", "--test", "cold_start", "--test", "workerd_isolate_egress", "--test", "workerd_email_notifier", "--test", "workerd_notifier_routes", "--test", "workerd_otlp_destination", "--test", "workerd_tail_consumer", "--test", "workerd_listening_history", "--test", "workerd_storefront_settings", "--test", "workerd_durable_state", "--test", "workerd_python_storefront"],
         )
         self.assertEqual(e2e_cmd.env["BOOKCLERK_STAGED_PLUGINS"], "postgres")
         self.assertEqual(e2e_cmd.env["BOOKCLERK_REQUIRE_STAGED_PLUGINS"], "1")
@@ -574,7 +592,9 @@ class ScenarioTests(unittest.TestCase):
             "ui/package-lock.json",
             "packaging/notices/components.toml",
             "ui/public/fonts/OFL-literata.txt",
-            "crates/bookclerk-onnxruntime/onnxruntime-pin.json",
+            "crates/bookclerk-sentencepiece/LICENSE",
+            "crates/bookclerk-plugins/optional/notifier-email/package-lock.json",
+            "crates/bookclerk-plugins/optional/notifier-email/third-party-licenses.json",
         ):
             with self.subTest(path=path):
                 self.assertTrue(plan(path).selected("license_notices"))
@@ -923,10 +943,12 @@ class FullSuiteTests(unittest.TestCase):
         p = plan("scripts/model-packs/models.json")
         self.assertFalse(p.full_suite, p.reasons)
         self.assertIn("bookclerk-plugin-catalog", p.test_packages())
-        p = plan("crates/bookclerk-plugins/platform/ai-embedder/models.json")
-        self.assertFalse(p.full_suite, p.reasons)
-        self.assertIn("bookclerk-plugin-catalog", p.test_packages())
-        self.assertIn("bookclerk-plugin-host", p.test_packages())
+        for package in ("platform/ai-embedder", "optional/ai-transcriber"):
+            with self.subTest(package=package):
+                p = plan(f"crates/bookclerk-plugins/{package}/models.json")
+                self.assertFalse(p.full_suite, p.reasons)
+                self.assertIn("bookclerk-plugin-catalog", p.test_packages())
+                self.assertIn("bookclerk-plugin-host", p.test_packages())
 
     def test_mutation_testing_files_select_nothing(self) -> None:
         # Only the mutation testing workflow reads them; the plan job's
@@ -1001,7 +1023,7 @@ class FullSuiteTests(unittest.TestCase):
             check_argv(p, "rust_test"),
         )
         self.assertIn(
-            ["cargo", "build", "-p", "bookclerk-mp4", "-p", "bookclerk-plugin-ai-embedder", "--examples"],
+            ["cargo", "build", "-p", "bookclerk-mp4", "-p", "bookclerk-plugin-ai-embedder", "-p", "bookclerk-plugin-ai-transcriber", "--examples"],
             check_argv(p, "rust_test"),
         )
         self.assertIn(
@@ -1109,6 +1131,7 @@ class CoverageCommandTests(unittest.TestCase):
             ("tools/diagnostics-collector/index.ts", "collector_test", "collector"),
             ("tools/catalog/worker.ts", "catalog_test", "catalog"),
             ("tools/link/worker.ts", "link_test", "link"),
+            ("tools/discord/worker.ts", "discord_test", "discord"),
         ):
             with self.subTest(check=check), self.env():
                 cmds = commands(plan(path), check)
@@ -1303,6 +1326,7 @@ class BundleCommandTests(unittest.TestCase):
                 ("tools/diagnostics-collector/index.ts", "collector_test", "collector"),
                 ("tools/catalog/worker.ts", "catalog_test", "catalog"),
                 ("tools/link/worker.ts", "link_test", "link"),
+                ("tools/discord/worker.ts", "discord_test", "discord"),
             ):
                 with self.subTest(check=check):
                     cmds = commands(plan(path), check)
@@ -1778,7 +1802,8 @@ class ExecutionTests(unittest.TestCase):
         out = job_outputs(art)
         self.assertEqual(out["mode"], "selective")
         self.assertEqual(out["job_check"], "true")
-        self.assertEqual(out["job_postgres"], "false")
+        # The CLI owns the PostgreSQL export step.
+        self.assertEqual(out["job_postgres"], "true")
         self.assertEqual(out["job_test"], "true")
         self.assertEqual(out["job_e2e"], "false")
         self.assertEqual(out["release_mode"], "affected")

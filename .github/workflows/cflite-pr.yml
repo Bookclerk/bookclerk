@@ -27,15 +27,16 @@ on:
       - "crates/bookclerk-resolve/**"
       - "crates/bookclerk-node-proto/**"
       - "crates/bookclerk-cover/**"
+      - "crates/bookclerk-fingerprint/**"
       - "crates/bookclerk-tags/**"
       - "crates/bookclerk-genres/**"
       - "crates/bookclerk-archive/**"
       - "crates/bookclerk-media/**"
-      # Linked through bookclerk-media's `libav` feature, which the fuzz
-      # build turns on.
-      - "crates/bookclerk-libav/**"
+      - "crates/bookclerk-codecs/**"
       - "crates/bookclerk-config/**"
+      - "crates/bookclerk-secrets/**"
       - "crates/bookclerk-intake/**"
+      - "crates/bookclerk-storage/**"
       - "crates/bookclerk-storefront/**"
       - "crates/bookclerk-audible-catalog/**"
       - "crates/bookclerk-library/**"
@@ -47,6 +48,7 @@ on:
       - "crates/bookclerk-discover/**"
       - "crates/bookclerk-search/**"
       - "crates/bookclerk-model-pack/**"
+      - "crates/bookclerk-sentencepiece/**"
       - "crates/bookclerk-plugin-catalog/**"
       - "crates/bookclerk-player-api/**"
       - "crates/bookclerk-observability/**"
@@ -66,6 +68,10 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
+
+# No job here may restore or save a cache
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: none
 
 jobs:
   # A visual approval commit (only ui/visual/baselines.lock changed since a

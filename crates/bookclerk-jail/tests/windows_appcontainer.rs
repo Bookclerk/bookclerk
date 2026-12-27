@@ -84,6 +84,7 @@ fn base_spec(label: &str, reads: Vec<PathBuf>, writes: Vec<PathBuf>) -> Spec {
         inherit_handles: Vec::new(),
         cgroup_dir: None,
         unix_socket_dirs: None,
+        file_events: false,
     }
 }
 
@@ -921,6 +922,41 @@ fn same_appcontainer_loopback_round_trips() {
     let report = assert_probe_ok(&run_jailed_probe(&spec, &["--loopback-self"]));
     assert_eq!(report["loopback_ok"], true);
     assert_eq!(report["is_app_container"], true);
+}
+
+/// The gateway's container opens loopback inside itself and nothing on the
+/// local network: a connect to a neighbour is refused by the firewall
+/// (`WSAEACCES`, 10013) instead of going out and timing out.
+#[test]
+fn a_local_ipc_container_cannot_reach_the_local_network() {
+    let _serial = begin_appcontainer_test();
+    let root = tempfile::tempdir().expect("tempdir");
+    let allowed = root.path().join("allowed");
+    std::fs::create_dir_all(&allowed).expect("allowed");
+
+    // This machine's own address on its network; connecting UDP sends nothing.
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").expect("udp socket");
+    socket
+        .connect("192.0.2.1:9")
+        .expect("a route to the network");
+    let std::net::IpAddr::V4(own) = socket.local_addr().expect("address").ip() else {
+        panic!("expected an IPv4 address");
+    };
+    let mut octets = own.octets();
+    octets[3] ^= 1;
+    let neighbour = std::net::Ipv4Addr::from(octets).to_string();
+
+    let spec = Spec {
+        net: NetPolicy::LocalIpc,
+        ..base_spec("test:local-network", vec![], vec![allowed])
+    };
+    let output = run_jailed_probe(&spec, &["--connect-tcp", &neighbour, "9"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "connected to {neighbour}");
+    assert!(
+        stderr.contains("os error 10013"),
+        "expected the firewall to refuse {neighbour}, got: {stderr}"
+    );
 }
 
 /// E5: a host Job with `KILL_ON_JOB_CLOSE` wrapping `bookclerk-jail` kills the

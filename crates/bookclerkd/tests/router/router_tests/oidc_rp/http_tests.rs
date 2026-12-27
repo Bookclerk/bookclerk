@@ -81,6 +81,7 @@ async fn harness(
         reload_lock: Mutex::new(()),
         listen_reload: Arc::new(Notify::new()),
         last_bound_listen: RwLock::new(None),
+        bound_addrs: RwLock::default(),
         tray: RwLock::new(None),
         tray_handoff: Mutex::new(None),
         deployment_runtime: std::sync::OnceLock::new(),
@@ -155,6 +156,36 @@ async fn github_login_redirects_to_authorize() {
     assert!(loc.contains("code_challenge_method=S256"), "{loc}");
     assert!(!loc.contains("prompt=login"), "{loc}");
     let _ = oidc_tx_cookie_header(&res);
+}
+
+/// The transaction cookie stays on the host the browser started on, so the
+/// provider has to send it back there.
+#[tokio::test]
+async fn a_sign_in_on_a_loopback_address_returns_to_that_address() {
+    let (_state, app, _library) = harness(true, vec![github_provider()]).await;
+    for host in ["127.0.0.1:8787", "localhost:8787"] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/oidc/login?provider=github")
+                    .header(axum::http::header::HOST, host)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let loc = res.headers()[axum::http::header::LOCATION]
+            .to_str()
+            .unwrap();
+        let (_, back) = url::Url::parse(loc)
+            .unwrap()
+            .query_pairs()
+            .find(|(key, _)| key == "redirect_uri")
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .unwrap();
+        assert_eq!(back, format!("http://{host}/api/auth/oidc/callback"));
+    }
 }
 
 #[tokio::test]
@@ -247,7 +278,7 @@ async fn elevate_requires_owner_session() {
 }
 
 #[tokio::test]
-async fn elevate_owner_redirects_with_prompt_login() {
+async fn elevate_refuses_a_provider_that_cannot_step_up() {
     use bookclerk_library::{hash_token, UserRole};
     use chrono::{Duration as ChronoDuration, Utc};
     use uuid::Uuid;
@@ -285,17 +316,10 @@ async fn elevate_owner_redirects_with_prompt_login() {
         )
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::TEMPORARY_REDIRECT);
-    let loc = res
-        .headers()
-        .get(axum::http::header::LOCATION)
-        .unwrap()
-        .to_str()
-        .unwrap();
-    assert!(loc.contains("prompt=login"), "{loc}");
-    assert!(
-        loc.starts_with("https://github.com/login/oauth/authorize?"),
-        "{loc}"
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        res.headers()[axum::http::header::LOCATION],
+        "/settings?sso_error=reauth"
     );
 }
 
@@ -1109,6 +1133,39 @@ async fn settings_patch_and_oidc_put_keep_resolvable_secrets() {
 }
 
 #[tokio::test]
+async fn a_save_without_the_secret_keeps_it_readable() {
+    let (state, app, library, _dir, _dek) = persist_harness().await;
+    let secret = ["seed", "-", "secret"].concat();
+    let mut provider = serde_json::json!({
+        "id": "github",
+        "name": "GitHub",
+        "preset": "github",
+        "client_id": "ui-client",
+        "client_secret": secret,
+        "provision": "any",
+        "default_role": "member"
+    });
+    let body = serde_json::json!({ "enabled": true, "providers": [provider] });
+    let (status, json) = put_oidc_json(app.clone(), &body).await;
+    assert_eq!(status, StatusCode::OK, "{json:?}");
+    let first = state.config.read().await.auth.oidc.secret_generation;
+
+    // The settings page never gets the secret, so it saves without it.
+    provider.as_object_mut().unwrap().remove("client_secret");
+    provider["name"] = "GitHub again".into();
+    let body = serde_json::json!({ "enabled": true, "providers": [provider] });
+    let (status, json) = put_oidc_json(app, &body).await;
+    assert_eq!(status, StatusCode::OK, "{json:?}");
+    assert_ne!(
+        state.config.read().await.auth.oidc.secret_generation,
+        first,
+        "the save moves the secret to a new row name"
+    );
+    let kept = oidc_live_secret_plaintext(&state, &library, "github").await;
+    assert!(kept.as_deref() == Some(secret.as_str()));
+}
+
+#[tokio::test]
 async fn refused_cutover_and_oidc_put_keep_resolvable_secrets() {
     let (state, app, library, _dir, _dek) = persist_harness().await;
     let seed = serde_json::json!({
@@ -1883,4 +1940,149 @@ async fn mock_oidc_rejects_unverified_email_link() {
         identities.iter().all(|p| !p.provider.starts_with("oidc:")),
         "{identities:?}"
     );
+}
+
+/// Runs a whole provider step-up for a linked Owner, with `claims` merged
+/// into the ID token, and returns the authorize URL and where the callback
+/// sent the browser, with the cookies it set.
+async fn step_up(claims: Value) -> (url::Url, String, String) {
+    use bookclerk_library::UserRole;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let idp = MockServer::start().await;
+    let issuer = idp.uri();
+    for (at, body) in [
+        ("/.well-known/openid-configuration", discovery_doc(&issuer)),
+        ("/jwks", crate::oidc_verify::test_jwks_json()),
+        ("/userinfo", serde_json::json!({ "sub": "owner-sub" })),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(at))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&idp)
+            .await;
+    }
+    let provider = OidcProviderConfig {
+        id: "corp".into(),
+        name: "Corp".into(),
+        issuer: Some(issuer.clone()),
+        client_id: "bookclerk".into(),
+        ..OidcProviderConfig::default()
+    };
+    let (_state, app, library) = harness(true, vec![provider]).await;
+    let session = portal_cookie_for_user(&library, UserRole::Owner, "Owner").await;
+    let owner = library.list_users().await.unwrap()[0].id;
+    library
+        .link_portal_identity_to_user("oidc:corp", "owner-sub", owner, Some("Owner"))
+        .await
+        .unwrap();
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/oidc/elevate?provider=corp")
+                .header(axum::http::header::COOKIE, &session)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::TEMPORARY_REDIRECT);
+    let tx_cookie = oidc_tx_cookie_header(&res);
+    let authorize = url::Url::parse(
+        res.headers()[axum::http::header::LOCATION]
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let asked = |name: &str| {
+        authorize
+            .query_pairs()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.into_owned())
+            .unwrap()
+    };
+    assert_eq!(asked("prompt"), "login");
+    assert_eq!(asked("max_age"), "0");
+    let now = chrono::Utc::now().timestamp();
+    let mut id_claims = serde_json::json!({
+        "iss": issuer,
+        "aud": "bookclerk",
+        "sub": "owner-sub",
+        "exp": now + 600,
+        "iat": now,
+        "nonce": asked("nonce"),
+    });
+    id_claims
+        .as_object_mut()
+        .unwrap()
+        .extend(claims.as_object().unwrap().clone());
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "access_token": "at-1",
+            "token_type": "Bearer",
+            "id_token": crate::oidc_verify::test_id_token(&id_claims),
+        })))
+        .mount(&idp)
+        .await;
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/auth/oidc/callback?code=ok&state={}",
+                    asked("state")
+                ))
+                .header(
+                    axum::http::header::COOKIE,
+                    format!("{session}; {tx_cookie}"),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let text = |name| {
+        res.headers()
+            .get_all(name)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    let to = text(axum::http::header::LOCATION);
+    let cookies = text(axum::http::header::SET_COOKIE);
+    (authorize, to, cookies)
+}
+
+/// A provider that let a still-signed-in browser through, or that will not
+/// say when the person signed in, does not elevate the Owner.
+#[tokio::test]
+async fn elevation_requires_a_fresh_provider_sign_in() {
+    let now = chrono::Utc::now().timestamp();
+    let operator = format!("{}=", crate::auth::SESSION_COOKIE);
+
+    let (authorize, to, cookies) = step_up(serde_json::json!({ "auth_time": now })).await;
+    let asked: Vec<_> = authorize.query_pairs().into_owned().collect();
+    assert!(
+        asked.contains(&("prompt".into(), "login".into())),
+        "{asked:?}"
+    );
+    assert!(asked.contains(&("max_age".into(), "0".into())), "{asked:?}");
+    assert_eq!(to, "/settings");
+    assert!(cookies.contains(&operator), "{cookies}");
+
+    for claims in [
+        serde_json::json!({}),
+        serde_json::json!({ "auth_time": now - 3600 }),
+        // Before this request: the provider reused an earlier sign-in.
+        serde_json::json!({ "auth_time": now - 300 }),
+        serde_json::json!({ "auth_time": now + 3600 }),
+        serde_json::json!({ "auth_time": "yesterday" }),
+    ] {
+        let (_, to, cookies) = step_up(claims.clone()).await;
+        assert!(!cookies.contains(&operator), "{claims}: {cookies}");
+        assert!(to.contains("sso_error="), "{claims}: {to}");
+    }
 }

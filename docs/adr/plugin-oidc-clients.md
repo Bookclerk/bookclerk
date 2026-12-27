@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-08-15
-- **Updated:** 2026-08-16
+- **Updated:** 2026-12-25 ([ownership and review](#ownership-and-review-2026-12-25))
 - **Related:** [First-party identity](first-party-identity.md),
   [Workers RPC + workerd](plugin-workers-rpc-workerd.md)
 
@@ -107,6 +107,30 @@ The greenfield `oidc_clients` table includes `enabled` (default 1) and
 their redirects become host-managed. Existing rows stay **enabled** so
 already-working ABS SSO is not silently turned off; only **new** plugin
 materializations start disabled.
+
+### Ownership and review (2026-12-25)
+
+A client is a way to sign people in elsewhere, so a plugin may not take
+over another's, nor move its own past the operator's review. This section
+supersedes the parts of *Lifecycle* and *Existing rows* it contradicts.
+
+- **The owner is the PluginKey.** A row belongs to the exact key that
+  created it. The host no longer hands a row stamped with a bare id
+  (`audiobookshelf`) to whichever plugin has that id; it refuses such a row
+  like any other owner's. Only development builds wrote them.
+- **A contested client ID stops only itself.** When several plugins declare
+  one `client_id`, the plugin that owns the row keeps it refreshed. When no
+  row exists, none of them gets it. Both cases log a warning, and every
+  other client still syncs.
+- **The origin is the declaring plugin's own setting.** `originConfigKey`
+  names a plugin id, and an id isn't unique. The host reads the setting only
+  from the plugin that declared the client; a key that names another plugin
+  gives no redirect URIs.
+- **A client its plugin moves needs a new review.** Sync still keeps
+  `enabled` when the operator changes the server URL. The host turns the
+  client off when the redirect URIs gain a path the client didn't have (or
+  it had none), or when their origin comes from another setting. The row
+  records that setting as `origin_config_key`.
 
 ## Consequences
 

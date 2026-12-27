@@ -205,7 +205,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     name: "list_reports",
     title: "List diagnostics reports",
     description:
-      "Lists diagnostics reports newest first, with the same filters as the dashboard's Reports page." +
+      "Lists diagnostics reports newest first, with the same filters as the dashboard's Reports page. Each report's `title` says what tripped its trigger and what most of that was." +
       FORMAT_NOTE,
     inputSchema: {
       type: "object",
@@ -223,7 +223,7 @@ export const TOOLS: readonly ToolDefinition[] = [
         signature: {
           type: "string",
           pattern: SIGNATURE.source,
-          description: "Error signature, 16 hex digits.",
+          description: "Signature of the events that tripped the report, 16 hex digits.",
         },
         source: { type: "string", enum: ["all", "installs", "demo"], default: "all" },
         triage: {
@@ -245,7 +245,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     name: "get_report",
     title: "Read one diagnostics report",
     description:
-      "Reads one report: its index facts, linked issues, a summary of its units of work (telemetry: the busiest series, newest failed and slowest units) and a page of its events." +
+      "Reads one report: its index facts, linked issues, what tripped it (`summary`: the counted groups of events behind its trigger, with its other errors and warnings as context), a summary of its units of work (telemetry: the busiest series, newest failed and slowest units) and a page of its events." +
       FORMAT_NOTE,
     inputSchema: {
       type: "object",

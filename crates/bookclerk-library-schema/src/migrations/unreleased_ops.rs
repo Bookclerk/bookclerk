@@ -312,7 +312,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(r"CREATE INDEX IF NOT EXISTS idx_works_title ON works(title)"),
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS work_identifiers (
-        scheme TEXT NOT NULL CHECK (scheme IN ('isbn', 'asin', 'openlibrary_edition', 'openlibrary_work', 'hardcover_book', 'hardcover_edition')),
+        scheme TEXT NOT NULL CHECK (scheme IN ('isbn', 'asin', 'openlibrary_edition', 'openlibrary_work', 'hardcover_book', 'hardcover_edition', 'catalog_edition', 'catalog_work', 'source_edition', 'source_work')),
         value TEXT NOT NULL,
         work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
         created_at TEXT NOT NULL,
@@ -361,7 +361,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS edition_identifiers (
         edition_id TEXT NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
-        scheme TEXT NOT NULL CHECK (scheme IN ('isbn', 'asin', 'openlibrary_edition', 'openlibrary_work', 'hardcover_book', 'hardcover_edition')),
+        scheme TEXT NOT NULL CHECK (scheme IN ('isbn', 'asin', 'openlibrary_edition', 'openlibrary_work', 'hardcover_book', 'hardcover_edition', 'catalog_edition', 'catalog_work', 'source_edition', 'source_work')),
         value TEXT NOT NULL,
         marketplace TEXT NOT NULL DEFAULT '',
         strength TEXT NOT NULL CHECK (strength IN ('strong', 'weak')),
@@ -442,14 +442,14 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_series_identifiers_series ON series_identifiers(series_id)",
     ),
-    // Two series or two contributors found to be one: the loser's entries,
-    // credits and ids moved to the survivor and the loser row was deleted.
+    // Two series, two contributors or two works found to be one: what the
+    // loser had moved to the survivor and the loser row was deleted.
     // An id handed out before the merge still opens the survivor's page
     // through this row; a later merge of the survivor re-points it.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS entity_merges (
         id TEXT PRIMARY KEY,
-        kind TEXT NOT NULL CHECK (kind IN ('series', 'contributor')),
+        kind TEXT NOT NULL CHECK (kind IN ('series', 'contributor', 'work')),
         loser_id TEXT NOT NULL,
         survivor_id TEXT NOT NULL,
         merged_at TEXT NOT NULL
@@ -788,6 +788,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         preferred_source TEXT,
         resolved_edition_id TEXT,
         cover_url TEXT,
+        named_as TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         FOREIGN KEY(identity_id) REFERENCES portal_identities(id) ON DELETE SET NULL
@@ -960,6 +961,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         theme TEXT NOT NULL DEFAULT 'system',
         taste_chart TEXT NOT NULL DEFAULT 'treemap',
         library_layout TEXT NOT NULL DEFAULT 'shelves',
+        store_search_layout TEXT NOT NULL DEFAULT 'covers',
+        discover_layout TEXT NOT NULL DEFAULT 'spotlight',
         show_taste_match INTEGER NOT NULL DEFAULT 1,
         updated_at TEXT NOT NULL,
         FOREIGN KEY(identity_id) REFERENCES portal_identities(id) ON DELETE CASCADE
@@ -1389,7 +1392,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         issue_refresh_token INTEGER NOT NULL DEFAULT 1,
         allowed_scopes_json TEXT NOT NULL DEFAULT '["openid","profile","email"]',
         enabled INTEGER NOT NULL DEFAULT 1,
-        plugin_id TEXT
+        plugin_id TEXT,
+        origin_config_key TEXT
     )"#,
     ),
     MigrationOp::Schema(
@@ -1402,17 +1406,22 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         code_challenge TEXT NOT NULL,
         code_challenge_method TEXT NOT NULL,
         scope TEXT NOT NULL,
+        session_id INTEGER,
         expires_at TEXT NOT NULL,
         consumed_at TEXT,
         created_at TEXT NOT NULL
     )",
     ),
+    // One row per grant: `grant_hash` stays and `token_hash` is the one
+    // token valid now, so a used token is recognized by its grant.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS oidc_refresh_tokens (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        token_hash TEXT NOT NULL UNIQUE,
+        grant_hash TEXT NOT NULL UNIQUE,
+        token_hash TEXT NOT NULL,
         client_id TEXT NOT NULL,
         user_id INTEGER NOT NULL,
+        session_id INTEGER,
         scope TEXT NOT NULL,
         expires_at TEXT NOT NULL,
         revoked_at TEXT,
@@ -2908,6 +2917,27 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         FOREIGN KEY(plugin_key, account_id) REFERENCES accounts(plugin_key, account_id) ON DELETE CASCADE
     )",
     ),
+    // Whether each account's owner lets the plugin get a Widevine device
+    // file from an outside service (`store::cdm_consent`,
+    // `docs/server/stores.md#the-widevine-cdm`): the service the question is
+    // about (`default` or its URL), a random id of the question, new for each
+    // service, and the answer (1 allowed, 0 refused, NULL
+    // while unanswered), with the portal identity that gave it: it counts
+    // only while that identity is linked to the account. A row appears the
+    // first time a download needs the service.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS account_cdm_consent (
+        plugin_key TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        service TEXT NOT NULL,
+        question TEXT NOT NULL,
+        allowed INTEGER CHECK (allowed IN (0, 1)),
+        answered_by INTEGER,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (plugin_key, account_id),
+        FOREIGN KEY(plugin_key, account_id) REFERENCES accounts(plugin_key, account_id) ON DELETE CASCADE
+    )",
+    ),
     // Each download that reached a store, per account (`store::pacing`):
     // the rolling-24-hour budget counts these rows. `paced` is 1 for a
     // download the host started itself, 0 for one a person started by
@@ -3036,6 +3066,16 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_playback_sessions_user ON playback_sessions(user_id, started_at)",
     ),
+    // The books a person put up next in the player, a book once each,
+    // `place` 0 first. The whole list is written at a time.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS playback_queue (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+        place INTEGER NOT NULL,
+        PRIMARY KEY (user_id, work_id)
+    )",
+    ),
     // When each person listened, by quarter hour: `slot` is the Unix time in
     // seconds over 900, so the days of any time zone can be added up from
     // whole rows. `session_id` is the play session that heard it, or
@@ -3083,12 +3123,15 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     )",
     ),
     // Places a person marked in an edition, listed in timeline order.
+    // `language` is the language of the recording the place was marked in
+    // (`''` as in `edition_progress`): each language has its own timeline.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS bookmarks (
         id TEXT PRIMARY KEY NOT NULL,
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         edition_id TEXT NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
         position_ms INTEGER NOT NULL,
+        language TEXT NOT NULL DEFAULT '',
         title TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -3795,6 +3838,116 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         seen_at TEXT NOT NULL,
         PRIMARY KEY (plugin_key, account_id, store_ref),
         FOREIGN KEY (plugin_key, account_id) REFERENCES accounts(plugin_key, account_id) ON DELETE CASCADE
+    )",
+    ),
+    // A plugin's outside accounts (a Discord user, say) and the patron each
+    // was linked to, by that patron, over a one-time address
+    // (docs/adr/plugin-activity-bindings.md). `label` is how the plugin
+    // named the account when it asked.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS plugin_patron_links (
+        plugin_key TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        label TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (plugin_key, external_id)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_plugin_patron_links_user ON plugin_patron_links(user_id)",
+    ),
+    // The one-time address a plugin was last given for an outside account:
+    // the SHA-256 of its token, never the token. Asking again replaces it,
+    // confirming it removes it, and expired rows go when the next one is
+    // made. `expires_at_ms` is in Unix milliseconds.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS plugin_patron_link_requests (
+        plugin_key TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        token_hash TEXT NOT NULL,
+        label TEXT NOT NULL,
+        expires_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (plugin_key, external_id)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE UNIQUE INDEX IF NOT EXISTS idx_plugin_patron_link_requests_token
+        ON plugin_patron_link_requests(token_hash)",
+    ),
+    // When a patron last took a review back, for as long as they have not
+    // written another: a plugin's older change must not bring it back.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS removed_reviews (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+        removed_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, work_id)
+    )",
+    ),
+    // What plugins changed for each patron through the `ACTIVITY` binding,
+    // for the patron to see: one row per plugin, kind of change and subject
+    // (a work, series or person id), with how often and when it last
+    // changed. `title` is the subject's name at that time.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS plugin_patron_changes (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        plugin_key TEXT NOT NULL,
+        action TEXT NOT NULL,
+        subject_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        changes INTEGER NOT NULL DEFAULT 1,
+        changed_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, plugin_key, action, subject_id)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_plugin_patron_changes_recent
+        ON plugin_patron_changes(user_id, changed_at)",
+    ),
+    // The acoustic fingerprint of a stored audio file's stream
+    // (`docs/adr/audio-fingerprints.md`): `algorithm` names how it was made
+    // (`chromaprint-1`), `hashes` counts its 32-bit hashes, `duration_ms` is
+    // the audio they cover and `digest` the lowercase hex SHA-256 that names
+    // the print. `written_at` is the file row's when the audio was read: the
+    // print describes the file only while the two match. `status` is `ok`
+    // for a print, whose hashes are the row's `segments` segment rows, and
+    // `unreadable` for audio the media worker could not decode (no hashes,
+    // an empty digest), kept so the walk does not decode the file again.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS edition_file_fingerprints (
+        destination TEXT NOT NULL,
+        storage_key TEXT NOT NULL,
+        stream_index INTEGER NOT NULL CHECK (stream_index >= 0 AND stream_index < 32),
+        written_at TEXT NOT NULL,
+        algorithm TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('ok', 'unreadable')),
+        hashes INTEGER NOT NULL CHECK (hashes >= 0),
+        segments INTEGER NOT NULL CHECK (segments >= 0),
+        duration_ms INTEGER NOT NULL CHECK (duration_ms >= 0),
+        digest TEXT NOT NULL,
+        computed_at TEXT NOT NULL,
+        PRIMARY KEY (destination, storage_key, stream_index),
+        FOREIGN KEY(destination, storage_key) REFERENCES edition_files(destination, storage_key) ON DELETE CASCADE
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_edition_file_fingerprints_digest
+        ON edition_file_fingerprints(digest)",
+    ),
+    // A print's hashes, in segments of at most 2,048 (`seq` from 0), each
+    // in Chromaprint's compressed encoding (`bookclerk_fingerprint::segment`,
+    // under 25 KiB). Segments are written before their print's row, so rows
+    // here without one are an unfinished write the next one replaces.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS edition_file_fingerprint_segments (
+        destination TEXT NOT NULL,
+        storage_key TEXT NOT NULL,
+        stream_index INTEGER NOT NULL CHECK (stream_index >= 0 AND stream_index < 32),
+        seq INTEGER NOT NULL CHECK (seq >= 0),
+        data BLOB NOT NULL,
+        PRIMARY KEY (destination, storage_key, stream_index, seq),
+        FOREIGN KEY(destination, storage_key) REFERENCES edition_files(destination, storage_key) ON DELETE CASCADE
     )",
     ),
 ];

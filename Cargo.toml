@@ -5,9 +5,11 @@ members = [
     "crates/bookclerk-archive",
     "crates/bookclerk-audible-catalog",
     "crates/bookclerk-cli",
+    "crates/bookclerk-codecs",
     "crates/bookclerk-config",
     "crates/bookclerk-control-plane",
     "crates/bookclerk-cover",
+    "crates/bookclerk-fingerprint",
     "crates/bookclerk-db-exec",
     "crates/bookclerk-db-guest",
     "crates/bookclerk-db-testkit",
@@ -23,6 +25,7 @@ members = [
     "crates/bookclerk-jail",
     "crates/bookclerk-keystore",
     "crates/bookclerk-libav",
+    "crates/bookclerk-language",
     "crates/bookclerk-library",
     "crates/bookclerk-library-schema",
     "crates/bookclerk-media",
@@ -55,7 +58,6 @@ members = [
     "crates/bookclerk-tags",
     "crates/bookclerk-sentencepiece",
     "crates/bookclerk-model-pack",
-    "crates/bookclerk-onnxruntime",
     "crates/bookclerk-tls",
     "crates/bookclerk-tray",
     "crates/bookclerk-window-policy",
@@ -101,6 +103,7 @@ exclude = [
     "crates/bookclerk-plugins/optional/ingress-ngrok",
     "crates/bookclerk-plugins/optional/integration-audiobookshelf",
     "crates/bookclerk-plugins/optional/metadata-audnexus",
+    "crates/bookclerk-plugins/optional/metadata-catalog",
     "crates/bookclerk-plugins/platform/metadata-files",
     "crates/bookclerk-plugins/optional/metadata-hardcover",
     "crates/bookclerk-plugins/optional/metadata-openlibrary",
@@ -117,6 +120,7 @@ exclude = [
     "crates/bookclerk-plugins/optional/observability-syslog",
     "crates/bookclerk-plugins/optional/source-chirp",
     "crates/bookclerk-plugins/optional/source-graphicaudio",
+    "crates/bookclerk-plugins/optional/source-librivox",
     "crates/bookclerk-plugins/optional/source-libro",
 ]
 
@@ -147,12 +151,14 @@ bookclerk-enrich = { path = "crates/bookclerk-enrich" }
 bookclerk-sandbox = { path = "crates/bookclerk-sandbox" }
 bookclerk-mp4 = { path = "crates/bookclerk-mp4" }
 bookclerk-cover = { path = "crates/bookclerk-cover" }
+bookclerk-fingerprint = { path = "crates/bookclerk-fingerprint" }
 bookclerk-tags = { path = "crates/bookclerk-tags" }
 bookclerk-sentencepiece = { path = "crates/bookclerk-sentencepiece" }
 bookclerk-model-pack = { path = "crates/bookclerk-model-pack" }
-bookclerk-onnxruntime = { path = "crates/bookclerk-onnxruntime" }
 bookclerk-archive = { path = "crates/bookclerk-archive" }
 bookclerk-libav = { path = "crates/bookclerk-libav" }
+bookclerk-codecs = { path = "crates/bookclerk-codecs" }
+bookclerk-language = { path = "crates/bookclerk-language" }
 bookclerk-media = { path = "crates/bookclerk-media" }
 bookclerk-storage = { path = "crates/bookclerk-storage" }
 bookclerk-library = { path = "crates/bookclerk-library" }
@@ -283,9 +289,14 @@ zeroize = { version = "1", features = ["derive"] }
 base64 = "0.23"
 reqwest = { version = "0.13", default-features = true, features = ["json", "form"] }
 url = "2"
-webauthn-rs = { version = "0.6.2", features = ["danger-allow-state-serialisation"] }
+webauthn-rs = { version = "0.6.2", features = ["conditional-ui", "danger-allow-state-serialisation"] }
+# The wire types of webauthn-rs (same release).
+webauthn-rs-proto = "0.6.2"
 totp-rs = { version = "6", default-features = false, features = ["std", "otpauth", "gen_secret"] }
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
+# RSA key generation for the OIDC provider, on the provider the rest of the
+# tree uses.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 jsonwebtoken = { version = "12.0", features = ["aws_lc_rs"] }
 openidconnect = { version = "4", default-features = false }
 bytes = "1"
@@ -308,6 +319,7 @@ hex = "0.4"
 semver = "1"
 sha2 = "0.11"
 hmac = "0.13"
+hkdf = "0.13"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 walkdir = "3"
 # Whether two paths name one file (device + inode, or volume + file index on
@@ -332,6 +344,13 @@ infer = "0.22"
 mime_guess = "2"
 svg-hush = "0.9.7"
 
+# openidconnect 4.1.0, the latest release, still needs rsa 0.9
+# (RUSTSEC-2023-0071). This upstream commit is 4.1.0 plus two merged fixes:
+# rsa 0.10, and no panic on an HMAC signature of an unexpected length.
+# Remove at the first release after 4.1.0.
+[patch.crates-io]
+openidconnect = { git = "https://github.com/ramosbugs/openidconnect-rs", rev = "9edc936b331641cf3e4841bd192c9268ad70e004" }
+
 # Dependencies are built with light optimization in dev and test builds;
 # workspace crates stay unoptimized, so they keep fast rebuilds, full
 # debugging and coverage instrumentation. Unoptimized SQLite, serde_json and
@@ -340,7 +359,7 @@ svg-hush = "0.9.7"
 [profile.dev.package."*"]
 opt-level = 1
 
-# libfdk-aac's C sources force-inline FFT helpers called through function
+# libfdk-aac (a test reference in bookclerk-codecs) force-inlines FFT helpers called through function
 # pointers, which GCC refuses at -O1 ("inlining failed in call to
 # always_inline"). Keep it at the old setting; release builds use -O3, which
 # compiles.

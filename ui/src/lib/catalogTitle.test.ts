@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Recommendation } from "./api";
 import { catalogTitleFromRec } from "./catalogTitle";
 import { titleDetailFromCatalog } from "./titleDetail";
+import { wishBody } from "./wishlist";
 
 const rec = {
   title: "Dune",
@@ -25,5 +26,14 @@ describe("catalogTitleFromRec", () => {
     // A store card is not the library's record of the work.
     expect(detail.work_id).toBeUndefined();
     expect(detail.held_work_id).toBeNull();
+  });
+
+  it("joins the request-queue entry a wish card came from, never a store card's work", () => {
+    const recording = { kind: "dramatisation", abridged: false } as const;
+    const card = { ...rec, work_id: "work-dune", from_request: true, recording };
+    const detail = titleDetailFromCatalog(catalogTitleFromRec(card));
+    expect(wishBody(detail, "n").queue_entry).toEqual({ work_id: "work-dune", recording });
+    const store = titleDetailFromCatalog(catalogTitleFromRec({ ...card, from_request: false }));
+    expect(wishBody(store, "n").queue_entry).toBeUndefined();
   });
 });

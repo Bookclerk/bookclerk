@@ -5,14 +5,14 @@ use std::path::PathBuf;
 
 use bookclerk_config::{Config, PluginRegistryEntry};
 use bookclerk_control_plane::{
-    create_node_local_instance, create_plugin_instance, default_instance_for_key,
-    delete_plugin_instance, ensure_plugin_deployment, import_instance_config_if_absent,
-    list_all_plugin_instances, list_deployments_for_instance, list_node_ids, list_plugin_schemas,
-    load_deployment_for_node, load_instance_config, load_observation, load_plugin_instance,
-    parse_setting_text, replace_instance_config, replace_plugin_deployment, require_plugin_schema,
-    seal_instance_secret, set_secret_ref, set_setting, ConfigActor, DeploymentReplace,
-    InstanceConfigReplace, PluginInstance, PluginInstanceConfigV1, PluginInstanceId, SettingCell,
-    SettingValue,
+    clear_generated_secret, create_node_local_instance, create_plugin_instance,
+    default_instance_for_key, delete_plugin_instance, ensure_plugin_deployment,
+    import_instance_config_if_absent, list_all_plugin_instances, list_deployments_for_instance,
+    list_node_ids, list_plugin_schemas, load_deployment_for_node, load_instance_config,
+    load_observation, load_plugin_instance, parse_setting_text, replace_instance_config,
+    replace_plugin_deployment, require_plugin_schema, seal_instance_secret, set_secret_ref,
+    set_setting, ConfigActor, DeploymentReplace, InstanceConfigReplace, PluginInstance,
+    PluginInstanceConfigV1, PluginInstanceId, SettingCell, SettingValue,
 };
 use bookclerk_library::LibraryStore;
 use bookclerk_plugin_catalog::{
@@ -21,7 +21,7 @@ use bookclerk_plugin_catalog::{
     RegistryAdapter, SearchQuery, StaticAdapter, TrustPolicy,
 };
 use bookclerk_plugin_host::{
-    consent_request, consent_summary, host_target_triple,
+    consent_request, consent_summary, host_confinement, host_target_triple,
     install_from_manifest_with_configured_aliases, is_bootstrap_only, plugin_matches_occupancy,
     require_grant, search_crates_io, CliInvokeParams, CliInvokeResult, CliSchema, DiscoveredPlugin,
     Entrypoint, PluginFamily, PluginGrant, PluginGrantStore, PluginSession, Scope,
@@ -398,6 +398,7 @@ pub enum PluginConfigCommand {
         append: bool,
     },
     /// Unset one setting so the schema default applies, or drop a secret.
+    /// A secret the library makes is made anew when the plugin next starts.
     Unset {
         /// Plugin alias, PluginKey, or plugin instance id.
         instance: String,
@@ -1171,6 +1172,7 @@ async fn run_doctor(
     for plugin in targets {
         let mut lines = Vec::new();
         lines.push(format!("target_host={}", host_bookclerk_target()));
+        lines.push(format!("jail={}", host_confinement()));
         lines.push(format!("runtime={:?}", plugin.manifest.runtime));
         match InstallReceipt::load(&plugin.root) {
             Ok(r) => {
@@ -2852,7 +2854,7 @@ async fn warn_about_copy_rules(store: &LibraryStore, filter: &bookclerk_config::
         return;
     };
     let mut config = bookclerk_config::OutputConfig::default();
-    output.body.apply_to(&mut config, None);
+    output.body.apply_to(&mut config);
     let copies = config.copies_to_make();
     for warning in copy_rule_warnings(filter, &copies) {
         eprintln!("warning: {warning}");
@@ -2917,7 +2919,8 @@ async fn run_plugin_config(
                 .schema
                 .secret_entries()
                 .map(|spec| {
-                    let set = document.body.secret_refs.iter().any(|r| r.key == spec.key);
+                    let set = spec.generated
+                        || document.body.secret_refs.iter().any(|r| r.key == spec.key);
                     (spec.key.clone(), set)
                 })
                 .collect();
@@ -2948,7 +2951,13 @@ async fn run_plugin_config(
                     println!("{key} = {shown}{origin}");
                 }
                 for (key, set) in &sealed_presence {
-                    println!("{key} = <secret {}>", if *set { "set" } else { "unset" });
+                    let made = pinned.schema.get(key).is_some_and(|spec| spec.generated);
+                    let state = match (made, *set) {
+                        (true, _) => "made by the library",
+                        (false, true) => "set",
+                        (false, false) => "unset",
+                    };
+                    println!("{key} = <secret {state}>");
                 }
                 for key in &effective.missing {
                     println!("{key} = <missing, required>");
@@ -2969,6 +2978,13 @@ async fn run_plugin_config(
             let is_secret = pinned.schema.get(&key).is_some_and(|spec| spec.is_secret());
             let mut pending_secret = None;
             if secret || is_secret {
+                if is_secret {
+                    // Refused before anything is read from stdin.
+                    pinned
+                        .schema
+                        .check_secret_key(&key)
+                        .map_err(|err| anyhow::anyhow!(err))?;
+                }
                 if value.is_some() {
                     anyhow::bail!(
                         "secret values are not accepted on the command line; \
@@ -3061,6 +3077,32 @@ async fn run_plugin_config(
             let pinned = require_plugin_schema(store, &instance.plugin_key).await?;
             let document = load_instance_config(store, &instance.id).await?;
             let mut body = document.body.clone();
+            let made = pinned.schema.get(&key).is_some_and(|spec| spec.generated);
+            if made && row.is_none() {
+                clear_generated_secret(
+                    store,
+                    &instance.id,
+                    &instance.plugin_key,
+                    &pinned.schema,
+                    &key,
+                )
+                .await?;
+                return emit(
+                    format,
+                    &json!({
+                        "plugin_instance_id": instance.id.to_string(),
+                        "key": key,
+                        "revision": document.revision,
+                    }),
+                    || {
+                        println!(
+                            "cleared {key} on instance {}; the library makes a new one when \
+                             the plugin next starts",
+                            instance.id
+                        )
+                    },
+                );
+            }
             if let Some(row) = row {
                 let mut rows = current_rows(&pinned.schema, &body, &key)?;
                 if row == 0 || row > rows.len() {

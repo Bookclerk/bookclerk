@@ -36,6 +36,7 @@ import {
 import { renderDoc, SEARCH_INDEX, timeHtml } from "./render.ts";
 import {
   docsTarget,
+  publishedCommit,
   pickEncoding,
   renderAddress,
   renderFormat,
@@ -1621,6 +1622,31 @@ function oracleSiteLocation(path: string, pages: readonly string[]): string | nu
   return null;
 }
 
+/** Published commits the snapshot fuzzing lists; two share their first seven digits, and the eighth. */
+const FUZZ_COMMITS = [
+  "0123456789abcdef0123456789abcdef01234567",
+  "0123456701234567012345670123456701234567",
+  "abcdef0abcdef0abcdef0abcdef0abcdef0abcde",
+];
+
+/**
+ * Checks which published commit a docs path's `<ref>` finds against a plain
+ * reading of the rule: the only listed id it is the start of.
+ *
+ * @param path - The request path.
+ * @param context - What to print on a failure.
+ */
+function checkPublishedCommit(path: string, context: string): void {
+  const ref = path.split("/")[3] ?? "";
+  const list = `${FUZZ_COMMITS.join("\n")}\n`;
+  // The ref as given, and each start of a listed id as long as it is.
+  for (const name of [ref, ...FUZZ_COMMITS.map((c) => c.slice(0, ref.length))]) {
+    const starts = FUZZ_COMMITS.filter((c) => c.slice(0, name.length) === name);
+    const want = name.length >= 7 && starts.length === 1 ? starts[0] : null;
+    assert.equal(publishedCommit(list, name), want, `${context}: ${name}`);
+  }
+}
+
 /**
  * Checks one path against both redirect parsers: the website's against its
  * oracle, the docs' for canonical, same-origin, single-hop targets and keys
@@ -1634,6 +1660,7 @@ function checkRedirects(path: string, context: string): void {
   assert.equal(site, oracleSiteLocation(path, FUZZ_PAGES), context);
   assert.notEqual(site, path, context);
   if (path !== "/docs" && !path.startsWith("/docs/")) return;
+  checkPublishedCommit(path, context);
   const target = docsTarget(path, FUZZ_VERSIONS);
   if (target.kind === "redirect") {
     const { location } = target;

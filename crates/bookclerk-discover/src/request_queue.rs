@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use bookclerk_library::{GlobalQueueEntry, LibraryStore, QueueRank};
+use bookclerk_library::{GlobalQueueEntry, LibraryStore, QueueEntryRef, QueueRank};
 
 use crate::error::Result;
 use crate::recommend::RankedQueueEntry;
@@ -59,6 +59,44 @@ pub async fn read_request_queue(library: &LibraryStore) -> Result<StoredRequestQ
         entries: join_ranks(queue, &ranks, &mut stale),
         stale,
     })
+}
+
+/// Finds the entry a client names among those the request queue shows.
+///
+/// The queue is shared by everyone who may read it, so a caller may join
+/// what [`read_request_queue`] would show them: an entry with an open wish
+/// that the stored ranking does not hide as already in the library.
+///
+/// # Arguments
+///
+/// * `library` - Open library store.
+/// * `named` - The entry the client names.
+///
+/// # Returns
+///
+/// The entry as its open wishes stand, or `None` when the queue does not
+/// show it.
+///
+/// # Errors
+///
+/// Returns the library read error.
+pub async fn read_queue_entry(
+    library: &LibraryStore,
+    named: &QueueEntryRef,
+) -> Result<Option<GlobalQueueEntry>> {
+    let queue = library
+        .request_queue_for_works(&[named.work_id().to_string()])
+        .await?;
+    let Some(entry) = named.find(&queue) else {
+        return Ok(None);
+    };
+    let key = entry.entry_key();
+    let hidden = library
+        .list_request_queue_ranks()
+        .await?
+        .iter()
+        .any(|row| row.rank.entry_key == key && row.rank.owned);
+    Ok((!hidden).then(|| entry.clone()))
 }
 
 /// Joins queue entries with their stored rankings and sorts them.

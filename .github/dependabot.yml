@@ -126,6 +126,7 @@ updates:
       - "/tools/site"
       - "/tools/catalog"
       - "/tools/link"
+      - "/tools/discord"
       - "/tools/site/audit"
       - "/tools/lint"
       - "/tools/codecov"
@@ -141,6 +142,7 @@ updates:
       - "/crates/bookclerk-plugins/optional/ingress-ngrok"
       - "/crates/bookclerk-plugins/optional/integration-audiobookshelf"
       - "/crates/bookclerk-plugins/optional/metadata-audnexus"
+      - "/crates/bookclerk-plugins/optional/metadata-catalog"
       - "/crates/bookclerk-plugins/platform/metadata-files"
       - "/crates/bookclerk-plugins/optional/metadata-hardcover"
       - "/crates/bookclerk-plugins/optional/metadata-openlibrary"
@@ -156,6 +158,7 @@ updates:
       - "/crates/bookclerk-plugins/optional/observability-syslog"
       - "/crates/bookclerk-plugins/optional/source-chirp"
       - "/crates/bookclerk-plugins/optional/source-graphicaudio"
+      - "/crates/bookclerk-plugins/optional/source-librivox"
       - "/crates/bookclerk-plugins/optional/source-libro"
     schedule:
       interval: weekly

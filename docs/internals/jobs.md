@@ -200,6 +200,22 @@ stateDiagram-v2
   an acquire, makes the copy there through the copy pipeline and removes
   the directory when it ends. Older versions converted in
   `{cache}/convert`, which the startup sweep still cleans.
+- A fill job is an `acquire` job whose payload has `copies_only`
+  (`run_fill`; dedup key suffix `:copies=1`, so no download stands in for
+  it). It pages the holdings of accounts and branches in id order, visits
+  the acquired titles a deployed destination lacks, and makes each copy
+  through the acquire with every store call refused. It holds the node's
+  work lock for one title at a time and saves the last holding dealt with
+  as its checkpoint. After 32 titles it reads the deployed destinations
+  again and, when another job is active, suspends itself for 2 s. The
+  checkpoint keeps a place for each set of destinations, so a destination
+  deployed meanwhile gets the titles already passed, and nodes with
+  different destinations that take turns at the job each go on from their
+  own place. While it fills a title
+  (`AcquireRequest::filling`) the title stays acquired, and a copy it cannot
+  make is recorded nowhere: a failed title and a pending copy are both taken
+  up by an ordinary acquire, which may download. It runs only on nodes that hold the
+  library database.
 - Reclaim also requires `lease_expires_at` to still be null or `<= now`, so a
   heartbeat that extends the same generation cannot be stolen.
 - `POST /api/jobs/{id}/cancel` cancels `pending` immediately and flags
@@ -223,7 +239,7 @@ stateDiagram-v2
 | `discover_feed` | `discover_feed:subject={key}` | `network` | `run_discover_feed` (no network; ranks stored candidates) |
 | `discover_embed` | `discover_embed:node={id}` | `network` | `run_discover_embed` on the node whose plugin serves the text embedding model (pinned by `payload.node_id`); embeds works whose vector is missing or stale, then admits every stored feed's `discover_feed` (see [Embedding the library](discovery.md#embedding-the-library)) |
 | `intake_drain` | `intake_drain` | `network` | `run_intake_drain`: asks the stores about wishes saved since the last drain (purchase hints, edition lookups), pools their answers, then points each wish at its work and announces it (see [Batched intake](discovery.md#batched-intake)) |
-| `edition_lookup` | `edition_lookup` | `network` | `run_edition_lookup`: asks the metadata providers' `editions` method about due ISBNs of store feed entries, 50 at a time, and places each under a catalog work with its audio ISBNs (see [Edition lookups](discovery.md#edition-lookups)) |
+| `edition_lookup` | `edition_lookup` | `network` | `run_edition_lookup`: asks the metadata providers' `editions` method about due ISBNs of store feed entries, 20 at a time, and places each under a catalog work with its audio ISBNs (see [Edition lookups](discovery.md#edition-lookups)) |
 | `passage_lookup` | `passage_lookup:node={id}` | `network` | `run_passage_lookup` on a node whose plugin serves the text embedding model (pinned by `payload.node_id`): asks the metadata providers' `passages` method about due works, 8 at a time, embeds each plot summary into the work's narrative vector, keeps the summary with its credit, then admits the node's `discover_embed` (see [Plot summaries](discovery.md#plot-summaries)) |
 | `person_lookup` | `person_lookup:node={id}` | `network` | `run_person_lookup` on the node that admitted it (pinned by `payload.node_id`): asks that node's metadata providers' `person` method about due authors and narrators, 8 at a time, the ones whose page is open first, and keeps each provider's biography and picture with its credit (see [Biographies and pictures](discovery.md#biographies-and-pictures)) |
 | `catalog_fill` | `catalog_fill:store={plugin key}` | `network` | `run_catalog_fill` on a node that runs the storefront instance (pinned by `payload.plugin_instance_id`; one fill per store at a time, so its daily call count has one writer): lists that store's due series, people and related lists, pools their books and records the store's profile and related lists, within the store's daily call cap (see [Catalog fill](discovery.md#catalog-fill)) |
@@ -237,6 +253,7 @@ stateDiagram-v2
 | `ingest_batch` | `ingest_batch:batch={id}` | `network` | `run_ingest_batch` on the node that holds the upload's bytes (pinned by `payload.node_id`; never handed to a branch) |
 | `personal_sync` | `personal_sync:work={id}:store={plugin key}:account={id}` | `network` | `run_personal_sync` on a node that runs the account's storefront: syncs one patron's place, ratings, review, shelf and wish of one work with the store (see [Store sync](../server/stores.md#store-sync)); parks itself with `defer_job` while the store asks to be left alone or a branch refreshes the account's sign-in |
 | `file_probe` | `file_probe:node={id}` | `network` | `run_file_probe` on the node it is pinned to (no network; probes the audio files on its destinations that have no probe, see [What a stored file's row says](../server/media.md#what-a-stored-files-row-says)) |
+| `file_fingerprint` | `file_fingerprint:node={id}` | `network` | `run_file_fingerprint` on the node it is pinned to (reads from its destinations only; fingerprints the probed audio files on them that have no current print, see [Audio fingerprints](../server/media.md#audio-fingerprints)); queued at priority -10, so every other waiting job is claimed first |
 | `chapter_align` | `chapter_align:edition={id}` | `network` | `run_chapter_align` on a node that holds the library database; the edition is `payload.title` (see [Aligning chapters to a copy](../server/playback.md#aligning-chapters-to-a-copy)) |
 
 `plugin_scheduled` jobs aren't enqueued through the API. Each daemon's cron
@@ -325,6 +342,17 @@ cannot read, so the next day's job tries it again, then links those
 streams (see [A file in several
 languages](../server/media.md#a-file-in-several-languages)).
 
+A `file_fingerprint` job is pinned to one node as well. With
+`media.fingerprints` on, the heartbeat queues one every other beat while
+a destination deployed on the node holds a probed audio file with no
+current print. One job starts no further file after two minutes of work
+and ends when the file it is reading is done, so a long
+first walk runs as many short jobs with other work in between; each
+continues after the last file the one before handled. After a whole pass
+that fingerprinted nothing (a destination that did not answer), or a job
+that found no media worker, the node waits a day before it queues
+another.
+
 Reserved classes (no worker in this release): `media`, `transcription`,
 `indexing`.
 
@@ -350,7 +378,8 @@ and store identifiers). It is kept current two ways:
   refreshes the document of the edition's work, and a holding event the
   document of its listing's work. A refresh deletes the work's document
   and adds it back while the work is held, so a work nobody holds any
-  more leaves the index. A holding event whose listing is already gone
+  more leaves the index. The document of a work joined into another goes
+  when the survivor is refreshed. A holding event whose listing is already gone
   removes the marker below, since its work can no longer be found, so the
   node rebuilds. The consumer handles the delivery it was given together
   with up to 63 more of its own that are ready, refreshing each work they
@@ -726,7 +755,9 @@ backstop pass. Topics are `jobs`, `events`, `deliveries`, `control` and
   `127.0.0.1` or `::1` bind from `daemon.listen` (with that bind's own
   port), or to `127.0.0.1` or `::1` on a wildcard bind's port, and never
   through a proxy that `HTTP_PROXY` names. A daemon that listens only on
-  other addresses, `127.0.0.2` included, gets no wake. Every other CLI call
+  other addresses, `127.0.0.2` included, gets no wake. Nor does a program
+  that cannot prove, with `POST /api/local/identity`, that it holds the
+  library's key. Every other CLI call
   to the daemon follows the same rule; see
   [Operations](../server/operations.md#the-cli-against-a-running-daemon).
 
@@ -841,7 +872,9 @@ minute. Writes that compare and swap still read the stored row.
   also measures the guest's own scratch (its `TMPDIR`), where a storefront
   may download and unpack the title first: what it gains during the call
   counts against the same quota, and a stopped call has what it
-  added there removed.
+  added there removed. The walk opens each folder without following a link,
+  so nothing outside the scratch is counted or removed, and a scratch of
+  more than 100,000 entries or 64 folders deep ends the call.
 - Cancelling an acquire job, or losing its fence, stops the store fetch in
   flight, not only the work between titles. The job's cancel flag reaches
   the guest's `fetchTitle` call and then the drain of its files, each
@@ -857,6 +890,8 @@ remote rescan). Acquire retries skip titles already `acquired`, except when
 `download_pdf` is on and the companion PDF is not stored (`pdf_status` is
 not `acquired`, or `pdf_storage_key` is missing/empty). Those rows stay in
 the job target list so a later acquire can resume the PDF-only side effect.
+The storefront plugin downloads the PDF and streams it with the title's
+other files; the host never requests its address.
 A companion PDF that exceeds the remaining scratch budget is soft-failed
 (`pdf_status=error`) so the audio acquire can succeed; a store that
 answers the resumed PDF with `rateLimited` fails the title instead, so the
@@ -1050,7 +1085,9 @@ list is skipped), and:
 A job pinned to a node (`JobPayload.node_id`) is failed as `unroutable`
 when that node has never sent a heartbeat, or its last one is older than
 the grace period, so a removed or long-stopped node does not keep its
-queued work. While the node is live, any requirements the job has are
+queued work. The node that sweeps never fails its own pinned jobs this
+way: started again after a long stop, it may sweep before its first
+heartbeat. While the node is live, any requirements the job has are
 reconciled like any other job's.
 
 The grace period is a wall-clock stamp rather than a count of unsettled

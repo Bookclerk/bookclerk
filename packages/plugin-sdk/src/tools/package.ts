@@ -54,12 +54,43 @@ function copyRecursiveNoSymlinks(src: string, dst: string): void {
 }
 
 /**
+ * The name of a license, a notice or a list of third-party notices: alone,
+ * with a `-suffix` (`LICENSE-MIT`), or with a text extension.
+ */
+const LICENSE_NAME =
+  /^(?:licen[cs]e|copying|notice|third-party-notices)(?:-[a-z0-9.-]+|\.(?:md|txt|rst))?$/i;
+
+/**
+ * Lists the license files at the top of a plugin directory, which
+ * {@link packagePlugin} puts in the archive.
+ *
+ * @param pluginDir - Plugin root containing `plugin.toml`.
+ * @returns Their names, sorted; empty when the plugin has none.
+ * @throws {Error} When the directory cannot be read or one of the files is a
+ *   symlink.
+ */
+export function licenseFiles(pluginDir: string): string[] {
+  const root = fs.realpathSync(path.resolve(pluginDir));
+  return fs
+    .readdirSync(root, { withFileTypes: true })
+    .filter((entry) => LICENSE_NAME.test(entry.name))
+    .filter((entry) => {
+      if (entry.isSymbolicLink()) {
+        throw new Error(`refusing symlink in package source: ${path.join(root, entry.name)}`);
+      }
+      return entry.isFile();
+    })
+    .map((entry) => entry.name)
+    .sort();
+}
+
+/**
  * Packages `pluginDir` into `outDir` and returns the archive path.
  *
  * Native archives include the command binary and are tagged with the host
  * target triple. Workerd archives include the modules tree (the SDK is injected
- * by `bookclerk-workerd` at serve time). Updates `SHA256SUMS` beside the
- * archive.
+ * by `bookclerk-workerd` at serve time). Both include the plugin's own
+ * {@link licenseFiles}. Updates `SHA256SUMS` beside the archive.
  *
  * Absolute native `command` paths are treated as operator-selected build
  * outputs. Relative package sources under the plugin tree refuse symlinks so
@@ -68,7 +99,8 @@ function copyRecursiveNoSymlinks(src: string, dst: string): void {
  * @param pluginDir - Plugin root containing `plugin.toml`.
  * @param outDir - Destination directory for the archive and checksums.
  * @returns Absolute path to the created `.tar.gz`.
- * @throws {Error} When validation fails, assets are missing, or `tar` fails.
+ * @throws {Error} When validation fails, assets are missing, the native binary
+ *   and a license file would have the same name in the archive, or `tar` fails.
  *
  * @example
  * ```ts
@@ -105,6 +137,11 @@ export function packagePlugin(pluginDir: string, outDir: string): string {
     }
   }
 
+  const licenses = licenseFiles(root);
+  for (const name of licenses) {
+    fs.copyFileSync(path.join(root, name), path.join(staging, name));
+  }
+
   const runtime = m.runtime ?? "native";
   let archiveStem: string;
   if (runtime === "native") {
@@ -122,6 +159,15 @@ export function packagePlugin(pluginDir: string, outDir: string): string {
       throw new Error(`native binary not found for package: ${src}`);
     }
     const binName = path.basename(src);
+    // The binary is packed at the archive's top, beside the licenses.
+    if (
+      licenses.includes(binName) &&
+      fs.realpathSync(src) !== fs.realpathSync(path.join(root, binName))
+    ) {
+      throw new Error(
+        `the native binary ${src} and the license file ${binName} would have the same name in the archive; rename the binary`,
+      );
+    }
     const dest = assertPathInside(staging, binName);
     fs.copyFileSync(src, dest);
     try {

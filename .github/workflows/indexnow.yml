@@ -40,6 +40,10 @@ permissions:
   contents: read
   actions: read
 
+# No job here may restore or save a cache
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: none
+
 jobs:
   # A deploy shows its docs at once: the Worker asks its cache for each page
   # under the docs commit the deploy baked, so no earlier copy can answer.

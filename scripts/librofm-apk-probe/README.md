@@ -180,7 +180,15 @@ exit `2` = hard failure / missing auth credentials.
    JSON only — no CDN media artifact)
 3. On blocking constant drift (schedule/manual): file or update the
    `api-drift` issue, and when auth smoke passed, open the constants PR that
-   closes it (automation App token; see `docs/contributing/automation.md#automation-app`)
+   closes it (automation App token; see `docs/contributing/automation.md#automation-app`).
+   This is a second job, `report`: the first one runs apkeep and jadx on the
+   APK, so it never holds the token. `constants.py` checks each value again
+   before it is written.
+
+apkeep and jadx run only when they match the SHA-256 digests in
+`extract_libro_api.py` (`TOOL_SHA256`). Neither project publishes digests, so
+these were taken from the release files when the pin was added. A version
+bump updates the version and its digests together.
 
 Wiremock tests bind to the path constants, so constant bumps do not require
 hand-editing fixtures.

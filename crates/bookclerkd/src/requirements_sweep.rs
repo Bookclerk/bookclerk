@@ -143,7 +143,15 @@ pub async fn run_requirements_sweep(state: &AppState) -> Option<RequirementsSwee
             return None;
         }
     }
-    match sweep_job_requirements(&library, &bound, REQUIREMENTS_GRACE, chrono::Utc::now()).await {
+    match sweep_job_requirements(
+        &library,
+        &node_id,
+        &bound,
+        REQUIREMENTS_GRACE,
+        chrono::Utc::now(),
+    )
+    .await
+    {
         Ok(report) => {
             if report.changed() {
                 info!(

@@ -24,22 +24,27 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::{Form, Json};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use bookclerk_library::hash_token;
+use bookclerk_library::{
+    hash_token, NewOidcRefreshGrant, OidcAuthCode, OidcCodeClient, OidcRefreshGrant,
+    OidcRefreshToken,
+};
 use chrono::{Duration as ChronoDuration, Utc};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use url::Url;
+use url::{Position, Url};
 
 use crate::api::AppState;
 use crate::auth::{constant_time_eq, PORTAL_SESSION_COOKIE};
+use crate::oidc_signing::signing_key;
 
 /// Access-token and ID-token lifetime in seconds (1 hour).
 #[doc(hidden)]
 pub const ACCESS_TTL_SECS: i64 = 3600;
-/// Refresh-token lifetime in days; only the hash is stored.
+/// Refresh-token lifetime in days, counted again from each use; only the
+/// hash is stored.
 pub const REFRESH_TTL_DAYS: i64 = 30;
 /// Authorization-code lifetime in seconds; codes are single-use.
 #[doc(hidden)]
@@ -57,6 +62,7 @@ pub const CODE_TTL_SECS: i64 = 300;
 pub fn route_groups() -> Vec<RouteGroup> {
     let protocol = OpenApiRouter::new()
         .routes(routes!(openid_configuration))
+        .routes(routes!(crate::oidc_signing::jwks))
         .routes(routes!(authorize, authorize_consent))
         .routes(routes!(token))
         .routes(routes!(userinfo))
@@ -94,6 +100,9 @@ pub struct DiscoveryDocument {
     /// Absolute URL of the refresh-token revocation endpoint (`/oidc/revoke`).
     #[schema(example = "https://books.example.com/oidc/revoke")]
     revocation_endpoint: String,
+    /// Absolute URL of the public keys that check a token (`/oidc/jwks`).
+    #[schema(example = "https://books.example.com/oidc/jwks")]
+    jwks_uri: String,
     /// Supported `response_type` values; this server only issues `code`.
     #[schema(example = json!(["code"]))]
     response_types_supported: &'static [&'static str],
@@ -109,12 +118,35 @@ pub struct DiscoveryDocument {
     /// Subject identifier types; only public (stable user id) is used.
     #[schema(example = json!(["public"]))]
     subject_types_supported: &'static [&'static str],
-    /// ID-token signing algorithms; tokens are HS256 with a derived key.
-    #[schema(example = json!(["HS256"]))]
+    /// ID-token signing algorithms; tokens are signed with the library's own
+    /// RSA key.
+    #[schema(example = json!(["RS256"]))]
     id_token_signing_alg_values_supported: &'static [&'static str],
     /// Client auth methods: public PKCE (`none`) or `client_secret_post`.
     #[schema(example = json!(["none", "client_secret_post"]))]
     token_endpoint_auth_methods_supported: &'static [&'static str],
+}
+
+/// Whether this library signs people in to other apps: only while operator
+/// authentication is on.
+///
+/// With it off, anyone who reaches the daemon may do anything, so a token
+/// from it would vouch for nobody.
+///
+/// # Arguments
+///
+/// * `state` - The daemon.
+///
+/// # Errors
+///
+/// 404 when operator authentication is off.
+#[doc(hidden)]
+pub async fn provider_is_on(state: &AppState) -> Result<(), StatusCode> {
+    if state.auth_snapshot().await.enabled {
+        Ok(())
+    } else {
+        Err(StatusCode::NOT_FOUND)
+    }
 }
 
 /// Serves the OIDC discovery document for registered clients.
@@ -123,28 +155,32 @@ pub struct DiscoveryDocument {
     path = "/.well-known/openid-configuration",
     responses(
         (status = 200, description = "The OIDC discovery document.", body = DiscoveryDocument),
+        (status = 404, description = "Operator authentication is off, so this library signs nobody in elsewhere."),
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn openid_configuration(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> Json<DiscoveryDocument> {
+) -> Result<Json<DiscoveryDocument>, StatusCode> {
+    provider_is_on(&state).await?;
     let issuer = issuer_base(&state, Some(&headers)).await;
-    Json(DiscoveryDocument {
+    Ok(Json(DiscoveryDocument {
         issuer: issuer.clone(),
         authorization_endpoint: format!("{issuer}/oidc/authorize"),
         token_endpoint: format!("{issuer}/oidc/token"),
         userinfo_endpoint: format!("{issuer}/oidc/userinfo"),
         revocation_endpoint: format!("{issuer}/oidc/revoke"),
+        jwks_uri: format!("{issuer}/oidc/jwks"),
         response_types_supported: &["code"],
         grant_types_supported: &["authorization_code", "refresh_token"],
         code_challenge_methods_supported: &["S256"],
         scopes_supported: &["openid", "profile", "email"],
         subject_types_supported: &["public"],
-        id_token_signing_alg_values_supported: &["HS256"],
+        id_token_signing_alg_values_supported: &["RS256"],
         token_endpoint_auth_methods_supported: &["none", "client_secret_post"],
-    })
+    }))
 }
 
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
@@ -184,6 +220,10 @@ pub struct AuthorizeQuery {
             (crate::http_error::ErrorJson = "application/json"),
             (String = "text/html"),
         )),
+        (status = 404, description = "Operator authentication is off, so this library signs nobody in elsewhere. Browsers get an HTML page; a request that asks for JSON (`Accept` or `Content-Type`) gets the standard error body.", content(
+            (crate::http_error::ErrorJson = "application/json"),
+            (String = "text/html"),
+        )),
         (status = 500, description = "The client or the session could not be read, or the code could not be stored. Browsers get an HTML page; a request that asks for JSON (`Accept` or `Content-Type`) gets the standard error body.", content(
             (crate::http_error::ErrorJson = "application/json"),
             (String = "text/html"),
@@ -205,7 +245,7 @@ pub async fn authorize(
         return clerk_authorize(raw.as_deref().unwrap_or(""));
     }
     validate_authorize_request(&state, &q).await?;
-    let Some(user_id) = require_user_session(&state, &headers).await? else {
+    let Some(caller) = require_user_session(&state, &headers).await? else {
         // Operator token alone is not enough — send to SPA login.
         let next = format!(
             "/oidc/authorize?{}",
@@ -215,7 +255,7 @@ pub async fn authorize(
             Redirect::temporary(&format!("/?next={}", urlencoding_encode(&next))).into_response(),
         );
     };
-    issue_code_redirect(&state, user_id, &q).await
+    issue_code_redirect(&state, caller, &q).await
 }
 
 /// A `bookclerk-branch` authorize request: checked here (a malformed one is
@@ -299,6 +339,10 @@ pub struct ConsentBody {
             (crate::http_error::ErrorJson = "application/json"),
             (String = "text/html"),
         )),
+        (status = 404, description = "Operator authentication is off, so this library signs nobody in elsewhere. Browsers get an HTML page; a request that asks for JSON (`Accept` or `Content-Type`) gets the standard error body.", content(
+            (crate::http_error::ErrorJson = "application/json"),
+            (String = "text/html"),
+        )),
         (status = 500, description = "The client or the session could not be read, or the code could not be stored. Browsers get an HTML page; a request that asks for JSON (`Accept` or `Content-Type`) gets the standard error body.", content(
             (crate::http_error::ErrorJson = "application/json"),
             (String = "text/html"),
@@ -323,19 +367,16 @@ pub async fn authorize_consent(
     };
     validate_authorize_request(&state, &q).await?;
     if body.consent.as_deref() == Some("deny") {
-        return Ok(redirect_error(
-            &q.redirect_uri,
-            q.state.as_deref(),
-            "access_denied",
-        ));
+        return redirect_error(&q.redirect_uri, q.state.as_deref(), "access_denied");
     }
-    let Some(user_id) = require_user_session(&state, &headers).await? else {
+    let Some(caller) = require_user_session(&state, &headers).await? else {
         return Err(StatusCode::UNAUTHORIZED);
     };
-    issue_code_redirect(&state, user_id, &q).await
+    issue_code_redirect(&state, caller, &q).await
 }
 
-/// Rejects non-`code` responses, non-S256 PKCE, unknown clients, or unregistered redirects.
+/// Rejects non-`code` responses, non-S256 PKCE, unknown clients, or unregistered redirects,
+/// and every request while operator authentication is off.
 ///
 /// # Errors
 ///
@@ -345,6 +386,7 @@ pub async fn validate_authorize_request(
     state: &AppState,
     q: &AuthorizeQuery,
 ) -> Result<(), StatusCode> {
+    provider_is_on(state).await?;
     if q.response_type != "code" {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -377,14 +419,21 @@ pub async fn validate_authorize_request(
 #[doc(hidden)]
 pub async fn issue_code_redirect(
     state: &AppState,
-    user_id: i64,
+    caller: SignedInUser,
     q: &AuthorizeQuery,
 ) -> Result<Response, StatusCode> {
+    let SignedInUser {
+        user_id,
+        session_id,
+    } = caller;
     let library = state.library_snapshot().await;
     let client = library
         .get_oidc_client(&q.client_id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        // The code is tied to this registration, so it must be the one that
+        // allows the redirect.
+        .filter(|client| client.enabled && client.redirect_uris.contains(&q.redirect_uri))
         .ok_or(StatusCode::BAD_REQUEST)?;
     let requested = q
         .scope
@@ -393,19 +442,31 @@ pub async fn issue_code_redirect(
     let scope = intersect_scopes(&requested, &client.allowed_scopes);
     let code = Uuid::new_v4().to_string();
     let expires = Utc::now() + ChronoDuration::seconds(CODE_TTL_SECS);
-    library
+    let stored = library
         .insert_oidc_auth_code(
             &hash_token(&code),
-            &q.client_id,
-            user_id,
-            &q.redirect_uri,
-            &q.code_challenge,
-            q.code_challenge_method.as_deref().unwrap_or("S256"),
-            &scope,
+            OidcAuthCode {
+                client_id: q.client_id.clone(),
+                user_id,
+                redirect_uri: q.redirect_uri.clone(),
+                code_challenge: q.code_challenge.clone(),
+                code_challenge_method: q
+                    .code_challenge_method
+                    .clone()
+                    .unwrap_or_else(|| String::from("S256")),
+                scope,
+                session_id: Some(session_id),
+            },
+            OidcCodeClient::Registered(client.id),
             expires,
         )
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !stored {
+        // They signed out or were disabled, or the client was deleted,
+        // while this request ran.
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     let _ = library
         .insert_security_audit_event(
             &format!("user:{user_id}"),
@@ -413,11 +474,44 @@ pub async fn issue_code_redirect(
             Some(&format!(r#"{{"client_id":"{}"}}"#, q.client_id)),
         )
         .await;
-    let mut loc = format!("{}?code={code}", q.redirect_uri);
-    if let Some(state_param) = &q.state {
-        loc.push_str(&format!("&state={state_param}"));
+    client_redirect(&q.redirect_uri, q.state.as_deref(), ("code", &code))
+}
+
+/// Sends the browser back to the client with one answer (`code` or `error`)
+/// and the client's own `state`.
+///
+/// `state` comes from whoever built the authorize link, so it is encoded as
+/// one value: it cannot add a second `code` or `error`, or a fragment. A
+/// query the redirect URI already has is kept (RFC 6749 section 3.1.2).
+///
+/// # Errors
+///
+/// 400 when `redirect_uri` is not an absolute URL.
+fn client_redirect(
+    redirect_uri: &str,
+    state: Option<&str>,
+    (name, value): (&str, &str),
+) -> Result<Response, StatusCode> {
+    let mut to = Url::parse(redirect_uri).map_err(|_| StatusCode::BAD_REQUEST)?;
+    {
+        let mut query = to.query_pairs_mut();
+        query.append_pair(name, value);
+        if let Some(state) = state {
+            query.append_pair("state", state);
+        }
     }
-    Ok(Redirect::temporary(&loc).into_response())
+    Ok(Redirect::temporary(to.as_str()).into_response())
+}
+
+/// The person an authorize request acts for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
+pub struct SignedInUser {
+    /// Their `users.id`.
+    pub user_id: i64,
+    /// The `portal_sessions.id` they are signed in through, which what
+    /// they approve ends with.
+    pub session_id: i64,
 }
 
 /// Require a **User** portal session. Operator bearer/session alone → None / reject.
@@ -430,7 +524,7 @@ pub async fn issue_code_redirect(
 pub async fn require_user_session(
     state: &AppState,
     headers: &HeaderMap,
-) -> Result<Option<i64>, StatusCode> {
+) -> Result<Option<SignedInUser>, StatusCode> {
     // Explicitly reject operator-only credentials for user token minting.
     let auth = state.auth_snapshot().await;
     if auth.enabled {
@@ -444,11 +538,19 @@ pub async fn require_user_session(
     let Some(raw) = cookie_value(headers, PORTAL_SESSION_COOKIE) else {
         return Ok(None);
     };
+    let session_hash = hash_token(&raw);
     let identity = library
-        .get_portal_session_identity(&hash_token(&raw))
+        .get_portal_session_identity(&session_hash)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let Some(identity) = identity else {
+        return Ok(None);
+    };
+    let Some(session_id) = library
+        .portal_session_id(&session_hash)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    else {
         return Ok(None);
     };
     let Some(user_id) = identity.user_id else {
@@ -462,7 +564,10 @@ pub async fn require_user_session(
     if matches!(user.status, bookclerk_library::UserStatus::Disabled) {
         return Err(StatusCode::FORBIDDEN);
     }
-    Ok(Some(user_id))
+    Ok(Some(SignedInUser {
+        user_id,
+        session_id,
+    }))
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -486,8 +591,9 @@ pub struct TokenForm {
     /// PKCE verifier; SHA-256 must match the stored challenge.
     #[schema(example = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")]
     pub code_verifier: Option<String>,
-    /// Refresh token to rotate (`refresh_token` grant).
-    #[schema(example = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d")]
+    /// Refresh token to use (`refresh_token` grant). It works once: the answer
+    /// carries the one that replaces it.
+    #[schema(example = "9a8b7c6d5e4f4a3b8c2d1e0f9a8b7c6d.1f2e3d4c5b6a49788695a4b3c2d1e0f9")]
     pub refresh_token: Option<String>,
 }
 
@@ -495,9 +601,9 @@ pub struct TokenForm {
 /// Successful token-endpoint JSON (access, optional refresh, and ID tokens).
 #[doc(hidden)]
 pub struct TokenResponse {
-    /// HS256 JWT access token bound to the User (`token_use=access`).
+    /// RS256 JWT access token bound to the User (`token_use=access`).
     #[schema(
-        example = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI3IiwidG9rZW5fdXNlIjoiYWNjZXNzIn0.3x9Y…"
+        example = "eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9.eyJzdWIiOiI3IiwidG9rZW5fdXNlIjoiYWNjZXNzIn0.3x9Y…"
     )]
     access_token: String,
     /// Always `Bearer` for this server.
@@ -506,13 +612,14 @@ pub struct TokenResponse {
     /// Access-token lifetime in seconds (same as [`ACCESS_TTL_SECS`]).
     #[schema(example = 3600)]
     expires_in: i64,
-    /// Opaque refresh token when the client is allowed to receive one.
+    /// Opaque refresh token when the client is allowed to receive one. Each
+    /// use replaces it; using a replaced one ends the grant.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(example = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d")]
+    #[schema(example = "9a8b7c6d5e4f4a3b8c2d1e0f9a8b7c6d.1f2e3d4c5b6a49788695a4b3c2d1e0f9")]
     refresh_token: Option<String>,
-    /// HS256 ID token; profile/email claims follow the granted scope.
+    /// RS256 ID token; profile/email claims follow the granted scope.
     #[schema(
-        example = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI3IiwibmFtZSI6IkRhbmEgUmVhZGVyIn0.Q2r8…"
+        example = "eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9.eyJzdWIiOiI3IiwibmFtZSI6IkRhbmEgUmVhZGVyIn0.Q2r8…"
     )]
     id_token: String,
     /// Space-separated scopes granted to this token pair.
@@ -529,12 +636,12 @@ pub struct TokenResponse {
     request_body(content = TokenForm, content_type = "application/x-www-form-urlencoded"),
     responses(
         (status = 200, description = "Tokens.", body = TokenResponse),
-        (status = 400, description = "The request is malformed (`invalid_request`), the code, refresh token or PKCE verifier is invalid, expired or already used, or the token's user is disabled (`invalid_grant`), or the grant type is not supported (`unsupported_grant_type`).", body = TokenError, examples(
+        (status = 400, description = "The request is malformed (`invalid_request`), the code, refresh token or PKCE verifier is invalid, expired or already used (a refresh token used twice ends its whole grant), or the token's user is disabled (`invalid_grant`), or the grant type is not supported (`unsupported_grant_type`).", body = TokenError, examples(
             ("invalid_request" = (summary = "A required parameter is missing.", value = json!({"error": "invalid_request", "error_description": "The code parameter is missing."}))),
             ("invalid_grant" = (summary = "The code was already used or has expired.", value = json!({"error": "invalid_grant", "error_description": "The authorization code is invalid, expired or already used."}))),
             ("unsupported_grant_type" = (summary = "The grant type is not supported.", value = json!({"error": "unsupported_grant_type", "error_description": "Only authorization_code and refresh_token are supported."}))),
         )),
-        (status = 401, description = "The client is unknown or disabled, or its secret is wrong (`invalid_client`).", body = TokenError, example = json!({"error": "invalid_client", "error_description": "The client could not be authenticated."})),
+        (status = 401, description = "The client is unknown or disabled, or its secret is wrong, or operator authentication is off (`invalid_client`).", body = TokenError, example = json!({"error": "invalid_client", "error_description": "The client could not be authenticated."})),
         (status = 500, description = "The code, the token or the user could not be read or stored (`server_error`).", body = TokenError, example = json!({"error": "server_error", "error_description": "The token could not be issued. Try again."})),
     ),
 )]
@@ -550,6 +657,9 @@ pub async fn token(
             "The body must be an application/x-www-form-urlencoded form with a grant_type.",
         ));
     };
+    if provider_is_on(&state).await.is_err() {
+        return Err(TokenError::invalid_client());
+    }
     match form.grant_type.as_str() {
         "authorization_code" => token_authorization_code(&state, &headers, &form).await,
         "refresh_token" => token_refresh(&state, &headers, &form).await,
@@ -610,8 +720,9 @@ pub async fn token_authorization_code(
             return Err(TokenError::invalid_client());
         }
     }
-    let Some((stored_client, user_id, stored_redirect, challenge, method, scope)) = library
-        .consume_oidc_auth_code(&hash_token(code))
+    let code_hash = hash_token(code);
+    let Some(granted) = library
+        .consume_oidc_auth_code(&code_hash)
         .await
         .map_err(|_| TokenError::server_error())?
     else {
@@ -620,22 +731,85 @@ pub async fn token_authorization_code(
             "The authorization code is invalid, expired or already used.",
         ));
     };
-    if stored_client != client_id || stored_redirect != redirect_uri {
+    if granted.client_id != client_id || granted.redirect_uri != redirect_uri {
         return Err(TokenError::new(
             TokenErrorCode::InvalidGrant,
             "The authorization code was issued to another client or redirect URI.",
         ));
     }
-    if method != "S256" || pkce_s256_challenge(verifier) != challenge {
+    if granted.code_challenge_method != "S256"
+        || pkce_s256_challenge(verifier) != granted.code_challenge
+    {
         return Err(TokenError::new(
             TokenErrorCode::InvalidGrant,
             "The code verifier does not match the code challenge.",
         ));
     }
-    mint_tokens(state, headers, client_id, user_id, &scope).await
+    mint_tokens(
+        state,
+        headers,
+        &Grant {
+            client_id,
+            user_id: granted.user_id,
+            scope: &granted.scope,
+            refresh: Refresh::New {
+                code_hash: &code_hash,
+                session_id: granted.session_id,
+            },
+        },
+    )
+    .await
 }
 
-/// Issues a new token pair from a stored refresh token (confidential clients re-auth).
+/// The refusal for a refresh token that does not work, whatever the reason.
+fn refresh_token_refused() -> TokenError {
+    TokenError::new(
+        TokenErrorCode::InvalidGrant,
+        "The refresh token is invalid, expired, revoked or already used.",
+    )
+}
+
+/// Ends a grant whose refresh token was presented a second time.
+///
+/// The client and somebody else both hold tokens of it, and nothing tells
+/// them apart, so neither keeps it (RFC 9700 section 4.14.2).
+///
+/// # Returns
+///
+/// The refusal for the caller; `server_error` when the grant could not be
+/// ended, so the caller tries again.
+async fn end_replayed_grant(
+    library: &bookclerk_library::LibraryStore,
+    grant_hash: &str,
+    client_id: &str,
+    user_id: i64,
+) -> TokenError {
+    match library.revoke_oidc_refresh_grant(grant_hash).await {
+        Ok(true) => {
+            tracing::warn!(
+                user_id,
+                client_id,
+                "a used OpenID refresh token was presented again; its grant was ended"
+            );
+            let detail = serde_json::json!({ "client_id": client_id }).to_string();
+            let _ = library
+                .insert_security_audit_event(
+                    &format!("user:{user_id}"),
+                    "oidc_refresh_token_reused",
+                    Some(&detail),
+                )
+                .await;
+        }
+        // It ended before this could end it.
+        Ok(false) => {}
+        Err(_) => return TokenError::server_error(),
+    }
+    refresh_token_refused()
+}
+
+/// Issues a new token pair for a refresh token and replaces it
+/// (confidential clients authenticate again). A token that was replaced
+/// before ends its whole grant.
 ///
 /// # Errors
 ///
@@ -650,16 +824,19 @@ pub async fn token_refresh(
         .refresh_token
         .as_deref()
         .ok_or_else(|| TokenError::invalid_request("The refresh_token parameter is missing."))?;
+    let used = OidcRefreshToken::parse(refresh).ok_or_else(refresh_token_refused)?;
     let library = state.library_snapshot().await;
-    let Some((client_id, user_id, scope)) = library
-        .get_oidc_refresh_token(&hash_token(refresh))
+    let Some(OidcRefreshGrant {
+        client_id,
+        user_id,
+        scope,
+        token_hash,
+    }) = library
+        .get_oidc_refresh_grant(&used.grant_hash())
         .await
         .map_err(|_| TokenError::server_error())?
     else {
-        return Err(TokenError::new(
-            TokenErrorCode::InvalidGrant,
-            "The refresh token is invalid, expired or revoked.",
-        ));
+        return Err(refresh_token_refused());
     };
     if let Some(req_client) = form.client_id.as_deref() {
         if req_client != client_id {
@@ -690,24 +867,70 @@ pub async fn token_refresh(
             return Err(TokenError::invalid_client());
         }
     }
-    mint_tokens(state, headers, &client_id, user_id, &scope).await
+    if !constant_time_eq(used.token_hash().as_bytes(), token_hash.as_bytes()) {
+        return Err(end_replayed_grant(&library, &used.grant_hash(), &client_id, user_id).await);
+    }
+    mint_tokens(
+        state,
+        headers,
+        &Grant {
+            client_id: &client_id,
+            user_id,
+            scope: &scope,
+            refresh: Refresh::Replace(&used),
+        },
+    )
+    .await
 }
 
-/// Signs access/ID JWTs and optionally persists a hashed refresh token.
+/// What to mint tokens for.
+#[doc(hidden)]
+pub struct Grant<'a> {
+    /// The client receiving them.
+    pub client_id: &'a str,
+    /// The person they sign in.
+    pub user_id: i64,
+    /// The scopes granted, separated by spaces.
+    pub scope: &'a str,
+    /// Where the refresh token belongs.
+    pub refresh: Refresh<'a>,
+}
+
+/// How a token response's refresh token is stored.
+#[doc(hidden)]
+pub enum Refresh<'a> {
+    /// As the first token of a new grant.
+    New {
+        /// SHA-256 hex of the authorization code it is issued for.
+        code_hash: &'a str,
+        /// The `portal_sessions.id` it was approved in, if any.
+        session_id: Option<i64>,
+    },
+    /// In place of the token being used, in the same grant.
+    Replace(&'a OidcRefreshToken),
+}
+
+/// Signs access/ID JWTs and, for a client that gets one, stores a refresh
+/// token's hash.
 ///
 /// # Errors
 ///
 /// `invalid_client` when the client is gone or disabled, `invalid_grant`
-/// when the user is gone or disabled, and `server_error` when a read, the
+/// when the user is gone or disabled, the approval ended meanwhile or
+/// another request used the refresh token first, and `server_error` when a read, the
 /// signing or the refresh token's write fails.
 #[doc(hidden)]
 pub async fn mint_tokens(
     state: &AppState,
     headers: &HeaderMap,
-    client_id: &str,
-    user_id: i64,
-    scope: &str,
+    grant: &Grant<'_>,
 ) -> Result<Json<TokenResponse>, TokenError> {
+    let Grant {
+        client_id,
+        user_id,
+        scope,
+        ref refresh,
+    } = *grant;
     let library = state.library_snapshot().await;
     let client = library
         .get_oidc_client(client_id)
@@ -729,11 +952,13 @@ pub async fn mint_tokens(
             )
         })?;
     let issuer = issuer_base(state, Some(headers)).await;
-    let hmac_key = signing_key(state).await;
+    let key = signing_key(&library).await.map_err(|err| {
+        tracing::error!(error = %err, "OIDC signing key not available");
+        TokenError::server_error()
+    })?;
     let now = Utc::now().timestamp();
-    let access = sign_jwt(
-        &hmac_key,
-        &serde_json::json!({
+    let access = key
+        .sign(&serde_json::json!({
             "iss": issuer,
             "sub": user_id.to_string(),
             "aud": client_id,
@@ -741,9 +966,8 @@ pub async fn mint_tokens(
             "exp": now + ACCESS_TTL_SECS,
             "scope": scope,
             "token_use": "access",
-        }),
-    )
-    .map_err(|_| TokenError::server_error())?;
+        }))
+        .map_err(|_| TokenError::server_error())?;
     let mut id_claims = serde_json::json!({
         "iss": issuer,
         "sub": user_id.to_string(),
@@ -757,20 +981,64 @@ pub async fn mint_tokens(
     {
         claims.extend(profile);
     }
-    let id_token = sign_jwt(&hmac_key, &id_claims).map_err(|_| TokenError::server_error())?;
+    let id_token = key
+        .sign(&id_claims)
+        .map_err(|_| TokenError::server_error())?;
     let refresh_token = if client.issue_refresh_token {
-        let refresh_raw = Uuid::new_v4().to_string();
-        library
-            .insert_oidc_refresh_token(
-                &hash_token(&refresh_raw),
-                client_id,
-                user_id,
-                scope,
-                Utc::now() + ChronoDuration::days(REFRESH_TTL_DAYS),
-            )
-            .await
-            .map_err(|_| TokenError::server_error())?;
-        Some(refresh_raw)
+        let expires_at = Utc::now() + ChronoDuration::days(REFRESH_TTL_DAYS);
+        let next = match refresh {
+            Refresh::New {
+                code_hash,
+                session_id,
+            } => {
+                let next = OidcRefreshToken::new_grant();
+                let stored = library
+                    .insert_oidc_refresh_grant(&NewOidcRefreshGrant {
+                        grant_hash: &next.grant_hash(),
+                        token_hash: &next.token_hash(),
+                        code_hash,
+                        client_id,
+                        user_id,
+                        session_id: *session_id,
+                        scope,
+                        expires_at,
+                    })
+                    .await
+                    .map_err(|_| TokenError::server_error())?;
+                if !stored {
+                    return Err(TokenError::new(
+                        TokenErrorCode::InvalidGrant,
+                        "The approval ended before the code was used.",
+                    ));
+                }
+                next
+            }
+            Refresh::Replace(used) => {
+                let next = used.successor();
+                let replaced = library
+                    .rotate_oidc_refresh_token(
+                        &used.grant_hash(),
+                        &used.token_hash(),
+                        &next.token_hash(),
+                        expires_at,
+                    )
+                    .await
+                    .map_err(|_| TokenError::server_error())?;
+                if !replaced {
+                    // Another request used the same token first, or the
+                    // grant ended meanwhile.
+                    return Err(end_replayed_grant(
+                        &library,
+                        &used.grant_hash(),
+                        client_id,
+                        user_id,
+                    )
+                    .await);
+                }
+                next
+            }
+        };
+        Some(next.expose().to_owned())
     } else {
         None
     };
@@ -917,7 +1185,8 @@ impl IntoResponse for TokenError {
         (status = 200, description = "Claims for the token's user.", body = UserinfoResponse),
         (status = 401, description = "The access token is missing or invalid."),
         (status = 403, description = "The token's user is disabled."),
-        (status = 500, description = "The user could not be read."),
+        (status = 404, description = "Operator authentication is off, so this library signs nobody in elsewhere."),
+        (status = 500, description = "The user or the signing key could not be read."),
     ),
 )]
 #[doc(hidden)]
@@ -926,34 +1195,26 @@ pub async fn userinfo(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<UserinfoResponse>, StatusCode> {
+    provider_is_on(&state).await?;
     let token = bearer_token(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
-    let hmac_key = signing_key(&state).await;
-    let claims = verify_jwt(&hmac_key, token).ok_or(StatusCode::UNAUTHORIZED)?;
-    if claims.get("token_use").and_then(|v| v.as_str()) != Some("access") {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-    let sub = claims
-        .get("sub")
-        .and_then(|v| v.as_str())
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-    let user_id: i64 = sub.parse().map_err(|_| StatusCode::UNAUTHORIZED)?;
     let library = state.library_snapshot().await;
+    let key = signing_key(&library).await.map_err(|err| {
+        tracing::error!(error = %err, "OIDC signing key not available");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let access = key.verify(token).ok_or(StatusCode::UNAUTHORIZED)?;
     let user = library
-        .get_user(user_id)
+        .get_user(access.user_id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
     if matches!(user.status, bookclerk_library::UserStatus::Disabled) {
         return Err(StatusCode::FORBIDDEN);
     }
-    let scope = claims
-        .get("scope")
-        .and_then(|v| v.as_str())
-        .unwrap_or("openid profile");
     Ok(Json(UserinfoResponse::for_user(
-        sub.to_owned(),
+        access.user_id.to_string(),
         &user,
-        scope,
+        &access.scope,
     )))
 }
 
@@ -1022,15 +1283,16 @@ impl UserinfoResponse {
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 /// Form body for `POST /oidc/revoke` (RFC 7009-style refresh-token revoke).
 pub struct RevokeForm {
-    /// Token to revoke; treated as a refresh token (hashed before lookup).
-    #[schema(example = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d")]
+    /// Token to revoke; treated as a refresh token (hashed before lookup). Its whole grant ends.
+    #[schema(example = "9a8b7c6d5e4f4a3b8c2d1e0f9a8b7c6d.1f2e3d4c5b6a49788695a4b3c2d1e0f9")]
     pub token: String,
     /// Optional hint ignored; this server only stores refresh tokens.
     #[schema(example = "refresh_token")]
     pub token_type_hint: Option<String>,
 }
 
-/// Best-effort refresh-token revoke; always returns 200 per RFC 7009.
+/// Best-effort refresh-token revoke; always returns 200 per RFC 7009. Any
+/// token of a grant ends the grant.
 #[utoipa::path(
     post,
     path = "/oidc/revoke",
@@ -1044,10 +1306,10 @@ pub async fn revoke(
     State(state): State<Arc<AppState>>,
     Form(form): Form<RevokeForm>,
 ) -> StatusCode {
-    let library = state.library_snapshot().await;
-    let _ = library
-        .revoke_oidc_refresh_token(&hash_token(&form.token))
-        .await;
+    if let Some(token) = OidcRefreshToken::parse(&form.token) {
+        let library = state.library_snapshot().await;
+        let _ = library.revoke_oidc_refresh_grant(&token.grant_hash()).await;
+    }
     let _ = form.token_type_hint;
     StatusCode::OK
 }
@@ -1059,85 +1321,6 @@ pub async fn issuer_base(state: &AppState, headers: Option<&HeaderMap>) -> Strin
     crate::origin::effective_origin_from_config(&cfg, headers)
 }
 
-/// Derives the HS256 key from the operator token (not the User session).
-#[doc(hidden)]
-pub async fn signing_key(state: &AppState) -> [u8; 32] {
-    let auth = state.auth_snapshot().await;
-    let mut hasher = Sha256::new();
-    hasher.update(b"bookclerk-oidc-hs256-v1:");
-    hasher.update(auth.token.as_bytes());
-    hasher.finalize().into()
-}
-
-/// Encodes an HS256 JWT; fails with 500 if claims cannot be serialized.
-///
-/// # Errors
-///
-/// Returns the HTTP status the route answers with when the caller is not allowed, the request is malformed or the store fails.
-#[doc(hidden)]
-pub fn sign_jwt(key: &[u8; 32], claims: &serde_json::Value) -> Result<String, StatusCode> {
-    let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
-    let payload = URL_SAFE_NO_PAD
-        .encode(serde_json::to_vec(claims).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?);
-    let signing_input = format!("{header}.{payload}");
-    let sig = URL_SAFE_NO_PAD.encode(hmac_sha256(key, signing_input.as_bytes()));
-    Ok(format!("{signing_input}.{sig}"))
-}
-
-/// Verifies HS256 signature and `exp`; returns `None` on any failure.
-#[doc(hidden)]
-pub fn verify_jwt(key: &[u8; 32], token: &str) -> Option<serde_json::Value> {
-    let mut parts = token.split('.');
-    let header = parts.next()?;
-    let payload = parts.next()?;
-    let sig = parts.next()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    let signing_input = format!("{header}.{payload}");
-    let expected = hmac_sha256(key, signing_input.as_bytes());
-    let got = URL_SAFE_NO_PAD.decode(sig).ok()?;
-    if !constant_time_eq(expected.as_slice(), got.as_slice()) {
-        return None;
-    }
-    let json = URL_SAFE_NO_PAD.decode(payload).ok()?;
-    let claims: serde_json::Value = serde_json::from_slice(&json).ok()?;
-    let now = Utc::now().timestamp();
-    if let Some(exp) = claims.get("exp").and_then(|v| v.as_i64()) {
-        if now >= exp {
-            return None;
-        }
-    }
-    Some(claims)
-}
-
-/// HMAC-SHA256 (RFC 2104) without pulling `hmac` (digest 0.10 vs sha2 0.11).
-#[doc(hidden)]
-pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    const BLOCK: usize = 64;
-    let mut key_block = [0u8; BLOCK];
-    if key.len() > BLOCK {
-        let hashed = Sha256::digest(key);
-        key_block[..hashed.len()].copy_from_slice(&hashed);
-    } else {
-        key_block[..key.len()].copy_from_slice(key);
-    }
-    let mut ipad = [0x36u8; BLOCK];
-    let mut opad = [0x5cu8; BLOCK];
-    for i in 0..BLOCK {
-        ipad[i] ^= key_block[i];
-        opad[i] ^= key_block[i];
-    }
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(data);
-    let inner_hash = inner.finalize();
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_hash);
-    outer.finalize().into()
-}
-
 /// Computes the RFC 7636 S256 challenge (base64url SHA-256 of the verifier).
 #[doc(hidden)]
 pub fn pkce_s256_challenge(verifier: &str) -> String {
@@ -1146,13 +1329,17 @@ pub fn pkce_s256_challenge(verifier: &str) -> String {
 }
 
 /// Redirects the RP with `error` (and `state` when present).
+///
+/// # Errors
+///
+/// 400 when `redirect_uri` is not an absolute URL.
 #[doc(hidden)]
-pub fn redirect_error(redirect_uri: &str, state: Option<&str>, error: &str) -> Response {
-    let mut loc = format!("{redirect_uri}?error={error}");
-    if let Some(s) = state {
-        loc.push_str(&format!("&state={s}"));
-    }
-    Redirect::temporary(&loc).into_response()
+pub fn redirect_error(
+    redirect_uri: &str,
+    state: Option<&str>,
+    error: &str,
+) -> Result<Response, StatusCode> {
+    client_redirect(redirect_uri, state, ("error", error))
 }
 
 /// Extracts a non-empty Bearer token from `Authorization`, if present.
@@ -1327,7 +1514,12 @@ async fn collect_plugin_oidc_templates(state: &AppState) -> Vec<PluginOidcSync> 
     by_key.into_values().collect()
 }
 
-/// Upsert the given plugin templates (tests pass a fixed list).
+/// Upserts the given plugin templates (tests pass a fixed list).
+///
+/// A template that may not have its `client_id` is skipped with a warning and
+/// does not stop the others: a built-in id, one that a custom client or
+/// another plugin owns, or one that several plugins claim while none owns it.
+/// A client whose plugin's settings cannot be read stays as it is.
 ///
 /// # Errors
 ///
@@ -1337,15 +1529,6 @@ pub async fn sync_plugin_oidc_clients_with(
     state: &AppState,
     templates: &[PluginOidcSync],
 ) -> bookclerk_library::Result<()> {
-    let mut seen = std::collections::BTreeMap::<&str, &str>::new();
-    for tmpl in templates {
-        if let Some(prev) = seen.insert(tmpl.client_id.as_str(), tmpl.plugin_id.as_str()) {
-            return Err(bookclerk_library::LibraryError::Conflict(format!(
-                "duplicate OIDC client_id `{}` from plugins `{prev}` and `{}`",
-                tmpl.client_id, tmpl.plugin_id
-            )));
-        }
-    }
     let library = state.library_snapshot().await;
     for tmpl in templates {
         if is_built_in_client_id(&tmpl.client_id) {
@@ -1355,18 +1538,48 @@ pub async fn sync_plugin_oidc_clients_with(
             );
             continue;
         }
-        let base_url = origin_from_instance_document(&library, &tmpl.origin_config_key).await;
+        let contested = templates
+            .iter()
+            .any(|other| other.client_id == tmpl.client_id && other.plugin_id != tmpl.plugin_id);
+        if contested && library.get_oidc_client(&tmpl.client_id).await?.is_none() {
+            tracing::warn!(
+                plugin = %tmpl.plugin_id,
+                client_id = %tmpl.client_id,
+                "skipping a plugin OIDC client whose client id several plugins claim"
+            );
+            continue;
+        }
+        let base_url = match origin_from_instance_document(&library, tmpl).await {
+            Ok(base_url) => base_url,
+            Err(error) => {
+                tracing::warn!(
+                    plugin = %tmpl.plugin_id,
+                    client_id = %tmpl.client_id,
+                    %error,
+                    "keeping a plugin OIDC client as it is: its plugin's settings did not load"
+                );
+                continue;
+            }
+        };
         let redirects = redirect_uris_from_plugin_base(&base_url, &tmpl.callback_path);
-        library
+        let upserted = library
             .upsert_plugin_oidc_client(
                 &tmpl.client_id,
                 &tmpl.plugin_id,
                 &tmpl.display_name,
+                &tmpl.origin_config_key,
                 &redirects,
                 tmpl.issue_refresh_token,
                 &tmpl.default_scopes,
             )
-            .await?;
+            .await;
+        match upserted {
+            Ok(_) => {}
+            Err(bookclerk_library::LibraryError::Conflict(reason)) => {
+                tracing::warn!(%reason, "skipping a plugin OIDC client");
+            }
+            Err(error) => return Err(error),
+        }
     }
     Ok(())
 }
@@ -1381,39 +1594,44 @@ fn integration_origin_field(key: &str) -> Option<(&str, &str)> {
     (!alias.is_empty() && !field.is_empty()).then_some((alias, field))
 }
 
-/// Resolves an origin key against the plugin's default instance document.
+/// Reads a template's origin from its own plugin's default instance document.
 ///
-/// Returns an empty string when no plugin with that alias is enrolled or the
-/// document does not set the field.
+/// # Returns
+///
+/// The operator's setting, or an empty string when the key is malformed or
+/// names another plugin, the plugin is not enrolled, or the document does not
+/// set the field. An alias is not unique, so the key alone does not say whose
+/// settings it means.
+///
+/// # Errors
+///
+/// Returns the store error when a read fails, so that a database error is not
+/// taken for a cleared setting.
 async fn origin_from_instance_document(
     library: &bookclerk_library::LibraryStore,
-    key: &str,
-) -> String {
+    template: &PluginOidcSync,
+) -> bookclerk_library::Result<String> {
     use bookclerk_control_plane::{
         default_instance_for_key, list_plugin_schemas, load_instance_config, SettingValue,
     };
-    let Some((alias, field)) = integration_origin_field(key) else {
-        return String::new();
+    let Some((alias, field)) = integration_origin_field(&template.origin_config_key) else {
+        return Ok(String::new());
     };
-    let Ok(schemas) = list_plugin_schemas(library).await else {
-        return String::new();
+    let schemas = list_plugin_schemas(library).await?;
+    let own = schemas.iter().any(|schema| {
+        schema.plugin_key == template.plugin_id && schema.manifest_id.eq_ignore_ascii_case(alias)
+    });
+    if !own {
+        return Ok(String::new());
+    }
+    let Some(instance) = default_instance_for_key(library, &template.plugin_id).await? else {
+        return Ok(String::new());
     };
-    let Some(pinned) = schemas
-        .iter()
-        .find(|schema| schema.manifest_id.eq_ignore_ascii_case(alias))
-    else {
-        return String::new();
-    };
-    let Ok(Some(instance)) = default_instance_for_key(library, &pinned.plugin_key).await else {
-        return String::new();
-    };
-    let Ok(document) = load_instance_config(library, &instance.id).await else {
-        return String::new();
-    };
-    match document.body.settings.get(field) {
+    let document = load_instance_config(library, &instance.id).await?;
+    Ok(match document.body.settings.get(field) {
         Some(SettingValue::String(text)) => text.trim().to_string(),
         _ => String::new(),
-    }
+    })
 }
 
 /// Build `{origin}{callback_path}` from an operator-set plugin server URL.
@@ -1465,7 +1683,9 @@ fn loopback_redirect_aliases(uri: &str) -> Vec<String> {
     let mut out = vec![uri.to_string()];
     if let Some(alt_host) = alt {
         if url.set_host(Some(alt_host)).is_ok() {
-            let alias = url.as_str().trim_end_matches('/').to_string();
+            // The path as declared, so both URIs differ in the host alone.
+            let path = uri.splitn(4, '/').nth(3).unwrap_or_default();
+            let alias = format!("{}/{path}", &url[..Position::BeforePath]);
             if !out.iter().any(|u| u == &alias) {
                 out.push(alias);
             }
@@ -1950,18 +2170,6 @@ mod tests {
     }
 
     #[test]
-    fn jwt_round_trip() {
-        let key = [7u8; 32];
-        let token = sign_jwt(
-            &key,
-            &serde_json::json!({"sub":"1","exp": Utc::now().timestamp() + 60, "token_use":"access"}),
-        )
-        .unwrap();
-        let claims = verify_jwt(&key, &token).unwrap();
-        assert_eq!(claims["sub"], "1");
-    }
-
-    #[test]
     fn integration_origin_field_parses_alias_and_field() {
         assert_eq!(
             integration_origin_field("integrations.audiobookshelf.base_url"),
@@ -1991,6 +2199,17 @@ mod tests {
             vec![
                 String::from("http://127.0.0.1:13378/auth/openid/callback"),
                 String::from("http://localhost:13378/auth/openid/callback"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_loopback_alias_keeps_the_declared_path() {
+        assert_eq!(
+            redirect_uris_from_plugin_base("http://127.0.0.1:9000", "/cb/"),
+            vec![
+                String::from("http://127.0.0.1:9000/cb/"),
+                String::from("http://localhost:9000/cb/"),
             ]
         );
     }

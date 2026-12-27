@@ -15,11 +15,11 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use super::library_index::{held_works_in_scope, WorkFacet, WorkScope};
 use super::library_model::find_chunked_paged;
 use super::playback::PlaybackMs;
-use super::LibraryStore;
+use super::{parse_dt, LibraryStore};
 use crate::entities::{
     editions, expressions, library_work_facets, library_work_rows, playback_furthest,
     edition_progress,
-    playback_sessions, series, series_entries, user_title_state,
+    playback_sessions, series, series_entries, user_reviews, user_title_state,
 };
 use crate::error::{LibraryError, Result};
 use crate::store_support::paging::{in_chunk, read_shrinking_with_tail, result_page};
@@ -106,6 +106,17 @@ pub struct FurthestPlace {
     pub is_finished: bool,
     /// When they got that far.
     pub heard_at: DateTime<Utc>,
+}
+
+/// A written review, without what it says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewedWork {
+    /// The patron (`users.id`) who wrote it.
+    pub user_id: i64,
+    /// The work it is about.
+    pub work_id: String,
+    /// When its text last changed.
+    pub written_at: DateTime<Utc>,
 }
 
 /// One held work before its year is known.
@@ -425,6 +436,47 @@ impl LibraryStore {
             }
         }
         Ok(latest.into_values().collect())
+    }
+
+    /// The reviews patrons wrote or changed since `since`. Stars without
+    /// words are no review.
+    ///
+    /// Who hides their reviews, and the library-wide switch, are the
+    /// caller's to check.
+    ///
+    /// # Arguments
+    ///
+    /// * `users` - Whose reviews; none for an empty list.
+    /// * `since` - The oldest change of a text to include.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    pub async fn reviews_since(
+        &self,
+        users: &[i64],
+        since: DateTime<Utc>,
+    ) -> Result<Vec<ReviewedWork>> {
+        use user_reviews::Column as R;
+        let mut reviews = Vec::new();
+        for part in users.chunks(in_chunk(self, 8)) {
+            // A row is never written before its text changes.
+            let rows = read_paged(
+                self,
+                user_reviews::Entity::find()
+                    .filter(R::UserId.is_in(part.iter().copied()))
+                    .filter(R::UpdatedAt.gte(since.to_rfc3339())),
+                None,
+            )
+            .await?;
+            reviews.extend(rows.into_iter().map(|row| ReviewedWork {
+                user_id: row.user_id,
+                written_at: parse_dt(row.changed_at.as_deref().unwrap_or(&row.updated_at)),
+                work_id: row.work_id,
+            }));
+        }
+        reviews.retain(|review| review.written_at >= since);
+        Ok(reviews)
     }
 
     /// How far patrons have heard in every edition they got further in since

@@ -59,7 +59,11 @@ every record the id it had before without reading the old one, even when
 Open Library has moved an edition to another work. Such an edition keeps
 a bucket of its own rather than its work's, and its work's record lists
 it, so reading a work with its imported editions can touch more than one
-bucket's files.
+bucket's files. Other sources derive ids the same way from their own
+keys: a Wikidata series from `wd:Q…`, a LibriVox recording from
+`librivox:47`, and a person only LibriVox names from
+`librivox-author:431` or `librivox-reader:14`, since LibriVox numbers
+authors and readers apart.
 
 ### Storage: published files in B2, fast-changing data in D1
 
@@ -70,12 +74,21 @@ once.
 A Backblaze B2 bucket holds Apache Parquet files with no public access,
 as immutable generations plus hourly delta files:
 
-- the bases imported from Open Library, Wikidata and Podcast Index
+- the bases imported from Open Library, Wikidata, LibriVox and Podcast Index
   (works, expressions, editions, people, series and their relations);
 - the identifier and name indexes, vectors and descriptions;
 - contributed facts once they vest (vesting takes days of corroboration);
 - taste-signal neighbours, recomputed in batch from an inbox prefix in
   the same bucket.
+
+Each set of files has a top-level prefix and a manifest of its own, so
+one source's rebuild never rewrites another's. Beside the sets described
+below (`index/`, `names/`, `records/`, `vectors/`, `wikidata/`,
+`librivox/`, and `fingerprints/` with its `postings/`), these
+names are reserved for sets that are designed and not built: `sketches/` and
+`sketch-postings/` (hashed transcript sketches and their index),
+`content-vectors/` and `window-vectors/` (vectors made from a
+recording's transcript, by fingerprint digest).
 
 The Worker reads them with range requests over B2's native API, through
 Backblaze's TypeScript SDK (`@backblaze-labs/b2-sdk`, pinned while it is
@@ -173,17 +186,72 @@ Alternatives considered:
   month as query usage, about $40 a month for one model at 10 million
   works, against cents for files.
 
+### Sign-in
+
+A plugin gets its token from `POST /catalog/v1/session`, the one POST route
+that takes none. There is no account, no email and no CAPTCHA:
+
+```json
+{"v": 1, "key": "<Ed25519 public key>", "at": 1796800000, "nonce": 81234, "sig": "<signature>"}
+```
+
+- The plugin signs the text
+  `bookclerk-catalog-session:v1:<route address>:<key>:<at>:<nonce>`. The
+  address in it keeps one catalog from using a sign-in made for another.
+- The SHA-256 of that text must start with 18 zero bits, about 260,000
+  tries or a second of work in `workerd`. The work covers the time, so it
+  cannot be done ahead and hoarded; the Worker accepts a time within five
+  minutes of its own.
+- The answer is a `basic` token for an hour,
+  `{"token", "tier", "expires_in"}`. Its key id is the SHA-256 of the
+  public key. A malformed body answers 400, and a stale time, missing work
+  or bad signature answers 403, each with an `error` naming which.
+- The Worker stores nothing. The same body sent again gets a token for the
+  same key id and so shares its rate limit.
+
+Reading needs no standing, so the plugin makes a new key pair for every
+sign-in, which is when its token ends or the host has put the idle plugin
+to sleep, and keeps neither key: the Worker cannot link one hour's reads to
+the next hour's, and the library holds no secret for them. A second of
+work is a brake on minting keys, not proof of a separate person. The
+per-IP rule above stays the defence against a flood, and contributing
+will need a lasting key registered with more work (see
+[Contributions, trust and access](#contributions-trust-and-access)).
+
 ### Identifier index
 
 Identifiers are normalized to one spelling before anything else touches
 them: ISBN-10s become ISBN-13s and both check digits are verified, OCLC
 numbers lose their `ocm`/`ocn`/`(OCoLC)` prefixes and leading zeros, LCCNs
-follow the Library of Congress normalization, and Open Library keys and
+follow the Library of Congress normalization, Open Library keys and
 ASINs keep one case.
 
-The index key is the first 16 bytes of SHA-256 over `scheme:value`. Rows
-(key, scheme, catalog id) are sorted by key and split into 4,096 files by
-the key's first 12 bits, in row groups of 1,500 rows. A file's footer
+Those five schemes are shared by every source and fixed. Any other id
+belongs to one source and is written as that source's **label** and its
+value (`librivox:47`), so a plugin for a store the catalog has never seen
+can use its ids without a change here:
+
+- A label is 1 to 64 lowercase letters, digits, dashes and underscores,
+  the first a letter or digit, so it never holds the colon. The shared schemes' names, `openlibrary`
+  and `catalog` are reserved.
+- LibriVox, Project Gutenberg, Goodreads, LibraryThing and Hardcover ids
+  are numbers of at most 12 digits. Any other source's id is trimmed, printable,
+  in composed form (NFC), at most 128 bytes, and compared exactly.
+- An id names an edition or a work, and its row's code says which: 6 for
+  an edition, 9 for a work (codes 1 to 5 are the shared schemes). One
+  source may number both, so a reader matches the code as well as the
+  key. LibraryThing gives all editions of a book one number, so its rows
+  hold the id of the edition's work, and an edition with no work gets no
+  such row.
+- The label is part of the hashed key, so a row stores no label and new
+  labels need no registry.
+
+A label shows what a source calls itself, not who it is, so a source id
+alone never merges two records.
+
+The index key is the first 16 bytes of SHA-256 over `scheme:value`, or
+`label:value` for a source's id. Rows (key, scheme code, catalog id) are
+sorted by key and split into 4,096 files by the key's first 12 bits, in row groups of 1,500 rows. A file's footer
 holds each row group's key range, so a reader:
 
 1. fetches the footer once (about 6 KB for a full-size file) and caches
@@ -194,6 +262,39 @@ holds each row group's key range, so a reader:
 Nodes send the first 20 bits of each key, never the key or the
 identifier. The Worker answers with every row under that prefix (about 100) and the node keeps the one that matches, so the Worker learns a set
 of about 100 identifiers, not which one a library holds.
+
+One prefix hides a book; several prefixes about the same book would not,
+because the Worker holds the links between them. The edition whose key is
+in one bucket and whose work is in another is usually the only such
+edition. So the `catalog` plugin follows two rules:
+
+- It asks by one identifier of a book at a time, and by another only when
+  the first is unknown. Later calls for the same book's plot or author
+  repeat the lookup's requests instead of reading that one record alone.
+- Before it reads the record behind a row, it cuts the answered rows of
+  the same kind (identifiers of editions, or titles) into
+  fixed runs of at least four, in key order, and reads the records, works
+  and authors of the whole run. Every row of a run leads to the same
+  requests, so repeated lookups do not narrow it down. Across one book's
+  steps the Worker can tell the run, not the book in it. A bucket with
+  fewer than four rows is read whole, so there the cover is smaller.
+
+Placing many books at once (`editions`) sends all their prefixes
+together, each with its whole run. If two of them were one book, that
+request would show both of its runs. The host only asks this about the
+entries of public lists, never about what a library holds.
+
+Two cases stay weaker. A person whom no known book leads to is read alone,
+by the id an earlier answer gave. And a book searched by its title because
+it had no ISBN, then asked for by an ASIN the catalog does know, goes out
+in two different runs that share only that book.
+
+The rules hide a book from what one book's requests say. They do not hide
+a pattern across books: a Worker that kept requests and compared them, by
+key within an hour or by IP address for longer, could notice that two
+runs share an author and infer both books. So the Worker keeps and logs
+no requests, and that part is a promise about the service rather than a
+property of the protocol.
 
 ### Name index
 
@@ -306,11 +407,61 @@ edition's description, or a link between look-alike works). A work
 lists its editions through link entries because imported editions keep
 ids of their own, outside their work's bucket.
 
+An entry is one source's statement about one record, and its kind names
+the source (`RECORD_SOURCES` in `records.ts`): the kinds above are Open
+Library's; Wikidata's facts about a work, an edition and a person, a
+series, a series' link to one of its works and the format of a work's
+edition are Wikidata's, and so are the links between a translated work and
+its original (37 and 38); a work's or edition's plot and a person's bio are
+Wikipedia's; a recording, its chapters, a work's links to its recordings
+and a person only LibriVox names (31 to 35) are
+[LibriVox's](#librivox-import). Three more codes (22 to 24) are kept for vested
+contributed claims, and four (26 to 29) for what audio fingerprints show
+about recordings: two editions holding the same recording, the map of
+positions between them, a segment that recurs across recordings, and a
+partial overlap, which is kept apart so it never counts as merge
+evidence. No record kind reuses a name kind's code. Each source's import writes and replaces only its own
+kinds, in files of its own, so a new Open Library dump or a new Wikidata
+pass never rewrites what another source said, and a statement keeps its
+source's terms. A record a reader sees is those statements joined on the
+catalog id.
+
+- One pure function, `resolveRecord`, folds a record's statements into
+  single values, so the order sources were imported in cannot change the
+  result and every reader (the Worker's answers, the embedding texts, a
+  node) agrees. Wikidata leads for what it curates per book: genres, series and their
+  order, the first publication date, and an edition's format. Open
+  Library's subjects follow Wikidata's genres, and its series statements
+  and dates are used where Wikidata has none. Each resolved value names
+  its source, and the answer still carries every source's statement
+  (`data`, `wikidata`, `plot`), so a node's own claim resolver can rank
+  them its own way.
+- A work's audio editions are listed twice: as links like every edition,
+  and as entries of their own under the work with the edition's
+  identifiers (kind 30, at most 16 a work), returned as the work's
+  `audio`. A node that knows a print edition learns which recordings the
+  book has from the work's record alone. Reading each linked edition to
+  find the audio ones would take a request or more for every book, and
+  the runs of cover multiply that. Only audio editions carry the entry,
+  so it adds next to nothing to the files. Wikidata's format corrects the
+  list as it corrects an edition's own: its import files the format of
+  each edition it describes under the work too (kind 36), an edition it
+  calls print or ebook leaves `audio`, and one only it calls audio joins.
+  LibriVox's recordings of the work (kind 33) follow them, and the whole
+  list is cut to 16.
+- A series is a record of its own (`{"name", "qid"}`), under an id
+  derived from its Wikidata id (`wd:Q…`) as imported records derive theirs
+  from Open Library keys. It lists its works through link entries, capped
+  like a work's editions, and a work's Wikidata facts name each series'
+  catalog id.
+
 - An edition record holds its title and subtitle, publishers, date,
   print, ebook or audio, pages, its work's and authors' catalog ids,
   series statements as written and split into series name and place
   (`inSeries`: `Sun eater -- Book one` is `Sun eater`, place `1`),
-  languages, cover ids and identifiers. A work record holds its title,
+  languages, cover ids and identifiers, and for a translation the
+  languages it was translated from (`translatedFrom`, Open Library's
+  `translated_from`). A work record holds its title,
   authors and subjects (from the works dump, which is optional), a
   person record its name and other names.
 - A work's or edition's description is an entry of its own under the
@@ -340,7 +491,13 @@ ids of their own, outside their work's bucket.
   whose prefixes are the first 20 bits of catalog ids. The Worker answers
   with every record under each prefix, links folded into their works'
   `editions` (and descriptions and look-alike links into theirs), so like a lookup it learns a hundred or so records a node
-  may want, not which one. Each prefix reads at most two row groups, a
+  may want, not which one. It reads the same prefix from Wikidata's
+  record files when that import has published any, joins their entries
+  onto the records (`wikidata`, `plot`, a series' `works`) and adds
+  `resolved`. LibriVox's record files are read the same way. The answer's
+  `sources` names the Wikidata and LibriVox generations read, and a
+  record whose `data` is not Open Library's names its `source`.
+  Each prefix reads at most two row groups of each source's files, a
   budget of its own, so its answer does not depend on the other prefixes
   in the batch. The answer's `truncated` lists any prefix whose read
   stopped at that budget with records possibly left unread.
@@ -361,9 +518,21 @@ out like the record files: sorted by work id as 32 hex digits, row groups
 of 256 rows, each row the key, the vector quantized to int8 (one byte a
 dimension) and a 32-bit scale that turns the bytes back into floats.
 
-- `scripts/export-texts.ts` writes each work's text (title, up to four
-  authors' names, up to eight subjects) in id order from a generation's
-  record files. The embedding job writes `{"id", "vector"}` lines in the
+- `scripts/export-texts.ts` writes each work's text in id order from a
+  generation's record files joined with the other sources' record files
+  (Wikidata's). The text is built as a library builds the text of its own
+  works (`embed_text` in `bookclerk-discover`, which `embedText` in
+  `work-texts.ts` must equal and whose test cases it replays): the title,
+  a genre line (the first eight resolved genres, Wikidata's before Open
+  Library's subjects), and the description in pieces of up to 1,600
+  characters, with the genre line again as the book's kind; authors and
+  series stand in only when a work has neither genres nor a description.
+  A work with no description takes its Wikipedia plot in that place. The
+  vectors are computed with a model nodes run (Bekko by default) from
+  these texts, so a catalog vector sits where a library's own vector of
+  the same book would and a library can use it instead of computing one.
+  The embedding job embeds each piece and the genre line, combines them
+  as `KindPlan` does and writes `{"id", "vector"}` lines in the
   same order, and `scripts/pack-vectors.ts` packs them into files of up
   to 60,000 rows and prints the model's manifest entry.
 - The vector set has its own manifest, `vectors/manifest.json` (each
@@ -392,13 +561,19 @@ The same files answer agents through MCP at `POST /catalog/mcp`, on the
 stateless Streamable HTTP transport of MCP revision 2026-07-28: one
 JSON-RPC request per POST, a plain JSON reply, no session, no stream and
 no initialize handshake. It serves `server/discover`, `tools/list` and
-`tools/call` with three read-only tools:
+`tools/call` with four read-only tools:
 
 - `lookup_identifier`: the editions an ISBN, OCLC number, LCCN, Open
   Library id or ASIN belongs to, with their records.
 - `search_names`: titles, people and series whose name starts with some
   text, by spelling or by sound (the autocomplete files).
 - `get_records`: records for up to 20 catalog ids.
+- `identify_audio`: the audiobook files a clip of audio is from
+  ([Matching](#matching)). The agent sends the clip's Chromaprint hashes
+  as `fpcalc -raw -json` prints them, 60 to 600 of them (8 to 74
+  seconds), and gets each match's edition identifiers, which file of the
+  edition it is, how far into the file the clip starts and how closely it
+  agrees.
 
 Both record tools read whole 20-bit prefixes under the REST route's read
 budget and list under `incomplete` the ids whose prefix the budget cut
@@ -408,7 +583,7 @@ The endpoint takes the same bearer tokens and rate limits as the REST
 routes, checks the `Mcp-Method`, `Mcp-Name` and `MCP-Protocol-Version`
 headers against the body, and refuses any request with an `Origin`
 header, so a web page cannot drive it with a visitor's token. Unlike the
-REST routes, an agent sends the identifier or text itself, so the Worker
+REST routes, an agent sends the identifier, text or fingerprint itself, so the Worker
 sees it; it is used for the one request and never logged or stored. A
 node keeps using the k-anonymous REST routes.
 
@@ -479,6 +654,11 @@ editions' runs. It runs in these phases:
 5. **Publish.** The manifest is rewritten to name the new generation and
    list its files, then the scratch objects are deleted.
 
+The first generation is built on a workstation instead, to seed the
+bucket: `scripts/import-local.ts` runs the same steps over downloaded
+dumps and a folder laid out like the bucket, whose files are then
+uploaded, the manifest last.
+
 A first step claims the generation for its Workflow instance through
 the `CatalogClaims` Durable Object, which records a claim only if none
 exists (`claims/<generation>.json`, kept after the import, with a copy in
@@ -516,28 +696,74 @@ cache warm:
 
 A second import reads Wikidata's weekly JSON dump (CC0, about 130
 to 150 GB gzip) through the same resumable decoder and keeps only
-book-related items: those with an Open Library ID (P648) or an ISBN (P212,
-P957), and the people and series they link to. It adds what Open Library
+book-related items: those with an Open Library ID (P648), an ISBN (P212,
+P957) or a Project Gutenberg number (P2034), and the people and series
+they link to. It adds what Open Library
 is weak on: series and their order (P179, P1545), Wikipedia articles,
-authority ids for people (VIAF P214, ISNI P213), awards (P166), genres
+authority ids for people (VIAF P214, ISNI P213), their pen names
+(P742), awards (P166), genres
 (P136) and original publication dates (P577).
 
-`wikidata-dump.ts` reads the dump's lines. A book is an item with an ISBN
-or an Open Library edition or work id; an author's Open Library id makes
-a person, not a book. Each entity keeps its English (or multilingual)
+`wikidata-dump.ts` reads the dump's lines. A book is an item with an
+ISBN, an Open Library edition or work id or a Project Gutenberg number;
+an author's Open Library id makes a person, not a book. Each entity keeps its English (or multilingual)
 label, English Wikipedia title, instance-of classes, identifiers,
 authors, series with their ordinals, genres, awards, the earliest
-publication date at the precision given, VIAF ids and ISNIs, and for an
+publication date at the precision given, VIAF ids, ISNIs and pen
+names, and for an
 edition item its format (print, ebook or audio, from P437, when every
 format it names agrees) and page count (P1104); deprecated statements
 are dropped. For an ISBN that both imports describe, a reader takes
 Wikidata's format over the Open Library edition's `media`: Open Library
 sometimes lists an ebook's ISBN on a print edition. The first pass keeps books, the second
-the people, series, genres and awards they link to, which `entityIdHint`
-finds without parsing the line.
+the people, series, genres, awards, languages and original works they
+link to, which `entityIdHint` finds without parsing the line, and every
+person LibriVox numbers, whether or not a book links to them.
 
-The import does not join Wikidata to catalog ids. `wikidata-facts.ts`
-files each book's facts under the index key of every ISBN and Open
+Two more groups of facts tie the catalog to other sites and to a book's
+other languages:
+
+- **Other sites' ids** (`external`, at most eight of a kind). A book's
+  are its Project Gutenberg (P2034), Goodreads (P2969) and Goodreads
+  work (P8383) and LibraryThing (P1085) numbers; a person's are their
+  Project Gutenberg (P1938), Goodreads (P2963), LibraryThing (P7400)
+  and LibriVox author (P1899) and reader (P14217) ids. Each kind has a
+  name of its own because a site numbers editions, works and people
+  apart.
+- **Translations** (see [Translations](#translations)). An item's languages (P407; a work's own is its
+  original language), its translators (P655) and the work it is an
+  edition or translation of (P629, only when it names one; one that names several is marked, and
+  makes no translation link).
+
+`wikidata-facts.ts` files each entity twice. Imported records derive
+their catalog ids from Open Library keys, so an entity that names an Open
+Library id joins the catalog without a lookup: `recordEntries` files a
+book's facts under the catalog id of each Open Library work and edition
+it names (and, when the pack is given a catalog generation on disk, of
+each edition the identifier index holds for one of its ISBNs), a person's under each author id, the book's plot as an entry of
+its own, and a record and work links for each series the second pass
+labelled (see [Records](#records)). These record files sit under
+`wikidata/<generation>/records/` and the manifest lists them as
+`records`. Without a catalog generation to join, an entity known only by
+ISBN is not filed there, since its catalog id is only in the identifier
+index.
+
+Wikidata often describes a book on an item that carries an ISBN or an
+edition id, while what it says (genres, series, authors, awards) holds
+for the work. So the pack also files those facts under each such
+edition's work, read from the edition's record, as a kind of their own:
+without what is the edition's own (its date, format, page count,
+languages, translators, Gutenberg and Goodreads numbers), and naming the
+edition. A reader takes them only when the work has no facts stated
+about itself, and of several the one with the smallest Wikidata id. The
+plot of such an item's article is carried to the work the same way,
+marked as coming from an edition, and a reader shows it only when the
+work's own article gave none; of several plots of the same standing it
+shows the first by article title. An
+ISBN the index lists on more than eight editions is joined to the first
+eight.
+
+`factEntries` also files each book's facts under the index key of every ISBN and Open
 Library edition and work id it carries, and each person's under their
 Open Library author ids, with the labels of a book's authors, series,
 genres and awards written into its facts. The facts files use the record
@@ -560,14 +786,23 @@ exact revision (`https://en.wikipedia.org/w/index.php?title=…&oldid=…`)
 and credit it. A plot fetch that fails partway leaves the plots read so
 far; the facts are packed with those.
 
+The same script in its `bios` mode reads the introduction of each linked
+person's article, the text before its first heading, and the pack files
+it as the person's bio: an entry of its own under the person's catalog
+id, with the same title, revision and licence. An introduction under 200
+characters is dropped, and a long one keeps as many whole leading
+paragraphs as fit in 8,000 bytes. The records route answers it as the
+person's `bio`.
+
 Since the keys are index keys, the facts share the identifier index's
 20-bit prefixes: `POST /catalog/v1/facts` takes the same body as the
 lookup and answers every identifier's facts under each prefix, so a node
 that knows an identifier reads its facts with one more request and the
 Worker still learns only the prefix. As with records, each prefix reads
 at most two row groups and 500 entries of its own, and `truncated` lists
-any prefix cut short. Turning the facts into claims on
-catalog records waits for the claims layer.
+any prefix cut short. A node that holds only an ISBN reads facts this
+way; the records route carries the same facts for a record with an Open
+Library id.
 
 The dump inflates to about 1.5 TB of JSON lines, about 94,000 decoding
 steps of 16 MB, far past one Workflow instance's 10,000 steps, so the
@@ -616,6 +851,106 @@ pass: some tens of thousands of articles at about two requests a second.
 That is under a dollar of Container memory time per pass (estimated, not
 measured), and Wikipedia's API charges nothing.
 
+### Translations
+
+Open Library often files a translation as a work of its own, with nothing
+but title text to say what it translates. The catalog keeps both works
+and links them: a translated work's answer holds `translationOf` (the
+original's catalog id, with the Wikidata item and property that state
+it), and the original's holds `translations`.
+
+Wikidata names the work an edition is of (P629). When the edition sits in
+one Open Library work and the named work is another, the pack
+(`translations.ts`) links the two, but only when all of this holds:
+
+- Wikidata classes the item as nothing but an edition, version or
+  translation, so an omnibus, a volume or a guide makes no link;
+- it names one original, which has exactly one Open Library work, and the
+  catalog has that work's record;
+- both languages are known and differ (British and American English are
+  one language here);
+- every item about the translated work names the same original, items that
+  make no link themselves included;
+- the language of every edition of the translated work is known, from its
+  record or else from Wikidata, and none is the original's, which would
+  make the work a second copy of the original or a mix of both.
+
+An original is never itself a translation: a translation made from a
+translation is linked to the first text. Claims that run in a circle make
+no link, and neither do claims that lead to a work which may be a
+translation but gets no link itself. So a reader joins works in one step, in any order.
+
+A title never makes a link, and Open Library's `translation_of` field,
+which is title text, is not read. An edition's `translatedFrom` is a fact
+about it and links nothing.
+
+### LibriVox import
+
+LibriVox publishes its finished recordings, more than twenty thousand
+public-domain audiobooks read by volunteers, through a
+[public JSON feed](https://librivox.org/api/info). It is the one open
+source of audio editions with narrators and timed chapters, so each
+recording becomes an audio edition of the catalog.
+
+`scripts/fetch-librivox.ts` downloads the feed in pages of 500 books, ten
+seconds apart as LibriVox asks callers to go easy, and goes on where it
+stopped when run again. `scripts/pack-librivox.ts` then parses the pages
+(`librivox-feed.ts`) and writes record files and a manifest of LibriVox's
+own (`librivox-records.ts`) under `librivox/`. Both run on a workstation;
+no Workflow or Container runs them.
+
+A recording's edition record holds the fields every edition's does and:
+
+- `recording`: its length in seconds, its narrators (those who read
+  longest first, each with a catalog id and the name credited), which
+  recording of the text it is when LibriVox has several (`version`),
+  whether a cast reads it (`dramatic`) and the Internet Archive item that
+  holds its files (`archive`);
+- `translators` and `genres` as LibriVox lists them;
+- `textYear`, the year the text was published, kept apart from
+  `published` because it is not the recording's;
+- `readFrom`, the Project Gutenberg text it was read from. It is not one
+  of the edition's `identifiers`, since the number names the ebook.
+
+A recording's id is derived from its LibriVox number
+(`bookclerk-catalog:librivox:47`), as imported records derive theirs, so
+the pack writes no index rows. `lookup_identifier` adds that id when asked
+for a `librivox` number, and a REST client derives it and asks for the
+record.
+
+Its chapters are an entry of their own, `{"chapters": [[start, title],
+…], "seconds"}`, with each start the sum of the lengths before it. When a
+section has no length, or the lengths together differ from the
+recording's by more than 2%, some start would be wrong, so the recording
+gets no chapters.
+
+**Which work a recording is of** follows the rule for all works: an
+identifier decides, never a title alone.
+
+1. The catalog editions listed under the recording's LibriVox number or
+   its text's Gutenberg number, and the Wikidata items with that
+   Gutenberg number, lead to works.
+2. Only those whose title agrees with the recording's (as the name index
+   spells it, without a subtitle) count; for a Wikidata item that is an
+   edition of a work, either's title may agree. A Gutenberg number often names a
+   collection the recording took one piece from, and spam editions in
+   Open Library copy other books' numbers.
+3. When exactly one work is left, the recording's `work` is that work and
+   the work lists the recording among its `editions`.
+4. Otherwise the recording names no work. Up to four works that remain,
+   or that share its author and title, are listed as `maybeWorks`, and
+   each of them lists the recording as `maybeEditions`. A later import, a
+   contributed identifier or an audio fingerprint can settle those.
+
+**Who a person is** follows it too. An author, translator or reader is
+the Open Library author Wikidata ties their LibriVox number to; anyone
+else gets a record of their own holding the name (and an author's years),
+and is not merged with an Open Library author of the same name.
+
+The feed drops the leading article from titles, which the address of the
+book's page keeps, so the parser puts it back; it reads `(version 2)` and
+`(dramatic reading)` at the end of a title as facts rather than words.
+
 ### Podcast Index import
 
 Podcast Index publishes its feeds as a weekly SQLite database (about
@@ -640,11 +975,368 @@ includes (375 vCPU-minutes and 25 GiB-hours a month).
 Nodes send signed batches of typed claims (allowlisted fields, first-party
 store sources only). A claim becomes a published value once independent
 accounts corroborate it, and a node's weight ramps up over 30 days and is
-cut when its claims are contradicted. Access tiers follow vested facts
+cut when its claims are contradicted. A claim of one source's own id
+(`librivox:47`) also names the plugin's public package, because the label
+says what a plugin claims and not who it is: only plugins a
+maintainer-kept table lists for the label count as witnesses, and any
+other plugin's claim only suggests a match. A plugin installed from a
+path or a private registry sends no such claim. Access tiers follow vested facts
 over 90 days, with no penalty for taking more than giving: the Open
 Library base and a baseline allowance are free to every install, and
-credit raises limits. The catalog plugin has its own Ed25519 key, not the
-node's identity. No IP addresses are stored.
+credit raises limits. A plugin that contributes has its own lasting
+Ed25519 key, not the node's identity, sealed in the library and used only
+to contribute; reads keep the passing keys of [Sign-in](#sign-in). No IP
+addresses are stored.
+
+### Fingerprint intake
+
+The first contributions the Worker takes are audio fingerprints
+([Audio fingerprints](audio-fingerprints.md)). Three routes take them,
+and none publishes anything: they fill the intake database and an inbox in
+the bucket, which the fold reads ([Fingerprint files](#fingerprint-files)).
+
+**A lasting key.** `POST /catalog/v1/keys` registers a contributor key. Its
+body has the sign-in's shape, signed over
+`bookclerk-catalog-register:v1:<route address>:<key>:<at>:<nonce>`, and that
+text's SHA-256 must start with 24 zero bits: about 17 million tries, a
+minute of work where a sign-in takes a second. The answer is the key's id,
+`{"key": "<SHA-256 of the public key>"}`; registering twice changes
+nothing. The database keeps the key and the day it registered.
+
+**Signed requests.** Every contribution carries three headers:
+`x-catalog-key` (the public key), `x-catalog-at` (seconds since the Unix
+epoch, within five minutes of the Worker's clock) and `x-catalog-signature`,
+an Ed25519 signature over
+`bookclerk-catalog-signed:v1:<route address>:<key>:<at>:<SHA-256 of the body>`.
+The Worker looks the key up before it reads the body, so a sender that
+never registered has no bytes buffered, and counts the request against the
+key's rate limit only once the signature holds, so naming a key cannot use
+up its allowance. A request sent twice inside the five minutes is taken as
+a second request: it counts against the rate limit again, a repeated offer
+is answered as it stands now and renews its ask's hour, and a repeated
+upload whose ask the first one closed answers 409. A plugin that lost the
+answer to an upload offers the print again and is told `counted`.
+
+**Offers.** A plugin does not upload first. It posts up to 50 offers to
+`POST /catalog/v1/fingerprints/offer`, one per audio file of an edition:
+
+```json
+{
+  "v": 1,
+  "offers": [
+    {
+      "ids": [["isbn", "9780261102217"]],
+      "part": 0,
+      "parts": 1,
+      "algorithm": "chromaprint-1",
+      "digest": "<SHA-256 of the print>",
+      "hashes": 291000,
+      "duration_ms": 36028000
+    }
+  ]
+}
+```
+
+- `ids` are the edition's strong identifiers, at most eight, in the
+  schemes of the [identifier index](#identifier-index); a title is never
+  one. Each is normalized. An offer with an identifier that is not valid
+  for its scheme, or with any other field out of bounds, is answered
+  `refused` by itself, so one bad store ISBN does not cost a plugin the
+  rest of its batch; only a body that is malformed as a whole answers 400.
+- `part` and `parts` place the file in its copy. A print is filed under a
+  subject, `<scheme>:<value>#<part>/<parts>`, so a single-file copy and
+  the same book in forty chapter files are never compared file against
+  file. Linking them is the work of the later comparison job.
+- The answer is `{"answers": [...]}`, one per offer: `send` (upload it
+  within the hour), `counted` (the catalog holds that print and now has
+  this key as a witness, without an upload), `full` (the file has the
+  prints the catalog keeps), `later` (the key has 400 uploads
+  outstanding) or `refused`.
+
+**Uploads.** `POST /catalog/v1/fingerprints` takes one print as
+`application/octet-stream`: a byte with Chromaprint's algorithm number,
+then every 32-bit hash, big-endian, at most 3 million hashes (about 103
+hours). Those are the bytes a node hashes into the print's digest, so the
+SHA-256 the signature already covers is the digest the offer named. The
+Worker accepts the upload only against an open ask of the same key with
+that digest and hash count, and answers 409 otherwise: the catalog never
+stores a print it did not ask for. A key has one ask for a print however
+many offers name it, and the ask collects every subject the print was
+offered for, so one upload witnesses them all. An upload closes the ask
+for the subjects it found there; a subject offered while the print was
+being stored keeps the ask open for the upload that offer was told to
+send. The bytes go to
+`inbox/fingerprints/<digest>` in the bucket.
+
+**Bounds.** A subject keeps at most four different prints over all keys,
+and one key may witness two of them, so junk prints for one book fill four
+slots and stop. Both bounds are conditions of the statement that records
+a witness, not only of the answer to the offer, so two uploads that arrive
+together cannot both take the last place. A print is one object however
+many keys or subjects name it.
+
+**Same recording.** When a print arrives, or a print the catalog holds is
+offered for a subject it was not filed under, the Worker compares it with
+the other prints of its subjects and records each verdict once. A verdict
+that cannot be reached, because the other print could not be read, does
+not fail the upload; it is tried again when either print is next offered. Two prints are
+the same recording when their lengths agree within one percent and fewer
+than 20 percent of their bits differ at the best of nine alignments (up to
+four hashes either way). Measured over 993 books, re-encoded copies differ
+in at most 9 percent of their bits and the closest different book in 34
+percent.
+
+**Vesting.** A print is vested for a subject once at least two keys have
+witnessed it, or prints that are the same recording as it, and their
+weights add up to one. A key's weight grows evenly from nothing on the day
+it registers to one after 30 days, so two keys minted today vest nothing,
+and a new library's print vests beside an established one's. A subject
+whose prints are not all one recording is in conflict; each group of its
+prints vests or not by itself, and cutting the weight of a key that was
+wrong is a later step. Until a print is vested it
+is in no published file.
+
+**What the database keeps.** Keys, asks, which key witnessed which print
+for which subject, and the comparison verdicts
+(`tools/catalog/migrations/0001_intake.sql`). Times are kept as whole
+days, with one exception: an ask's expiry is kept in seconds, because it
+bounds an hour, and so says when its key last offered that print. The
+upload removes the ask. An ask that lapses instead stays until its key
+next offers anything, or until the fold removes it an hour after it
+lapsed. No IP address is stored, and a print is never published with its
+witnesses. The binding is left out of `wrangler.toml` until the database
+exists; without it the three routes answer 503.
+
+### Fingerprint files
+
+Vested prints are published as a set of their own, under `fingerprints/`
+and `postings/`, with the manifest `fingerprints/manifest.json`. The set
+grows in layers: a run of the fold that finds newly vested prints writes
+one layer and never changes an older one, so every file but the manifest
+is written once and cached for good. Layers are few because they are
+[merged](#merging-layers).
+
+A layer has three kinds of file:
+
+- `fingerprints/<layer>/prints.parquet` lists the layer's prints, sorted
+  by digest in row groups of 256: the digest, the number of hashes, and
+  the subjects the print vested for. A print's row number is its number
+  in the layer's postings.
+- `postings/<layer>/<shard>.parquet` is the index from hashes to prints:
+  one row for each hash of each print the layer indexed, with the print's
+  number and the hash's position in it, sorted by hash in row groups of
+  4,096. A layer cuts the hash space into shards by a hash's leading bits
+  (as many bits as leave about 260,000 rows a shard, from 1 to 12) and
+  stores the bits below them, delta packed.
+- `fingerprints/prints/<digest>` is the print itself, the bytes that were
+  uploaded. It is not under a layer, because a print is indexed once.
+
+Readers treat these files as downloads, not as their own output. Row
+counts and page sizes are checked before anything is sized by them, and
+pages are unpacked by the Worker's own Snappy decoder (`snappy.ts`),
+which checks every length in a stream: the Parquet library's decoder
+does not, and a damaged page of a few hundred bytes kept it busy for
+seconds.
+
+Silence is left out of the postings. Chromaprint gives it one hash
+(627964279), which was 0.13 percent of all postings over 993 measured
+books and says nothing about which book a clip is from.
+
+**The fold.** A cron runs the fold every hour. A run:
+
+1. Takes a lease from the `CatalogClaims` object, for 15 minutes. B2
+   cannot refuse a second writer of the manifest, so only the run that
+   holds the lease may replace it. Unlike a claim, a lease ends, so a run
+   that died does not block the next. A run gives the lease up when it is
+   done. Before it replaces the manifest it renews the lease, which the
+   object refuses when another run has taken it since: the run then
+   leaves the manifest alone, even if that other run has finished.
+2. Removes asks that lapsed more than an hour ago.
+3. Reads the queue of subjects that are due, 900 at a time, and applies
+   the vesting rule to each. The intake queues a subject in the same
+   write as each witness, and as each verdict on two of its prints, so a
+   run reads what changed and never the whole witness table. The migration
+   that adds the queue fills it with the subjects witnessed before it.
+4. Reads each newly vested print from the inbox, checks its digest and
+   copies it to `fingerprints/prints/`. A print it cannot read is left
+   out and tried again the next day, so that it does not take its place
+   in every run's bounds ahead of the prints that can be published.
+5. Writes the layer's postings and its prints file, takes the lease
+   again, and then adds the layer to the manifest.
+6. Records each published pair of print and subject in the database
+   (`fingerprint_folded`, `tools/catalog/migrations/0002_fold.sql`) and
+   settles the queue: a subject where nothing more can vest leaves it, one
+   whose print waits on its keys' weights or on a verdict, or could not
+   be read, is due again the next day, and one whose print did not fit the run stays due.
+
+The pairs are recorded last, so a run that dies after the manifest is
+written publishes them again in the next layer rather than losing them. A
+print listed twice is one print to a reader.
+
+A queued subject carries a version that rises each time it is queued, and
+a run changes a subject's place only at the version it read, so a witness
+or a verdict recorded while a run worked keeps the subject due. A subject
+with a print that has not vested 60 days after it was last queued leaves
+the queue, so prints that will never be corroborated are not examined for
+ever; another witness queues it again, and so does a verdict reached late
+because a print could not be read when its witness was recorded.
+
+A print that vests for a second subject after it was indexed gets a row
+in a later layer with the new subject and no postings. Readers join a
+print's rows across layers.
+
+A run indexes at most 3 million hashes, about 100 hours of audio, because
+the postings are sorted in the Worker's memory; the rest wait an hour. A
+row lists at most 256 subjects, and a print with more gets further rows
+in later layers. The intake keeps its rows: witnesses still bound what a
+subject and a key may add, and still answer `counted`.
+
+Every read looks in each layer, so the manifest names at most 16, and the
+fold stops adding layers there.
+
+### Merging layers
+
+Layers are merged so that they stay few (`fingerprint-merge.ts`). The
+merge runs after each fold and every ten minutes between folds, under the
+fold's lease.
+
+**Which layers.** A layer's tier is set by its postings: below about 4
+million is tier 0, and each tier above holds four times more. When a tier
+has four layers that no merge names, its oldest layers (up to eight) are
+merged into one. Small layers so become one layer of the same tier or the
+next, and a posting is rewritten once for each tier it rises through, not
+once for each fold. The manifest records each layer's postings for this.
+
+**How.** A merge is more work than one run may do, so the manifest
+records it and each run takes it further:
+
+1. Starting a merge writes the new layer's prints file from its sources'
+   prints files. A print that several sources list becomes one row with
+   the subjects of all of them. The new layer is named `m` and the
+   manifest's sequence, which then rises, so no two layers share a name.
+2. Each run writes the next postings files of the new layer, one shard at
+   a time: it reads the source shards that cover the shard, changes print
+   numbers to rows of the new prints file, sorts, drops a posting two
+   sources both hold and writes the file. The new layer has as many shard
+   bits as its postings call for and never fewer than a source has, so
+   one shard of the output reads one shard of each source. A run stops
+   after about 4 million postings and records which shards are written.
+   The smallest merge goes first, and up to four are recorded at once.
+3. When every shard is written, the run puts the new layer in the
+   manifest where its oldest source stood and moves the sources to a
+   list of retired layers. A reader sees the sources or the new layer,
+   never both.
+4. A retired layer's files are deleted an hour later, at most 500 files a
+   run. Readers hold a manifest for five minutes, so none still reads
+   them.
+
+A run that dies loses only what it had not recorded: the next run writes
+the same files again, with the same bytes, because a merge's name fixes
+its sources. Source files are read whole and checked as they are read
+(rising digests, hashes inside the shard, print numbers the layer has),
+and a merge whose sources are missing or do not match the manifest stops
+with an error rather than publish a layer that answers less.
+
+A merged row keeps at most 256 subjects, the first in order. A print
+with more keeps them all in the intake's record of what was published;
+answers list at most 64 and say when there are more.
+
+**What this does not reach.** The merge runs in the Worker, so it is
+bounded by what a run can hold and do:
+
+- A merged shard is sorted in memory, so a merge is planned only while
+  its layer would average at most about a million postings a shard, 4.3
+  billion postings in all (about 15,000 ten-hour editions). Layers past
+  that are left as they are, and once they fill the manifest the fold
+  stops. A set that large needs its top layers rebuilt outside the
+  Worker, by a job like the imports, which is not built.
+- The average does not bound one shard. Hashes need not spread evenly (a
+  print may repeat one hash, or keep to one corner of the hash space), and
+  a layer has at most 12 shard bits to cut them with. A run therefore
+  sorts a shard in buffers of about a million postings, reads its sources
+  one file at a time and keeps only small ones between shards, so its
+  memory is the same whatever the files hold. When the sources hold more
+  for one shard than the buffers do, the merge is given up: what it wrote
+  is deleted, and its sources are marked `apart` in the manifest and left
+  out of later merges, where they count against the 16 layers for good.
+- A prints file is read whole, which the bucket reader allows up to 64
+  MB.
+- A run's time for 4 million postings is not measured on Workers, only
+  in tests with small layers. The bound is one constant.
+
+The fold publishes at most 3 million hashes an hour and the merge keeps
+pace with that. Nothing here is deployed.
+
+Alternatives considered:
+
+- **One generation, rewritten each fold.** No layers to merge on read,
+  but each fold would rewrite files that grow with the whole set: at a
+  million editions a shard of the postings is hundreds of megabytes.
+- **Postings in D1.** A million editions are about 290 billion postings,
+  far past any D1 database.
+- **A print's hashes inside the prints file.** One file fewer to read
+  when a clip is checked, but a ten-hour print is over a megabyte, and
+  the check needs only the 700 bytes around where the clip lies.
+
+### Matching
+
+Two routes read the fingerprint set. Both take the bearer tokens and rate
+limits of the other read routes, and both answer 503 until a manifest
+exists.
+
+**By digest.** `POST /catalog/v1/fingerprints/lookup` takes the body of a
+[lookup](#access-one-batching-worker), up to 50 prefixes, each the first
+20 bits of a print's digest:
+
+```json
+{ "prefixes": ["1a2b3"] }
+```
+
+The answer lists every published print under each prefix as
+`[digest, hashes, subjects, more]`, joined across layers, with the
+manifest's `sequence`. A node hashes its own file, asks for the prefix and
+keeps the row that is its own, so the Worker learns a group of prints and
+not the file. `subjects` holds at most 64 and `more` says when there are
+others; `truncated` lists any prefix whose read was cut short (two row
+groups a layer).
+
+This is the cheap question, and the common one: a library that holds the
+same file as another gets its answer from two cached blocks a layer.
+
+**By clip.** `POST /catalog/v1/fingerprints/match` takes a clip as
+`application/octet-stream` in the bytes of a print: the algorithm byte,
+then 60 to 1,000 hashes (about 7 seconds to 2 minutes). The index
+proposes and the print decides:
+
+1. Up to 64 of the clip's hashes, spread evenly over it, are looked up in
+   every layer's postings. Silence and repeated hashes are skipped. Each
+   place a hash occurs votes for a print and for where in it the clip
+   would start.
+2. The clip is compared with the stretch of each of the eight
+   best-supported prints, read from the print by range, at nine
+   alignments. A print is a match when fewer than 20 percent of the bits
+   differ over at least 60 hashes, the same bound as the intake's.
+3. If nothing matched, the rest of the clip's hashes are looked up, to
+   128 in all, and the best-supported prints not yet compared are.
+
+The answer lists each match's digest, `offset_ms` (where in the file the
+clip starts), `error` (the share of differing bits), its subjects from
+every layer, and `truncated` when the lookups hit their bound of 128 row
+groups a layer.
+
+The numbers come from the measurement over 993 books: 64 exact lookups
+found 99 percent or more of 20-second clips re-encoded three ways and 96
+found all of them, re-encoded clips differed from their print in 3 to 9
+percent of their bits, and the closest wrong book in 34 percent.
+
+A clip is sent whole, so the Worker sees it, as it sees what an agent
+sends over MCP. It is used for the one request and never logged or
+stored.
+
+Not measured yet, and so not promised: clips recorded through a
+microphone, and copies of one title from two stores. Source ids beyond
+the identifier index's schemes, and the route for edition claims, are
+later steps.
 
 ### Data and licensing
 
@@ -663,7 +1355,12 @@ node's identity. No IP addresses are stored.
   Library's description is the fallback where no store description is
   corroborated; it is CC0 at its source but is served as a description
   entry like the others.
-- Wikipedia plot summaries are stored in the Wikidata facts under
+- LibriVox's recordings are in the public domain. The feed states no
+  licence for its text, so the import keeps the facts (titles, credits,
+  lengths, genres) and leaves out the descriptions, which volunteers
+  write or copy from elsewhere.
+- Wikipedia plot summaries and people's bios (their articles'
+  introductions) are stored with the Wikidata rows under
   CC BY-SA 4.0, Wikipedia's own licence, with the article title and
   revision for attribution. They are carved out of the terms of service
   like the other descriptions: anyone serving one must credit the
@@ -681,9 +1378,40 @@ node's identity. No IP addresses are stored.
 ### Node side
 
 Nodes reach the catalog through a first-party `catalog` plugin: a
-metadata provider that looks identifiers up and subscribes to edition
-events to contribute what the node has resolved. Its ABI additions land
+metadata provider that looks identifiers up and contributes what the node
+knows about its store copies. Its ABI additions land
 in the plugin contract and all three SDKs together.
+
+The read side is built
+(`crates/bookclerk-plugins/optional/metadata-catalog`): `lookup` by ISBN,
+ASIN, Open Library id, Hardcover number and any other source's own id,
+`passages` from the plots and `person` from the
+bios. `editions` places up to 50 identifiers under their works in one
+lookup and as many record reads as their runs need, and lists each work's
+audio editions from the work's own record. The host asks for 20 at a time,
+at most seven requests, so the plugin's spacing fits the call's time limit.
+A book whose records the service cut short is left out of the answer, and
+the host keeps the placement it had. A record found by an identifier
+names itself with the `catalogEdition` and `catalogWork` schemes of the
+plugin contract; the host keeps the work's id as a work identifier, so two
+editions the catalog puts under one work join, as they do by an Open
+Library work id. A translated work's record also names the original's id,
+so the library joins the two works. A LibriVox recording in a work's audio
+editions carries its number as a `sourceEdition` identifier, and the LibriVox
+storefront reports the same one, so a book added from the store meets its
+catalog record. Vectors taken from the catalog
+come next. `search` answers a title and author through the title's exact key in the
+lookup route, not the names route, which would see the title: the plugin
+reads the works of a run of at least four titles, compares the author
+itself, and returns records without identifiers or person ids, so a match fills
+gaps and never decides that two works, or two people, are one. The plugin ships its own copy of the
+normalization, id and sign-in rules, and
+`tools/catalog/plugin-contract.test.ts` holds the two sides together.
+
+The plugin also contributes the fingerprints of store copies
+([Contributing audio fingerprints](fingerprint-contribution.md)), which
+`tools/catalog/plugin-contribution.test.ts` checks against the intake
+routes. Contributing store editions comes later.
 
 ## Consequences
 
@@ -693,11 +1421,11 @@ in the plugin contract and all three SDKs together.
 - Updates to the base wait for the next import; node contributions
   appear within an hour of vesting through the delta files; ratings and reviews at once through D1.
 - Every untrusted boundary here (dump lines, gzip data, identifiers, and
-  later contribution batches and the plugin's reads) ships with fuzz
+  contribution bodies and headers, and later the plugin's reads) ships with fuzz
   tests in the Worker's own language, checked against an independent
   oracle: `inflate.ts` against `node:zlib`, `ol-dump.ts`,
-  `identifiers.ts` and `names.ts` against independent checks of their
-  output.
+  `librivox-feed.ts`, `identifiers.ts` and `names.ts` against independent
+  checks of their output.
 - A node's lookup is one Worker request per batch of up to 50; the Worker
   takes a cached footer and one or two cached range reads per lookup.
 - The licensing questions (terms of service for the dataset, database

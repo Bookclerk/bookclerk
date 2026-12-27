@@ -26,32 +26,34 @@ use sea_orm::{
 use crate::store::keyset::{after_key, read_result_page, result_page};
 
 use crate::entities::{
-    account_credential_revisions, account_downloads, account_links, account_mail_settings,
-    account_pace, account_scan_state, account_shares, account_usage, accounts, admin_controls,
-    bookclerk_receipts, bookmarks, catalog_listing_optouts, catalog_lookups, chapter_list_entries,
-    chapter_lists, claim_tickets, clerk_links, configuration_audit, configuration_changes,
-    configuration_document_parts, configuration_documents, contributor_identifiers, contributors,
-    copy_grants, cover_fingerprints, cover_sources, credits, discover_call_slots,
-    discover_taste_axis_choices, discover_taste_exclusions, discover_taste_settings, domain_events,
-    edition_acquisitions, edition_chapters, edition_copies, edition_enrich_attempts,
-    edition_evidence_checks, edition_file_streams, edition_files, edition_identifiers,
-    edition_progress, editions, embeddings, encrypted_secrets, entity_catalog_ids, entity_merges,
-    event_deliveries, event_outbox_stats, expressions, holdings, ignored_titles, ingest_batches,
-    ingest_members, intake_items, job_secret_handoffs, job_temp_paths, jobs, library_identity,
-    library_links, link_copy_files, link_imports, link_requests, listening_history_reads,
-    listening_progress, listening_settings, listening_slots, listing_offers, metadata_claims,
-    node_credentials, node_enrollment_links, node_upload_sessions, nodes, notifications,
-    notify_deliveries, notify_destinations, notify_inbox, notify_inbox_routes,
-    notify_patron_offers, notify_patron_prefs, notify_patron_targets, notify_route_revisions,
-    notify_routes, oidc_auth_codes, oidc_clients, oidc_refresh_tokens, oidc_rp_states,
-    operator_sessions, patron_controls, patron_follows, patron_links, patron_scope_keys,
-    patron_scopes, patron_sharing, pending_joins, person_biographies, person_changes,
-    person_held_works, person_links, person_notified_works, person_outbox, person_records,
-    playback_furthest, playback_sessions, player_card_tokens, player_cards, player_passwords,
-    plugin_artifacts, plugin_cron_cursors, plugin_deployments, plugin_installs,
-    plugin_instance_defaults, plugin_instances, plugin_kv, plugin_placements, plugin_schemas,
-    plugin_versions, plugin_webhooks, portal_identities, portal_sessions, recovery_codes,
-    recovery_notices, recovery_policy, remote_plugin_consents, resolution_conflicts,
+    account_cdm_consent, account_credential_revisions, account_downloads, account_links,
+    account_mail_settings, account_pace, account_scan_state, account_shares, account_usage,
+    accounts, admin_controls, bookclerk_receipts, bookmarks, catalog_listing_optouts,
+    catalog_lookups, chapter_list_entries, chapter_lists, claim_tickets, clerk_links,
+    configuration_audit, configuration_changes, configuration_document_parts,
+    configuration_documents, contributor_identifiers, contributors, copy_grants,
+    cover_fingerprints, cover_sources, credits, discover_call_slots, discover_taste_axis_choices,
+    discover_taste_exclusions, discover_taste_settings, domain_events, edition_acquisitions,
+    edition_chapters, edition_copies, edition_enrich_attempts, edition_evidence_checks,
+    edition_file_fingerprint_segments, edition_file_fingerprints, edition_file_streams,
+    edition_files, edition_identifiers, edition_progress, editions, embeddings, encrypted_secrets,
+    entity_catalog_ids, entity_merges, event_deliveries, event_outbox_stats, expressions, holdings,
+    ignored_titles, ingest_batches, ingest_members, intake_items, job_secret_handoffs,
+    job_temp_paths, jobs, library_identity, library_links, link_copy_files, link_imports,
+    link_requests, listening_history_reads, listening_progress, listening_settings,
+    listening_slots, listing_offers, metadata_claims, node_credentials, node_enrollment_links,
+    node_upload_sessions, nodes, notifications, notify_deliveries, notify_destinations,
+    notify_inbox, notify_inbox_routes, notify_patron_offers, notify_patron_prefs,
+    notify_patron_targets, notify_route_revisions, notify_routes, oidc_auth_codes, oidc_clients,
+    oidc_refresh_tokens, oidc_rp_states, operator_sessions, patron_controls, patron_follows,
+    patron_links, patron_scope_keys, patron_scopes, patron_sharing, pending_joins,
+    person_biographies, person_changes, person_held_works, person_links, person_notified_works,
+    person_outbox, person_records, playback_furthest, playback_queue, playback_sessions,
+    player_card_tokens, player_cards, player_passwords, plugin_artifacts, plugin_cron_cursors,
+    plugin_deployments, plugin_installs, plugin_instance_defaults, plugin_instances, plugin_kv,
+    plugin_patron_changes, plugin_patron_links, plugin_placements, plugin_schemas, plugin_versions,
+    plugin_webhooks, portal_identities, portal_sessions, recovery_codes, recovery_notices,
+    recovery_policy, remote_plugin_consents, removed_reviews, resolution_conflicts,
     resolution_overrides, saved_filters, security_audit_events, series, series_entries,
     series_identifiers, store_listings, store_personal_baseline, store_personal_sync,
     store_wanted_titles, title_request_sources, title_requests, user_invites, user_preferences,
@@ -104,6 +106,10 @@ pub const LEFT_BEHIND_TABLES: &[(&str, &str)] = &[
     (
         "recovery_cancels",
         "transient: cancel links of pending recoveries, which are left behind with them",
+    ),
+    (
+        "plugin_patron_link_requests",
+        "transient: one-time link addresses, which a plugin asks for again",
     ),
     (
         "plugin_webhook_chunks",
@@ -299,6 +305,8 @@ macro_rules! copied_entities {
         // Today's lookup units, so a move does not hand the day's budget
         // back.
         $each!(account_usage);
+        // Owners' answers, so a move asks nobody twice.
+        $each!(account_cdm_consent);
         $each!(portal_identities);
         // Shows before their episodes (`works.parent_work_id`).
         $each!(works);
@@ -324,6 +332,9 @@ macro_rules! copied_entities {
         $each!(resolution_conflicts);
         $each!(edition_files);
         $each!(edition_file_streams);
+        // A print's segments, then the row that says they are complete.
+        $each!(edition_file_fingerprint_segments);
+        $each!(edition_file_fingerprints);
         $each!(edition_acquisitions);
         $each!(edition_copies);
         // Cover hashes, then the addresses that name them.
@@ -352,6 +363,11 @@ macro_rules! copied_entities {
         $each!(title_request_sources);
         $each!(user_title_state);
         $each!(user_reviews);
+        $each!(removed_reviews);
+        // What plugins did for each patron, and the accounts patrons linked;
+        // a link address not opened yet is asked for again.
+        $each!(plugin_patron_links);
+        $each!(plugin_patron_changes);
         $each!(store_personal_sync);
         $each!(store_personal_baseline);
         $each!(store_wanted_titles);
@@ -373,6 +389,7 @@ macro_rules! copied_entities {
         $each!(discover_taste_settings);
         $each!(edition_progress);
         $each!(playback_furthest);
+        $each!(playback_queue);
         $each!(playback_sessions);
         $each!(listening_slots);
         $each!(listening_history_reads);

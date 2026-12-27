@@ -24,6 +24,7 @@ library and fetch a title (the shared `ContentSource` interface).
 | `libro` | Email and password | DRM-free M4B or ZIP | Password entered in Accounts |
 | `chirp` | Email and password (GraphQL) | Plain MP3 after URL decryption | Password entered in Accounts |
 | `graphicaudio` | Email and password | Plain web, ZIP or device stream | Password entered in Accounts |
+| `librivox` | None: every book is free to add | DRM-free MP3, one file a section | Public domain recordings, downloaded from the Internet Archive |
 
 The first-party store plugins live in `crates/bookclerk-plugins/optional/`.
 Installed plugins are found on the plugin search path:
@@ -51,7 +52,7 @@ Commands for the accounts once they are connected:
 | --- | --- |
 | List accounts | `bookclerk library accounts` |
 | Show library status | `bookclerk library status` |
-| Leave an account out of scans | `bookclerk library set-scan <account> --scan false [--source <id>]` |
+| Leave an account out of scans (its owner can too, on **Accounts**) | `bookclerk library set-scan <account> --scan false [--source <id>]` |
 | Turn store sync of a patron's place, ratings and review on or off | `bookclerk library set-personal-sync <account> --sync false [--source <id>]` |
 | Disconnect an account (its books stop counting as held; files stay) | `bookclerk library revoke-account <account> [--source <id>]` |
 | Scan one store | `bookclerk library scan --source <id> [--instance <plugin-instance-id>]` |
@@ -255,8 +256,10 @@ start again from **Accounts**. A clerk's **Accounts** page starts the same
 sign-in on its library (see [Connecting stores from a
 clerk](sign-in.md#connecting-stores-from-a-clerk)).
 
-The first page asks only which Audible store you buy from, preselected
-from your browser's language; then Amazon's own sign-in follows. The
+The first page is Bookclerk's own. It names the plugin that runs the
+sign-in, and **Continue** leads on. The next one asks which Audible store
+you buy from, preselected from your browser's language; then Amazon's own
+sign-in follows. The
 connected account is named after the account holder, as Amazon gives it.
 
 Sign-in always registers the device as Android: Widevine L3 provisioning
@@ -286,9 +289,9 @@ MP3 or Opus.
 | Path | When it is used |
 | --- | --- |
 | **Adrm aaxc** | The default, while `output.widevine = false` |
-| **Widevine DASH fMP4/CENC** | With `output.widevine = true`, or automatically after Audible error `000307` when a CDM is available |
+| **Widevine DASH fMP4/CENC** | With `output.widevine = true`, or automatically after Audible error `000307` |
 | **MP3** | With `output.format = "single_mp3"` (Symphonia and LAME) |
-| **Opus** | With `output.format = "opus"` (Symphonia and libopus) |
+| **Opus** | With `output.format = "opus"` (Symphonia and kodecs-opus) |
 | **xHE-AAC** | With `output.xhe_aac = true`, on the Widevine path |
 
 Widevine **L3** (software) covers stereo and xHE-AAC. Spatial audio and
@@ -312,13 +315,77 @@ skipped.
 
 ### The Widevine CDM
 
-On the first Widevine acquire, Bookclerk provisions an L3 `.wvd` through
-classic Libation's AudibleCdm. It caches it in the `encrypted_secrets`
-table (kind `widevine`). Sign-in registers as an Android device.
+A Widevine download needs an L3 device file (`.wvd`). The Audible plugin
+can get one from AudibleCdm, the service classic Libation uses, but only
+after the account's owner allows it:
 
-- To use your own CDM, set `output.widevine_cdm`.
-- To require your own and never provision one, set
-  `output.widevine_cdm_provider = "off"`.
+1. The first download that needs the file fails, and nothing is sent to the
+   service.
+2. The account's card on the **Accounts** page then asks its owner whether
+   to get the file. Only the person the account is linked to can answer.
+3. Once they choose **Allow**, download the book again. The plugin gets the
+   file, and the library seals it with the account's sign-in in the
+   `encrypted_secrets` table. Later downloads use that copy.
+
+The owner can change the answer there at any time. After a refusal, a file
+the account already has stays in use. Signing in again registers a new
+Android device and gets a new file under the same answer. Revoking the
+account forgets the answer.
+
+> [!NOTE]
+> AudibleCdm is an unofficial service that Audible doesn't run. To prove the
+> account is real, the plugin sends it one signed request for the account's
+> information, which the service passes on to Audible. The request carries
+> the device token that names this sign-in, and the service can read
+> Audible's answer. It never gets your password, your access or refresh
+> token, or the signing key, so it can't make other requests as you.
+
+- To never ask the service or the owners, set
+  `output.widevine_cdm_provider = "off"`. A file already kept with an account
+  stays in use. An account without one can't use the Widevine path.
+- To ask another service of the same kind, set
+  `output.widevine_cdm_provider` to its URL. The Audible plugin must be
+  allowed to reach its host. An owner's answer covers one service, so each
+  owner is asked again, and the question names the new host.
+- To use a device file of your own, save it as the Audible plugin's
+  `widevine_device` setting (see below).
+
+#### Your own device file
+
+The Audible plugin can't read files on the host, so the file is stored as
+one of its settings. Bookclerk seals it like a password and never shows it
+again.
+
+1. Save the file in base64, on one line:
+
+   ```bash
+   openssl base64 -A -in device.wvd | \
+     bookclerk plugins config set audible widevine_device --secret
+   ```
+
+   Or paste the base64 text into **Settings → Plugins → Audible → Your own
+   Widevine device file**.
+2. Download the book again.
+3. Delete the original file if you don't need it elsewhere. It holds a
+   private key.
+
+The text can be up to 16 KiB, which holds a file of about 12 KB. While the
+setting is there, every Audible account uses that file, and neither the
+service nor the owners are asked. A file that doesn't work fails the
+download instead of falling back. To go back, run
+`bookclerk plugins config unset audible widevine_device`.
+
+> [!NOTE]
+> A [branch](branches.md) gets the file only when the library trusts it with
+> every job's secrets. Any other branch follows the rules above for
+> accounts without your own file.
+
+A download that a [branch](branches.md) runs for the library follows the
+answer given in the library.
+
+When a [branch keeps](branches.md#one-refresh-keeper) an account's
+sign-in, a download that the library runs itself has nowhere to keep a new
+file. The plugin then remembers the file only while it runs.
 
 ### Other Audible options
 
@@ -486,6 +553,40 @@ searches are sent once and kept as they come.
 
 Full Magento and device notes:
 [Store candidates](../contributing/research/source-candidates.md).
+
+## LibriVox
+
+The `librivox` plugin adds [LibriVox](https://librivox.org), whose
+volunteers record books that are in the public domain. It has no accounts:
+a patron finds a book in Discover or search and chooses **Add to
+library** on its page.
+
+```bash
+bookclerk plugins deploy librivox
+bookclerk plugins config set librivox quality 64
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `quality` | `128` | Which MP3 files to download: `128` (128 kbps) or `64` (64 kbps, about half the size). A recording that has only one of them is downloaded as it is |
+
+- **What a patron needs.** The **Link store accounts** control
+  (`link_accounts`), since either way they bring in books. A patron's scope
+  applies: a book it hides can't be added.
+- **How it is kept.** Each patron's free books are held through an account
+  Bookclerk makes at the store the first time (`librivox-…`). It has no
+  sign-in, is never scanned and is not shown on **Accounts**.
+  `bookclerk library accounts` lists it, and `library revoke-account` takes
+  the patron's hold on those books away. Books the operator adds are held
+  through `librivox-library`.
+- **Where it reads.** Titles come from LibriVox's public API and audio from
+  the Internet Archive, so approve `librivox.org`, `archive.org` and
+  `*.archive.org` when you turn the plugin on. It asks LibriVox one request at a time, with
+  a pause between them, as LibriVox asks of programs.
+- **Chapters.** Each section is a chapter with its own title and readers.
+- **Copyright.** LibriVox checks that a text is in the public domain in the
+  United States only. Where the law differs, check your own country's
+  before you add a book.
 
 ## Bestseller lists
 

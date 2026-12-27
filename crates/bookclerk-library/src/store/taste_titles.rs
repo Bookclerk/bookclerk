@@ -23,7 +23,7 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use super::library_model::{find_chunked, find_chunked_paged};
 use super::{parse_dt, LibraryStore};
 use crate::entities::{
-    accounts, credits, edition_files, edition_identifiers, editions, expressions, holdings, series,
+    accounts, credits, edition_files, edition_identifiers, editions, entity_merges, expressions, holdings, series,
     series_entries, store_listings, user_title_state,
 };
 use crate::error::{LibraryError, Result};
@@ -57,8 +57,8 @@ struct KeptTitles {
 ///
 /// The changed-rows read trusts that the `*held` counter only counts up
 /// and that every change of a row moved it. A database restored under a
-/// running daemon, or a row removed with its work, breaks that without a
-/// trace; reading every row a few times a day bounds how long such titles
+/// running daemon, or a row removed with a work that was not joined into
+/// another, breaks that without a trace; reading every row a few times a day bounds how long such titles
 /// can stay wrong, at a cost that does not follow how often books change.
 const HELD_TITLES_KEPT: Duration = Duration::from_secs(6 * 60 * 60);
 
@@ -334,7 +334,8 @@ impl LibraryStore {
     /// they were read put in place of the kept ones, in work id order.
     ///
     /// A changed row that is wrong (see [`Self::stored_taste_titles`]) is
-    /// read from the library's model for that work alone, and refreshed.
+    /// read from the library's model for that work alone, and refreshed. A
+    /// work joined into a changed one has no row any more; its title goes.
     ///
     /// # Errors
     ///
@@ -362,6 +363,20 @@ impl LibraryStore {
                 .into_iter()
                 .map(|title| (title.work_id.clone(), Some(title))),
         );
+        // A join marks the row of the work that stays.
+        let stayed: Vec<String> = changed.keys().cloned().collect();
+        let joined = find_chunked_paged(
+            self,
+            &stayed,
+            &[entity_merges::Column::Id],
+            |part| {
+                entity_merges::Entity::find()
+                    .filter(entity_merges::Column::Kind.eq("work"))
+                    .filter(entity_merges::Column::SurvivorId.is_in(part.iter().cloned()))
+            },
+        )
+        .await?;
+        changed.extend(joined.into_iter().map(|merge| (merge.loser_id, None)));
         let mut titles: Vec<TasteTitle> = kept
             .titles
             .iter()

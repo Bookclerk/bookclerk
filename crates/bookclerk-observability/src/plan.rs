@@ -274,7 +274,7 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bookclerk_plugin_manifest::ObservabilityEncodingKind;
+    use bookclerk_plugin_manifest::{HistogramKind, ObservabilityEncodingKind};
 
     /// A manifest carrying `signals`.
     fn manifest(signals: &[ObservabilitySignalKind]) -> ObservabilityManifest {
@@ -282,6 +282,7 @@ mod tests {
             signals: signals.to_vec(),
             encoding: ObservabilityEncodingKind::OtlpJson,
             temporality: TemporalityKind::Cumulative,
+            histograms: HistogramKind::Explicit,
             max_batch_bytes: 1 << 20,
             max_batch_records: 1000,
             max_record_bytes: 1 << 16,

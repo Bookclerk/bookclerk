@@ -12,6 +12,9 @@
 //! - owns a branch, "sams-nas", that shared part of its catalog and then
 //!   went offline (its last heartbeat is days old).
 //!
+//! Both have been listening ([`listening::seed_listening`]), so Stats has
+//! something to count and Discover something to go by.
+//!
 //! It also adds the visitor's own Owner account ([`seed_visitor`]); the
 //! bake then queues the visitor's Discover fetch ([`queue_visitor_fetch`]),
 //! so a baked image already holds the visitor's shelves and a container
@@ -37,6 +40,8 @@
 //! never verify a signature.
 
 pub mod covers;
+pub mod listening;
+pub mod pages;
 
 use anyhow::{bail, Context};
 use bookclerk_control_plane::{
@@ -63,7 +68,8 @@ use std::path::Path;
 use chrono::{DateTime, Duration, Utc};
 use sea_orm::{ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
 
-/// Login name of the sample library user; its presence marks a seeded library.
+/// Login name of the sample library user. A library that has it, and no
+/// [`PENDING_RECORDS`] file beside it, is fully seeded.
 pub const SAMPLE_LOGIN: &str = "sam";
 
 /// Display name of the sample library user.
@@ -526,6 +532,57 @@ pub fn records_json(records: &StoreRecords) -> anyhow::Result<String> {
     Ok(json)
 }
 
+/// Name of the file, beside the library, that holds the storefront records
+/// of a seed that has not finished. It is written before the first sample
+/// row and removed after the last, so a seed that finds one was interrupted.
+pub const PENDING_RECORDS: &str = ".demo-seed-records.json";
+
+/// The records an interrupted seed was writing, or `None` when no seed was
+/// interrupted.
+///
+/// The next run must use these rather than look the titles up again: the
+/// storefronts may answer differently, and a title seeded under one product
+/// id would be added a second time under another.
+///
+/// # Errors
+///
+/// Returns an error when the file exists but cannot be read or parsed.
+pub fn pending_records(files_dir: &Path) -> anyhow::Result<Option<StoreRecords>> {
+    let path = files_dir.join(PENDING_RECORDS);
+    match std::fs::read_to_string(&path) {
+        Ok(json) => parse_records(&json)
+            .with_context(|| format!("read {}", path.display()))
+            .map(Some),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err).with_context(|| format!("read {}", path.display())),
+    }
+}
+
+/// Records that a seed with `records` is starting ([`pending_records`]).
+///
+/// The file appears whole or not at all: it is written under another name
+/// and renamed, so an interruption never leaves half of one.
+///
+/// # Errors
+///
+/// Returns an error when the file cannot be written.
+pub fn begin_seed(files_dir: &Path, records: &StoreRecords) -> anyhow::Result<()> {
+    let path = files_dir.join(PENDING_RECORDS);
+    let partial = files_dir.join(format!("{PENDING_RECORDS}.partial"));
+    std::fs::write(&partial, records_json(records)?)
+        .with_context(|| format!("write {}", partial.display()))?;
+    std::fs::rename(&partial, &path).with_context(|| format!("write {}", path.display()))
+}
+
+/// Records that the seed [`begin_seed`] started has written everything.
+///
+/// # Errors
+///
+/// Returns an error when the file cannot be removed.
+pub fn finish_seed(files_dir: &Path) -> anyhow::Result<()> {
+    remove_file_if_present(&files_dir.join(PENDING_RECORDS))
+}
+
 /// One title to look up in a storefront's public catalog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lookup {
@@ -731,6 +788,18 @@ pub struct SeedReport {
     pub wishlist: usize,
 }
 
+/// Whether [`seed`] starts from nothing or finishes an interrupted run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeedStart {
+    /// No run was interrupted: a library that has Sam is complete, and is
+    /// left alone.
+    Fresh,
+    /// An earlier run stopped part way ([`pending_records`] found its
+    /// records): whatever it did not write is added, and what it did write
+    /// is kept.
+    Resume,
+}
+
 /// Outcome of [`seed`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Seeded {
@@ -744,11 +813,15 @@ pub enum Seeded {
 ///
 /// Runs once on a fresh demo library, before bookclerkd starts. A library
 /// that already has [`SAMPLE_LOGIN`] is left alone, so running it twice
-/// changes nothing.
+/// changes nothing, unless `start` says the earlier run was interrupted.
+/// Every step then finds what that run wrote and adds only what is missing,
+/// as long as `records` are the ones it used: a title given another record
+/// would be another listing, so another book.
 ///
 /// # Arguments
 ///
 /// * `store` - The open library.
+/// * `start` - Whether an earlier run was interrupted.
 /// * `library_id` - The library id, recorded on the branch's node row.
 /// * `plugin_keys` - PluginKey of each enrolled storefront, by plugin id
 ///   ([`Storefront::id`]). A storefront missing from it gets no account and
@@ -769,24 +842,26 @@ pub enum Seeded {
 /// branch, which means the library code changed what makes a branch trusted.
 pub async fn seed(
     store: &LibraryStore,
+    start: SeedStart,
     library_id: &str,
     plugin_keys: &BTreeMap<&str, String>,
     records: &StoreRecords,
     when: DateTime<Utc>,
 ) -> anyhow::Result<Seeded> {
-    if store.get_user_by_login_name(SAMPLE_LOGIN).await?.is_some() {
-        return Ok(Seeded::AlreadySeeded);
-    }
-    let user = store
-        .create_user_with_profile(
-            UserRole::Member,
-            Some(SAMPLE_NAME),
-            Some(SAMPLE_LOGIN),
-            None,
-            None,
-        )
-        .await
-        .context("create the sample user")?;
+    let user = match (store.get_user_by_login_name(SAMPLE_LOGIN).await?, start) {
+        (Some(_), SeedStart::Fresh) => return Ok(Seeded::AlreadySeeded),
+        (Some(user), SeedStart::Resume) => user,
+        (None, SeedStart::Fresh | SeedStart::Resume) => store
+            .create_user_with_profile(
+                UserRole::Member,
+                Some(SAMPLE_NAME),
+                Some(SAMPLE_LOGIN),
+                None,
+                None,
+            )
+            .await
+            .context("create the sample user")?,
+    };
     let identity = store
         .ensure_local_portal_identity(user.id, Some(SAMPLE_NAME))
         .await
@@ -812,7 +887,7 @@ pub async fn seed(
             .await
             .with_context(|| format!("link the sample {} account", front.id))?;
     }
-    let bought = when - Duration::days(40);
+    pool_records(store, plugin_keys, records, when).await?;
     let mut books = 0;
     for (i, sample) in LIBRARY.iter().enumerate() {
         let Some(key) = plugin_keys.get(sample.store.id) else {
@@ -821,7 +896,7 @@ pub async fn seed(
         let hit = records.get(sample.product_id);
         let mut book = new_book(sample, hit);
         book.plugin_key = key.clone();
-        book.purchased_at = Some(bought + Duration::days(i64::try_from(i)? * 3));
+        book.purchased_at = Some(bought_at(i, when));
         let record = store
             .upsert_book(&book)
             .await
@@ -880,6 +955,58 @@ pub async fn seed(
         branch_titles,
         wishlist: WISHLIST.len(),
     }))
+}
+
+/// When Sam bought a title: one every six days, the last two weeks ago.
+///
+/// # Arguments
+///
+/// * `place` - Its place in [`LIBRARY`].
+/// * `when` - The time the library was seeded.
+fn bought_at(place: usize, when: DateTime<Utc>) -> DateTime<Utc> {
+    let later = LIBRARY.len().saturating_sub(place.saturating_add(1));
+    when - Duration::days(14 + i64::try_from(later).unwrap_or(0) * 6)
+}
+
+/// Marketplace the sample accounts shop in and their records were read from.
+const SAMPLE_MARKETPLACE: &str = "us";
+
+/// Pools the storefront record of every sample title, before any of them is
+/// held, shared or wished for.
+///
+/// The rows the seed writes afterwards name people and series by name only.
+/// A record also carries the store's own ids for them, which is what lets
+/// bookclerkd ask the store for an author's biography and picture, and what
+/// tells the library that two stores' "Andy Weir" is one person. A title
+/// without a record has no such ids and is left out.
+///
+/// # Errors
+///
+/// Returns an error when a write fails.
+async fn pool_records(
+    store: &LibraryStore,
+    plugin_keys: &BTreeMap<&str, String>,
+    records: &StoreRecords,
+    when: DateTime<Utc>,
+) -> anyhow::Result<()> {
+    let listings: Vec<_> = lookups()
+        .iter()
+        .filter_map(|lookup| {
+            let plugin_key = plugin_keys.get(lookup.store)?;
+            let hit = records.get(lookup.key)?;
+            Some(bookclerk_discover::catalog_listing(
+                plugin_key,
+                SAMPLE_MARKETPLACE,
+                hit,
+                when,
+            ))
+        })
+        .collect();
+    store
+        .record_catalog_listings(&listings)
+        .await
+        .context("pool the sample titles' store records")?;
+    Ok(())
 }
 
 /// Writes each seeded title's storefront record onto its store listing, as
@@ -1046,7 +1173,9 @@ fn wish_source(hit: &CatalogHit) -> NewTitleRequestSource {
 
 /// Enrolls Sam's branch, lets it share the [`BRANCH`] titles of the enrolled
 /// storefronts (`plugin_keys`) through the same catalog code a live branch's
-/// sync uses, and leaves it silent for [`BRANCH_SILENT_FOR`].
+/// sync uses, and leaves it silent for [`BRANCH_SILENT_FOR`]. Rows an
+/// interrupted run already added are kept, and its titles are sent again,
+/// which records each one once.
 ///
 /// # Returns
 ///
@@ -1061,38 +1190,52 @@ async fn add_branch(
 ) -> anyhow::Result<u64> {
     let last_seen = (when - BRANCH_SILENT_FOR).to_rfc3339();
     let enrolled = (when - Duration::days(30)).to_rfc3339();
-    nodes::ActiveModel {
-        node_id: Set(SAMPLE_BRANCH.into()),
-        library_id: Set(library_id.into()),
-        created_at: Set(enrolled.clone()),
-        incarnation: Set("demo".into()),
-        heartbeat_at: Set(last_seen.clone()),
-        software_version: Set(env!("CARGO_PKG_VERSION").into()),
-        schema_state: Set("current".into()),
-        compatible: Set(1),
-        target: Set(String::new()),
-        labels_json: Set("[]".into()),
-        kind: Set("branch".into()),
-        owner_user_id: Set(Some(owner)),
-        ..Default::default()
+    if nodes::Entity::find_by_id(SAMPLE_BRANCH)
+        .one(store.db())
+        .await
+        .context("look for the sample branch")?
+        .is_none()
+    {
+        nodes::ActiveModel {
+            node_id: Set(SAMPLE_BRANCH.into()),
+            library_id: Set(library_id.into()),
+            created_at: Set(enrolled.clone()),
+            incarnation: Set("demo".into()),
+            heartbeat_at: Set(last_seen.clone()),
+            software_version: Set(env!("CARGO_PKG_VERSION").into()),
+            schema_state: Set("current".into()),
+            compatible: Set(1),
+            target: Set(String::new()),
+            labels_json: Set("[]".into()),
+            kind: Set("branch".into()),
+            owner_user_id: Set(Some(owner)),
+            ..Default::default()
+        }
+        .insert(store.db())
+        .await
+        .context("add the sample branch")?;
     }
-    .insert(store.db())
-    .await
-    .context("add the sample branch")?;
-    // Placeholder keys: the branch never connects, so they never verify
-    // anything; the row is what makes the library treat it as a branch.
-    node_credentials::ActiveModel {
-        node_id: Set(SAMPLE_BRANCH.into()),
-        sign_public_key: Set(vec![0; 32]),
-        box_public_key: Set(vec![0; 32]),
-        link_id: Set(format!("demo-{SAMPLE_BRANCH}")),
-        enrolled_at: Set(enrolled),
-        revoked_at: Set(None),
-        last_connected_at: Set(Some(last_seen.clone())),
+    if node_credentials::Entity::find_by_id(SAMPLE_BRANCH)
+        .one(store.db())
+        .await
+        .context("look for the sample branch's keys")?
+        .is_none()
+    {
+        // Placeholder keys: the branch never connects, so they never verify
+        // anything; the row is what makes the library treat it as a branch.
+        node_credentials::ActiveModel {
+            node_id: Set(SAMPLE_BRANCH.into()),
+            sign_public_key: Set(vec![0; 32]),
+            box_public_key: Set(vec![0; 32]),
+            link_id: Set(format!("demo-{SAMPLE_BRANCH}")),
+            enrolled_at: Set(enrolled),
+            revoked_at: Set(None),
+            last_connected_at: Set(Some(last_seen.clone())),
+        }
+        .insert(store.db())
+        .await
+        .context("trust the sample branch")?;
     }
-    .insert(store.db())
-    .await
-    .context("trust the sample branch")?;
 
     let opened = match begin_catalog(store, SAMPLE_BRANCH, true, false).await? {
         CatalogBegin::Opened(opened) => opened,
@@ -1247,6 +1390,10 @@ pub enum Mode {
     /// ([`queue_visitor_fetch`]) and print its subject key. Run with
     /// bookclerkd stopped, after Sam's fetch has finished.
     QueueVisitorFetch,
+    /// `--fill-pages`: read the store text and pictures of the seeded
+    /// books' authors and series ([`pages::fill_pages`]). Run with
+    /// bookclerkd stopped, after the seed.
+    FillPages,
     /// `--bake-covers <path> <base-url>`: request each cover listed in the
     /// path from the bookclerkd at the base URL, so the bake's cover cache
     /// holds them ([`covers::warm`]).
@@ -1401,6 +1548,7 @@ pub fn parse_mode(mut args: impl Iterator<Item = String>) -> anyhow::Result<Mode
         },
         Some(flag) if flag == "--bake-finish" => Mode::BakeFinish,
         Some(flag) if flag == "--queue-visitor-fetch" => Mode::QueueVisitorFetch,
+        Some(flag) if flag == "--fill-pages" => Mode::FillPages,
         Some(flag) if flag == "--list-covers" => match args.next() {
             Some(path) => Mode::ListCovers(path.into()),
             None => bail!("--list-covers needs a path"),

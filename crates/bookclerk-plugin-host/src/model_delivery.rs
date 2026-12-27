@@ -130,9 +130,11 @@ impl ModelWant {
 /// What the spawn of `plugin` asks the delivery for.
 ///
 /// The host downloads with its own network, from the registry the package
-/// names. Only a verified platform plugin may ask for that: any other
-/// package would reach hosts its consent never covered, so its model list
-/// is ignored and logged.
+/// names. Only Bookclerk's own model plugins may ask for that: a verified
+/// platform plugin, or a verified first-party model plugin
+/// ([`bookclerk_plugin_catalog::FIRST_PARTY_MODEL_PLUGINS`]) whose list
+/// names Bookclerk's registry. Any other package would reach hosts its
+/// consent never covered, so its model list is ignored and logged.
 ///
 /// # Arguments
 ///
@@ -143,8 +145,8 @@ impl ModelWant {
 ///
 /// # Returns
 ///
-/// `None` when the package pins no models, is not a platform plugin, or
-/// its model list or data directory is unusable (logged).
+/// `None` when the package pins no models, is not one of Bookclerk's own
+/// model plugins, or its model list or data directory is unusable (logged).
 pub(crate) fn model_want(
     plugin: &crate::DiscoveredPlugin,
     config: &bookclerk_config::Config,
@@ -153,13 +155,18 @@ pub(crate) fn model_want(
     let listed = plugin
         .root
         .join(bookclerk_plugin_catalog::MODEL_OFFERS_FILE);
-    if !plugin.identity.provenance.grants_platform_defaults()
-        || !bookclerk_plugin_catalog::is_platform_plugin_key(plugin.plugin_key())
-    {
+    let platform = plugin.identity.provenance.grants_platform_defaults()
+        && bookclerk_plugin_catalog::is_platform_plugin_key(plugin.plugin_key());
+    // A first-party model plugin that is not a platform package: the exact
+    // package, verified, under the alias the host knows it by.
+    let first_party = plugin.identity.provenance.is_verified_artifact()
+        && bookclerk_plugin_catalog::first_party_model_plugin(plugin.plugin_key())
+            .is_some_and(|artifact| artifact.manifest_id == plugin.manifest.id);
+    if !platform && !first_party {
         if listed.exists() {
             tracing::warn!(
                 plugin_key = %request.plugin_key,
-                "only platform plugins have models installed by the host; this package's model list is ignored"
+                "only Bookclerk's own model plugins have models installed by the host; this package's model list is ignored"
             );
         }
         return None;
@@ -175,6 +182,14 @@ pub(crate) fn model_want(
             return None;
         }
     };
+    if !platform && !offers.is_published_under(bookclerk_plugin_catalog::FIRST_PARTY_MODEL_REGISTRY)
+    {
+        tracing::warn!(
+            plugin_key = %request.plugin_key,
+            "the plugin's model list names another registry than Bookclerk's; no model is installed"
+        );
+        return None;
+    }
     let data_dir = match crate::jail::plugin_data_dir(config, plugin) {
         Ok(dir) => dir,
         Err(err) => {

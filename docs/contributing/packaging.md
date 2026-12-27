@@ -18,6 +18,12 @@ artifact layout (see [Plugin registry](../plugins/registry.md)).
 crates.io is a **catalog**, not a runtime dependency resolver. Nothing is
 compiled from crates.io on the operator's machine.
 
+A crate with the name of a platform plugin is not that plugin: the host's
+private grants for `sqlite` and `local` need the key the platform install
+records. The PostgreSQL adapter (`bookclerk-plugin-database-postgres`) is
+installed separately, so for it the crates.io name counts. Publish that
+name, or reserve it, before a release lets people install it from there.
+
 - `bookclerk plugins search` works today.
 - `bookclerk plugins install` resolves a **prebuilt HTTPS archive** from
   the package's artifact URLs, verifies it, and records it as an installed
@@ -55,7 +61,8 @@ packaged.
 
 The release tag and per-architecture sha256 digests live in
 [`crates/bookclerk-workerd/workerd-pin.json`](../../crates/bookclerk-workerd/workerd-pin.json).
-The Rust `pin.rs` and the SDK stub copies are generated from it by
+The Rust `pin.rs`, the SDK stub copies and the pinned date quoted in
+[plugin.toml](../plugins/manifest.md#workerd) are generated from it by
 `scripts/sync-workerd-pin.py`.
 
 > [!IMPORTANT]
@@ -70,11 +77,15 @@ proposes bumps:
    cooldown as Dependabot's `cooldown.default-days: 7` in
    `.github/dependabot.yml`. It writes `workerd-pin.json`, then
    regenerates `pin.rs` and the SDK stubs.
-2. The job installs `capnproto` (needed to compile `schema/plugin.capnp`),
-   rebuilds `bookclerk-workerd`, runs `cargo ensure-workerd`, then runs
-   `scripts/test-workerd-echo.sh` against the Echo workerd example guests.
-3. It opens `deps/workerd-pin` with the automation App token and turns on
-   auto-merge, so the merge queue lands it once its required checks pass
+2. The `test` job makes the same bump, installs `capnproto` (needed to
+   compile `schema/plugin.capnp`), rebuilds `bookclerk-workerd`, runs
+   `cargo ensure-workerd`, then runs `scripts/test-workerd-echo.sh` against
+   the Echo workerd example guests. It runs a binary nobody has reviewed
+   yet, so it holds no secret and hands nothing on.
+3. The `publish` job makes the bump once more with
+   `scripts/ci/workerd-bump.sh` and stops unless the resulting git tree is
+   the one step 1 chose. It then opens `deps/workerd-pin` with the
+   automation App token and turns on auto-merge, so the merge queue lands it once its required checks pass
    (see [Automation App](automation.md#automation-app)).
 
 To check by hand, without writing anything:
@@ -85,24 +96,6 @@ python3 scripts/sync-workerd-pin.py --check
 ```
 
 #### The Pyodide bundle
-
-The `embedder` plugin loads the ONNX Runtime shared library from beside
-its own executable. The library is the upstream build, pinned by version
-and SHA-256 for each platform in
-`crates/bookclerk-onnxruntime/onnxruntime-pin.json`:
-
-- `cargo ensure-onnxruntime` downloads it into
-  `target/onnxruntime-<version>/` and checks the digest. Staging,
-  `cargo install-platform` and `cargo package-platform` do the same and
-  copy it into the plugin's folder, so platform packages carry it.
-  Several commands or tests may download it at once: a copy another one
-  finished is accepted when its digest matches.
-- Upstream publishes no build for Intel macOS. There the plugin is still
-  packaged, reports itself unhealthy and serves no model.
-- The library and the plugin need the C++ runtime (`libstdc++` on Linux),
-  which the Docker image and every supported distribution already have.
-
-See [Embedding model packs](../internals/model-packs.md).
 
 Python isolates load the Pyodide runtime bundle when they start. workerd
 would download it on its own connection, but the jail gives workerd no
@@ -239,7 +232,7 @@ embedding model and embeds the sample library with it, downloads the covers
 a new session shows first into the cover cache, then strips every
 per-container secret, so building the demo image needs outbound network
 (see [`tools/demo/README.md`](../../tools/demo/README.md)). The model
-ships as a layer of its own (`/opt/bookclerk/models`, 141 MB), which a
+ships as a layer of its own (`/opt/bookclerk/models`, 120 MB), which a
 seed refresh reuses, and the build fails when the model could not be
 installed, so a demo never ships without it.
 The hosted demo's deploy pulls the
@@ -289,8 +282,9 @@ an older commit. The amd64 runners keep their own 4 GiB of swap.
 
 The workflow runs:
 
-- nightly when `main` has moved (an image whose `sha-` tag exists is not
-  rebuilt);
+- nightly when `main` has moved (an image already published from that
+  commit, with [provenance](#provenance-and-permissions) that proves it, is
+  not rebuilt);
 - on a published release whose commit is on `main` (see
   [release tags](#release-tags));
 - on `main` pushes that change the Dev Container's inputs;
@@ -311,9 +305,20 @@ registry. To check one, replace `<owner>` with the repository's owner:
 gh attestation verify oci://ghcr.io/<owner>/bookclerk:edge --owner <owner>
 ```
 
-If the attest job fails, re-running the workflow attests the published
-index without rebuilding it.
+The workflow signs only what the same run built. A tag in the registry can
+be moved by anyone who can write to the packages, so the jobs hand each
+other digests instead: each build job passes on the digest it pushed, the
+publish job joins those, and the attest job signs the index the publish job
+made. An image already in the registry counts as published only when its
+attestation names this workflow, the commit and a GitHub-hosted runner.
+Without one it is built again, and a release never puts its version tags on
+it.
 
+If the attest job fails, use **Re-run failed jobs** within a day, while the
+run's digests are kept. A later run finds no provenance and builds the
+image again.
+
+The image and installer builds restore no [cache](ci.md#who-may-write-the-cache).
 Only the push jobs hold `packages: write`. Only the attest job holds
 `id-token: write` and `attestations: write`.
 
@@ -345,7 +350,8 @@ first appear after the nightly run or a manual run (see
 ## Model packs
 
 [`.github/workflows/model-packs.yml`](../../.github/workflows/model-packs.yml)
-builds the embedding models the `embedder` plugin serves and publishes
+builds the embedding models the `embedder` plugin serves and the speech
+models the optional `transcriber` plugin serves, and publishes
 each as an OCI artifact, `ghcr.io/bookclerk/models/<model id>`. A model
 pack is not part of a release package. Publishing only makes the packs
 available: a node does not download them yet, and the plugin lists no
@@ -362,25 +368,24 @@ models until it does (see
   again after 5, 20 and 60 seconds.
 - A pack `main` has already built, checked and found to be the pinned
   build is reused while the build recipe is unchanged, so the run skips
-  the converter and the build. The recipe is `models.json`, the builder
-  and its Python lock, the converter's build script and the SentencePiece
-  sources; a pull request that changes any of them gets a full build. The
-  check against the published model and the pin comparison run on a
+  the converter and the build. The recipe is `models.json`, the builder,
+  its Python lock and the converter's build script; a pull request that
+  changes any of them gets a full build. The check against the published model and the pin comparison run on a
   reused pack too, and on `main` the publish and attest jobs still run:
   publishing a pack the registry already holds uploads nothing.
 - A pull request that touches the builder, the pack layout, the tokenizer
-  or the plugin builds and checks both models, once it is ready for
+  or the plugin builds and checks the model, once it is ready for
   review. A push to `main` on the same paths, and a manual run from
   `main`, also publish and attest them.
 - The build job holds `contents: read`. The publish and attest jobs get
   `packages: write`: one uploads the pack, the other stores the
   attestation beside it in the registry. Only the attest job gets
   `id-token: write` and `attestations: write`.
-- The first publish creates the packages `models/bekko-a8m` and
-  `models/harrier-270m-q4` as private. An organization owner makes each
-  public once, as for the images
+- The first publish of a model creates its package, such as
+  `models/bekko-a8m`, as private. An organization owner makes it public
+  once, as for the images
   ([Making the packages public](#making-the-packages-public)); the
-  settings page of the first is
+  settings page of that one is
   `https://github.com/orgs/bookclerk/packages/container/models%2Fbekko-a8m/settings`.
 
 [Embedding model packs](../internals/model-packs.md) describes the build,

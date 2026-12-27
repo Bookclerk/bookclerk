@@ -19,6 +19,8 @@ import {
   PAGE_MARKDOWN,
   pickEncoding,
   prefersMarkdown,
+  PUBLISHED_COMMITS_PATH,
+  publishedCommit,
   render,
   renderAddress,
   renderFormat,
@@ -145,12 +147,18 @@ const COMMITS = {
   next: "3333333333333333333333333333333333333333",
 } as const;
 
-/** Refs the stand-in docs repository holds: its branch, its tags, and its commits in full and by their first seven digits. */
+/** A commit GitHub serves from the docs repository's address although it was only ever pushed to a fork. */
+const FORK_COMMIT = "4444444444444444444444444444444444444444";
+
+/** Refs the stand-in docs repository answers for: its branch, its tags, its commits in full and by their first seven digits, and a fork's commit. */
 const REFS = new Set([
   "main",
   "v0.1.0",
   "v0.2.0",
   ...Object.values(COMMITS).flatMap((commit) => [commit, commit.slice(0, 7)]),
+  // GitHub's raw files answer for every commit in the fork network.
+  FORK_COMMIT,
+  FORK_COMMIT.slice(0, 7),
 ]);
 
 /**
@@ -226,6 +234,26 @@ async function assetsFetch(input: Request | URL | string): Promise<Response> {
 
 /** Bindings for handle(). */
 const env: Env = { ASSETS: { fetch: assetsFetch } };
+
+/**
+ * Bindings whose published-commits list is replaced.
+ *
+ * @param list - The list's text, or null for a deployment without the file.
+ * @returns Bindings for handle().
+ */
+function envListing(list: string | null): Env {
+  return {
+    ASSETS: {
+      fetch: (input) => {
+        const path = new URL(input instanceof Request ? input.url : input).pathname;
+        if (path !== PUBLISHED_COMMITS_PATH) return assetsFetch(input);
+        return list === null
+          ? assetsFetch(new URL("/no-such-file", "https://bookclerk.app"))
+          : Promise.resolve(new Response(list));
+      },
+    },
+  };
+}
 
 /**
  * Stands in for Workers Cache in front of the cached entry point: keeps
@@ -1327,7 +1355,7 @@ test("a commit in the shell that is not a commit id is not used", () => {
   assert.equal(docsSource({ ...shell, commits: { "v0.2.0": "../main" } }, version), "v0.2.0");
 });
 
-test("/docs/v/<commit> serves the docs as they stood at any commit", async () => {
+test("/docs/v/<commit> serves the docs as they stood at any published commit", async () => {
   const short = COMMITS.main.slice(0, 7);
   for (const commit of [short, COMMITS.main]) {
     fetched.length = 0;
@@ -1344,13 +1372,15 @@ test("/docs/v/<commit> serves the docs as they stood at any commit", async () =>
     assert.equal(res.headers.get("Cache-Control"), "public, max-age=300, s-maxage=2592000");
     assert.equal(res.headers.get("X-Robots-Tag"), "noindex", "a snapshot is not indexed");
     assert.deepEqual(fetched, [
-      `${DOCS_RAW_BASE}${commit}/last-updated.json`,
-      `${DOCS_RAW_BASE}${commit}/generated.json`,
-      `${DOCS_RAW_BASE}${commit}/plugins/README.md`,
+      `${DOCS_RAW_BASE}${COMMITS.main}/last-updated.json`,
+      `${DOCS_RAW_BASE}${COMMITS.main}/generated.json`,
+      `${DOCS_RAW_BASE}${COMMITS.main}/plugins/README.md`,
     ]);
     assert.deepEqual(
       [...store.keys()],
-      [`https://bookclerk.app/docs/v/${commit}/plugins?format=html&at=${commit}&shell=${shell.id}`],
+      [
+        `https://bookclerk.app/docs/v/${commit}/plugins?format=html&at=${COMMITS.main}&shell=${shell.id}`,
+      ],
     );
     const html = await res.text();
     // The picker names the commit and marks no version as current.
@@ -1369,18 +1399,61 @@ test("/docs/v/<commit> serves the docs as they stood at any commit", async () =>
   assert.equal(markdown.status, 200);
   assert.equal(markdown.headers.get("Content-Type"), "text/markdown; charset=utf-8");
   assert.equal((await get(`/docs/v/${short}/search-index.json`, "*/*")).status, 200);
-  // A commit the docs repository does not have: its pages lead to its home, which is not found.
-  const unknown = await get("/docs/v/abcdef0/plugins", BROWSER);
-  assert.equal(unknown.status, 302);
-  assert.equal(unknown.headers.get("Location"), "https://bookclerk.app/docs/v/abcdef0");
-  assert.equal(unknown.headers.get("Cache-Control"), "no-store");
-  assert.equal((await get("/docs/v/abcdef0", BROWSER)).status, 404);
   // Not a commit id: too short, too long, upper case, or not hex.
   for (const ref of ["abcdef", "a".repeat(41), "ABCDEF0", "abcdefg", "v9.9.9"]) {
     const res = await get(`/docs/v/${ref}/plugins`, BROWSER);
     assert.equal(res.status, 302, ref);
     assert.equal(res.headers.get("Location"), "https://bookclerk.app/docs", ref);
   }
+});
+
+test("a commit the docs repository never published is not served, though GitHub answers for it", async () => {
+  // Anyone can push a commit to a fork, and GitHub serves it from the
+  // docs repository's own address, so the site must not render it.
+  for (const ref of [FORK_COMMIT, FORK_COMMIT.slice(0, 7), "abcdef0"]) {
+    for (const path of ["", "/plugins", "/plugins/index.md", "/search-index.json"]) {
+      fetched.length = 0;
+      const url = `/docs/v/${ref}${path}`;
+      const res = await get(url, BROWSER);
+      assert.equal(res.status, 302, url);
+      const home = path.endsWith(".md") ? "/docs/index.md" : "/docs";
+      assert.equal(res.headers.get("Location"), `https://bookclerk.app${home}`, url);
+      assert.equal(res.headers.get("Cache-Control"), "no-store", url);
+      assert.deepEqual(fetched, [], url);
+      // Nor does the cached entry point render it when asked directly.
+      const format = path.endsWith(".json") ? null : "html";
+      const address = renderAddress("https://bookclerk.app", url, format, ref, shell.id);
+      const direct = await render(new Request(address), env, { shell, fetch: docsFetch });
+      assert.equal(direct.status, 404, url);
+      assert.deepEqual(fetched, [], url);
+    }
+  }
+});
+
+test("a deployment without the published commits serves no snapshot", async () => {
+  for (const list of [null, "", "not a list\n"]) {
+    const res = await handle(
+      new Request(`https://bookclerk.app/docs/v/${COMMITS.main}/plugins`),
+      envListing(list),
+      { shell, fetch: docsFetch },
+    );
+    assert.equal(res.status, 302, String(list));
+    assert.equal(res.headers.get("Location"), "https://bookclerk.app/docs");
+  }
+});
+
+test("publishedCommit finds a commit by its id or an unambiguous start of it", () => {
+  const twin = `2222222${"f".repeat(33)}`;
+  const list = `${COMMITS.release}\n${COMMITS.main}\n${twin}\n`;
+  assert.equal(publishedCommit(list, COMMITS.release), COMMITS.release);
+  assert.equal(publishedCommit(list, "1111111"), COMMITS.release);
+  assert.equal(publishedCommit(list, COMMITS.main), COMMITS.main);
+  assert.equal(publishedCommit(list, "2222222"), null, "two commits start so");
+  assert.equal(publishedCommit(list, "2222222f"), twin);
+  assert.equal(publishedCommit(list, FORK_COMMIT), null);
+  assert.equal(publishedCommit(list, "111111"), null, "too short");
+  assert.equal(publishedCommit(list, ""), null);
+  assert.equal(publishedCommit("", "1111111"), null);
 });
 
 test("a cached redirect is answered with each reader's own query string", async () => {

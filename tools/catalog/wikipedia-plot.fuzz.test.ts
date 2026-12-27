@@ -16,9 +16,13 @@ import { describe, it } from "vitest";
 
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 import {
+  MAX_BIO_BYTES,
   MAX_PLOT_BYTES,
+  MIN_BIO_CHARS,
   MIN_PLOT_CHARS,
+  bioFact,
   parseArticleReply,
+  parseBioFact,
   parsePlotFact,
   plotFact,
   titleOk,
@@ -112,6 +116,26 @@ function check(text: string, label: string): void {
   if (reply.kind !== "article") return;
   assert.equal(reply.title, first["title"], `${label}: title`);
   assert.equal(reply.extract, first["extract"], `${label}: extract`);
+  const bio = bioFact(reply);
+  if (bio !== undefined) {
+    assert.equal(bio.article, reply.title, `${label}: bio title`);
+    assert.ok(bio.text.length >= MIN_BIO_CHARS, `${label}: short bio`);
+    assert.ok(new TextEncoder().encode(bio.text).length <= MAX_BIO_BYTES, `${label}: long bio`);
+    assert.ok(!/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/.test(bio.text), `${label}: bio control`);
+    // The introduction is a prefix of the article's lines: nothing after a heading.
+    const lead = reply.extract
+      .split(/\r\n?|\n/)
+      .findIndex((l) => /^(={2,6})\s*(.*?)\s*\1\s*$/.test(l));
+    const words = (t: string): string => t.replace(/\s+/g, " ").trim();
+    const before = reply.extract
+      .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD")
+      .split(/\r\n?|\n/)
+      .slice(0, lead < 0 ? undefined : lead)
+      .map((l) => l.replace(/[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, " "))
+      .join("\n");
+    assert.ok(words(before).startsWith(words(bio.text)), `${label}: bio is not the lead`);
+    assert.deepEqual(parseBioFact(JSON.parse(JSON.stringify(bio))), bio, `${label}: bio read back`);
+  }
   const plot = plotFact(reply);
   if (plot === undefined) return;
   assert.equal(plot.article, reply.title, `${label}: plot title`);

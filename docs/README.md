@@ -12,11 +12,12 @@ others go deeper.
 - [Use Bookclerk](guide/README.md): the shelf for people who buy audiobooks
 - [What is Bookclerk?](guide/what-is-bookclerk.md): what it does, whether it is ready, and how to try the demo
 - [Getting started](guide/getting-started.md): install Bookclerk, create your account, connect a store and bring in your books
-- [Stores](guide/stores.md): Audible, Libro.fm, Chirp and GraphicAudio
+- [Stores](guide/stores.md): Audible, Libro.fm, Chirp, GraphicAudio and LibriVox
 - [Where your books go](guide/where-books-go.md): folders, cloud storage and file names
 - [Discover and wishlist](guide/discover.md): suggestions, catalog search and the wishlist
 - [The web app](guide/web-app.md): the screens, roles and ways to sign in
 - [Listen in the web app](guide/listening.md): the player, bookmarks, the sleep timer and media keys
+- [Stats](guide/stats.md): your listening, everyone's, and the library's numbers
 - [Sharing with your household](guide/sharing.md): invites, what is shared, and Audiobookshelf
 - [Join a library as a branch](guide/branches.md): let a second computer help
 - [Coming from Libation](guide/from-libation.md): bring over an existing library
@@ -56,6 +57,7 @@ others go deeper.
 - [plugin.toml](plugins/manifest.md): package layout, identity, entrypoints and settings
 - [Capabilities and consent](plugins/capabilities.md): what a plugin may ask for and how it is approved
 - [Entrypoints, events and the ABI](plugins/abi.md): the Workers RPC surface, events, KV and queues
+- [Workers compatibility](plugins/compatibility.md): which Workers features work, are clamped or are refused on the pinned `workerd`
 - [Plugin registry](plugins/registry.md): crate naming, archives and installing without Rust
 - [SQL contract](plugins/sql-contract/README.md): the canonical SQL that database adapters implement ([v1](plugins/sql-contract/v1.md), [v2](plugins/sql-contract/v2.md))
 - [Working within database limits](plugins/database-limits.md): what the caps are, how `all()` streams, `iterate()` and `chunk()`
@@ -71,6 +73,7 @@ others go deeper.
 - [Embedding model benchmarks](internals/embedding-benchmarks.md): how candidate models match taste across languages, and what they cost to run
 - [Taste evaluation](internals/taste-evaluation.md): how the taste profile's scoring is measured on real vectors, and what the measurements say
 - [Embedding model packs](internals/model-packs.md): how a model is stored on disk, how the `embedder` plugin runs it, and how it was checked
+- [Speech model packs](internals/speech-model-packs.md): how a speech-to-text model is stored on disk, how the optional `transcriber` plugin runs it, and how it was checked
 - [Durable job queue](internals/jobs.md): admission, leases and crash recovery
 - [Bounded storage](internals/storage-bounds.md): size caps, streams, paged scans and checkpoints
 - [The guest jail](internals/guest-jail.md): why plugins run as jailed processes, and how each platform confines them
@@ -105,6 +108,7 @@ Build and agent conventions for this repository live in
 - [Design decisions](adr/README.md): the decision log
 - [Plugin capabilities v3](adr/plugin-capabilities-v3.md): entrypoints, triggers, typed Cap'n Proto and `env.EVENTS`
 - [Workers RPC and workerd](adr/plugin-workers-rpc-workerd.md): jail, isolation and the workerd pin (partly superseded by v3)
+- [What the Linux jail needs from the kernel](adr/linux-jail-kernels.md): an allow-list of socket families, the minimum kernel, and why there is no network namespace
 - [First-party identity](adr/first-party-identity.md): Owner, Administrator and Member, passkeys and OIDC
 - [Plugin-provided OIDC clients](adr/plugin-oidc-clients.md): players declare identity-provider clients
 - [SQL database contract](adr/sql-database-contract.md): host-resolved canonical SQL, adapter-owned lowering
@@ -119,14 +123,20 @@ Build and agent conventions for this repository live in
 - [Library data model](adr/library-data-model.md): FRBR works, expressions and editions, holdings and edition files
 - [Web API contract checks](adr/web-api-contract-checks.md): the document is checked against examples in tests and against real responses in CI
 - [Project licensing](adr/licensing.md): AGPL for the project, MIT OR Apache-2.0 for the plugin SDKs, a CLA and a trademark policy
+- [FDK AAC and the license exception](adr/fdk-aac-exception.md): why the AAC library stays, the added permission, and codecs only in the media worker
+- [Audio codecs in Rust](adr/rust-audio-decoders.md): every codec but the MP3 encoder is Rust, and FFmpeg, FDK AAC and libopus in C are only test references
 - [Event delivery model](adr/event-delivery-model.md): events fan out to every subscriber, jobs have one handler, subscriptions follow deployments
 - [Host event names](adr/host-event-names.md): one event states one fact, names fit every kind of book, and the host consumes its own events
 - [Plugin consent scopes](adr/plugin-consent-scopes.md): an Administrator approves what a plugin learns and sends scope by scope, and who an event is about is a scope of its own
+- [Plugin activity bindings](adr/plugin-activity-bindings.md): a plugin looks up and changes what patrons do with books through `env.ACTIVITY`, and a patron links their outside account to themselves through `env.PATRONS`
+- [Plugin library bindings](adr/plugin-library-bindings.md): a plugin looks up books, downloads and holdings and asks for downloads through `env.LIBRARY`, and searches the stores and reads recommendations through `env.DISCOVER`
 - [Library catalog network](adr/library-catalog-network.md): a branch of several libraries, what each library owns, and how libraries list and lend books
 - [Metadata claims and file sync](adr/metadata-claims-and-file-sync.md): every value is a claim with its source, one resolver, evidence-based works, and two-way sync with tags and sidecar files
 - [Edition chapters](adr/edition-chapters.md): chapters belong to the edition, each source's list is a claim, and Bookclerk's aligned result wins unless an Administrator edits or pins
 - [Audio streams](adr/audio-streams.md): every audio stream of a file (languages, commentary, qualities) is recorded and kept, one row per stream
 - [Cover fingerprints](adr/cover-fingerprints.md): a 64-bit perceptual hash of every processed cover, stored per image and found by band lookups
+- [Contributing audio fingerprints](adr/fingerprint-contribution.md): how the `catalog` plugin sends the fingerprints of store audiobooks to the global catalog, with a key the library makes
+- [Audio fingerprints](adr/audio-fingerprints.md): an acoustic fingerprint of every stored audio file, computed in the background from the media worker's decoded samples
 - [Patron scopes and linked sign-in](adr/patron-scopes.md): which part of the library a Member sees, and how a linked server's permissions follow one authority
 - [Desktop window identity](adr/desktop-window-identity.md): the window is the person signed in to the computer, named by a per-account profile
 - [Store sign-in from apps](adr/store-sign-in-from-apps.md): a clerk or the desktop app opens a store's sign-in in the system browser, and a `bookclerk://` link only brings the app back
@@ -137,15 +147,22 @@ Build and agent conventions for this repository live in
 - [Book samples](adr/book-samples.md): a book's details play a short sample, from a held edition or a storefront, that never counts as listening
 - [Storage destinations](adr/storage-destinations.md): every storage plugin instance is a destination with its own template and filter, opportunistic change feeds and host-held webhooks
 - [Master key store](adr/master-key-store.md): the library key can live in the OS keychain, with `master.key` as a pointer and recovery copies
+- [Local operator access](adr/local-operator-access.md): one key per purpose, and what a program on the same computer must prove before it gets or uses operator access
 - [Uploads and ingest batches](adr/uploads-and-ingest.md): one batch per upload, patron holdings for uploaded books, strong identifiers only, archives expanded under caps
 - [What needs the operator](adr/owner-and-operator.md): the rule for which actions need elevation, and the switches an Owner sets on each Administrator
 - [Ingress plugins](adr/ingress-plugins.md): one action gives an install a stable public address, through relay or dynamic DNS plugins
+- [Hosted dashboard](adr/hosted-dashboard.md) (accepted, not built): a hosted relay gives each library an address on a separate domain, a clerk answers while the library is away, and an account site holds the subscription
+- [Direct connections](adr/direct-connections.md) (accepted, not built): a signed-in page talks to the install over WebRTC, with TURN as the fallback for audio
 - [Notifications](adr/notifications.md): the host routes events into send jobs, notifier plugins send them, and account mail carries reset and recovery
 - [One-click unsubscribe](adr/one-click-unsubscribe.md): a signed link in each patron notification turns that type off at that address, with no sign-in
 - [Drop folders](adr/drop-folders.md): a storage instance can be a watched drop folder instead of a destination, settled by the host and added by the ingest job
 - [Model plugins and the AI binding](adr/ai-models.md): models run in jailed plugins behind an `ai` entrypoint, and every caller reaches them through one `AI` binding
+- [The embedder in Rust](adr/rust-embedder.md): the embedder plugin runs one 8-bit model with a Rust runtime and tokenizer, without C or C++
+- [Transcripts](adr/transcripts.md): speech to text is a task of the `ai` entrypoint, served by an optional plugin; a transcript stays with its audio and only vectors leave
 - [Genre vocabulary](adr/genre-vocabulary.md): one curated vocabulary in four facets; plugins send store labels and ladders unchanged, and the host matches them
-- [Plugin host values](adr/plugin-host-values.md): a plugin reads host variables (only under `BOOKCLERK_PLUGIN_<ID>_`) and files read-only (outside protected system folders), through consent
+- [Open stores](adr/open-stores.md): a store whose titles are free needs no accounts, and a patron adds them one at a time
+- [Sealed values](adr/sealed-values.md): a sealed secret opens only in the row it was stored in, and older formats are refused
+- [Plugin host values](adr/plugin-host-values.md): a plugin reads host variables (only under `BOOKCLERK_PLUGIN_<ID>__`) and files read-only (outside protected system folders), through consent
 - [Copy sources](adr/copy-sources.md): every copy into storage goes through the receiver's acquire, and an offer carries the whole edition in playing order
 - [Sealed CI reports](adr/sealed-ci-reports.md): private output of the fuzzing and OSV advisory workflows goes to the diagnostics collector, encrypted at rest, for repository maintainers only
 - [Sealed report lifetimes](adr/sealed-report-lifetimes.md): the collector keeps a sealed CI report only while a maintainer may need it, and public logs say the same thing whatever a run found
@@ -155,4 +172,5 @@ Build and agent conventions for this repository live in
 - [Storefront feeds](adr/storefront-feeds.md): storefronts publish ranked lists as feeds, a catalog-only storefront has no sign-in, and each feed with audiobook entries is a Discover shelf in list order (print and ebook lists make no shelf yet)
 - [Global catalog](adr/global-catalog.md): a shared catalog of book facts, Open Library's dumps as Parquet files in a private Backblaze B2 bucket plus D1 for ratings, reviews and pending contributions, read by identifier in batches through one Worker
 - [Sign-in relay](adr/sign-in-relay.md): one registered OAuth redirect at `link.<DOMAIN>` relays a provider's callback to the library that started the sign-in, by redirect or sealed for an unreachable library to fetch, and never holds a secret or a verifier
+- [Discord bot](adr/discord-bot.md): one hosted bot on a Worker passes Discord commands to the library a person linked, over a WebSocket the library opened, and keeps only who linked what
 - [State that follows the person](adr/person-state.md): a person's progress, bookmarks, reading status, ratings, reviews, follows and taste choices travel to every library their account is linked to; events stay in their library

@@ -109,6 +109,7 @@ pub async fn create_download_request(
             titles: vec![plan.title.clone()],
             paced: true,
             convert: None,
+            copies_only: false,
             ..AcquireAsk::default()
         },
         JobTrigger::Api,

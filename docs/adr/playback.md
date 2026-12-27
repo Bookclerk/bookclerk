@@ -91,6 +91,11 @@ patron an opt-out that works both ways, both starting on, and the server
 leaves people out. Places are compared by chapter number across editions
 that tell the same book ([Other patrons' places](../server/playback.md#other-patrons-places)).
 
+Since 2026-12-23 `playback_queue` keeps the books a patron put up next, as
+one ordered list of works on the server, so every device shows the same
+list. The player, not the server, starts the next book: only it knows that
+one ended by itself and that the listener wants to go on.
+
 ### 4. One check decides who may play what
 
 `control_plane::plan_playback` answers whether a person may play an

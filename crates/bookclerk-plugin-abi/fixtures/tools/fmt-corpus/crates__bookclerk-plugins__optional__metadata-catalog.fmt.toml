@@ -1,0 +1,90 @@
+api_version = 3
+id = "catalog"
+name = "Bookclerk catalog"
+description = "Looks up book details, plot summaries and author biographies in Bookclerk's shared catalog without telling it which books you look up, and contributes audio fingerprints to it."
+version = "0.1.0"
+runtime = "workerd"
+entrypoints = ["metadata"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 30000
+subrequests = 16
+
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+[[modules]]
+name = "books.js"
+path = "books.js"
+type = "js"
+
+[[modules]]
+name = "client.js"
+path = "client.js"
+type = "js"
+
+[[modules]]
+name = "protocol.js"
+path = "protocol.js"
+type = "js"
+
+[[modules]]
+name = "contribute.js"
+path = "contribute.js"
+type = "js"
+
+[[modules]]
+name = "intake.js"
+path = "intake.js"
+type = "js"
+
+[triggers]
+crons = ["17 * * * *"]
+
+[bindings.library.fingerprints]
+access = ["read"]
+reason = "Contributes what your store audiobooks sound like, so other libraries can recognize the same recordings. Turn it off with the contribute setting."
+
+[vars]
+
+[[settings]]
+key = "contribute"
+label = "Contribute to the catalog"
+type = "bool"
+default = true
+description = "Sends the shared catalog fingerprints of the audiobooks your library got from a store, with each book's ISBN, ASIN or Open Library id. A fingerprint recognizes a recording and cannot be played. Lookups stay anonymous either way."
+
+[[settings]]
+key = "signing_key"
+label = "Contributor key"
+type = "secret"
+description = "Signs what this library contributes, so the catalog can tell libraries apart without knowing who they are."
+generated = true
+
+[secrets]
+
+[[kv_namespaces]]
+max_keys = 1000000
+
+[media]
+works = ["book"]
+lists = [
+    "print",
+    "ebook",
+    "audio",
+]
+
+[source_ids]
+editions = ["librivox"]
+
+[capabilities.network]
+mode = "outbound"
+domains = ["api.bookclerk.app"]

@@ -1,0 +1,10 @@
+# Whose review GitHub asks for on files that decide what CI trusts: the
+# workflows themselves, the scripts they run and what is packaged and signed.
+# It only asks. `Maintainer review` is the check that holds a merge back
+# (docs/contributing/automation.md#maintainer-review).
+/.github/ @fritz-fritz
+/.clusterfuzzlite/ @fritz-fritz
+/scripts/ @fritz-fritz
+/packaging/ @fritz-fritz
+# Raised by the coverage floors workflow after most merges.
+/scripts/coverage_areas.toml

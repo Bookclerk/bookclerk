@@ -35,7 +35,8 @@ const CREDIT_ROLES: [&str; 4] = ["author", "host", "narrator", "publisher"];
 pub struct WorkModel {
     /// The work's editions, listings, holdings, first authors and series.
     pub inputs: WorkRowInputs,
-    /// Every author, narrator, series and publisher name of the work.
+    /// Every author, series and publisher name of the work, and the
+    /// narrators of the recordings held.
     pub names: WorkNames,
 }
 
@@ -140,6 +141,27 @@ impl Assembler<'_> {
         (Vec::new(), None)
     }
 
+    /// The editions of the recordings the library holds: each edition whose
+    /// expression has an edition with a holding.
+    /// All of `editions` when it holds none of them.
+    fn held_recordings<'e>(&self, editions: &'e [editions::Model]) -> Vec<&'e editions::Model> {
+        let held: BTreeSet<&str> = editions
+            .iter()
+            .filter(|e| {
+                self.listings_of
+                    .get(e.id.as_str())
+                    .into_iter()
+                    .flatten()
+                    .any(|l| self.holdings_of.contains_key(l.id.as_str()))
+            })
+            .map(|e| e.expression_id.as_str())
+            .collect();
+        editions
+            .iter()
+            .filter(|e| held.is_empty() || held.contains(e.expression_id.as_str()))
+            .collect()
+    }
+
     /// The collections any file of `editions` is in.
     fn collections_of(&self, editions: &[editions::Model]) -> Vec<String> {
         if self.collections.collections.is_empty() {
@@ -202,8 +224,12 @@ impl Assembler<'_> {
         });
 
         let mut names = WorkNames::default();
-        let narrator_targets = editions.iter().map(|e| ("edition", e.id.as_str())).chain(
-            editions
+        // The narrators are those of the recordings the library holds: a
+        // store also lists the work's other recordings, such as a
+        // translation, whose narrators nobody here can listen to.
+        let read_aloud = self.held_recordings(&editions);
+        let narrator_targets = read_aloud.iter().map(|e| ("edition", e.id.as_str())).chain(
+            read_aloud
                 .iter()
                 .map(|e| ("expression", e.expression_id.as_str())),
         );
@@ -223,7 +249,9 @@ impl Assembler<'_> {
         }
         for listing in &listings {
             add_names(&mut names.authors, listing.authors.as_deref());
-            add_names(&mut names.narrators, listing.narrators.as_deref());
+            if read_aloud.iter().any(|e| e.id == listing.edition_id) {
+                add_names(&mut names.narrators, listing.narrators.as_deref());
+            }
             if let Some(name) = listing.publisher.as_deref().map(str::trim) {
                 if !name.is_empty() {
                     names.publishers.insert(name.to_string());

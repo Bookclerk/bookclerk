@@ -36,7 +36,7 @@ import {
   InflateError,
   type Checkpoint,
 } from "./inflate.ts";
-import { indexKey, SCHEMES, INDEX_SHARDS } from "./identifiers.ts";
+import { indexKey, INDEX_SHARDS, levelOf, rowCode } from "./identifiers.ts";
 import { openLibraryEditionId, openLibraryPersonId, openLibraryWorkId } from "./ids.ts";
 import {
   buildRun,
@@ -67,6 +67,7 @@ import {
   descriptionJson,
   editionData,
   LINK_NAME,
+  audioEditionJson,
   personData,
   RECORD_KINDS,
   recordJson,
@@ -574,7 +575,8 @@ function pushDescription(
 /**
  * Index rows of one dump line.
  *
- * - An edition gets one row per identifier, pointing at itself, and the
+ * - An edition gets one row per identifier, pointing at itself (or at its
+ *   work, for an identifier that names works: levelOf), and the
  *   exact and phonetic keys of its title (and of its title with its
  *   subtitle) and of its series, pointing at its work, so the partition
  *   sort folds the editions of a work into one row per name. An edition
@@ -633,18 +635,16 @@ async function lineRows(line: string, skipped: SkipCounts): Promise<LineRows | u
   const out = emptyRows("edition");
   const edition = await openLibraryEditionId(record.olid);
   const cid = edition.bytes;
-  for (const row of await Promise.all(
-    record.identifiers.map(async (id) => ({
-      key: await indexKey(id),
-      scheme: SCHEMES[id.scheme],
-      cid,
-    })),
-  ))
-    out.rows.push(row);
   const work = record.works[0];
   const workId = work === undefined ? undefined : await openLibraryWorkId(work);
+  for (const id of record.identifiers) {
+    const names = levelOf(id) === "work" ? workId?.bytes : cid;
+    if (names !== undefined)
+      out.rows.push({ key: await indexKey(id), scheme: rowCode(id), cid: names });
+  }
   const authors = await Promise.all(record.authors.map(openLibraryPersonId));
-  const json = recordJson(editionData(record, workId, authors));
+  const data = editionData(record, workId, authors);
+  const json = recordJson(data);
   if (json !== undefined)
     out.records.push({ key: recordKey(cid), name: json, kind: RECORD_KINDS.edition, cid });
   pushDescription(out, record.description, RECORD_KINDS.editionDescription, cid);
@@ -657,6 +657,15 @@ async function lineRows(line: string, skipped: SkipCounts): Promise<LineRows | u
     kind: RECORD_KINDS.editionOf,
     cid,
   });
+  // Audio editions also carry their identifiers there (records.ts).
+  const audio = audioEditionJson(data);
+  if (audio !== undefined)
+    out.records.push({
+      key: recordKey(workCid),
+      name: audio,
+      kind: RECORD_KINDS.audioEdition,
+      cid,
+    });
   const titles = [record.title];
   if (record.subtitle !== undefined) titles.push(`${record.title} ${record.subtitle}`);
   await pushNames(out, "title", titles, workCid);

@@ -6,6 +6,7 @@ import type {
   GlobalQueueEntry,
   LibraryCopy,
   PurchaseHint,
+  QueueEntryRef,
   QueueWisher,
   Recommendation,
   StoreEdition,
@@ -13,7 +14,8 @@ import type {
   TitleRequest,
 } from "@/lib/api";
 import { myWishFor } from "@/lib/myWish";
-import { queueEntryKey } from "@/lib/recording";
+import { pluginKeyShortName } from "@/lib/pluginNames";
+import { queueEntryKey, queueEntryRef } from "@/lib/recording";
 
 /**
  * Unified title shape for Discover / Wishlist detail dialogs and result rows.
@@ -73,6 +75,13 @@ export type CatalogTitle = {
   library_languages?: string[];
   /** The catalog work a Discover card names, held or not (name links only). */
   catalog_work_id?: string | null;
+  /** How well it matches the viewer's taste, 0 to 100; absent when not known. */
+  taste_match?: number | null;
+  /**
+   * The request-queue entry the title was read from: a wish for the title
+   * joins it, and so names its kind of recording.
+   */
+  queue_entry?: QueueEntryRef | null;
 };
 
 /**
@@ -316,13 +325,15 @@ export function buildCatalogSearchFilters(opts: {
 /**
  * Human-readable label for a storefront plugin id in Discover filters.
  *
- * Falls back to the raw id when the store is unknown so future plugins still render.
+ * Falls back to the id when the store is unknown so future plugins still render.
  *
  * @param source - Store id (`audible`, `libro`, …).
  * @returns Display name for UI chrome.
  */
 export function storeLabel(source: string): string {
-  switch (source.toLowerCase()) {
+  // A store may be named by its plugin's key, which is never shown.
+  const store = pluginKeyShortName(source);
+  switch (store.toLowerCase()) {
     case "audible":
       return "Audible";
     case "libro":
@@ -331,8 +342,10 @@ export function storeLabel(source: string): string {
       return "Chirp";
     case "graphicaudio":
       return "GraphicAudio";
+    case "librivox":
+      return "LibriVox";
     default:
-      return source;
+      return store;
   }
 }
 
@@ -646,6 +659,7 @@ export function catalogTitleFromHit(
     in_library: hit.in_library ?? null,
     library_work_id: hit.library_work_id ?? null,
     library_languages: hit.library_languages ?? [],
+    taste_match: hit.taste_match ?? null,
   });
 }
 
@@ -701,6 +715,8 @@ export function catalogTitleFromRec(
     wish_count: rec.wish_count,
     available_through: rec.available_through,
     catalog_work_id: rec.work_id ?? null,
+    taste_match: rec.taste_match ?? null,
+    queue_entry: rec.from_request ? queueEntryRef(rec) : null,
   });
 }
 
@@ -1128,6 +1144,7 @@ export function catalogTitleFromQueueEntry(
     wishers: entry.wishers,
     wish_count: entry.wish_count,
     catalog_work_id: entry.work_id || null,
+    queue_entry: queueEntryRef(entry),
   });
 }
 

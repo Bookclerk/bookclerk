@@ -173,6 +173,7 @@ const TAGS: &[(&str, &str, &str)] = &[
     ("Wishlist", "/api/download-requests", "Titles users have asked for."),
     ("Jobs", "/api/jobs", "Queued and running control-plane jobs."),
     ("Jobs", "/api/local", "Queued and running control-plane jobs."),
+    ("Users", "/api/me/connected-services", "Library users and their claim tickets."),
     (
         "Notifications",
         "/api/notifications",
@@ -722,6 +723,8 @@ const MANUAL_JSON_BODIES: &[&str] = &[
     "/api/clerk/v1/token",
     "/api/portal/sources/{source}/connections/{account_id}/pace",
     "/api/portal/sources/{source}/connections/{account_id}/personal-sync",
+    "/api/portal/sources/{source}/connections/{account_id}/scan",
+    "/api/portal/sources/{source}/connections/{account_id}/widevine-device",
     "/api/auth/password-reset",
     "/api/auth/password-reset/check",
     "/api/auth/password-reset/passkey",
@@ -1038,9 +1041,9 @@ fn add_extractor_rejections(doc: &mut OpenApi) {
 /// States the outcomes the router's outer layers produce before a handler
 /// answers: the 504 [`crate::api::api_timeout_middleware`] returns when an
 /// `/api/` request runs past its budget (every route but the streamed
-/// upload `PUT`), and the 403 [`crate::csrf::require_csrf_for_cookie_api`]
-/// returns for a cookie-carrying `/api/` write whose `Origin` or `Referer`
-/// does not match (every write but the exempt sign-in routes, and only where
+/// upload `PUT`), and the 403 [`crate::csrf::require_csrf_for_cookies`]
+/// returns for a cookie-carrying write whose `Origin` or `Referer`
+/// does not match (every write but the exempt routes, and only where
 /// a session cookie can be the credential).
 ///
 /// # Arguments
@@ -1052,9 +1055,7 @@ fn add_middleware_refusals(doc: &mut OpenApi) {
     use utoipa::openapi::{ContentBuilder, RefOr, ResponseBuilder};
     const CSRF: &str = "A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.";
     for (path, item) in doc.paths.paths.iter_mut() {
-        if !path.starts_with("/api/") {
-            continue;
-        }
+        let times_out = path.starts_with("/api/");
         let ops = [
             (Method::GET, item.get.as_mut()),
             (Method::PUT, item.put.as_mut()),
@@ -1064,7 +1065,7 @@ fn add_middleware_refusals(doc: &mut OpenApi) {
         ];
         for (method, op) in ops {
             let Some(op) = op else { continue };
-            if !crate::api::is_streamed_upload(&method, path) {
+            if times_out && !crate::api::is_streamed_upload(&method, path) {
                 op.responses
                     .responses
                     .entry("504".to_string())
@@ -1085,7 +1086,7 @@ fn add_middleware_refusals(doc: &mut OpenApi) {
                 method,
                 Method::PUT | Method::POST | Method::DELETE | Method::PATCH
             );
-            if !writes || crate::csrf::is_csrf_exempt(path) || !accepts_cookie(op) {
+            if !writes || crate::csrf::is_csrf_exempt(&method, path) || !accepts_cookie(op) {
                 continue;
             }
             match op.responses.responses.get_mut("403") {
@@ -3228,14 +3229,23 @@ mod tests {
     }
 
     /// A handler that reads a JSON body declares it, so generated clients
-    /// can send it.
+    /// can send it, and one whose body is declared optional takes the `null`
+    /// the document then allows: `Option<Json<T>>` alone is `None` only when
+    /// the request has no body, and answers `null` with 422.
     #[test]
     fn json_bodies_are_declared() {
         let roots = [
             Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../bookclerk-integrations/src/portal"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../bookclerkd-auth/src"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../bookclerkd-core/src"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../bookclerkd-link/src"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../bookclerkd-media/src"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../bookclerkd-node/src"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../bookclerkd-works/src"),
         ];
         let mut missing = Vec::new();
+        let mut refuse_null = Vec::new();
         for root in roots {
             let mut stack = vec![root];
             while let Some(dir) = stack.pop() {
@@ -3263,13 +3273,15 @@ mod tests {
                         let signature = &rest[fn_at..sig_end];
                         let reads_json =
                             signature.contains(": Json<") || signature.contains(": Option<Json<");
+                        let name = signature[3..].split(['(', '<']).next().unwrap_or("");
+                        let name = format!("{}: {name}", path.display());
                         if reads_json && !attr.contains("request_body") {
-                            let name = signature[3..]
-                                .split(['(', '<'])
-                                .next()
-                                .unwrap_or("")
-                                .to_string();
-                            missing.push(format!("{}: {name}", path.display()));
+                            missing.push(name.clone());
+                        }
+                        let optional = attr.contains("request_body = Option<")
+                            || attr.contains("request_body(content = Option<");
+                        if optional && !signature.contains("Json<Option<") {
+                            refuse_null.push(name);
                         }
                     }
                 }
@@ -3278,6 +3290,10 @@ mod tests {
         assert!(
             missing.is_empty(),
             "handlers read a JSON body their #[utoipa::path] does not declare: {missing:?}"
+        );
+        assert!(
+            refuse_null.is_empty(),
+            "handlers refuse the `null` their optional body allows: {refuse_null:?}"
         );
     }
 

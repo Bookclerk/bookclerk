@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { WORKERD_PIN_COMPAT_DATE } from "../dist/tools/validate.js";
+import { hostEnvVariable, WORKERD_PIN_COMPAT_DATE } from "../dist/tools/validate.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const cli = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist/cli.js");
@@ -201,20 +201,58 @@ run(["fmt", "--check", path.join(fixtures, "fmt-full/plugin.toml")], false);
 {
   const { requiresEveryScope } = await import("../dist/tools/validate.js");
   const row = (required) => ({ type: "demo", required });
-  for (const [events, warns] of [
+  for (const [events, warns, bindings] of [
     [undefined, false],
     [{ consumers: [row(true)] }, false],
     [{ consumers: [row(true)], producers: [row(true)] }, true],
     [{ consumers: [row(true)], producers: [row(false)] }, false],
     [{ consumers: [{ ...row(true), identity: { required: true } }] }, true],
     [{ consumers: [{ ...row(true), identity: {} }] }, false],
+    [undefined, true, { patrons: { access: ["read", "write"], required: true } }],
+    [undefined, false, { patrons: { access: ["write"], required: true } }],
+    [
+      undefined,
+      false,
+      { activity: { follows: { access: ["read"], required: true, identity: {} } } },
+    ],
   ]) {
-    if (requiresEveryScope({ events }) !== warns) {
-      console.error(`FAIL requiresEveryScope(${JSON.stringify(events)}) should be ${warns}`);
+    if (requiresEveryScope({ events, bindings }) !== warns) {
+      console.error(
+        `FAIL requiresEveryScope(${JSON.stringify({ events, bindings })}) should be ${warns}`,
+      );
       process.exit(1);
     }
   }
   console.log("ok required scopes warning");
+}
+
+// `check` compares the calls on env.ACTIVITY and env.PATRONS with the manifest.
+{
+  const { parse } = await import("smol-toml");
+  const { bindingWarnings } = await import("../dist/tools/binding-scan.js");
+  const { formatManifest } = await import("../dist/tools/format.js");
+  const { validateManifest } = await import("../dist/tools/validate.js");
+  const base = JSON.parse(fs.readFileSync(path.join(fixtures, "manifest-cases.json"), "utf8"));
+  const doc = JSON.parse(fs.readFileSync(path.join(fixtures, "binding-scan-cases.json"), "utf8"));
+  for (const c of doc.cases) {
+    const m = parse(`${base.prelude}${base.top}\n${base.base_tables}\n${c.tables}`);
+    validateManifest(m);
+    for (const [language, source] of [
+      ["js", c.js],
+      ["python", c.py],
+    ]) {
+      const got = JSON.stringify(bindingWarnings(m, [{ language, source }]));
+      if (got !== JSON.stringify(c.warnings)) {
+        console.error(`FAIL binding scan ${JSON.stringify(c.name)} in ${language}: got ${got}`);
+        process.exit(1);
+      }
+    }
+    if (JSON.stringify(parse(formatManifest(m)).bindings) !== JSON.stringify(m.bindings)) {
+      console.error(`FAIL format drops [bindings] of ${JSON.stringify(c.name)}`);
+      process.exit(1);
+    }
+  }
+  console.log(`ok ${doc.cases.length} shared binding scan cases`);
 }
 
 // Table settings: the TS checker refuses the declarations the Rust schema
@@ -547,7 +585,9 @@ for (const triggers of [
   try {
     envPropertiesFor(queue);
   } catch (err) {
-    typesRefused = String(err.message).includes("rename it so the generated Env compiles");
+    typesRefused = String(err.message).includes(
+      "binding `SOCKETS` is a SocketsBinding on BookclerkEnv; rename it so the generated Env compiles",
+    );
   }
   if (!typesRefused) {
     console.error("FAIL types wrote a SOCKETS queue that cannot compile");
@@ -1553,5 +1593,35 @@ console.log("ok materialize rejects disk-only python even with both flags");
     process.exit(1);
   }
   console.log(`ok toml-exact fuzz against smol-toml (${JSON.stringify(counts)})`);
+}
+// Two underscores after the id: an id never holds two in a row, so no two
+// plugins read one variable.
+{
+  const s3 = hostEnvVariable("s3", "AWS_SECRET_ACCESS_KEY");
+  const other = hostEnvVariable("s3_aws", "SECRET_ACCESS_KEY");
+  if (s3 !== "BOOKCLERK_PLUGIN_S3__AWS_SECRET_ACCESS_KEY" || s3 === other) {
+    console.error("FAIL host variables", s3, other);
+    process.exit(1);
+  }
+  console.log("ok host variables stay apart");
+}
+// Protected names stay protected in user folders that may have moved.
+{
+  const { isValidHostFilePath } = await import("../dist/tools/validate.js");
+  for (const [hostPath, valid] of [
+    ["xdg-config/gh/hosts.yml", false],
+    ["xdg-data/keyrings", false],
+    ["xdg-cache/Google/Chrome/x", false],
+    ["xdg-config", true],
+    ["xdg-config/rclone", true],
+    ["xdg-data/gh", true],
+    ["xdg-documents/gh", true],
+  ]) {
+    if (isValidHostFilePath(hostPath) !== valid) {
+      console.error("FAIL host file path", hostPath, "expected valid:", valid);
+      process.exit(1);
+    }
+  }
+  console.log("ok host file paths in moved user folders");
 }
 console.log("tools conformance passed");

@@ -9,20 +9,20 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use bookclerk_library::{UserRole, UserStatus};
+use bookclerk_library::{claimed_passkey, passkey_user_handle, LibraryStore, UserRole, UserStatus};
 use chrono::{Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
 use uuid::Uuid;
 use webauthn_rs::prelude::{
-    CreationChallengeResponse, Passkey, PasskeyAuthentication, PasskeyRegistration,
-    PublicKeyCredential, RegisterPublicKeyCredential, RequestChallengeResponse, Webauthn,
-    WebauthnBuilder,
+    AuthenticationResult, CreationChallengeResponse, DiscoverableAuthentication, Passkey,
+    PasskeyAuthentication, PasskeyRegistration, PublicKeyCredential, RegisterPublicKeyCredential,
+    RequestChallengeResponse, Webauthn, WebauthnBuilder,
 };
 
 use crate::api::AppState;
@@ -31,6 +31,7 @@ use crate::auth::{
     resolve_portal_caller_identity, CallerRefusal, ClientIp, Elevated, OkResponse,
     PortalSessionIssued,
 };
+use bookclerkd_core::account_throttle::SignInAccount;
 
 /// Passkey HTTP routes. They carry no auth layer: each handler resolves the
 /// session it needs.
@@ -145,7 +146,7 @@ fn public_key_creation_schema() -> utoipa::openapi::schema::Schema {
             "timeout": 60000,
             "attestation": "none",
             "excludeCredentials": [],
-            "authenticatorSelection": { "residentKey": "required", "userVerification": "preferred" }
+            "authenticatorSelection": { "residentKey": "preferred", "requireResidentKey": false, "userVerification": "required" }
         })])
         .build()
         .into()
@@ -242,7 +243,13 @@ pub fn creation_options(
     challenge_id: &str,
     ccr: &CreationChallengeResponse,
 ) -> Result<Json<PasskeyCreationOptions>, StatusCode> {
-    let (public_key, _) = split_ceremony(ccr)?;
+    let (mut public_key, _) = split_ceremony(ccr)?;
+    // Ask for a passkey the browser can list, so its owner signs in without
+    // a username. Only preferred: a security key with no room for one still
+    // registers, and signs in with a username.
+    if let Some(Value::Object(selection)) = public_key.get_mut("authenticatorSelection") {
+        selection.insert(String::from("residentKey"), Value::from("preferred"));
+    }
     Ok(Json(PasskeyCreationOptions {
         challenge_id: challenge_id.to_owned(),
         public_key,
@@ -416,7 +423,7 @@ pub async fn register_begin(
         .filter_map(|row| serde_json::from_str(&row.passkey_json).ok())
         .collect();
     let exclude_ids = exclude.iter().map(|pk| pk.cred_id().clone()).collect();
-    let user_uuid = uuid_for_user(user.id);
+    let user_uuid = passkey_user_handle(user.id);
     let name = user
         .login_name
         .as_deref()
@@ -466,45 +473,8 @@ pub(crate) fn assertion_schema() -> utoipa::openapi::schema::Schema {
         .into()
 }
 
-/// Schema for the `credential` member of [`RegistrationFinish`] and
-/// [`AssertionFinish`]: the browser's
-/// `PublicKeyCredential` serialized to JSON, an attestation after
-/// `navigator.credentials.create()` or an assertion after
-/// `navigator.credentials.get()`, binary fields base64url-encoded.
 #[doc(hidden)]
-pub fn credential_schema() -> utoipa::openapi::schema::Schema {
-    utoipa::openapi::ObjectBuilder::new()
-        .schema_type(utoipa::openapi::schema::SchemaType::AnyValue)
-        .description(Some(
-            "W3C PublicKeyCredential as the browser serializes it: a registration attestation (`response.attestationObject`) or an authentication assertion (`response.authenticatorData`, `signature`, `userHandle`), binary fields base64url-encoded.",
-        ))
-        .examples([
-            serde_json::json!({
-                "id": "pQECAyYgASFYIE",
-                "rawId": "pQECAyYgASFYIE",
-                "type": "public-key",
-                "response": {
-                    "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YViU",
-                    "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiazl1MlhvM2NaMVFwN21UNHZXOHlBMmJDNWRFNmZHN2hJOGpLOWxNMG5PMSIsIm9yaWdpbiI6Imh0dHBzOi8vYm9va3MuZXhhbXBsZS5jb20ifQ"
-                },
-                "extensions": {}
-            }),
-            serde_json::json!({
-                "id": "pQECAyYgASFYIE",
-                "rawId": "pQECAyYgASFYIE",
-                "type": "public-key",
-                "response": {
-                    "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAQ",
-                    "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiazl1MlhvM2NaMVFwN21UNHZXOHlBMmJDNWRFNmZHN2hJOGpLOWxNMG5PMSIsIm9yaWdpbiI6Imh0dHBzOi8vYm9va3MuZXhhbXBsZS5jb20ifQ",
-                    "signature": "MEUCIQDx8n2Y3kP1qT7vW9zA4bC6dE8fG0hJ2kL4mN6oP8qR0wIgS2tU4vW6xY8zA0bC2dE4fG6hJ8kL0mN2oP4qR6sT8uY",
-                    "userHandle": "AAAAAAAAAAAAAAAAAAAABw"
-                },
-                "extensions": {}
-            }),
-        ])
-        .build()
-        .into()
-}
+pub use bookclerk_node_proto::credential_schema;
 
 /// `POST /api/auth/passkeys/register/finish` body: the browser's attestation
 /// plus the challenge id from `register/begin`.
@@ -673,15 +643,22 @@ pub async fn delete_passkey(
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
-/// Login-name or email used to start a discoverable-less passkey login.
+/// Whom a passkey sign-in is for: a named account, or nobody yet.
 #[doc(hidden)]
 pub struct LoginBegin {
-    /// Login name or email looked up before issuing an authentication challenge.
+    /// Login name or email of the account whose passkeys may answer. Absent
+    /// or `null` lets any discoverable passkey of this library answer, and
+    /// the one that does names the account.
+    #[serde(default)]
     #[schema(example = "dana")]
-    pub login: String,
+    pub login: Option<String>,
 }
 
-/// Rate-limits and starts passkey login; records a failure on any error.
+/// Rate-limits and starts passkey sign-in, for a named account or, with no
+/// `login`, for whichever account the passkey that answers belongs to.
+///
+/// A refusal does not say why, and counts toward the client's sign-in
+/// throttle.
 #[utoipa::path(
     post,
     path = "/api/auth/passkeys/login/begin",
@@ -689,10 +666,8 @@ pub struct LoginBegin {
     responses(
         (status = 200, description = "WebAuthn request options.", body = PasskeyRequestOptions),
         (status = 400, description = "The daemon's origin is not a valid WebAuthn relying party (set `integrations.public_origin`)."),
-        (status = 401, description = "No user has this login name or email."),
-        (status = 403, description = "The user is disabled."),
-        (status = 404, description = "The user has no usable passkeys."),
-        (status = 429, description = "Too many failed attempts from this client; try later."),
+        (status = 401, description = "No passkey sign-in for this name (`passkey_unavailable`): nobody has it, or the account is disabled or has no usable passkey.", body = crate::http_error::ErrorJson, example = json!({"error": "passkey_unavailable", "message": "No passkey sign-in for that name. Check the name, or sign in another way.", "status": 401})),
+        (status = 429, description = "Too many failed attempts from this client; retry after `Retry-After` seconds.", body = crate::auth::LoginThrottled, headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), example = json!({"error": "too_many_requests", "message": "Too many failed login attempts. Try again in 45 seconds.", "status": 429, "retry_after_secs": 45})),
         (status = 500, description = "The library could not be read, or the challenge could not be stored."),
     ),
 )]
@@ -703,70 +678,128 @@ pub async fn login_begin(
     ClientIp(client_key): ClientIp,
     headers: HeaderMap,
     Json(body): Json<LoginBegin>,
-) -> Result<Json<PasskeyRequestOptions>, StatusCode> {
+) -> Result<Response, StatusCode> {
     let auth = state.auth_snapshot().await;
-    if auth.login_throttle_check(&client_key).await.is_some() {
-        return Err(StatusCode::TOO_MANY_REQUESTS);
-    }
-    match login_begin_inner(&state, &headers, body).await {
-        Ok(json) => {
-            auth.clear_login_failures(&client_key).await;
-            Ok(json)
+    let attempt = match auth.begin_login_attempt(&client_key).await {
+        Ok(attempt) => attempt,
+        Err(retry_after) => {
+            return Ok(crate::auth::too_many_requests(retry_after));
         }
+    };
+    let begun = match body.login {
+        Some(login) => begin_named_login(&state, &headers, &login).await,
+        None => begin_unnamed_login(&state, &headers).await,
+    };
+    match begun {
+        Ok(json) => {
+            // A challenge proves nothing, so the client's other failures stay.
+            auth.withdraw_login_attempt(&attempt).await;
+            Ok(json.into_response())
+        }
+        Err(StatusCode::UNAUTHORIZED) => Ok(no_passkey_sign_in()),
         Err(err) => {
-            let _ = auth.record_login_failure(&client_key).await;
+            // A fault says nothing about who is asking.
+            auth.withdraw_login_attempt(&attempt).await;
             Err(err)
         }
     }
 }
 
-/// Issues a login challenge for an enabled user that already has passkeys (404 if none).
+/// Issues a login challenge any discoverable passkey of this library may
+/// answer.
+///
+/// The answer depends on nothing stored, so it tells nobody which accounts
+/// or passkeys exist.
+///
+/// # Errors
+///
+/// Returns 400 when the origin is not a valid WebAuthn relying party, and
+/// 500 when the challenge cannot be made or stored.
+async fn begin_unnamed_login(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Json<PasskeyRequestOptions>, StatusCode> {
+    let webauthn = origin_webauthn(state, headers).await?;
+    let (mut rcr, auth_state) = webauthn
+        .start_discoverable_authentication()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // The person pressed a button: a prompt, not an autofill suggestion.
+    rcr.mediation = None;
+    let challenge_id = Uuid::new_v4().to_string();
+    let state_json =
+        serde_json::to_string(&auth_state).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    state
+        .library_snapshot()
+        .await
+        .insert_webauthn_challenge(
+            &challenge_id,
+            None,
+            "login",
+            &state_json,
+            Utc::now() + ChronoDuration::minutes(5),
+        )
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    request_options(&challenge_id, &rcr)
+}
+
+/// The one answer to a passkey sign-in that cannot start, whether the name
+/// is nobody's, the account is disabled or it has no passkey: anyone can ask,
+/// so the reason would tell which names exist.
+fn no_passkey_sign_in() -> Response {
+    crate::auth::json_auth_error(
+        StatusCode::UNAUTHORIZED,
+        "passkey_unavailable",
+        "No passkey sign-in for that name. Check the name, or sign in another way.",
+    )
+}
+
+/// Issues a login challenge for an enabled user that already has passkeys.
 ///
 /// # Arguments
 ///
 /// * `state` - Daemon state for library + WebAuthn origin.
 /// * `headers` - Request headers (Origin used when `public_origin` is unset).
-/// * `body` - Login name or email from the SPA.
+/// * `login` - Login name or email from the SPA.
 ///
 /// # Errors
 ///
-/// Returns 401/403/404 when the user cannot start a ceremony, or 400/500 from
-/// WebAuthn origin construction.
-#[doc(hidden)]
-pub async fn login_begin_inner(
+/// Returns 401 when the user cannot start a ceremony, whatever the reason, or
+/// 400/500 from WebAuthn origin construction.
+async fn begin_named_login(
     state: &AppState,
     headers: &HeaderMap,
-    body: LoginBegin,
+    login: &str,
 ) -> Result<Json<PasskeyRequestOptions>, StatusCode> {
     let library = state.library_snapshot().await;
     let user = match library
-        .get_user_by_login_name(&body.login)
+        .get_user_by_login_name(login)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     {
         Some(u) => u,
         None => library
-            .get_user_by_email(&body.login)
+            .get_user_by_email(login)
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
             .ok_or(StatusCode::UNAUTHORIZED)?,
     };
     if matches!(user.status, UserStatus::Disabled) {
-        return Err(StatusCode::FORBIDDEN);
+        return Err(StatusCode::UNAUTHORIZED);
     }
     let rows = library
         .list_webauthn_credentials(user.id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if rows.is_empty() {
-        return Err(StatusCode::NOT_FOUND);
+        return Err(StatusCode::UNAUTHORIZED);
     }
     let passkeys: Vec<Passkey> = rows
         .iter()
         .filter_map(|row| serde_json::from_str(&row.passkey_json).ok())
         .collect();
     if passkeys.is_empty() {
-        return Err(StatusCode::NOT_FOUND);
+        return Err(StatusCode::UNAUTHORIZED);
     }
     let webauthn = origin_webauthn(state, headers).await?;
     let (rcr, auth_state) = webauthn
@@ -788,7 +821,13 @@ pub async fn login_begin_inner(
     request_options(&challenge_id, &rcr)
 }
 
-/// Verifies the assertion, updates the credential counter, and issues a portal session.
+/// Rate-limits and finishes passkey sign-in: verifies the assertion, updates
+/// the credential counter, and issues a portal session.
+///
+/// A sign-in begun with no `login` reads the account from the assertion's
+/// user handle, and every way the passkey can fail to be that account's
+/// answers the same 401. A refused attempt counts toward the client's
+/// lockout.
 #[utoipa::path(
     post,
     path = "/api/auth/passkeys/login/finish",
@@ -796,8 +835,9 @@ pub async fn login_begin_inner(
     responses(
         (status = 200, description = "Signed in; the response sets the portal session cookie.", body = PortalSessionIssued),
         (status = 400, description = "The challenge is unknown or expired, or the daemon's origin is not a valid WebAuthn relying party."),
-        (status = 401, description = "The assertion does not verify, or the credential is not one of the challenged user's."),
+        (status = 401, description = "The assertion does not verify, or the credential is not stored for the challenged user, or, when none was named, for the user its handle names."),
         (status = 403, description = "The user is disabled."),
+        (status = 429, description = "Too many failed attempts from this client; retry after `Retry-After` seconds.", body = crate::auth::LoginThrottled, headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), example = json!({"error": "too_many_requests", "message": "Too many failed login attempts. Try again in 45 seconds.", "status": 429, "retry_after_secs": 45})),
         (status = 500, description = "The library could not be read or written."),
     ),
 )]
@@ -805,12 +845,44 @@ pub async fn login_begin_inner(
 #[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn login_finish(
     State(state): State<Arc<AppState>>,
+    ClientIp(client_key): ClientIp,
     headers: HeaderMap,
     Json(body): Json<AssertionFinish>,
 ) -> Result<Response, StatusCode> {
-    let webauthn = origin_webauthn(&state, &headers).await?;
+    let auth = state.auth_snapshot().await;
+    let attempt = match auth.begin_login_attempt(&client_key).await {
+        Ok(attempt) => attempt,
+        Err(retry_after) => {
+            return Ok(crate::auth::too_many_requests(retry_after));
+        }
+    };
+    let finished = finish_login(&state, &auth, &client_key, &headers, &body).await;
+    // Only this attempt is taken back: one's own passkey says nothing about
+    // the client's misses against other accounts.
+    if !matches!(&finished, Err(err) if err.is_client_error()) {
+        auth.withdraw_login_attempt(&attempt).await;
+    }
+    finished
+}
+
+/// Finishes a passkey sign-in, issues its portal session and makes the
+/// client known to the account.
+///
+/// # Errors
+///
+/// Returns 400 for an unknown or used challenge or an invalid origin, 401
+/// for a passkey that does not verify or is not the account's, 403 for a
+/// disabled user, and 500 on store errors.
+async fn finish_login(
+    state: &AppState,
+    auth: &crate::auth::OperatorAuthState,
+    client_key: &str,
+    headers: &HeaderMap,
+    body: &AssertionFinish,
+) -> Result<Response, StatusCode> {
+    let webauthn = origin_webauthn(state, headers).await?;
     let library = state.library_snapshot().await;
-    let Some((Some(uid), state_json)) = library
+    let Some((named, state_json)) = library
         .take_webauthn_challenge(
             &body.challenge_id,
             "login",
@@ -821,32 +893,35 @@ pub async fn login_finish(
     else {
         return Err(StatusCode::BAD_REQUEST);
     };
-    let auth_state: PasskeyAuthentication =
-        serde_json::from_str(&state_json).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let cred = body.credential;
-    let result = webauthn
-        .finish_passkey_authentication(&cred, &auth_state)
-        .map_err(|_| StatusCode::UNAUTHORIZED)?;
-    let cred_id = cred_id_b64(result.cred_id());
-    let Some((row_id, owner, json)) = library
-        .get_webauthn_credential_by_cred_id(&cred_id)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    else {
-        return Err(StatusCode::UNAUTHORIZED);
+    let cred = &body.credential;
+    let uid = match named {
+        Some(uid) => {
+            let auth_state: PasskeyAuthentication =
+                serde_json::from_str(&state_json).map_err(|_| StatusCode::BAD_REQUEST)?;
+            let result = webauthn
+                .finish_passkey_authentication(cred, &auth_state)
+                .map_err(|_| StatusCode::UNAUTHORIZED)?;
+            let (row_id, passkey) =
+                stored_passkey(&library, uid, &cred_id_b64(result.cred_id())).await?;
+            store_passkey_use(&library, row_id, passkey, &result).await?;
+            uid
+        }
+        None => {
+            let auth_state: DiscoverableAuthentication =
+                serde_json::from_str(&state_json).map_err(|_| StatusCode::BAD_REQUEST)?;
+            // The assertion only claims an account; the passkey stored for
+            // it must have signed the challenge.
+            let claimed = claimed_passkey(cred.get_user_unique_id(), cred.get_credential_id())
+                .ok_or(StatusCode::UNAUTHORIZED)?;
+            let (row_id, passkey) =
+                stored_passkey(&library, claimed.user_id, &claimed.credential_id).await?;
+            let result = webauthn
+                .finish_discoverable_authentication_v2(cred, auth_state, &passkey)
+                .map_err(|_| StatusCode::UNAUTHORIZED)?;
+            store_passkey_use(&library, row_id, passkey, &result).await?;
+            claimed.user_id
+        }
     };
-    if owner != uid {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-    let mut passkey: Passkey = serde_json::from_str(&json).map_err(|_| StatusCode::UNAUTHORIZED)?;
-    if passkey.update_credential(&result).is_none() {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-    let updated = serde_json::to_string(&passkey).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    library
-        .update_webauthn_credential(row_id, &updated)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let user = library
         .get_user(uid)
         .await
@@ -855,7 +930,53 @@ pub async fn login_finish(
     if matches!(user.status, UserStatus::Disabled) {
         return Err(StatusCode::FORBIDDEN);
     }
-    issue_portal_session(&state, &library, &user, &headers, "passkey_login").await
+    let res = issue_portal_session(state, &library, &user, headers, "passkey_login").await?;
+    auth.remember_sign_in_client(SignInAccount::User(user.id), client_key)
+        .await;
+    Ok(res)
+}
+
+/// Reads the passkey `credential_id` stored for `user_id`, with its row id.
+///
+/// # Errors
+///
+/// Returns 401 when it is unknown or another user's, and 500 when it cannot
+/// be read.
+async fn stored_passkey(
+    library: &LibraryStore,
+    user_id: i64,
+    credential_id: &str,
+) -> Result<(i64, Passkey), StatusCode> {
+    let (row_id, _, json) = library
+        .get_webauthn_credential_by_cred_id(credential_id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .filter(|(_, owner, _)| *owner == user_id)
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let passkey = serde_json::from_str(&json).map_err(|_| StatusCode::UNAUTHORIZED)?;
+    Ok((row_id, passkey))
+}
+
+/// Advances a passkey's stored counter after a verified assertion.
+///
+/// # Errors
+///
+/// Returns 401 when the assertion is not that passkey's, and 500 when the
+/// passkey cannot be written.
+async fn store_passkey_use(
+    library: &LibraryStore,
+    row_id: i64,
+    mut passkey: Passkey,
+    result: &AuthenticationResult,
+) -> Result<(), StatusCode> {
+    if passkey.update_credential(result).is_none() {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let updated = serde_json::to_string(&passkey).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    library
+        .update_webauthn_credential(row_id, &updated)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 /// Starts Owner elevation; 403 unless the signed-in user is an Owner with passkeys.
@@ -1038,7 +1159,9 @@ pub async fn begin_step_up(
 
 /// Completes a step-up begun with [`begin_step_up`]: the challenge is
 /// consumed once, must be `user_id`'s, and the assertion must be
-/// user-verified and from one of that user's passkeys.
+/// user-verified and from one of that user's passkeys. The caller's body
+/// was already read into WebAuthn's typed `credential`, so no caller JSON is
+/// decoded here.
 ///
 /// # Errors
 ///
@@ -1052,7 +1175,7 @@ pub async fn finish_step_up(
     user_id: i64,
     kind: &str,
     challenge_id: &str,
-    credential: Value,
+    credential: &PublicKeyCredential,
 ) -> Result<(), StatusCode> {
     let webauthn = origin_webauthn(state, headers).await?;
     let library = state.library_snapshot().await;
@@ -1068,10 +1191,8 @@ pub async fn finish_step_up(
     }
     let auth_state: PasskeyAuthentication =
         serde_json::from_str(&state_json).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let cred: PublicKeyCredential =
-        serde_json::from_value(credential).map_err(|_| StatusCode::BAD_REQUEST)?;
     let result = webauthn
-        .finish_passkey_authentication(&cred, &auth_state)
+        .finish_passkey_authentication(credential, &auth_state)
         .map_err(|_| StatusCode::UNAUTHORIZED)?;
     if !result.user_verified() {
         return Err(StatusCode::UNAUTHORIZED);
@@ -1099,12 +1220,6 @@ pub async fn finish_step_up(
     Ok(())
 }
 
-/// Stable WebAuthn user handle: Bookclerk ASCII in the high 64 bits, `user_id` in the low.
-#[doc(hidden)]
-pub fn uuid_for_user(user_id: i64) -> Uuid {
-    Uuid::from_u64_pair(0x626f_6f6b_636c_6572, user_id as u64)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1113,8 +1228,8 @@ mod tests {
 
     #[test]
     fn user_uuid_is_stable() {
-        assert_eq!(uuid_for_user(1), uuid_for_user(1));
-        assert_ne!(uuid_for_user(1), uuid_for_user(2));
+        assert_eq!(passkey_user_handle(1), passkey_user_handle(1));
+        assert_ne!(passkey_user_handle(1), passkey_user_handle(2));
     }
 
     #[test]
@@ -1154,7 +1269,7 @@ mod tests {
         let mut authenticator = SoftPasskey::new(true);
 
         let (creation, registration) = webauthn
-            .start_passkey_registration(uuid_for_user(7), "owner", "Owner", None)
+            .start_passkey_registration(passkey_user_handle(7), "owner", "Owner", None)
             .expect("registration starts");
         let registration: PasskeyRegistration = serde_json::from_str(
             &serde_json::to_string(&registration).expect("registration state serializes"),

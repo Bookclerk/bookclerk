@@ -1174,13 +1174,13 @@ impl LibraryStore {
                 vec![batch::int(user_id)],
             ),
             guarded(
+                "DELETE FROM oidc_auth_codes WHERE user_id = ?",
+                vec![batch::int(user_id)],
+            ),
+            guarded(
                 "UPDATE oidc_refresh_tokens SET revoked_at = ? \
                  WHERE user_id = ? AND revoked_at IS NULL",
                 vec![batch::text(&now_text), batch::int(user_id)],
-            ),
-            guarded(
-                "DELETE FROM oidc_auth_codes WHERE user_id = ?",
-                vec![batch::int(user_id)],
             ),
             guarded(
                 "DELETE FROM encrypted_secrets WHERE kind = 'totp' AND account_type = 'user' \

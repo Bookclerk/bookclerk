@@ -1,0 +1,16 @@
+{
+  "registry": "ghcr.io/bookclerk/models",
+  "default": "parakeet-tdt-v3",
+  "models": {
+    "parakeet-tdt-v3": {
+      "label": "Parakeet",
+      "summary": "25 European languages with a time for every word; many times faster than real time on four cores.",
+      "model_json": {
+        "bytes": 113033,
+        "sha256": "94c3e4333cd9619dcba841e07b59a87b14d243962d264801d281531e8018daa7"
+      },
+      "download_bytes": 660043306,
+      "memory_bytes": 2415919104
+    }
+  }
+}

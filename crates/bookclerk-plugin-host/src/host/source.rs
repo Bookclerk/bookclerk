@@ -35,13 +35,15 @@ use bookclerk_source::abi::{
     DEFAULT_EXTERNAL_SORT_KEY, DEFAULT_LIST_DEALS_LIMIT,
 };
 use bookclerk_source::{
-    CatalogHit, CatalogSearchOpts, ContentSource, ExpandSeed, FetchOptions, LoginOptions,
-    OAuthProgress, PortalAuthMode, PriceLookup, PricedAnswer, PurchaseHintOpts, ScanOptions,
-    ScanSummary, SignInHttpRequest, SignInHttpResponse, SourceAccount, SourceBrand, SourceFetch,
-    SourcePurchaseHint,
+    CatalogHit, CatalogSearchOpts, ContentSource, ExpandSeed, FetchOptions, FetchedPdf,
+    LoginOptions, OAuthProgress, PortalAuthMode, PriceLookup, PricedAnswer, PurchaseHintOpts,
+    ScanOptions, ScanSummary, SignInHttpRequest, SignInHttpResponse, SourceAccount, SourceBrand,
+    SourceFetch, SourcePurchaseHint,
 };
 use serde_json::Value;
 use tracing::Instrument;
+
+use bookclerk_library::CdmService;
 
 use super::fetch_drain::FetchDrain;
 use super::scan_pass::{run_pass, PassIo};
@@ -52,6 +54,7 @@ use super::sign_in_refresh::{
 use super::store_download::StoreDownload;
 use crate::discover::DiscoveredPlugin;
 use crate::jail::plugin_data_dir;
+use crate::no_follow::{walk, EntryKind, Unreadable, WalkError, WalkLimits};
 use crate::protocol::{
     CatalogDetailParams, FetchTitleParams, ListDealsParams, LoginCompleteParams, LoginParams,
     LoginResult, OriginHeader, RevokeAccountParams, ScanParams, SearchCatalogParams, SignInRequest,
@@ -114,7 +117,9 @@ impl FetchStop {
                 dir_paths(&self.dir).await.ok()
             },
             start: match self.budget {
-                Some(_) => dir_bytes(&self.dir).await,
+                // Too large to measure now is too large at the first poll,
+                // which ends the fetch.
+                Some(_) => dir_bytes(&self.dir).await.unwrap_or(0),
                 None => 0,
             },
         }
@@ -144,9 +149,11 @@ impl FetchStop {
     /// returns, it removes what this fetch added to `dir` (each file or
     /// folder, at any depth, that was not there when the call started), so
     /// a stopped download leaves nothing behind; what an earlier fetch left
-    /// stays, since its acquire may still be reading it. When `dir` could
-    /// not be listed whole as the call started, or the guest's other calls
-    /// run meanwhile ([`Self::shared`]), nothing is removed.
+    /// stays, since its acquire may still be reading it. A file a catalog
+    /// lookup has there at that moment goes too, which can fail that lookup.
+    /// When `dir` could not be listed whole as the call started, or the
+    /// guest's storage calls run meanwhile ([`Self::shared`]), nothing is
+    /// removed.
     async fn race<T, E: From<bookclerk_plugin_sdk::PluginError>>(
         self,
         fetch: impl std::future::Future<Output = std::result::Result<T, E>>,
@@ -171,15 +178,17 @@ impl FetchStop {
     ///
     /// The budget counts growth from `start`, the size `dir` had when the
     /// call started, and leaves out files an earlier fetch left there.
-    /// Calls on one plugin session run one at a time, so what `dir` gains
-    /// is this fetch's own, unless the guest is a storage destination too
-    /// ([`Self::shared`]): then what its other calls add counts as well.
+    /// Fetches run one at a time, so what `dir` gains is this fetch's own,
+    /// but for what a call beside it adds meanwhile, which counts as well: a
+    /// catalog lookup, a sign-in refresh or, when the guest is a storage
+    /// destination too ([`Self::shared`]), a read or write there.
     ///
     /// # Returns
     ///
     /// The error the call ends with: [`bookclerk_plugin_sdk::PluginError::cancelled`]
     /// or, over budget, [`bookclerk_plugin_sdk::PluginError::limit_exceeded`]
-    /// (`unavailable` when the budget cannot be checked).
+    /// (`unavailable` when the budget cannot be checked). A scratch of more
+    /// files than [`SCRATCH_WALK`] is over budget whatever they weigh.
     async fn until_stopped(&self, start: u64) -> bookclerk_plugin_sdk::PluginError {
         loop {
             tokio::time::sleep(FETCH_STOP_POLL).await;
@@ -191,7 +200,24 @@ impl FetchStop {
                 return bookclerk_plugin_sdk::PluginError::cancelled("the acquire was cancelled");
             }
             if let Some(budget) = &self.budget {
-                let used = dir_bytes(&self.dir).await.saturating_sub(start);
+                let used = match dir_bytes(&self.dir).await {
+                    Ok(bytes) => bytes.saturating_sub(start),
+                    Err(WalkError::TooLarge) => {
+                        let most = u64::try_from(SCRATCH_WALK.entries).unwrap_or(u64::MAX);
+                        return bookclerk_plugin_sdk::PluginError::limit_exceeded(
+                            bookclerk_plugin_abi::LimitExceeded::new(
+                                "files in the plugin's scratch folder",
+                                most,
+                                most.saturating_add(1),
+                            ),
+                        );
+                    }
+                    Err(WalkError::Io(err)) => {
+                        return bookclerk_plugin_sdk::PluginError::unavailable(format!(
+                            "the plugin's scratch folder cannot be measured: {err}"
+                        ));
+                    }
+                };
                 if let Err(why) = budget.cover(used).await {
                     return super::fetch_drain::denied(why);
                 }
@@ -289,49 +315,81 @@ struct FetchBaseline {
     start: u64,
 }
 
+/// How much of a guest's scratch the host walks: more than any title
+/// unpacks to, and little enough to walk on every [`FETCH_STOP_POLL`].
+const SCRATCH_WALK: WalkLimits = WalkLimits {
+    entries: 100_000,
+    depth: 64,
+};
+
+/// How much of a guest's scratch the host lists to remove what a stopped
+/// fetch left there: well past [`SCRATCH_WALK`], because a fetch stopped for
+/// having written too much is the one whose files most need to go.
+const CLEANUP_WALK: WalkLimits = WalkLimits {
+    entries: 1_000_000,
+    depth: 128,
+};
+
 /// Every path under `dir`, relative to it, folders included; symbolic
 /// links are listed, not followed.
 ///
 /// # Errors
 ///
-/// Returns the error of any folder that cannot be listed whole.
-async fn dir_paths(dir: &std::path::Path) -> std::io::Result<std::collections::BTreeSet<PathBuf>> {
-    let mut paths = std::collections::BTreeSet::new();
-    let mut stack = vec![PathBuf::new()];
-    while let Some(relative) = stack.pop() {
-        let mut entries = tokio::fs::read_dir(dir.join(&relative)).await?;
-        while let Some(entry) = entries.next_entry().await? {
-            let path = relative.join(entry.file_name());
-            if entry.file_type().await?.is_dir() {
-                stack.push(path.clone());
-            }
-            paths.insert(path);
-        }
-    }
-    Ok(paths)
+/// Returns the error of any folder that cannot be listed whole, and
+/// [`WalkError::TooLarge`] past [`CLEANUP_WALK`].
+async fn dir_paths(
+    dir: &std::path::Path,
+) -> std::result::Result<std::collections::BTreeSet<PathBuf>, WalkError> {
+    walk_scratch(dir, |dir| {
+        let mut paths = std::collections::BTreeSet::new();
+        walk(dir, CLEANUP_WALK, Unreadable::Fails, |path, _| {
+            paths.insert(path.to_path_buf());
+        })?;
+        Ok(paths)
+    })
+    .await
 }
 
 /// Bytes the files under `root` take together; a directory that cannot be
 /// read, or a file that vanishes while it is walked, counts as empty.
-async fn dir_bytes(root: &std::path::Path) -> u64 {
-    let mut total = 0u64;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
-            continue;
-        };
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let Ok(meta) = entry.metadata().await else {
-                continue;
-            };
-            if meta.is_dir() {
-                stack.push(entry.path());
-            } else {
-                total = total.saturating_add(meta.len());
-            }
+///
+/// # Errors
+///
+/// [`WalkError::TooLarge`] when `root` holds more than [`SCRATCH_WALK`]
+/// lets the host look at.
+async fn dir_bytes(root: &std::path::Path) -> std::result::Result<u64, WalkError> {
+    walk_scratch(root, |root| {
+        let mut total = 0u64;
+        let walked = walk(
+            root,
+            SCRATCH_WALK,
+            Unreadable::Skipped,
+            |_, stat| match stat.kind {
+                EntryKind::Folder => {}
+                EntryKind::File | EntryKind::Other => total = total.saturating_add(stat.len),
+            },
+        );
+        match walked {
+            Ok(()) | Err(WalkError::Io(_)) => Ok(total),
+            Err(WalkError::TooLarge) => Err(WalkError::TooLarge),
         }
-    }
-    total
+    })
+    .await
+}
+
+/// Runs `work` on `dir` off the async threads.
+///
+/// # Errors
+///
+/// The work's own error, and [`WalkError::Io`] when it did not finish.
+async fn walk_scratch<T: Send + 'static>(
+    dir: &std::path::Path,
+    work: impl FnOnce(&std::path::Path) -> std::result::Result<T, WalkError> + Send + 'static,
+) -> std::result::Result<T, WalkError> {
+    let dir = dir.to_path_buf();
+    bookclerk_config::task::spawn_blocking(move || work(&dir))
+        .await
+        .unwrap_or_else(|err| Err(WalkError::Io(std::io::Error::other(err))))
 }
 
 /// Longest a guest may spend signing an account out at the store before the
@@ -386,6 +444,9 @@ pub struct ExternalSource {
     contributor_listing: bool,
     /// Declared `CatalogCapabilities.relatedListing` from `describe()`.
     related_listing: bool,
+    /// Declared `CatalogCapabilities.openTitles` from `describe()`, when
+    /// the rest of the declaration allows it ([`open_titles`]).
+    open_titles: bool,
     /// Declared `CatalogCapabilities.feeds` from `describe()`.
     feeds: bool,
     /// Declared `CatalogCapabilities.personalReads` / `personalWrites`.
@@ -401,6 +462,9 @@ pub struct ExternalSource {
     /// Store credentials a library handed with a job, by account
     /// id. When set they are the only credentials this source uses.
     handed: Option<Arc<HandedCredentials>>,
+    /// For handed credentials, the CDM service each account's owner allowed
+    /// ([`Self::with_handed_cdm_services`]).
+    handed_cdm_services: std::collections::BTreeMap<String, String>,
     /// Where credentials the guest refreshed go for handed credentials (the
     /// owner, over the job's fence); unset, they are dropped with a warning.
     refresh_sink: Option<Arc<dyn RefreshedCredentialSink>>,
@@ -415,6 +479,29 @@ pub struct ExternalSource {
     fetching: Arc<tokio::sync::Mutex<()>>,
     /// When each account's sign-in is next due a refresh.
     sign_ins: Arc<SignIns>,
+}
+
+/// Whether the store's titles are open: `catalog.openTitles`, honoured only
+/// for a store with no sign-in (`portalAuthMode = none`) that answers
+/// `catalogDetail` by product id, as the ABI asks. A declaration without
+/// those is logged and ignored, so a store with accounts never has titles
+/// taken without one.
+fn open_titles(
+    plugin: &str,
+    auth_mode: PortalAuthMode,
+    catalog: &bookclerk_plugin_sdk::CatalogCapabilities,
+) -> bool {
+    if !catalog.open_titles {
+        return false;
+    }
+    let honoured = auth_mode == PortalAuthMode::None && catalog.detail_by_product_id;
+    if !honoured {
+        tracing::warn!(
+            plugin,
+            "ignoring catalog.openTitles: it needs portalAuthMode `none` and detailByProductId"
+        );
+    }
+    honoured
 }
 
 /// Receives the credentials a guest refreshed while it used credentials an
@@ -440,6 +527,14 @@ pub trait RefreshedCredentialSink: Send + Sync {
     /// runner tells the owner so it asks that branch to refresh. The
     /// default ignores it.
     fn kept_elsewhere_refused(&self, account_id: &str) {
+        let _ = account_id;
+    }
+
+    /// The guest needed an outside service that hands out Widevine device
+    /// files, which `account_id`'s owner has not allowed: the job fails, and
+    /// its runner tells the owner's library so it asks them. The default
+    /// ignores it.
+    fn cdm_service_refused(&self, account_id: &str) {
         let _ = account_id;
     }
 }
@@ -616,6 +711,80 @@ async fn ask_keeper_to_refresh(
     bookclerk_source::SourceError::Auth(format!(
         "the sign-in for account `{account_id}` has expired and is kept by a branch, \
          which could not be asked to refresh it"
+    ))
+}
+
+/// The CDM service a fetch for `account_id` may use, as the guest is told
+/// (`FetchOptions.widevineCdmProvider`).
+///
+/// # Arguments
+///
+/// * `handed` - For credentials handed with a job, the service each
+///   account's owner allowed; `None` for this install's own accounts.
+/// * `scope` - The library that holds the account.
+/// * `account_id` - The account.
+/// * `setting` - This install's `output.widevine_cdm_provider`.
+///
+/// # Returns
+///
+/// `off` when this install turned the service off, `None` when the
+/// account's owner has not allowed it.
+///
+/// # Errors
+///
+/// Returns the read error.
+async fn allowed_cdm_service(
+    handed: Option<&std::collections::BTreeMap<String, String>>,
+    scope: &SourceScope,
+    account_id: &str,
+    setting: Option<&str>,
+) -> bookclerk_source::Result<Option<String>> {
+    let Some(service) = CdmService::from_setting(setting) else {
+        return Ok(Some("off".into()));
+    };
+    if let Some(handed) = handed {
+        return Ok(handed.get(account_id).cloned());
+    }
+    let allowed = scope
+        .store()
+        .cdm_service_allowed(scope.plugin_key(), account_id, &service)
+        .await?;
+    Ok(allowed.then(|| service.as_wire().to_owned()))
+}
+
+/// Puts the question whether the CDM service may be used to `account_id`'s
+/// owner, after a guest of `plugin` needed it. A failed write is logged:
+/// the next download that needs the service asks again.
+async fn ask_cdm_consent(
+    plugin: &str,
+    scope: &SourceScope,
+    account_id: &str,
+    setting: Option<&str>,
+) {
+    let Some(service) = CdmService::from_setting(setting) else {
+        return;
+    };
+    if let Err(err) = scope
+        .store()
+        .ask_cdm_consent(scope.plugin_key(), account_id, &service)
+        .await
+    {
+        tracing::warn!(
+            plugin,
+            account_id,
+            error = %err,
+            "could not ask the account's owner about the Widevine device service"
+        );
+    }
+}
+
+/// The error a fetch fails with when `account_id`'s owner has not allowed
+/// the CDM service it needs.
+fn cdm_service_error(account_id: &str) -> bookclerk_source::SourceError {
+    bookclerk_source::SourceError::api(format!(
+        "this title needs a Widevine device file, and the owner of account `{account_id}` has \
+         not allowed getting one from an outside service; they can allow it on the Accounts \
+         page, and the title can then be downloaded again"
     ))
 }
 
@@ -952,6 +1121,7 @@ impl ExternalSource {
         let series_listing = describe.catalog.series_listing;
         let contributor_listing = describe.catalog.contributor_listing;
         let related_listing = describe.catalog.related_listing;
+        let open_titles = open_titles(&plugin.manifest.id, auth_mode, &describe.catalog);
         let feeds = describe.catalog.feeds;
         let personal_state = bookclerk_source::PersonalStateSupport {
             reads: describe.catalog.personal_reads.clone(),
@@ -989,6 +1159,7 @@ impl ExternalSource {
             series_listing,
             contributor_listing,
             related_listing,
+            open_titles,
             feeds,
             personal_state,
             acquire_pace,
@@ -996,6 +1167,7 @@ impl ExternalSource {
             source_config,
             plugin_instance_id: None,
             handed: None,
+            handed_cdm_services: std::collections::BTreeMap::new(),
             refresh_sink: None,
             single_keeper: plugin.manifest.credential_sharing() == CredentialSharing::SingleKeeper,
             serves_storage: plugin.manifest.has_entrypoint(crate::Entrypoint::Storage),
@@ -1085,6 +1257,19 @@ impl ExternalSource {
             })
             .collect();
         self.handed = Some(Arc::new(HandedCredentials(map)));
+        self
+    }
+
+    /// Lets a handed account's fetches use the CDM service its owner
+    /// allowed: `services` maps an account id to the service's wire
+    /// spelling, as the owner's library sent it with the job. An account
+    /// that is missing uses none.
+    #[must_use]
+    pub fn with_handed_cdm_services(
+        mut self,
+        services: std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        self.handed_cdm_services = services;
         self
     }
 
@@ -1191,10 +1376,15 @@ impl ExternalSource {
             cursor: cursor.to_string(),
             sync_token: sync_token.to_string(),
         };
-        self.session
+        let mut page = self
+            .session
             .storefront(move |src| async move { src.scan(params).await })
             .await
-            .map_err(crate::rpc_session::host_err_to_abi)
+            .map_err(crate::rpc_session::host_err_to_abi)?;
+        for book in &mut page.books {
+            self.keep_declared_ids(&mut book.identifiers);
+        }
+        Ok(page)
     }
 
     /// Records the plugin instance id used as this source's registry address.
@@ -1266,6 +1456,25 @@ impl ExternalSource {
     {
         self.session
             .storefront(call)
+            .await
+            .map_err(|e| bookclerk_source::SourceError::api(e.to_string()))
+    }
+
+    /// Runs one search or title lookup beside the session's queue
+    /// ([`PluginSession::storefront_lookup`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns when the factory or the guest method fails.
+    async fn cs_lookup<T, F, Fut>(&self, call: F) -> bookclerk_source::Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(Box<dyn bookclerk_plugin_sdk::ContentSource>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = std::result::Result<T, bookclerk_plugin_sdk::PluginError>>
+            + 'static,
+    {
+        self.session
+            .storefront_lookup(crate::rpc_session::LookupKind::Titles, call)
             .await
             .map_err(|e| bookclerk_source::SourceError::api(e.to_string()))
     }
@@ -1599,6 +1808,10 @@ impl ContentSource for ExternalSource {
         self.related_listing
     }
 
+    fn offers_open_titles(&self) -> bool {
+        self.open_titles
+    }
+
     async fn list_entity(
         &self,
         query: &bookclerk_source::EntityQuery,
@@ -1651,8 +1864,7 @@ impl ContentSource for ExternalSource {
             hits: listing
                 .hits
                 .into_iter()
-                .filter(|hit| self.declared_hit(hit))
-                .map(catalog_hit_from_abi)
+                .filter_map(|hit| self.admitted_hit(hit))
                 .collect(),
             next_page: listing.next_page.filter(|n| *n != 0),
             total: listing.total,
@@ -1716,12 +1928,13 @@ impl ContentSource for ExternalSource {
             entries: page
                 .entries
                 .into_iter()
-                .filter(|entry| self.declared_hit(&entry.hit))
-                .map(|entry| bookclerk_source::FeedHit {
-                    rank: entry.rank,
-                    previous_rank: entry.previous_rank,
-                    weeks_on_list: entry.weeks_on_list,
-                    hit: catalog_hit_from_abi(entry.hit),
+                .filter_map(|entry| {
+                    Some(bookclerk_source::FeedHit {
+                        rank: entry.rank,
+                        previous_rank: entry.previous_rank,
+                        weeks_on_list: entry.weeks_on_list,
+                        hit: self.admitted_hit(entry.hit)?,
+                    })
                 })
                 .collect(),
             next_cursor: page.next_cursor.filter(|cursor| !cursor.is_empty()),
@@ -1860,6 +2073,10 @@ impl ContentSource for ExternalSource {
         };
         bookclerk_plugin_abi::validate_wanted_titles(&result, cursor)
             .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
+        for title in &mut result.titles {
+            self.keep_declared_ids(&mut title.identifiers);
+            self.keep_declared_ids(&mut title.other_identifiers);
+        }
         if let Some(refreshed) = result.refreshed_credentials.take() {
             if !sent_credentials.is_empty() && !refreshed.is_empty() {
                 self.keep_refreshed(Some(scope), account_id, &sent_credentials, refreshed)
@@ -2213,13 +2430,22 @@ impl ContentSource for ExternalSource {
         );
         let drain = FetchDrain::new(opts);
         let media = self.session.describe_snapshot().media.clone();
+        let cdm_setting = opts.download.widevine_cdm_provider.as_deref();
+        let mut fetch = bookclerk_plugin_abi::FetchOptions::from(&opts.download);
+        fetch.widevine_cdm_provider = allowed_cdm_service(
+            self.handed.as_ref().map(|_| &self.handed_cdm_services),
+            scope,
+            account_id,
+            cdm_setting,
+        )
+        .await?;
         let mut params = FetchTitleParams {
             plugin_data_dir: self.plugin_data_dir.display().to_string(),
             account_id: account_id.to_string(),
             title_id: title_id.to_string(),
             credentials,
             source_config: ExtensibleConfig::json(&self.source_config),
-            fetch: (&opts.download).into(),
+            fetch,
             refresh_kept_elsewhere: self.refresh_kept_elsewhere(scope, account_id).await?,
             resume: Vec::new(),
         };
@@ -2326,7 +2552,21 @@ impl ContentSource for ExternalSource {
             Err(crate::PluginError::RefreshKeptElsewhere(_)) => {
                 return Err(self.ask_keeper_to_refresh(scope, account_id).await);
             }
-            Err(err) => return Err(bookclerk_source::SourceError::api(err.to_string())),
+            Err(err) => {
+                let message = err.to_string();
+                if crate::rpc_session::host_err_to_abi(err).is_cdm_service_not_allowed() {
+                    match (&self.handed, self.refresh_sink.as_deref()) {
+                        (None, _) => {
+                            ask_cdm_consent(self.id(), scope, account_id, cdm_setting).await;
+                        }
+                        // The owner is asked by the library the job came from.
+                        (Some(_), Some(sink)) => sink.cdm_service_refused(account_id),
+                        (Some(_), None) => {}
+                    }
+                    return Err(cdm_service_error(account_id));
+                }
+                return Err(bookclerk_source::SourceError::api(message));
+            }
         };
         match fetched.outcome {
             Ok(fetch) => Ok(fetch),
@@ -2400,13 +2640,12 @@ impl ContentSource for ExternalSource {
     ) -> bookclerk_source::Result<Vec<CatalogHit>> {
         let params = SearchCatalogParams::from(opts);
         match self
-            .cs_call(move |src| async move { src.search_catalog(params).await })
+            .cs_lookup(move |src| async move { src.search_catalog(params).await })
             .await
         {
             Ok(hits) => Ok(hits
                 .into_iter()
-                .filter(|hit| self.declared_hit(hit))
-                .map(catalog_hit_from_abi)
+                .filter_map(|hit| self.admitted_hit(hit))
                 .collect()),
             Err(err) => {
                 tracing::warn!(
@@ -2457,8 +2696,7 @@ impl ContentSource for ExternalSource {
         {
             Ok(hits) => Ok(hits
                 .into_iter()
-                .filter(|hit| self.declared_hit(hit))
-                .map(catalog_hit_from_abi)
+                .filter_map(|hit| self.admitted_hit(hit))
                 .collect()),
             Err(err) => {
                 tracing::debug!(
@@ -2486,8 +2724,7 @@ impl ContentSource for ExternalSource {
         match call {
             Ok(hits) => Ok(hits
                 .into_iter()
-                .filter(|hit| self.declared_hit(hit))
-                .map(catalog_hit_from_abi)
+                .filter_map(|hit| self.admitted_hit(hit))
                 .collect()),
             Err(crate::PluginError::RateLimited { retry_after, .. }) => {
                 Err(bookclerk_source::SourceError::RateLimited(retry_after))
@@ -2506,7 +2743,10 @@ impl ContentSource for ExternalSource {
         let params = bookclerk_plugin_sdk::PurchaseHintParams::from(opts);
         match self
             .session
-            .storefront(move |src| async move { src.purchase_hint(params).await })
+            .storefront_lookup(
+                crate::rpc_session::LookupKind::Prices,
+                move |src| async move { src.purchase_hint(params).await },
+            )
             .await
         {
             Ok(hint) => Ok(hint.map(purchase_hint_from_abi)),
@@ -2564,12 +2804,18 @@ impl ContentSource for ExternalSource {
         };
         match self
             .session
-            .storefront(move |src| async move { src.purchase_hints_results(params).await })
+            .storefront_lookup(
+                crate::rpc_session::LookupKind::Prices,
+                move |src| async move { src.purchase_hints_results(params).await },
+            )
             .await
         {
             Ok(results) => {
                 // A guest that answered short left the rest unpriced.
-                for (at, result) in sent.into_iter().zip(results) {
+                for (at, mut result) in sent.into_iter().zip(results) {
+                    for priced in &mut result.records {
+                        self.keep_declared_ids(&mut priced.record.identifiers);
+                    }
                     if let Some(slot) = out.get_mut(at) {
                         *slot = PricedAnswer::from(result).decode_html_entities();
                     }
@@ -2600,8 +2846,7 @@ impl ContentSource for ExternalSource {
         {
             Ok(hits) => Ok(hits
                 .into_iter()
-                .filter(|hit| self.declared_hit(hit))
-                .map(catalog_hit_from_abi)
+                .filter_map(|hit| self.admitted_hit(hit))
                 .collect()),
             Err(err) => {
                 tracing::debug!(
@@ -2616,15 +2861,25 @@ impl ContentSource for ExternalSource {
 }
 
 impl ExternalSource {
-    /// Whether a guest catalog hit's kinds are inside this storefront's
-    /// declared media; a hit outside it is logged and dropped.
-    fn declared_hit(&self, hit: &bookclerk_plugin_sdk::CatalogHit) -> bool {
-        super::declared_media::declared(
+    /// A guest's catalog hit as the host takes it: `None` (logged) for one
+    /// whose kinds are outside this storefront's declared media, and without
+    /// the source ids whose label the plugin did not declare.
+    fn admitted_hit(&self, mut hit: bookclerk_plugin_sdk::CatalogHit) -> Option<CatalogHit> {
+        if !super::declared_media::declared(
             self.id(),
             &self.session.describe_snapshot().media,
             "catalog hit",
             (hit.work_kind, hit.expression_kind, hit.media_kind),
-        )
+        ) {
+            return None;
+        }
+        self.keep_declared_ids(&mut hit.identifiers);
+        Some(catalog_hit_from_abi(hit))
+    }
+
+    /// Drops the source ids whose label this storefront did not declare.
+    fn keep_declared_ids(&self, ids: &mut Vec<bookclerk_plugin_sdk::Identifier>) {
+        super::declared_media::keep_declared_ids(self.id(), self.session.source_ids(), ids);
     }
 
     /// Calls the guest's `catalogDetail`. A failed call is an error, not
@@ -2641,12 +2896,10 @@ impl ExternalSource {
         params: CatalogDetailParams,
     ) -> bookclerk_source::Result<Option<CatalogHit>> {
         match self
-            .cs_call(move |src| async move { src.catalog_detail(params).await })
+            .cs_lookup(move |src| async move { src.catalog_detail(params).await })
             .await
         {
-            Ok(hit) => Ok(hit
-                .filter(|hit| self.declared_hit(hit))
-                .map(catalog_hit_from_abi)),
+            Ok(hit) => Ok(hit.and_then(|hit| self.admitted_hit(hit))),
             Err(err) => Err(bookclerk_source::SourceError::api(err.to_string())),
         }
     }
@@ -3345,10 +3598,10 @@ async fn drain_reply(
         .drain(&mut plain.files, resume)
         .instrument(download.span())
         .await;
-    let paths = match drained {
+    let (paths, failed_pdf) = match drained {
         Ok(drained) => {
             download.finish(drained.received, drained.format);
-            Ok(drained.paths)
+            Ok((drained.paths, drained.pdf_failure.map(fetched_pdf_of)))
         }
         Err(err) => {
             download.fail(&err);
@@ -3384,17 +3637,33 @@ async fn drain_reply(
                 parts_before: pending.parts_before,
             })
             .collect();
-    let mut fetch = SourceFetch::from_drained(plain, |file| path_of(&file.key))
+    let pdf_key = plain
+        .files
+        .iter()
+        .find(|file| file.role == bookclerk_plugin_abi::FetchedFileRole::CompanionPdf)
+        .filter(|_| failed_pdf.is_none())
+        .map(|file| file.key.clone());
+    if plain.pdf_url.is_some() {
+        // The host fetches nothing on a guest's word: it holds no network
+        // grant to hold the address against.
+        tracing::warn!(
+            "a plugin sent the retired `pdfUrl`; it is ignored, the PDF must be a `companionPdf` file"
+        );
+    }
+    let mut fetch = SourceFetch::from_drained(plain, |file| path_of(&file.key), failed_pdf)
         .map_err(|err| DrainError::Source(bookclerk_source::SourceError::api(err.to_string())))?;
     if !archives.is_empty() {
         // Archives are expanded only by the confined media worker; with no
         // worker, the fetch fails rather than parse the store's bytes here.
+        let had_pdf = pdf_key.is_some();
+        let pdf_key = std::sync::Mutex::new(pdf_key);
+        let pdf = &pdf_key;
         super::fetch_archive::expand_archives(
             &mut fetch,
             archives,
-            |bytes| async move {
+            |bytes, spent| async move {
                 drain
-                    .room_beside(bytes)
+                    .room_before_pdf(bytes, spent, pdf)
                     .await
                     .map_err(|err| err.to_string())
             },
@@ -3406,9 +3675,46 @@ async fn drain_reply(
             |path| async move { bookclerk_media::pool().is_without_audio(&path).await },
         )
         .await
-        .map_err(|err| DrainError::Source(bookclerk_source::SourceError::api(err)))?;
+        .map_err(|err| DrainError::Source(expansion_failure(err, fetch.companion_pdf.as_ref())))?;
+        let kept = pdf_key
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if had_pdf && kept.is_none() {
+            fetch.companion_pdf = Some(FetchedPdf::Failed(
+                "it was dropped to make room for the audio".into(),
+            ));
+        }
     }
     Ok(fetch)
+}
+
+/// What a fetch whose archive could not be expanded fails with: `reason`,
+/// unless the store refused the companion PDF `pdf` for asking too often.
+/// The fetch that would carry that to the acquire is gone, so the failure
+/// itself says to slow down.
+fn expansion_failure(reason: String, pdf: Option<&FetchedPdf>) -> bookclerk_source::SourceError {
+    match pdf {
+        Some(FetchedPdf::RateLimited(wait)) => {
+            tracing::warn!(
+                reason,
+                "an archive could not be expanded, and the store asked to slow down"
+            );
+            bookclerk_source::SourceError::RateLimited(*wait)
+        }
+        Some(FetchedPdf::File(_) | FetchedPdf::Failed(_)) | None => {
+            bookclerk_source::SourceError::api(reason)
+        }
+    }
+}
+
+/// What a companion PDF whose drain failed with `err` is to the acquire: a
+/// store's "slow down" keeps its wait, everything else its message.
+fn fetched_pdf_of(err: bookclerk_plugin_abi::PluginError) -> FetchedPdf {
+    if err.code == bookclerk_plugin_abi::PluginErrorCode::RateLimited {
+        FetchedPdf::RateLimited(err.retry_after())
+    } else {
+        FetchedPdf::Failed(err.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -3416,11 +3722,33 @@ async fn drain_reply(
 mod sign_in_tests;
 
 #[cfg(test)]
+#[path = "source_lookup_tests.rs"]
+mod lookup_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use bookclerk_library::configure_master_key;
     use std::sync::OnceLock;
     use tempfile::TempDir;
+
+    /// Only a store with no sign-in that looks a title up by product id may
+    /// give its titles away.
+    #[test]
+    fn open_titles_need_a_store_with_no_sign_in() {
+        let declared = |open_titles, detail_by_product_id| {
+            let catalog = bookclerk_plugin_sdk::CatalogCapabilities {
+                open_titles,
+                detail_by_product_id,
+                ..Default::default()
+            };
+            move |mode| super::open_titles("free", mode, &catalog)
+        };
+        assert!(declared(true, true)(PortalAuthMode::None));
+        assert!(!declared(true, true)(PortalAuthMode::Password));
+        assert!(!declared(true, false)(PortalAuthMode::None));
+        assert!(!declared(false, true)(PortalAuthMode::None));
+    }
 
     fn shared_test_master_key() {
         static SHARED: OnceLock<TempDir> = OnceLock::new();
@@ -3430,6 +3758,22 @@ mod tests {
             dir
         });
         configure_master_key(dir.path()).unwrap();
+    }
+
+    /// A store's "slow down" at the PDF outlives the fetch an unreadable
+    /// archive ends; any other PDF failure does not replace the reason.
+    #[test]
+    fn an_expansion_failure_keeps_the_pdfs_slow_down() {
+        use bookclerk_source::SourceError;
+        let wait = Some(std::time::Duration::from_secs(60));
+        let failure = |pdf: Option<FetchedPdf>| expansion_failure("bad zip".into(), pdf.as_ref());
+        assert!(matches!(
+            failure(Some(FetchedPdf::RateLimited(wait))),
+            SourceError::RateLimited(got) if got == wait
+        ));
+        for pdf in [None, Some(FetchedPdf::Failed("gone".into()))] {
+            assert!(failure(pdf).to_string().contains("bad zip"));
+        }
     }
 
     /// A scanned audiobook of account `a1`.
@@ -3533,6 +3877,15 @@ mod tests {
         key: &str,
         body: bookclerk_plugin_abi::FetchBody,
     ) -> std::result::Result<SourceFetch, DrainError> {
+        drained_with(key, body, |_| {}).await
+    }
+
+    /// As [`drained_part`], with `more` added to the reply.
+    async fn drained_with(
+        key: &str,
+        body: bookclerk_plugin_abi::FetchBody,
+        more: impl FnOnce(&mut bookclerk_plugin_abi::PlainFetch),
+    ) -> std::result::Result<SourceFetch, DrainError> {
         let cache = tempfile::tempdir().unwrap();
         let drain = FetchDrain::new(&bookclerk_source::FetchOptions {
             download: bookclerk_source::DownloadOptions::default(),
@@ -3543,7 +3896,7 @@ mod tests {
             resume_dir: None,
         });
         drain.prepare().unwrap();
-        let plain = bookclerk_plugin_abi::PlainFetch {
+        let mut plain = bookclerk_plugin_abi::PlainFetch {
             media_kind: bookclerk_plugin_abi::MediaKind::Audio,
             files: vec![bookclerk_plugin_abi::FetchedStream {
                 key: key.into(),
@@ -3553,6 +3906,7 @@ mod tests {
             }],
             ..Default::default()
         };
+        more(&mut plain);
         let media = bookclerk_plugin_abi::MediaSupport {
             work_kinds: vec![bookclerk_plugin_abi::WorkKind::Book],
             lists: vec![bookclerk_plugin_abi::MediaKind::Audio],
@@ -3570,6 +3924,63 @@ mod tests {
         assert!(matches!(
             drained_part("../part", body()).await,
             Err(DrainError::Source(_))
+        ));
+    }
+
+    /// A plugin that names an address does not get the host to fetch it:
+    /// the host's network reaches what the plugin's grant may not.
+    #[tokio::test]
+    async fn an_address_a_plugin_names_is_never_requested() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let body = bookclerk_plugin_abi::FetchBody::bytes(b"ID3 audio".to_vec());
+        let Ok(fetch) = drained_with("part-0001", body, |plain| {
+            plain.pdf_url = Some(format!("http://{address}/admin"));
+        })
+        .await
+        else {
+            panic!("the audio is whole");
+        };
+        assert_eq!(fetch.companion_pdf, None);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    /// A PDF the plugin could not get leaves the audio and says why; a
+    /// store's "slow down" keeps its wait.
+    #[tokio::test]
+    async fn a_failed_companion_pdf_is_told_apart() {
+        use bookclerk_plugin_abi::PluginError;
+
+        let wait = std::time::Duration::from_secs(9);
+        let fetched = |err: PluginError| async move {
+            let body = bookclerk_plugin_abi::FetchBody::bytes(b"ID3 audio".to_vec());
+            let done = drained_with("part-0001", body, |plain| {
+                plain.files.push(bookclerk_plugin_abi::FetchedStream {
+                    key: "companion-pdf".into(),
+                    role: bookclerk_plugin_abi::FetchedFileRole::CompanionPdf,
+                    body: bookclerk_plugin_abi::FetchBody::reader(Box::pin(GuestFailure(Some(
+                        err,
+                    )))),
+                    ..Default::default()
+                });
+            })
+            .await;
+            match done {
+                Ok(fetch) => fetch.companion_pdf,
+                Err(_) => panic!("the audio is whole"),
+            }
+        };
+        assert_eq!(
+            fetched(PluginError::rate_limited("slow down", Some(wait))).await,
+            Some(FetchedPdf::RateLimited(Some(wait)))
+        );
+        assert!(matches!(
+            fetched(PluginError::unavailable("HTTP 403")).await,
+            Some(FetchedPdf::Failed(why)) if why.contains("HTTP 403")
         ));
     }
 
@@ -3859,6 +4270,64 @@ mod tests {
         assert_eq!(wanted[0].account_id, "a1");
     }
 
+    /// A fetch is told a CDM service only once the account's owner allowed
+    /// that one; needing it before asks them.
+    #[tokio::test]
+    async fn a_fetch_names_a_cdm_service_only_with_its_owners_permission() {
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let scope = store.scope("path:file:///plugins/echo", "echo");
+        scope.upsert_account("a1", "us", None, true).await.unwrap();
+        let owner = store
+            .upsert_portal_identity("test", "owner", None)
+            .await
+            .unwrap();
+        store
+            .link_account(owner.id, scope.plugin_key(), "a1", "echo")
+            .await
+            .unwrap();
+        let told = |setting: Option<&'static str>| {
+            let scope = scope.clone();
+            async move {
+                allowed_cdm_service(None, &scope, "a1", setting)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(told(None).await, None);
+        assert_eq!(told(Some("off")).await.as_deref(), Some("off"));
+
+        // Turned off, nobody is asked.
+        ask_cdm_consent("echo", &scope, "a1", Some("off")).await;
+        let asked = store.cdm_consent(scope.plugin_key(), "a1").await.unwrap();
+        assert!(asked.is_none());
+        ask_cdm_consent("echo", &scope, "a1", None).await;
+        assert_eq!(told(None).await, None);
+        let asked = store.cdm_consent(scope.plugin_key(), "a1").await.unwrap();
+        let question = asked.expect("asked").question;
+        assert!(store
+            .answer_cdm_consent(owner.id, scope.plugin_key(), "a1", &question, true)
+            .await
+            .unwrap());
+        assert_eq!(told(None).await.as_deref(), Some("default"));
+        assert_eq!(told(Some("https://cdm.example/")).await, None);
+        assert!(cdm_service_error("a1").to_string().contains("Accounts"));
+
+        // Handed accounts follow the library that handed them, not this one.
+        let handed = std::collections::BTreeMap::from([("b1".to_string(), "default".to_string())]);
+        for (account, setting, want) in [
+            ("a1", None, None),
+            ("b1", None, Some("default")),
+            ("b1", Some("off"), Some("off")),
+        ] {
+            let got = allowed_cdm_service(Some(&handed), &scope, account, setting)
+                .await
+                .unwrap();
+            assert_eq!(got.as_deref(), want, "setting {setting:?}");
+        }
+    }
+
     #[tokio::test]
     async fn scan_accounts_only_from_this_scope() {
         let _guard = crate::PROCESS_DEK_TEST_LOCK.lock().await;
@@ -3947,6 +4416,36 @@ mod tests {
         let listed: Vec<&str> = rows.iter().map(|b| b.product_id.as_str()).collect();
         assert_eq!(listed, ["p2", "p3"]);
         assert_eq!(removed, ids(&["p1"]));
+    }
+
+    /// The scratch's size and listing leave out what a link in it points at,
+    /// and a tree past the walk's limits is an error rather than a size.
+    #[tokio::test]
+    async fn the_scratch_is_measured_without_leaving_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("own.bin"), [0u8; 10]).unwrap();
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            std::fs::write(outside.path().join("big.bin"), [0u8; 4096]).unwrap();
+            std::os::unix::fs::symlink(outside.path(), dir.path().join("out")).unwrap();
+            assert!(dir_bytes(dir.path()).await.unwrap() < 4096);
+            let paths = dir_paths(dir.path()).await.unwrap();
+            assert_eq!(paths.len(), 2, "{paths:?}");
+            std::fs::remove_file(dir.path().join("out")).unwrap();
+        }
+        assert_eq!(dir_bytes(dir.path()).await.unwrap(), 10);
+        let missing = dir.path().join("missing");
+        assert_eq!(dir_bytes(&missing).await.unwrap(), 0);
+        assert!(dir_paths(&missing).await.is_err());
+
+        let deep = (0..=SCRATCH_WALK.depth).fold(dir.path().to_path_buf(), |at, _| at.join("d"));
+        std::fs::create_dir_all(deep).unwrap();
+        let err = dir_bytes(dir.path()).await.unwrap_err();
+        assert!(matches!(err, WalkError::TooLarge), "{err}");
+        // What is too much to measure is still listed, so it is removed.
+        let paths = dir_paths(dir.path()).await.unwrap();
+        assert_eq!(paths.len(), SCRATCH_WALK.depth + 2);
     }
 
     /// A guest fetch stops once the acquire is cancelled, and once the

@@ -114,14 +114,27 @@ async fn member_with_card(store: &LibraryStore, name: &str) -> (i64, String) {
         .await
         .unwrap()
         .id;
+    let token: String = std::iter::repeat_n(name.chars().next().unwrap(), 43).collect();
+    give_card(store, user, &token).await;
+    (user, token)
+}
+
+/// One more library card for `user`; answers its token.
+async fn another_card(store: &LibraryStore, user: i64) -> String {
+    let token = format!("{:0<43}", uuid::Uuid::new_v4().simple().to_string());
+    give_card(store, user, &token).await;
+    token
+}
+
+/// Stores `token` as a library card of `user`.
+async fn give_card(store: &LibraryStore, user: i64, token: &str) {
     let identity = store
         .ensure_local_portal_identity(user, None)
         .await
         .unwrap();
-    let token: String = std::iter::repeat_n(name.chars().next().unwrap(), 43).collect();
     store
         .insert_clerk_session(
-            &hash_token(&token),
+            &hash_token(token),
             identity.id,
             chrono::Utc::now() + chrono::Duration::days(1),
             "laptop",
@@ -129,7 +142,6 @@ async fn member_with_card(store: &LibraryStore, name: &str) -> (i64, String) {
         )
         .await
         .unwrap();
-    (user, token)
 }
 
 /// Connects `account` for `user` and records an acquired book `asin` on it.
@@ -455,6 +467,52 @@ async fn a_full_house_is_refused_with_retry_after() {
         open(addr, &headers).await.is_ok(),
         "admitted once a place frees"
     );
+}
+
+/// One card, and one person's cards together, hold only their share of the
+/// places, and a closed socket gives its place back.
+#[tokio::test]
+async fn one_patron_cannot_take_every_place() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let (_state, store, addr) = served(&files).await;
+    let (riley, first) = member_with_card(&store, "riley").await;
+    let (_, others) = member_with_card(&store, "sam").await;
+    let connect = |token: &str| {
+        let header = card(token);
+        async move {
+            let headers = [
+                ("authorization", header.as_str()),
+                ("sec-websocket-protocol", CLERK_SUBPROTOCOL),
+            ];
+            open(addr, &headers).await
+        }
+    };
+    let mut sockets = Vec::new();
+    for _ in 0..super::MAX_SOCKETS_PER_CARD {
+        sockets.push(connect(&first).await.expect("within the card's share"));
+    }
+    assert_eq!(connect(&first).await.err(), Some(429));
+    while sockets.len() < super::MAX_SOCKETS_PER_PERSON {
+        let token = another_card(&store, riley).await;
+        for _ in 0..super::MAX_SOCKETS_PER_CARD {
+            sockets.push(connect(&token).await.expect("within the person's share"));
+        }
+    }
+    let spare = another_card(&store, riley).await;
+    assert_eq!(connect(&spare).await.err(), Some(429));
+    let _sam = connect(&others)
+        .await
+        .expect("another patron still gets in");
+
+    sockets.clear();
+    for _ in 0..100 {
+        if connect(&spare).await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("closed sockets gave no place back");
 }
 
 #[test]

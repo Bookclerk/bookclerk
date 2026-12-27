@@ -205,7 +205,7 @@ credentials = "shareable"   # or "single_keeper" (the default)
 
 - `shareable`: the store's token is not refreshed or rotated, or several
   copies may refresh it on their own. Libro.fm, Chirp and GraphicAudio
-  declare it.
+  declare it, and so does LibriVox, which has no sign-in.
 - `single_keeper` (the default, also when the key is left out): one place
   keeps and refreshes the sign-in, so a copy refreshing on its own would
   break it. Audible is a single keeper. A branch keeps such an account for
@@ -244,6 +244,34 @@ fetches = ["audio"]           # what fetchTitle can deliver
 
 `describe()` returns the same declaration, and the host refuses records
 outside it. See [Declaring media](abi.md#declaring-media) for the rules.
+
+### `[source_ids]` (a source's own ids)
+
+Books carry ids that only one source gives out, such as a LibriVox
+number. A storefront, metadata provider or `metadataFiles` plugin may
+report them as `sourceEdition` and `sourceWork`
+[identifiers](abi.md#source-ids) once it declares their labels here. The
+table is optional.
+
+```toml
+[source_ids]
+editions = ["librivox"]    # labels whose ids name an edition
+works = ["goodreads"]      # labels whose ids name a work
+```
+
+- A label is 1 to 64 lower-case letters, digits, `-` or `_`, and a list
+  holds at most 32 of them. Use the label other plugins already use for
+  the same source: two plugins that say `librivox:47` name one recording.
+- One label may stand in both lists when the source numbers works and
+  editions apart.
+- `isbn`, `asin`, `oclc`, `lccn`, `olid`, `openlibrary`, `hardcover` and
+  `catalog` are reserved. Those with a scheme of their own go in that
+  scheme.
+- Declare only ids of a public catalogue, the same for everyone. Never
+  declare an order, licence or account id.
+
+The host drops and logs a source id whose label is not declared for its
+level.
 
 ### `[acquire]` (download pace)
 
@@ -386,8 +414,8 @@ required = true
 - `formats`: the bodies the service shows, from `text`, `markdown` and
   `html`. Must include `text`. Defaults to `["text"]`.
 - `deliverability_check`: whether the plugin answers
-  `checkDeliverability`, which puts a **Check deliverability** button on
-  the instance's settings page. Defaults to false.
+  `checkDeliverability`, which puts **Does the mail arrive** on the
+  instance's page in Settings. Defaults to false.
 - `[[notifier.address_fields]]`: the fields of a personal address, at most
   16, required exactly when `destinations` names `personal`. `key` is
   `[a-z][a-z0-9_]{0,63}` and unique; `label` is shown to the patron;
@@ -400,8 +428,9 @@ See [Notifiers](abi.md#notifiers) for the methods and limits.
 ### `[[notifications.types]]` (notifications a plugin raises)
 
 Any plugin may declare the notification types it raises through
-`env.NOTIFY`. Declaring one grants the `NOTIFY` binding, so no other
-binding may be named `NOTIFY`.
+`env.NOTIFY`. Each type adds a `notify:<id>` token to the consent request,
+and the plugin may raise only the types approved. No other binding may be
+named `NOTIFY`.
 
 ```toml
 [[notifications.types]]
@@ -502,6 +531,7 @@ entrypoints = ["observabilityDestination"]
 signals = ["logs", "traces", "metrics"]
 encoding = "otlp-protobuf"      # "otlp-json" (the default) or "records"
 temporality = "cumulative"      # or "delta": metrics sums and histograms
+histograms = "explicit"         # or "exponential": the histograms' buckets
 max_batch_bytes = 491520        # 64 KiB to 480 KiB (the default)
 max_batch_records = 10000       # 1 to 100000; default 10000
 max_record_bytes = 262144       # 1 KiB to max_batch_bytes; default 256 KiB
@@ -522,6 +552,13 @@ store = false                   # true: a local store (see below)
   only: its `signals` must be `["logs"]`, and a store may not use it.
 - `temporality`: what the plugin's platform expects for metrics, when the
   observability settings do not choose for a destination.
+- `histograms`: the buckets of the histograms in a metrics batch.
+  `explicit` (the default) sends OTLP histograms with fixed bucket
+  bounds. `exponential` sends OTLP exponential histograms, whose bounds
+  follow the values (at most 160 buckets for the positive values and 160
+  for the negative ones), for a platform that reads those. It covers the built-in metrics
+  and [custom metrics](abi.md#metrics-datasets), and changes nothing for
+  counters and gauges.
 - `max_batch_bytes`, `max_batch_records`: the platform's request limits;
   the host never sends a larger batch.
 - `max_record_bytes`: a larger record (a log record, a span or one metric
@@ -560,6 +597,12 @@ serves = ["textEmbeddings"]
 calls = ["textEmbeddings"]
 ```
 
+```toml
+# A plugin that transcribes clips
+[ai]
+calls = ["speechToText"]
+```
+
 - `serves`: the tasks of the models the plugin serves on its
   [`ai` entrypoint](abi.md#model-plugins). Required, and not empty, with
   that entrypoint; every other plugin must leave it out. A model plugin
@@ -569,7 +612,9 @@ calls = ["textEmbeddings"]
   grant `ai:<task>` and gives the plugin the `AI` binding, so no other
   binding may be named `AI`.
 
-The only task is `textEmbeddings`. No task may repeat in a list.
+The tasks are `textEmbeddings` (a vector for each text) and
+`speechToText` (the words said in a stretch of audio). No task may repeat
+in a list.
 
 ### `command` (native)
 
@@ -600,8 +645,15 @@ turns that date into runtime behavior:
 
 Wrangler doesn't pass a newer date through: it warns, and starts at the
 newest date the installed runtime supports. Bookclerk does the same with
-this release's pin (`2026-08-01`): `check` and load warn, then the isolate
+this release's pin (`2026-12-17`): `check` and load warn, then the isolate
 runs at the pin. An equal or older date is passed through unchanged.
+
+`compatibility_flags` takes only the pair a Python plugin needs,
+`python_workers` and `disable_python_external_sdk`. Any other flag fails
+`check` and load (see
+[Compatibility flags](compatibility.md#compatibility-flags)). For what else
+a plugin may use on this `workerd`, see
+[Workers compatibility](compatibility.md).
 
 CI bumps the pin on a **7-day publish cooldown** (see
 [Packaging → Cloudflare workerd pin](../contributing/packaging.md#cloudflare-workerd-pin)).
@@ -644,6 +696,60 @@ The isolate runs at that applied date.
 - `[[webhooks]]` asks the host to take requests from outside services
   for each instance and keep them until the plugin pulls them
   (`env.WEBHOOKS`; see [Inbound webhooks](abi.md#inbound-webhooks-webhooks)).
+- `[bindings.activity.*]` and `[bindings.patrons]` ask to look up and change
+  what patrons do (`env.ACTIVITY` and `env.PATRONS`), and
+  `[bindings.library.*]` and `[bindings.discover.*]` to look up books and
+  ask for downloads (`env.LIBRARY` and `env.DISCOVER`; see
+  [below](#bindings-calls-into-the-library)).
+
+### `[bindings]` (calls into the library)
+
+A row here gives the plugin one part of
+[`env.ACTIVITY`](abi.md#what-patrons-do-envactivity),
+[`env.PATRONS`](abi.md#patrons-and-their-outside-accounts-envpatrons),
+[`env.LIBRARY`](abi.md#what-the-library-has-envlibrary) or
+[`env.DISCOVER`](abi.md#stores-and-recommendations-envdiscover). Each
+row asks the operator for the
+[scope](capabilities.md#scopes-what-a-plugin-learns-and-sends) of the same
+name, once per access:
+
+```toml
+[bindings.activity.wishlist]
+access = ["read", "write"]
+required = true
+reason = "Answers /wish and /wishlist in your chat."
+identity = { reason = "Shows each person only their own wishes." }
+
+[bindings.patrons]
+access = ["write"]
+reason = "Links chat accounts to patrons who confirm it."
+
+[bindings.library.books]
+access = ["read"]
+reason = "Answers /book in your chat."
+```
+
+| Key | On | Meaning |
+| --- | --- | --- |
+| `access` | Every row | `read` to look things up, `write` to change them, or both. |
+| `reason` | Every row | One line for the consent screen, at most 300 characters. |
+| `required` | Every row | `true` when the plugin can't run without the row. Needs a `reason`. |
+| `identity` | `activity.*`, `library.holdings` | Also ask whose entry each one is: `{ required, reason }`. Only with `read`. |
+
+- The parts of `activity` are `wishlist`, `follows`, `progress`, `ratings`
+  and `reviews`. `patrons` has no parts, and no `identity`: it always names
+  someone.
+- The parts of `library` are `books`, `downloads`, `holdings` and
+  `fingerprints`, and those
+  of `discover` are `search` and `shelves`. All of them only take `read`,
+  except `library.downloads`, whose `write` asks for downloads.
+- A row and an [event](#events-events-a-plugin-receives-and-sends) of the
+  same area share one scope, so the operator sees one line for both.
+- `bookclerk-plugin check` looks for the calls in your sources. It warns
+  about a call no row covers and about a row nothing uses. It can miss a call
+  made in an unusual way, so the rows are what counts.
+- While a row is there, no other binding can have its name: `ACTIVITY`,
+  `PATRONS`, `LIBRARY` or `DISCOVER`.
 
 ### `[events]` (events a plugin receives and sends)
 
@@ -740,8 +846,8 @@ timestamp_tolerance_secs = 300        # default 300, 1 to 3600
   keeps; `content-type` is always kept. Credential and hop-by-hop headers
   (`authorization`, `cookie`, `host`, `transfer-encoding` and the like)
   can't be kept.
-- Declaring any row adds the `webhooks` binding token to the consent
-  request. A row with `respond = true` also adds `webhook_respond:<name>`.
+- Each row adds a `webhook:<name>` binding token to the consent request. A
+  row with `respond = true` also adds `webhook_respond:<name>`.
 
 ### `[triggers]`
 
@@ -877,8 +983,17 @@ type = "secret"              # sealed in the database, delivered in SECRETS; no 
   `CONFIG`.
 - The guest sees the schema defaults, with the instance document on top,
   as `env.CONFIG`, and sealed values as `env.SECRETS`.
+- A `secret` value is text of at most 16 KiB, so a small key file fits in
+  base64. Any other string is at most 1 KiB.
 - `required = true` makes a spawn fail with an `error` observation when
   neither the document nor a default supplies the key.
+- `generated = true` on a top-level `secret` setting has the library make
+  the value: 32 random bytes as 43 base64url characters, sealed the first
+  time the plugin starts and the same on every computer from then on. Use
+  it for a key only the plugin needs, such as a signing key. Nobody is
+  asked for it, Settings leaves it out, and it can't be `required` or a
+  table column. `bookclerk plugins config unset <plugin> <key>` forgets it,
+  and the next start makes a new one.
 - An `account` entry holds the id of one of the plugin's own connected
   accounts, or nothing. Settings offers the plugin's active accounts that
   an operator, owner or administrator connected; a member's own account is

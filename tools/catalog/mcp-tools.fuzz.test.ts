@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import { normalize, type Scheme } from "./identifiers.ts";
+import { normalize } from "./identifiers.ts";
 import { formatId } from "./ids.ts";
 import { checkToolCall } from "./mcp-tools.ts";
 import { parseNameRequest } from "./name-request.ts";
@@ -27,11 +27,18 @@ const FRAGMENTS = [
   "}",
   ":",
   "null",
+  "-0",
+  "4294967296",
+  '"hashes"',
+  '"identify_audio"',
   "7",
   "1e3",
   '"isbn"',
   '"asin"',
   '"doi"',
+  '"librivox"',
+  '"level"',
+  '"work"',
   '"scheme"',
   '"value"',
   '"text"',
@@ -46,8 +53,20 @@ const FRAGMENTS = [
   "x".repeat(65),
 ];
 
-/** Schemes lookup_identifier accepts. */
-const SCHEME_NAMES = ["isbn", "oclc", "lccn", "olid", "asin"];
+/** Schemes every source shares, which take no level. */
+const SHARED = ["isbn", "oclc", "lccn", "olid", "asin"];
+
+/**
+ * Whether text can be a scheme or a source's label.
+ *
+ * @param text - The text.
+ * @returns True for 1 to 64 of the allowed characters, the first a letter or digit.
+ */
+function isLabel(text: string): boolean {
+  if (text.length < 1 || text.length > 64 || "-_".includes(text[0] ?? "-")) return false;
+  for (const c of text) if (!"abcdefghijklmnopqrstuvwxyz0123456789-_".includes(c)) return false;
+  return true;
+}
 
 /** Crockford base32 digits of a catalog id's body. */
 const DIGITS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -95,12 +114,19 @@ function oracle(name: string, args: Record<string, unknown>): Expected {
   const keys = Object.keys(args);
   const onlyKeys = (allowed: string[]): boolean => keys.every((k) => allowed.includes(k));
   if (name === "lookup_identifier") {
-    if (!onlyKeys(["scheme", "value"])) return { kind: "error" };
-    const { scheme, value } = args;
-    if (typeof scheme !== "string" || !SCHEME_NAMES.includes(scheme)) return { kind: "error" };
-    if (typeof value !== "string" || value.length > 64) return { kind: "error" };
-    const identifier = normalize(scheme as Scheme, value);
-    if (identifier === undefined) return { kind: "error" };
+    if (!onlyKeys(["scheme", "value", "level"])) return { kind: "error" };
+    const { scheme, value, level } = args;
+    if (typeof scheme !== "string" || !isLabel(scheme)) return { kind: "error" };
+    if (
+      level !== undefined &&
+      (SHARED.includes(scheme) || !["work", "edition"].includes(level as string))
+    )
+      return { kind: "error" };
+    if (typeof value !== "string" || value.length > (SHARED.includes(scheme) ? 64 : 512))
+      return { kind: "error" };
+    const plain = normalize(scheme, value);
+    if (plain === undefined) return { kind: "error" };
+    const identifier = level === undefined ? plain : { ...plain, level };
     return {
       kind: "call",
       check: (got) => assert.deepEqual(got, { tool: "lookup_identifier", identifier }),
@@ -130,6 +156,24 @@ function oracle(name: string, args: Record<string, unknown>): Expected {
         assert.deepEqual(
           got.ids.map(formatId),
           (ids as string[]).map((t) => t.toUpperCase()),
+        );
+      },
+    };
+  }
+  if (name === "identify_audio") {
+    if (!onlyKeys(["hashes"])) return { kind: "error" };
+    const { hashes } = args;
+    if (!Array.isArray(hashes) || hashes.length < 60 || hashes.length > 600)
+      return { kind: "error" };
+    // A hash is a JSON number that is its own unsigned 32-bit value.
+    if (!hashes.every((h) => typeof h === "number" && h >>> 0 === h)) return { kind: "error" };
+    return {
+      kind: "call",
+      check: (got) => {
+        assert.ok("tool" in got && got.tool === "identify_audio");
+        assert.deepEqual(
+          [...got.clip],
+          (hashes as number[]).map((h) => h >>> 0),
         );
       },
     };
@@ -181,6 +225,25 @@ describe("checkToolCall fuzz", () => {
   it("refuses non-string ids without converting them", () => {
     const got = checkToolCall("get_records", { ids: [{ toString: null }] });
     assert.deepEqual(got, { error: "Every id must be a string." });
+  });
+
+  it("bounds a clip's length and every hash", () => {
+    const clip = (hashes: unknown[]): string =>
+      JSON.stringify({ name: "identify_audio", arguments: { hashes } });
+    for (const [label, hashes] of [
+      ["shortest", new Array<number>(60).fill(0)],
+      ["longest", new Array<number>(600).fill(4294967295)],
+      ["too short", new Array<number>(59).fill(1)],
+      ["too long", new Array<number>(601).fill(1)],
+      ["negative", new Array<number>(60).fill(-1)],
+      ["past 32 bits", new Array<number>(60).fill(4294967296)],
+      ["fraction", new Array<number>(60).fill(1.5)],
+      ["text", new Array<string>(60).fill("1")],
+    ] as const)
+      check(clip([...hashes]), label);
+    assert.deepEqual(checkToolCall("identify_audio", { hashes: "x", more: 1 }), {
+      error: "Only hashes is accepted.",
+    });
   });
 
   it("survives seeded mutations", () => {

@@ -80,6 +80,7 @@ use serde_json::json;
 use tokio::sync::{mpsc, watch, Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroizing;
 
+use super::frame_budget::{FrameBudget, NODE_FRAMES};
 use super::wakes::WakeForwarder;
 use super::work::{self, HostContext};
 use crate::api::AppState;
@@ -821,6 +822,7 @@ async fn session_loop(
     forward.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let idle = Duration::from_secs(IDLE_TIMEOUT_SECS);
     let mut last_inbound = Instant::now();
+    let mut budget = FrameBudget::new(NODE_FRAMES);
     loop {
         tokio::select! {
             changed = close.changed() => {
@@ -859,7 +861,7 @@ async fn session_loop(
                     wakes.forward(library, outbox).await;
                 }
             }
-            message = stream.next() => {
+            message = budget.next(stream) => {
                 let Some(Ok(message)) = message else { return None };
                 last_inbound = Instant::now();
                 match message {

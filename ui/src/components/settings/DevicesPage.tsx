@@ -1,4 +1,5 @@
 import { RefreshCw } from "lucide-react";
+import { ConnectedServicesGroup } from "@/components/settings/ConnectedServicesGroup";
 import { PlayerAppsGroup } from "@/components/settings/PlayerAppsGroup";
 import { Group, Row, SettingsTitle, SwitchRow } from "@/components/settings/rows";
 import { SignedInGroup } from "@/components/settings/SignedInGroup";
@@ -35,11 +36,12 @@ function DeviceAlertsGroup() {
 
 /**
  * Settings, Devices and apps: where the person is signed in, the passwords
- * their player apps use, and this device's notifications.
+ * their player apps use, the services linked to them, and this device's
+ * notifications.
  *
  * @param props - The sessions as last read with their calls, and whether
  *   the page belongs to a patron acting as themselves (`ownAccount`), who
- *   alone has player apps and notifications here.
+ *   alone has player apps, connected services and notifications here.
  */
 export function DevicesPage({
   ownAccount,
@@ -79,6 +81,7 @@ export function DevicesPage({
         onRevokeOthers={onRevokeOthers}
       />
       {ownAccount ? <PlayerAppsGroup /> : null}
+      {ownAccount ? <ConnectedServicesGroup /> : null}
       {ownAccount ? <DeviceAlertsGroup /> : null}
     </>
   );

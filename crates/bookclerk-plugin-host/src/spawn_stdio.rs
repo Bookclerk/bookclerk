@@ -1138,11 +1138,12 @@ fn command_for_start(start: &Start, program: &std::path::Path, args: &[String]) 
         Start::Confined { launcher, .. } => {
             let mut cmd = Command::new(launcher);
             cmd.arg("--").arg(program).args(args);
-            // New process group so shutdown can signal the jail and its
-            // grandchildren (pinned `workerd`) together. A lone SIGKILL of the
-            // jail skips its `Drop` and leaves `workerd` holding the session dir.
-            #[cfg(unix)]
-            cmd.process_group(0);
+            // A session of its own keeps the guest off the terminal the host
+            // was started from. It is also a new process group, so shutdown can
+            // signal the jail and its grandchildren (pinned `workerd`) together.
+            // A lone SIGKILL of the jail skips its `Drop` and leaves `workerd`
+            // holding the session dir.
+            bookclerk_sandbox::start_in_new_session(cmd.as_std_mut());
             #[cfg(windows)]
             cmd.creation_flags(DETACHED_PROCESS);
             cmd
@@ -1155,8 +1156,7 @@ fn command_for_start(start: &Start, program: &std::path::Path, args: &[String]) 
             );
             let mut cmd = Command::new(program);
             cmd.args(args);
-            #[cfg(unix)]
-            cmd.process_group(0);
+            bookclerk_sandbox::start_in_new_session(cmd.as_std_mut());
             #[cfg(windows)]
             cmd.creation_flags(DETACHED_PROCESS);
             cmd
@@ -1166,7 +1166,7 @@ fn command_for_start(start: &Start, program: &std::path::Path, args: &[String]) 
 
 /// SIGKILL `pid`'s process group. No-op when the group is already gone.
 ///
-/// Spawn uses `process_group(0)`, so `pid` is the group leader. Callers must
+/// Spawn starts the guest in its own session, so `pid` is the group leader. Callers must
 /// confirm the pid still names that leader ([`ProcessIdentity::kill_if_same`]);
 /// a recycled pid must not be signalled. A descendant that has called `setsid`
 /// is in a new session and is outside this group. Without a delegated cgroup,
@@ -4281,6 +4281,38 @@ mod tests {
             !process_alive(pid),
             "matching identity must reap the leader"
         );
+    }
+
+    /// Both start modes keep the guest off the terminal the host runs on, and
+    /// lead the process group that teardown signals.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_guest_starts_in_a_session_of_its_own() {
+        // Stands in for the launcher and ignores the arguments it gets.
+        let launcher = tempfile::tempdir().expect("tempdir");
+        let script = launcher.path().join("launcher.sh");
+        std::fs::write(&script, "#!/bin/sh\nexec sleep 30\n").expect("write launcher");
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("chmod");
+        let starts = [
+            Start::Confined {
+                launcher: script.clone(),
+                spec: Box::new(bookclerk_sandbox::Spec::new("test")),
+            },
+            Start::Unconfined {
+                reason: "test".into(),
+            },
+        ];
+        for start in starts {
+            let mut cmd = command_for_start(&start, &script, &[]);
+            cmd.kill_on_drop(true);
+            let mut child = with_fd_spawn_lock(|| cmd.spawn()).expect("spawn");
+            let pid = child.id().expect("pid") as libc::pid_t;
+            let (session, group) = unsafe { (libc::getsid(pid), libc::getpgid(pid)) };
+            child.kill().await.expect("kill");
+            assert_eq!(session, pid, "leads its session");
+            assert_eq!(group, pid, "leads its process group");
+        }
     }
 
     #[cfg(unix)]

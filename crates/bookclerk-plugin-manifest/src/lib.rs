@@ -52,6 +52,7 @@
 //! ```
 
 pub mod address;
+pub mod bindings;
 pub mod cron;
 pub mod description;
 pub mod egress;
@@ -71,6 +72,10 @@ pub use address::{
     workerd_network_allow, CidrGrant,
 };
 
+pub use bindings::{
+    ActivityBindings, BindingAsk, BindingRow, BindingsManifest, DiscoverBindings,
+    IdentityBindingRow, LibraryBindings,
+};
 pub use cron::{CronError, CronSchedule, UnixMinute, MAX_CRON_SOURCE_BYTES};
 pub use description::{validate_description, MAX_DESCRIPTION_CHARS};
 pub use egress::{
@@ -83,8 +88,8 @@ pub use egress::{
 pub use error::{Error, Result};
 pub use fmt::format_manifest;
 pub use host_paths::{
-    HostPath, HostPathRoot, MAX_HOST_FILE_TARGET_LEN, MAX_HOST_PATH_LEN, PROTECTED_HOME_PATHS,
-    PROTECTED_UNIX_PATHS, PROTECTED_WINDOWS_PATHS, UNPROTECTED_UNIX_HOLES,
+    protected_in, HostPath, HostPathRoot, MAX_HOST_FILE_TARGET_LEN, MAX_HOST_PATH_LEN,
+    PROTECTED_HOME_PATHS, PROTECTED_UNIX_PATHS, PROTECTED_WINDOWS_PATHS, UNPROTECTED_UNIX_HOLES,
 };
 pub use id::validate_plugin_id;
 pub use logo::{

@@ -161,21 +161,14 @@ impl ExternalIntegration {
         }
     }
 
-    /// Keeps the metadata records whose kinds are inside this provider's
-    /// declared media; the rest are logged and dropped.
-    fn declared_records(&self, records: Vec<MetadataRecord>) -> Vec<MetadataRecord> {
-        let media = &self.session.describe_snapshot().media;
-        records
-            .into_iter()
-            .filter(|r| {
-                super::declared_media::declared(
-                    self.session.id(),
-                    media,
-                    "metadata record",
-                    (r.work_kind, r.expression_kind, r.media_kind),
-                )
-            })
-            .collect()
+    /// What this provider's manifest and description declare, to hold its
+    /// answers to.
+    fn declaration(&self) -> super::declared_media::Declaration<'_> {
+        super::declared_media::Declaration {
+            plugin: self.session.id(),
+            media: &self.session.describe_snapshot().media,
+            source_ids: self.session.source_ids(),
+        }
     }
 
     /// Spawn with bindings already resolved for one plugin instance.
@@ -1057,9 +1050,14 @@ impl Integration for ExternalIntegration {
         &self,
         params: bookclerk_plugin_sdk::MediaDownloadParams,
     ) -> bookclerk_integrations::Result<Vec<bookclerk_integrations::FetchedMedia>> {
+        let lane = match params.media {
+            bookclerk_plugin_abi::RemoteMedia::Image => Some(self.session.picture_lane().await?),
+            bookclerk_plugin_abi::RemoteMedia::Audio => None,
+        };
         Ok(self
             .session
             .media_download(move |fetcher| async move {
+                let _lane = lane;
                 let sink =
                     super::download_sink::DownloadSink::new(params.urls.len(), params.max_bytes);
                 let images = fetcher.download_media(params, sink.destination()).await?;
@@ -1324,7 +1322,7 @@ impl Integration for ExternalIntegration {
             .metadata(move |provider| async move { provider.lookup(params).await })
             .await
             .inspect_err(|err| self.lookup_failed(err))?;
-        Ok(self.declared_records(records))
+        Ok(self.declaration().records(records))
     }
 
     async fn metadata_search(
@@ -1340,7 +1338,7 @@ impl Integration for ExternalIntegration {
             .metadata(move |provider| async move { provider.search(params).await })
             .await
             .inspect_err(|err| self.lookup_failed(err))?;
-        Ok(self.declared_records(records))
+        Ok(self.declaration().records(records))
     }
 
     async fn metadata_chapters(
@@ -1379,12 +1377,7 @@ impl Integration for ExternalIntegration {
             })
             .await
             .inspect_err(|err| self.lookup_failed(err))?;
-        Ok(answer.map(|mut editions| {
-            for group in &mut editions.groups {
-                group.editions = self.declared_records(std::mem::take(&mut group.editions));
-            }
-            editions
-        }))
+        Ok(answer.map(|editions| self.declaration().editions(editions)))
     }
 
     async fn metadata_passages(
@@ -1432,7 +1425,10 @@ impl Integration for ExternalIntegration {
         username: &str,
         password: &str,
     ) -> bookclerk_integrations::Result<ExternalUser> {
-        self.session.require_binding("secrets")?;
+        // Without the grant nobody can sign in, whatever they type.
+        self.session.require_binding("secrets").map_err(|err| {
+            bookclerk_integrations::IntegrationError::Unavailable(err.to_string())
+        })?;
         let params = AuthenticateUserParams {
             username: username.to_string(),
             password: password.to_string(),

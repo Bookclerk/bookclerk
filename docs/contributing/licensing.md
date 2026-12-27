@@ -3,7 +3,8 @@
 This page says which license covers each part of Bookclerk, what you agree
 to when you contribute, how the CLA check works, and how the Bookclerk name
 may be used. The reasons behind these choices are in
-[ADR: Project licensing](../adr/licensing.md).
+[ADR: Project licensing](../adr/licensing.md) and
+[ADR: FDK AAC and the license exception](../adr/fdk-aac-exception.md).
 
 > [!NOTE]
 > This page describes the project's licensing. It is not legal advice.
@@ -21,9 +22,12 @@ may be used. The reasons behind these choices are in
 | `normalize` in `bookclerk-resolve`, ported from audiobookshelf (title and author cleaning moved out of `match_score`) | GPL-3.0-only |
 | Vendored code under `third_party/` and fonts under `ui/public/fonts/` | Their own licenses, next to them |
 | The Thema scheme and the BISAC to Thema mapping, in `crates/bookclerk-genres/vocab/editeur/` | [EDItEUR's licence](https://doi.org/10.4400/nwgj) |
-| FFmpeg, which `bookclerk-libav` downloads, builds and links statically into the media worker of release builds | LGPL-2.1-or-later |
-| The ONNX Runtime shared library that packages carry beside the `embedder` plugin (downloaded at build time, not in the repository) | MIT |
-| The embedding models published as model packs (built from upstream files by `scripts/model_packs.py`, not in the repository): bekko-a8m and Harrier 270m | MIT |
+| `bookclerk-sentencepiece`, ported from the SentencePiece Lite runtime | Apache-2.0 |
+| The WMA decoders in the media worker, the `karbon-audio-lgpl` crate (ported from FFmpeg) | LGPL-2.1-or-later |
+| FFmpeg, which `bookclerk-libav` downloads and builds for tests on Linux only; no package holds it | LGPL-2.1-or-later |
+| The AAC encoder and decoder in the media worker, the `fdk-aac-rs` crates (Fraunhofer's FDK AAC library, ported to Rust), and the C library itself, which tests on Linux compare them with (`fdk-aac-sys`) | [Software License for The Fraunhofer FDK AAC Codec Library for Android](https://android.googlesource.com/platform/external/aac/+/refs/heads/main/NOTICE) |
+| The embedding models published as model packs (built from upstream files by `scripts/model_packs.py`, not in the repository): bekko-a8m | MIT |
+| The speech models published as model packs (the published files with a description added by `scripts/model_packs.py`, not in the repository): parakeet-tdt-v3, NVIDIA's Parakeet TDT 0.6b v3 | CC-BY-4.0 |
 
 The plugin SDKs and everything a third-party plugin built on them links
 are permissive so plugin authors can license their plugins however they
@@ -39,18 +43,29 @@ each), so Bookclerk ships as one program. Mark a new port the same way:
 set the crate's `license` field, and say in the module docs where it came
 from and which license it keeps.
 
-FFmpeg is built without its GPL and nonfree parts, so the libraries the
-media worker links stay LGPL-2.1-or-later, which the AGPL can combine
-with. The build script fetches the unmodified release tarball from
-`ffmpeg.org` (or, when it is down, a mirror that serves the same bytes)
-and checks its SHA-256; the version is `FFMPEG_VERSION` in
-`crates/bookclerk-libav/build.rs`, next to the source URLs and digest.
-Bookclerk's source is offered under the AGPL with every release, and that
-build script names exactly which FFmpeg source a release links and how it
-was configured; the tarball itself stays downloadable from `ffmpeg.org`.
-To link the worker against a changed FFmpeg, point the build script at
-the changed tarball and its digest and rebuild with
-`--features bookclerk-media-worker/libav`.
+The AGPL can be combined with the LGPL, which asks that people can use a
+changed version of the library. `Cargo.lock` names the exact
+`karbon-audio-lgpl` source a release links, and Bookclerk's own source is
+offered with every release. To build the media worker with a changed copy,
+point Cargo at it with a `[patch.crates-io]` entry in the workspace's
+`Cargo.toml` and build as usual.
+
+FDK AAC's license is free, but the GPL and AGPL can't be combined with it.
+Bookclerk's own code therefore carries an additional permission under
+section 7 of the AGPL that allows it. The text is in the
+[README](../../README.md#license) and in
+`packaging/notices/texts/fdk-aac-exception.txt`, and a test keeps the two
+the same. The permission can't cover code ported from other projects under
+the GPL alone, so the two never meet in one program:
+
+- Only `bookclerk-media-worker` links `bookclerk-codecs`, the crate with FDK
+  AAC. Other crates may use it as a dev-dependency, because tests aren't
+  published.
+- The media worker links no crate with ported GPL code. What it shares with
+  the hosts goes in a crate of its own, as `bookclerk-language` does.
+
+`cargo package-notices --check` reads both from Cargo and fails when a
+program links FDK AAC and a crate whose `license` holds a GPL part.
 
 Every crate states its license in `Cargo.toml`. A new crate inherits
 AGPL-3.0-or-later from `[workspace.package]` unless it is plugin-facing.
@@ -70,7 +85,7 @@ Bookclerk, so it has none.
 | --- | --- |
 | `LICENSE` | The project's license |
 | `TRADEMARK.md` | The trademark policy |
-| `THIRD-PARTY-NOTICES.txt` | Each third-party component in the package, its license and copyright, and the license texts |
+| `THIRD-PARTY-NOTICES.txt` | The FDK AAC exception, then each third-party component in the package, its license and copyright, and the license texts |
 
 `crates/bookclerk-dev/src/notices.rs` writes the notices while a package is
 built, from what that package contains:
@@ -80,19 +95,25 @@ built, from what that package contains:
   the C libraries a crate carries. A crate whose files hold no license terms
   gets the standard text of its license and a line with its authors.
 - **npm packages** in the web app, from the list Vite writes to
-  `ui/dist/third-party-licenses.json`.
-- **Everything no lockfile names**, such as `workerd`, ONNX Runtime, FFmpeg
-  and the fonts, from
+  `ui/dist/third-party-licenses.json`, and in a plugin, from the
+  `third-party-licenses.json` in the plugin's folder.
+- **Everything no lockfile names**, such as `workerd` and the fonts, from
   [`packaging/notices/components.toml`](../../packaging/notices/components.toml).
-  Each entry names the workspace crates that bring the component into a
-  package.
+  Each entry names the workspace crates, or the npm package of a `workerd`
+  plugin, that bring the component into a package.
+
+Each archive of `cargo package-plugins` has the same three files, and its
+notices list only what that plugin contains. A plugin that bundles npm
+packages commits `third-party-licenses.json`, which its build writes beside
+the bundle (`scripts/licenses.ts` of `notifier-email`). CI rebuilds it with
+the bundle and compares.
 
 Packaging fails when a component has no license text or a bundle lacks one of
 the files. The checks of the finished packages and images look for the files
 again. CI also runs this, which builds no package:
 
 ```sh
-cargo package-notices --check      # every target and package
+cargo package-notices --check      # every target, package and plugin archive
 cargo package-notices --out <folder>   # write the files to read them
 ```
 
@@ -103,12 +124,14 @@ The second command needs the built web app (`npm run build` in `ui/`).
 - **A crate has no license text.** Add the standard text to
   `packaging/notices/texts/` and to `STANDARD_TEXTS` in `notices.rs`. First
   check that the license can be combined with the AGPL.
+- **A program links FDK AAC and a crate that does not allow it.** Move
+  what the media worker needs into a crate without the ported code, or drop
+  the dependency that brought `bookclerk-codecs` into a host.
+- **A plugin's `third-party-licenses.json` is missing or out of date.** Run
+  `npm run build` in the plugin's folder. A plugin that starts to bundle npm
+  packages needs a build that writes the file, as `notifier-email` has.
 - **You add a downloaded library, a font or ported code.** Add an entry to
   `components.toml`.
-- **ONNX Runtime moves to another version.** Replace
-  `packaging/notices/texts/onnxruntime.txt` with the `LICENSE` and
-  `ThirdPartyNotices.txt` of that release, and set the entry's `version`. A
-  test fails until the version equals the pin.
 - **`workerd` moves to another version.** Its version follows the pin by
   itself. Its texts, in `workerd.txt`, change only when `workerd` takes on
   another library, so compare its dependencies from time to time.
@@ -215,8 +238,9 @@ Who must sign:
   signs, maintainers and organization members included.
 - Only tools are exempt. The project's bots (`dependabot[bot]`,
   `bookclerk[bot]` and `github-actions[bot]`) are recognized by their
-  account type and login, never by the name in a commit, which anyone can
-  set. The account of an AI coding assistant, whether a commit names it as
+  account id, account type and login (`BOT_ALLOWLIST` in the checker), never
+  by the name in a commit, which anyone can set. A login alone is not
+  enough, because a freed one can be registered again. The account of an AI coding assistant, whether a commit names it as
   the author or credits it as a co-author, is recognized by its address
   (`ASSISTANT_EMAILS` in the checker), which only that account can own.
   The pull request author still signs for what they submit.

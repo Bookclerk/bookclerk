@@ -1,10 +1,11 @@
-// Test runner configuration (`npm test`). Two projects:
+// Test runner configuration (`npm test`). Three projects:
 //
 // - `workers` runs the Worker's tests inside the Workers runtime through
 //   the Workers Vitest integration, with the Worker's compatibility date and
 //   real D1 databases (test-support/d1.ts) carrying the demo migrations.
 // - `node` runs the tests of what the browser runs: the pages' scripts and
 //   static files, which need node:vm and the files themselves.
+// - `browser` opens the launch page in Chrome, driven from Node.js.
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath, URL } from "node:url";
@@ -22,6 +23,9 @@ if (COMPATIBILITY_DATE === undefined) throw new Error("wrangler.toml has no comp
 
 /** Tests that run outside the Workers runtime. */
 const NODE_TESTS = ["test/pages.test.ts", "test/live-page.test.ts", "test/launch-page.test.ts"];
+
+/** Tests that start Chrome. */
+const BROWSER_TESTS = ["test/launch-browser.test.ts"];
 
 export default defineConfig({
   test: {
@@ -54,13 +58,18 @@ export default defineConfig({
         test: {
           name: "workers",
           include: ["test/*.test.ts"],
-          exclude: NODE_TESTS,
+          exclude: [...NODE_TESTS, ...BROWSER_TESTS],
           setupFiles: ["test-support/workers-setup.ts"],
         },
       },
       {
         test: { name: "node", include: NODE_TESTS, environment: "node" },
       },
+      // Mutation runs (mutation-workers.yml) would start Chrome per mutant,
+      // for page text the other tests already check.
+      ...(process.env.MUTATION_TESTING === "1"
+        ? []
+        : [{ test: { name: "browser", include: BROWSER_TESTS, environment: "node" as const } }]),
     ],
   },
 });

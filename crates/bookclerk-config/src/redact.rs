@@ -8,7 +8,7 @@
 //! 2. Sensitive **field-name** denylist
 //! 3. **Pattern** matching for shapes we know even when not yet registered
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::sync::{Mutex, OnceLock};
 
@@ -91,6 +91,66 @@ pub fn unregister_secret(value: impl AsRef<str>) {
     guard.retain(|secret| !variants.contains(secret));
 }
 
+/// Secrets scrubbed only while someone holds them ([`hold_secret`]), encoded
+/// variants included, with how many holders each has.
+fn held_secrets() -> &'static Mutex<BTreeMap<String, usize>> {
+    static CELL: OnceLock<Mutex<BTreeMap<String, usize>>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+/// A secret that is scrubbed from logs and diagnostics until this is
+/// dropped; made by [`hold_secret`].
+#[must_use = "the secret is scrubbed only while this is held"]
+pub struct HeldSecret {
+    /// The value and its encoded forms; empty for one too short to scrub.
+    variants: BTreeSet<String>,
+}
+
+impl fmt::Debug for HeldSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HeldSecret(..)")
+    }
+}
+
+impl Drop for HeldSecret {
+    fn drop(&mut self) {
+        let Ok(mut held) = held_secrets().lock() else {
+            return;
+        };
+        for variant in &self.variants {
+            if let Some(holders) = held.get_mut(variant) {
+                *holders = holders.saturating_sub(1);
+                if *holders == 0 {
+                    held.remove(variant);
+                }
+            }
+        }
+    }
+}
+
+/// Scrubs `value` like [`register_secret`], but only until the answer is
+/// dropped. For a value that anyone can send, such as the password of a
+/// sign-in attempt: registered for good, those would pile up, and a stranger
+/// could choose words to blank out of the logs. Holders are counted, and a
+/// value that is also registered stays so.
+///
+/// # Arguments
+///
+/// * `value` - The secret. Fewer than 6 characters are not scrubbed.
+pub fn hold_secret(value: impl AsRef<str>) -> HeldSecret {
+    let trimmed = value.as_ref().trim();
+    let mut variants = BTreeSet::new();
+    if trimmed.len() >= MIN_SECRET_LEN {
+        insert_secret_variants(&mut variants, trimmed);
+    }
+    if let Ok(mut held) = held_secrets().lock() {
+        for variant in &variants {
+            *held.entry(variant.clone()).or_default() += 1;
+        }
+    }
+    HeldSecret { variants }
+}
+
 /// Inserts `raw` plus percent-encoded and `+`-for-space forms into the set.
 fn insert_secret_variants(guard: &mut BTreeSet<String>, raw: &str) {
     guard.insert(raw.to_string());
@@ -131,10 +191,13 @@ fn percent_encode_minimal(input: &str) -> String {
 /// True if `haystack` still contains any registered exact secret (post-redaction check).
 #[must_use]
 pub fn contains_registered_secret(haystack: &str) -> bool {
-    let Ok(guard) = exact_secrets().lock() else {
-        return false;
-    };
-    guard.iter().any(|s| haystack.contains(s.as_str()))
+    let registered = exact_secrets()
+        .lock()
+        .is_ok_and(|secrets| secrets.iter().any(|s| haystack.contains(s.as_str())));
+    registered
+        || held_secrets()
+            .lock()
+            .is_ok_and(|secrets| secrets.keys().any(|s| haystack.contains(s.as_str())))
 }
 
 /// Register several secrets at once.
@@ -165,7 +228,7 @@ pub fn register_secrets_from_env() {
         "GITHUB_TOKEN",
     ];
     for key in KEYS {
-        if let Ok(v) = std::env::var(key) {
+        if let Some(v) = crate::secret_var(key) {
             register_secret(v);
         }
     }
@@ -193,14 +256,16 @@ pub fn secrets_registry_test_lock() -> std::sync::MutexGuard<'static, ()> {
 
 /// Replaces registered secrets with [`REDACTED`], longest match first.
 fn redact_exact_values(input: &str) -> String {
-    let Ok(guard) = exact_secrets().lock() else {
-        return input.to_string();
-    };
-    if guard.is_empty() {
-        return input.to_string();
-    }
+    // Always locked in this order.
+    let registered = exact_secrets().lock().ok();
+    let held = held_secrets().lock().ok();
     // Longest first so a token that is a prefix of another still fully redacts.
-    let mut secrets: Vec<&str> = guard.iter().map(String::as_str).collect();
+    let mut secrets: Vec<&str> = registered
+        .iter()
+        .flat_map(|secrets| secrets.iter())
+        .chain(held.iter().flat_map(|secrets| secrets.keys()))
+        .map(String::as_str)
+        .collect();
     secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
     let mut out = input.to_string();
     for secret in secrets {
@@ -479,6 +544,9 @@ fn secret_patterns() -> &'static [Regex] {
             r"(?i)\bBearer\s+[A-Za-z0-9._\-+/=]+",
             // A clerk's library card (`Authorization: Bookclerk-Clerk`).
             r"(?i)\bBookclerk-Clerk\s+[A-Za-z0-9_\-]+",
+            // The refresh token of an app signed in with the library's OpenID
+            // provider: a grant id and a secret, both UUIDs in hex.
+            r"\b[0-9a-f]{32}(?:\.|(?i:%2E))[0-9a-f]{32}\b",
             // A copy token (`Authorization: Bookclerk-Copy`).
             r"(?i)\bBookclerk-Copy\s+[A-Za-z0-9_\-]+",
             // A one-click unsubscribe link's token (`/unsubscribe/{token}`,
@@ -489,6 +557,9 @@ fn secret_patterns() -> &'static [Regex] {
             // An inbound webhook URL's token (`/hooks/{token}/{name}`), a
             // capability anyone holding it can post with.
             r"(?i:/|%2F)hooks(?i:/|%2F)[A-Za-z0-9_\-]+",
+            // The token of an address that links an outside account to the
+            // patron who opens it (`/connected-services/approve#{token}`).
+            r"(?i:/|%2F)connected-services(?i:/|%2F)approve(?i:/|%2F)?(?i:#|%23)[A-Za-z0-9_\-]+",
             r"\bAKIA[0-9A-Z]{16}\b",
             r"(?i)(aws_secret_access_key\s*[=:]\s*)\S+",
             r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b",
@@ -683,6 +754,29 @@ mod tests {
     }
 
     #[test]
+    fn a_held_secret_is_redacted_until_its_last_holder_drops_it() {
+        let _lock = secrets_registry_test_lock();
+        clear_registered_secrets();
+        let line = "refused: p@ss word/leak and p%40ss%20word%2Fleak";
+        let clean = format!("refused: {REDACTED} and {REDACTED}");
+        let one = hold_secret("p@ss word/leak");
+        let other = hold_secret("p@ss word/leak");
+        assert_eq!(redact_str(line), clean);
+        assert!(contains_registered_secret(line));
+        drop(one);
+        assert_eq!(redact_str(line), clean);
+        drop(other);
+        assert_eq!(redact_str(line), line);
+        assert!(!contains_registered_secret(line));
+
+        // Letting go of a value does not forget one that is registered.
+        register_secret("p@ss word/leak");
+        drop(hold_secret("p@ss word/leak"));
+        assert_eq!(redact_str(line), clean);
+        clear_registered_secrets();
+    }
+
+    #[test]
     fn percent_encoded_secret_is_also_redacted() {
         let _lock = secrets_registry_test_lock();
         clear_registered_secrets();
@@ -713,6 +807,17 @@ mod tests {
         assert!(!out.contains("Atna|abcDEF123"));
         assert!(!out.contains("Atnr|xyz"));
         assert!(out.contains(REDACTED));
+    }
+
+    #[test]
+    fn redacts_openid_refresh_tokens() {
+        let (grant, secret) = ("0123456789abcdef".repeat(2), "fedcba9876543210".repeat(2));
+        for dot in [".", "%2E", "%2e"] {
+            let out = redact_str(&format!("refused \"{grant}{dot}{secret}\" from app"));
+            assert_eq!(out, format!("refused \"{REDACTED}\" from app"));
+        }
+        // One digest alone is no credential.
+        assert_eq!(redact_str(&grant), grant);
     }
 
     #[test]
@@ -764,6 +869,24 @@ mod tests {
         assert_eq!(
             redact_str("POST /hooks/{token}/{name}"),
             "POST /hooks/{token}/{name}"
+        );
+    }
+
+    #[test]
+    fn redacts_account_link_tokens() {
+        let token = "q3J9Xb2LmN8vR4tY7wZ1aC5dE0fG6hJ2kL9mN3pQ7rT";
+        for address in [
+            format!("https://library.example/connected-services/approve#{token}"),
+            format!("https%3A%2F%2Flibrary.example%2Fconnected-services%2Fapprove%23{token}"),
+        ] {
+            let out = redact_str(&format!("sent {address} done=1"));
+            assert!(!out.contains(token), "{out}");
+            assert!(out.contains("done=1"), "{out}");
+        }
+        // The page's own path stays readable.
+        assert_eq!(
+            redact_str("GET /connected-services/approve"),
+            "GET /connected-services/approve"
         );
     }
 

@@ -1,5 +1,5 @@
 //! Shared oracle for the `media_keep_codec` fuzz target and the
-//! `bookclerk-media` corpus replay test (`docs/adr/untrusted-input-fuzzing.md`).
+//! `bookclerk-codecs` corpus replay test (`docs/adr/untrusted-input-fuzzing.md`).
 //!
 //! The input is one audio part from a store download. With
 //! `output.keep_codec_in_m4b` on, the media worker copies its Opus, FLAC,
@@ -19,7 +19,7 @@
 
 use std::path::Path;
 
-use bookclerk_media::package_keeping_codec;
+use bookclerk_codecs::package_keeping_codec;
 use bookclerk_mp4::boxutil::FourCC;
 use bookclerk_mp4::{parse_mp4, SampleEntryKind};
 

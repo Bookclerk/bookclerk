@@ -1,6 +1,8 @@
 //! What an extraction wrote and refused, and the checks the host runs on a
 //! report another process produced.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use crate::format::ArchiveFormat;
@@ -70,6 +72,26 @@ pub enum RefusalReason {
     Corrupt,
     /// The output file could not be created or written.
     WriteFailed,
+}
+
+impl fmt::Display for RefusalReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Path { refusal } => refusal.fmt(f),
+            Self::Clash { clash } => clash.fmt(f),
+            Self::Link => f.write_str("it is a link"),
+            Self::Special => f.write_str("it is a special file"),
+            Self::Encrypted => f.write_str("it is encrypted"),
+            Self::Compression => f.write_str("its compression or type is not supported"),
+            Self::NestedArchive => f.write_str("it is itself an archive"),
+            Self::EntryTooLarge => f.write_str("it is larger than the entry limit"),
+            Self::RatioExceeded => f.write_str("it expands past the compression ratio limit"),
+            Self::Overlap => f.write_str("its data overlaps another entry's"),
+            Self::SystemFile => f.write_str("it is an operating system's bookkeeping file"),
+            Self::Corrupt => f.write_str("its data is corrupt"),
+            Self::WriteFailed => f.write_str("it could not be written"),
+        }
+    }
 }
 
 /// Why an extraction stopped before the end of the archive.

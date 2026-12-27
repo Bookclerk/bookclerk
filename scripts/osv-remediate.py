@@ -22,6 +22,11 @@ is not acted on for that package, and neither is a locked version of that
 shape: the alert stays with maintainers rather than being judged on a
 partial range.
 
+The alerts are read in one job and acted on in another
+(docs/contributing/automation.md#osv-remediation): `--write-alerts` needs a
+token and does nothing but save them, and `--alerts` applies the bumps from
+that file, next to the package managers, with no token.
+
 Manifests are never edited, so only fixes reachable within the existing
 version requirements are applied. An attempt that does not clear the
 advisory is rolled back.
@@ -373,6 +378,50 @@ def fetch_alerts(repo: str, token: str, ref: str) -> list[Alert]:
         raw.extend(item for item in body if isinstance(item, dict))
         url = _next_link(link)
     return alerts_from_api(raw)
+
+
+def alerts_to_json(alerts: list[Alert]) -> str:
+    """Renders alerts for `alerts_from_json`.
+
+    Args:
+        alerts: The alerts to hand to another job.
+
+    Returns:
+        A JSON list, one object per alert.
+    """
+    return json.dumps(
+        [
+            {"vuln_id": a.vuln_id, "lockfile": a.lockfile, "hints": list(a.hints)}
+            for a in alerts
+        ]
+    )
+
+
+def alerts_from_json(text: str) -> list[Alert]:
+    """Reads what `alerts_to_json` wrote.
+
+    Args:
+        text: The file another job sealed.
+
+    Returns:
+        The alerts, in the file's order.
+
+    Raises:
+        ValueError: The text is not such a list.
+    """
+    items = json.loads(text)
+    if not isinstance(items, list):
+        raise ValueError("alerts file is not a list")  # noqa: TRY004
+    alerts = []
+    for item in items:
+        if not isinstance(item, dict) or set(item) != {"vuln_id", "lockfile", "hints"}:
+            raise ValueError("alerts file has an entry that is not an alert")
+        hints = item["hints"]
+        texts = [item["vuln_id"], item["lockfile"], *(hints if isinstance(hints, list) else [None])]
+        if not all(isinstance(value, str) for value in texts):
+            raise ValueError("alerts file has an entry that is not an alert")
+        alerts.append(Alert(item["vuln_id"], item["lockfile"], tuple(hints)))
+    return alerts
 
 
 def fetch_vuln(vuln_id: str) -> dict[str, object] | None:
@@ -1033,28 +1082,44 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
     parser.add_argument("--ref", default="refs/heads/main")
-    parser.add_argument(
-        "--summary", type=Path, required=True, help="write the PR body here"
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
+        "--write-alerts", type=Path, help="save the open alerts here and stop"
     )
+    mode.add_argument(
+        "--alerts", type=Path, help="apply bumps for the alerts saved in this file"
+    )
+    parser.add_argument("--summary", type=Path, help="write the PR body here")
     parser.add_argument("--github-output", type=Path, default=None)
     args = parser.parse_args(argv)
 
-    token = os.environ.get("ALERTS_TOKEN", "")
-    if not args.repo or not token:
-        print(
-            "GITHUB_REPOSITORY (or --repo) and ALERTS_TOKEN are required",
-            file=sys.stderr,
-        )
-        return 1
+    if args.write_alerts is not None:
+        token = os.environ.get("ALERTS_TOKEN", "")
+        if not args.repo or not token:
+            print(
+                "GITHUB_REPOSITORY (or --repo) and ALERTS_TOKEN are required",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            alerts = fetch_alerts(args.repo, token, args.ref)
+        except (urllib.error.URLError, TypeError, ValueError) as err:
+            print(f"could not read alerts: {err}", file=sys.stderr)
+            return 1
+        args.write_alerts.write_text(alerts_to_json(alerts), encoding="utf-8")
+        print("open OSV alerts read")
+        return 0
+    if args.summary is None:
+        parser.error("--alerts needs --summary")
 
     try:
-        alerts = fetch_alerts(args.repo, token, args.ref)
+        alerts = alerts_from_json(args.alerts.read_text(encoding="utf-8"))
         hints = alert_hints_by_id(alerts)
         vulns = {
             vuln_id: fetch_vuln_with_aliases(vuln_id, hints[vuln_id])
             for vuln_id in sorted(hints)
         }
-    except (urllib.error.URLError, TypeError, ValueError) as err:
+    except (OSError, TypeError, ValueError) as err:
         print(f"could not read alerts or advisories: {err}", file=sys.stderr)
         return 1
 

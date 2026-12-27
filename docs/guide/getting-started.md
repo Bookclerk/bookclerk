@@ -19,10 +19,11 @@ cargo dev --optional
 ```
 
 `cargo dev` builds Bookclerk and starts it. `--optional` adds the store
-plugins for Audible, Libro.fm, Chirp and GraphicAudio.
+plugins for Audible, Libro.fm, Chirp, GraphicAudio and LibriVox.
 
 The first build takes a while. When it finishes, Bookclerk keeps running in
-that terminal, and your library is at <http://localhost:8787>.
+that terminal. Open [your library](http://localhost:8787) in a browser on the
+same computer, at `http://localhost:8787`.
 
 Your library, settings and downloads live in the `BookclerkFiles` folder
 inside the checkout. To run Bookclerk as a service, with Docker or on
@@ -69,9 +70,10 @@ so you unlock the operator settings from your own account:
 1. As the Owner, open **Settings → Your account** and turn on **Operator
    access**. Confirm with your password or passkey.
 2. Open **Settings → Plugins**.
-3. Enable each store you buy from. Bookclerk first shows what the plugin
+3. Turn on each store you buy from. Bookclerk first shows what the plugin
    asks for, such as the store web addresses it needs to reach.
-4. Approve it to turn the store on.
+4. Accept it to turn the store on. The shield beside a plugin shows what you
+   allowed, at any time.
 
 ## 5. Connect a store
 
@@ -83,6 +85,8 @@ store.
 - **Libro.fm, Chirp and GraphicAudio** ask for your email and password for
   that store. Bookclerk stores the password encrypted and never shows it
   again.
+- **LibriVox** has nothing to connect: its public domain books are free to
+  [add from Discover](stores.md#librivox).
 
 More about each store is on [Stores](stores.md).
 
@@ -98,9 +102,9 @@ inside `BookclerkFiles`. To save them somewhere else, see
 [Where your books go](where-books-go.md).
 
 > [!IMPORTANT]
-> Bookclerk downloads nothing on its own until you turn on **Auto acquire**
-> in **Settings → Getting books**. Leave it off until you are happy with
-> where files land.
+> Bookclerk downloads nothing on its own until you turn on **Acquire new
+> books on its own** in **Settings → Getting books**. Leave it off until you
+> are happy with where files land.
 
 ## Next steps
 

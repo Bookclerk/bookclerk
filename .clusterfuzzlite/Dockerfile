@@ -4,7 +4,7 @@
 # in .clusterfuzzlite/actions/*/Dockerfile: the fuzzers link against this
 # image's glibc and run in that one. Dependabot bumps both in one pull
 # request (docs/contributing/fuzzing.md#run-fuzzers-image).
-FROM gcr.io/oss-fuzz-base/base-builder-rust:v1@sha256:f17ba485c16f614eb1d19f8ca89bf8904b5ce6416f9a367617cd65e5107bf749
+FROM gcr.io/oss-fuzz-base/base-builder-rust:v1@sha256:8a0bf96cbd755ae274d9841aa27c7d2f6fa18e5362e50c9cf304e9d6bc0ca92c
 # The image's pinned nightly predates the workspace's rust-version (1.94).
 # Bump this date together with that MSRV.
 ENV RUSTUP_TOOLCHAIN=nightly-2026-10-17

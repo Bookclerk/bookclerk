@@ -166,7 +166,7 @@ async fn a_branch_answers_its_librarys_question_over_the_socket() {
     // Search and Discover show the branch on the title, matched through
     // the library's own listing and the card's work.
     let mut hits = vec![search_hit()];
-    bookclerk_discover::join_search_branch_availability(&a, &mut hits, |id| {
+    bookclerk_discover::join_search_branch_availability(&a, None, &mut hits, |id| {
         (id == "audible").then(|| "path:file:///tmp/audible".to_string())
     })
     .await
@@ -176,6 +176,55 @@ async fn a_branch_answers_its_librarys_question_over_the_socket() {
     assert_eq!(hits[0].available_through[0].product_id, ASIN);
     assert!(hits[0].available_through[0].owner_name.is_some());
     // The work to request it by is this library's own.
+    assert_eq!(hits[0].available_through[0].work_id, work);
+    // A patron the work is hidden from is not told of it by the offer; one
+    // whose scope hides other books is.
+    a.set_work_tags(&work, &["Private".to_string()])
+        .await
+        .unwrap();
+    for (tag, offers) in [("Private", 0), ("Other", 1)] {
+        let scope = bookclerk_library::WorkScope {
+            exclude: vec![(
+                bookclerk_library::WorkFacet::Tag,
+                bookclerk_library::facet_key(tag),
+            )],
+            ..Default::default()
+        };
+        let mut hits = vec![search_hit()];
+        bookclerk_discover::join_search_branch_availability(&a, Some(&scope), &mut hits, |id| {
+            (id == "audible").then(|| "path:file:///tmp/audible".to_string())
+        })
+        .await
+        .unwrap();
+        assert_eq!(hits[0].available_through.len(), offers, "{tag}: {hits:?}");
+    }
+    // A hit that joins listings of several books gets the offers of the one
+    // a branch has, though its first is another book.
+    let plugin = "path:file:///tmp/audible";
+    a.scope(plugin, "audible")
+        .upsert_book(&NewBook {
+            product_id: "B0OTHER001".into(),
+            asin: Some("B0OTHER001".into()),
+            title: "Another Title".into(),
+            ..audible_book(plugin, "a-store-acct")
+        })
+        .await
+        .unwrap();
+    let mut joined = search_hit();
+    joined.store_editions.insert(
+        0,
+        serde_json::from_value(serde_json::json!({
+            "source": "audible", "product_id": "B0OTHER001",
+        }))
+        .unwrap(),
+    );
+    let mut hits = vec![joined];
+    bookclerk_discover::join_search_branch_availability(&a, None, &mut hits, |id| {
+        (id == "audible").then(|| plugin.to_string())
+    })
+    .await
+    .unwrap();
+    assert_eq!(hits[0].available_through.len(), 1, "{hits:?}");
     assert_eq!(hits[0].available_through[0].work_id, work);
     let mut feed = feed_with(bookclerk_discover::Recommendation {
         work_id: Some(work.clone()),
@@ -209,7 +258,7 @@ async fn a_branch_answers_its_librarys_question_over_the_socket() {
         .unwrap()
         .is_empty());
     let mut hits = vec![search_hit()];
-    bookclerk_discover::join_search_branch_availability(&a, &mut hits, |id| {
+    bookclerk_discover::join_search_branch_availability(&a, None, &mut hits, |id| {
         (id == "audible").then(|| "path:file:///tmp/audible".to_string())
     })
     .await

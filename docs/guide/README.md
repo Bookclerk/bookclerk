@@ -10,7 +10,8 @@ your stores.
   ready, and how to try the demo.
 - [Getting started](getting-started.md): install Bookclerk, create your
   account, connect a store and bring in your books.
-- [Stores](stores.md): Audible, Libro.fm, Chirp and GraphicAudio.
+- [Stores](stores.md): Audible, Libro.fm, Chirp, GraphicAudio and
+  LibriVox.
 - [Where your books go](where-books-go.md): folders, cloud storage and
   file names.
 - [Discover and wishlist](discover.md): suggestions, catalog search and
@@ -18,6 +19,7 @@ your stores.
 - [The web app](web-app.md): the screens, roles and ways to sign in.
 - [Listen in the web app](listening.md): the player, bookmarks, the sleep
   timer and media keys.
+- [Stats](stats.md): your listening, everyone's, and the library's numbers.
 - [Sharing with your household](sharing.md): invites, what is shared, and
   Audiobookshelf.
 - [Join a library as a branch](branches.md): let a second computer help.

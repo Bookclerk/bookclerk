@@ -1345,6 +1345,7 @@ describe("pages", () => {
       await call(env, new Request(`${ORIGIN}/reports/${ID1}`, { headers: { cookie } }), b2)
     ).text();
     assert.match(report, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+    assert.match(report, /<h2>What tripped it <span class="note">1 event<\/span><\/h2>/);
     assert.match(report, /\[REDACTED\]/);
     assert.match(report, /0\.9\.0-rc\.2 <span class="fine">\(0123456789ab\)<\/span>/);
     assert.match(report, /<dt>Node limits<\/dt><dd>0\.25 CPU, 1 GiB, 2 visible CPUs<\/dd>/);
@@ -1479,6 +1480,7 @@ describe("pages", () => {
         report_id: same,
         issue_number: 412,
         source: "signature",
+        signature: null,
         linked_by: "ingest",
         linked_at: NOW,
       },
@@ -2051,6 +2053,49 @@ describe("fixed-in version", () => {
         { source: "release", fixed_in: "0.9.0" },
       ],
     );
+  });
+
+  it("records which issue a closed one duplicates, and forgets it on reopening", async () => {
+    const env = makeEnv();
+    let stateReason: string | null = "DUPLICATE";
+    gh = scriptGitHub([
+      ...appRoutes(null),
+      [
+        "GET https://api.github.com/repos/Bookclerk/bookclerk/issues?",
+        () => Response.json([closedIssue(440)]),
+      ],
+      [
+        "POST https://api.github.com/graphql",
+        () =>
+          Response.json({
+            data: {
+              repository: {
+                i0: {
+                  stateReason,
+                  duplicateOf: null,
+                  closings: { nodes: [{ actor: { login: "maintainer" } }] },
+                  comments: {
+                    nodes: [{ author: { login: "maintainer" }, body: "Duplicate of #450" }],
+                  },
+                  labels: {
+                    nodes: [{ name: "diagnostics" }],
+                    pageInfo: { hasNextPage: false },
+                  },
+                  closedByPullRequestsReferences: { nodes: [] },
+                  timelineItems: { nodes: [] },
+                },
+              },
+            },
+          }),
+      ],
+    ]);
+    const recorded = async () =>
+      (await all(env.DASHBOARD_DB, "SELECT duplicate_of FROM issues"))[0]?.duplicate_of;
+    await syncIssues(env, cfgOf(env), NOW);
+    assert.equal(await recorded(), 450);
+    stateReason = "REOPENED";
+    await syncIssues(env, cfgOf(env), NOW + 60_000);
+    assert.equal(await recorded(), null);
   });
 
   it("shows the tracking issue's fix on the report page, not another linked issue's", async () => {

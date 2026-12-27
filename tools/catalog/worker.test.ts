@@ -12,7 +12,14 @@ import { nameFilePath } from "./name-import.ts";
 import { buildNameRun, type NameEntry } from "./name-runs.ts";
 import { NAME_KINDS } from "./names.ts";
 import { formatId } from "./ids.ts";
-import { keyBytes as keyBytesOf, LINK_NAME, RECORD_KINDS, recordKey } from "./records.ts";
+import { LIBRIVOX_MANIFEST_KEY, librivoxFilePath } from "./librivox-records.ts";
+import {
+  keyBytes as keyBytesOf,
+  LINK_NAME,
+  RECORD_KINDS,
+  recordKey,
+  type RecordAnswer,
+} from "./records.ts";
 import {
   dequantize,
   parseVectorManifest,
@@ -31,7 +38,7 @@ import {
   parseManifest,
   RECORD_GROUPS_PER_PREFIX,
 } from "./storage.ts";
-import { rng } from "./test-support/fuzz.ts";
+import { rng, seed } from "./test-support/fuzz.ts";
 import { memoryBucket } from "./test-support/memory-bucket.ts";
 import type { CatalogBucket } from "./bucket.ts";
 import { factEntries, factFilePath, FACTS_MANIFEST_KEY } from "./wikidata-facts.ts";
@@ -44,6 +51,7 @@ import worker, {
   NAMES_PATH,
   readCapped,
   RECORDS_PATH,
+  SESSION_PATH,
   MCP_PATH,
   VECTORS_PATH,
   type Deps,
@@ -183,6 +191,7 @@ const factBook: WikidataEntity = {
   awards: [],
   viaf: [],
   isni: [],
+  pseudonyms: [],
 };
 const factPerson: WikidataEntity = {
   qid: "Q892",
@@ -195,6 +204,7 @@ const factPerson: WikidataEntity = {
   awards: [],
   viaf: ["95218067"],
   isni: [],
+  pseudonyms: [],
 };
 const factLinked = new Map([["Q892", factPerson]]);
 const factRun = buildNameRun([
@@ -431,6 +441,43 @@ describe("worker", () => {
     assert.ok(sent < 100, `read ${sent} chunks`);
   });
 
+  it("signs a plugin in and takes the token it gave", async () => {
+    // The corpus seed was signed at this time.
+    const at: Deps = { ...deps, now: () => 1_796_800_000 };
+    const signIn = (body: string, type = "application/json"): Promise<Response> =>
+      handle(
+        new Request(`https://api.bookclerk.app${SESSION_PATH}`, {
+          method: "POST",
+          headers: { "content-type": type },
+          body,
+        }),
+        env(),
+        at,
+      );
+    const signed = seed("session_request", "signed.json");
+    const answer = await signIn(signed);
+    assert.equal(answer.status, 200);
+    assert.equal(answer.headers.get("cache-control"), "no-store");
+    const { token, tier, expires_in } = (await answer.json()) as Record<string, unknown>;
+    assert.equal(tier, "basic");
+    assert.equal(expires_in, 3600);
+    const found = await handle(
+      lookupRequest({ prefixes: ["12345"] }, `Bearer ${String(token)}`),
+      env(),
+      at,
+    );
+    assert.equal(found.status, 200);
+
+    const refused = await signIn(seed("session_request", "wrong_signature.json"));
+    assert.equal(refused.status, 403);
+    assert.deepEqual(await refused.json(), { error: "signature" });
+    const malformed = await signIn("{}");
+    assert.equal(malformed.status, 400);
+    assert.deepEqual(await malformed.json(), { error: "shape" });
+    assert.equal((await signIn(signed, "text/plain")).status, 415);
+    assert.equal((await signIn(signed + " ".repeat(2000))).status, 413);
+  });
+
   it("reads an empty body as empty text", async () => {
     assert.equal(await readCapped(new Request("https://x/", { method: "POST" }), 10), "");
   });
@@ -522,7 +569,7 @@ describe("worker", () => {
     assert.equal(list.headers.get("mcp-session-id"), null);
     const listed = (await list.json()) as { id: number; result: { tools: { name: string }[] } };
     assert.equal(listed.id, 1);
-    assert.equal(listed.result.tools.length, 3);
+    assert.equal(listed.result.tools.length, 4);
     const search = await post({
       jsonrpc: "2.0",
       id: "s",
@@ -830,5 +877,73 @@ describe("worker", () => {
       { names: [{ ...good, first: "b" }, good] },
     ])
       assert.equal(parseManifest(with_(bad)), undefined, JSON.stringify(bad));
+  });
+
+  it("joins LibriVox's recordings onto the records and names their generation", async () => {
+    // Later than every other test: a manifest is cached until it expires.
+    const at = NOW + 60_000;
+    const recording = Uint8Array.of(0xab, 0xcd, 0xe2, ...new Array<number>(13).fill(5));
+    const path = librivoxFilePath("lv-1", 0);
+    const [file] = [
+      ...nameFiles(
+        buildNameRun([
+          {
+            key: recordKey(work),
+            name: '{"audio":[["librivox","47"]]}',
+            kind: RECORD_KINDS.librivoxEditionOf,
+            cid: recording,
+          },
+          {
+            key: recordKey(recording),
+            name: '{"title":"The Hobbit"}',
+            kind: RECORD_KINDS.librivoxEdition,
+            cid: recording,
+          },
+        ]),
+        undefined,
+        undefined,
+        RECORD_LAYOUT,
+      ),
+    ];
+    assert.ok(file !== undefined);
+    files.set(path, file.bytes);
+    const utf8 = new TextEncoder();
+    const bucket = (librivox: unknown): CatalogBucket =>
+      memoryBucket(
+        new Map([
+          [MANIFEST_KEY, utf8.encode(JSON.stringify(manifestJson))],
+          [LIBRIVOX_MANIFEST_KEY, utf8.encode(JSON.stringify(librivox))],
+        ]),
+      );
+    const ask = async (librivox: unknown, now: number): Promise<Record<string, unknown>> => {
+      const response = await handle(
+        new Request(`https://api.bookclerk.app${RECORDS_PATH}`, {
+          method: "POST",
+          headers: {
+            authorization: await bearer("plugin-9", "basic", now + 3600),
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ prefixes: ["abcde"] }),
+        }),
+        env(),
+        { ...deps, bucket: bucket(librivox), now: () => now },
+      );
+      assert.equal(response.status, 200);
+      return (await response.json()) as Record<string, unknown>;
+    };
+    const records = [{ path, first: file.first, size: file.bytes.length }];
+    const got = await ask({ version: 1, generation: "lv-1", records }, at);
+    assert.deepEqual(got["sources"], { librivox: "lv-1" });
+    const answers = (got["records"] as Record<string, RecordAnswer[]>)["abcde"] ?? [];
+    const recordingId = formatId({ kind: "edition", bytes: recording });
+    assert.deepEqual(answers.find((a) => a.type === "work")?.editions?.sort(), [
+      formatId({ kind: "edition", bytes: edition }),
+      recordingId,
+    ]);
+    assert.equal(answers.find((a) => a.id === recordingId)?.source, "librivox");
+    // A malformed manifest leaves the other sources' records as they were.
+    const without = await ask({ version: 9 }, at + 60_000);
+    assert.equal(without["sources"], undefined);
+    assert.equal((without["records"] as Record<string, unknown[]>)["abcde"]?.length, 2);
   });
 });

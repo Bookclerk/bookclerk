@@ -6,7 +6,8 @@
   follow notices), linked recommendations, and patron links for every
   other patron of a branch. Amended 2026-12-22: reading status and days,
   reviews, and the language of a position cross too. Amended 2026-12-24:
-  a work split carries its copies to linked libraries.
+  a work split carries its copies to linked libraries. Amended 2026-12-25:
+  the language of a bookmark crosses too.
 - **Date:** 2026-12-09
 - **Related:** [Library catalog network](library-catalog-network.md)
   (libraries are boundaries), [Event delivery model](event-delivery-model.md),
@@ -108,7 +109,8 @@ as their store connections already do.
   place instead of taking it over; a record that names none clears the
   language it replaces. A position saved without a duration takes the
   edition's catalog runtime only in the edition's own language, since the
-  runtime says nothing about another stream. Since 2026-12-23 it also
+  runtime says nothing about another stream. Since 2026-12-25 a bookmark
+  record names its language the same way. Since 2026-12-23 it also
   names the furthest place heard in that language, which the receiver only
   raises its own to; the position alone is not taken as heard, because it
   may have been set by hand.

@@ -2,6 +2,7 @@ import { normalizeThemePreference, type ThemePreference } from "@/lib/theme";
 import { coversSettled } from "@/lib/coverLoads";
 import { createLookupBatcher } from "@/lib/lookupBatcher";
 import { clearLookupCaches, createLookupCache, lookupGeneration } from "@/lib/lookupCache";
+import type { PluginNames } from "@/lib/pluginNames";
 import { announceSessionChange } from "@/lib/sessionSync";
 import { parseInboxPage, type InboxPageView } from "@/lib/notifications";
 import { languageName } from "@/lib/recording";
@@ -20,6 +21,7 @@ export type AppView =
   | "accounts"
   | "wishlist"
   | "taste"
+  | "stats"
   | "status"
   | "observability"
   | "activity"
@@ -113,6 +115,13 @@ export interface AuthSession {
    * store links of its own either.
    */
   see_prices: boolean;
+  /**
+   * Whether the library has a storage destination to acquire books to;
+   * absent from a server that does not say. See `lib/serverCan.ts`.
+   */
+  acquires_books?: boolean;
+  /** Whether this server has one, so books can play from it. */
+  plays_books?: boolean;
 }
 
 /** What a work is: a book, or a podcast (its show). */
@@ -180,6 +189,8 @@ export const MAX_WORKS_FILTER_VALUES = 40;
 export interface FacetValue {
   /** The value, as {@link WorksQuery.value} takes it; for `genre`, the concept's name. */
   value: string;
+  /** For `source`: the store's id, shown in place of `value`, a plugin key. */
+  store?: string;
   /** How many held works have it. */
   works: number;
   /** For `genre`: the vocabulary concept's id (also a valid {@link WorksQuery.value}). */
@@ -261,7 +272,7 @@ export interface WorkSummary {
    * nor downloading); the row offers Acquire while it is above zero.
    */
   acquirable_editions?: number;
-  /** Narrators of the work's editions, by name. */
+  /** Narrators of the recordings the library holds, by name. */
   narrators?: string[];
   /** Ids of the stores the work is held through (`audible`, `libro`, ...). */
   stores?: string[];
@@ -597,10 +608,14 @@ export interface JobInfo {
   title_id?: string | null;
   /** The library's book it is about, when it names exactly one. */
   book?: { work_id: string; title: string } | null;
+  /** The branch (node) running it; none while it does not run. */
+  node_id?: string | null;
   /** The plugin it runs or fills from. */
   plugin?: string | null;
   /** The copy it makes from the stored book (`mp3:128k`) instead of downloading. */
   convert?: string | null;
+  /** Whether it only copies stored books to destinations that lack them. */
+  copies_only?: boolean;
   /** Whether it fetches only the companion PDF. */
   pdf_only?: boolean;
   /** For a failed job: the same work was asked for again later. */
@@ -652,6 +667,11 @@ export interface PortalSource {
   id: string;
   name: string;
   auth: string;
+  /**
+   * Whether its titles are free and need no sign-in, so any of them can be
+   * added with {@link takeFreeTitle}. Absent from an older server.
+   */
+  open_titles?: boolean;
   brand: PortalBrand;
 }
 
@@ -666,11 +686,18 @@ export interface PortalConnection {
   label: string | null;
   connection_status: string;
   source_enabled: boolean;
+  /** How the account is checked for new books. */
+  scan: PortalScan;
   brand?: PortalBrand;
   /** How fast Bookclerk downloads from this account when it starts the downloads itself. */
   pace: PortalPace;
   /** The patron's own state that syncs with this account; absent when its store syncs none. */
   personal_sync?: PortalPersonalSync;
+  /**
+   * Whether an outside service may be asked for a Widevine device file;
+   * absent until a download from the account needed one.
+   */
+  widevine_device?: PortalWidevineDevice;
 }
 
 /** `GET /api/portal/connections`. */
@@ -682,6 +709,26 @@ export interface PortalConnections {
    * list when its sign-in ends, and its account is in `connections` by then.
    */
   signing_in: string[];
+}
+
+/** How a store account is checked for new books. */
+export interface PortalScan {
+  /** Whether scheduled scans include the account. */
+  enabled: boolean;
+  /** When a scan last read the account (RFC 3339); absent before the first one. */
+  checked_at?: string | null;
+  /** Titles the library holds through the account. */
+  title_count: number;
+}
+
+/** Whether an outside service may be asked for a Widevine device file with a store account. */
+export interface PortalWidevineDevice {
+  /** Id of this question, sent back with the answer; new when the service changes. */
+  question: string;
+  /** `asked` until the account's owner answers; nothing is sent unless `allowed`. */
+  answer: "asked" | "allowed" | "refused";
+  /** Host of a service the administrator chose; absent for the store plugin's own. */
+  service_host?: string;
 }
 
 /** A personal-state field a store syncs. */
@@ -966,7 +1013,17 @@ export async function fetchRetryingBusy(
   return res;
 }
 
-async function fetchWithTimeout(
+/**
+ * Sends a request that gives up after a while.
+ *
+ * @param input - The address.
+ * @param init - The request's options; its own signal is not used.
+ * @param ms - How long to wait for the answer's headers, in milliseconds.
+ * @param label - What was asked for, to say in the error.
+ * @returns The answer, whatever its status.
+ * @throws ApiError With status 504 when the time is up.
+ */
+export async function fetchWithTimeout(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
   ms: number,
@@ -1002,6 +1059,8 @@ function toAuthSession(body: {
   user?: AuthMeUser;
   second_factor?: AuthSecondFactor;
   see_prices?: boolean;
+  acquires_books?: boolean;
+  plays_books?: boolean;
 }): AuthSession {
   return {
     authenticated: body.authenticated,
@@ -1016,6 +1075,8 @@ function toAuthSession(body: {
     second_factor: body.second_factor,
     // An older server that does not send it never hid prices.
     see_prices: body.see_prices !== false,
+    acquires_books: body.acquires_books,
+    plays_books: body.plays_books,
   };
 }
 
@@ -1100,6 +1161,8 @@ export async function authMe(): Promise<AuthSession> {
     user?: AuthMeUser;
     second_factor?: AuthSecondFactor;
     see_prices?: boolean;
+    acquires_books?: boolean;
+    plays_books?: boolean;
   }>(res);
   return toAuthSession(body);
 }
@@ -1230,6 +1293,8 @@ export interface OidcProvider {
   name: string;
   /** Built-in social preset (`google`, `github`, `apple`, `discord`) when set. */
   preset?: string | null;
+  /** Whether an Owner can confirm operator access through it. */
+  can_step_up: boolean;
 }
 
 /** Linked portal identity (local or `oidc:{id}`). */
@@ -1554,12 +1619,14 @@ export async function deletePasskey(id: number, currentPassword?: string): Promi
 }
 
 /**
- * Begin identifier-first passkey login.
+ * Begins a passkey sign-in.
  *
- * @param login
- * @returns
+ * @param login - The username or email to sign in as. Without one the
+ *   browser offers the passkeys it holds for this site, and the one chosen
+ *   names the account; a passkey the browser can't list needs the username.
+ * @returns The challenge to answer.
  */
-export async function passkeyLoginBegin(login: string): Promise<{
+export async function passkeyLoginBegin(login?: string): Promise<{
   challenge_id: string;
   publicKey: Record<string, unknown>;
 }> {
@@ -1567,7 +1634,7 @@ export async function passkeyLoginBegin(login: string): Promise<{
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ login }),
+    body: JSON.stringify(login ? { login } : {}),
   });
   return parseJson(res);
 }
@@ -2526,6 +2593,10 @@ export interface UserPreferences {
   show_taste_match: boolean;
   /** How the Library shows its titles. */
   library_layout: LibraryLayout;
+  /** How a store search shows its results. */
+  store_search_layout: StoreSearchLayout;
+  /** How Discover shows its suggestions. */
+  discover_layout: DiscoverLayout;
 }
 
 /**
@@ -2545,6 +2616,41 @@ export const LIBRARY_LAYOUTS: readonly LibraryLayout[] = ["shelves", "covers", "
  */
 export function normalizeLibraryLayout(raw: unknown): LibraryLayout {
   return LIBRARY_LAYOUTS.find((layout) => layout === raw) ?? "shelves";
+}
+
+/**
+ * How a store search shows its results: covers, rows that say more about
+ * each book, or a table of what each store asks for it.
+ */
+export type StoreSearchLayout = "covers" | "list" | "prices";
+
+/** The store search layouts, in the order the switcher lists them. */
+export const STORE_SEARCH_LAYOUTS: readonly StoreSearchLayout[] = ["covers", "list", "prices"];
+
+/**
+ * The store search layout a stored or sent value names.
+ *
+ * @param raw - The value as the server sent it.
+ * @returns The layout, covers for anything unknown.
+ */
+export function normalizeStoreSearchLayout(raw: unknown): StoreSearchLayout {
+  return STORE_SEARCH_LAYOUTS.find((layout) => layout === raw) ?? "covers";
+}
+
+/** How Discover shows its suggestions: one book in front of the shelves, or shelves alone. */
+export type DiscoverLayout = "spotlight" | "shelves";
+
+/** Every Discover layout, the usual one first. */
+export const DISCOVER_LAYOUTS: readonly DiscoverLayout[] = ["spotlight", "shelves"];
+
+/**
+ * Reads a stored Discover layout.
+ *
+ * @param raw - The value the server sent.
+ * @returns The layout; the usual one for a value this app does not know.
+ */
+export function normalizeDiscoverLayout(raw: unknown): DiscoverLayout {
+  return DISCOVER_LAYOUTS.find((layout) => layout === raw) ?? "spotlight";
 }
 
 /** A chart My Taste can draw a taste as. */
@@ -2684,6 +2790,12 @@ export interface PluginSettingsGroup {
   logo?: string;
   /** What the plugin is for, from its installed manifest. */
   description?: string;
+  /** The plugin's own name from its manifest; absent when it is not on this node. */
+  name?: string;
+  /** The installed version; absent when the plugin is not on this node. */
+  version?: string;
+  /** What it provides, as entrypoint wire names (`storefront`, `notifier`, …). */
+  entrypoints?: string[];
   settings: PluginSettingOption[];
   /** Instance this group edits; absent for a `config.toml`-backed database adapter. */
   plugin_instance_id?: string;
@@ -2818,6 +2930,16 @@ export interface SettingsResponse {
    * must not be edited.
    */
   output_revision?: number;
+  /** Where a sample book would be saved under those `output.*` values; absent with them. */
+  output_example?: OutputExample;
+}
+
+/** Where a sample book would be saved, inside a storage destination. */
+export interface OutputExample {
+  /** Its folders, outermost first. */
+  folders: string[];
+  /** The audio file; the first chapter's when each chapter is a file. */
+  file: string;
 }
 
 /**
@@ -3165,6 +3287,8 @@ function parsePreferencesBody(body: {
   taste_chart?: string;
   show_taste_match?: boolean;
   library_layout?: string;
+  store_search_layout?: string;
+  discover_layout?: string;
 }): UserPreferences {
   return {
     default_view: normalizeView(body.default_view),
@@ -3184,6 +3308,8 @@ function parsePreferencesBody(body: {
     taste_chart: normalizeTasteChart(body.taste_chart),
     show_taste_match: body.show_taste_match !== false,
     library_layout: normalizeLibraryLayout(body.library_layout),
+    store_search_layout: normalizeStoreSearchLayout(body.store_search_layout),
+    discover_layout: normalizeDiscoverLayout(body.discover_layout),
   };
 }
 
@@ -3220,6 +3346,9 @@ export async function patchPreferences(body: {
   taste_chart?: TasteChart;
   show_taste_match?: boolean;
   library_layout?: LibraryLayout;
+  store_search_layout?: StoreSearchLayout;
+  /** New Discover layout. */
+  discover_layout?: DiscoverLayout;
 }): Promise<UserPreferences> {
   const res = await fetchWithTimeout(
     "/api/preferences",
@@ -3290,6 +3419,21 @@ export async function putPluginInstanceConfig(
     body: JSON.stringify(body),
   });
   return parseJson(res);
+}
+
+/**
+ * Whether a storage instance is a drop folder, which Bookclerk takes books
+ * from, rather than a destination it writes them to. Operator only.
+ *
+ * @param instanceId - The storage plugin's instance.
+ * @returns True for a drop folder.
+ */
+export async function isDropFolder(instanceId: string): Promise<boolean> {
+  const res = await fetchRetryingBusy(
+    `/api/config/plugin-instances/${encodeURIComponent(instanceId)}/intake`,
+    { credentials: "include" },
+  );
+  return (await parseJson<{ intake: object | null }>(res)).intake !== null;
 }
 
 /**
@@ -3668,6 +3812,18 @@ export interface LibraryStatusResponse extends NodesResponse {
 export async function fetchLibraryStatus(): Promise<LibraryStatusResponse> {
   const res = await fetch("/api/library-status", { credentials: "include" });
   return parseJson(res);
+}
+
+/**
+ * What each plugin is called, by whatever a job, a delivery or a stored
+ * record may refer to it by: its plugin key, its id or an instance's id.
+ *
+ * @returns The names of the plugins installed on this branch.
+ */
+export async function fetchPluginNames(): Promise<PluginNames> {
+  const res = await fetch("/api/plugins/names", { credentials: "include" });
+  const { names } = await parseJson<{ names: Record<string, string> }>(res);
+  return new Map(Object.entries(names));
 }
 
 /** One cell of an observability answer: text (times are RFC 3339 UTC), a number, a boolean or null. */
@@ -4216,8 +4372,8 @@ export async function saveDiagnosticsSharing(
 export async function portalRedeem(ticket: string, password?: string): Promise<void> {
   const nonce = claimRedeemNonce(ticket);
   const body: { ticket: string; nonce: string; password?: string } = { ticket, nonce };
-  if (password?.trim()) {
-    body.password = password.trim();
+  if (password) {
+    body.password = password;
   }
   const res = await fetch("/api/portal/redeem", {
     method: "POST",
@@ -4415,6 +4571,59 @@ export async function portalSetConnectionPace(
     },
   );
   return parseJson<PortalPace>(res);
+}
+
+/**
+ * Sets whether one of the caller's store accounts is checked for new books.
+ *
+ * @param source - Source id or PluginKey from {@link portalConnections}.
+ * @param accountId - Store account id from {@link portalConnections}.
+ * @param enabled - Whether scheduled scans include the account.
+ * @returns The account's checks as they now stand.
+ */
+export async function portalSetConnectionScan(
+  source: string,
+  accountId: string,
+  enabled: boolean,
+): Promise<PortalScan> {
+  const res = await fetch(
+    `/api/portal/sources/${encodeURIComponent(source)}/connections/${encodeURIComponent(accountId)}/scan`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    },
+  );
+  return parseJson<PortalScan>(res);
+}
+
+/**
+ * Answers whether an outside service may be asked for a Widevine device file
+ * with one of the caller's store accounts.
+ *
+ * @param source - Source id or PluginKey from {@link portalConnections}.
+ * @param accountId - Store account id from {@link portalConnections}.
+ * @param question - The {@link PortalWidevineDevice.question} the owner saw.
+ * @param enabled - Whether the service may be asked.
+ * @returns The question as it now stands.
+ */
+export async function portalSetWidevineDevice(
+  source: string,
+  accountId: string,
+  question: string,
+  enabled: boolean,
+): Promise<PortalWidevineDevice> {
+  const res = await fetch(
+    `/api/portal/sources/${encodeURIComponent(source)}/connections/${encodeURIComponent(accountId)}/widevine-device?question=${encodeURIComponent(question)}`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    },
+  );
+  return parseJson<PortalWidevineDevice>(res);
 }
 
 /**
@@ -4764,9 +4973,9 @@ export interface TasteRadarExample {
   title: string;
   /** The subtitle taken off `title`, when there was one. */
   subtitle?: string;
-  /** Same-origin path of the work's cover, when it has one. */
+  /** Same-origin path of the work's cover, when it has one; a wish's too. */
   cover_path?: string;
-  /** Whether the library holds the work, so its details can be opened. */
+  /** Whether the library holds the work; a wish for one it lacks is not held. */
   held: boolean;
   /** Why the work is part of the viewer's taste. */
   evidence: TasteEvidence[];
@@ -5290,6 +5499,24 @@ export function workAcquireStatus(work: WorkDetail): AcquireStatus {
 }
 
 /**
+ * Queues a fill of the whole library: each destination gets the stored
+ * books it lacks, copied from another destination. Nothing is downloaded.
+ * Owners, Administrators and the operator only.
+ *
+ * @returns Action ack including `job_id`; its `error` is `conflict` when
+ *   the same fill already waits or runs.
+ */
+export async function triggerFill(): Promise<ActionResponse> {
+  const res = await fetch("/api/library/fill", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  return parseJobAdmit(res);
+}
+
+/**
  * Queues a full-library scan job for accounts with scan enabled.
  *
  * Prefer CLI one-shot scans with an explicit `--account` in cloud testing; this
@@ -5348,6 +5575,31 @@ export async function triggerAcquire(body: {
     body: JSON.stringify(body),
   });
   return parseJobAdmit(res);
+}
+
+/** What {@link takeFreeTitle} answers. */
+export interface TitleTaken {
+  /** The book's work in the library. */
+  work_id: string;
+  /** Its download; absent when the library already has a copy. */
+  job_id?: string;
+}
+
+/**
+ * Adds a free book of a store with no sign-in to the library, and starts
+ * its download.
+ *
+ * @param edition - The store and its id for the book.
+ * @returns The book's work and its download.
+ */
+export async function takeFreeTitle(edition: StoreEdition): Promise<TitleTaken> {
+  const res = await fetch("/api/store-books/take", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ store: edition.source, product_id: edition.product_id }),
+  });
+  return parseJson(res);
 }
 
 /** One copy of a book: a format at a quality, as `output.copies` names it. */
@@ -5575,6 +5827,11 @@ export interface PurchaseHint {
 export interface PurchaseHintsResponse {
   hints: PurchaseHint[];
   best: PurchaseHint | null;
+  /**
+   * Stores among the hints the caller has an account at, in lower case: a
+   * member price is theirs only there. Absent when there are none.
+   */
+  member_stores?: string[];
   /**
    * True when the server's batch deadline cut the lookup short: the hints are
    * links without prices, so the answer is not cached and should be asked
@@ -5921,6 +6178,25 @@ export interface TitleRequest {
   taste_match?: number;
 }
 
+/** How far a wished recording has come since the library got hold of it. */
+export interface WishArrival {
+  /** How far its download is. */
+  acquire_status: WorkSummary["acquire_status"];
+  /** The edition to play, once its audio is stored. */
+  play_edition_id?: string | null;
+  /** Whether the reader has begun or finished it. */
+  is_started: boolean;
+}
+
+/** One of the reader's own open wishes. */
+export interface Wish extends TitleRequest {
+  /**
+   * How far the wished recording has come, once the library holds one of the
+   * kind the wish is for and the reader may see it.
+   */
+  arrival?: WishArrival | null;
+}
+
 /**
  * Person who has a title on an open wishlist (global queue avatars).
  */
@@ -6100,6 +6376,8 @@ export type CatalogSortDir = "asc" | "desc";
  * Server-side include/exclude filters for catalog search.
  */
 export type CatalogSearchFilters = {
+  /** Least match with the viewer's taste, a percentage. */
+  min_match?: "80" | "60";
   authors?: string[];
   narrators?: string[];
   series?: string[];
@@ -6702,7 +6980,8 @@ export async function searchCatalog(
     /** @deprecated use page_size */
     limit?: number;
     cursor?: string | null;
-    sort?: CatalogSearchSort;
+    /** `for_you` puts each page in the order of the viewer's taste. */
+    sort?: CatalogSearchSort | "for_you";
     sort_dir?: CatalogSortDir;
     field?: "author" | "narrator" | "series" | "genre";
     lang?: string;
@@ -6762,6 +7041,7 @@ export async function searchCatalog(
   if (f?.max_length_minutes != null && f.max_length_minutes > 0) {
     sp.set("max_length_minutes", String(f.max_length_minutes));
   }
+  if (f?.min_match) sp.set("min_match", f.min_match);
   const res = await fetchWithTimeout(
     `/api/discover/search?${sp}`,
     { credentials: "include" },
@@ -6776,7 +7056,7 @@ export async function searchCatalog(
  *
  * @returns Title-request rows.
  */
-export async function fetchWishlist(): Promise<TitleRequest[]> {
+export async function fetchWishlist(): Promise<Wish[]> {
   const res = await fetchWithTimeout(
     "/api/wishlist",
     { credentials: "include" },
@@ -6797,9 +7077,16 @@ export async function fetchRequestQueue(): Promise<GlobalQueueEntry[]> {
 }
 
 /**
+ * One entry of the shared request queue, as a wish names it to join it: the
+ * server then wishes for that entry's work and edition.
+ */
+export type QueueEntryRef = Pick<GlobalQueueEntry, "work_id" | "recording">;
+
+/**
  * Adds a title to the current user's wishlist.
  *
- * @param body - Title fields and optional catalog enrichment.
+ * @param body - Title fields, optional catalog enrichment, and the request
+ *   queue's entry when the wish joins one.
  * @returns Created title-request row.
  */
 export async function createWishlistItem(body: {
@@ -6821,6 +7108,7 @@ export async function createWishlistItem(body: {
   published_at?: string | null;
   genres?: string | null;
   language?: string | null;
+  queue_entry?: QueueEntryRef;
 }): Promise<TitleRequest> {
   const res = await fetch("/api/wishlist", {
     method: "POST",
@@ -7374,10 +7662,36 @@ export interface SeriesPage {
 
 /** A series on a person page. */
 export interface PersonSeries extends EntityLink {
-  /** The person's books in it the page shows. */
-  books: number;
-  /** How many of those the library holds. */
-  held: number;
+  /** The person's books in it the page shows, each in `held` or `others`. */
+  work_ids: string[];
+}
+
+/** One kind of recording of a work, with how many there are of it. */
+export interface RecordingCount {
+  /** The kind, whether it is abridged, and its language. */
+  recording: RecordingTrack;
+  /** Recordings of the kind the library has or a store sells. */
+  count: number;
+  /** Whether the library has one of them. */
+  held: boolean;
+  /** Whether it is in a language the viewer does not read. */
+  other_language: boolean;
+}
+
+/** What one work of a person page is recorded as. */
+export interface WorkRecordings {
+  /** The work, in `held` or `others`. */
+  work_id: string;
+  /** Its kinds of recording, the ones the library has first. */
+  recordings: RecordingCount[];
+}
+
+/** The books of a person page in one language the viewer does not read. */
+export interface LanguageGroup {
+  /** Language code, such as `es`. */
+  language: string;
+  /** The works in it, each in `held` or `others`. */
+  work_ids: string[];
 }
 
 /** A person a page names with a count of shared books. */
@@ -7390,7 +7704,7 @@ export interface Collaborator extends EntityLink {
 export interface PersonCredit {
   /** Plugin key of the store or metadata provider that gave it. */
   provider: string;
-  /** Who publishes it, such as `Wikipedia`; absent for a store's own. */
+  /** Who publishes it, such as `Wikipedia` or the store; absent for a store no longer here. */
   name?: string;
   /** The page it is from; absent for a patron who may not see store links. */
   url?: string;
@@ -7440,6 +7754,13 @@ export interface PersonPage {
   series: PersonSeries[];
   /** Their other books the pool knows, newest first. */
   others: Recommendation[];
+  /**
+   * The books in languages the viewer does not read, one group a language,
+   * most books first; a book in none is in one of theirs or of no known one.
+   */
+  other_languages: LanguageGroup[];
+  /** What each work of `held` and `others` is recorded as. */
+  recordings: WorkRecordings[];
   /** On an author page the narrators of their books, on a narrator page the authors they read. */
   collaborators: Collaborator[];
   /** On a narrator page, the top genres of `others`. */

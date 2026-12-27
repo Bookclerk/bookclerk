@@ -417,7 +417,7 @@ impl AudioStream {
             language: stream
                 .language
                 .as_deref()
-                .and_then(bookclerk_resolve::language::normalize_language),
+                .and_then(bookclerk_resolve::normalize_language),
             name: stream.name.clone(),
             role: stream.role,
             is_default: stream.is_default,
@@ -666,6 +666,13 @@ pub fn sort_audio_files(files: &mut [&ProbedAudioFile]) {
 type StreamsByProbe =
     std::collections::HashMap<(String, String, String), Vec<edition_file_streams::Model>>;
 
+impl ProbedAudioFile {
+    /// The file of a row whose stream rows were not read.
+    pub(super) fn without_streams(row: edition_files::Model) -> Self {
+        probed_audio_file(row, &mut StreamsByProbe::new())
+    }
+}
+
 /// The row of an audio file read back into a [`ProbedAudioFile`], with the
 /// stream rows its current probe wrote. Stored values this build cannot
 /// read (an unknown codec name, a negative count) read as unknown.
@@ -757,7 +764,7 @@ const STALE_WRITE: std::time::Duration = std::time::Duration::from_secs(24 * 60 
 
 /// The `written_at` before which an unfinished write is over
 /// ([`STALE_WRITE`]).
-fn stale_write_before() -> String {
+pub(super) fn stale_write_before() -> String {
     chrono::Duration::from_std(STALE_WRITE)
         .ok()
         .and_then(|age| chrono::Utc::now().checked_sub_signed(age))
@@ -2017,7 +2024,9 @@ impl LibraryStore {
     /// The one storefront that holds `edition_id`: the plain store id
     /// (the plugin's alias, `audible`) of its held listings when every
     /// holding is through the same plugin, else `None` (two plugins, none,
-    /// or no plain id for the one plugin). A probe of a file stored before
+    /// or no plain id for the one plugin). An edition with an audio file of
+    /// no library copy has none either: that file may be an upload, and the
+    /// others may be converted from it. A probe of a file stored before
     /// probes were recorded takes its source store from here, since the
     /// file does not say.
     ///
@@ -2028,6 +2037,10 @@ impl LibraryStore {
     ///
     /// Returns an error when a read fails.
     pub async fn sole_store_of_edition(&self, edition_id: &str) -> Result<Option<String>> {
+        let files = self.edition_audio_files(edition_id).await?;
+        if files.iter().any(|file| file.copy.is_none()) {
+            return Ok(None);
+        }
         let held = store_listings::Entity::find()
             .filter(store_listings::Column::EditionId.eq(edition_id))
             .filter(

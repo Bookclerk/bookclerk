@@ -120,7 +120,7 @@ Each enum is a Rust enum matched exhaustively, a capnp enum on the wire, and a
 | `edition_identifiers` | One external id of an edition: `scheme`, `value`, `marketplace` (empty for global schemes) and `strength` (see below) | `(scheme, value, marketplace)` for strong schemes only |
 | `contributors` | A person or organisation, with a sort name; one row per person, joined only by a store id or a shared work ([series and contributor identity](entity-identity.md)) | Surrogate id |
 | `contributor_identifiers`, `series_identifiers` | One store id of a contributor or series: `scheme` (the store's plugin key), `marketplace`, `value` | `(scheme, marketplace, value)` |
-| `entity_merges` | A series or contributor row a store id merged into another (`kind`, `loser_id`, `survivor_id`) | Surrogate id |
+| `entity_merges` | A series or contributor row a store id merged into another, or a work an identifier joined into another (`kind`, `loser_id`, `survivor_id`) | Surrogate id |
 | `credits` | A contributor's `role` on a work, expression or edition, with a position | `(target_kind, target_id, contributor_id, role)` |
 | `series`, `series_entries` | A series (one row per series, joined like contributors) and a work's place in it (position text plus a sortable decimal) | `(series_id, work_id)` |
 | `store_listings` | What a store sells: `plugin_key`, `marketplace`, `product_id`, the edition, the store's ratings and its own text for the listing as parsed columns (synopsis, cover, credits as printed, series and the store's series or show product id, URL), `observed_at` | `(plugin_key, marketplace, product_id)` |
@@ -203,6 +203,18 @@ expression and a work:
    existing works already match (an Administrator split them), the listing
    joins neither and the choice goes to the Administrator. A wrong
    automatic merge is undone by an override that splits the work.
+
+   Two works stored before anyone knew they were one are joined later, when
+   a metadata provider names a work identifier for one that the other
+   holds. That is how a translation comes under the book it translates: its
+   record names its own work and the original's. The emptied work's
+   expressions, identifiers and everything people keep for it move to the
+   work that holds the identifier, in one atomic batch, and `entity_merges`
+   keeps the retired id so an old address still opens the book. A title
+   never causes such a join. The works stay apart when they share no
+   author, when an Administrator split either of them off, when either is a
+   podcast, or when one person has a shelf, rating, review or open wish on
+   both, so nothing anyone wrote is dropped.
 4. `resolution_overrides` win over every automatic step.
 
 Resolution runs on guest-supplied identifiers and credits, so it is an
@@ -230,7 +242,10 @@ queries go through SQL-v1.
 - `identifiers :List(Identifier)` (scheme, value, marketplace). The
   `IdentifierScheme` enum fixes whether an id names the work or the
   edition, and so which identifier table it lands in, so the record has no
-  separate level that could contradict it;
+  separate level that could contradict it. An id only one source gives
+  out needs no scheme of its own: `sourceEdition` and `sourceWork` take
+  `label:value`, the label being one the plugin declares under
+  `[source_ids]`. Such an id joins only on the same label and value;
 - `credits :List(Credit)` (name, role, level) in billing order, where the
   list position is the credit's position and `level` defaults to the
   role's usual level;

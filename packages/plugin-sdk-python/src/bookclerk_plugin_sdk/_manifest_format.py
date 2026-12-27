@@ -335,6 +335,10 @@ def _observability(src: Table | None) -> Any:
             ("signals", _strings(src, "signals")),
             ("encoding", _str(src, "encoding", "otlp-json")),
             ("temporality", _str(src, "temporality", "cumulative")),
+            (
+                "histograms",
+                "exponential" if src.get("histograms") == "exponential" else _SKIP,
+            ),
             ("max_batch_bytes", _int(src, "max_batch_bytes", _MAX_OBSERVABILITY_BATCH_BYTES)),
             ("max_batch_records", _int(src, "max_batch_records", 10_000)),
             ("max_record_bytes", _int(src, "max_record_bytes", 256 * 1024)),
@@ -388,6 +392,7 @@ def _setting_spec(src: Table) -> Table:
             ("columns", _non_empty_tables(src, "columns", _setting_spec)),
             ("network", _opt_str(src, "network")),
             ("default_port", _opt_int(src, "default_port")),
+            ("generated", _true_only(src, "generated")),
         ]
     )
 
@@ -478,6 +483,63 @@ def _workerd(src: Table | None) -> Any:
     )
 
 
+def _consent_identity(src: Table) -> Table:
+    """Project an ``identity`` table, kept even when empty.
+
+    Args:
+        src: Parsed table.
+
+    Returns:
+        The canonical table.
+    """
+    return _table([("required", _true_only(src, "required")), ("reason", _opt_str(src, "reason"))])
+
+
+def _bindings(src: Table) -> Any:
+    """Return the canonical ``[bindings]`` table.
+
+    Args:
+        src: Parsed table (empty when absent).
+
+    Returns:
+        The table, or ``_SKIP`` when it has no rows.
+    """
+
+    def row(parent: Table, key: str) -> Any:
+        """Project one row, or ``_SKIP`` when it is absent."""
+        found = _table_at(parent, key)
+        if found is None:
+            return _SKIP
+        return _table(
+            [
+                ("access", _strings(found, "access")),
+                ("required", _true_only(found, "required")),
+                ("reason", _opt_str(found, "reason")),
+                (
+                    "identity",
+                    _consent_identity(found["identity"]) if "identity" in found else _SKIP,
+                ),
+            ]
+        )
+
+    def parts(binding: str, *names: str) -> Any:
+        """Project the rows of a binding with parts, or ``_SKIP`` without any."""
+        rows = _table_at(src, binding) or {}
+        return _non_empty_table(_table([(name, row(rows, name)) for name in names]))
+
+    activity = ("wishlist", "follows", "progress", "ratings", "reviews")
+    return _non_empty_table(
+        _table(
+            [
+                ("library", parts("library", "books", "downloads", "holdings", "fingerprints")),
+                ("activity", parts("activity", *activity)),
+                ("discover", parts("discover", "search", "shelves")),
+                ("patrons", row(src, "patrons")),
+            ]
+        )
+    )
+
+
 def _events(src: Table) -> Any:
     """Return the canonical ``[events]`` table.
 
@@ -501,15 +563,11 @@ def _events(src: Table) -> Any:
                 ("max_retries", _opt_int(c, "max_retries")),
                 ("message_retention_period", _opt_int(c, "message_retention_period")),
                 ("required", _true_only(c, "required")),
-                ("identity", identity(c["identity"]) if "identity" in c else _SKIP),
+                ("identity", _consent_identity(c["identity"]) if "identity" in c else _SKIP),
                 ("reason", _opt_str(c, "reason")),
                 ("from", _non_empty_strings(c, "from")),
             ]
         )
-
-    def identity(i: Table) -> Table:
-        """Project a consumer's ``identity`` table, kept even when empty."""
-        return _table([("required", _true_only(i, "required")), ("reason", _opt_str(i, "reason"))])
 
     def producer(p: Table) -> Table:
         """Project one ``[[events.producers]]`` row; an empty ``binding`` is left out."""
@@ -581,6 +639,7 @@ def _media_tables(m: Table) -> list[tuple[str, Any]]:
         ``(key, value)`` pairs in Rust struct order.
     """
     media = _table_at(m, "media")
+    source_ids = _table_at(m, "source_ids")
     acquire = _table_at(m, "acquire")
     metadata_files = _table_at(m, "metadata_files")
     metadata = _table_at(m, "metadata")
@@ -632,6 +691,17 @@ def _media_tables(m: Table) -> list[tuple[str, Any]]:
                     ("works", _strings(media, "works")),
                     ("lists", _strings(media, "lists")),
                     ("fetches", _non_empty_strings(media, "fetches")),
+                ]
+            ),
+        ),
+        (
+            "source_ids",
+            _SKIP
+            if source_ids is None
+            else _table(
+                [
+                    ("editions", _non_empty_strings(source_ids, "editions")),
+                    ("works", _non_empty_strings(source_ids, "works")),
                 ]
             ),
         ),
@@ -890,6 +960,7 @@ def canonical_manifest(m: Table) -> Table:
                 ),
             ),
             ("events", _events(_table_at(m, "events") or {})),
+            ("bindings", _bindings(_table_at(m, "bindings") or {})),
             (
                 "databases",
                 _non_empty_tables(m, "databases", lambda d: {"binding": _str(d, "binding")}),

@@ -17,6 +17,17 @@ const COMPATIBILITY_DATE = /^compatibility_date = "([0-9-]+)"$/m.exec(
 )?.[1];
 if (COMPATIBILITY_DATE === undefined) throw new Error("wrangler.toml has no compatibility_date");
 
+/** The intake database's schema, which the tests apply to a fresh database. */
+const INTAKE_SCHEMA = ["0001_intake.sql", "0002_fold.sql"]
+  .map((name) => readFileSync(new URL(`migrations/${name}`, import.meta.url), "utf8"))
+  .join("\n");
+
+/** wrangler.toml's `crons` line, so a test can hold the Worker's cron names to it. */
+const CRONS = /^crons = (\[.*\])$/m.exec(
+  readFileSync(new URL("wrangler.toml", import.meta.url), "utf8"),
+)?.[1];
+if (CRONS === undefined) throw new Error("wrangler.toml has no crons");
+
 /** Tests that run outside the Workers runtime. */
 const NODE_TESTS = ["inflate.fuzz.test.ts"];
 
@@ -38,6 +49,8 @@ export default defineConfig({
               compatibilityDate: COMPATIBILITY_DATE,
               // Test files use node:assert; the Worker itself does not.
               compatibilityFlags: ["nodejs_compat"],
+              d1Databases: ["INTAKE"],
+              bindings: { INTAKE_SCHEMA, CRONS },
             },
           }),
         ],

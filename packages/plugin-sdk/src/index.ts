@@ -43,6 +43,8 @@ export {
   observabilityOutcome,
   packEmbeddingVectors,
   unpackEmbeddingVectors,
+  packSpeechSamples,
+  unpackSpeechSamples,
   OidcEntrypoint,
   PluginError,
   ProgressSink,
@@ -410,6 +412,9 @@ export type {
   KvValueType,
   KvValueWithMetadata,
   AiBinding,
+  AiSpeechToTextRequest,
+  AiSpeechToTextResponse,
+  AiSpeechToTextWord,
   AiTextEmbeddingsRequest,
   AiTextEmbeddingsResponse,
   NotifyBinding,
@@ -434,6 +439,28 @@ export type {
   WebhookPullResult,
   WebhooksBinding,
 } from "./env.js";
+export type { AiRunOutput, AiRunResult } from "./plugin.js";
+export type {
+  ActivityBinding,
+  ActivityEntries,
+  ActivityListOptions,
+  FollowsActivity,
+  ForPatron,
+  PatronsBinding,
+  ProgressActivity,
+  RatingsActivity,
+  ReviewsActivity,
+  WishlistActivity,
+} from "./activity.js";
+export type {
+  DiscoverBinding,
+  DiscoverShelves,
+  LibraryBinding,
+  LibraryBooks,
+  LibraryDownloads,
+  LibraryFingerprints,
+  LibraryHoldings,
+} from "./library.js";
 export type {
   OriginBinding,
   OriginConnectOptions,

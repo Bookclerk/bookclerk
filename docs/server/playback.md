@@ -18,10 +18,11 @@ calls and the rules behind them. The decisions are in the
 | `edition_progress` | Person and edition   | Position, the language it was measured in, the runtime the player reported, finished flag and times |
 | `playback_furthest` | Person, edition and language | The furthest place heard, which only rises                                              |
 | `playback_sessions` | Stretch of listening | The edition, the language it plays, the player's kind and name, where it started and stopped, and time listened |
-| `bookmarks`         | Marked place         | Position and a note                                                                      |
+| `bookmarks`         | Marked place         | Position, the language it was measured in, and a note                                    |
+| `playback_queue`    | Person and book      | The books they put up next, in order, at most 50                                         |
 | `patron_sharing`    | Person who chose     | Whether they show the other patrons their place in a book, the reviews they wrote, and their [listening](stats.md) |
 
-All five belong to one library user and are removed with the user. The
+All six belong to one library user and are removed with the user. The
 time heard is also kept by quarter hour, for the [stats](stats.md).
 Finishing an edition also marks its work finished for that person, and
 listening moves the work through their shelves (see
@@ -42,6 +43,8 @@ book may listen to it.
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `GET /api/library/editions/{id}/playback`           | Whether this server can play the edition for the caller, its tracks and chapters, and the caller's progress and bookmarks |
 | `GET /api/library/editions/{id}/patrons`            | How far the caller and the other patrons are in the book (see [Other patrons' places](#other-patrons-places)) |
+| `GET /api/library/editions/{id}/history`            | Where the caller stopped in earlier sessions, the latest first (at most 30), on the timeline that plays now  |
+| `GET`, `PUT /api/playback/queue`                    | The books the caller put up next; a `PUT` replaces the whole list                                            |
 | `GET /api/sharing`, `PATCH /api/sharing/me`         | Whether places, written reviews and listening are shown, and the caller's own choices |
 | `POST /api/playback/sessions`                       | Open a play session: tracks with stream paths, and where to start                                            |
 | `POST /api/playback/sessions/{id}/sync`             | Report the position while playing                                                                            |
@@ -77,13 +80,16 @@ of its tracks.
 
 ## Books in several languages
 
-An MP4 can hold a reading per language (see the
+An MP4 can hold a reading per language, and an MP3 or Opus copy of such a
+delivery is written
+[once per language](output.md#one-file-per-language) (see the
 [Audio streams ADR](../adr/audio-streams.md)). Bookclerk keeps every one,
 and plays one language at a time:
 
 - The manifest's `languages` lists the languages the copy on this server
   reads in, the default first, when one of its files holds more than one
-  reading; it is empty otherwise. `language` names the one a session
+  reading or the copy was written once per language; it is empty
+  otherwise. `language` names the one a session
   would play, and `duration_ms` and `chapters` describe that language.
   Add `?language=es` to read another language's running time and
   chapters.
@@ -92,7 +98,10 @@ and plays one language at a time:
   measured in, the body's `preferred_languages` (a browser's
   `navigator.languages`, at most 8), the edition's own language, then the
   file's default stream. The answer names it in `language`.
-- Each track of such a session is served as a file of its own holding
+- Where the copy was written once per language, a session lists and
+  streams the files of its own language, as they are stored.
+- Each track of a session in a file of several languages is served as a
+  file of its own holding
   that language's audio track alone: the file's header rebuilt around the
   one track, followed by the span of the stored file that holds its
   samples. The confined media worker builds the header on the first
@@ -130,6 +139,17 @@ and plays one language at a time:
   above zero) or when it is at the start: a session opened in a language
   and closed unheard leaves the stored place as it was. A report that states no running time keeps the
   stored one only when it was measured in the same language.
+- A bookmark records the language it was marked in too. A player may name
+  it (`language` in the body); left out, it is the language of the
+  caller's newest open session of the edition, else the one a new session
+  would play. The manifest and the bookmark list (`?language=es` as
+  above) give each bookmark's place in the language they describe, moved
+  by chapter as a position is. A bookmark with no matching place there is
+  left out of that list, not removed: it shows again in its own language.
+  The answer to a `PUT` gives the place in the language the body names,
+  or where it was marked when it has no place there. Changing only the
+  note leaves the stored place and language alone. A bookmark that names
+  no language (its copy had one) stays at the same time in every language.
 - Chapters are kept per language. A store's, a provider's and an
   Administrator's chapters belong to the edition's own language. A
   delivered or uploaded copy of one file whose streams each name a
@@ -143,14 +163,18 @@ and plays one language at a time:
   file's list in the same language, never another language's.
 
 The web player shows a language menu in its now-playing view when a book
-has more than one language. Only an MP4 file is served one language at a
-time; a copy with a Matroska or WebM file of several streams plays that
+has more than one language. Of the files that hold several languages,
+only an MP4 is served one language at a time; a copy with a Matroska or WebM file of several streams plays that
 file's default stream and offers no language to pick. Picking one closes the session and opens one
 in that language from the same place; a paused book stays paused, and a
 sleep timer keeps running. The [player apps](player-apps.md) have no
 picker: `/player` plays the language the patron last listened in, else
-the edition's own, with that language's track lengths and chapters, and
+the edition's own, with that language's files, track lengths and chapters, and
 starts from the same chapter when the position was measured in another.
+Apps name a bookmark by its time, so each is listed at its time in the
+language the app plays, and is changed or removed by that time. That is
+a language the copy on this server holds, which may not be the one the
+patron last listened in elsewhere.
 Each track's `contentUrl` names that language
 (`/api/items/{id}/file/{ino}/{language}`), so every range an app asks
 for comes from the stream its session was planned for, even when the
@@ -186,7 +210,7 @@ download from `/player` keeps every stream.
   lists at most 512 tracks, and a person keeps at most 200 bookmarks in
   one edition. A bookmark's note is at most 200 bytes with no control
   characters, and a player's name is kept to 64 bytes.
-- **Languages** in a session body: `language` is 2 or 3 lowercase
+- **Languages** in a session or bookmark body: `language` is 2 or 3 lowercase
   letters, as the manifest gives them; `preferred_languages` holds at most
   8 tags of at most 35 bytes, and one the library does not recognize is
   skipped.
@@ -263,6 +287,19 @@ A place heard in another language is matched by chapter in the same way.
 It is not comparable when the library has no chapters for that language,
 or does not know which language the edition's own chapters are in.
 
+## Books up next
+
+`GET /api/playback/queue` answers the books the caller put up next, the
+next one first, as the library lists them. `PUT` takes
+`{"works": ["<work id>", …]}` and replaces the list; adding, moving and
+removing a book all send the whole list. A list holds at most 50 books,
+each once.
+
+A book the library does not hold, or that is outside the caller's patron
+scope, is left out of the stored list and of the answer. Nothing on the
+server starts the next book: the web app's player takes the first one out
+of the list and plays it when a book ends.
+
 ## Sharing reviews
 
 A patron's written review, with the stars they gave, is shown to the other
@@ -270,10 +307,11 @@ patrons on the book's page (`GET /api/works/{work_id}/reviews`). It is
 shared the way places are:
 
 - the library's switch, `PATCH /api/sharing/library` with
-  `{"reviews": false}`, hides everybody's;
+  `{"reviews": false}`, hides everybody's (**Settings → What patrons can
+  do**);
 - a patron's own choice, `PATCH /api/sharing/me` with `{"reviews": false}`,
   hides theirs from the others and the others' from them. The review form
-  on a book's page offers it.
+  on a book's page offers it, and so does **Settings → Your account**.
 
 Both start on, so reviews written earlier are shown too. The server leaves
 the reviews out itself, and the page says who can read what you write. The

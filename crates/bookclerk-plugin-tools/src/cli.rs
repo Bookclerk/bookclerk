@@ -11,7 +11,8 @@ use std::process::ExitCode;
 use bookclerk_plugin_manifest::{format_manifest, parse};
 
 use crate::{
-    check_plugin, package_plugin, smoke_plugin, sync_embed, test_plugin, TEST_DATABASE_PROFILES,
+    check_plugin, license_files, package_plugin, smoke_plugin, sync_embed, test_plugin,
+    TEST_DATABASE_PROFILES,
 };
 
 /// Runs the authoring CLI (`check` / `fmt` / `sync-embed` / `package` / `smoke` / `test`).
@@ -252,6 +253,13 @@ fn cmd_package(args: &[String]) -> ExitCode {
     match package_plugin(&dir, &out) {
         Ok(path) => {
             println!("packed {}", path.display());
+            if license_files(&dir).is_ok_and(|names| names.is_empty()) {
+                eprintln!(
+                    "note: the plugin has no LICENSE file; add one, and \
+                     THIRD-PARTY-NOTICES.txt when it bundles other software, \
+                     before you publish the archive"
+                );
+            }
             ExitCode::SUCCESS
         }
         Err(err) => {

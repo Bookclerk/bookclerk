@@ -17,6 +17,7 @@ import unittest
 import urllib.error
 from pathlib import Path
 from types import ModuleType
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -884,6 +885,43 @@ class HttpRetryTest(unittest.TestCase):
         self._answer(self._status(404))
         self.assertIsNone(osv.fetch_vuln("X"))
         self.assertEqual((self.calls, self.waits), (1, []))
+
+
+class AlertsFileTests(unittest.TestCase):
+    """One job reads the alerts with a token; another applies bumps without one."""
+
+    ALERTS = [osv.Alert("GHSA-aaaa-bbbb-cccc", "Cargo.lock", ("RUSTSEC-2026-0001",)), osv.Alert("X", "ui/package-lock.json")]
+
+    def test_round_trip_keeps_hints(self) -> None:
+        back = osv.alerts_from_json(osv.alerts_to_json(self.ALERTS))
+        self.assertEqual([(a.vuln_id, a.lockfile, a.hints) for a in back],
+                         [(a.vuln_id, a.lockfile, a.hints) for a in self.ALERTS])
+
+    def test_other_shapes_are_refused(self) -> None:
+        for text in ("", "{}", "[1]", '[{"vuln_id": "a"}]', '[{"vuln_id": "a", "lockfile": 1, "hints": []}]',
+                     '[{"vuln_id": "a", "lockfile": "b", "hints": "c"}]'):
+            with self.subTest(text), self.assertRaises(ValueError):
+                osv.alerts_from_json(text)
+
+    def test_writing_alerts_touches_nothing_else(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "alerts.json"
+            with (
+                mock.patch.dict(os.environ, {"ALERTS_TOKEN": "t"}),
+                mock.patch.object(osv, "fetch_alerts", return_value=self.ALERTS) as fetch,
+                mock.patch.object(osv, "plan_targets", side_effect=AssertionError),
+            ):
+                self.assertEqual(osv.main(["--repo", "o/r", "--write-alerts", str(path)]), 0)
+            fetch.assert_called_once_with("o/r", "t", "refs/heads/main")
+            summary = Path(tmp) / "summary.md"
+            with (
+                mock.patch.dict(os.environ, clear=False),
+                mock.patch.object(osv, "fetch_alerts", side_effect=AssertionError),
+                mock.patch.object(osv, "fetch_vuln_with_aliases", return_value=None),
+            ):
+                os.environ.pop("ALERTS_TOKEN", None)
+                self.assertEqual(osv.main(["--alerts", str(path), "--summary", str(summary)]), 0)
+            self.assertTrue(summary.is_file())
 
 
 if __name__ == "__main__":

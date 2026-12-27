@@ -1,7 +1,8 @@
 # Stores
 
-Bookclerk works with four audiobook stores today. Each store you connect
-adds the books you bought there to your one library.
+Bookclerk works with four audiobook stores today, and with LibriVox, whose
+books are free. Each store you connect adds the books you bought there to
+your one library.
 
 | Store | How you sign in | What you get |
 | --- | --- | --- |
@@ -9,17 +10,18 @@ adds the books you bought there to your one library.
 | Libro.fm | Your Libro.fm email and password | Your Libro.fm library, as M4B files or the store's ZIP |
 | Chirp | Your Chirp email and password | Your Chirp purchases |
 | GraphicAudio | Your GraphicAudio email and password | Your GraphicAudio purchases |
+| LibriVox | No sign-in | Free public domain books, one at a time, as you add them |
 
 ## Connect a store
 
 Each person connects their own store accounts, on the **Accounts** page.
 
-1. Choose **Connect** next to the store.
+1. Under **Add a bookstore**, choose **Connect** next to the store.
 2. Sign in:
    - For **Audible**, you go to Amazon's own sign-in page. Enter your
      two-step verification code there if Amazon asks for one.
    - For the other stores, type your email and password for that store.
-3. The store appears under **Connections** by itself once the sign-in is
+3. The store appears under **Connected** by itself once the sign-in is
    done. Bookclerk then reads the list of books you own there, and they
    show up in the library shortly after.
 
@@ -33,15 +35,30 @@ the same way there: the library keeps the account and gets your books.
 If a store is missing from Accounts, the operator has not turned it on yet.
 See [Turn on your stores](getting-started.md#4-turn-on-your-stores).
 
+## Check for new books
+
+Each card under **Connected** says when Bookclerk last read the account and
+how many books came from it. Clear **Check this account for new books** to
+stop Bookclerk reading that account by itself, for example for one you no
+longer buy from. Its books stay in the library. Tick it again, and the next
+scheduled scan reads the account.
+
+The checks also bring back places, ratings and shelves you changed at the
+store, so leave them on for an account you keep in step.
+
+A card that says **Signed out** needs you to connect the store again.
+
+## Your store passwords
+
 Your store passwords are stored encrypted in the library's database. They
 are never shown again, and nobody else in your household can see them.
 
 ## Download pace
 
 Bookclerk downloads from each store account at a gentle pace, so the store
-doesn't see a burst of downloads. Under each connection on **Accounts** a
-line shows the pace, how many downloads started in the last day, and when
-the next automatic one can start.
+doesn't see a burst of downloads. On each store's card on **Accounts** a
+line shows how many downloads started in the last day, your own included, out
+of how many the account may have, and when the next automatic one can start.
 
 - The pace only slows downloads Bookclerk starts on its own, such as
   auto-acquire. A book you choose to download starts right away.
@@ -57,7 +74,7 @@ reviews in step with your account on a store, so a book you started in the
 store's own app carries on from the same place in Bookclerk, and the
 other way round.
 
-- Under each connection on **Accounts**, **Keep … in step with** turns it
+- On each store's card on **Accounts**, **Keep … in step with** turns it
   on or off. It is on by default for stores that support it, and the line
   names what that store keeps.
 - It works only when the store account is yours alone. An account several
@@ -82,8 +99,8 @@ other way round.
 
 ## Disconnect a store
 
-On **Accounts**, remove the connection. Books you already downloaded stay
-where they are.
+On **Accounts**, choose **Revoke** on the store's card. Books you already
+downloaded stay where they are.
 
 ## Store by store
 
@@ -155,6 +172,26 @@ GraphicAudio keeps only your place, and only for an account connected with
 the app's streams, since that sign-in is what GraphicAudio keeps it for.
 Its app works out finished books on your phone, and it has no ratings or
 reviews, so those stay in Bookclerk.
+
+### LibriVox
+
+[LibriVox](https://librivox.org) volunteers read books that are in the
+public domain, and everything they record is free. There is nothing to
+connect, so LibriVox is not on the **Accounts** page.
+
+1. Search in **Discover** for a book, for example *Emma*.
+2. Open the result from LibriVox. Its price says **Free**.
+3. Choose **Add to library**. The download starts by itself, and the book
+   plays from the library once it is done.
+
+If you see no LibriVox results, the operator has not turned LibriVox on
+yet. If **Add to library** says you aren't allowed to, ask an administrator
+to let you connect store accounts.
+
+> [!NOTE]
+> LibriVox makes sure a book is in the public domain in the United States.
+> In other countries a book can still be under copyright, so check the law
+> where you live.
 
 ## More stores
 

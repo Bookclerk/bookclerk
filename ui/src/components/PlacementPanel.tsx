@@ -1,191 +1,169 @@
-import { useState, type KeyboardEvent } from "react";
-import { Badge } from "@/components/ui/badge";
+import { useCallback, useState, type FormEvent } from "react";
+import { Actions, Field, Fields, Group, PickRow, Row } from "@/components/settings/rows";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import {
   deletePluginPlacement,
-  isApiError,
+  listConfigNodes,
   putPluginPlacement,
   type PluginSettingsGroup,
 } from "@/lib/api";
-import { useKeyChanged } from "@/lib/hooks";
+import { useKeyChanged, useLoad } from "@/lib/hooks";
+import { parseConstraints, parseReplicas } from "@/lib/placement";
 
-/** Splits `nas, zone=eu  !slow` into trimmed, non-empty constraints. */
-function parseConstraints(text: string): string[] {
-  return text
-    .split(/[\s,]+/)
-    .map((part) => part.trim())
-    .filter(Boolean);
-}
-
+/** What {@link PlacementPanel} needs. */
 interface PlacementPanelProps {
-  /** Instance group the panel edits. */
+  /** The instance to place. */
   plugin: PluginSettingsGroup;
-  /** Reloads the Settings snapshot after a write. */
-  onChanged: () => Promise<void>;
-  /** Shows a page-level error. */
-  onError: (message: string) => void;
-  /** Called on a 401 so the page can return to sign-in. */
-  onSessionExpired: () => void;
+  /** While something is being saved. */
+  busy: boolean;
+  /** Makes a change, shows a failure on the page, and reads the settings again. */
+  run: (action: () => Promise<unknown>, failure: string) => Promise<boolean>;
 }
 
 /**
- * Where a plugin instance runs: by hand on this node (the Deployed switch), or
- * on `replicas` nodes the library scheduler picks among those carrying every
- * label constraint.
+ * The names of the branches a plugin runs on. A branch whose name is not
+ * known, or not readable here, goes by its id.
  */
-export function PlacementBadge({ plugin }: { plugin: PluginSettingsGroup }) {
-  const placement = plugin.placement;
-  if (!placement) return null;
-  const short =
-    placement.replicas === "all"
-      ? Boolean(placement.detail)
-      : placement.placed < placement.replicas;
-  return (
-    <Badge
-      className={
-        short
-          ? "bg-brick/10 text-brick-text normal-case tracking-normal"
-          : "bg-teal/10 text-ink/70 normal-case tracking-normal"
-      }
-    >
-      <span title={placement.detail || (plugin.present_on ?? []).join(", ")}>
-        Placed {placement.placed}
-        {placement.replicas === "all" ? " (all)" : `/${placement.replicas}`}
-      </span>
-    </Badge>
-  );
+function useBranchNames(ids: readonly string[]): string[] {
+  const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
+  const load = useCallback(async () => {
+    try {
+      const { nodes } = await listConfigNodes();
+      setNames(new Map(nodes.map((node) => [node.node_id, node.runtime.label || node.node_id])));
+    } catch {
+      // The ids still say where it runs.
+    }
+  }, []);
+  useLoad(load);
+  return ids.map((id) => names.get(id) ?? id);
 }
 
 /**
- * Placement controls inside an expanded instance row.
+ * Where a plugin instance runs: on each branch where someone turned it on, or
+ * on as many branches as asked for, which Bookclerk picks among the live ones
+ * with the most room that carry every label.
+ *
+ * @param props - See {@link PlacementPanelProps}.
  */
-export function PlacementPanel({
-  plugin,
-  onChanged,
-  onError,
-  onSessionExpired,
-}: PlacementPanelProps) {
-  const placement = plugin.placement;
+export function PlacementPanel({ plugin, busy, run }: PlacementPanelProps) {
+  const { placement } = plugin;
+  const instanceId = plugin.plugin_instance_id;
   const storedReplicas = String(placement?.replicas ?? 1);
-  const storedConstraints = (placement?.constraints ?? []).join(", ");
+  const storedLabels = (placement?.constraints ?? []).join(", ");
+  const [placing, setPlacing] = useState(false);
   const [replicas, setReplicas] = useState(storedReplicas);
-  const [constraints, setConstraints] = useState(storedConstraints);
-  const [busy, setBusy] = useState(false);
+  const [labels, setLabels] = useState(storedLabels);
+  const runningOn = useBranchNames(plugin.present_on ?? []);
 
-  // A new placement revision (a save here or elsewhere) shows what was stored.
-  const storedChanged = useKeyChanged(
-    `${placement?.revision}|${storedReplicas}|${storedConstraints}`,
-  );
+  // A new placement (saved here or elsewhere) shows what was stored.
+  const storedChanged = useKeyChanged(`${placement?.revision}|${storedReplicas}|${storedLabels}`);
   if (storedChanged) {
     setReplicas(storedReplicas);
-    setConstraints(storedConstraints);
+    setLabels(storedLabels);
+    setPlacing(false);
   }
-
-  const instanceId = plugin.plugin_instance_id;
   if (!instanceId) return null;
 
-  async function run(action: () => Promise<unknown>, failure: string) {
-    setBusy(true);
-    try {
-      await action();
-      await onChanged();
-    } catch (err) {
-      if (isApiError(err) && err.status === 401) {
-        onSessionExpired();
-        return;
-      }
-      onError(err instanceof Error ? err.message : failure);
-    } finally {
-      setBusy(false);
-    }
-  }
+  const count = parseReplicas(replicas);
+  const byLibrary = Boolean(placement) || placing;
+  const now = runningOn.length > 0 ? `Now on ${runningOn.join(", ")}` : "Running nowhere now";
 
-  function save() {
-    const text = replicas.trim().toLowerCase();
-    const count: number | "all" = text === "all" ? "all" : Number.parseInt(text, 10);
-    if (count !== "all" && (!Number.isFinite(count) || count < 0 || String(count) !== text)) {
-      onError("Replicas must be a whole number of nodes (0 or more) or `all`.");
-      return;
-    }
+  function onSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (count === null || !instanceId) return;
     void run(
       () =>
-        putPluginPlacement(instanceId as string, {
+        putPluginPlacement(instanceId, {
           replicas: count,
-          constraints: parseConstraints(constraints),
+          constraints: parseConstraints(labels),
           expected_revision: placement?.revision ?? 0,
         }),
-      "Failed to save placement",
+      "Where it runs could not be saved.",
     );
   }
 
-  /** Enter saves the placement instead of submitting the Settings form. */
-  function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      save();
-    }
-  }
-
-  const runningOn = plugin.present_on ?? [];
   return (
-    <div className="mt-3 border-t border-ink/10 pt-3">
-      <p className="text-xs font-medium text-ink/70">Placement</p>
-      <p className="mt-1 text-xs text-ink/70">
-        {placement
-          ? `The library scheduler runs this instance on ${placement.placed}${
-              placement.replicas === "all" ? " (every node with room)" : ` of ${placement.replicas}`
-            } node(s)${
-              placement.constraints.length ? ` labelled ${placement.constraints.join(", ")}` : ""
-            }, choosing the live nodes with the most budget headroom. The Deployed switch does not apply while it is placed.`
-          : "Managed by hand: the Deployed switch runs it on this node. Place it to let the scheduler pick nodes."}
-      </p>
-      {placement?.detail ? (
-        <p className="mt-1 text-xs text-brick-text">{placement.detail}</p>
-      ) : null}
-      {runningOn.length ? (
-        <p className="mt-1 break-all font-mono text-[11px] text-ink/70">
-          Running on: {runningOn.join(", ")}
-        </p>
-      ) : null}
-      <div className="mt-2 flex flex-wrap items-end gap-2">
-        <label className="grid gap-1 text-xs text-ink/70">
-          Replicas
-          <Input
-            className="w-24"
-            placeholder="1 or all"
-            value={replicas}
-            disabled={busy}
-            onChange={(e) => setReplicas(e.target.value)}
-            onKeyDown={onKeyDown}
-          />
-        </label>
-        <label className="grid min-w-[12rem] flex-1 gap-1 text-xs text-ink/70">
-          Node labels
-          <Input
-            placeholder="nas, zone=eu, !slow"
-            value={constraints}
-            disabled={busy}
-            onChange={(e) => setConstraints(e.target.value)}
-            onKeyDown={onKeyDown}
-          />
-        </label>
-        <Button type="button" variant="secondary" disabled={busy} onClick={save}>
-          {placement ? "Update placement" : "Place with scheduler"}
-        </Button>
-        {placement ? (
-          <Button
-            type="button"
-            variant="ghost"
-            disabled={busy}
-            onClick={() =>
-              void run(() => deletePluginPlacement(instanceId), "Failed to drop placement")
+    <Group title="Where it runs">
+      <PickRow
+        label="Chosen by"
+        sub={byLibrary ? undefined : now}
+        value={byLibrary ? "library" : "hand"}
+        disabled={busy}
+        onChange={(e) => {
+          if (e.target.value === "library") {
+            setPlacing(true);
+          } else {
+            setPlacing(false);
+            if (placement) {
+              void run(
+                () => deletePluginPlacement(instanceId),
+                "Where it runs could not be changed.",
+              );
             }
-          >
-            Manage by hand
-          </Button>
-        ) : null}
-      </div>
-    </div>
+          }
+        }}
+      >
+        <option value="hand">Me, on each branch</option>
+        <option value="library">Bookclerk, on the branches with the most room</option>
+      </PickRow>
+      {byLibrary ? (
+        <Row
+          key={placement ? "placed" : "new"}
+          label="Branches"
+          sub={placement ? now : "Not saved yet"}
+          value={
+            placement
+              ? [
+                  placement.replicas === "all" ? "All" : String(placement.replicas),
+                  ...(placement.constraints.length > 0
+                    ? [`labelled ${placement.constraints.join(", ")}`]
+                    : []),
+                ].join(", ")
+              : undefined
+          }
+          defaultOpen={!placement}
+        >
+          <form className="flex flex-col gap-3.5" noValidate onSubmit={onSubmit}>
+            <fieldset disabled={busy} className="contents">
+              <Fields>
+                <Field
+                  label="How many"
+                  hint="A number, or all. 0 stops it everywhere."
+                  value={replicas}
+                  autoComplete="off"
+                  aria-invalid={count === null || undefined}
+                  onChange={(e) => setReplicas(e.target.value)}
+                />
+                <Field
+                  label="Only branches labelled"
+                  hint="Such as nas, zone=eu or !slow. Give a branch its labels under Branches."
+                  value={labels}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(e) => setLabels(e.target.value)}
+                />
+              </Fields>
+              {count === null ? (
+                <p className="font-semibold text-brick-text" role="alert">
+                  Enter a whole number of branches, or all.
+                </p>
+              ) : null}
+              <Actions>
+                <Button
+                  type="submit"
+                  variant="secondary"
+                  disabled={
+                    count === null ||
+                    (Boolean(placement) && replicas === storedReplicas && labels === storedLabels)
+                  }
+                >
+                  Save
+                </Button>
+              </Actions>
+            </fieldset>
+          </form>
+        </Row>
+      ) : null}
+    </Group>
   );
 }

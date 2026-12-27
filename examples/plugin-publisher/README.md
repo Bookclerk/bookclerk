@@ -17,17 +17,20 @@ later; until then, copy it or reference this path.)
 Per matrix runner (`ubuntu-latest` → `linux-x64-gnu`, `macos-latest` →
 `macos-arm64`, `windows-latest` → `windows-x64`):
 
-1. `cargo build --release -p <plugin_package>`
-2. Stages `plugin.toml` + the release binary
-3. When the workspace contains `bookclerk-plugin-tools` and its
+1. Checks the inputs. `plugin_package`, `plugin_id`, `kind`, `version` and
+   `rust_toolchain` may hold only letters, digits and `. _ + -`, starting
+   with a letter or digit; `plugin_toml` may also hold `/`
+2. `cargo build --release -p <plugin_package>`
+3. Stages `plugin.toml` + the release binary
+4. When the workspace contains `bookclerk-plugin-tools` and its
    `bookclerk-plugin` binary, runs `bookclerk-plugin check` + `package`.
    A dependency reference to `bookclerk-plugin-sdk` is not enough.
    Otherwise packs with `tar` into
    `{crate}-{version}-{bookclerk_target}.tar.gz` (Unix) or `.zip` (Windows)
-4. Writes `SHA256SUMS` next to the archive
-5. Optionally runs [`actions/attest@v4`](https://github.com/actions/attest)
+5. Writes `SHA256SUMS` next to the archive
+6. Optionally runs [`actions/attest@v4`](https://github.com/actions/attest)
    when `attest: true`
-6. Uploads the archive + checksums as workflow artifacts
+7. Uploads the archive + checksums as workflow artifacts
 
 Node / Python publishers can call the same commands via
 `npx bookclerk-plugin` or `python -m bookclerk_plugin_sdk` in their own

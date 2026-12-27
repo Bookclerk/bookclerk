@@ -322,6 +322,74 @@ pub const MAX_AI_EMBED_DIMENSIONS: u32 = crate::plugin_capnp::MAX_AI_EMBED_DIMEN
 /// Most language tags on one listed model.
 pub const MAX_AI_LANGUAGES: u32 = crate::plugin_capnp::MAX_AI_LANGUAGES;
 
+/// Samples per second of the audio in a speech-to-text run: one channel
+/// of signed 16-bit little-endian samples.
+pub const AI_SPEECH_SAMPLE_RATE_HZ: u32 = crate::plugin_capnp::AI_SPEECH_SAMPLE_RATE_HZ;
+
+/// Longest audio in one speech-to-text run, in bytes: 60 seconds.
+pub const MAX_AI_SPEECH_AUDIO_BYTES: u32 = crate::plugin_capnp::MAX_AI_SPEECH_AUDIO_BYTES;
+
+/// Most hints in one speech-to-text run.
+pub const MAX_AI_SPEECH_HINTS: u32 = crate::plugin_capnp::MAX_AI_SPEECH_HINTS;
+
+/// Longest hint in a speech-to-text run, in UTF-8 bytes.
+pub const MAX_AI_SPEECH_HINT_BYTES: u32 = crate::plugin_capnp::MAX_AI_SPEECH_HINT_BYTES;
+
+/// Longest text of one speech-to-text reply, in UTF-8 bytes.
+pub const MAX_AI_SPEECH_TEXT_BYTES: u32 = crate::plugin_capnp::MAX_AI_SPEECH_TEXT_BYTES;
+
+/// Most words in one speech-to-text reply.
+pub const MAX_AI_SPEECH_WORDS: u32 = crate::plugin_capnp::MAX_AI_SPEECH_WORDS;
+
+/// Longest word in a speech-to-text reply, in UTF-8 bytes.
+pub const MAX_AI_SPEECH_WORD_BYTES: u32 = crate::plugin_capnp::MAX_AI_SPEECH_WORD_BYTES;
+
+/// Most calls to the `ACTIVITY` binding in one minute, for one plugin.
+pub const ACTIVITY_CALLS_PER_MINUTE: u32 = crate::plugin_capnp::ACTIVITY_CALLS_PER_MINUTE;
+
+/// Most calls to the `LIBRARY` binding in one minute, for one plugin.
+pub const LIBRARY_CALLS_PER_MINUTE: u32 = crate::plugin_capnp::LIBRARY_CALLS_PER_MINUTE;
+
+/// Most calls to the `DISCOVER` binding in one minute, for one plugin.
+pub const DISCOVER_CALLS_PER_MINUTE: u32 = crate::plugin_capnp::DISCOVER_CALLS_PER_MINUTE;
+
+/// Most books on one page of the `DISCOVER` binding.
+pub const MAX_STORE_BOOK_PAGE: u32 = crate::plugin_capnp::MAX_STORE_BOOK_PAGE;
+
+/// Longest text of a search on the `LIBRARY` and `DISCOVER` bindings, in
+/// UTF-8 bytes.
+pub const MAX_SEARCH_TEXT_BYTES: u32 = crate::plugin_capnp::MAX_SEARCH_TEXT_BYTES;
+
+/// Most audio files in one [`crate::FingerprintedCopy`].
+pub const MAX_FINGERPRINT_FILES: u32 = crate::plugin_capnp::MAX_FINGERPRINT_FILES;
+
+/// Most bytes one read of a fingerprint on the `LIBRARY` binding answers.
+pub const MAX_FINGERPRINT_READ_BYTES: u32 = crate::plugin_capnp::MAX_FINGERPRINT_READ_BYTES;
+
+/// Most calls to the `PATRONS` binding in one minute, for one plugin.
+pub const PATRON_CALLS_PER_MINUTE: u32 = crate::plugin_capnp::PATRON_CALLS_PER_MINUTE;
+
+/// Most entries on one page of the `ACTIVITY` or `PATRONS` binding.
+pub const MAX_ACTIVITY_PAGE: u32 = crate::plugin_capnp::MAX_ACTIVITY_PAGE;
+
+/// Longest cursor of the `ACTIVITY` and `PATRONS` bindings, in UTF-8 bytes.
+pub const MAX_ACTIVITY_CURSOR_BYTES: u32 = crate::plugin_capnp::MAX_ACTIVITY_CURSOR_BYTES;
+
+/// Longest id of a book, series or person on the `ACTIVITY` binding, in
+/// UTF-8 bytes.
+pub const MAX_ACTIVITY_ID_BYTES: u32 = crate::plugin_capnp::MAX_ACTIVITY_ID_BYTES;
+
+/// Longest title or list of authors on a wish, in UTF-8 bytes.
+pub const MAX_WISH_TEXT_BYTES: u32 = crate::plugin_capnp::MAX_WISH_TEXT_BYTES;
+
+/// Longest id of an outside account on the `PATRONS` binding, in UTF-8
+/// bytes.
+pub const MAX_PATRON_EXTERNAL_ID_BYTES: u32 = crate::plugin_capnp::MAX_PATRON_EXTERNAL_ID_BYTES;
+
+/// Longest label of an outside account on the `PATRONS` binding, in UTF-8
+/// bytes.
+pub const MAX_PATRON_LINK_LABEL_BYTES: u32 = crate::plugin_capnp::MAX_PATRON_LINK_LABEL_BYTES;
+
 /// Parses a `MediaDownloader.downloadMedia` sink key into the URL index it names.
 ///
 /// The guest puts the body for `urls[i]` under the key `i`. Only the

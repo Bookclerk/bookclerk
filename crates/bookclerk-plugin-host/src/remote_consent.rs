@@ -860,13 +860,13 @@ mod tests {
             ports: vec![5432, 6432],
         }]
         .into();
-        wider.bindings.insert("plugin_kv".into());
+        wider.bindings.insert("kv:KV".into());
         wider.memory_mib = Some(1024);
         assert!(!remote_request_within(&reviewed, &wider));
         let lines = remote_request_changes(&reviewed, &wider);
         assert_eq!(lines[0], crate::PENDING_HEADER);
         for expected in [
-            "  bindings: plugin_kv",
+            "  bindings: kv:KV",
             "  fetch hosts: any public website (*)",
             "  raw TCP connect: db.store.example:[5432,6432]",
             "  resource budgets: larger than reviewed",

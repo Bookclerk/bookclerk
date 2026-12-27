@@ -130,6 +130,15 @@ pub use bookclerk_plugin_abi::observability::{
 pub use bookclerk_plugin_abi::provision;
 pub use bookclerk_plugin_abi::sign_in;
 pub use bookclerk_plugin_abi::{
+    activity::{parse_patron_id, ActivityArea},
+    Activity, ActivityChange, ActivityChanged, ActivityEdit, ActivityEntry, ActivityFollowKind,
+    ActivityFollowRef, ActivityKind, ActivityOutcome, ActivityPage, ActivityQuery, ActivityRemove,
+    BookRef, FinishedSet, FollowEntry, PatronEntry, PatronLinkParams, PatronLinkUrl,
+    PatronListParams, PatronPage, Patrons, PositionSet, ProgressEntry, RatingEntry, RatingSet,
+    ReadingStatusEntry, ReadingStatusSet, ReviewEntry, ReviewSet, WishAdd, WishEntry,
+    MAX_ACTIVITY_PAGE, MAX_PATRON_EXTERNAL_ID_BYTES, MAX_PATRON_LINK_LABEL_BYTES,
+};
+pub use bookclerk_plugin_abi::{
     byte_source_from_async_read, canonical_execute_request_hash, connect_plugin,
     database_adapter_config_from_bindings, decode_db_value_bytes, decode_execute_request_bytes,
     decode_execute_result_reply_bytes, encoded_db_value_bytes, encoded_execute_reply_bytes,
@@ -189,10 +198,23 @@ pub use bookclerk_plugin_abi::{
     MAX_STREAM_WINDOW_BYTES, PRODUCT_API_VERSION, SQL_CONTRACT_VERSION, STORAGE_OPERATION_FEATURES,
 };
 pub use bookclerk_plugin_abi::{
+    library::{LibraryArea, DOWNLOAD_WRITE_SCOPE, HOLDING_IDENTITY_SCOPE},
+    AudioFingerprint, BookLookup, BookPage, BookSearch, BookSummary, Discover, DownloadAsk,
+    DownloadAskOutcome, DownloadAsked, DownloadEntry, DownloadFilter, DownloadPage, DownloadQuery,
+    DownloadState, FingerprintBytes, FingerprintPage, FingerprintQuery, FingerprintRead,
+    FingerprintedCopy, HoldingEntry, HoldingPage, HoldingQuery, Library, LibraryBook,
+    LibraryEdition, LibraryName, NamePage, NameQuery, ShelfInfo, ShelfList, ShelfQuery, StoreBook,
+    StoreBookPage, StoreListing, StoreSearch, MAX_FINGERPRINT_FILES, MAX_FINGERPRINT_READ_BYTES,
+    MAX_STORE_BOOK_PAGE,
+};
+pub use bookclerk_plugin_abi::{
     AiEmbedText, AiInput, AiModel, AiModelList, AiModels, AiModelsClient, AiOutput, AiRunOk,
-    AiRunParams, AiRunner, AiRunnerClient, AiTask, AiTextEmbeddingsInput, AiTextEmbeddingsOutput,
-    AiTextRole, MAX_AI_EMBED_DIMENSIONS, MAX_AI_EMBED_TEXTS, MAX_AI_EMBED_TEXT_BYTES,
-    MAX_AI_LANGUAGES, MAX_AI_MODELS, MAX_AI_MODEL_NAME_BYTES,
+    AiRunParams, AiRunner, AiRunnerClient, AiSpeechToTextInput, AiSpeechToTextOutput, AiSpeechWord,
+    AiTask, AiTextEmbeddingsInput, AiTextEmbeddingsOutput, AiTextRole, AI_SPEECH_SAMPLE_RATE_HZ,
+    MAX_AI_EMBED_DIMENSIONS, MAX_AI_EMBED_TEXTS, MAX_AI_EMBED_TEXT_BYTES, MAX_AI_LANGUAGES,
+    MAX_AI_MODELS, MAX_AI_MODEL_NAME_BYTES, MAX_AI_SPEECH_AUDIO_BYTES, MAX_AI_SPEECH_HINTS,
+    MAX_AI_SPEECH_HINT_BYTES, MAX_AI_SPEECH_TEXT_BYTES, MAX_AI_SPEECH_WORDS,
+    MAX_AI_SPEECH_WORD_BYTES,
 };
 pub use bookclerk_plugin_abi::{
     DataPoint, DataPointValue, DataPointsWritten, MetricsDataset, MetricsDatasetClient,

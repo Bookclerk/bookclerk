@@ -11,9 +11,11 @@ import {
   fetchWorkEntities,
   fetchWorks,
   removeWishlistItem,
+  takeFreeTitle,
   triggerAcquire,
   userFacingApiError,
   type GlobalQueueEntry,
+  type PortalSource,
   type PurchaseHint,
   type StoreEdition,
   type TitleMeta,
@@ -26,6 +28,7 @@ import {
   bookDetail,
   freshen,
   isHeld,
+  joinedQueueEntry,
   librarySearchFor,
   titleOfWork,
   wishOn,
@@ -40,8 +43,10 @@ import {
   descriptionLooksComplete,
   type CatalogTitle,
 } from "@/lib/catalogTitle";
-import { useNewestRead, useLoad, useLatest } from "@/lib/hooks";
+import { loadEnabledSources } from "@/lib/enabledSources";
+import { useNewestRead, useLoad, useLoadOn, useLatest } from "@/lib/hooks";
 import { useLiveRefresh } from "@/lib/live";
+import { openEdition, unfinishedOpenEdition } from "@/lib/openStores";
 import type { TitleDetail } from "@/lib/titleDetail";
 
 /** How far a book page's first read got. */
@@ -64,6 +69,8 @@ export interface BookPageData {
   workId: string | null;
   /** The work's series and people with their page ids, once read. */
   names: WorkEntities | null;
+  /** Whether those names are still being read. */
+  namesBusy: boolean;
   /** The stores' answers on price. */
   hints: PurchaseHint[];
   /** Whether the stores are still being asked. */
@@ -78,8 +85,20 @@ export interface BookPageData {
   reload: () => Promise<void>;
   /** Wishes for the book. */
   wish: () => Promise<void>;
+  /**
+   * As `wish`, for a caller that says itself what went wrong: throws when
+   * the wish was not stored.
+   */
+  sendWish: () => Promise<void>;
   /** Takes the patron's wish for it back. */
   unwish: () => Promise<void>;
+  /**
+   * The edition a store gives away with no sign-in, when the library has no
+   * copy of the book.
+   */
+  freeEdition: StoreEdition | null;
+  /** Adds {@link BookPageData.freeEdition} to the library and downloads it. */
+  addFree: () => Promise<void>;
   /** Queues every held edition that is not acquired yet. */
   acquire: () => Promise<void>;
   /** Takes over the patron's own state after a save. */
@@ -240,7 +259,8 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
   const [meta, setMeta] = useState<TitleMeta | null>(null);
   const [wishes, setWishes] = useState<TitleRequest[] | null>(null);
   const [queue, setQueue] = useState<GlobalQueueEntry[]>([]);
-  const [names, setNames] = useState<{ work: string; names: WorkEntities } | null>(null);
+  // Null names of a work are ones that could not be read.
+  const [names, setNames] = useState<{ work: string; names: WorkEntities | null } | null>(null);
   const [hints, setHints] = useState<PurchaseHint[] | null>(null);
   // The keys of the last answered reads, so one still running shows as such.
   const [pricedKey, setPricedKey] = useState("");
@@ -279,6 +299,9 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
   useLoad(firstLoad);
   // An acquire that finishes, or a scan that adds an edition, shows here.
   useLiveRefresh(["library"], () => latestReload.current(), { pollMs: 0 });
+
+  const [stores, setStores] = useState<PortalSource[]>([]);
+  useLoadOn(null, async () => setStores(await loadEnabledSources()));
 
   const newestWishes = useNewestRead();
   const readWishes = async () => {
@@ -324,12 +347,15 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
       })
       .catch(() => {
         // The names keep their search links.
+        if (!cancelled) setNames({ work: workId, names: null });
       });
     return () => {
       cancelled = true;
     };
   }, [workId]);
   const people = names !== null && names.work === workId ? names.names : null;
+  // A store's book has a work, and so names, only once its record is read.
+  const namesBusy = workId ? names?.work !== workId : !settled;
 
   // A library record names no narrators; its people do.
   const detail = useMemo(() => {
@@ -426,6 +452,12 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
     };
   }, [priceKey]);
 
+  const recordingHeld = work !== null && !found.otherRecording;
+  // Beside a held copy of another kind, only the store's own numbers.
+  const freeEdition = recordingHeld
+    ? unfinishedOpenEdition(work, stores)
+    : openEdition((found.otherRecording ? title : detail)?.store_editions ?? [], stores);
+
   /** Runs one change, with what to say when it fails. */
   async function change(run: () => Promise<void>, failed: string) {
     setBusy(true);
@@ -439,48 +471,55 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
     }
   }
 
+  /** Stores the patron's wish for the book. */
+  async function sendWish() {
+    if (!detail || detail.wishlist_uuid) return;
+    // Beside a held copy of another kind, only the store's own numbers:
+    // the page fills gaps from the copy, which would be wished instead.
+    const ids = found.otherRecording && title ? title : detail;
+    await createWishlistItem({
+      title: detail.title,
+      authors: detail.authors ?? undefined,
+      asin: ids.asin ?? undefined,
+      isbn: ids.isbn ?? undefined,
+      store_editions: ids.store_editions ?? undefined,
+      purchase_hints: detail.purchase_hints ?? undefined,
+      cover_url: detail.cover_url ?? undefined,
+      description: detail.description ?? undefined,
+      subtitle: detail.subtitle ?? undefined,
+      narrators: detail.narrators ?? undefined,
+      series: detail.series ?? undefined,
+      series_index: detail.series_index ?? undefined,
+      publisher: detail.publisher ?? undefined,
+      length_minutes: detail.length_minutes ?? undefined,
+      published_at: detail.published_at ?? undefined,
+      genres: detail.categories ?? undefined,
+      language: detail.language ?? undefined,
+      queue_entry:
+        joinedQueueEntry(found.title, queue, "work" in route ? route.work : null) ?? undefined,
+      notes: "Wishlisted from the book's page",
+    });
+    await readWishes();
+    announceBookChange("wish");
+  }
+
   return {
     state,
     detail,
     work,
-    recordingHeld: work !== null && !found.otherRecording,
+    recordingHeld,
+    freeEdition,
     workId,
     names: people,
+    namesBusy,
     hints: hints ?? detail?.purchase_hints ?? [],
     hintsBusy: priceKey !== "" && pricedKey !== priceKey,
     busy,
     problem,
     setProblem,
     reload,
-    wish: () =>
-      change(async () => {
-        if (!detail || detail.wishlist_uuid) return;
-        // Beside a held copy of another kind, only the store's own numbers:
-        // the page fills gaps from the copy, which would be wished instead.
-        const ids = found.otherRecording && title ? title : detail;
-        await createWishlistItem({
-          title: detail.title,
-          authors: detail.authors ?? undefined,
-          asin: ids.asin ?? undefined,
-          isbn: ids.isbn ?? undefined,
-          store_editions: ids.store_editions ?? undefined,
-          purchase_hints: detail.purchase_hints ?? undefined,
-          cover_url: detail.cover_url ?? undefined,
-          description: detail.description ?? undefined,
-          subtitle: detail.subtitle ?? undefined,
-          narrators: detail.narrators ?? undefined,
-          series: detail.series ?? undefined,
-          series_index: detail.series_index ?? undefined,
-          publisher: detail.publisher ?? undefined,
-          length_minutes: detail.length_minutes ?? undefined,
-          published_at: detail.published_at ?? undefined,
-          genres: detail.categories ?? undefined,
-          language: detail.language ?? undefined,
-          notes: "Wishlisted from the book's page",
-        });
-        await readWishes();
-        announceBookChange("wish");
-      }, "Couldn't add this book to your wishlist."),
+    wish: () => change(sendWish, "Couldn't add this book to your wishlist."),
+    sendWish,
     unwish: () =>
       change(async () => {
         if (!detail?.wishlist_uuid) return;
@@ -488,6 +527,13 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
         await readWishes();
         announceBookChange("wish");
       }, "Couldn't remove this book from your wishlist."),
+    addFree: () =>
+      change(async () => {
+        if (!freeEdition) return;
+        await takeFreeTitle(freeEdition);
+        await reload();
+        announceBookChange("library");
+      }, "Couldn't add this book to the library."),
     acquire: () =>
       change(async () => {
         const editions = work ? acquirableEditions(work) : [];

@@ -102,6 +102,10 @@ function addIdentifier(id, editions, isbns, asins) {
         case "hardcoverBook":
         case "openLibraryEdition":
         case "openLibraryWork":
+        case "catalogEdition":
+        case "catalogWork":
+        case "sourceEdition":
+        case "sourceWork":
             break;
     }
 }
@@ -226,6 +230,10 @@ function matchKey(id) {
         case "hardcoverBook":
         case "openLibraryEdition":
         case "openLibraryWork":
+        case "catalogEdition":
+        case "catalogWork":
+        case "sourceEdition":
+        case "sourceWork":
             return undefined;
     }
 }

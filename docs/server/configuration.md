@@ -62,14 +62,14 @@ Environment variables win over `config.toml`. Settings the database owns
 
 | Variable | Role |
 | --- | --- |
-| `BOOKCLERK_FILES_DIR` | The state root: database, plugins, cache and so on |
+| `BOOKCLERK_FILES_DIR` | The state root: database, plugins, cache and so on. A relative path is taken from the folder the command runs in |
 | `BOOKCLERK_CONFIG` | Path to `config.toml` |
 | `BOOKCLERK_DATABASE_PLUGIN` | The database plugin: `sqlite` or `postgres` |
 | `BOOKCLERK_DATABASE_SQLITE_PATH` | The SQLite file path |
 | `BOOKCLERK_DATABASE_POSTGRES_URL`, `BOOKCLERK_DATABASE_POSTGRES_URL_FILE` | The PostgreSQL connection URL, or a file that holds it |
 | `BOOKCLERK_DAEMON_LISTEN` | The daemon's listen addresses |
 | `BOOKCLERK_LOG`, `RUST_LOG` | Log filter |
-| `BOOKCLERK_AUTH_PASSWORD` | Wraps `master.key` at rest (preferred over `[auth].password`); needed for legacy `json-encrypted` rows |
+| `BOOKCLERK_AUTH_PASSWORD` | Wraps `master.key` at rest (preferred over `[auth].password`) |
 | `BOOKCLERK_AUTH_PASSWORD_FILE` | Path of a file holding that password, such as a Docker, Podman or Kubernetes secret under `/run/secrets/`; can't be combined with `BOOKCLERK_AUTH_PASSWORD`. Without either, a `bookclerk-auth-password` systemd credential in `$CREDENTIALS_DIRECTORY` is read (see [Keeping the auth password off disk](operations.md#keeping-the-auth-password-off-disk)) |
 | `BOOKCLERK_OIDC_<ID>_CLIENT_SECRET` | Client secret of sign-in provider `<ID>` (hyphens become underscores) |
 | `BOOKCLERK_DISCOVERY_RECOMMEND_LIMIT` | How many recommendations by default |
@@ -83,12 +83,20 @@ Environment variables win over `config.toml`. Settings the database owns
 | `BOOKCLERK_MEDIA_WORKERS` | Concurrent codec jobs (`0` means one per core, up to 8) |
 | `BOOKCLERK_MEDIA_ISOLATION` | `required`, `best-effort` or `off` |
 | `BOOKCLERK_MEDIA_WORKER` | Path to `bookclerk-media-worker` |
+| `BOOKCLERK_MEDIA_FINGERPRINTS` | `true` or `false`: whether stored audio is [fingerprinted](media.md#audio-fingerprints) in the background (default `true`) |
 | `BOOKCLERK_PLUGIN_DIRS` | Extra plugin search folders (an OS path list) |
 | `BOOKCLERK_PLUGIN_ISOLATION` | `required`, `best-effort` or `off`, for plugins |
 | `BOOKCLERK_PLUGIN_JAIL` | Path to `bookclerk-jail` |
+| `BOOKCLERK_PLUGIN_JAIL_SESSION_CGROUPS` | `auto` or `off`: whether plugin sessions get [cgroups of their own](plugins.md#session-cgroups-on-linux) |
 | `BOOKCLERK_PLUGIN_WORKERD` | Path to `bookclerk-workerd`, which every plugin spawns through |
 | `BOOKCLERK_WORKERD_BIN` | Path to the pinned Cloudflare `workerd` (default: beside `bookclerk-workerd`) |
 | `BOOKCLERK_DIAGNOSTICS_COLLECTOR_URL` | The diagnostics collector (at build time or run time) |
+
+> [!NOTE]
+> Bookclerk takes variables that hold a secret out of its own environment when
+> it starts. They still work, but `/proc/<pid>/environ` and `ps` no longer show
+> their values for Bookclerk's own processes. See [Prefer a file or the
+> keychain to a variable](security.md#prefer-a-file-or-the-keychain-to-a-variable).
 
 > [!IMPORTANT]
 > Plugin settings and enablement have no environment overrides. The old
@@ -120,6 +128,7 @@ the system or to another program, so it keeps its own name.
 | `PATHEXT`, `SystemDrive`, `windir`, `ComSpec`, `LOCALAPPDATA`, `USERPROFILE` | Passed on to plugins and media workers, which Windows cannot start without them |
 | `USER`, `USERNAME`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ` | Passed on to plugins, and some to media workers: the account's name, language and time zone |
 | `TERM`, `COLORTERM`, `NO_COLOR`, `FORCE_COLOR`, `RUST_BACKTRACE` | Passed on to plugins, for how they print; media workers get only `RUST_BACKTRACE` |
+| `PGHOSTADDR` | Read only to see that it is set, so a PostgreSQL connection that doesn't check the server's certificate never goes to this address instead of your URL's |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `GITHUB_TOKEN`, `CLOUDFLARE_API_TOKEN` | Never used. Read only to keep their values out of logs and diagnostics |
 
 System libraries also use the system's usual variables, such as the
@@ -297,7 +306,9 @@ While it is on, a branch can join with a sign-in (**Join a library**).
 
 Any active user can mint a branch invite for themselves, with **Add a
 branch** or `POST /api/config/node-invites`. The operator or an Owner can
-mint one for any active user. An invite is shown once and never cached.
+mint one for any active user. A signed-in Owner or Administrator confirms
+each one with a [second factor](branches.md#confirming-a-trusted-branch).
+An invite is shown once and never cached.
 
 ```sh
 bookclerk nodes invite --user riley --ttl 24h
@@ -443,7 +454,8 @@ The daemon's operator API mirrors this:
 - Writes are compare-and-swap on the document revision, and are checked
   against the pinned schema. A stale write or an unknown key is rejected.
 - Secrets (`type = "secret"`) are sealed into `encrypted_secrets` and
-  never shown again.
+  never shown again. One is at most 16 KiB, and any other text setting at
+  most 1 KiB.
 - A `table` setting takes a JSON array of row objects, or one row typed
   with its cells in column order and separated by `|`. An empty cell takes
   the column's default, and `\|` is a literal bar. Settings → Plugins
@@ -475,13 +487,16 @@ and `config/config.example.toml`.
 workers = 0             # 0 derives one per core, capped at 8
 isolation = "required"  # required | best-effort | off
 # worker_bin = "/usr/local/bin/bookclerk-media-worker"
+fingerprints = true     # fingerprint stored audio in the background
 ```
 
 Decoding, encoding and packaging run in `bookclerk-media-worker` child
 processes, each confined to the paths its job declared. `required`
-refuses media work when the jail doesn't engage, including when the
-worker isn't installed. A reload applies changes to new jobs and lets the
-old pool drain, so no restart is needed. See [Media worker](media.md).
+refuses media work when the jail doesn't engage, `off` runs the worker
+unconfined, and every mode needs the worker installed. A reload applies changes to new jobs and lets the
+old pool drain, so no restart is needed. `fingerprints` turns the
+background [audio fingerprint](media.md#audio-fingerprints) walk on or
+off. See [Media worker](media.md).
 
 ## Upload limits
 
@@ -494,8 +509,10 @@ idle_ttl_hours = 24              # cancel an upload with no new bytes for this l
 ```
 
 Each node checks its own limits when an upload starts and before each
-file's bytes are written. A request that would pass one is refused before
-anything is stored. The floor is capped at 90% and the idle time is at
+file's bytes are written, and an archive expands only as far as they allow.
+A request that would pass one is refused before
+anything is stored. A node that cannot read its free disk refuses uploads
+unless the floor is 0. The floor is capped at 90% and the idle time is at
 least an hour. Changes apply to the next request after a reload. Who may
 upload is the **Upload** member control, not this table; see
 [Uploads](uploads.md).
@@ -527,8 +544,8 @@ See [Managing plugins](plugins.md).
 ### Model downloads
 
 The `embedder` plugin turns text into vectors for Discover and search.
-It has no network, so each node downloads the chosen model for it (141 MB
-for the default) the first time the plugin starts, and checks every file
+It has no network, so each node downloads the chosen model for it (120 MB)
+the first time the plugin starts, and checks every file
 against digests pinned in the plugin package.
 
 ```toml
@@ -641,10 +658,6 @@ lock while a save is in flight, then show the saved revision.
 - `in_progress`, the acquire scratch folder, isn't part of the document.
   It names a path on one host, is needed before the database opens, and
   stays in `config.toml`.
-- A relative `widevine_cdm` path resolves under each host's
-  `BOOKCLERK_FILES_DIR`. When the first host seeds the document, a CDM
-  path inside its files directory is stored as relative, so other hosts
-  find it under their own.
 - Each destination's root, prefix, naming overrides and credentials are
   settings of its storage plugin (`local`, `s3`, ...).
 

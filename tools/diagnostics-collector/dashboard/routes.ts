@@ -121,6 +121,7 @@ import { cleanupRevoked, endAllAccess } from "../mcp-oauth.ts";
 import {
   indexSubmitted,
   reindexSlice,
+  resummarizeSlice,
   syncIssueNow,
   syncIssues,
   type SubmittedReport,
@@ -1215,7 +1216,7 @@ async function requestTriage(
       note = "The stored report could not be read; try again later.";
     } else {
       await logAccess(db, member, "ai-triage", raw, now);
-      const batch = JSON.stringify([triageItem(raw, String(r.object_key), stored)]);
+      const batch = JSON.stringify([await triageItem(raw, String(r.object_key), stored)]);
       const res = await handleTriage(
         new Request("https://collector.internal/triage", { method: "POST", body: batch }),
         env,
@@ -1458,15 +1459,25 @@ async function closeIssueNow(
 }
 
 /**
- * Cron entry: issue and pull request sync when the dashboard is on.
+ * Cron entry when the dashboard is on: the issue and pull request sync,
+ * then a slice of the reports summarized by older rules.
  *
  * @param env - Worker bindings.
  * @param now - Unix time in milliseconds.
+ * @param b2 - B2 helpers.
  */
-export async function dashboardScheduled(env: Env, now: number): Promise<void> {
+export async function dashboardScheduled(env: Env, now: number, b2: B2Access): Promise<void> {
   const cfg = dashboardConfig(env);
   if (!cfg || !env.DASHBOARD_DB) return;
-  await syncAndAnnounce({ ...env, DASHBOARD_DB: metered(env.DASHBOARD_DB) }, cfg, now);
+  const metering = { ...env, DASHBOARD_DB: metered(env.DASHBOARD_DB) };
+  try {
+    await syncAndAnnounce(metering, cfg, now);
+  } finally {
+    // Its own work: a GitHub outage must not hold it up.
+    if (b2.bucketId && (await resummarizeSlice(metering.DASHBOARD_DB, b2)) > 0) {
+      await announceChange(env);
+    }
+  }
 }
 
 /**

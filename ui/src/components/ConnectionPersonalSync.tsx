@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { storeLabel } from "@/lib/catalogTitle";
 import {
   portalSetPersonalSync,
   type PersonalSyncField,
@@ -34,15 +33,17 @@ function syncedFieldsLine(fields: PersonalSyncField[]): string {
  * position, finished books, ratings and reviews with the store. Renders
  * nothing for a store that syncs none.
  *
- * @param props - The connection, whether the page is busy, and a callback
+ * @param props - The connection, its store's name, whether the page is busy, and a callback
  *   with the stored sync after a change.
  */
 export function ConnectionPersonalSync({
   connection,
+  store,
   busy,
   onChanged,
 }: {
   connection: PortalConnection;
+  store: string;
   busy: boolean;
   onChanged: (sync: PortalPersonalSync) => void;
 }) {
@@ -50,7 +51,6 @@ export function ConnectionPersonalSync({
   const [error, setError] = useState<string | null>(null);
   const sync = connection.personal_sync;
   if (!sync) return null;
-  const store = storeLabel(connection.source);
   const fields = Array.from(new Set([...sync.reads, ...sync.writes]));
 
   async function toggle(enabled: boolean) {
@@ -73,9 +73,10 @@ export function ConnectionPersonalSync({
 
   return (
     <div className="basis-full space-y-1 text-sm text-ink/70">
-      <label className="flex items-center gap-2">
+      <label className="flex items-start gap-2">
         <input
           type="checkbox"
+          className="mt-1 shrink-0 accent-teal"
           checked={sync.enabled}
           disabled={busy || saving}
           onChange={(e) => void toggle(e.target.checked)}

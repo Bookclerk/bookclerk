@@ -147,6 +147,47 @@ async fn tray_handoff_prepare_then_get_sets_localhost_cookie() {
     assert_eq!(replay.status(), StatusCode::FORBIDDEN);
 }
 
+/// The code the tray opens this user's browser with is refused to a
+/// connection the kernel does not list as this user's, and stays usable.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_tray_code_works_only_for_the_daemons_own_user() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use bookclerkd_core::node_transport::LocalAddr;
+    use tower::ServiceExt;
+
+    let (state, app, _library) = phase2_harness("op-token-phase2").await;
+    let code = own_browser_sign_in(&state).await.expect("a code").code;
+    let ask = |peer: SocketAddr, local: Option<SocketAddr>| {
+        let mut request = with_peer(
+            Request::builder()
+                .uri(format!("/api/auth/tray-handoff?code={code}"))
+                .header(header::HOST, "localhost:8787")
+                .body(Body::empty())
+                .unwrap(),
+            peer,
+        );
+        if let Some(local) = local {
+            request.extensions_mut().insert(LocalAddr(local));
+        }
+        let app = app.clone();
+        async move { app.oneshot(request).await.unwrap().status() }
+    };
+
+    // Not a connection of this user's, as far as the kernel's list tells.
+    let nowhere = SocketAddr::from(([127, 0, 0, 1], 1));
+    assert_eq!(ask(nowhere, Some(nowhere)).await, StatusCode::FORBIDDEN);
+    assert_eq!(ask(nowhere, None).await, StatusCode::FORBIDDEN);
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let browser = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (accepted, peer) = listener.accept().unwrap();
+    let local = accepted.local_addr().unwrap();
+    assert_eq!(ask(peer, Some(local)).await, StatusCode::TEMPORARY_REDIRECT);
+    drop(browser);
+}
+
 #[tokio::test]
 async fn tray_handoff_prepare_honors_configured_ttl() {
     use axum::body::Body;
@@ -449,7 +490,11 @@ async fn handlers_that_check_the_session_answer_retry_later() {
     break_portal_sessions(&library).await;
     for (method, uri, body) in [
         (Method::POST, "/api/auth/elevate", r#"{"password":"x"}"#),
-        (Method::PUT, "/api/auth/password", r#"{"password":"x"}"#),
+        (
+            Method::PUT,
+            "/api/auth/password",
+            r#"{"password":"x-longer"}"#,
+        ),
         (Method::GET, "/api/auth/passkeys", ""),
         (Method::GET, "/api/auth/totp", ""),
         (Method::GET, "/api/users", ""),
@@ -922,6 +967,52 @@ async fn an_unreadable_operator_session_is_retry_later_not_signed_out() {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+    }
+}
+
+/// The session check says whether books can be kept in the library and on
+/// this server, which the app offers Acquire and Play by.
+#[tokio::test]
+async fn me_says_whether_the_library_has_storage() {
+    use bookclerk_control_plane::{
+        create_plugin_instance, ensure_plugin_deployment, load_or_create_node_identity,
+        ConfigActor, DesiredState,
+    };
+    let token = "op-token-storage-facts";
+    let (state, app, library) = phase2_harness(token).await;
+    let files = tempfile::tempdir().unwrap();
+    state.config.write().await.paths = Some(bookclerk_config::Paths::from_files_dir(
+        files.path().to_path_buf(),
+    ));
+    let here = load_or_create_node_identity(files.path()).unwrap().node_id;
+    let bearer = format!("Bearer {token}");
+    let member = portal_cookie_for(&library, "test", "member-ext").await;
+    let operator = ConfigActor::Operator { id: "test".into() };
+    let instance = create_plugin_instance(&library, &operator, "local", "")
+        .await
+        .unwrap()
+        .id;
+    let steps = [
+        (None, (false, false)),
+        (Some("node-elsewhere"), (true, false)),
+        (Some(here.as_str()), (true, true)),
+    ];
+    for (deploy_on, (acquires, plays)) in steps {
+        if let Some(node) = deploy_on {
+            ensure_plugin_deployment(&library, &operator, &instance, node, DesiredState::Present)
+                .await
+                .unwrap();
+        }
+        for credential in [
+            (header::AUTHORIZATION, bearer.as_str()),
+            (header::COOKIE, member.as_str()),
+        ] {
+            let (status, _, body) = answer(&app, "GET", "/api/auth/me", &[credential], "").await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let me: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(me["acquires_books"], acquires, "{deploy_on:?}: {body}");
+            assert_eq!(me["plays_books"], plays, "{deploy_on:?}: {body}");
+        }
     }
 }
 
@@ -1851,6 +1942,167 @@ async fn ending_impersonation_gives_an_elevated_owner_their_session_back() {
     assert_eq!(body["user"]["id"], owner_id);
 }
 
+/// Acting as somebody keeps the Owner's own apps signed in, ends what was
+/// approved as the person acted as, and lets their listed sessions be
+/// revoked.
+#[tokio::test]
+async fn impersonation_keeps_each_persons_apps_and_sessions_apart() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use bookclerk_library::NewOidcRefreshGrant;
+    use tower::ServiceExt;
+
+    let (_state, app, library) = phase2_harness("op-token-phase2").await;
+    let owner_cookie = portal_cookie_for(&library, "test", "admin-ext").await;
+    let member_cookie = portal_cookie_for(&library, "test", "member-ext").await;
+    let user_of = |external: &'static str| {
+        let library = library.clone();
+        async move {
+            library
+                .get_portal_identity("test", external)
+                .await
+                .unwrap()
+                .unwrap()
+                .user_id
+                .expect("bridged")
+        }
+    };
+    let (owner_id, member_id) = (user_of("admin-ext").await, user_of("member-ext").await);
+    let session_id = |cookie: &str| {
+        let hash = bookclerk_library::hash_token(cookie.split_once('=').unwrap().1);
+        let library = library.clone();
+        async move { library.portal_session_id(&hash).await.unwrap() }
+    };
+    let approve = |grant: &'static str, user_id: i64, session_id: Option<i64>| {
+        let library = library.clone();
+        async move {
+            let code_hash = format!("{grant}-code");
+            library
+                .insert_oidc_auth_code(
+                    &code_hash,
+                    bookclerk_library::OidcAuthCode {
+                        client_id: "app".into(),
+                        user_id,
+                        redirect_uri: "https://app.example/cb".into(),
+                        code_challenge: "c".into(),
+                        code_challenge_method: "S256".into(),
+                        scope: "openid".into(),
+                        session_id,
+                    },
+                    bookclerk_library::OidcCodeClient::BuiltIn,
+                    Utc::now() + chrono::Duration::minutes(5),
+                )
+                .await
+                .unwrap();
+            library
+                .insert_oidc_refresh_grant(&NewOidcRefreshGrant {
+                    grant_hash: grant,
+                    token_hash: "t",
+                    code_hash: &code_hash,
+                    client_id: "app",
+                    user_id,
+                    session_id,
+                    scope: "openid",
+                    expires_at: Utc::now() + chrono::Duration::days(1),
+                })
+                .await
+                .unwrap()
+        }
+    };
+    let send = |method: &str, uri: &str, cookies: String, body: String| {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, cookies)
+            .body(Body::from(body))
+            .unwrap();
+        app.clone().oneshot(request)
+    };
+    let set_cookie = |res: &Response| {
+        cookie_from_set_cookie(res.headers()[header::SET_COOKIE].to_str().unwrap())
+    };
+
+    let owner_session = session_id(&owner_cookie).await;
+    assert!(approve("owner-app", owner_id, owner_session).await);
+    let elevated = send(
+        "POST",
+        "/api/auth/elevate",
+        owner_cookie.clone(),
+        format!(r#"{{"password":"{}"}}"#, phase2_owner_password()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(elevated.status(), StatusCode::OK);
+    let op_cookie = set_cookie(&elevated);
+    let started = send(
+        "POST",
+        "/api/auth/impersonate",
+        format!("{op_cookie}; {owner_cookie}"),
+        format!(r#"{{"user_id":{member_id}}}"#),
+    )
+    .await
+    .unwrap();
+    assert_eq!(started.status(), StatusCode::OK);
+    let acting = set_cookie(&started);
+
+    // A session of the member's, from the list, ends when it is revoked.
+    let listed = session_id(&member_cookie).await.expect("signed in");
+    let revoke = || {
+        send(
+            "DELETE",
+            &format!("/api/auth/sessions/{listed}"),
+            format!("{op_cookie}; {acting}"),
+            String::new(),
+        )
+    };
+    assert_eq!(revoke().await.unwrap().status(), StatusCode::OK);
+    assert!(session_id(&member_cookie).await.is_none());
+    assert_eq!(revoke().await.unwrap().status(), StatusCode::NOT_FOUND);
+
+    // Stopping ends what was approved meanwhile.
+    let acting_session = session_id(&acting).await;
+    assert!(approve("member-app", member_id, acting_session).await);
+    let stopped = send(
+        "DELETE",
+        "/api/auth/impersonate",
+        format!("{op_cookie}; {acting}"),
+        String::new(),
+    );
+    let stopped = stopped.await.unwrap();
+    assert_eq!(stopped.status(), StatusCode::OK);
+    let restored = set_cookie(&stopped);
+    let grant = |hash: &'static str| {
+        let library = library.clone();
+        async move { library.get_oidc_refresh_grant(hash).await.unwrap() }
+    };
+    assert!(grant("member-app").await.is_none());
+    assert!(grant("owner-app").await.is_some());
+
+    // The Owner is back in the session the app was approved in, so signing
+    // out ends the app: from it, or while acting as somebody else.
+    assert_eq!(session_id(&restored).await, owner_session);
+    let impersonate = |own: String| {
+        let request = send(
+            "POST",
+            "/api/auth/impersonate",
+            format!("{op_cookie}; {own}"),
+            format!(r#"{{"user_id":{member_id}}}"#),
+        );
+        async move { request.await.unwrap() }
+    };
+    let acting = set_cookie(&impersonate(restored).await);
+    assert!(grant("owner-app").await.is_some());
+    let out = send(
+        "POST",
+        "/api/auth/logout",
+        format!("{op_cookie}; {acting}"),
+        String::from("{}"),
+    );
+    assert_eq!(out.await.unwrap().status(), StatusCode::OK);
+    assert!(grant("owner-app").await.is_none());
+}
+
 /// Signing out while impersonating ends the impersonator's session as well as
 /// the impersonated one, so neither cookie works if the browser keeps it.
 #[tokio::test]
@@ -2174,6 +2426,7 @@ async fn bootstrap_once_then_conflict() {
             reload_lock: Mutex::new(()),
             listen_reload: Arc::new(Notify::new()),
             last_bound_listen: RwLock::new(None),
+            bound_addrs: RwLock::default(),
             tray: RwLock::new(None),
             tray_handoff: Mutex::new(None),
             deployment_runtime: std::sync::OnceLock::new(),
@@ -2725,6 +2978,46 @@ async fn csrf_blocks_cookie_post_with_bad_origin() {
         .await
         .unwrap();
     assert_eq!(good.status(), StatusCode::OK);
+}
+
+/// The legacy routes outside `/api/` take the same cookies, so another
+/// origin is refused there too, with or without a configured public origin.
+#[tokio::test]
+async fn csrf_covers_cookie_posts_outside_the_api_prefix() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let (state, app, _library) = phase2_harness("op-token-phase2").await;
+    let cookie = super::operator_session_cookie(&state).await;
+    let post = |uri: &str, credential: (header::HeaderName, &str), origin: &str| {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::HOST, "books.example")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(credential.0, credential.1)
+            .header(header::ORIGIN, origin)
+            .body(Body::from("{}"))
+            .unwrap()
+    };
+    for uri in [
+        "/scan",
+        "/acquire",
+        "/jobs/1/cancel",
+        "/integrations/none/scan",
+    ] {
+        let cross = post(uri, (header::COOKIE, &cookie), "https://app.example");
+        let res = app.clone().oneshot(cross).await.unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{uri}");
+        // The same page, and a client that sends a token, still get in.
+        let same = post(uri, (header::COOKIE, &cookie), "https://books.example");
+        let bearer = (header::AUTHORIZATION, "Bearer op-token-phase2");
+        for allowed in [same, post(uri, bearer, "https://app.example")] {
+            let res = app.clone().oneshot(allowed).await.unwrap();
+            assert_ne!(res.status(), StatusCode::FORBIDDEN, "{uri}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -3618,6 +3911,192 @@ async fn first_password_skips_current_password() {
         .is_some());
 }
 
+/// A session older than the re-authentication window cannot give a
+/// passwordless account a password: that would turn a stolen session into
+/// a lasting way in.
+#[tokio::test]
+async fn first_password_needs_a_recent_sign_in() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let (_state, app, library) = phase2_harness("op-token-phase2").await;
+    let user = library
+        .create_user(UserRole::Member, Some("NoPw"), None)
+        .await
+        .unwrap();
+    library
+        .ensure_local_portal_identity(user.id, Some("NoPw"))
+        .await
+        .unwrap();
+    let raw = uuid::Uuid::new_v4().to_string();
+    let identity = library
+        .first_portal_identity_for_user(user.id)
+        .await
+        .unwrap()
+        .unwrap();
+    library
+        .insert_portal_session(
+            &hash_token(&raw),
+            identity.id,
+            Utc::now() + ChronoDuration::hours(12),
+        )
+        .await
+        .unwrap();
+    library
+        .set_portal_session_created_at(&hash_token(&raw), Utc::now() - ChronoDuration::hours(1))
+        .await
+        .unwrap();
+    let password = uuid::Uuid::new_v4().to_string();
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/auth/password")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, format!("{PORTAL_SESSION_COOKIE}={raw}"))
+                .body(Body::from(format!(r#"{{"password":"{password}"}}"#)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    assert!(library
+        .get_user_password_hash(user.id)
+        .await
+        .unwrap()
+        .is_none());
+}
+
+/// Spaces at the ends of a password are part of it wherever it is set or
+/// checked, so the password that was typed is the one that signs in.
+#[tokio::test]
+async fn passwords_keep_their_outer_spaces() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let (_state, app, library) = phase2_harness("op-token-phase2").await;
+    let send = |method: &str, uri: &str, who: (header::HeaderName, String), body: String| {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(who.0, who.1)
+            .body(Body::from(body))
+            .unwrap();
+        let app = app.clone();
+        async move { app.oneshot(request).await.unwrap().status() }
+    };
+    let operator = || (header::AUTHORIZATION, "Bearer op-token-phase2".to_string());
+    let nobody = || (header::USER_AGENT, "test".to_string());
+    let padded = format!(" {} ", uuid::Uuid::new_v4());
+
+    // Created with it.
+    let created = serde_json::json!({
+        "login_name": "pat", "display_name": "Pat", "password": padded, "mint_invite": false,
+    });
+    let status = send("POST", "/api/users", operator(), created.to_string()).await;
+    assert_eq!(status, StatusCode::OK);
+    let sign_in = |password: &str| {
+        send(
+            "POST",
+            "/api/auth/password",
+            nobody(),
+            serde_json::json!({ "login": "pat", "password": password }).to_string(),
+        )
+    };
+    assert_eq!(sign_in(&padded).await, StatusCode::OK);
+    assert_eq!(sign_in(padded.trim()).await, StatusCode::UNAUTHORIZED);
+
+    // Changed to another padded one, naming the current one as typed.
+    let user = library
+        .get_user_by_login_name("pat")
+        .await
+        .unwrap()
+        .unwrap();
+    let next = format!("{padded} ");
+    for (case, password, status) in [
+        ("padded", next.as_str(), StatusCode::OK),
+        ("blank", "       ", StatusCode::BAD_REQUEST),
+        ("short", "short", StatusCode::BAD_REQUEST),
+    ] {
+        let body = serde_json::json!({ "user_id": user.id, "password": password });
+        let got = send("PUT", "/api/auth/password", operator(), body.to_string()).await;
+        assert_eq!(got, status, "{case}");
+    }
+    assert_eq!(sign_in(&next).await, StatusCode::OK);
+}
+
+/// A person signed in through two identities sees and ends the sessions of
+/// both, and nobody else's.
+#[tokio::test]
+async fn sessions_cover_every_identity_of_the_person() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let (_state, app, library) = phase2_harness("op-token-phase2").await;
+    let user = library
+        .create_user(UserRole::Member, Some("Two"), None)
+        .await
+        .unwrap();
+    let local = library
+        .ensure_local_portal_identity(user.id, Some("Two"))
+        .await
+        .unwrap();
+    let sso = library
+        .link_portal_identity_to_user("oidc:corp", "two-sub", user.id, Some("Two"))
+        .await
+        .unwrap();
+    for (raw, identity) in [("two-local", local.id), ("two-sso", sso.id)] {
+        library
+            .insert_portal_session(
+                &hash_token(raw),
+                identity,
+                Utc::now() + ChronoDuration::hours(1),
+            )
+            .await
+            .unwrap();
+    }
+    let request = |method: &str, uri: String| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, format!("{PORTAL_SESSION_COOKIE}=two-local"))
+            .body(Body::from("{}"))
+            .unwrap()
+    };
+    let res = app
+        .clone()
+        .oneshot(request("GET", "/api/auth/sessions".into()))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(res.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let sessions = body["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2, "{body}");
+    let other = sessions
+        .iter()
+        .find(|s| s["is_current"] == false)
+        .and_then(|s| s["id"].as_i64())
+        .unwrap();
+    let res = app
+        .oneshot(request("DELETE", format!("/api/auth/sessions/{other}")))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(library
+        .get_portal_session_identity(&hash_token("two-sso"))
+        .await
+        .unwrap()
+        .is_none());
+}
+
 #[tokio::test]
 async fn password_change_revokes_elevated_sessions() {
     use axum::body::Body;
@@ -4035,6 +4514,17 @@ async fn spa_document_routes_mount_beside_the_legacy_api() {
     );
     let body = page.into_body().collect().await.unwrap().to_bytes();
     assert!(String::from_utf8_lossy(&body).contains("<title>SPA</title>"));
+    let stats = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/stats?tab=you")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stats.status(), StatusCode::OK);
     let activity = app
         .clone()
         .oneshot(

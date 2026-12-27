@@ -29,6 +29,9 @@ pub struct Model {
     pub resolved_edition_id: Option<String>,
     /// HTTPS URL for cover art when known.
     pub cover_url: Option<String>,
+    /// The names plugins wished for the book by, a JSON array of
+    /// [`crate::models::WishName`]; `None` when no plugin did.
+    pub named_as: Option<String>,
     /// RFC 3339 timestamp when the row was inserted.
     pub created_at: String,
     /// RFC 3339 timestamp when the row was last modified.

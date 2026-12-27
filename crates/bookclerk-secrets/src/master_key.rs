@@ -3,7 +3,7 @@
 //! # Design
 //!
 //! Secrets in the DB are sealed with a **random 32-byte DEK** + per-row
-//! XChaCha20-Poly1305 nonce (format `sealed-v1`). The DEK is **not** derived
+//! XChaCha20-Poly1305 nonce (format `sealed-v2`). The DEK is **not** derived
 //! per secret (no Argon2 on every load/save).
 //!
 //! ## Bootstrap (outside the DB)
@@ -46,12 +46,14 @@ use bookclerk_keystore::{
     Vault,
 };
 use chacha20poly1305::{
-    aead::{Aead, KeyInit},
+    aead::{Aead, KeyInit, Payload},
     XChaCha20Poly1305, XNonce,
 };
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::error::{LibraryError, Result};
+use crate::key_purpose::KeyPurpose;
+use crate::sealed_for::SealedFor;
 use crate::secrets::{CIPHER_ALGORITHM, KDF_ALGORITHM, KDF_M_COST, KDF_P_COST, KDF_T_COST};
 
 /// Env var that wraps the DEK in `master.key` (optional). The password can
@@ -1683,43 +1685,85 @@ fn harden_path_io(path: &Path, is_dir: bool) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Seal plaintext with the DEK (random nonce). Fast — no Argon2.
+/// Seals plaintext for one place, with a random nonce and the DEK's
+/// [`KeyPurpose::Sealing`] key (no Argon2).
+///
+/// # Arguments
+///
+/// * `plaintext` - The secret.
+/// * `dek` - The data-encryption key.
+/// * `sealed_for` - Where the value will be stored. It is authenticated, not
+///   stored: [`unseal_with_dek`] needs the same one.
+///
+/// # Returns
+///
+/// The ciphertext and its nonce.
 ///
 /// # Errors
 ///
-/// Returns an error when the operation fails.
-pub fn seal_with_dek(plaintext: &[u8], dek: &MasterKey) -> Result<(Vec<u8>, Vec<u8>)> {
+/// Returns an error when the cipher rejects its inputs.
+pub fn seal_with_dek(
+    plaintext: &[u8],
+    dek: &MasterKey,
+    sealed_for: &SealedFor<'_>,
+) -> Result<(Vec<u8>, Vec<u8>)> {
     let nonce = random_bytes(NONCE_LEN);
-    let cipher = XChaCha20Poly1305::new_from_slice(dek.as_bytes())
+    let cipher = XChaCha20Poly1305::new_from_slice(&*dek.subkey(KeyPurpose::Sealing))
         .map_err(|e| LibraryError::Other(anyhow::anyhow!("cipher init: {e}")))?;
     let nonce_arr = XNonce::try_from(nonce.as_slice())
         .map_err(|_| LibraryError::Other(anyhow::anyhow!("invalid seal nonce length")))?;
     let ciphertext = cipher
-        .encrypt(&nonce_arr, plaintext)
+        .encrypt(
+            &nonce_arr,
+            Payload {
+                msg: plaintext,
+                aad: &sealed_for.associated_data(),
+            },
+        )
         .map_err(|_| LibraryError::Other(anyhow::anyhow!("seal failed")))?;
     Ok((ciphertext, nonce))
 }
 
-/// Unseal ciphertext with the DEK.
+/// Unseals ciphertext with the DEK's [`KeyPurpose::Sealing`] key, for the
+/// place it was read from.
+///
+/// # Arguments
+///
+/// * `ciphertext` - Bytes [`seal_with_dek`] returned.
+/// * `nonce` - The nonce it returned with them.
+/// * `dek` - The data-encryption key.
+/// * `sealed_for` - Where the value was read from.
 ///
 /// # Errors
 ///
-/// Returns an error when the operation fails.
-pub fn unseal_with_dek(ciphertext: &[u8], nonce: &[u8], dek: &MasterKey) -> Result<Vec<u8>> {
-    let cipher = XChaCha20Poly1305::new_from_slice(dek.as_bytes())
+/// Returns an error when the nonce has the wrong length, the key is not the
+/// one the value was sealed with, the bytes changed, or the value was sealed
+/// for another place.
+pub fn unseal_with_dek(
+    ciphertext: &[u8],
+    nonce: &[u8],
+    dek: &MasterKey,
+    sealed_for: &SealedFor<'_>,
+) -> Result<Vec<u8>> {
+    let cipher = XChaCha20Poly1305::new_from_slice(&*dek.subkey(KeyPurpose::Sealing))
         .map_err(|e| LibraryError::Other(anyhow::anyhow!("cipher init: {e}")))?;
     let nonce = XNonce::try_from(nonce)
         .map_err(|_| LibraryError::Other(anyhow::anyhow!("invalid unseal nonce length")))?;
-    cipher.decrypt(&nonce, ciphertext).map_err(|_| {
+    let payload = Payload {
+        msg: ciphertext,
+        aad: &sealed_for.associated_data(),
+    };
+    cipher.decrypt(&nonce, payload).map_err(|_| {
         LibraryError::Other(anyhow::anyhow!(
-            "unseal failed — wrong master key or corrupted ciphertext"
+            "unseal failed — wrong master key, corrupted ciphertext, or a value sealed for \
+             another place or by an older Bookclerk"
         ))
     })
 }
 
 /// Process-wide DEK coordination for unit tests.
 ///
-/// Sealed-v1 helpers share one minted DEK ([`ensure_shared_test_dek`]) under a
+/// Sealing helpers share one minted DEK ([`ensure_shared_test_dek`]) under a
 /// **read** lock so they stay parallel. Tests that swap `master.key`, mutate
 /// [`AUTH_PASSWORD_ENV`], or otherwise reconfigure the process DEK take a
 /// **write** lock (and restore the shared DEK on drop).
@@ -1748,7 +1792,7 @@ fn master_key_test_rwlock() -> &'static tokio::sync::RwLock<()> {
     LOCK.get_or_init(|| tokio::sync::RwLock::new(()))
 }
 
-/// Install (or reinstall) the shared process DEK used by sealed-v1 tests.
+/// Install (or reinstall) the shared process DEK used by sealing tests.
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 // Test-only helper: a test that cannot get its DEK must stop right there.
@@ -1804,7 +1848,7 @@ pub async fn master_key_test_lock_async() -> MasterKeyWriteGuard {
     }
 }
 
-/// Async read lock — shared sealed-v1 tests hold this across `.await`.
+/// Async read lock — shared sealing tests hold this across `.await`.
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub async fn master_key_test_read_lock_async() -> tokio::sync::RwLockReadGuard<'static, ()> {
@@ -2538,8 +2582,9 @@ mod tests {
     fn seal_roundtrip() {
         let dek = MasterKey::random().unwrap();
         let secret = [b"hello".as_slice(), b"-", b"secret"].concat();
-        let (ct, nonce) = seal_with_dek(&secret, &dek).unwrap();
-        let plain = unseal_with_dek(&ct, &nonce, &dek).unwrap();
+        let place = SealedFor::DatabaseCredential;
+        let (ct, nonce) = seal_with_dek(&secret, &dek, &place).unwrap();
+        let plain = unseal_with_dek(&ct, &nonce, &dek, &place).unwrap();
         assert_eq!(plain, secret);
     }
 }

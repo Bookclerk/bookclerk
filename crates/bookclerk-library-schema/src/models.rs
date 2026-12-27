@@ -1132,6 +1132,24 @@ impl TryFrom<u8> for MatchPercent {
     }
 }
 
+/// A name a plugin wished for a book by, kept with the wish so the same name
+/// finds it again before a store has placed the book, or when none can.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WishName {
+    /// An ASIN, as [`bookclerk_resolve::normalize_identifier`] writes it.
+    Asin(String),
+    /// An ISBN, as [`bookclerk_resolve::normalize_identifier`] writes it.
+    Isbn(String),
+    /// A store's product.
+    Product {
+        /// Provenance-qualified PluginKey of the store.
+        plugin_key: String,
+        /// The store's own product id.
+        product_id: String,
+    },
+}
+
 /// Personal wishlist row (also contributes to the shared global queue while open).
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct TitleRequestRecord {
@@ -1252,6 +1270,11 @@ pub struct TitleRequestRecord {
     /// Purchase URLs and prices observed per storefront.
     #[serde(default)]
     pub purchase_hints: Vec<WishlistPurchaseHint>,
+    /// What plugins named the book by when they wished for it; for the
+    /// library's own use, never served.
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub named_as: Vec<WishName>,
     /// RFC 3339 timestamp when the row was inserted.
     #[schema(example = "2026-10-29T10:12:00Z")]
     pub created_at: DateTime<Utc>,
@@ -1588,6 +1611,10 @@ pub struct UserPreferences {
     pub taste_chart: TasteChart,
     /// How the Library shows its titles.
     pub library_layout: LibraryLayout,
+    /// How store search shows its results.
+    pub store_search_layout: StoreSearchLayout,
+    /// How Discover shows its shelves.
+    pub discover_layout: DiscoverLayout,
     /// Whether books show how well they match the person's taste.
     pub show_taste_match: bool,
     /// RFC 3339 timestamp when the row was last modified.
@@ -1611,6 +1638,8 @@ impl UserPreferences {
             theme: String::from("system"),
             taste_chart: TasteChart::default(),
             library_layout: LibraryLayout::default(),
+            store_search_layout: StoreSearchLayout::default(),
+            discover_layout: DiscoverLayout::default(),
             show_taste_match: true,
             updated_at: Utc::now(),
         }
@@ -1639,6 +1668,10 @@ pub struct UserPreferencesEdit {
     pub taste_chart: Option<TasteChart>,
     /// New way for the Library to show its titles.
     pub library_layout: Option<LibraryLayout>,
+    /// New way for store search to show its results.
+    pub store_search_layout: Option<StoreSearchLayout>,
+    /// New way for Discover to show its shelves.
+    pub discover_layout: Option<DiscoverLayout>,
     /// New choice of whether books show how well they match the taste.
     pub show_taste_match: Option<bool>,
 }
@@ -1729,6 +1762,74 @@ impl LibraryLayout {
             "covers" => Self::Covers,
             "list" => Self::List,
             _ => Self::Shelves,
+        }
+    }
+}
+
+/// How a person's Discover page shows its shelves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoverLayout {
+    /// One suggestion large at the top, with the shelves under it.
+    #[default]
+    Spotlight,
+    /// Only the shelves.
+    Shelves,
+}
+
+impl DiscoverLayout {
+    /// The stored and wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Spotlight => "spotlight",
+            Self::Shelves => "shelves",
+        }
+    }
+
+    /// The layout a stored name names; an unknown name is the default
+    /// spotlight.
+    #[must_use]
+    pub fn from_stored(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "shelves" => Self::Shelves,
+            _ => Self::Spotlight,
+        }
+    }
+}
+
+/// How a person's store search shows its results.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StoreSearchLayout {
+    /// A grid of covers, each with its best price.
+    #[default]
+    Covers,
+    /// A row per title, with what it is about.
+    List,
+    /// A table with a column of prices for each store.
+    Prices,
+}
+
+impl StoreSearchLayout {
+    /// The stored and wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Covers => "covers",
+            Self::List => "list",
+            Self::Prices => "prices",
+        }
+    }
+
+    /// The layout a stored name names; an unknown name is the default
+    /// covers.
+    #[must_use]
+    pub fn from_stored(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "list" => Self::List,
+            "prices" => Self::Prices,
+            _ => Self::Covers,
         }
     }
 }
@@ -1833,6 +1934,13 @@ pub enum JobKind {
     /// whose destinations it reads; it runs only on a node that holds the
     /// library database.
     FileProbe,
+    /// Fingerprint the audio files on one node's destinations that have no
+    /// current acoustic fingerprint (`file_fingerprint`): each file's audio
+    /// is decoded by the confined media worker and its print stored
+    /// (`docs/adr/audio-fingerprints.md`). Pinned by
+    /// [`JobPayload::node_id`] to the node whose destinations it reads; it
+    /// runs only on a node that holds the library database.
+    FileFingerprint,
     /// Place the ISBNs of store feed entries under their works
     /// (`edition_lookup`): asks the metadata providers'
     /// `MetadataProvider.editions` about the due rows of the lookup queue,
@@ -1863,7 +1971,7 @@ pub enum JobKind {
 impl JobKind {
     /// Every kind, in declaration order; the SQL plans derive their kind
     /// lists from it so a new kind cannot be left unclaimable.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::Scan,
         Self::Acquire,
         Self::ListenSync,
@@ -1885,6 +1993,7 @@ impl JobKind {
         Self::NotifySend,
         Self::ChapterAlign,
         Self::FileProbe,
+        Self::FileFingerprint,
         Self::EditionLookup,
         Self::PassageLookup,
         Self::PersonLookup,
@@ -1917,6 +2026,7 @@ impl JobKind {
             Self::NotifySend => "notify_send",
             Self::ChapterAlign => "chapter_align",
             Self::FileProbe => "file_probe",
+            Self::FileFingerprint => "file_fingerprint",
             Self::EditionLookup => "edition_lookup",
             Self::PassageLookup => "passage_lookup",
             Self::PersonLookup => "person_lookup",
@@ -1950,6 +2060,7 @@ impl JobKind {
             "notify_send" => Some(Self::NotifySend),
             "chapter_align" => Some(Self::ChapterAlign),
             "file_probe" => Some(Self::FileProbe),
+            "file_fingerprint" => Some(Self::FileFingerprint),
             "edition_lookup" => Some(Self::EditionLookup),
             "passage_lookup" => Some(Self::PassageLookup),
             "person_lookup" => Some(Self::PersonLookup),
@@ -2006,6 +2117,11 @@ impl JobKind {
                 // download, and than a convert to another copy.
                 if let Some(copy) = payload.convert.as_ref() {
                     key.push_str(&format!(":convert={copy}"));
+                }
+                // A fill copies stored books and downloads nothing, so it
+                // must not stand in for a download, nor a download for it.
+                if payload.copies_only {
+                    key.push_str(":copies=1");
                 }
                 // A pinned acquire runs only that instance's plugin, so it
                 // must not stand in for an unpinned one or another pin.
@@ -2145,6 +2261,11 @@ impl JobKind {
             // One queued or running probe walk per node.
             Self::FileProbe => format!(
                 "file_probe:node={}",
+                payload.node_id.as_deref().unwrap_or("-")
+            ),
+            // One queued or running fingerprint walk per node.
+            Self::FileFingerprint => format!(
+                "file_fingerprint:node={}",
                 payload.node_id.as_deref().unwrap_or("-")
             ),
             // One queued or running sync per work and store account: the
@@ -2426,6 +2547,15 @@ pub struct JobPayload {
     /// made from the edition's recorded files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub convert: Option<bookclerk_config::OutputCopy>,
+    /// For [`JobKind::Acquire`]: only give each destination the stored books
+    /// it lacks, from a copy another destination holds (an administrator's
+    /// fill). No store is asked, so the job is never paced, and a title
+    /// with nothing stored is not visited.
+    ///
+    /// Run only by nodes that hold the library database, since the copies
+    /// are made from the edition's recorded files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub copies_only: bool,
     /// For a pinned Discover fetch, the parent job that apportioned the calls
     /// and this instance's share. Old pins without an allowance spend zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2554,6 +2684,7 @@ impl Default for JobPayload {
             branch_request: None,
             ingest_batch: None,
             convert: None,
+            copies_only: false,
             storefront_allowance: None,
             notify_delivery: None,
             account_mail: None,

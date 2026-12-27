@@ -3,12 +3,12 @@ import { bindingLabel, hostEnvVariable, hostValueReasons } from "./hostGrants";
 
 describe("host value grants", () => {
   it("names the prefixed variable the host reads", () => {
-    expect(hostEnvVariable("s3", "AWS_PROFILE")).toBe("BOOKCLERK_PLUGIN_S3_AWS_PROFILE");
+    expect(hostEnvVariable("s3", "AWS_PROFILE")).toBe("BOOKCLERK_PLUGIN_S3__AWS_PROFILE");
     expect(bindingLabel("host_env:AWS_PROFILE", "s3")).toEqual({
       label: "Read the value you set for AWS_PROFILE",
-      detail: "BOOKCLERK_PLUGIN_S3_AWS_PROFILE",
+      detail: "BOOKCLERK_PLUGIN_S3__AWS_PROFILE",
     });
-    expect(bindingLabel("host_env:X", undefined).detail).toBe("BOOKCLERK_PLUGIN_<ID>_X");
+    expect(bindingLabel("host_env:X", undefined).detail).toBe("BOOKCLERK_PLUGIN_<ID>__X");
   });
 
   it("shows file paths as read-only and leaves other bindings alone", () => {
@@ -37,6 +37,21 @@ describe("host value grants", () => {
     expect(bindingLabel("webhook_respond:interactions", "discord")).toEqual({
       label: "Answer requests that an outside service sends to this webhook",
       detail: "interactions",
+    });
+  });
+
+  it("names each webhook, namespace and notification type", () => {
+    expect(bindingLabel("webhook:events", "shop")).toEqual({
+      label: "Receive requests that outside services send to this public address",
+      detail: "events",
+    });
+    expect(bindingLabel("kv:CURSORS", "shop")).toEqual({
+      label: "Keep its own data in the library",
+      detail: "CURSORS",
+    });
+    expect(bindingLabel("notify:expiring", "shop")).toEqual({
+      label: "Send people of the library this type of notification",
+      detail: "expiring",
     });
   });
 

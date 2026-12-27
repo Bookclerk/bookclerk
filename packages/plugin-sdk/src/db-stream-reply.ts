@@ -90,7 +90,7 @@ export function prepareStreamedFrames(value: unknown): Uint8Array | StreamedFram
  */
 export function adoptStreamedFrames(
   crossed: unknown,
-  open: (id: string) => Promise<ReadableStream<Uint8Array>>,
+  open: (id: string) => Promise<FetchBodyValue>,
   release?: (ids: string[]) => Promise<void>,
 ): Uint8Array | FetchStreamRef {
   if (crossed instanceof Uint8Array) return crossed;

@@ -1,0 +1,135 @@
+/**
+ * Global catalog provider (workerd guest).
+ *
+ * Exports the `metadata` entrypoint `plugin.toml` declares. The work happens
+ * in `books.ts`, `client.ts` and `protocol.ts`; this module only keeps the
+ * connection and adapts typed failures to `PluginError`. Its schedule runs
+ * `contribute.ts`, which shares neither connection nor key with the lookups.
+ */
+import { BookclerkEntrypoint, MetadataEntrypoint, PluginError, } from "@bookclerk/plugin-sdk/workerd";
+import { editions, lookup, passages, person, search } from "./books.js";
+import { CatalogClient } from "./client.js";
+import { contribute } from "./contribute.js";
+import { Intake, signerOf } from "./intake.js";
+import { ProviderFailure } from "./protocol.js";
+/** The isolate's connection, so its calls share one sign-in. */
+const client = new CatalogClient({ fetch: (url, init) => fetch(url, init) });
+/**
+ * Runs `call`, turning a `ProviderFailure` into a `PluginError` with its code.
+ *
+ * @param call - The provider work.
+ * @returns What `call` returns.
+ * @throws {PluginError} When `call` fails.
+ */
+async function guarded(call) {
+    try {
+        return await call();
+    }
+    catch (err) {
+        if (err instanceof ProviderFailure) {
+            const details = err.retryAfterMs === undefined ? "" : JSON.stringify({ retryAfterMs: err.retryAfterMs });
+            throw PluginError.fromWire(err.code, err.message, details);
+        }
+        throw err;
+    }
+}
+/** `metadata` entrypoint: book records, plot summaries and biographies from the global catalog. */
+export class Metadata extends MetadataEntrypoint {
+    /**
+     * Reports ready without a request, so a probe never spends the catalog's
+     * rate budget.
+     *
+     * @returns Always ready.
+     */
+    health() {
+        return Promise.resolve({ ok: true, detail: "" });
+    }
+    /**
+     * The record of an edition or work, by ISBN, ASIN, Open Library id or catalog id.
+     *
+     * @param params - Identifiers; the marketplace and result cap change nothing.
+     * @returns At most one record.
+     */
+    lookup(params) {
+        return guarded(() => lookup(client, params));
+    }
+    /**
+     * The works that carry a title and have an author of the given name.
+     *
+     * @param params - Title, author and result cap; the language and
+     *   marketplace change nothing.
+     * @returns Matching records without identifiers; none when no author is given.
+     */
+    search(params) {
+        return guarded(() => search(client, params));
+    }
+    /**
+     * The work each asked identifier belongs to, with its audio editions.
+     *
+     * @param params - The identifiers to place and the wanted carriers.
+     * @returns A group for each identifier the catalog can place.
+     */
+    editions(params) {
+        return guarded(() => editions(client, params));
+    }
+    /**
+     * The work's plot summary in English.
+     *
+     * @param params - The work's identifiers and the wanted languages.
+     * @returns At most one passage.
+     */
+    passages(params) {
+        return guarded(() => passages(client, params));
+    }
+    /**
+     * The person's biography in English.
+     *
+     * @param params - The person's name, roles, ids and books, and the wanted languages.
+     * @returns At most one biography and no picture.
+     */
+    person(params) {
+        return guarded(() => person(client, params));
+    }
+}
+/** Identity the host merges over `plugin.toml`. */
+export default class CatalogPlugin extends BookclerkEntrypoint {
+    /**
+     * Describes the plugin.
+     *
+     * @returns Display name.
+     */
+    async describe() {
+        return { displayName: "Bookclerk catalog" };
+    }
+    /**
+     * Contributes audio fingerprints, unless the `contribute` setting is off.
+     *
+     * @param fire - The hourly fire; it stops the run when the host cancels it.
+     */
+    async scheduled(fire) {
+        const { CONFIG, KV, LIBRARY, SECRETS } = this.env;
+        const secret = SECRETS?.signing_key;
+        const prints = LIBRARY?.fingerprints;
+        if (CONFIG.contribute === false || !KV || !prints || !secret)
+            return;
+        const signer = await signerOf(secret);
+        const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+        const intake = new Intake({
+            fetch: (url, init) => fetch(url, init),
+            signer,
+            now: Date.now,
+            sleep,
+        });
+        const { end, offered, uploaded, skipped = 0, } = await contribute({
+            intake,
+            key: signer.key,
+            prints,
+            notes: KV,
+            now: Date.now,
+            sleep,
+            stopped: () => fire.signal.aborted,
+        });
+        if (end !== "resting")
+            console.info(`contributed fingerprints: ${end}, ${offered} offered, ${uploaded} uploaded, ${skipped} skipped`);
+    }
+}

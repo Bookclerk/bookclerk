@@ -85,6 +85,10 @@ const maxRefreshedCredentialBytes :UInt32 = 65536;
 const maxEventCursorBytes :UInt32 = 512;
 # Maximum plugin / account identifier length (bytes).
 const maxIdentifierBytes :UInt32 = 64;
+# Maximum length (bytes) of an `Identifier.value` in the replies the host
+# checks (`MetadataEditions`, `WantedTitles`): a source id's 64-byte label,
+# a colon and 128 bytes of value.
+const maxExternalIdBytes :UInt32 = 193;
 # Maximum `[triggers] crons` source length (bytes), as in `ScheduledController.cron`.
 const maxCronBytes :UInt32 = 128;
 # Maximum granted config payload size (bytes).
@@ -197,6 +201,42 @@ const maxDataPointIndexes :UInt32 = 1;
 const maxDataPointBlobBytes :UInt32 = 16384;
 # Largest `DataPoint` index, in bytes.
 const maxDataPointIndexBytes :UInt32 = 96;
+# Most `Activity` calls (lookups and changes together) one plugin session may
+# make in a minute; later calls answer `rate_limited`.
+const activityCallsPerMinute :UInt32 = 120;
+# Most `Patrons` calls one plugin session may make in a minute; later calls
+# answer `rate_limited`.
+const patronCallsPerMinute :UInt32 = 60;
+# Most entries in one `ActivityPage` or `PatronPage`; also what a `limit` of 0
+# asks for.
+const maxActivityPage :UInt32 = 200;
+# Longest cursor of an `ActivityPage` or `PatronPage`, in UTF-8 bytes.
+const maxActivityCursorBytes :UInt32 = 512;
+# Longest book, series or person identifier in an `Activity` call, in UTF-8
+# bytes.
+const maxActivityIdBytes :UInt32 = 256;
+# Longest `WishAdd.title` or `WishAdd.authors`, in UTF-8 bytes.
+const maxWishTextBytes :UInt32 = 1024;
+# Longest `PatronLinkParams.externalId`, in UTF-8 bytes.
+const maxPatronExternalIdBytes :UInt32 = 256;
+# Longest `PatronLinkParams.label`, in UTF-8 bytes.
+const maxPatronLinkLabelBytes :UInt32 = 128;
+# Most `Library` calls one plugin session may make in a minute; later calls
+# answer `rate_limited`.
+const libraryCallsPerMinute :UInt32 = 120;
+# Most `Discover` calls one plugin session may make in a minute; later calls
+# answer `rate_limited`. Lower than the others because a search asks the
+# stores.
+const discoverCallsPerMinute :UInt32 = 20;
+# Most books in one `StoreBookPage`; also what a `limit` of 0 asks for.
+const maxStoreBookPage :UInt32 = 48;
+# Longest `BookSearch.query` or `StoreSearch.query`, in UTF-8 bytes.
+const maxSearchTextBytes :UInt32 = 256;
+# Most audio files in one `FingerprintedCopy`. A copy in more files is left
+# out of the listing.
+const maxFingerprintFiles :UInt32 = 2000;
+# Most bytes one `Library.fingerprint` call answers.
+const maxFingerprintReadBytes :UInt32 = 131072;
 # Most data points one invocation may write across all its
 # `MetricsDataset` bindings; later writes answer `limit_exceeded`.
 const maxDataPointsPerInvocation :UInt32 = 250;
@@ -244,6 +284,21 @@ const maxAiEmbedTextBytes :UInt32 = 16384;
 const maxAiEmbedDimensions :UInt32 = 4096;
 # Most language tags on one `AiModel`.
 const maxAiLanguages :UInt32 = 64;
+# Samples per second of the audio in an `AiSpeechToTextInput`.
+const aiSpeechSampleRateHz :UInt32 = 16000;
+# Longest audio in one `AiSpeechToTextInput`, in bytes: 60 seconds of
+# 16-bit samples at `aiSpeechSampleRateHz`.
+const maxAiSpeechAudioBytes :UInt32 = 1920000;
+# Most hints in one `AiSpeechToTextInput`.
+const maxAiSpeechHints :UInt32 = 64;
+# Longest hint in an `AiSpeechToTextInput`, in UTF-8 bytes.
+const maxAiSpeechHintBytes :UInt32 = 128;
+# Longest `AiSpeechToTextOutput.text`, in UTF-8 bytes.
+const maxAiSpeechTextBytes :UInt32 = 16384;
+# Most words in one `AiSpeechToTextOutput`.
+const maxAiSpeechWords :UInt32 = 1024;
+# Longest `AiSpeechWord.text`, in UTF-8 bytes.
+const maxAiSpeechWordBytes :UInt32 = 128;
 # Most entries in `MetadataFileRenderParams.audioFiles`.
 const maxMetadataAudioFiles :UInt32 = 4096;
 # Longest `KvNamespace` key in UTF-8 bytes.
@@ -434,7 +489,9 @@ const featureStorageCopy :Text = "storage.copy";
 const featureStorageMove :Text = "storage.move";
 # Guest implements `Destination.moveMany` (`storage.moveMany`).
 const featureStorageMoveMany :Text = "storage.moveMany";
-# Guest enforces object identity in the provider delete operation.
+# Guest enforces object identity in the provider delete operation. One that
+# cannot tell until it asks the instance's service declares it and answers
+# `deleteIfMatch` with `unsupported` where the service does not enforce it.
 const featureStorageDeleteIfMatch :Text = "storage.deleteIfMatch";
 # Guest implements `Destination.deleteMany` (`storage.deleteMany`).
 const featureStorageDeleteMany :Text = "storage.deleteMany";
@@ -926,7 +983,7 @@ struct Bindings {
   # granted.
   webhooks @14 :Webhooks;
   # `HOST_ENV`: the `[capabilities.host_env]` names the operator approved,
-  # each with the value of the host variable `BOOKCLERK_PLUGIN_<ID>_<NAME>`;
+  # each with the value of the host variable `BOOKCLERK_PLUGIN_<ID>__<NAME>`;
   # a name whose variable is unset (or longer than `maxHostEnvValueBytes`)
   # is left out. Sorted by `key`; empty when none is declared or approved.
   hostEnv @15 :List(HostValue);
@@ -954,6 +1011,22 @@ struct Bindings {
   # when the scope it needs was refused (`env.EVENTS.granted(scope)`). The
   # host enforces them either way. Sorted; empty when none is approved.
   scopes @19 :List(Text);
+  # `ACTIVITY`: what patrons do with books, to look up and to change on their
+  # behalf; null unless `[bindings.activity.*]` is declared and the operator
+  # approved at least one of its scopes. `scopes` says which.
+  activity @20 :Activity;
+  # `PATRONS`: the library's patrons, and links between them and accounts
+  # elsewhere; null unless `[bindings.patrons]` is declared and the operator
+  # approved it.
+  patrons @21 :Patrons;
+  # `LIBRARY`: the books the library knows, their downloads and who has them;
+  # null unless `[bindings.library.*]` is declared and the operator approved
+  # at least one of its scopes. `scopes` says which.
+  library @22 :Library;
+  # `DISCOVER`: books in the stores, and what the library recommends to a
+  # patron; null unless `[bindings.discover.*]` is declared and the operator
+  # approved at least one of its scopes.
+  discover @23 :Discover;
 }
 
 # One read-only value the host hands a guest: a `HOST_ENV` variable or a
@@ -1681,7 +1754,10 @@ interface Destination {
       keys :List(Text)  # Host keys to translate.
   ) -> (result :TranslateKeysReply);
   # Remove only the named object identity, using a provider-enforced condition
-  # or immutable version id (requires `storage.deleteIfMatch`).
+  # or immutable version id (requires `storage.deleteIfMatch`). A
+  # guest over a remote service never checks first and then deletes
+  # unconditionally: where the service cannot enforce the identity, it answers
+  # `unsupported` for every key, present or not, and removes nothing.
   deleteIfMatch @14 (
       key :Text,  # Object key.
       etag :Text  # Nonempty identity from a previous listing or probe.
@@ -2417,6 +2493,114 @@ interface AiRunner {
   ) -> (result :AiRunReply);
 }
 
+# `ACTIVITY` binding: looks up and changes what patrons do with books: wishes,
+# follows, progress, reading status, ratings and reviews. The host makes each
+# change as the patron would, within what that patron may see, and publishes
+# the event for it with this plugin as its origin. Each kind belongs to one
+# consent scope (`activity.wishlist`, `activity.follows`, `activity.progress`,
+# `activity.ratings`, `activity.reviews`); a call whose scope the operator did
+# not approve answers `forbidden`.
+interface Activity {
+  # Look up entries of one kind. Needs the kind's `:read` scope.
+  list @0 (
+      params :ActivityQuery  # Kind, filters and page.
+  ) -> (result :ActivityListReply);
+  # Make one change for one patron. Needs the kind's `:write` scope. Safe to
+  # repeat: a value already there answers `unchanged` and publishes nothing.
+  change @1 (
+      params :ActivityEdit  # The patron and the change.
+  ) -> (result :ActivityChangeReply);
+}
+
+# `PATRONS` binding: the library's patrons, and links between them and accounts
+# elsewhere. A link is made only by the patron, who opens a one-time address,
+# signs in and confirms, so nobody can claim to be someone else.
+interface Patrons {
+  # The library's active patrons by name. Needs `patrons:read`.
+  list @0 (
+      params :PatronListParams  # Page.
+  ) -> (result :PatronListReply);
+  # A one-time address that links an outside account to the patron who opens
+  # and confirms it. Needs `patrons:write`.
+  linkUrl @1 (
+      params :PatronLinkParams  # The outside account.
+  ) -> (result :PatronLinkUrlReply);
+  # The patron this plugin's outside account is linked to, if any. Needs
+  # `patrons:write`, as it answers only for this plugin's own links.
+  linked @2 (
+      externalId :Text  # `PatronLinkParams.externalId` of the link.
+  ) -> (result :PatronLinkedReply);
+  # Remove this plugin's link of an outside account; removing one that does
+  # not exist is not an error. Needs `patrons:write`.
+  unlink @3 (
+      externalId :Text  # `PatronLinkParams.externalId` of the link.
+  ) -> (result :EmptyReply);
+}
+
+# `LIBRARY` binding: looks up the books the library knows, how far their
+# downloads are, who has them and what their stored audio sounds like, and asks
+# for a download. Each part belongs to one consent scope (`library.books`,
+# `library.downloads`, `library.holdings`, `library.fingerprints`); a call whose
+# scope the operator did not approve answers `forbidden`.
+interface Library {
+  # Find books by words, or walk all of them. Needs `library.books:read`.
+  search @0 (
+      params :BookSearch  # Words, whose view, and page.
+  ) -> (result :BookPageReply);
+  # One book with its editions, series and people. Needs `library.books:read`.
+  get @1 (
+      params :BookLookup  # The book, and whose view.
+  ) -> (result :LibraryBookReply);
+  # The series, authors or narrators of the library's books, by name. Their
+  # ids are what `ActivityFollowRef` takes. Needs `library.books:read`.
+  names @2 (
+      params :NameQuery  # Kind, whose view, and page.
+  ) -> (result :NamePageReply);
+  # How far the downloads of editions are. Needs `library.downloads:read`.
+  downloads @3 (
+      params :DownloadQuery  # Filters and page.
+  ) -> (result :DownloadPageReply);
+  # Download a book an account of the library holds. Needs
+  # `library.downloads:write`. Safe to repeat: a book already downloaded or
+  # waiting answers `unchanged`.
+  requestDownload @4 (
+      params :DownloadAsk  # The book, and for whom.
+  ) -> (result :DownloadAskReply);
+  # Who has which editions. Needs `library.holdings:read`.
+  holdings @5 (
+      params :HoldingQuery  # Filters and page.
+  ) -> (result :HoldingPageReply);
+  # The audio fingerprints of the copies the library stores, copy by copy.
+  # Needs `library.fingerprints:read`.
+  fingerprints @6 (
+      params :FingerprintQuery  # The page.
+  ) -> (result :FingerprintPageReply);
+  # One fingerprint's bytes, a stretch at a time. Needs
+  # `library.fingerprints:read`.
+  fingerprint @7 (
+      params :FingerprintRead  # Which one, and from where.
+  ) -> (result :FingerprintBytesReply);
+}
+
+# `DISCOVER` binding: books in the stores the library is connected to, and
+# what the library recommends to a patron. Prices are never part of an answer,
+# as a patron may not be allowed to see them.
+interface Discover {
+  # Search the stores. Needs `discover.search:read`.
+  search @0 (
+      params :StoreSearch  # Words, whose view, and page.
+  ) -> (result :StoreBookPageReply);
+  # The shelves recommended to a patron, without their books. Needs
+  # `discover.shelves:read`.
+  shelves @1 (
+      patronId :Text  # Whose shelves.
+  ) -> (result :ShelfListReply);
+  # The books on one shelf. Needs `discover.shelves:read`.
+  shelf @2 (
+      params :ShelfQuery  # The shelf and the page.
+  ) -> (result :StoreBookPageReply);
+}
+
 # Marks an enum whose wire strings (where an enum travels as `Text`, e.g.
 # `PluginError.code`) are the snake_case form of the enumerant names
 # (`payloadTooLarge` -> "payload_too_large").
@@ -2635,6 +2819,16 @@ struct CatalogCapabilities {
   # the account holder wants to read. The host asks only stores that
   # declare it.
   wantedTitles @13 :Bool;
+  # True when every title the store lists is free to download and needs no
+  # sign-in (public-domain recordings, a publisher's giveaways): the host
+  # calls `fetchTitle` for it with empty `credentials`. The host lets a
+  # patron add such a title to the library straight from its catalog record
+  # (`catalogDetail`, so `detailByProductId` must be true too), and keeps it
+  # under an account of its own making that holds no sign-in. Only valid with
+  # `portalAuthMode = none`; the store then counts as one that sells, so its
+  # titles are listed, priced (`priceCents = 0`) and shown on its feeds'
+  # shelves like any store's.
+  openTitles @14 :Bool;
 }
 
 # How `readPersonalState` and `writePersonalState` name titles.
@@ -3198,6 +3392,19 @@ enum IdentifierScheme {
   hardcoverBook @4;
   # Hardcover edition id (decimal); strong.
   hardcoverEdition @5;
+  # Global catalog id of an edition (`E` and 26 Crockford base32
+  # characters); strong.
+  catalogEdition @6;
+  # Global catalog id of a work (`W` and 26 Crockford base32 characters);
+  # names the work, not an edition.
+  catalogWork @7;
+  # Any other source's id of an edition, as `label:value`
+  # (`librivox:47`); strong. The label is one the plugin declares under
+  # `[source_ids]`, so a new source needs no scheme of its own.
+  sourceEdition @8;
+  # Any other source's id of a work, as `label:value`; names the work, not
+  # an edition.
+  sourceWork @9;
 }
 
 # One external identifier a storefront or metadata provider reports.
@@ -3430,14 +3637,21 @@ struct FetchOptions {
   widevine @0 :Bool;
   # Prefer xHE-AAC on the Widevine path when offered.
   xheAac @1 :Bool;
-  # Local Widevine `.wvd` path granted to the guest.
+  # Retired: hosts never send it and guests ignore it. A guest cannot read a
+  # path its jail does not hold; a plugin that takes a device file of the
+  # operator's declares a `secret` setting.
   widevineCdmPath @2 :Text $optional;
-  # Remote L3 CDM provider URL; empty means the classic default, `off`
-  # disables remote provisioning.
+  # The outside service that may hand out a Widevine device file for this
+  # account: `default` for the one the plugin knows, or the service's URL.
+  # Sent only once the account's owner allowed that service. Empty means they
+  # have not: send nothing to any service, and when the download needs a file
+  # fail with `forbidden` and `details.reason = "cdm_service_not_allowed"`;
+  # the host then asks the owner. `off` means the operator turned it off.
   widevineCdmProvider @3 :Text $optional;
   # When true, download a cover image alongside audio.
   downloadCover @4 :Bool;
-  # When true, download a companion PDF when the store exposes one.
+  # When true, hand back the title's companion PDF as a `companionPdf` file
+  # when the store has one.
   downloadPdf @5 :Bool;
   # Cover image size request (`500`, `1215`, or `native`).
   coverSize @6 :Text;
@@ -3520,8 +3734,14 @@ enum FetchedFileRole {
   # extension). Other entries are dropped; an archive with no audio entry
   # fails the fetch. Counts as a part: a reply may not also carry `whole`.
   archive @6;
+  # The PDF the store sells with the title (maps, figures), when the host
+  # asked for it (`FetchOptions.downloadPdf`), at most one. The guest
+  # downloads it under its own network grant; the host never opens an
+  # address a guest names. Not the edition itself: a reply still needs a
+  # `part` or a `whole`. A body that fails, or that is no PDF, costs the
+  # title its PDF and nothing else, so list it last.
+  companionPdf @7;
 }
-
 
 # What a storefront's chapter markers mark (`PlainFetch.chapterKind`).
 enum ChapterKind {
@@ -3541,8 +3761,6 @@ struct ChapterMarker {
   # Chapter start offset in milliseconds from the beginning of the title.
   startMs @1 :UInt64;
 }
-
-
 
 # Success payload of `ContentSource.listAccounts`.
 struct SourceAccounts {
@@ -4748,7 +4966,7 @@ struct MetadataEditionsParams {
 struct MetadataEditionGroup {
   # The asked identifier this group answers, as the host sent it.
   identifier @0 :Identifier;
-  # Identifiers naming the work (an Open Library work id); empty when the
+  # Identifiers naming the work (an Open Library or catalog work id); empty when the
   # provider knows the identifier but not its work. At most
   # `maxMetadataGroupIdentifiers`.
   workIdentifiers @1 :List(Identifier);
@@ -4948,6 +5166,14 @@ struct MediaDownloadParams {
   # header and refuses a body whose `Content-Type` names something else;
   # the host checks and re-encodes either kind regardless.
   media @3 :RemoteMedia;
+  # First byte to fetch of each body, when `rangeLength` is not zero.
+  rangeStart @4 :UInt64;
+  # How many bytes to fetch of each body from `rangeStart` on; `0` (the
+  # default) fetches whole bodies. At most `maxBytes`. A fetcher sends a
+  # `Range` header and stores only a `206` for exactly these bytes, with
+  # `DownloadResult.completeLength`; it stores nothing when the server
+  # answers with the whole body. The host then does without the range.
+  rangeLength @5 :UInt32;
 }
 
 # The kind of public media `MediaDownloader.downloadMedia` downloads.
@@ -5002,6 +5228,11 @@ struct DownloadResult {
   # answers its own clients `404` for a `404` or `410` here instead of a
   # gateway failure.
   status @11 :UInt16 $optional;
+  # Length of the complete body in bytes, from the `Content-Range` of a
+  # stored range (`MediaDownloadParams.rangeLength`); absent for a whole
+  # body. The host refuses a range of a body of another length than the one
+  # it is reading.
+  completeLength @12 :UInt64 $optional;
 }
 
 # Success payload of `MediaDownloader.downloadMedia`.
@@ -5489,6 +5720,8 @@ struct WriteDataPointsReply {
 enum AiTask {
   # Turns each text into one vector; similar texts get nearby vectors.
   textEmbeddings @0;
+  # Writes down the words spoken in a stretch of audio.
+  speechToText @1;
 }
 
 # What a text is to an embedding model. Some models embed a search query
@@ -5516,8 +5749,15 @@ struct AiModel {
   # Text embeddings: tokens read from one text; the rest is cut off.
   maxTokens @4 :UInt32 $optional;
   # BCP 47 tags of the languages the model is loaded for, at most
-  # `maxAiLanguages`; empty when it has no language packs.
+  # `maxAiLanguages`; empty when it has no language packs. For speech to
+  # text, the languages the model transcribes; empty when it does not say.
   languages @5 :List(Text);
+  # Speech to text: longest audio one run takes, in milliseconds, at most
+  # the length `maxAiSpeechAudioBytes` holds. A caller cuts longer audio
+  # into pieces.
+  maxAudioMs @6 :UInt32 $optional;
+  # Speech to text: whether a reply carries `AiSpeechToTextOutput.words`.
+  wordTimes @7 :Bool;
 }
 
 # Success payload of `AiModels.models`.
@@ -5566,11 +5806,61 @@ struct AiTextEmbeddingsOutput {
   fallbacks @3 :List(UInt32);
 }
 
+# Input of the `speechToText` task: one stretch of audio.
+struct AiSpeechToTextInput {
+  # The audio: one channel of signed 16-bit little-endian samples at
+  # `aiSpeechSampleRateHz`. At least one sample, a whole number of
+  # samples, at most `maxAiSpeechAudioBytes` and no longer than the
+  # model's `AiModel.maxAudioMs`.
+  audio @0 :Data;
+  # BCP 47 tag of the language spoken, when the caller knows it. Empty
+  # lets the model decide. A model may ignore it.
+  language @1 :Text $optional;
+  # Names and unusual words likely to be spoken (an author, a character),
+  # to help the model spell them. At most `maxAiSpeechHints`, each 1 to
+  # `maxAiSpeechHintBytes` bytes with no control character. A model may
+  # ignore them.
+  hints @2 :List(Text);
+}
+
+# One word of an `AiSpeechToTextOutput`, with when it was spoken.
+struct AiSpeechWord {
+  # The word as written, with any punctuation attached to it: 1 to
+  # `maxAiSpeechWordBytes` bytes, no control character.
+  text @0 :Text;
+  # When the word starts, in milliseconds from the start of the audio.
+  startMs @1 :UInt32;
+  # When the word ends, in milliseconds from the start of the audio; not
+  # before `startMs` and not after the end of the audio.
+  endMs @2 :UInt32;
+}
+
+# Output of the `speechToText` task.
+struct AiSpeechToTextOutput {
+  # What was said, as one line: at most `maxAiSpeechTextBytes` bytes, no
+  # control character. Empty when the audio holds no speech.
+  text @0 :Text;
+  # The words of `text` in spoken order, at most `maxAiSpeechWords`, with
+  # start times that never go back. Empty when the model's
+  # `AiModel.wordTimes` is false.
+  words @1 :List(AiSpeechWord);
+  # BCP 47 tag of the language the model wrote; empty when it does not
+  # say.
+  language @2 :Text $optional;
+  # `AiModel.revision` of the model that wrote the text.
+  revision @3 :Text;
+  # How sure the model is of the text, 1 (a guess) to 100 (certain); absent
+  # when the model gives no figure.
+  confidence @4 :UInt32 $optional;
+}
+
 # Input to one model run: one field per `AiTask`, and exactly one is set
 # (the others are null). A new task appends a field.
 struct AiInput {
   # `textEmbeddings` task.
   textEmbeddings @0 :AiTextEmbeddingsInput;
+  # `speechToText` task.
+  speechToText @1 :AiSpeechToTextInput;
 }
 
 # Output of one model run: one field per `AiTask`, and exactly one is set
@@ -5578,6 +5868,8 @@ struct AiInput {
 struct AiOutput {
   # `textEmbeddings` task.
   textEmbeddings @0 :AiTextEmbeddingsOutput;
+  # `speechToText` task.
+  speechToText @1 :AiSpeechToTextOutput;
 }
 
 # Params of `AiModels.run` and `AiRunner.run`.
@@ -5607,6 +5899,439 @@ struct AiRunReply {
   union {
     # The model ran.
     ok @0 :AiRunOk;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# What an `ACTIVITY` entry or change is about. Each kind belongs to one
+# consent scope.
+enum ActivityKind {
+  # A wish for a book (`activity.wishlist`).
+  wish @0;
+  # A followed series, author or narrator (`activity.follows`).
+  follow @1;
+  # How far a patron is in an edition (`activity.progress`).
+  progress @2;
+  # The shelf a book is on, and whether it is finished (`activity.progress`).
+  readingStatus @3;
+  # A patron's ratings of a book (`activity.ratings`).
+  rating @4;
+  # That a patron reviewed a book (`activity.reviews`).
+  review @5;
+}
+
+# What a follow follows.
+enum ActivityFollowKind {
+  # A series.
+  series @0;
+  # A person, as an author.
+  author @1;
+  # A person, as a narrator.
+  narrator @2;
+}
+
+# Names one book. Exactly one of `workId`, `editionId`, `productId`, `asin` and
+# `isbn` is set; a title never names a book, as two books can share one.
+struct BookRef {
+  # The library's work id, as events carry it.
+  workId @0 :Text $optional;
+  # The library's edition id, as events carry it.
+  editionId @1 :Text $optional;
+  # A store's product id.
+  productId @2 :Text $optional;
+  # With `productId`: plugin key of the store it belongs to
+  # (`platform:bookclerk/source-chirp`); absent means the calling plugin.
+  pluginKey @3 :Text $optional;
+  # Audible ASIN of an edition.
+  asin @4 :Text $optional;
+  # ISBN-10 or ISBN-13 of an edition. One that sits on several works names
+  # none of them.
+  isbn @5 :Text $optional;
+}
+
+# Wishes for a book. The one change that may name a book the library does not
+# know: by `asin`, `isbn` or `productId`, which the host then looks up in the
+# stores.
+struct WishAdd {
+  # The book.
+  book @0 :BookRef;
+  # Title to show until the stores answer, at most `maxWishTextBytes`; ignored
+  # for a book the library knows. Stores are asked by the book's ids only.
+  title @1 :Text $optional;
+  # Authors to show until the stores answer, at most `maxWishTextBytes`;
+  # ignored for a book the library knows.
+  authors @2 :Text $optional;
+}
+
+# One followed series or person.
+struct ActivityFollowRef {
+  # What it is followed as.
+  kind @0 :ActivityFollowKind;
+  # The library's series or person id, as events carry it.
+  id @1 :Text;
+}
+
+# Sets how far a patron is in an edition.
+struct PositionSet {
+  # The book. An edition is the clearest name; for a work, the host takes the
+  # edition the patron last played, or else its first.
+  book @0 :BookRef;
+  # Milliseconds from the start of the library's copy.
+  positionMs @1 :UInt64;
+  # When the patron got there; 0 or a time in the future means now.
+  changedAtUnixMs @2 :UInt64 $optional;
+}
+
+# Marks a book finished, or not finished again.
+struct FinishedSet {
+  # The book.
+  book @0 :BookRef;
+  # Whether the patron finished it.
+  finished @1 :Bool;
+  # When that changed; 0 or a time in the future means now.
+  changedAtUnixMs @2 :UInt64 $optional;
+}
+
+# Puts a book on a shelf, or takes it off.
+struct ReadingStatusSet {
+  # The book.
+  book @0 :BookRef;
+  # The shelf; `none` takes the book off every shelf, and `unknown` is
+  # refused. `read` also marks the book finished.
+  status @1 :ReadingStatus;
+  # The day the patron started, `YYYY-MM-DD`; absent keeps the one stored.
+  startedOn @2 :Text $optional;
+  # The day the patron finished, `YYYY-MM-DD`; absent keeps the one stored.
+  finishedOn @3 :Text $optional;
+  # When that changed; 0 or a time in the future means now.
+  changedAtUnixMs @4 :UInt64 $optional;
+}
+
+# Rates a book in stars: 0.5 to 5 in half steps. A rating left out is kept; at
+# least one is set.
+struct RatingSet {
+  # The book.
+  book @0 :BookRef;
+  # The book overall.
+  overall @1 :Float64 $optional;
+  # The narration.
+  performance @2 :Float64 $optional;
+  # The story.
+  story @3 :Float64 $optional;
+  # When the patron rated it; 0 or a time in the future means now.
+  changedAtUnixMs @4 :UInt64 $optional;
+}
+
+# Writes a patron's review. It stays in the library: a plugin can never turn
+# on "Also post on" for a store.
+struct ReviewSet {
+  # The book.
+  book @0 :BookRef;
+  # Headline, plain text, at most `maxReviewTitleBytes`.
+  title @1 :Text $optional;
+  # The review, plain text, at most `maxReviewTextBytes`.
+  text @2 :Text;
+  # When the patron wrote it; 0 or a time in the future means now.
+  changedAtUnixMs @3 :UInt64 $optional;
+}
+
+# Removes a patron's ratings or review of a book.
+struct ActivityRemove {
+  # The book.
+  book @0 :BookRef;
+  # When it was removed; 0 or a time in the future means now.
+  changedAtUnixMs @1 :UInt64 $optional;
+}
+
+# One change to what a patron does.
+struct ActivityChange {
+  union {
+    # Wish for a book (`activity.wishlist:write`).
+    addWish @0 :WishAdd;
+    # Stop wishing for a book (`activity.wishlist:write`).
+    removeWish @1 :BookRef;
+    # Follow a series, author or narrator (`activity.follows:write`).
+    addFollow @2 :ActivityFollowRef;
+    # Stop following one (`activity.follows:write`).
+    removeFollow @3 :ActivityFollowRef;
+    # Set how far the patron is (`activity.progress:write`).
+    setPosition @4 :PositionSet;
+    # Mark a book finished or not (`activity.progress:write`).
+    setFinished @5 :FinishedSet;
+    # Put a book on a shelf (`activity.progress:write`).
+    setReadingStatus @6 :ReadingStatusSet;
+    # Rate a book (`activity.ratings:write`).
+    setRating @7 :RatingSet;
+    # Remove the ratings of a book (`activity.ratings:write`).
+    removeRating @8 :ActivityRemove;
+    # Write a review (`activity.reviews:write`).
+    setReview @9 :ReviewSet;
+    # Remove a review (`activity.reviews:write`).
+    removeReview @10 :ActivityRemove;
+  }
+}
+
+# Params of `Activity.change`.
+struct ActivityEdit {
+  # The patron to act for, as events and `Patrons` name them. A patron that is
+  # disabled or does not exist is refused.
+  patronId @0 :Text;
+  # The change.
+  change @1 :ActivityChange;
+}
+
+# What came of a change.
+enum ActivityOutcome {
+  # The library stored it and published its event.
+  saved @0;
+  # The library already held that value.
+  unchanged @1;
+  # The library holds a newer change, which stays.
+  outdated @2;
+}
+
+# Success payload of `Activity.change`.
+struct ActivityChanged {
+  # What came of it.
+  outcome @0 :ActivityOutcome;
+}
+
+# Result union of `Activity.change`. A book, series or person the library does
+# not know, or the patron may not see, is `not_found`, as is an unknown
+# patron; a disabled patron is `forbidden`.
+struct ActivityChangeReply {
+  union {
+    # What came of the change.
+    ok @0 :ActivityChanged;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Activity.list`.
+struct ActivityQuery {
+  # The kind of entry.
+  kind @0 :ActivityKind;
+  # Only this patron's entries. Needs the kind's `.identity` scope.
+  patronId @1 :Text $optional;
+  # Only entries about this work (`ActivityPage` entries carry the id); not
+  # for follows.
+  workId @2 :Text $optional;
+  # `ActivityPage.cursor` of the page before; absent starts over.
+  cursor @3 :Text $optional;
+  # Most entries to return, at most `maxActivityPage`; 0 means that many.
+  limit @4 :UInt32 $optional;
+}
+
+# An open wish.
+struct WishEntry {
+  # Who wishes; absent without `activity.wishlist.identity:read`, and for a
+  # wish of the library's own.
+  patronId @0 :Text $optional;
+  # The library's work id.
+  workId @1 :Text;
+  # The edition wished for, when the wish names one.
+  editionId @2 :Text $optional;
+  # The book's title.
+  title @3 :Text;
+  # Its authors, comma-separated.
+  authors @4 :Text $optional;
+  # Its Audible ASIN.
+  asin @5 :Text $optional;
+  # Its ISBN.
+  isbn @6 :Text $optional;
+  # When the wish was made.
+  createdAtUnixMs @7 :UInt64;
+}
+
+# A follow.
+struct FollowEntry {
+  # Who follows; absent without `activity.follows.identity:read`, and for a
+  # follow of the library's own.
+  patronId @0 :Text $optional;
+  # What is followed.
+  follow @1 :ActivityFollowRef;
+  # Its name.
+  name @2 :Text;
+  # When the follow was made.
+  createdAtUnixMs @3 :UInt64;
+}
+
+# How far a patron is in one edition.
+struct ProgressEntry {
+  # Who; absent without `activity.progress.identity:read`.
+  patronId @0 :Text $optional;
+  # The edition's work; absent only while the edition moves between works.
+  workId @1 :Text $optional;
+  # The edition.
+  editionId @2 :Text;
+  # Milliseconds from the start of the library's copy.
+  positionMs @3 :UInt64;
+  # The copy's length in milliseconds, when known.
+  durationMs @4 :UInt64 $optional;
+  # Whether they reached its end.
+  finished @5 :Bool;
+  # When it last changed.
+  changedAtUnixMs @6 :UInt64;
+}
+
+# The shelf a book is on for a patron.
+struct ReadingStatusEntry {
+  # Who; absent without `activity.progress.identity:read`.
+  patronId @0 :Text $optional;
+  # The book.
+  workId @1 :Text;
+  # The shelf; `none` when it is on none.
+  status @2 :ReadingStatus;
+  # Whether they finished the book.
+  finished @3 :Bool;
+  # The day they started, `YYYY-MM-DD`.
+  startedOn @4 :Text $optional;
+  # The day they finished, `YYYY-MM-DD`.
+  finishedOn @5 :Text $optional;
+  # When any of these last changed.
+  changedAtUnixMs @6 :UInt64;
+}
+
+# A patron's ratings of a book, in stars.
+struct RatingEntry {
+  # Who; absent without `activity.ratings.identity:read`.
+  patronId @0 :Text $optional;
+  # The book.
+  workId @1 :Text;
+  # The book overall.
+  overall @2 :Float64 $optional;
+  # The narration.
+  performance @3 :Float64 $optional;
+  # The story.
+  story @4 :Float64 $optional;
+  # When they last changed.
+  changedAtUnixMs @5 :UInt64;
+}
+
+# That a patron reviewed a book. The words stay in the library.
+struct ReviewEntry {
+  # Who; absent without `activity.reviews.identity:read`.
+  patronId @0 :Text $optional;
+  # The book.
+  workId @1 :Text;
+  # When the review last changed.
+  changedAtUnixMs @2 :UInt64;
+}
+
+# One entry of an `ActivityPage`; its member matches the kind asked for.
+struct ActivityEntry {
+  union {
+    # `ActivityKind.wish`.
+    wish @0 :WishEntry;
+    # `ActivityKind.follow`.
+    follow @1 :FollowEntry;
+    # `ActivityKind.progress`.
+    progress @2 :ProgressEntry;
+    # `ActivityKind.readingStatus`.
+    readingStatus @3 :ReadingStatusEntry;
+    # `ActivityKind.rating`.
+    rating @4 :RatingEntry;
+    # `ActivityKind.review`.
+    review @5 :ReviewEntry;
+  }
+}
+
+# Success payload of `Activity.list`.
+struct ActivityPage {
+  # The entries, in a stable order that says nothing about who they belong to.
+  entries @0 :List(ActivityEntry);
+  # Pass it to read the next page; absent on the last one.
+  cursor @1 :Text $optional;
+}
+
+# Result union of `Activity.list`.
+struct ActivityListReply {
+  union {
+    # One page.
+    ok @0 :ActivityPage;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Patrons.list`.
+struct PatronListParams {
+  # `PatronPage.cursor` of the page before; absent starts over.
+  cursor @0 :Text $optional;
+  # Most patrons to return, at most `maxActivityPage`; 0 means that many.
+  limit @1 :UInt32 $optional;
+}
+
+# One patron of the library.
+struct PatronEntry {
+  # Their id, as events and `Activity` name them.
+  patronId @0 :Text;
+  # The name the library shows for them.
+  name @1 :Text;
+}
+
+# Success payload of `Patrons.list`.
+struct PatronPage {
+  # Active patrons, in id order.
+  patrons @0 :List(PatronEntry);
+  # Pass it to read the next page; absent on the last one.
+  cursor @1 :Text $optional;
+}
+
+# Result union of `Patrons.list`.
+struct PatronListReply {
+  union {
+    # One page.
+    ok @0 :PatronPage;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Patrons.linkUrl`.
+struct PatronLinkParams {
+  # The outside account's own id, such as a Discord user id; at most
+  # `maxPatronExternalIdBytes`. The patron never sees it.
+  externalId @0 :Text;
+  # How the patron knows that account, such as a user name; at most
+  # `maxPatronLinkLabelBytes`. Shown where they confirm.
+  label @1 :Text;
+}
+
+# Success payload of `Patrons.linkUrl`.
+struct PatronLinkUrl {
+  # The address to hand to the person, privately: whoever opens it first and
+  # signs in is linked. It works once.
+  url @0 :Text;
+  # When it stops working.
+  expiresAtUnixMs @1 :UInt64;
+}
+
+# Result union of `Patrons.linkUrl`; `unavailable` while the library has no
+# address patrons can open.
+struct PatronLinkUrlReply {
+  union {
+    # The address.
+    ok @0 :PatronLinkUrl;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Success payload of `Patrons.linked`.
+struct PatronLinked {
+  # The linked patron; absent when the account is linked to nobody, or to a
+  # patron who is disabled.
+  patronId @0 :Text $optional;
+}
+
+# Result union of `Patrons.linked`.
+struct PatronLinkedReply {
+  union {
+    # The link, or none.
+    ok @0 :PatronLinked;
     # Typed failure; `code` is a `PluginErrorCode` wire string.
     err @1 :PluginError;
   }
@@ -6698,6 +7423,508 @@ struct WritePersonalStateReply {
   }
 }
 
+# Params of `Library.search`.
+struct BookSearch {
+  # Words of a title, author, narrator or series, at most
+  # `maxSearchTextBytes`; absent walks every book by title.
+  query @0 :Text $optional;
+  # Only what this patron may see; a patron that is disabled or does not
+  # exist is refused. Absent means everything in the library.
+  forPatron @1 :Text $optional;
+  # The page's cursor of the call before; absent starts over.
+  cursor @2 :Text $optional;
+  # Most entries to return, at most `maxActivityPage`; 0 means that many.
+  limit @3 :UInt32 $optional;
+}
+
+# A book in a list.
+struct BookSummary {
+  # The library's work id.
+  workId @0 :Text;
+  # Book or podcast.
+  kind @1 :WorkKind;
+  # Its title.
+  title @2 :Text;
+  # Its authors, comma-separated.
+  authors @3 :Text $optional;
+  # The first series it is in.
+  series @4 :Text $optional;
+  # Its place in `series`, as the store writes it.
+  seriesPosition @5 :Text $optional;
+  # Length of the longest edition held, in minutes.
+  lengthMinutes @6 :UInt64 $optional;
+  # When the library last got a copy of it.
+  addedAtUnixMs @7 :UInt64;
+}
+
+# Success payload of `Library.search`.
+struct BookPage {
+  # The books: the best matches first, or by title without a query.
+  books @0 :List(BookSummary);
+  # Pass it to read the next page; absent on the last one.
+  cursor @1 :Text $optional;
+}
+
+# Result union of `Library.search`.
+struct BookPageReply {
+  union {
+    # One page.
+    ok @0 :BookPage;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Library.get`.
+struct BookLookup {
+  # The book.
+  book @0 :BookRef;
+  # Only what this patron may see; a patron that is disabled or does not
+  # exist is refused. Absent means everything in the library.
+  forPatron @1 :Text $optional;
+}
+
+# One edition of a book.
+struct LibraryEdition {
+  # The library's edition id, as events carry it.
+  editionId @0 :Text;
+  # Its title.
+  title @1 :Text;
+  # Audio, ebook or print.
+  mediaKind @2 :MediaKind;
+  # Language as a BCP 47 tag.
+  language @3 :Text $optional;
+  # Length in minutes.
+  durationMinutes @4 :UInt64 $optional;
+  # When it was published, as the store writes it.
+  publishedAt @5 :Text $optional;
+  # Its Audible ASIN.
+  asin @6 :Text $optional;
+  # Its ISBN.
+  isbn @7 :Text $optional;
+}
+
+# A series, author or narrator.
+struct LibraryName {
+  # What it is.
+  kind @0 :ActivityFollowKind;
+  # The library's id for it, as `ActivityFollowRef` takes it.
+  id @1 :Text;
+  # Its name.
+  name @2 :Text;
+}
+
+# Success payload of `Library.get`.
+struct LibraryBook {
+  # The library's work id.
+  workId @0 :Text;
+  # Book or podcast.
+  kind @1 :WorkKind;
+  # Its title.
+  title @2 :Text;
+  # What it is about, plain text.
+  description @3 :Text $optional;
+  # Its place in the first series of `names`, as the store writes it.
+  seriesPosition @4 :Text $optional;
+  # Its genres, as the library names them.
+  genres @5 :List(Text);
+  # Its series, authors and narrators.
+  names @6 :List(LibraryName);
+  # Its editions the library knows.
+  editions @7 :List(LibraryEdition);
+  # Whether an account, a branch or a patron here has it. The library also
+  # knows books it does not have, such as one a patron wishes for.
+  held @8 :Bool;
+}
+
+# Result union of `Library.get`. A book the library does not know, or the
+# patron may not see, is `not_found`.
+struct LibraryBookReply {
+  union {
+    # The book.
+    ok @0 :LibraryBook;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Library.names`.
+struct NameQuery {
+  # Series, authors or narrators.
+  kind @0 :ActivityFollowKind;
+  # Only what this patron may see; a patron that is disabled or does not
+  # exist is refused. Absent means everything in the library.
+  forPatron @1 :Text $optional;
+  # The page's cursor of the call before; absent starts over.
+  cursor @2 :Text $optional;
+  # Most entries to return, at most `maxActivityPage`; 0 means that many.
+  limit @3 :UInt32 $optional;
+}
+
+# Success payload of `Library.names`.
+struct NamePage {
+  # The entries, by name.
+  names @0 :List(LibraryName);
+  # Pass it to read the next page; absent on the last one.
+  cursor @1 :Text $optional;
+}
+
+# Result union of `Library.names`.
+struct NamePageReply {
+  union {
+    # One page.
+    ok @0 :NamePage;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# How far the download of an edition is. A download just asked for shows once
+# its account's pace lets it start; until then the edition keeps the state of
+# the attempt before, or has none.
+enum DownloadState {
+  # Its turn has come and it waits for its files.
+  queued @0;
+  # It is being downloaded.
+  downloading @1;
+  # Its files are in the library.
+  acquired @2;
+  # The last attempt failed.
+  failed @3;
+}
+
+# Which downloads `Library.downloads` answers.
+enum DownloadFilter {
+  # Every edition a download was ever started for.
+  all @0;
+  # Only `DownloadState.queued`.
+  queued @1;
+  # Only `DownloadState.downloading`.
+  downloading @2;
+  # Only `DownloadState.acquired`.
+  acquired @3;
+  # Only `DownloadState.failed`.
+  failed @4;
+}
+
+# Params of `Library.downloads`.
+struct DownloadQuery {
+  # Which states.
+  state @0 :DownloadFilter;
+  # Only the editions of this book.
+  workId @1 :Text $optional;
+  # The page's cursor of the call before; absent starts over.
+  cursor @2 :Text $optional;
+  # Most entries to return, at most `maxActivityPage`; 0 means that many.
+  limit @3 :UInt32 $optional;
+}
+
+# The download of one edition.
+struct DownloadEntry {
+  # The book; absent only while the edition moves between works.
+  workId @0 :Text $optional;
+  # The edition.
+  editionId @1 :Text;
+  # The edition's title.
+  title @2 :Text;
+  # How far it is.
+  state @3 :DownloadState;
+  # When that last changed.
+  changedAtUnixMs @4 :UInt64;
+}
+
+# Success payload of `Library.downloads`.
+struct DownloadPage {
+  # The downloads, by edition id.
+  downloads @0 :List(DownloadEntry);
+  # Pass it to read the next page; absent on the last one.
+  cursor @1 :Text $optional;
+}
+
+# Result union of `Library.downloads`.
+struct DownloadPageReply {
+  union {
+    # One page.
+    ok @0 :DownloadPage;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Library.requestDownload`.
+struct DownloadAsk {
+  # The book. For a work, the host takes an edition an account holds.
+  book @0 :BookRef;
+  # The patron who asks: only a book they may see, and only while their
+  # controls let them ask for books. Absent asks for the library itself.
+  forPatron @1 :Text $optional;
+}
+
+# What came of asking for a download.
+enum DownloadAskOutcome {
+  # The download waits for its turn.
+  queued @0;
+  # The book is downloaded already, or its download was asked for before.
+  unchanged @1;
+}
+
+# Success payload of `Library.requestDownload`.
+struct DownloadAsked {
+  # What came of it.
+  outcome @0 :DownloadAskOutcome;
+}
+
+# Result union of `Library.requestDownload`. A book the library does not know,
+# or the patron may not see, is `not_found`; one no account can download with
+# is `forbidden`.
+struct DownloadAskReply {
+  union {
+    # What came of it.
+    ok @0 :DownloadAsked;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Library.holdings`.
+struct HoldingQuery {
+  # Only holdings of this book.
+  workId @0 :Text $optional;
+  # Only what this patron has. Needs `library.holdings.identity:read`.
+  patronId @1 :Text $optional;
+  # The page's cursor of the call before; absent starts over.
+  cursor @2 :Text $optional;
+  # Most entries to return, at most `maxActivityPage`; 0 means that many.
+  limit @3 :UInt32 $optional;
+}
+
+# That someone has an edition.
+struct HoldingEntry {
+  # The patron who has it, or whose store account does; absent without
+  # `library.holdings.identity:read`, and for a copy of the library's own.
+  patronId @0 :Text $optional;
+  # The book; absent only while the edition moves between works.
+  workId @1 :Text $optional;
+  # The edition.
+  editionId @2 :Text;
+  # Plugin key of the store it comes from.
+  pluginKey @3 :Text;
+  # Whether the store still lets the account download it; false for a copy
+  # without a store account, such as an upload.
+  downloadable @4 :Bool;
+  # When the library learned of it.
+  addedAtUnixMs @5 :UInt64;
+}
+
+# Success payload of `Library.holdings`.
+struct HoldingPage {
+  # The holdings, in an order that says nothing about who they belong to.
+  holdings @0 :List(HoldingEntry);
+  # Pass it to read the next page; absent on the last one.
+  cursor @1 :Text $optional;
+}
+
+# Result union of `Library.holdings`.
+struct HoldingPageReply {
+  union {
+    # One page.
+    ok @0 :HoldingPage;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Library.fingerprints`.
+struct FingerprintQuery {
+  # The page's cursor of the call before; absent starts over.
+  cursor @0 :Text $optional;
+  # Most copies to return, at most `maxActivityPage`; 0 means that many. A
+  # page can hold fewer while more follow.
+  limit @1 :UInt32 $optional;
+}
+
+# The fingerprint of one audio file: what it sounds like, not its bytes. Two
+# files of the same recording have nearly the same one.
+struct AudioFingerprint {
+  # How it was made (`chromaprint-1`); fingerprints of different algorithms
+  # cannot be compared.
+  algorithm @0 :Text;
+  # Lowercase hex SHA-256 of its bytes, which names it.
+  digest @1 :Text;
+  # Number of 32-bit hashes in it.
+  hashes @2 :UInt32;
+  # Length of the audio it covers.
+  durationMs @3 :UInt64;
+}
+
+# One stored copy of an edition's audio, every file of which has a
+# fingerprint.
+struct FingerprintedCopy {
+  # The book; absent only while the edition moves between works.
+  workId @0 :Text $optional;
+  # The edition.
+  editionId @1 :Text;
+  # The edition's own identifiers, without those of its work.
+  identifiers @2 :List(Identifier);
+  # The store the copy was downloaded from, as its plugin's plain id
+  # (`libro`); absent for an upload or when the library does not know.
+  store @3 :Text $optional;
+  # Its audio files in playing order, at most `maxFingerprintFiles`.
+  files @4 :List(AudioFingerprint);
+}
+
+# Success payload of `Library.fingerprints`.
+struct FingerprintPage {
+  # The copies, by edition id. Copies of one edition with the same
+  # fingerprints are listed once.
+  copies @0 :List(FingerprintedCopy);
+  # Pass it to read the next page; absent on the last one.
+  cursor @1 :Text $optional;
+}
+
+# Result union of `Library.fingerprints`.
+struct FingerprintPageReply {
+  union {
+    # One page.
+    ok @0 :FingerprintPage;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Library.fingerprint`.
+struct FingerprintRead {
+  # `AudioFingerprint.digest`.
+  digest @0 :Text;
+  # First byte to answer; one past the end answers none.
+  offset @1 :UInt32;
+}
+
+# Success payload of `Library.fingerprint`.
+struct FingerprintBytes {
+  # At most `maxFingerprintReadBytes` of the fingerprint: a byte with the
+  # algorithm's number, then every hash in time order, big-endian. All of
+  # them hash to its digest.
+  bytes @0 :Data;
+  # How long the whole fingerprint is.
+  size @1 :UInt32;
+}
+
+# Result union of `Library.fingerprint`. One the library no longer stores is
+# `not_found`.
+struct FingerprintBytesReply {
+  union {
+    # The bytes asked for.
+    ok @0 :FingerprintBytes;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Discover.search`.
+struct StoreSearch {
+  # What to look for, 2 bytes to `maxSearchTextBytes`.
+  query @0 :Text;
+  # Only what this patron may see; a patron that is disabled or does not
+  # exist is refused. Absent means everything the stores answer.
+  forPatron @1 :Text $optional;
+  # The page's cursor of the call before; absent starts over.
+  cursor @2 :Text $optional;
+  # Most entries to return, at most `maxStoreBookPage`; 0 means that many.
+  limit @3 :UInt32 $optional;
+}
+
+# A store's listing of a book, named as `BookRef` names one.
+struct StoreListing {
+  # Plugin key of the store.
+  pluginKey @0 :Text;
+  # The store's id of the book.
+  productId @1 :Text;
+}
+
+# A book in the stores.
+struct StoreBook {
+  # The library's work id, when the library knows the book and the plugin
+  # has the scope `library.books:read`.
+  workId @0 :Text $optional;
+  # Its title.
+  title @1 :Text;
+  # Its authors, comma-separated.
+  authors @2 :Text $optional;
+  # Its narrators, comma-separated.
+  narrators @3 :Text $optional;
+  # The first series it is in.
+  series @4 :Text $optional;
+  # Its place in `series`, as the store writes it.
+  seriesPosition @5 :Text $optional;
+  # Its Audible ASIN.
+  asin @6 :Text $optional;
+  # Its ISBN.
+  isbn @7 :Text $optional;
+  # Length in minutes.
+  lengthMinutes @8 :UInt64 $optional;
+  # The stores that list it.
+  listings @9 :List(StoreListing);
+}
+
+# Success payload of `Discover.search` and `Discover.shelf`.
+struct StoreBookPage {
+  # The books, the best first.
+  books @0 :List(StoreBook);
+  # Pass it to read the next page; absent on the last one.
+  cursor @1 :Text $optional;
+}
+
+# Result union of `Discover.search` and `Discover.shelf`. A shelf the patron
+# does not have is `not_found`.
+struct StoreBookPageReply {
+  union {
+    # One page.
+    ok @0 :StoreBookPage;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# One shelf recommended to a patron.
+struct ShelfInfo {
+  # Its id, as `ShelfQuery.shelfId` takes it.
+  shelfId @0 :Text;
+  # Its heading.
+  title @1 :Text;
+  # How many books are on it.
+  books @2 :UInt32;
+}
+
+# Success payload of `Discover.shelves`.
+struct ShelfList {
+  # The shelves, in the order the patron sees them; empty while the library
+  # has not worked them out yet.
+  shelves @0 :List(ShelfInfo);
+}
+
+# Result union of `Discover.shelves`.
+struct ShelfListReply {
+  union {
+    # The shelves.
+    ok @0 :ShelfList;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Discover.shelf`.
+struct ShelfQuery {
+  # Whose shelf. A patron that is disabled or does not exist is refused.
+  patronId @0 :Text;
+  # `ShelfInfo.shelfId` of the shelf.
+  shelfId @1 :Text;
+  # The page's cursor of the call before; absent starts over.
+  cursor @2 :Text $optional;
+  # Most entries to return, at most `maxStoreBookPage`; 0 means that many.
+  limit @3 :UInt32 $optional;
+}
+
 # --- rust-generated: end ---
 
 # Streamed fetch results. They carry `ByteSource` capabilities, so they sit
@@ -6747,12 +7974,13 @@ struct PlainFetch {
   # `MediaSupport.fetches`; `unspecified` is refused.
   mediaKind @0 :MediaKind;
   # The title's files, streamed: the edition's ordered `part`s or one
-  # `whole` file, plus an optional `cover`, at most `maxFetchedFiles`.
+  # `whole` file, plus an optional `cover` and the other single files of
+  # `FetchedFileRole`, at most `maxFetchedFiles`.
   files @1 :List(FetchedStream);
   # Chapter markers; empty when unknown.
   chapters @2 :List(ChapterMarker);
-  # Companion PDF download URL when the store exposes one; the host
-  # downloads it itself.
+  # Retired: hosts ignore it and never fetch an address a guest names. Hand
+  # the PDF back as a `companionPdf` file.
   pdfUrl @3 :Text $optional;
   # The account's credentials as the guest holds them after refreshing them
   # during the fetch, as in `ScanPage.refreshedCredentials`. Empty when

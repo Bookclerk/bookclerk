@@ -57,12 +57,12 @@ pub fn request(count: u8, audio_only: u8) -> MetadataEditionsParams {
     }
 }
 
-/// One identifier restated: a trimmed value of 1 to 64 bytes and a
+/// One identifier restated: a trimmed value of 1 to 193 bytes and a
 /// marketplace of at most 64 bytes, neither holding a control character.
 fn identifier_kept(id: &Identifier) -> bool {
     let value = id.value.trim();
     !value.is_empty()
-        && value.len() <= 64
+        && value.len() <= 193
         && value.chars().all(|c| !c.is_control())
         && id
             .marketplace

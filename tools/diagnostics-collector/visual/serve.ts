@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import type { FixStatus, IssueListRow, IssueRow, ReportListRow } from "../dashboard/db.ts";
+import type { TriggerSummary } from "../dashboard/signature.ts";
 import { SECURITY_HEADERS, html, type SafeHtml } from "../dashboard/html.ts";
 import {
   demoPage,
@@ -60,6 +61,32 @@ const IDS = [
   "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
 ];
 
+/** What tripped a sample report: two scan errors, with a warning as context. */
+const TRIPPED: TriggerSummary = {
+  basis: "errors",
+  events: 2,
+  groups: [
+    {
+      signature: "a1b2c3d4e5f60718",
+      label: "bookclerk_library::scan · account token expired · /api/library/scan",
+      route: "/api/library/scan",
+      count: 2,
+      peakLatencyMs: 840,
+    },
+  ],
+  otherErrors: 0,
+  otherWarnings: 1,
+  context: [
+    {
+      signature: "18f7e6d5c4b3a291",
+      label: "bookclerk_plugin_host::jail · no delegated cgroup",
+      route: "",
+      count: 1,
+      peakLatencyMs: null,
+    },
+  ],
+};
+
 /**
  * A sample indexed report.
  *
@@ -82,7 +109,9 @@ function report(i: number): ReportListRow {
     warnings: i,
     signature: "a1b2c3d4e5f60718",
     signature_label: "bookclerk_library::scan · account token expired · /api/library/scan",
+    title: "2 errors: bookclerk_library::scan · account token expired · /api/library/scan",
     route: "/api/library/scan",
+    tripped: JSON.stringify(TRIPPED),
     peak_latency_ms: 840 + i * 10,
     deployment: i === 3 ? "demo" : "",
     triage_state: i === 1 ? "seen" : "",
@@ -110,6 +139,7 @@ const ISSUE: IssueRow = {
   prs_synced_at: NOW - 3_600_000,
   fixed_in_label: null,
   regression_of: null,
+  duplicate_of: null,
   summary_sent: null,
   summary_sent_at: NOW - 2 * DAY_MS,
   summary_handed_at: null,

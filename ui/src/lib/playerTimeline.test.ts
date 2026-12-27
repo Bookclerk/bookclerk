@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   SPEEDS,
+  shareOf,
+  spreadMarkers,
+  timelineStretch,
   chapterAt,
   formatClock,
   formatRemaining,
@@ -75,9 +78,9 @@ describe("formatRemaining", () => {
 
 describe("speeds", () => {
   it("snaps a stored value to an offered speed", () => {
-    expect(nearestSpeed("1.24")).toBe(1.2);
+    expect(nearestSpeed("1.24")).toBe(1.25);
     expect(nearestSpeed(9)).toBe(3);
-    expect(nearestSpeed(0.1)).toBe(0.75);
+    expect(nearestSpeed(0.1)).toBe(0.5);
     for (const speed of SPEEDS) expect(nearestSpeed(speed)).toBe(speed);
   });
 
@@ -123,5 +126,71 @@ describe("chapters", () => {
     expect(nextChapterStart(chapters, 0)).toBe(600_000);
     expect(nextChapterStart(chapters, 700_000)).toBe(1_800_000);
     expect(nextChapterStart(chapters, 1_800_000)).toBeNull();
+  });
+});
+
+describe("timelineStretch", () => {
+  const chapters = [
+    { start_ms: 1000, end_ms: 5000 },
+    { start_ms: 5000, end_ms: 5000 },
+  ];
+
+  it("is the chapter being heard, the last one ending with the book", () => {
+    expect(timelineStretch("chapter", chapters, 2000, 9000)).toEqual({
+      startMs: 1000,
+      endMs: 5000,
+      chapter: 0,
+    });
+    expect(timelineStretch("chapter", chapters, 6000, 9000)).toEqual({
+      startMs: 5000,
+      endMs: 9000,
+      chapter: 1,
+    });
+  });
+
+  it("is the whole book when asked, before the first chapter and without any", () => {
+    const whole = { startMs: 0, endMs: 9000, chapter: null };
+    expect(timelineStretch("book", chapters, 2000, 9000)).toEqual(whole);
+    expect(timelineStretch("chapter", chapters, 500, 9000)).toEqual(whole);
+    expect(timelineStretch("chapter", [], 500, 9000)).toEqual(whole);
+    // The last chapter has no known end yet.
+    expect(timelineStretch("chapter", chapters, 6000, null).chapter).toBeNull();
+  });
+
+  it("places a position on a stretch", () => {
+    const stretch = timelineStretch("chapter", chapters, 2000, 9000);
+    expect(shareOf(stretch, 2000)).toBe(0.25);
+    expect(shareOf(stretch, 0)).toBe(0);
+    expect(shareOf(stretch, 8000)).toBe(1);
+    expect(shareOf({ startMs: 0, endMs: 0, chapter: null }, 10)).toBe(0);
+  });
+});
+
+describe("spreadMarkers", () => {
+  it("leaves markers with room where they belong", () => {
+    expect(spreadMarkers([0.2, 0.6], 0.1)).toEqual([0.2, 0.6]);
+    expect(spreadMarkers([], 0.1)).toEqual([]);
+  });
+
+  it("moves close ones apart, in order and on the line", () => {
+    for (const shares of [[0, 0, 0.05], [0.98, 1, 1], [0.5, 0.5, 0.5], Array(40).fill(0.3)]) {
+      const placed = spreadMarkers(shares, 0.1);
+      const room = Math.min(0.1, 1 / shares.length);
+      expect(placed[0]).toBeGreaterThanOrEqual(room / 2 - 1e-9);
+      expect(placed.at(-1)).toBeLessThanOrEqual(1 - room / 2 + 1e-9);
+      for (let index = 1; index < placed.length; index += 1) {
+        expect(placed[index] - placed[index - 1]).toBeGreaterThanOrEqual(room - 1e-9);
+      }
+    }
+  });
+
+  it("keeps the ends free when asked", () => {
+    const placed = spreadMarkers([0, 0.5, 1], 0.1, { before: 0.05, after: 0.1 });
+    expect(placed[0]).toBeCloseTo(0.1);
+    expect(placed[1]).toBe(0.5);
+    expect(placed[2]).toBeCloseTo(0.85);
+    const full = spreadMarkers(Array(40).fill(1), 0.1, { before: 0.1, after: 0.1 });
+    expect(full[0]).toBeGreaterThanOrEqual(0.1);
+    expect(full.at(-1)).toBeLessThanOrEqual(0.9);
   });
 });

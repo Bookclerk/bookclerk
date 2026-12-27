@@ -27,3 +27,7 @@ export const pageHeaderClass =
 /** Text from a store or a site, as `prepareDescriptionHtml` makes it: its paragraphs, lists and bold. */
 export const proseClass =
   "[&_b]:font-semibold [&_strong]:font-semibold [&_p]:mb-2 [&_p:last-child]:mb-0 [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5";
+
+/** A select, in a row, a form or a query. */
+export const selectClass =
+  "min-h-10 rounded-md border border-ink/15 bg-card-strong px-2.5 text-base text-ink outline-none focus:border-teal focus:ring-2 focus:ring-teal/30 disabled:opacity-60";

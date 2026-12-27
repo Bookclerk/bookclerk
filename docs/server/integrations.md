@@ -261,8 +261,11 @@ Bookclerk asks every deployed metadata provider, in turn, when it:
   during acquire;
 - fills gaps (subjects, description, cover, language) on owned books with
   `bookclerk discover enrich-metadata`, or during `discover recommend`;
+  the record's ids for the work are kept too, and when another book in the
+  library already has one of them, the two become one book with both
+  recordings (see [One book, several recordings](#one-book-several-recordings));
 - reads the biographies and pictures on author and narrator pages
-  (`audnexus` and [`wikipedia`](#wikipedia)).
+  (`audnexus`, [`wikipedia`](#wikipedia) and [`catalog`](#bookclerk-catalog)).
 
 With no provider deployed, ASIN matching, the acquire overlay and gap
 filling find nothing and leave your library as it is; Bookclerk has no
@@ -340,6 +343,27 @@ later.
 > [!NOTE]
 > Hardcover's API terms forbid using its data to train large language
 > models that are published or used commercially.
+
+### One book, several recordings
+
+A translation is a book of its own in the store that sells it, and two
+stores may give one book different titles. When a provider's record for one
+of your books names a work your library already has under another title, the
+two become one book: its page lists both recordings, and the address of the
+one that went away opens it.
+
+The global catalog knows which work a translation was made from when
+Wikidata states it. The catalog plugin passes that on, so the two become one
+book here. Only a few translations are linked that way so far.
+
+Only an id decides this, never a title. Two books stay separate when:
+
+- no author is on both;
+- an Administrator has split them;
+- one person has a shelf, a rating, a review or an open wish on both.
+
+A split puts them back: it moves the recordings you choose to a book of
+their own, and the two are not joined again.
 
 ### Hardcover shelves
 
@@ -430,6 +454,97 @@ themselves, so set a contact address:
 bookclerk plugins approve wikipedia --yes
 bookclerk plugins config set wikipedia contact_email you@example.com
 bookclerk plugins deploy wikipedia
+```
+
+## Bookclerk catalog
+
+The optional `catalog` metadata provider looks books and people up in
+Bookclerk's own shared catalog, which joins Open Library's records with
+Wikidata's facts and Wikipedia's texts. One plugin then answers what
+otherwise takes three.
+
+> [!IMPORTANT]
+> The catalog service is not open yet, so there is nothing to turn on:
+> every lookup fails as unavailable until it is.
+
+| Plugin | Answers | Reaches |
+| --- | --- | --- |
+| `catalog` | Lookups by ISBN, ASIN, Open Library, Hardcover or LibriVox id, or any other source's own id of an edition or work; the audio editions of a book in a bestseller list; searches by title and author; English plot summaries; English biographies of authors | `api.bookclerk.app` |
+
+It is built so that looking a book up does not tell the catalog which
+book it is:
+
+- It sends only the first 20 bits of a hash of the identifier or title. The
+  catalog answers with every book whose hash starts that way, about a
+  hundred, and the plugin picks yours on your machine.
+- What a book links to (its work, its authors) is read together with the
+  links of at least three of those neighbours, so the steps after the
+  first one do not give the book away either.
+- It signs in with a key it makes for the occasion and forgets, so one
+  session's lookups are not tied to the next one's. A session lasts an
+  hour at most and ends when the idle plugin goes to sleep. There is no
+  account and nothing to set up.
+
+Most store identifiers of audiobooks are not in Open Library, so for now
+expect the catalog to know few books by ASIN and more by their print or
+ebook ISBN. A book without an ISBN is searched by its title and author
+instead, and what is found only fills in missing details: it never decides
+that two books are the same. A book found by one of its identifiers also
+gets the catalog's own number for it, so two stores' copies of one book can
+be recognised by it.
+
+For the books in a store's or a newspaper's bestseller list, Bookclerk asks
+every provider that places print editions (this one and Open Library) which
+audiobooks each book has, and adds their answers together, along with the
+audiobooks Hardcover lists for it. Those lists are
+public, so many books are asked for in one request.
+
+What the catalog can still see is your server's IP address, when it
+asked, and which group of books each request was about. It keeps none of
+these; a service that did, and compared many requests, could work out
+some of the books. The plugin sends no titles, no names and nothing about your
+patrons.
+
+Signing in takes about a second of processor time, which keeps one
+machine from posing as thousands. The catalog allows 30 requests a
+minute and a lookup takes about four, so the plugin spaces its requests:
+filling in a large library goes at about seven books a minute.
+Plot summaries and biographies are Wikipedia's, licensed
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), and are
+shown with the article they come from.
+
+### What the plugin contributes
+
+Unless you turn it off, the plugin also sends the catalog the
+[audio fingerprints](media.md#audio-fingerprints) of your audiobooks, so
+that libraries can recognise the same recording under different stores and
+numbers. A fingerprint recognises a recording and can't be played.
+
+- It sends only books your library downloaded from a store, with the
+  edition's ISBN, ASIN or Open Library id, the length of each file and its
+  fingerprint. It never sends uploads, titles, files, names, accounts or
+  the name of the store.
+- It signs what it sends with a key your library makes for this alone. The
+  catalog can tell that two contributions came from the same library, not
+  whose it is, and lookups never use that key.
+- It works in the background once an hour, for five minutes at most, and
+  goes through the library once a day. The first time through a large
+  library takes days.
+
+To look books up without contributing:
+
+```sh
+bookclerk plugins config set catalog contribute false
+```
+
+To become a new contributor, forget the key with
+`bookclerk plugins config unset catalog signing_key` and restart the plugin.
+
+Once the service is open:
+
+```sh
+bookclerk plugins approve catalog --yes
+bookclerk plugins deploy catalog
 ```
 
 ## Cover images and samples
@@ -713,6 +828,12 @@ A **claim ticket** links a person to their identity in another app. With
 5. They manage their store accounts on **Accounts**
    (`/api/portal/sources`, `/api/portal/connections` and others).
 
+Repeated failures on the redeem and login routes are answered `429` with
+`Retry-After`, like
+[other sign-ins](sign-in.md#too-many-failed-sign-ins). When the app behind
+an integration can't be reached, the attempt does not count, the answer is
+`503` with a general message, and the detail goes to the log.
+
 Linking accounts and redeeming tickets happen in the web app, on
 **Accounts** and the sign-in page. The portal API is `/api/portal/*`.
 
@@ -734,7 +855,12 @@ Discovery document: `GET /.well-known/openid-configuration`.
 | `/oidc/authorize` | Authorization code with PKCE (`S256`). Needs a user's session; the operator Bearer is refused |
 | `/oidc/token` | `authorization_code` and `refresh_token`. Errors are RFC 6749 JSON (`{"error": "invalid_grant", "error_description": "…"}`) |
 | `/oidc/userinfo` | Takes a Bearer access token |
-| `/oidc/revoke` | Revokes a refresh token |
+| `/oidc/jwks` | The public key that checks the tokens' signatures, as a JSON Web Key Set |
+| `/oidc/revoke` | Revokes a refresh token, and with it every later token of the same sign-in |
+
+With operator auth off (`[daemon.auth] enabled = false`) the provider is off
+too: everyone who can reach Bookclerk is the operator then, so it cannot vouch
+for anyone to another app.
 
 ### Register an app
 
@@ -761,6 +887,14 @@ it on.
 - Its redirect URIs are read-only. They are built from the plugin's
   `base_url` plus Audiobookshelf's callback path,
   `/auth/openid/callback`, not from Bookclerk's own port.
+- Saving another `base_url` keeps the client on. If a plugin update changes
+  the callback path, or the setting the address comes from, Bookclerk turns the client off, and you turn it on
+  again after you check the new redirect URIs. The same happens when the
+  client gets its first redirect URI after you turned it on, so set
+  `base_url` first.
+- Only the plugin that first declared a client ID keeps it. Another plugin
+  that declares the same one is skipped, with a warning in the log. When two
+  plugins declare a client ID nobody has yet, neither gets it.
 
 ### Point Audiobookshelf at Bookclerk
 
@@ -780,8 +914,33 @@ Set Audiobookshelf's OpenID issuer to:
 
 ### Tokens
 
-Access and ID tokens are HS256 JWTs, keyed from the operator token's
-material. Rotating the operator token makes existing JWTs stop verifying.
+**Refresh tokens** last 30 days and work once: each use returns a new one.
+
+- Using a replaced token again ends that sign-in, new token included,
+  because the app and somebody else must both hold its tokens. The person
+  signs in to the app again. The security audit log records it as
+  `oidc_refresh_token_reused`.
+- An app must therefore store the new token before it uses it, and must
+  not refresh one sign-in from two places at once.
+- Changing or resetting the person's password, disabling them, or signing
+  them out everywhere ends all their apps' sign-ins. Ending one browser
+  session, by signing out or from **Devices and apps**, ends the ones
+  approved in it. A browser session that only expires ends nothing.
+- Deleting an app's client ends every sign-in to that app.
+- An app that is still signing in when one of these happens cannot finish:
+  its one-time code stops working, and the person signs in again.
+- An access token already issued keeps working until it expires.
+
+Access and ID tokens are JWTs signed with RS256. The library has one
+signing key of its own, made the first time it is needed and sealed in
+`encrypted_secrets`. Apps check a signature with the public key from
+`/oidc/jwks`; the token's `kid` header names it. The operator token plays no
+part, so rotating it leaves the tokens valid.
+
+> [!NOTE]
+> An app set up by hand needs `RS256` as its signing algorithm and the
+> `jwks_uri` from the discovery document. In Audiobookshelf, press
+> **Auto-populate** beside the issuer to read both again.
 
 Decision record:
 [Plugin-provided OIDC clients](../adr/plugin-oidc-clients.md). Plugin
@@ -850,7 +1009,9 @@ Apple's callback is a `POST` (`form_post`).
 The redirect URI is `{effective origin}/api/auth/oidc/callback`. The
 effective origin is `integrations.public_origin` when set, and otherwise
 the bound loopback address (`localhost` under the tray or `cargo dev`).
-Off loopback, set `public_origin`.
+A browser that opened Bookclerk at a loopback IP address, such as
+`http://127.0.0.1:8787`, is sent back to that address, so register it with
+the provider too. **Settings → Signing in** shows the one in use. Off loopback, set `public_origin`.
 
 ### Who gets in
 
@@ -886,9 +1047,15 @@ Apple's ID token.
 
 ### Elevation and sign-out
 
-- An Owner elevates with a provider step-up (`prompt=login` on a linked
-  provider), a passkey or a local password. Bookclerk never stores a
-  provider password.
+- An Owner elevates with a provider step-up on a linked provider, a
+  passkey or a local password. Bookclerk never stores a provider password.
+- A step-up asks the provider for a fresh sign-in (`prompt=login` and
+  `max_age=0`) and checks the answer: the ID token's `auth_time` must not
+  be earlier than the request, give or take a minute for clocks that
+  differ. Without a fresh `auth_time` the Owner is not elevated, and
+  **Settings → Your account** says to use a passkey or a password.
+- GitHub and Discord can't say when a person signed in, so they sign
+  people in but never elevate.
 - If a provider is down, passkeys are the way in for users. The operator
   token stays the host's break-glass.
 - Logging out (`POST /api/auth/logout`) is local; it doesn't end the
@@ -904,7 +1071,7 @@ Apple's ID token.
 | `PUT`/`DELETE /api/auth/oidc/clients/{id}` | Operator: update or delete a client |
 | `POST /api/auth/oidc/clients/{id}/rotate-secret` | Operator: make a new confidential secret (returned once) |
 | `GET /api/auth/oidc/login?provider=` | Start SSO (PKCE and nonce; Apple uses `response_mode=form_post`) |
-| `GET /api/auth/oidc/elevate?provider=` | Owner step-up (`prompt=login`) |
+| `GET /api/auth/oidc/elevate?provider=` | Owner step-up (`prompt=login`, `max_age=0`); needs a provider that reports `auth_time` |
 | `GET`/`POST /api/auth/oidc/callback` | Token exchange, then create or link the user (Apple posts `form_post`) |
 | `GET /api/auth/oidc/identities` | The current user's linked providers |
 | `GET`/`POST`/`DELETE /api/auth/passkeys…` | Passkeys: register (optional `name`), sign in, elevate |

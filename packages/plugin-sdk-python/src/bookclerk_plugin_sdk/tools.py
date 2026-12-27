@@ -32,6 +32,7 @@ from ._abi import (
     MAX_WEBHOOK_NAME_BYTES,
     MAX_WEBHOOK_RESPONSE_MS,
 )
+from ._binding_scan import binding_warnings
 from ._manifest_format import format_manifest
 from ._toml_exact import read_manifest_text
 from .path_guard import (
@@ -44,12 +45,13 @@ from .path_guard import (
     resolve_under,
     write_file_under,
 )
+from .storefront import RESERVED_SOURCE_LABELS, SOURCE_LABEL
 
 # Required for local bookclerk-workerd / Pyodide without pywrangler.
 PYTHON_WORKERD_FLAGS = ("python_workers", "disable_python_external_sdk")
 """Compatibility flags required for Python Workers under bookclerk-workerd."""
 
-WORKERD_PIN_COMPAT_DATE = "2026-12-16"
+WORKERD_PIN_COMPAT_DATE = "2026-12-17"
 """Newest ``compatibility_date`` the pinned workerd binary honors."""
 
 _LOAD_SUFFIXES = (".js", ".mjs", ".py", ".wasm", ".json")
@@ -888,9 +890,9 @@ def host_env_variable(plugin_id: str, name: str) -> str:
         name: A ``[capabilities.host_env].names`` entry.
 
     Returns:
-        ``BOOKCLERK_PLUGIN_<ID>_<NAME>`` with the id upper-cased.
+        ``BOOKCLERK_PLUGIN_<ID>__<NAME>`` with the id upper-cased.
     """
-    return f"{HOST_ENV_PLUGIN_PREFIX}{plugin_id.upper()}_{name}"
+    return f"{HOST_ENV_PLUGIN_PREFIX}{plugin_id.upper()}__{name}"
 
 
 def is_valid_host_env_name(name: str) -> bool:
@@ -967,8 +969,36 @@ PROTECTED_HOME_PATHS = (
     ".password-store",
     ".local/share/keyrings",
     "Library/Keychains",
+    ".kube",
+    ".docker/config.json",
+    ".netrc",
+    "_netrc",
+    ".git-credentials",
+    ".config/git/credentials",
+    ".config/gh",
+    ".config/gcloud",
+    "AppData/Roaming/gcloud",
+    ".azure",
+    ".mozilla",
+    ".config/google-chrome",
+    ".config/chromium",
+    ".config/BraveSoftware",
+    ".config/microsoft-edge",
+    "Library/Application Support/Firefox",
+    "Library/Application Support/Google/Chrome",
+    "Library/Application Support/Chromium",
+    "Library/Application Support/BraveSoftware",
+    "Library/Application Support/Microsoft Edge",
+    "Library/Safari",
+    "Library/Cookies",
+    "AppData/Roaming/Mozilla",
+    "AppData/Local/Google/Chrome",
+    "AppData/Local/Chromium",
+    "AppData/Local/BraveSoftware",
+    "AppData/Local/Microsoft/Edge",
 )
-"""Folders under the home folder no plugin may read: other programs' keys."""
+"""Files and folders under the home folder no plugin may read: other programs'
+keys, sign-ins and browser profiles."""
 
 _HOST_FILE_RULE = (
     "`~/<path>`, an `xdg-config`, `xdg-data`, `xdg-cache`, `xdg-documents`, `xdg-download` "
@@ -996,6 +1026,34 @@ def _starts_with_parts(parts: list[str], prefix: str, ignore_case: bool) -> bool
     return all(w == p for w, p in zip(wanted, parts, strict=False))
 
 
+_USER_FOLDERS: dict[str, tuple[str, ...]] = {
+    "xdg-config": (".config", "Library/Application Support", "AppData/Roaming"),
+    "xdg-data": (".local/share", "Library/Application Support", "AppData/Roaming"),
+    "xdg-cache": (".cache", "Library/Caches", "AppData/Local"),
+}
+"""Where the user's folders usually are in the home folder, on every OS."""
+
+
+def _protected_in(root: str) -> tuple[str, ...]:
+    """List the protected home paths a user folder also reaches.
+
+    They stay protected where the user moved the folder (``XDG_CONFIG_HOME``).
+
+    Args:
+        root: One of ``HOST_PATH_ROOTS``, such as ``xdg-config``.
+
+    Returns:
+        The paths relative to ``root``; none for a folder that holds no
+        protected one.
+    """
+    return tuple(
+        path[len(folder) + 1 :]
+        for path in PROTECTED_HOME_PATHS
+        for folder in _USER_FOLDERS.get(root, ())
+        if path.startswith(f"{folder}/")
+    )
+
+
 def is_valid_host_file_path(path: str) -> bool:
     """Return whether ``path`` may be listed in ``[capabilities.host_files]``.
 
@@ -1021,14 +1079,14 @@ def is_valid_host_file_path(path: str) -> bool:
         word, sep, tail = path.partition("/")
         if word not in HOST_PATH_ROOTS:
             return False
-        kind, rest = "named", (tail if sep else None)
+        kind, rest = word, (tail if sep else None)
     parts = [] if rest is None else rest.split("/")
     for part in parts:
         if part in ("", ".", "..") or any(
             c in "\\:" or ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in part
         ):
             return False
-    if kind != "named" and not parts:
+    if kind not in HOST_PATH_ROOTS and not parts:
         return False
 
     def inside(entries: tuple[str, ...], ignore_case: bool = False) -> bool:
@@ -1040,7 +1098,7 @@ def is_valid_host_file_path(path: str) -> bool:
         return not (inside(PROTECTED_UNIX_PATHS) and not inside(UNPROTECTED_UNIX_HOLES))
     if kind == "drive":
         return not inside(PROTECTED_WINDOWS_PATHS, True)
-    return True
+    return not inside(_protected_in(kind))
 
 
 def _validate_consent_reason(field: str, reason: Any) -> None:
@@ -1318,6 +1376,59 @@ def _validate_media(m: dict[str, Any]) -> None:
             )
 
 
+_MAX_SOURCE_ID_LABELS = 32
+"""Most labels each list of ``[source_ids]`` may hold."""
+
+
+def _validate_source_ids(m: dict[str, Any]) -> None:
+    """Check ``[source_ids]`` against the entrypoints, then its labels, with the host's rules and messages.
+
+    Args:
+        m: Manifest dictionary.
+
+    Raises:
+        ValueError: If a plugin that reports no books has the table, both
+            lists are empty, a list is too long or repeats a label, or a label
+            is reserved or has another form.
+    """
+    table = m.get("source_ids")
+    if table is None:
+        return
+    entrypoints = m.get("entrypoints") or []
+    if not any(e in entrypoints for e in ("storefront", "metadata", "metadataFiles")):
+        raise ValueError(
+            "plugin.toml: `[source_ids]` needs the `storefront`, `metadata` or "
+            "`metadataFiles` entrypoint"
+        )
+    for key in table:
+        if key not in ("editions", "works"):
+            raise ValueError(f"plugin.toml: `[source_ids]` has unknown key `{key}`")
+    lists = [(field, list(table.get(field) or [])) for field in ("editions", "works")]
+    if not any(labels for _, labels in lists):
+        raise ValueError("plugin.toml: `[source_ids]` names no label in `editions` or `works`")
+    for field, labels in lists:
+        if len(labels) > _MAX_SOURCE_ID_LABELS:
+            raise ValueError(
+                f"plugin.toml: `[source_ids].{field}` lists {len(labels)} labels; "
+                f"max is {_MAX_SOURCE_ID_LABELS}"
+            )
+        seen: set[str] = set()
+        for label in labels:
+            if SOURCE_LABEL.fullmatch(label) is None:
+                raise ValueError(
+                    f"plugin.toml: `[source_ids].{field}` label `{label}` is not 1 to 64 "
+                    "lower-case letters, digits, `-` or `_`"
+                )
+            if label in RESERVED_SOURCE_LABELS:
+                raise ValueError(
+                    f"plugin.toml: `[source_ids].{field}` label `{label}` is reserved; "
+                    "use its identifier scheme"
+                )
+            if label in seen:
+                raise ValueError(f"plugin.toml: `[source_ids].{field}` lists `{label}` twice")
+            seen.add(label)
+
+
 _METADATA_FIELDS: tuple[str, ...] = (
     "title",
     "subtitle",
@@ -1432,6 +1543,7 @@ _OBSERVABILITY_KEYS = (
     "signals",
     "encoding",
     "temporality",
+    "histograms",
     "max_batch_bytes",
     "max_batch_records",
     "max_record_bytes",
@@ -1523,6 +1635,10 @@ def _validate_observability(m: dict[str, Any]) -> None:
     if table.get("temporality") not in (None, "cumulative", "delta"):
         raise ValueError(
             'plugin.toml: `[observability].temporality` must be "cumulative" or "delta"'
+        )
+    if table.get("histograms") not in (None, "explicit", "exponential"):
+        raise ValueError(
+            'plugin.toml: `[observability].histograms` must be "explicit" or "exponential"'
         )
     batch_bytes = _observability_number(table, "max_batch_bytes", _MAX_OBSERVABILITY_BATCH_BYTES)
     if not 65536 <= batch_bytes <= _MAX_OBSERVABILITY_BATCH_BYTES:
@@ -1906,7 +2022,7 @@ def _validate_notifier(m: dict[str, Any]) -> None:
         )
 
 
-AI_TASK_NAMES = ("textEmbeddings",)
+AI_TASK_NAMES = ("textEmbeddings", "speechToText")
 """Model tasks ``[ai].serves`` and ``[ai].calls`` may name."""
 
 _AI_ALIAS_NAMESPACE = "library"
@@ -2055,6 +2171,7 @@ def validate_manifest(m: dict[str, Any]) -> None:
     if description is not None:
         validate_description(description)
     _validate_media(m)
+    _validate_source_ids(m)
     _validate_acquire(m)
     _validate_metadata(m)
     _validate_webhooks(m)
@@ -2134,6 +2251,7 @@ def validate_manifest(m: dict[str, Any]) -> None:
     _validate_bindings(m)
     _validate_triggers(m)
     _validate_event_tables(m)
+    _validate_binding_rows(m)
     _validate_queues(m)
     _validate_kv_namespaces(m)
 
@@ -2404,6 +2522,11 @@ def _validate_bindings(m: dict[str, Any]) -> None:
         named.append(("notifications", "NOTIFY", 0))
     if (m.get("ai") or {}).get("calls") or []:
         named.append(("ai", "AI", 0))
+    asked = m.get("bindings")
+    if isinstance(asked, dict):
+        for binding in ("library", "activity", "discover", "patrons"):
+            if asked.get(binding):
+                named.append((f"bindings.{binding}", binding.upper(), 0))
     if m.get("webhooks") or []:
         named.append(("webhooks", "WEBHOOKS", 0))
     for index, kv in enumerate(m.get("kv_namespaces") or []):
@@ -2537,7 +2660,7 @@ def _validate_scope_reason(field: str, row: dict[str, Any]) -> None:
 
 
 def _requires_every_scope(m: dict[str, Any]) -> bool:
-    """Say whether every ``[events]`` request is marked required.
+    """Say whether every ``[events]`` and ``[bindings]`` request is marked required.
 
     Args:
         m: A validated manifest.
@@ -2549,8 +2672,147 @@ def _requires_every_scope(m: dict[str, Any]) -> bool:
     """
     events = m.get("events") or {}
     rows = [*(events.get("consumers") or []), *(events.get("producers") or [])]
-    rows += [row["identity"] for row in rows if "identity" in row]
+    bindings = [row for _, row in _binding_rows(m)]
+    rows += [row["identity"] for row in [*rows, *bindings] if "identity" in row]
+    rows += [row for row in bindings for _ in row["access"]]
     return len(rows) > 1 and all(row.get("required") is True for row in rows)
+
+
+BINDING_PARTS = {
+    "library.books": (False, False),
+    "library.downloads": (True, False),
+    "library.holdings": (False, True),
+    "library.fingerprints": (False, False),
+    "activity.wishlist": (True, True),
+    "activity.follows": (True, True),
+    "activity.progress": (True, True),
+    "activity.ratings": (True, True),
+    "activity.reviews": (True, True),
+    "discover.search": (False, False),
+    "discover.shelves": (False, False),
+    "patrons": (True, False),
+}
+"""Every row ``[bindings]`` can have, in the order the consent screen shows them.
+
+Each has whether it may list ``write``, and whether it may have an
+``identity`` table.
+"""
+
+
+def _binding_rows(m: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """List the ``[bindings]`` rows of a validated manifest.
+
+    Args:
+        m: A validated manifest.
+
+    Returns:
+        The consent area of each row, such as ``activity.wishlist``, with the
+        row.
+    """
+    bindings = m.get("bindings") or {}
+    rows = []
+    for area in BINDING_PARTS:
+        binding, dot, part = area.partition(".")
+        table = bindings.get(binding, {}) if dot else bindings
+        if (part or binding) in table:
+            rows.append((area, table[part or binding]))
+    return rows
+
+
+def binding_scopes(m: dict[str, Any]) -> list[str]:
+    """Name the scopes the ``[bindings]`` rows ask for.
+
+    Asking who entries belong to is not among them.
+
+    Args:
+        m: A validated manifest.
+
+    Returns:
+        Scope names such as ``activity.wishlist:write``, in manifest order.
+
+    Examples:
+        >>> binding_scopes({"bindings": {"patrons": {"access": ["read"]}}})
+        ['patrons:read']
+    """
+    return [
+        f"{area}:{access}"
+        for area, row in _binding_rows(m)
+        for access in ("read", "write")
+        if access in row["access"]
+    ]
+
+
+def _validate_binding_row(area: str, row: Any) -> None:
+    """Validate one ``[bindings]`` row.
+
+    Args:
+        area: The row's consent area, one of ``BINDING_PARTS``.
+        row: The row.
+
+    Raises:
+        ValueError: Naming the first bad field.
+    """
+    field = f"plugin.toml: bindings.{area}"
+    writable, identity = BINDING_PARTS[area]
+    if not isinstance(row, dict):
+        raise ValueError(f"{field} must be a table")
+    known = ("access", "required", "reason", *(("identity",) if identity else ()))
+    for key in row:
+        if key not in known:
+            raise ValueError(f"{field} has an unknown field `{key}`")
+    access = row.get("access")
+    if (
+        not isinstance(access, list)
+        or not access
+        or any(kind not in ("read", "write") for kind in access)
+        or len(set(access)) != len(access)
+    ):
+        raise ValueError(f"{field}.access must list `read`, `write` or both, each once")
+    if "write" in access and not writable:
+        raise ValueError(f"{field}.access can only list `read`")
+    _validate_scope_reason(field, row)
+    if "identity" not in row:
+        return
+    who = row["identity"]
+    if not isinstance(who, dict):
+        raise ValueError(f"{field}.identity must be a table")
+    for key in who:
+        if key not in ("required", "reason"):
+            raise ValueError(f"{field}.identity has an unknown field `{key}`")
+    if "read" not in access:
+        raise ValueError(
+            f"{field}.identity is about what `read` looks up, and access does not list it"
+        )
+    _validate_scope_reason(f"{field}.identity", who)
+
+
+def _validate_binding_rows(m: dict[str, Any]) -> None:
+    """Validate ``[bindings]`` as the host does.
+
+    Args:
+        m: Manifest under validation.
+
+    Raises:
+        ValueError: Naming the first bad row.
+    """
+    table = "plugin.toml: bindings"
+    if "bindings" not in m:
+        return
+    bindings = m["bindings"]
+    if not isinstance(bindings, dict):
+        raise ValueError(f"{table} must be a table")
+    for key in bindings:
+        if key not in ("library", "activity", "discover", "patrons"):
+            raise ValueError(f"{table} has an unknown field `{key}`")
+    for binding in ("library", "activity", "discover"):
+        rows = bindings.get(binding, {})
+        if not isinstance(rows, dict):
+            raise ValueError(f"{table}.{binding} must be a table")
+        for key in rows:
+            if f"{binding}.{key}" not in BINDING_PARTS:
+                raise ValueError(f"{table}.{binding} has an unknown field `{key}`")
+    for area, row in _binding_rows(m):
+        _validate_binding_row(area, row)
 
 
 def _event_identity_fields(event_type: str) -> tuple[str, ...]:
@@ -3412,6 +3674,8 @@ def _setting_columns_error(entry: dict[str, Any]) -> str | None:
             return f"{where} may not declare columns"
         if "network" in column or "default_port" in column:
             return f"{where} may not declare `network` or `default_port`"
+        if column.get("generated") is True:
+            return f"{where} may not be `generated`"
         values_err = _setting_values_error(column)
         if values_err is not None:
             return f"table setting `{key}`: {values_err}"
@@ -3445,6 +3709,25 @@ def _setting_network_error(entry: dict[str, Any]) -> str | None:
         not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535
     ):
         return f"setting `{key}` `default_port` must be 1-65535"
+    return None
+
+
+def _setting_generated_error(entry: dict[str, Any]) -> str | None:
+    """Check ``generated`` the way the host's ``validate_generated`` does.
+
+    Args:
+        entry: Setting.
+
+    Returns:
+        The first failed rule, or ``None``.
+    """
+    key = str(entry.get("key") or "")
+    if entry.get("generated") is not True:
+        return None
+    if entry.get("type") != "secret":
+        return f"setting `{key}` declares `generated` but is not a secret"
+    if entry.get("required") is True:
+        return f"setting `{key}` is `generated`, so it may not be `required`"
     return None
 
 
@@ -3489,6 +3772,7 @@ def _validate_settings(m: dict[str, Any]) -> None:
             _setting_values_error(spec)
             or _setting_columns_error(spec)
             or _setting_network_error(spec)
+            or _setting_generated_error(spec)
         )
         if shape is not None:
             fail(shape)
@@ -3575,6 +3859,25 @@ def _collect_author_module_keys(modules_dir: Path) -> set[str]:
                 continue
             found.add(child.relative_to(modules_dir).as_posix())
     return found
+
+
+def _author_sources(modules_dir: Path) -> list[tuple[str, str]]:
+    """Read the plugin's own JavaScript and Python modules.
+
+    Args:
+        modules_dir: Absolute modules directory.
+
+    Returns:
+        The language (``js`` or ``python``) and text of each module.
+    """
+    languages = {".js": "js", ".mjs": "js", ".py": "python"}
+    sources = []
+    for key in sorted(_collect_author_module_keys(modules_dir)):
+        language = languages.get(Path(key).suffix.lower())
+        if language is not None:
+            text = (modules_dir / key).read_text(encoding="utf-8", errors="replace")
+            sources.append((language, text))
+    return sources
 
 
 def _sdk_workerd_embed_src() -> Path:
@@ -3682,9 +3985,9 @@ def check_plugin(plugin_dir: Path) -> str:
     validate_manifest(m)
     if _requires_every_scope(m):
         print(
-            "warning: plugin.toml says the plugin cannot run without any of its [events] rows, "
-            "so an Administrator can only accept them all or leave the plugin off. Mark only "
-            "the ones it cannot do without as `required`.",
+            "warning: plugin.toml says the plugin cannot run without any of its [events] and "
+            "[bindings] rows, so an Administrator can only accept them all or leave the plugin "
+            "off. Mark only the ones it cannot do without as `required`.",
             file=sys.stderr,
         )
     if m.get("logo") is not None:
@@ -3719,6 +4022,8 @@ def check_plugin(plugin_dir: Path) -> str:
             src = main.read_text(encoding="utf-8")
             check_main_module_source(main.name, src, entrypoints, "js")
         _enforce_workerd_load_set(m, modules_dir)
+        for warning in binding_warnings(m, _author_sources(modules_dir)):
+            print(warning, file=sys.stderr)
     elif runtime == "native":
         cmd = Path(m["command"])
         resolved = cli_user_path(cmd) if cmd.is_absolute() else resolve_under(root, cmd)
@@ -3837,8 +4142,44 @@ def _host_target() -> str:
     return f"{sysname}-{machine}"
 
 
+_LICENSE_NAME = re.compile(
+    r"(?:licen[cs]e|copying|notice|third-party-notices)(?:-[a-z0-9.-]+|\.(?:md|txt|rst))?",
+    re.IGNORECASE | re.ASCII,
+)
+"""The name of a license, a notice or a list of third-party notices: alone,
+with a ``-suffix`` (``LICENSE-MIT``), or with a text extension."""
+
+
+def license_files(plugin_dir: Path) -> list[str]:
+    """List the license files at the top of a plugin directory.
+
+    :func:`package_plugin` puts them in the archive.
+
+    Args:
+        plugin_dir: Path to the plugin root.
+
+    Returns:
+        Their names, sorted; empty when the plugin has none.
+
+    Raises:
+        ValueError: If one of the files is a symlink.
+        OSError: If the directory cannot be read.
+    """
+    root = Path(os.path.realpath(cli_user_path(plugin_dir)))
+    names = []
+    for entry in sorted(root.iterdir()):
+        if _LICENSE_NAME.fullmatch(entry.name) is None:
+            continue
+        refuse_symlink_path(root, entry)
+        if entry.is_file():
+            names.append(entry.name)
+    return names
+
+
 def package_plugin(plugin_dir: Path, out_dir: Path) -> Path:
     """Pack a plugin into a ``.tar.gz`` archive and update ``SHA256SUMS``.
+
+    The archive includes the plugin's own license files (:func:`license_files`).
 
     Args:
         plugin_dir: Path to the plugin root.
@@ -3848,7 +4189,8 @@ def package_plugin(plugin_dir: Path, out_dir: Path) -> Path:
         Path to the created ``.tar.gz`` archive.
 
     Raises:
-        ValueError: If the manifest is invalid.
+        ValueError: If the manifest is invalid, or the native binary and a license
+            file would have the same name in the archive.
         FileNotFoundError: If a required native binary, modules tree, or logo is missing.
         subprocess.CalledProcessError: If ``tar`` fails.
 
@@ -3869,6 +4211,9 @@ def package_plugin(plugin_dir: Path, out_dir: Path) -> Path:
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
+    licenses = license_files(root)
+    for name in licenses:
+        shutil.copy2(resolve_under(root, name), resolve_under(staging, name), follow_symlinks=False)
     runtime = m.get("runtime") or "native"
     if runtime == "native":
         shutil.copy2(toml_path, resolve_under(staging, "plugin.toml"))
@@ -3880,6 +4225,12 @@ def package_plugin(plugin_dir: Path, out_dir: Path) -> Path:
             refuse_symlink_path(root, src)
         if src.is_symlink() or not src.is_file():
             raise FileNotFoundError(f"native binary not found for package: {src}")
+        # The binary is packed at the archive's top, beside the licenses.
+        if src.name in licenses and not src.samefile(resolve_under(root, src.name)):
+            raise ValueError(
+                f"the native binary {src} and the license file {src.name} would have "
+                "the same name in the archive; rename the binary"
+            )
         dest = resolve_under(staging, src.name)
         shutil.copy2(src, dest, follow_symlinks=False)
         os.chmod(dest, 0o755)
@@ -4036,7 +4387,7 @@ def env_properties_for(m: dict[str, Any]) -> list[tuple[str, str, str]]:
                 "HOST_ENV",
                 "dict[str, str] | None",
                 "`[capabilities.host_env]` values the operator set as "
-                "`BOOKCLERK_PLUGIN_<ID>_<NAME>` and approved; unset names are absent, "
+                "`BOOKCLERK_PLUGIN_<ID>__<NAME>` and approved; unset names are absent, "
                 "and the binding is `None` when none is set.",
             )
         )

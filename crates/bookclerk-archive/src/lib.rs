@@ -18,12 +18,17 @@
 //! `archive_extract` fuzz target (over an in-memory sink) and in the unit
 //! tests. Nested archives are never expanded, links and devices are never
 //! created, and encrypted entries are refused.
+//!
+//! A plugin package is expanded by the same walk under [`Policy::Package`],
+//! which keeps folders, executable bits and files that are archives
+//! themselves.
 
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;
 mod format;
 mod limits;
 mod path;
+mod policy;
 mod report;
 mod sink;
 mod tar_walk;
@@ -33,9 +38,10 @@ mod zip_walk;
 pub use format::{ArchiveFormat, SNIFF_BYTES};
 pub use limits::Limits;
 pub use path::{EntryPath, FoldedNames, NameClash, PathRefusal, MAX_DEPTH, MAX_PATH_BYTES};
+pub use policy::Policy;
 pub use report::{
     ExtractReport, RefusalReason, RefusedEntry, ReportError, StopReason, WrittenEntry,
     MAX_REFUSED_NAME_CHARS,
 };
 pub use sink::{DirSink, MemorySink, Sink};
-pub use walk::{extract, ExtractError};
+pub use walk::{extract, extract_with, ExtractError};

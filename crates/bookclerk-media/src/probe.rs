@@ -110,7 +110,7 @@ impl MediaPool {
     ///
     /// [`crate::MediaError::Io`] when the file cannot be read, and every
     /// error of [`Self::read_tags`]: the file is not MP4, MP3 or FLAC, or
-    /// isolation is required and no worker was found.
+    /// no worker was found.
     pub async fn probe_file(&self, path: &Path) -> Result<AudioProbe> {
         let size = tokio::fs::metadata(path).await?.len();
         let record = self.read_tags(size, &FileRange::new(path)).await?;
@@ -150,9 +150,19 @@ mod tests {
 
     use super::*;
 
+    /// A pool that reads tags in this process and runs no job.
+    fn tag_pool() -> MediaPool {
+        MediaPool::in_process(|job| {
+            Err(crate::MediaError::Native(format!(
+                "unexpected {}",
+                job.label()
+            )))
+        })
+    }
+
     #[tokio::test]
     async fn only_a_container_without_an_audio_track_is_without_audio() {
-        let pool = MediaPool::in_process();
+        let pool = tag_pool();
         let dir = tempfile::tempdir().expect("dir");
         let silent_mkv = bookclerk_tags::fixtures::matroska_audio(&MkaFile {
             doc_type: "matroska",
@@ -227,10 +237,7 @@ mod tests {
         let path = dir.path().join("book.m4b");
         let file = tagged_m4b();
         tokio::fs::write(&path, &file).await.expect("write");
-        let probe = MediaPool::in_process()
-            .probe_file(&path)
-            .await
-            .expect("probe");
+        let probe = tag_pool().probe_file(&path).await.expect("probe");
         assert_eq!(probe.content_type, "audio/mp4");
         assert!(probe.bitrate_kbps.is_some());
         // A range past the end is an error, not a short read.
@@ -239,7 +246,7 @@ mod tests {
             len: 8,
         };
         assert!(FileRange::new(&path).read_range(past).await.is_err());
-        assert!(MediaPool::in_process()
+        assert!(tag_pool()
             .probe_file(&dir.path().join("missing.m4b"))
             .await
             .is_err());

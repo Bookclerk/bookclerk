@@ -13,16 +13,20 @@
 //!   ([`check_entrypoint_run_params`]).
 //! - **A model plugin's reply** to a run ([`check_run_output`]): for text
 //!   embeddings, one finite vector per input text, of the length and
-//!   revision the model declared.
+//!   revision the model declared; for speech to text, one line of text
+//!   and words whose times lie inside the audio.
 //!
 //! Nothing here loads or runs a model.
 
 use std::collections::BTreeSet;
 
 use crate::{
-    AiInput, AiModel, AiModelList, AiRunOk, AiRunParams, AiTask, AiTextEmbeddingsOutput,
-    PluginError, MAX_AI_EMBED_DIMENSIONS, MAX_AI_EMBED_TEXTS, MAX_AI_EMBED_TEXT_BYTES,
-    MAX_AI_LANGUAGES, MAX_AI_MODELS, MAX_AI_MODEL_NAME_BYTES,
+    AiInput, AiModel, AiModelList, AiRunOk, AiRunParams, AiSpeechToTextInput, AiSpeechToTextOutput,
+    AiTask, AiTextEmbeddingsOutput, PluginError, AI_SPEECH_SAMPLE_RATE_HZ, MAX_AI_EMBED_DIMENSIONS,
+    MAX_AI_EMBED_TEXTS, MAX_AI_EMBED_TEXT_BYTES, MAX_AI_LANGUAGES, MAX_AI_MODELS,
+    MAX_AI_MODEL_NAME_BYTES, MAX_AI_SPEECH_AUDIO_BYTES, MAX_AI_SPEECH_HINTS,
+    MAX_AI_SPEECH_HINT_BYTES, MAX_AI_SPEECH_TEXT_BYTES, MAX_AI_SPEECH_WORDS,
+    MAX_AI_SPEECH_WORD_BYTES,
 };
 
 /// The name space of task aliases: `@library/text-embeddings` names the
@@ -40,6 +44,12 @@ pub const MAX_AI_LANGUAGE_TAG_BYTES: usize = 35;
 
 /// Bytes in one vector component: an IEEE 754 32-bit float.
 const F32_BYTES: usize = 4;
+
+/// Bytes in one sample of speech audio: a signed 16-bit integer.
+const SPEECH_SAMPLE_BYTES: usize = 2;
+
+/// Highest confidence a speech-to-text reply may state.
+const MAX_SPEECH_CONFIDENCE: u32 = 100;
 
 /// Why a model listing, run or reply was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +79,39 @@ pub enum AiError {
     BadLanguages,
     /// A run carries no input for any task.
     NoInput,
+    /// A task alias was given input for another task.
+    AliasOfAnotherTask,
+    /// A run carries input for more than one task.
+    ManyInputs,
+    /// Speech audio is empty, over [`MAX_AI_SPEECH_AUDIO_BYTES`], or not a
+    /// whole number of 16-bit samples.
+    BadAudio,
+    /// Speech audio is longer than the model's listed limit.
+    AudioTooLong,
+    /// The language of a speech input or reply is not a language tag.
+    BadSpeechLanguage,
+    /// A speech input has more than [`MAX_AI_SPEECH_HINTS`] hints.
+    TooManyHints,
+    /// The hint at this index is empty, over [`MAX_AI_SPEECH_HINT_BYTES`]
+    /// or holds a control character.
+    BadHint(usize),
+    /// A speech-to-text model lists no audio limit, zero, or more than
+    /// [`MAX_AI_SPEECH_AUDIO_BYTES`] holds.
+    BadMaxAudio,
+    /// A transcript is over [`MAX_AI_SPEECH_TEXT_BYTES`] or holds a
+    /// control character.
+    BadTranscript,
+    /// A reply has more than [`MAX_AI_SPEECH_WORDS`] words, words without
+    /// text, or words from a model that listed none.
+    BadWordList,
+    /// The word at this index is empty, over [`MAX_AI_SPEECH_WORD_BYTES`],
+    /// holds a control character, ends before it starts, ends after the
+    /// audio or starts before the word in front of it.
+    BadWord(usize),
+    /// A reply's confidence is over 100.
+    BadConfidence,
+    /// A reply carries the output of another task than the model's.
+    WrongOutput,
     /// A text-embedding input has more than [`MAX_AI_EMBED_TEXTS`] texts.
     TooManyTexts,
     /// The text at this index is empty or over
@@ -110,6 +153,30 @@ impl std::fmt::Display for AiError {
             Self::BadMaxTokens => f.write_str("text-embedding model declares no token limit"),
             Self::BadLanguages => f.write_str("model language list is malformed"),
             Self::NoInput => f.write_str("model run carries no input"),
+            Self::AliasOfAnotherTask => {
+                f.write_str("model run names the alias of another task than its input's")
+            }
+            Self::ManyInputs => f.write_str("model run carries input for more than one task"),
+            Self::BadAudio => write!(
+                f,
+                "audio is not 1 to {MAX_AI_SPEECH_AUDIO_BYTES} bytes of whole 16-bit samples"
+            ),
+            Self::AudioTooLong => f.write_str("audio is longer than the model takes in one run"),
+            Self::BadSpeechLanguage => f.write_str("speech language is not a language tag"),
+            Self::TooManyHints => write!(f, "more than {MAX_AI_SPEECH_HINTS} hints in one run"),
+            Self::BadHint(index) => write!(
+                f,
+                "hint {index} is empty, over {MAX_AI_SPEECH_HINT_BYTES} bytes or holds a control character"
+            ),
+            Self::BadMaxAudio => f.write_str("speech-to-text model declares no usable audio limit"),
+            Self::BadTranscript => write!(
+                f,
+                "transcript is over {MAX_AI_SPEECH_TEXT_BYTES} bytes or holds a control character"
+            ),
+            Self::BadWordList => f.write_str("reply word list is malformed"),
+            Self::BadWord(index) => write!(f, "word {index} is malformed or outside the audio"),
+            Self::BadConfidence => f.write_str("reply confidence is over 100"),
+            Self::WrongOutput => f.write_str("reply carries the output of another task"),
             Self::TooManyTexts => write!(f, "more than {MAX_AI_EMBED_TEXTS} texts in one run"),
             Self::BadText(index) => write!(
                 f,
@@ -153,11 +220,47 @@ fn cap(value: u32) -> usize {
 pub fn task_alias(task: AiTask) -> &'static str {
     match task {
         AiTask::TextEmbeddings => "text-embeddings",
+        AiTask::SpeechToText => "speech-to-text",
     }
 }
 
 /// Every task, for looking an alias up.
-const ALL_TASKS: [AiTask; 1] = [AiTask::TextEmbeddings];
+const ALL_TASKS: [AiTask; 2] = [AiTask::TextEmbeddings, AiTask::SpeechToText];
+
+/// Whether `text` is one line of plain text: no control character, so no
+/// line break, tab or NUL.
+fn is_plain_line(text: &str) -> bool {
+    !text.chars().any(char::is_control)
+}
+
+/// How long speech audio of `bytes` bytes plays, in milliseconds, rounded
+/// up to a whole millisecond.
+///
+/// # Arguments
+///
+/// * `bytes` - Length of [`AiSpeechToTextInput::audio`].
+///
+/// # Returns
+///
+/// The duration; `u32::MAX` when it does not fit.
+#[must_use]
+pub fn speech_audio_ms(bytes: usize) -> u32 {
+    let samples = u64::try_from(bytes / SPEECH_SAMPLE_BYTES).unwrap_or(u64::MAX);
+    let rate = u64::from(AI_SPEECH_SAMPLE_RATE_HZ);
+    let ms = samples.saturating_mul(1000).div_ceil(rate);
+    u32::try_from(ms).unwrap_or(u32::MAX)
+}
+
+/// Longest audio one run may carry, in milliseconds: what
+/// [`MAX_AI_SPEECH_AUDIO_BYTES`] holds.
+///
+/// # Returns
+///
+/// The limit a model's `max_audio_ms` may not exceed.
+#[must_use]
+pub fn max_speech_audio_ms() -> u32 {
+    speech_audio_ms(cap(MAX_AI_SPEECH_AUDIO_BYTES))
+}
 
 /// Whether `id` is a model id as a plugin lists it: a lowercase letter or
 /// digit, then lowercase letters, digits, `.`, `_` and `-`, short enough
@@ -318,6 +421,10 @@ pub fn check_model(model: &AiModel) -> Result<(), AiError> {
                 Some(_) | None => return Err(AiError::BadMaxTokens),
             }
         }
+        AiTask::SpeechToText => match model.max_audio_ms {
+            Some(ms) if (1..=max_speech_audio_ms()).contains(&ms) => {}
+            Some(_) | None => return Err(AiError::BadMaxAudio),
+        },
     }
     Ok(())
 }
@@ -358,12 +465,19 @@ pub fn check_models(list: &AiModelList) -> Result<(), AiError> {
 ///
 /// # Errors
 ///
-/// [`AiError::NoInput`] when no task's field is set, otherwise the first
-/// rule that task's input breaks.
+/// [`AiError::NoInput`] when no task's field is set,
+/// [`AiError::ManyInputs`] when more than one is, otherwise the first rule
+/// that task's input breaks.
 pub fn check_input(input: &AiInput) -> Result<AiTask, AiError> {
     let texts = &input.text_embeddings.texts;
-    if texts.is_empty() {
-        return Err(AiError::NoInput);
+    let speech = &input.speech_to_text;
+    let speech_set =
+        !speech.audio.is_empty() || speech.language.is_some() || !speech.hints.is_empty();
+    match (texts.is_empty(), speech_set) {
+        (true, false) => return Err(AiError::NoInput),
+        (false, true) => return Err(AiError::ManyInputs),
+        (true, true) => return check_speech_input(speech).map(|()| AiTask::SpeechToText),
+        (false, false) => {}
     }
     if texts.len() > cap(MAX_AI_EMBED_TEXTS) {
         return Err(AiError::TooManyTexts);
@@ -374,6 +488,64 @@ pub fn check_input(input: &AiInput) -> Result<AiTask, AiError> {
         }
     }
     Ok(AiTask::TextEmbeddings)
+}
+
+/// Checks the input of one speech-to-text run.
+///
+/// # Errors
+///
+/// The first rule the input breaks.
+fn check_speech_input(input: &AiSpeechToTextInput) -> Result<(), AiError> {
+    let bytes = input.audio.len();
+    if bytes == 0
+        || bytes > cap(MAX_AI_SPEECH_AUDIO_BYTES)
+        || !bytes.is_multiple_of(SPEECH_SAMPLE_BYTES)
+    {
+        return Err(AiError::BadAudio);
+    }
+    if input
+        .language
+        .as_deref()
+        .is_some_and(|tag| !is_language_tag(tag))
+    {
+        return Err(AiError::BadSpeechLanguage);
+    }
+    if input.hints.len() > cap(MAX_AI_SPEECH_HINTS) {
+        return Err(AiError::TooManyHints);
+    }
+    for (index, hint) in input.hints.iter().enumerate() {
+        if hint.is_empty() || hint.len() > cap(MAX_AI_SPEECH_HINT_BYTES) || !is_plain_line(hint) {
+            return Err(AiError::BadHint(index));
+        }
+    }
+    Ok(())
+}
+
+/// Checks that a checked input fits the model it is sent to. Speech audio
+/// may be no longer than the model listed; text embeddings have no
+/// per-model limit, because a model cuts a long text off itself.
+///
+/// # Arguments
+///
+/// * `model` - The model as its plugin listed it (checked by
+///   [`check_model`]).
+/// * `input` - The input (checked by [`check_input`]).
+///
+/// # Errors
+///
+/// [`AiError::AudioTooLong`] when the audio is longer than the model's
+/// `max_audio_ms`.
+pub fn check_input_fits_model(model: &AiModel, input: &AiInput) -> Result<(), AiError> {
+    match model.task {
+        AiTask::TextEmbeddings => Ok(()),
+        AiTask::SpeechToText => {
+            let limit = model.max_audio_ms.unwrap_or(0);
+            if speech_audio_ms(input.speech_to_text.audio.len()) > limit {
+                return Err(AiError::AudioTooLong);
+            }
+            Ok(())
+        }
+    }
 }
 
 /// Checks a caller's run on the `AI` binding.
@@ -394,7 +566,7 @@ pub fn check_binding_run_params(params: &AiRunParams) -> Result<(AiModelName, Ai
     let name = AiModelName::parse(&params.model)?;
     let task = check_input(&params.input)?;
     match &name {
-        AiModelName::Alias(alias) if *alias != task => Err(AiError::NoInput),
+        AiModelName::Alias(alias) if *alias != task => Err(AiError::AliasOfAnotherTask),
         AiModelName::Alias(_) | AiModelName::Model { .. } => Ok((name, task)),
     }
 }
@@ -468,6 +640,44 @@ pub fn pack_embedding_vectors(vectors: &[Vec<f32>]) -> Vec<u8> {
         .collect()
 }
 
+/// Packs samples into the wire form of [`AiSpeechToTextInput::audio`]:
+/// signed 16-bit little-endian integers, concatenated.
+///
+/// # Arguments
+///
+/// * `samples` - One channel of audio at [`AI_SPEECH_SAMPLE_RATE_HZ`].
+///
+/// # Returns
+///
+/// The bytes.
+#[must_use]
+pub fn pack_speech_samples(samples: &[i16]) -> Vec<u8> {
+    samples
+        .iter()
+        .flat_map(|sample| sample.to_le_bytes())
+        .collect()
+}
+
+/// Splits the wire form of [`AiSpeechToTextInput::audio`] into samples.
+///
+/// # Arguments
+///
+/// * `audio` - Audio that passed [`check_input`]. A trailing odd byte is
+///   dropped.
+///
+/// # Returns
+///
+/// One channel of samples at [`AI_SPEECH_SAMPLE_RATE_HZ`].
+#[must_use]
+pub fn speech_samples(audio: &[u8]) -> Vec<i16> {
+    audio
+        .as_chunks::<SPEECH_SAMPLE_BYTES>()
+        .0
+        .iter()
+        .map(|le| i16::from_le_bytes(*le))
+        .collect()
+}
+
 /// Checks a model plugin's reply to a run against the input it answers and
 /// the model's listing.
 ///
@@ -475,6 +685,13 @@ pub fn pack_embedding_vectors(vectors: &[Vec<f32>]) -> Vec<u8> {
 /// there is exactly one vector per input text, every number is finite, the
 /// revision is the model's, and the fallback indexes are ascending, unique
 /// and inside the input.
+///
+/// For speech to text: the text is one line within its size limit, the
+/// revision is the model's, and the words (none unless the model listed
+/// word times) each have text, lie inside the audio and never start
+/// before the word in front of them.
+///
+/// Either way the output of the other task is absent.
 ///
 /// # Arguments
 ///
@@ -491,12 +708,77 @@ pub fn check_run_output(model: &AiModel, input: &AiInput, reply: &AiRunOk) -> Re
         return Err(AiError::UnexpectedModelName);
     }
     match model.task {
-        AiTask::TextEmbeddings => check_text_embeddings_output(
-            model,
-            input.text_embeddings.texts.len(),
-            &reply.output.text_embeddings,
-        ),
+        AiTask::TextEmbeddings => {
+            if reply.output.speech_to_text != AiSpeechToTextOutput::default() {
+                return Err(AiError::WrongOutput);
+            }
+            check_text_embeddings_output(
+                model,
+                input.text_embeddings.texts.len(),
+                &reply.output.text_embeddings,
+            )
+        }
+        AiTask::SpeechToText => {
+            if reply.output.text_embeddings != AiTextEmbeddingsOutput::default() {
+                return Err(AiError::WrongOutput);
+            }
+            check_speech_to_text_output(
+                model,
+                speech_audio_ms(input.speech_to_text.audio.len()),
+                &reply.output.speech_to_text,
+            )
+        }
     }
+}
+
+/// Checks speech-to-text output for audio of `audio_ms` milliseconds.
+///
+/// # Errors
+///
+/// The first rule the output breaks.
+fn check_speech_to_text_output(
+    model: &AiModel,
+    audio_ms: u32,
+    output: &AiSpeechToTextOutput,
+) -> Result<(), AiError> {
+    if !is_revision(&output.revision) {
+        return Err(AiError::BadRevision);
+    }
+    if output.revision != model.revision {
+        return Err(AiError::RevisionChanged);
+    }
+    if output.text.len() > cap(MAX_AI_SPEECH_TEXT_BYTES) || !is_plain_line(&output.text) {
+        return Err(AiError::BadTranscript);
+    }
+    if output
+        .language
+        .as_deref()
+        .is_some_and(|tag| !is_language_tag(tag))
+    {
+        return Err(AiError::BadSpeechLanguage);
+    }
+    if output.confidence.is_some_and(|c| c > MAX_SPEECH_CONFIDENCE) {
+        return Err(AiError::BadConfidence);
+    }
+    let words = &output.words;
+    let unexpected = !words.is_empty() && (!model.word_times || output.text.is_empty());
+    if unexpected || words.len() > cap(MAX_AI_SPEECH_WORDS) {
+        return Err(AiError::BadWordList);
+    }
+    let mut previous_start = 0;
+    for (index, word) in words.iter().enumerate() {
+        let text_ok = !word.text.is_empty()
+            && word.text.len() <= cap(MAX_AI_SPEECH_WORD_BYTES)
+            && is_plain_line(&word.text);
+        let time_ok = word.start_ms <= word.end_ms
+            && word.end_ms <= audio_ms
+            && word.start_ms >= previous_start;
+        if !text_ok || !time_ok {
+            return Err(AiError::BadWord(index));
+        }
+        previous_start = word.start_ms;
+    }
+    Ok(())
 }
 
 /// Checks text-embedding output for `texts` input texts.
@@ -706,6 +988,8 @@ mod tests {
             dimensions: Some(2),
             max_tokens: Some(512),
             languages: vec!["en".into(), "pt-BR".into()],
+            max_audio_ms: None,
+            word_times: false,
         }
     }
 
@@ -720,6 +1004,7 @@ mod tests {
                     })
                     .collect(),
             },
+            speech_to_text: Default::default(),
         }
     }
 
@@ -732,6 +1017,7 @@ mod tests {
                     revision: "sha256:0a1b".into(),
                     fallbacks: Vec::new(),
                 },
+                speech_to_text: Default::default(),
             },
             model: None,
         }
@@ -1020,6 +1306,331 @@ mod tests {
         assert!(decode_ai_run_reply_bytes(&[0xff; 7]).is_err());
     }
 
+    /// A speech-to-text model that lists word times and takes 30 s.
+    fn speech_model() -> AiModel {
+        AiModel {
+            model_id: "parakeet-v3".into(),
+            task: AiTask::SpeechToText,
+            revision: "sha256:0a1b".into(),
+            dimensions: None,
+            max_tokens: None,
+            languages: vec!["en".into()],
+            max_audio_ms: Some(30_000),
+            word_times: true,
+        }
+    }
+
+    /// Speech input of `ms` milliseconds of silence.
+    fn speech_input(ms: usize) -> AiInput {
+        AiInput {
+            text_embeddings: AiTextEmbeddingsInput::default(),
+            speech_to_text: AiSpeechToTextInput {
+                audio: vec![0; ms * 32],
+                language: Some("en".into()),
+                hints: vec!["Winston Smith".into()],
+            },
+        }
+    }
+
+    /// A reply that passes for two seconds of audio.
+    fn speech_reply() -> AiRunOk {
+        let word = |text: &str, start_ms, end_ms| crate::AiSpeechWord {
+            text: text.into(),
+            start_ms,
+            end_ms,
+        };
+        AiRunOk {
+            output: AiOutput {
+                text_embeddings: AiTextEmbeddingsOutput::default(),
+                speech_to_text: AiSpeechToTextOutput {
+                    text: "It was day.".into(),
+                    words: vec![
+                        word("It", 80, 240),
+                        word("was", 240, 400),
+                        word("day.", 400, 2_000),
+                    ],
+                    language: Some("en".into()),
+                    revision: "sha256:0a1b".into(),
+                    confidence: Some(100),
+                },
+            },
+            model: None,
+        }
+    }
+
+    #[test]
+    fn audio_length_is_measured_in_whole_milliseconds() {
+        assert_eq!(speech_audio_ms(0), 0);
+        assert_eq!(speech_audio_ms(2), 1, "one sample rounds up");
+        assert_eq!(speech_audio_ms(32), 1);
+        assert_eq!(speech_audio_ms(34), 2);
+        assert_eq!(speech_audio_ms(32_000), 1_000);
+        assert_eq!(max_speech_audio_ms(), 60_000);
+        assert_eq!(speech_audio_ms(usize::MAX), u32::MAX);
+        assert_eq!(task_alias(AiTask::SpeechToText), "speech-to-text");
+        assert_eq!(
+            AiModelName::parse("@library/speech-to-text"),
+            Ok(AiModelName::Alias(AiTask::SpeechToText))
+        );
+    }
+
+    #[test]
+    fn samples_pack_and_split() {
+        let samples = [1_i16, -2, i16::MIN, i16::MAX];
+        let bytes = pack_speech_samples(&samples);
+        assert_eq!(&bytes[..4], &[1, 0, 254, 255]);
+        assert_eq!(speech_samples(&bytes), samples);
+        assert_eq!(
+            speech_samples(&[1, 0, 7]),
+            [1],
+            "a trailing byte is dropped"
+        );
+    }
+
+    #[test]
+    fn a_speech_model_must_carry_its_audio_limit() {
+        assert_eq!(check_model(&speech_model()), Ok(()));
+        for limit in [None, Some(0), Some(60_001)] {
+            let mut model = speech_model();
+            model.max_audio_ms = limit;
+            assert_eq!(check_model(&model), Err(AiError::BadMaxAudio), "{limit:?}");
+        }
+        let mut longest = speech_model();
+        longest.max_audio_ms = Some(60_000);
+        assert_eq!(check_model(&longest), Ok(()));
+    }
+
+    #[test]
+    fn speech_inputs_are_checked() {
+        let with = |change: &dyn Fn(&mut AiSpeechToTextInput)| {
+            let mut input = speech_input(100);
+            change(&mut input.speech_to_text);
+            check_input(&input)
+        };
+        assert_eq!(with(&|_| {}), Ok(AiTask::SpeechToText));
+        assert_eq!(
+            with(&|i| {
+                i.language = None;
+                i.hints.clear();
+            }),
+            Ok(AiTask::SpeechToText)
+        );
+        assert_eq!(with(&|i| i.audio.clear()), Err(AiError::BadAudio));
+        assert_eq!(with(&|i| i.audio.push(0)), Err(AiError::BadAudio));
+        assert_eq!(
+            with(&|i| i.audio = vec![0; cap(MAX_AI_SPEECH_AUDIO_BYTES)]),
+            Ok(AiTask::SpeechToText)
+        );
+        assert_eq!(
+            with(&|i| i.audio = vec![0; cap(MAX_AI_SPEECH_AUDIO_BYTES) + 2]),
+            Err(AiError::BadAudio)
+        );
+        assert_eq!(
+            with(&|i| i.language = Some("en_US".into())),
+            Err(AiError::BadSpeechLanguage)
+        );
+        assert_eq!(
+            with(&|i| i.hints = vec!["a".into(); cap(MAX_AI_SPEECH_HINTS)]),
+            Ok(AiTask::SpeechToText)
+        );
+        assert_eq!(
+            with(&|i| i.hints = vec!["a".into(); cap(MAX_AI_SPEECH_HINTS) + 1]),
+            Err(AiError::TooManyHints)
+        );
+        for bad in [
+            String::new(),
+            "two\nlines".to_string(),
+            "a".repeat(cap(MAX_AI_SPEECH_HINT_BYTES) + 1),
+        ] {
+            assert_eq!(
+                with(&|i| i.hints.push(bad.clone())),
+                Err(AiError::BadHint(1)),
+                "{bad:?}"
+            );
+        }
+
+        let mut both = speech_input(100);
+        both.text_embeddings = input(&["a"]).text_embeddings;
+        assert_eq!(check_input(&both), Err(AiError::ManyInputs));
+    }
+
+    #[test]
+    fn an_alias_must_match_the_input_and_audio_must_fit_the_model() {
+        let run = |model: &str| AiRunParams {
+            model: model.into(),
+            input: speech_input(100),
+        };
+        assert_eq!(
+            check_binding_run_params(&run("@library/speech-to-text")),
+            Ok((
+                AiModelName::Alias(AiTask::SpeechToText),
+                AiTask::SpeechToText
+            ))
+        );
+        assert_eq!(
+            check_binding_run_params(&run("@library/text-embeddings")),
+            Err(AiError::AliasOfAnotherTask)
+        );
+        assert_eq!(
+            check_entrypoint_run_params(&run("parakeet-v3")),
+            Ok(AiTask::SpeechToText)
+        );
+
+        let model = speech_model();
+        assert_eq!(
+            check_input_fits_model(&model, &speech_input(30_000)),
+            Ok(())
+        );
+        assert_eq!(
+            check_input_fits_model(&model, &speech_input(30_001)),
+            Err(AiError::AudioTooLong)
+        );
+        assert_eq!(
+            check_input_fits_model(&self::model(), &input(&["a"])),
+            Ok(()),
+            "texts have no per-model limit"
+        );
+    }
+
+    #[test]
+    fn speech_replies_are_checked() {
+        let model = speech_model();
+        let sent = speech_input(2_000);
+        let check = |model: &AiModel, change: &dyn Fn(&mut AiRunOk)| {
+            let mut reply = speech_reply();
+            change(&mut reply);
+            check_run_output(model, &sent, &reply)
+        };
+        assert_eq!(check(&model, &|_| {}), Ok(()));
+        assert_eq!(
+            check(&model, &|r| {
+                let out = &mut r.output.speech_to_text;
+                out.text.clear();
+                out.words.clear();
+                out.language = None;
+                out.confidence = None;
+            }),
+            Ok(()),
+            "silence is an empty text"
+        );
+        let speech = |change: &dyn Fn(&mut AiSpeechToTextOutput)| {
+            check(&model, &|r| change(&mut r.output.speech_to_text))
+        };
+        assert_eq!(
+            speech(&|o| o.revision = "two\nlines".into()),
+            Err(AiError::BadRevision)
+        );
+        assert_eq!(
+            speech(&|o| o.revision = "sha256:other".into()),
+            Err(AiError::RevisionChanged)
+        );
+        assert_eq!(
+            speech(&|o| o.text = "two\nlines".into()),
+            Err(AiError::BadTranscript)
+        );
+        assert_eq!(
+            speech(&|o| {
+                o.words.clear();
+                o.text = "a".repeat(cap(MAX_AI_SPEECH_TEXT_BYTES) + 1);
+            }),
+            Err(AiError::BadTranscript)
+        );
+        assert_eq!(
+            speech(&|o| o.language = Some("not a tag".into())),
+            Err(AiError::BadSpeechLanguage)
+        );
+        assert_eq!(
+            speech(&|o| o.confidence = Some(101)),
+            Err(AiError::BadConfidence)
+        );
+        assert_eq!(speech(&|o| o.text.clear()), Err(AiError::BadWordList));
+        assert_eq!(
+            speech(&|o| {
+                let word = o.words[0].clone();
+                o.words = vec![word; cap(MAX_AI_SPEECH_WORDS) + 1];
+            }),
+            Err(AiError::BadWordList)
+        );
+        assert_eq!(
+            speech(&|o| o.words[1].text.clear()),
+            Err(AiError::BadWord(1))
+        );
+        assert_eq!(
+            speech(&|o| o.words[1].text = "a".repeat(cap(MAX_AI_SPEECH_WORD_BYTES) + 1)),
+            Err(AiError::BadWord(1))
+        );
+        assert_eq!(
+            speech(&|o| o.words[0].end_ms = 79),
+            Err(AiError::BadWord(0)),
+            "a word ends no earlier than it starts"
+        );
+        assert_eq!(
+            speech(&|o| o.words[2].end_ms = 2_001),
+            Err(AiError::BadWord(2)),
+            "a word ends inside the audio"
+        );
+        assert_eq!(
+            speech(&|o| o.words[2].start_ms = 239),
+            Err(AiError::BadWord(2)),
+            "starts never go back"
+        );
+
+        let mut untimed = speech_model();
+        untimed.word_times = false;
+        assert_eq!(check(&untimed, &|_| {}), Err(AiError::BadWordList));
+        assert_eq!(
+            check(&untimed, &|r| r.output.speech_to_text.words.clear()),
+            Ok(())
+        );
+
+        // Each task's reply carries nothing of the other task.
+        assert_eq!(
+            check(&model, &|r| r.output.text_embeddings.dimensions = 2),
+            Err(AiError::WrongOutput)
+        );
+        let mut mixed = reply(&[vec![1.0, 2.0]]);
+        mixed.output.speech_to_text.text = "words".into();
+        assert_eq!(
+            check_run_output(&self::model(), &input(&["a"]), &mixed),
+            Err(AiError::WrongOutput)
+        );
+        assert_eq!(
+            check(&model, &|r| r.model = Some("@other/model".into())),
+            Err(AiError::UnexpectedModelName)
+        );
+    }
+
+    #[test]
+    fn speech_messages_round_trip() {
+        let run = AiRunParams {
+            model: "parakeet-v3".into(),
+            input: speech_input(3),
+        };
+        let bytes = encode_ai_run_params_bytes(&run).expect("encode");
+        assert_eq!(decode_ai_run_params_bytes(&bytes).expect("decode"), run);
+        let json = serde_json::to_string(&run).expect("json");
+        assert!(json.contains("\"speechToText\""), "{json}");
+        assert_eq!(
+            serde_json::from_str::<AiRunParams>(&json).expect("json"),
+            run
+        );
+
+        let reply = speech_reply();
+        let bytes = encode_ai_run_reply_bytes(&Ok(reply.clone())).expect("encode");
+        assert_eq!(
+            decode_ai_run_reply_bytes(&bytes).expect("decode"),
+            Ok(reply)
+        );
+        let list = AiModelList {
+            models: vec![speech_model()],
+        };
+        let bytes = encode_ai_models_reply_bytes(&Ok(list.clone())).expect("encode");
+        assert_eq!(
+            decode_ai_models_reply_bytes(&bytes).expect("decode"),
+            Ok(list)
+        );
+    }
+
     #[test]
     fn errors_reach_callers_as_invalid_params() {
         let err: PluginError = AiError::BadText(3).into();
@@ -1043,6 +1654,19 @@ mod tests {
             AiError::DimensionsChanged,
             AiError::RevisionChanged,
             AiError::UnexpectedModelName,
+            AiError::ManyInputs,
+            AiError::AliasOfAnotherTask,
+            AiError::BadAudio,
+            AiError::AudioTooLong,
+            AiError::BadSpeechLanguage,
+            AiError::TooManyHints,
+            AiError::BadHint(0),
+            AiError::BadMaxAudio,
+            AiError::BadTranscript,
+            AiError::BadWordList,
+            AiError::BadWord(0),
+            AiError::BadConfidence,
+            AiError::WrongOutput,
         ] {
             assert!(!err.to_string().is_empty());
         }

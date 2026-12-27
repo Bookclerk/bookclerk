@@ -54,12 +54,18 @@ import type {
   NotifyCheckOutcome,
   AiTask,
   AiTextRole,
+  ActivityKind,
+  ActivityFollowKind,
+  ActivityOutcome,
   ProvisionGrantKind,
   ObservabilitySignal,
   ObservabilityEncoding,
   MetricsTemporality,
   FinishedState,
   PersonalWriteStatus,
+  DownloadState,
+  DownloadFilter,
+  DownloadAskOutcome,
   DbType,
   DbStatementKind,
   DbResultSelection,
@@ -108,12 +114,18 @@ export type {
   NotifyCheckOutcome,
   AiTask,
   AiTextRole,
+  ActivityKind,
+  ActivityFollowKind,
+  ActivityOutcome,
   ProvisionGrantKind,
   ObservabilitySignal,
   ObservabilityEncoding,
   MetricsTemporality,
   FinishedState,
   PersonalWriteStatus,
+  DownloadState,
+  DownloadFilter,
+  DownloadAskOutcome,
   DbType,
   DbStatementKind,
   DbResultSelection,
@@ -671,7 +683,7 @@ export interface Bindings {
   webhooks?: Webhooks | null;
   /**
    * `HOST_ENV`: the `[capabilities.host_env]` names the operator approved,
-   * each with the value of the host variable `BOOKCLERK_PLUGIN_<ID>_<NAME>`;
+   * each with the value of the host variable `BOOKCLERK_PLUGIN_<ID>__<NAME>`;
    * a name whose variable is unset (or longer than `maxHostEnvValueBytes`)
    * is left out. Sorted by `key`; empty when none is declared or approved.
    */
@@ -708,6 +720,34 @@ export interface Bindings {
    * host enforces them either way. Sorted; empty when none is approved.
    */
   scopes: string[];
+  /**
+   * `ACTIVITY`: what patrons do with books, to look up and to change on their
+   * behalf; null unless `[bindings.activity.*]` is declared and the operator
+   * approved at least one of its scopes. `scopes` says which.
+   * Null when the guest does not export this capability.
+   */
+  activity?: Activity | null;
+  /**
+   * `PATRONS`: the library's patrons, and links between them and accounts
+   * elsewhere; null unless `[bindings.patrons]` is declared and the operator
+   * approved it.
+   * Null when the guest does not export this capability.
+   */
+  patrons?: Patrons | null;
+  /**
+   * `LIBRARY`: the books the library knows, their downloads and who has them;
+   * null unless `[bindings.library.*]` is declared and the operator approved
+   * at least one of its scopes. `scopes` says which.
+   * Null when the guest does not export this capability.
+   */
+  library?: Library | null;
+  /**
+   * `DISCOVER`: books in the stores, and what the library recommends to a
+   * patron; null unless `[bindings.discover.*]` is declared and the operator
+   * approved at least one of its scopes.
+   * Null when the guest does not export this capability.
+   */
+  discover?: Discover | null;
 }
 
 /**
@@ -1464,7 +1504,10 @@ export interface Destination {
   translateKeys(keys: string[]): Promise<TranslateKeysReply>;
   /**
    * Remove only the named object identity, using a provider-enforced condition
-   * or immutable version id (requires `storage.deleteIfMatch`).
+   * or immutable version id (requires `storage.deleteIfMatch`). A
+   * guest over a remote service never checks first and then deletes
+   * unconditionally: where the service cannot enforce the identity, it answers
+   * `unsupported` for every key, present or not, and removes nothing.
    *
    * @param key - Object key.
    * @param etag - Nonempty identity from a previous listing or probe.
@@ -2599,6 +2642,173 @@ export interface AiRunner {
 }
 
 /**
+ * `ACTIVITY` binding: looks up and changes what patrons do with books: wishes,
+ * follows, progress, reading status, ratings and reviews. The host makes each
+ * change as the patron would, within what that patron may see, and publishes
+ * the event for it with this plugin as its origin. Each kind belongs to one
+ * consent scope (`activity.wishlist`, `activity.follows`, `activity.progress`,
+ * `activity.ratings`, `activity.reviews`); a call whose scope the operator did
+ * not approve answers `forbidden`.
+ */
+export interface Activity {
+  /**
+   * Look up entries of one kind. Needs the kind's `:read` scope.
+   *
+   * @param params - Kind, filters and page.
+   * @returns {@link ActivityListReply}
+   */
+  list(params: ActivityQuery): Promise<ActivityListReply>;
+  /**
+   * Make one change for one patron. Needs the kind's `:write` scope. Safe to
+   * repeat: a value already there answers `unchanged` and publishes nothing.
+   *
+   * @param params - The patron and the change.
+   * @returns {@link ActivityChangeReply}
+   */
+  change(params: ActivityEdit): Promise<ActivityChangeReply>;
+}
+
+/**
+ * `PATRONS` binding: the library's patrons, and links between them and accounts
+ * elsewhere. A link is made only by the patron, who opens a one-time address,
+ * signs in and confirms, so nobody can claim to be someone else.
+ */
+export interface Patrons {
+  /**
+   * The library's active patrons by name. Needs `patrons:read`.
+   *
+   * @param params - Page.
+   * @returns {@link PatronListReply}
+   */
+  list(params: PatronListParams): Promise<PatronListReply>;
+  /**
+   * A one-time address that links an outside account to the patron who opens
+   * and confirms it. Needs `patrons:write`.
+   *
+   * @param params - The outside account.
+   * @returns {@link PatronLinkUrlReply}
+   */
+  linkUrl(params: PatronLinkParams): Promise<PatronLinkUrlReply>;
+  /**
+   * The patron this plugin's outside account is linked to, if any. Needs
+   * `patrons:write`, as it answers only for this plugin's own links.
+   *
+   * @param externalId - `PatronLinkParams.externalId` of the link.
+   * @returns {@link PatronLinkedReply}
+   */
+  linked(externalId: string): Promise<PatronLinkedReply>;
+  /**
+   * Remove this plugin's link of an outside account; removing one that does
+   * not exist is not an error. Needs `patrons:write`.
+   *
+   * @param externalId - `PatronLinkParams.externalId` of the link.
+   * @returns {@link EmptyReply}
+   */
+  unlink(externalId: string): Promise<EmptyReply>;
+}
+
+/**
+ * `LIBRARY` binding: looks up the books the library knows, how far their
+ * downloads are, who has them and what their stored audio sounds like, and asks
+ * for a download. Each part belongs to one consent scope (`library.books`,
+ * `library.downloads`, `library.holdings`, `library.fingerprints`); a call whose
+ * scope the operator did not approve answers `forbidden`.
+ */
+export interface Library {
+  /**
+   * Find books by words, or walk all of them. Needs `library.books:read`.
+   *
+   * @param params - Words, whose view, and page.
+   * @returns {@link BookPageReply}
+   */
+  search(params: BookSearch): Promise<BookPageReply>;
+  /**
+   * One book with its editions, series and people. Needs `library.books:read`.
+   *
+   * @param params - The book, and whose view.
+   * @returns {@link LibraryBookReply}
+   */
+  get(params: BookLookup): Promise<LibraryBookReply>;
+  /**
+   * The series, authors or narrators of the library's books, by name. Their
+   * ids are what `ActivityFollowRef` takes. Needs `library.books:read`.
+   *
+   * @param params - Kind, whose view, and page.
+   * @returns {@link NamePageReply}
+   */
+  names(params: NameQuery): Promise<NamePageReply>;
+  /**
+   * How far the downloads of editions are. Needs `library.downloads:read`.
+   *
+   * @param params - Filters and page.
+   * @returns {@link DownloadPageReply}
+   */
+  downloads(params: DownloadQuery): Promise<DownloadPageReply>;
+  /**
+   * Download a book an account of the library holds. Needs
+   * `library.downloads:write`. Safe to repeat: a book already downloaded or
+   * waiting answers `unchanged`.
+   *
+   * @param params - The book, and for whom.
+   * @returns {@link DownloadAskReply}
+   */
+  requestDownload(params: DownloadAsk): Promise<DownloadAskReply>;
+  /**
+   * Who has which editions. Needs `library.holdings:read`.
+   *
+   * @param params - Filters and page.
+   * @returns {@link HoldingPageReply}
+   */
+  holdings(params: HoldingQuery): Promise<HoldingPageReply>;
+  /**
+   * The audio fingerprints of the copies the library stores, copy by copy.
+   * Needs `library.fingerprints:read`.
+   *
+   * @param params - The page.
+   * @returns {@link FingerprintPageReply}
+   */
+  fingerprints(params: FingerprintQuery): Promise<FingerprintPageReply>;
+  /**
+   * One fingerprint's bytes, a stretch at a time. Needs
+   * `library.fingerprints:read`.
+   *
+   * @param params - Which one, and from where.
+   * @returns {@link FingerprintBytesReply}
+   */
+  fingerprint(params: FingerprintRead): Promise<FingerprintBytesReply>;
+}
+
+/**
+ * `DISCOVER` binding: books in the stores the library is connected to, and
+ * what the library recommends to a patron. Prices are never part of an answer,
+ * as a patron may not be allowed to see them.
+ */
+export interface Discover {
+  /**
+   * Search the stores. Needs `discover.search:read`.
+   *
+   * @param params - Words, whose view, and page.
+   * @returns {@link StoreBookPageReply}
+   */
+  search(params: StoreSearch): Promise<StoreBookPageReply>;
+  /**
+   * The shelves recommended to a patron, without their books. Needs
+   * `discover.shelves:read`.
+   *
+   * @param patronId - Whose shelves.
+   * @returns {@link ShelfListReply}
+   */
+  shelves(patronId: string): Promise<ShelfListReply>;
+  /**
+   * The books on one shelf. Needs `discover.shelves:read`.
+   *
+   * @param params - The shelf and the page.
+   * @returns {@link StoreBookPageReply}
+   */
+  shelf(params: ShelfQuery): Promise<StoreBookPageReply>;
+}
+
+/**
  * One declared event consumer: a `[[events.consumers]]` row the default
  * entrypoint's `event(batch)` handler accepts.
  */
@@ -2749,6 +2959,18 @@ export interface CatalogCapabilities {
    * declare it.
    */
   wantedTitles: boolean;
+  /**
+   * True when every title the store lists is free to download and needs no
+   * sign-in (public-domain recordings, a publisher's giveaways): the host
+   * calls `fetchTitle` for it with empty `credentials`. The host lets a
+   * patron add such a title to the library straight from its catalog record
+   * (`catalogDetail`, so `detailByProductId` must be true too), and keeps it
+   * under an account of its own making that holds no sign-in. Only valid with
+   * `portalAuthMode = none`; the store then counts as one that sells, so its
+   * titles are listed, priced (`priceCents = 0`) and shown on its feeds'
+   * shelves like any store's.
+   */
+  openTitles: boolean;
 }
 
 /** The scale a store rates titles on. */
@@ -3496,19 +3718,28 @@ export interface FetchOptions {
   /** Prefer xHE-AAC on the Widevine path when offered. */
   xheAac: boolean;
   /**
-   * Local Widevine `.wvd` path granted to the guest.
+   * Retired: hosts never send it and guests ignore it. A guest cannot read a
+   * path its jail does not hold; a plugin that takes a device file of the
+   * operator's declares a `secret` setting.
    * Omitted when absent (wire zero value).
    */
   widevineCdmPath?: string;
   /**
-   * Remote L3 CDM provider URL; empty means the classic default, `off`
-   * disables remote provisioning.
+   * The outside service that may hand out a Widevine device file for this
+   * account: `default` for the one the plugin knows, or the service's URL.
+   * Sent only once the account's owner allowed that service. Empty means they
+   * have not: send nothing to any service, and when the download needs a file
+   * fail with `forbidden` and `details.reason = "cdm_service_not_allowed"`;
+   * the host then asks the owner. `off` means the operator turned it off.
    * Omitted when absent (wire zero value).
    */
   widevineCdmProvider?: string;
   /** When true, download a cover image alongside audio. */
   downloadCover: boolean;
-  /** When true, download a companion PDF when the store exposes one. */
+  /**
+   * When true, hand back the title's companion PDF as a `companionPdf` file
+   * when the store has one.
+   */
   downloadPdf: boolean;
   /** Cover image size request (`500`, `1215`, or `native`). */
   coverSize: string;
@@ -4926,7 +5157,7 @@ export interface MetadataEditionGroup {
   /** The asked identifier this group answers, as the host sent it. */
   identifier: Identifier;
   /**
-   * Identifiers naming the work (an Open Library work id); empty when the
+   * Identifiers naming the work (an Open Library or catalog work id); empty when the
    * provider knows the identifier but not its work. At most
    * `maxMetadataGroupIdentifiers`.
    */
@@ -5178,6 +5409,16 @@ export interface MediaDownloadParams {
    * the host checks and re-encodes either kind regardless.
    */
   media: RemoteMedia;
+  /** First byte to fetch of each body, when `rangeLength` is not zero. */
+  rangeStart: number;
+  /**
+   * How many bytes to fetch of each body from `rangeStart` on; `0` (the
+   * default) fetches whole bodies. At most `maxBytes`. A fetcher sends a
+   * `Range` header and stores only a `206` for exactly these bytes, with
+   * `DownloadResult.completeLength`; it stores nothing when the server
+   * answers with the whole body. The host then does without the range.
+   */
+  rangeLength: number;
 }
 
 /**
@@ -5261,6 +5502,14 @@ export interface DownloadResult {
    * Omitted when absent (wire zero value).
    */
   status?: number;
+  /**
+   * Length of the complete body in bytes, from the `Content-Range` of a
+   * stored range (`MediaDownloadParams.rangeLength`); absent for a whole
+   * body. The host refuses a range of a body of another length than the one
+   * it is reading.
+   * Omitted when absent (wire zero value).
+   */
+  completeLength?: number;
 }
 
 /** Success payload of `MediaDownloader.downloadMedia`. */
@@ -5752,9 +6001,19 @@ export interface AiModel {
   maxTokens?: number;
   /**
    * BCP 47 tags of the languages the model is loaded for, at most
-   * `maxAiLanguages`; empty when it has no language packs.
+   * `maxAiLanguages`; empty when it has no language packs. For speech to
+   * text, the languages the model transcribes; empty when it does not say.
    */
   languages: string[];
+  /**
+   * Speech to text: longest audio one run takes, in milliseconds, at most
+   * the length `maxAiSpeechAudioBytes` holds. A caller cuts longer audio
+   * into pieces.
+   * Omitted when absent (wire zero value).
+   */
+  maxAudioMs?: number;
+  /** Speech to text: whether a reply carries `AiSpeechToTextOutput.words`. */
+  wordTimes: boolean;
 }
 
 /** Success payload of `AiModels.models`. */
@@ -5802,6 +6061,75 @@ export interface AiTextEmbeddingsOutput {
   fallbacks: number[];
 }
 
+/** Input of the `speechToText` task: one stretch of audio. */
+export interface AiSpeechToTextInput {
+  /**
+   * The audio: one channel of signed 16-bit little-endian samples at
+   * `aiSpeechSampleRateHz`. At least one sample, a whole number of
+   * samples, at most `maxAiSpeechAudioBytes` and no longer than the
+   * model's `AiModel.maxAudioMs`.
+   */
+  audio: Uint8Array;
+  /**
+   * BCP 47 tag of the language spoken, when the caller knows it. Empty
+   * lets the model decide. A model may ignore it.
+   * Omitted when absent (wire zero value).
+   */
+  language?: string;
+  /**
+   * Names and unusual words likely to be spoken (an author, a character),
+   * to help the model spell them. At most `maxAiSpeechHints`, each 1 to
+   * `maxAiSpeechHintBytes` bytes with no control character. A model may
+   * ignore them.
+   */
+  hints: string[];
+}
+
+/** One word of an `AiSpeechToTextOutput`, with when it was spoken. */
+export interface AiSpeechWord {
+  /**
+   * The word as written, with any punctuation attached to it: 1 to
+   * `maxAiSpeechWordBytes` bytes, no control character.
+   */
+  text: string;
+  /** When the word starts, in milliseconds from the start of the audio. */
+  startMs: number;
+  /**
+   * When the word ends, in milliseconds from the start of the audio; not
+   * before `startMs` and not after the end of the audio.
+   */
+  endMs: number;
+}
+
+/** Output of the `speechToText` task. */
+export interface AiSpeechToTextOutput {
+  /**
+   * What was said, as one line: at most `maxAiSpeechTextBytes` bytes, no
+   * control character. Empty when the audio holds no speech.
+   */
+  text: string;
+  /**
+   * The words of `text` in spoken order, at most `maxAiSpeechWords`, with
+   * start times that never go back. Empty when the model's
+   * `AiModel.wordTimes` is false.
+   */
+  words: AiSpeechWord[];
+  /**
+   * BCP 47 tag of the language the model wrote; empty when it does not
+   * say.
+   * Omitted when absent (wire zero value).
+   */
+  language?: string;
+  /** `AiModel.revision` of the model that wrote the text. */
+  revision: string;
+  /**
+   * How sure the model is of the text, 1 (a guess) to 100 (certain); absent
+   * when the model gives no figure.
+   * Omitted when absent (wire zero value).
+   */
+  confidence?: number;
+}
+
 /**
  * Input to one model run: one field per `AiTask`, and exactly one is set
  * (the others are null). A new task appends a field.
@@ -5809,6 +6137,8 @@ export interface AiTextEmbeddingsOutput {
 export interface AiInput {
   /** `textEmbeddings` task. */
   textEmbeddings: AiTextEmbeddingsInput;
+  /** `speechToText` task. */
+  speechToText: AiSpeechToTextInput;
 }
 
 /**
@@ -5818,6 +6148,8 @@ export interface AiInput {
 export interface AiOutput {
   /** `textEmbeddings` task. */
   textEmbeddings: AiTextEmbeddingsOutput;
+  /** `speechToText` task. */
+  speechToText: AiSpeechToTextOutput;
 }
 
 /** Params of `AiModels.run` and `AiRunner.run`. */
@@ -5852,6 +6184,516 @@ export interface AiRunOk {
  */
 export type AiRunReply =
   | { kind: "ok"; value: AiRunOk } // The model ran.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/**
+ * Names one book. Exactly one of `workId`, `editionId`, `productId`, `asin` and
+ * `isbn` is set; a title never names a book, as two books can share one.
+ */
+export interface BookRef {
+  /**
+   * The library's work id, as events carry it.
+   * Omitted when absent (wire zero value).
+   */
+  workId?: string;
+  /**
+   * The library's edition id, as events carry it.
+   * Omitted when absent (wire zero value).
+   */
+  editionId?: string;
+  /**
+   * A store's product id.
+   * Omitted when absent (wire zero value).
+   */
+  productId?: string;
+  /**
+   * With `productId`: plugin key of the store it belongs to
+   * (`platform:bookclerk/source-chirp`); absent means the calling plugin.
+   * Omitted when absent (wire zero value).
+   */
+  pluginKey?: string;
+  /**
+   * Audible ASIN of an edition.
+   * Omitted when absent (wire zero value).
+   */
+  asin?: string;
+  /**
+   * ISBN-10 or ISBN-13 of an edition. One that sits on several works names
+   * none of them.
+   * Omitted when absent (wire zero value).
+   */
+  isbn?: string;
+}
+
+/**
+ * Wishes for a book. The one change that may name a book the library does not
+ * know: by `asin`, `isbn` or `productId`, which the host then looks up in the
+ * stores.
+ */
+export interface WishAdd {
+  /** The book. */
+  book: BookRef;
+  /**
+   * Title to show until the stores answer, at most `maxWishTextBytes`; ignored
+   * for a book the library knows. Stores are asked by the book's ids only.
+   * Omitted when absent (wire zero value).
+   */
+  title?: string;
+  /**
+   * Authors to show until the stores answer, at most `maxWishTextBytes`;
+   * ignored for a book the library knows.
+   * Omitted when absent (wire zero value).
+   */
+  authors?: string;
+}
+
+/** One followed series or person. */
+export interface ActivityFollowRef {
+  /** What it is followed as. */
+  kind: ActivityFollowKind;
+  /** The library's series or person id, as events carry it. */
+  id: string;
+}
+
+/** Sets how far a patron is in an edition. */
+export interface PositionSet {
+  /**
+   * The book. An edition is the clearest name; for a work, the host takes the
+   * edition the patron last played, or else its first.
+   */
+  book: BookRef;
+  /** Milliseconds from the start of the library's copy. */
+  positionMs: number;
+  /**
+   * When the patron got there; 0 or a time in the future means now.
+   * Omitted when absent (wire zero value).
+   */
+  changedAtUnixMs?: number;
+}
+
+/** Marks a book finished, or not finished again. */
+export interface FinishedSet {
+  /** The book. */
+  book: BookRef;
+  /** Whether the patron finished it. */
+  finished: boolean;
+  /**
+   * When that changed; 0 or a time in the future means now.
+   * Omitted when absent (wire zero value).
+   */
+  changedAtUnixMs?: number;
+}
+
+/** Puts a book on a shelf, or takes it off. */
+export interface ReadingStatusSet {
+  /** The book. */
+  book: BookRef;
+  /**
+   * The shelf; `none` takes the book off every shelf, and `unknown` is
+   * refused. `read` also marks the book finished.
+   */
+  status: ReadingStatus;
+  /**
+   * The day the patron started, `YYYY-MM-DD`; absent keeps the one stored.
+   * Omitted when absent (wire zero value).
+   */
+  startedOn?: string;
+  /**
+   * The day the patron finished, `YYYY-MM-DD`; absent keeps the one stored.
+   * Omitted when absent (wire zero value).
+   */
+  finishedOn?: string;
+  /**
+   * When that changed; 0 or a time in the future means now.
+   * Omitted when absent (wire zero value).
+   */
+  changedAtUnixMs?: number;
+}
+
+/**
+ * Rates a book in stars: 0.5 to 5 in half steps. A rating left out is kept; at
+ * least one is set.
+ */
+export interface RatingSet {
+  /** The book. */
+  book: BookRef;
+  /**
+   * The book overall.
+   * Omitted when absent (wire zero value).
+   */
+  overall?: number;
+  /**
+   * The narration.
+   * Omitted when absent (wire zero value).
+   */
+  performance?: number;
+  /**
+   * The story.
+   * Omitted when absent (wire zero value).
+   */
+  story?: number;
+  /**
+   * When the patron rated it; 0 or a time in the future means now.
+   * Omitted when absent (wire zero value).
+   */
+  changedAtUnixMs?: number;
+}
+
+/**
+ * Writes a patron's review. It stays in the library: a plugin can never turn
+ * on "Also post on" for a store.
+ */
+export interface ReviewSet {
+  /** The book. */
+  book: BookRef;
+  /**
+   * Headline, plain text, at most `maxReviewTitleBytes`.
+   * Omitted when absent (wire zero value).
+   */
+  title?: string;
+  /** The review, plain text, at most `maxReviewTextBytes`. */
+  text: string;
+  /**
+   * When the patron wrote it; 0 or a time in the future means now.
+   * Omitted when absent (wire zero value).
+   */
+  changedAtUnixMs?: number;
+}
+
+/** Removes a patron's ratings or review of a book. */
+export interface ActivityRemove {
+  /** The book. */
+  book: BookRef;
+  /**
+   * When it was removed; 0 or a time in the future means now.
+   * Omitted when absent (wire zero value).
+   */
+  changedAtUnixMs?: number;
+}
+
+/** One change to what a patron does. */
+export type ActivityChange =
+  | { kind: "addWish"; value: WishAdd } // Wish for a book (`activity.wishlist:write`).
+  | { kind: "removeWish"; value: BookRef } // Stop wishing for a book (`activity.wishlist:write`).
+  | { kind: "addFollow"; value: ActivityFollowRef } // Follow a series, author or narrator (`activity.follows:write`).
+  | { kind: "removeFollow"; value: ActivityFollowRef } // Stop following one (`activity.follows:write`).
+  | { kind: "setPosition"; value: PositionSet } // Set how far the patron is (`activity.progress:write`).
+  | { kind: "setFinished"; value: FinishedSet } // Mark a book finished or not (`activity.progress:write`).
+  | { kind: "setReadingStatus"; value: ReadingStatusSet } // Put a book on a shelf (`activity.progress:write`).
+  | { kind: "setRating"; value: RatingSet } // Rate a book (`activity.ratings:write`).
+  | { kind: "removeRating"; value: ActivityRemove } // Remove the ratings of a book (`activity.ratings:write`).
+  | { kind: "setReview"; value: ReviewSet } // Write a review (`activity.reviews:write`).
+  | { kind: "removeReview"; value: ActivityRemove }; // Remove a review (`activity.reviews:write`).
+
+/** Params of `Activity.change`. */
+export interface ActivityEdit {
+  /**
+   * The patron to act for, as events and `Patrons` name them. A patron that is
+   * disabled or does not exist is refused.
+   */
+  patronId: string;
+  /** The change. */
+  change: ActivityChange;
+}
+
+/** Success payload of `Activity.change`. */
+export interface ActivityChanged {
+  /** What came of it. */
+  outcome: ActivityOutcome;
+}
+
+/**
+ * Result union of `Activity.change`. A book, series or person the library does
+ * not know, or the patron may not see, is `not_found`, as is an unknown
+ * patron; a disabled patron is `forbidden`.
+ */
+export type ActivityChangeReply =
+  | { kind: "ok"; value: ActivityChanged } // What came of the change.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Activity.list`. */
+export interface ActivityQuery {
+  /** The kind of entry. */
+  kind: ActivityKind;
+  /**
+   * Only this patron's entries. Needs the kind's `.identity` scope.
+   * Omitted when absent (wire zero value).
+   */
+  patronId?: string;
+  /**
+   * Only entries about this work (`ActivityPage` entries carry the id); not
+   * for follows.
+   * Omitted when absent (wire zero value).
+   */
+  workId?: string;
+  /**
+   * `ActivityPage.cursor` of the page before; absent starts over.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+  /**
+   * Most entries to return, at most `maxActivityPage`; 0 means that many.
+   * Omitted when absent (wire zero value).
+   */
+  limit?: number;
+}
+
+/** An open wish. */
+export interface WishEntry {
+  /**
+   * Who wishes; absent without `activity.wishlist.identity:read`, and for a
+   * wish of the library's own.
+   * Omitted when absent (wire zero value).
+   */
+  patronId?: string;
+  /** The library's work id. */
+  workId: string;
+  /**
+   * The edition wished for, when the wish names one.
+   * Omitted when absent (wire zero value).
+   */
+  editionId?: string;
+  /** The book's title. */
+  title: string;
+  /**
+   * Its authors, comma-separated.
+   * Omitted when absent (wire zero value).
+   */
+  authors?: string;
+  /**
+   * Its Audible ASIN.
+   * Omitted when absent (wire zero value).
+   */
+  asin?: string;
+  /**
+   * Its ISBN.
+   * Omitted when absent (wire zero value).
+   */
+  isbn?: string;
+  /** When the wish was made. */
+  createdAtUnixMs: number;
+}
+
+/** A follow. */
+export interface FollowEntry {
+  /**
+   * Who follows; absent without `activity.follows.identity:read`, and for a
+   * follow of the library's own.
+   * Omitted when absent (wire zero value).
+   */
+  patronId?: string;
+  /** What is followed. */
+  follow: ActivityFollowRef;
+  /** Its name. */
+  name: string;
+  /** When the follow was made. */
+  createdAtUnixMs: number;
+}
+
+/** How far a patron is in one edition. */
+export interface ProgressEntry {
+  /**
+   * Who; absent without `activity.progress.identity:read`.
+   * Omitted when absent (wire zero value).
+   */
+  patronId?: string;
+  /**
+   * The edition's work; absent only while the edition moves between works.
+   * Omitted when absent (wire zero value).
+   */
+  workId?: string;
+  /** The edition. */
+  editionId: string;
+  /** Milliseconds from the start of the library's copy. */
+  positionMs: number;
+  /**
+   * The copy's length in milliseconds, when known.
+   * Omitted when absent (wire zero value).
+   */
+  durationMs?: number;
+  /** Whether they reached its end. */
+  finished: boolean;
+  /** When it last changed. */
+  changedAtUnixMs: number;
+}
+
+/** The shelf a book is on for a patron. */
+export interface ReadingStatusEntry {
+  /**
+   * Who; absent without `activity.progress.identity:read`.
+   * Omitted when absent (wire zero value).
+   */
+  patronId?: string;
+  /** The book. */
+  workId: string;
+  /** The shelf; `none` when it is on none. */
+  status: ReadingStatus;
+  /** Whether they finished the book. */
+  finished: boolean;
+  /**
+   * The day they started, `YYYY-MM-DD`.
+   * Omitted when absent (wire zero value).
+   */
+  startedOn?: string;
+  /**
+   * The day they finished, `YYYY-MM-DD`.
+   * Omitted when absent (wire zero value).
+   */
+  finishedOn?: string;
+  /** When any of these last changed. */
+  changedAtUnixMs: number;
+}
+
+/** A patron's ratings of a book, in stars. */
+export interface RatingEntry {
+  /**
+   * Who; absent without `activity.ratings.identity:read`.
+   * Omitted when absent (wire zero value).
+   */
+  patronId?: string;
+  /** The book. */
+  workId: string;
+  /**
+   * The book overall.
+   * Omitted when absent (wire zero value).
+   */
+  overall?: number;
+  /**
+   * The narration.
+   * Omitted when absent (wire zero value).
+   */
+  performance?: number;
+  /**
+   * The story.
+   * Omitted when absent (wire zero value).
+   */
+  story?: number;
+  /** When they last changed. */
+  changedAtUnixMs: number;
+}
+
+/** That a patron reviewed a book. The words stay in the library. */
+export interface ReviewEntry {
+  /**
+   * Who; absent without `activity.reviews.identity:read`.
+   * Omitted when absent (wire zero value).
+   */
+  patronId?: string;
+  /** The book. */
+  workId: string;
+  /** When the review last changed. */
+  changedAtUnixMs: number;
+}
+
+/** One entry of an `ActivityPage`; its member matches the kind asked for. */
+export type ActivityEntry =
+  | { kind: "wish"; value: WishEntry } // `ActivityKind.wish`.
+  | { kind: "follow"; value: FollowEntry } // `ActivityKind.follow`.
+  | { kind: "progress"; value: ProgressEntry } // `ActivityKind.progress`.
+  | { kind: "readingStatus"; value: ReadingStatusEntry } // `ActivityKind.readingStatus`.
+  | { kind: "rating"; value: RatingEntry } // `ActivityKind.rating`.
+  | { kind: "review"; value: ReviewEntry }; // `ActivityKind.review`.
+
+/** Success payload of `Activity.list`. */
+export interface ActivityPage {
+  /** The entries, in a stable order that says nothing about who they belong to. */
+  entries: ActivityEntry[];
+  /**
+   * Pass it to read the next page; absent on the last one.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+}
+
+/** Result union of `Activity.list`. */
+export type ActivityListReply =
+  | { kind: "ok"; value: ActivityPage } // One page.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Patrons.list`. */
+export interface PatronListParams {
+  /**
+   * `PatronPage.cursor` of the page before; absent starts over.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+  /**
+   * Most patrons to return, at most `maxActivityPage`; 0 means that many.
+   * Omitted when absent (wire zero value).
+   */
+  limit?: number;
+}
+
+/** One patron of the library. */
+export interface PatronEntry {
+  /** Their id, as events and `Activity` name them. */
+  patronId: string;
+  /** The name the library shows for them. */
+  name: string;
+}
+
+/** Success payload of `Patrons.list`. */
+export interface PatronPage {
+  /** Active patrons, in id order. */
+  patrons: PatronEntry[];
+  /**
+   * Pass it to read the next page; absent on the last one.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+}
+
+/** Result union of `Patrons.list`. */
+export type PatronListReply =
+  | { kind: "ok"; value: PatronPage } // One page.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Patrons.linkUrl`. */
+export interface PatronLinkParams {
+  /**
+   * The outside account's own id, such as a Discord user id; at most
+   * `maxPatronExternalIdBytes`. The patron never sees it.
+   */
+  externalId: string;
+  /**
+   * How the patron knows that account, such as a user name; at most
+   * `maxPatronLinkLabelBytes`. Shown where they confirm.
+   */
+  label: string;
+}
+
+/** Success payload of `Patrons.linkUrl`. */
+export interface PatronLinkUrl {
+  /**
+   * The address to hand to the person, privately: whoever opens it first and
+   * signs in is linked. It works once.
+   */
+  url: string;
+  /** When it stops working. */
+  expiresAtUnixMs: number;
+}
+
+/**
+ * Result union of `Patrons.linkUrl`; `unavailable` while the library has no
+ * address patrons can open.
+ */
+export type PatronLinkUrlReply =
+  | { kind: "ok"; value: PatronLinkUrl } // The address.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Success payload of `Patrons.linked`. */
+export interface PatronLinked {
+  /**
+   * The linked patron; absent when the account is linked to nobody, or to a
+   * patron who is disabled.
+   * Omitted when absent (wire zero value).
+   */
+  patronId?: string;
+}
+
+/** Result union of `Patrons.linked`. */
+export type PatronLinkedReply =
+  | { kind: "ok"; value: PatronLinked } // The link, or none.
   | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /**
@@ -7005,6 +7847,605 @@ export type WritePersonalStateReply =
   | { kind: "ok"; value: WritePersonalStateResult } // Success: per-change outcomes.
   | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
+/** Params of `Library.search`. */
+export interface BookSearch {
+  /**
+   * Words of a title, author, narrator or series, at most
+   * `maxSearchTextBytes`; absent walks every book by title.
+   * Omitted when absent (wire zero value).
+   */
+  query?: string;
+  /**
+   * Only what this patron may see; a patron that is disabled or does not
+   * exist is refused. Absent means everything in the library.
+   * Omitted when absent (wire zero value).
+   */
+  forPatron?: string;
+  /**
+   * The page's cursor of the call before; absent starts over.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+  /**
+   * Most entries to return, at most `maxActivityPage`; 0 means that many.
+   * Omitted when absent (wire zero value).
+   */
+  limit?: number;
+}
+
+/** A book in a list. */
+export interface BookSummary {
+  /** The library's work id. */
+  workId: string;
+  /** Book or podcast. */
+  kind: WorkKind;
+  /** Its title. */
+  title: string;
+  /**
+   * Its authors, comma-separated.
+   * Omitted when absent (wire zero value).
+   */
+  authors?: string;
+  /**
+   * The first series it is in.
+   * Omitted when absent (wire zero value).
+   */
+  series?: string;
+  /**
+   * Its place in `series`, as the store writes it.
+   * Omitted when absent (wire zero value).
+   */
+  seriesPosition?: string;
+  /**
+   * Length of the longest edition held, in minutes.
+   * Omitted when absent (wire zero value).
+   */
+  lengthMinutes?: number;
+  /** When the library last got a copy of it. */
+  addedAtUnixMs: number;
+}
+
+/** Success payload of `Library.search`. */
+export interface BookPage {
+  /** The books: the best matches first, or by title without a query. */
+  books: BookSummary[];
+  /**
+   * Pass it to read the next page; absent on the last one.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+}
+
+/** Result union of `Library.search`. */
+export type BookPageReply =
+  | { kind: "ok"; value: BookPage } // One page.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Library.get`. */
+export interface BookLookup {
+  /** The book. */
+  book: BookRef;
+  /**
+   * Only what this patron may see; a patron that is disabled or does not
+   * exist is refused. Absent means everything in the library.
+   * Omitted when absent (wire zero value).
+   */
+  forPatron?: string;
+}
+
+/** One edition of a book. */
+export interface LibraryEdition {
+  /** The library's edition id, as events carry it. */
+  editionId: string;
+  /** Its title. */
+  title: string;
+  /** Audio, ebook or print. */
+  mediaKind: MediaKind;
+  /**
+   * Language as a BCP 47 tag.
+   * Omitted when absent (wire zero value).
+   */
+  language?: string;
+  /**
+   * Length in minutes.
+   * Omitted when absent (wire zero value).
+   */
+  durationMinutes?: number;
+  /**
+   * When it was published, as the store writes it.
+   * Omitted when absent (wire zero value).
+   */
+  publishedAt?: string;
+  /**
+   * Its Audible ASIN.
+   * Omitted when absent (wire zero value).
+   */
+  asin?: string;
+  /**
+   * Its ISBN.
+   * Omitted when absent (wire zero value).
+   */
+  isbn?: string;
+}
+
+/** A series, author or narrator. */
+export interface LibraryName {
+  /** What it is. */
+  kind: ActivityFollowKind;
+  /** The library's id for it, as `ActivityFollowRef` takes it. */
+  id: string;
+  /** Its name. */
+  name: string;
+}
+
+/** Success payload of `Library.get`. */
+export interface LibraryBook {
+  /** The library's work id. */
+  workId: string;
+  /** Book or podcast. */
+  kind: WorkKind;
+  /** Its title. */
+  title: string;
+  /**
+   * What it is about, plain text.
+   * Omitted when absent (wire zero value).
+   */
+  description?: string;
+  /**
+   * Its place in the first series of `names`, as the store writes it.
+   * Omitted when absent (wire zero value).
+   */
+  seriesPosition?: string;
+  /** Its genres, as the library names them. */
+  genres: string[];
+  /** Its series, authors and narrators. */
+  names: LibraryName[];
+  /** Its editions the library knows. */
+  editions: LibraryEdition[];
+  /**
+   * Whether an account, a branch or a patron here has it. The library also
+   * knows books it does not have, such as one a patron wishes for.
+   */
+  held: boolean;
+}
+
+/**
+ * Result union of `Library.get`. A book the library does not know, or the
+ * patron may not see, is `not_found`.
+ */
+export type LibraryBookReply =
+  | { kind: "ok"; value: LibraryBook } // The book.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Library.names`. */
+export interface NameQuery {
+  /** Series, authors or narrators. */
+  kind: ActivityFollowKind;
+  /**
+   * Only what this patron may see; a patron that is disabled or does not
+   * exist is refused. Absent means everything in the library.
+   * Omitted when absent (wire zero value).
+   */
+  forPatron?: string;
+  /**
+   * The page's cursor of the call before; absent starts over.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+  /**
+   * Most entries to return, at most `maxActivityPage`; 0 means that many.
+   * Omitted when absent (wire zero value).
+   */
+  limit?: number;
+}
+
+/** Success payload of `Library.names`. */
+export interface NamePage {
+  /** The entries, by name. */
+  names: LibraryName[];
+  /**
+   * Pass it to read the next page; absent on the last one.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+}
+
+/** Result union of `Library.names`. */
+export type NamePageReply =
+  | { kind: "ok"; value: NamePage } // One page.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Library.downloads`. */
+export interface DownloadQuery {
+  /** Which states. */
+  state: DownloadFilter;
+  /**
+   * Only the editions of this book.
+   * Omitted when absent (wire zero value).
+   */
+  workId?: string;
+  /**
+   * The page's cursor of the call before; absent starts over.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+  /**
+   * Most entries to return, at most `maxActivityPage`; 0 means that many.
+   * Omitted when absent (wire zero value).
+   */
+  limit?: number;
+}
+
+/** The download of one edition. */
+export interface DownloadEntry {
+  /**
+   * The book; absent only while the edition moves between works.
+   * Omitted when absent (wire zero value).
+   */
+  workId?: string;
+  /** The edition. */
+  editionId: string;
+  /** The edition's title. */
+  title: string;
+  /** How far it is. */
+  state: DownloadState;
+  /** When that last changed. */
+  changedAtUnixMs: number;
+}
+
+/** Success payload of `Library.downloads`. */
+export interface DownloadPage {
+  /** The downloads, by edition id. */
+  downloads: DownloadEntry[];
+  /**
+   * Pass it to read the next page; absent on the last one.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+}
+
+/** Result union of `Library.downloads`. */
+export type DownloadPageReply =
+  | { kind: "ok"; value: DownloadPage } // One page.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Library.requestDownload`. */
+export interface DownloadAsk {
+  /** The book. For a work, the host takes an edition an account holds. */
+  book: BookRef;
+  /**
+   * The patron who asks: only a book they may see, and only while their
+   * controls let them ask for books. Absent asks for the library itself.
+   * Omitted when absent (wire zero value).
+   */
+  forPatron?: string;
+}
+
+/** Success payload of `Library.requestDownload`. */
+export interface DownloadAsked {
+  /** What came of it. */
+  outcome: DownloadAskOutcome;
+}
+
+/**
+ * Result union of `Library.requestDownload`. A book the library does not know,
+ * or the patron may not see, is `not_found`; one no account can download with
+ * is `forbidden`.
+ */
+export type DownloadAskReply =
+  | { kind: "ok"; value: DownloadAsked } // What came of it.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Library.holdings`. */
+export interface HoldingQuery {
+  /**
+   * Only holdings of this book.
+   * Omitted when absent (wire zero value).
+   */
+  workId?: string;
+  /**
+   * Only what this patron has. Needs `library.holdings.identity:read`.
+   * Omitted when absent (wire zero value).
+   */
+  patronId?: string;
+  /**
+   * The page's cursor of the call before; absent starts over.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+  /**
+   * Most entries to return, at most `maxActivityPage`; 0 means that many.
+   * Omitted when absent (wire zero value).
+   */
+  limit?: number;
+}
+
+/** That someone has an edition. */
+export interface HoldingEntry {
+  /**
+   * The patron who has it, or whose store account does; absent without
+   * `library.holdings.identity:read`, and for a copy of the library's own.
+   * Omitted when absent (wire zero value).
+   */
+  patronId?: string;
+  /**
+   * The book; absent only while the edition moves between works.
+   * Omitted when absent (wire zero value).
+   */
+  workId?: string;
+  /** The edition. */
+  editionId: string;
+  /** Plugin key of the store it comes from. */
+  pluginKey: string;
+  /**
+   * Whether the store still lets the account download it; false for a copy
+   * without a store account, such as an upload.
+   */
+  downloadable: boolean;
+  /** When the library learned of it. */
+  addedAtUnixMs: number;
+}
+
+/** Success payload of `Library.holdings`. */
+export interface HoldingPage {
+  /** The holdings, in an order that says nothing about who they belong to. */
+  holdings: HoldingEntry[];
+  /**
+   * Pass it to read the next page; absent on the last one.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+}
+
+/** Result union of `Library.holdings`. */
+export type HoldingPageReply =
+  | { kind: "ok"; value: HoldingPage } // One page.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Library.fingerprints`. */
+export interface FingerprintQuery {
+  /**
+   * The page's cursor of the call before; absent starts over.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+  /**
+   * Most copies to return, at most `maxActivityPage`; 0 means that many. A
+   * page can hold fewer while more follow.
+   * Omitted when absent (wire zero value).
+   */
+  limit?: number;
+}
+
+/**
+ * The fingerprint of one audio file: what it sounds like, not its bytes. Two
+ * files of the same recording have nearly the same one.
+ */
+export interface AudioFingerprint {
+  /**
+   * How it was made (`chromaprint-1`); fingerprints of different algorithms
+   * cannot be compared.
+   */
+  algorithm: string;
+  /** Lowercase hex SHA-256 of its bytes, which names it. */
+  digest: string;
+  /** Number of 32-bit hashes in it. */
+  hashes: number;
+  /** Length of the audio it covers. */
+  durationMs: number;
+}
+
+/**
+ * One stored copy of an edition's audio, every file of which has a
+ * fingerprint.
+ */
+export interface FingerprintedCopy {
+  /**
+   * The book; absent only while the edition moves between works.
+   * Omitted when absent (wire zero value).
+   */
+  workId?: string;
+  /** The edition. */
+  editionId: string;
+  /** The edition's own identifiers, without those of its work. */
+  identifiers: Identifier[];
+  /**
+   * The store the copy was downloaded from, as its plugin's plain id
+   * (`libro`); absent for an upload or when the library does not know.
+   * Omitted when absent (wire zero value).
+   */
+  store?: string;
+  /** Its audio files in playing order, at most `maxFingerprintFiles`. */
+  files: AudioFingerprint[];
+}
+
+/** Success payload of `Library.fingerprints`. */
+export interface FingerprintPage {
+  /**
+   * The copies, by edition id. Copies of one edition with the same
+   * fingerprints are listed once.
+   */
+  copies: FingerprintedCopy[];
+  /**
+   * Pass it to read the next page; absent on the last one.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+}
+
+/** Result union of `Library.fingerprints`. */
+export type FingerprintPageReply =
+  | { kind: "ok"; value: FingerprintPage } // One page.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Library.fingerprint`. */
+export interface FingerprintRead {
+  /** `AudioFingerprint.digest`. */
+  digest: string;
+  /** First byte to answer; one past the end answers none. */
+  offset: number;
+}
+
+/** Success payload of `Library.fingerprint`. */
+export interface FingerprintBytes {
+  /**
+   * At most `maxFingerprintReadBytes` of the fingerprint: a byte with the
+   * algorithm's number, then every hash in time order, big-endian. All of
+   * them hash to its digest.
+   */
+  bytes: Uint8Array;
+  /** How long the whole fingerprint is. */
+  size: number;
+}
+
+/**
+ * Result union of `Library.fingerprint`. One the library no longer stores is
+ * `not_found`.
+ */
+export type FingerprintBytesReply =
+  | { kind: "ok"; value: FingerprintBytes } // The bytes asked for.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Discover.search`. */
+export interface StoreSearch {
+  /** What to look for, 2 bytes to `maxSearchTextBytes`. */
+  query: string;
+  /**
+   * Only what this patron may see; a patron that is disabled or does not
+   * exist is refused. Absent means everything the stores answer.
+   * Omitted when absent (wire zero value).
+   */
+  forPatron?: string;
+  /**
+   * The page's cursor of the call before; absent starts over.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+  /**
+   * Most entries to return, at most `maxStoreBookPage`; 0 means that many.
+   * Omitted when absent (wire zero value).
+   */
+  limit?: number;
+}
+
+/** A store's listing of a book, named as `BookRef` names one. */
+export interface StoreListing {
+  /** Plugin key of the store. */
+  pluginKey: string;
+  /** The store's id of the book. */
+  productId: string;
+}
+
+/** A book in the stores. */
+export interface StoreBook {
+  /**
+   * The library's work id, when the library knows the book and the plugin
+   * has the scope `library.books:read`.
+   * Omitted when absent (wire zero value).
+   */
+  workId?: string;
+  /** Its title. */
+  title: string;
+  /**
+   * Its authors, comma-separated.
+   * Omitted when absent (wire zero value).
+   */
+  authors?: string;
+  /**
+   * Its narrators, comma-separated.
+   * Omitted when absent (wire zero value).
+   */
+  narrators?: string;
+  /**
+   * The first series it is in.
+   * Omitted when absent (wire zero value).
+   */
+  series?: string;
+  /**
+   * Its place in `series`, as the store writes it.
+   * Omitted when absent (wire zero value).
+   */
+  seriesPosition?: string;
+  /**
+   * Its Audible ASIN.
+   * Omitted when absent (wire zero value).
+   */
+  asin?: string;
+  /**
+   * Its ISBN.
+   * Omitted when absent (wire zero value).
+   */
+  isbn?: string;
+  /**
+   * Length in minutes.
+   * Omitted when absent (wire zero value).
+   */
+  lengthMinutes?: number;
+  /** The stores that list it. */
+  listings: StoreListing[];
+}
+
+/** Success payload of `Discover.search` and `Discover.shelf`. */
+export interface StoreBookPage {
+  /** The books, the best first. */
+  books: StoreBook[];
+  /**
+   * Pass it to read the next page; absent on the last one.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+}
+
+/**
+ * Result union of `Discover.search` and `Discover.shelf`. A shelf the patron
+ * does not have is `not_found`.
+ */
+export type StoreBookPageReply =
+  | { kind: "ok"; value: StoreBookPage } // One page.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** One shelf recommended to a patron. */
+export interface ShelfInfo {
+  /** Its id, as `ShelfQuery.shelfId` takes it. */
+  shelfId: string;
+  /** Its heading. */
+  title: string;
+  /** How many books are on it. */
+  books: number;
+}
+
+/** Success payload of `Discover.shelves`. */
+export interface ShelfList {
+  /**
+   * The shelves, in the order the patron sees them; empty while the library
+   * has not worked them out yet.
+   */
+  shelves: ShelfInfo[];
+}
+
+/** Result union of `Discover.shelves`. */
+export type ShelfListReply =
+  | { kind: "ok"; value: ShelfList } // The shelves.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Discover.shelf`. */
+export interface ShelfQuery {
+  /** Whose shelf. A patron that is disabled or does not exist is refused. */
+  patronId: string;
+  /** `ShelfInfo.shelfId` of the shelf. */
+  shelfId: string;
+  /**
+   * The page's cursor of the call before; absent starts over.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+  /**
+   * Most entries to return, at most `maxStoreBookPage`; 0 means that many.
+   * Omitted when absent (wire zero value).
+   */
+  limit?: number;
+}
+
 /**
  * One file of a fetched title, streamed to the host. The host drains the
  * files one at a time in list order, each to `done`, so a guest holds at
@@ -7078,14 +8519,15 @@ export interface PlainFetch {
   mediaKind: MediaKind;
   /**
    * The title's files, streamed: the edition's ordered `part`s or one
-   * `whole` file, plus an optional `cover`, at most `maxFetchedFiles`.
+   * `whole` file, plus an optional `cover` and the other single files of
+   * `FetchedFileRole`, at most `maxFetchedFiles`.
    */
   files: FetchedStream[];
   /** Chapter markers; empty when unknown. */
   chapters: ChapterMarker[];
   /**
-   * Companion PDF download URL when the store exposes one; the host
-   * downloads it itself.
+   * Retired: hosts ignore it and never fetch an address a guest names. Hand
+   * the PDF back as a `companionPdf` file.
    * Omitted when absent (wire zero value).
    */
   pdfUrl?: string;

@@ -89,6 +89,7 @@ PUBLISH_CRATES_ARGS = (
 CONFINEMENT_PACKAGES = (
     "bookclerk-sandbox",
     "bookclerk-media",
+    "bookclerk-codecs",
     "bookclerk-media-worker",
     "bookclerk-jail",
 )
@@ -145,7 +146,10 @@ CUSTOM_HARNESS_TESTS: tuple[tuple[str, str], ...] = (("bookclerk-plugin-catalog"
 # `workerd_notifier_routes` the webhook notifier and a stalling fixture,
 # `workerd_otlp_destination` the otlp plugin against a loopback receiver,
 # `workerd_tail_consumer` a fixture tail consumer, and
-# `workerd_listening_history` a fixture remote library.
+# `workerd_listening_history` a fixture remote library,
+# `workerd_storefront_settings` the GraphicAudio plugin against loopback
+# stores, `workerd_durable_state` a fixture with a KV namespace and a
+# database, and `workerd_python_storefront` a fixture Python storefront.
 E2E_STAGED_TARGETS = (
     "--lib",
     "--test",
@@ -166,6 +170,12 @@ E2E_STAGED_TARGETS = (
     "workerd_tail_consumer",
     "--test",
     "workerd_listening_history",
+    "--test",
+    "workerd_storefront_settings",
+    "--test",
+    "workerd_durable_state",
+    "--test",
+    "workerd_python_storefront",
 )
 NATIVE_GATEWAY_TESTS = (
     "native_gateway",
@@ -175,7 +185,7 @@ NATIVE_GATEWAY_TESTS = (
 )
 POSTGRES_STEPS: dict[str, tuple[str, list[str]]] = {
     "library_queue": (
-        "Postgres job-queue tests",
+        "Postgres job-queue and guest SQL gate tests",
         [
             "cargo",
             "test",
@@ -186,6 +196,8 @@ POSTGRES_STEPS: dict[str, tuple[str, list[str]]] = {
             "store",
             "--test",
             "schema",
+            "--test",
+            "fuzz_corpus",
             "postgres_",
             "--",
             "--ignored",
@@ -273,6 +285,10 @@ POSTGRES_STEPS: dict[str, tuple[str, list[str]]] = {
             "--ignored",
             "--nocapture",
         ],
+    ),
+    "cli_export": (
+        "Postgres library export (`bookclerk export postgres`)",
+        ["cargo", "test", "-p", "bookclerk-cli", "--bin", "bookclerk", "postgres_", "--", "--ignored", "--nocapture"],
     ),
     "rpc_like": (
         "Postgres production RPC proxy boundary (LIKE, identity inserts, overlapping calls)",
@@ -958,11 +974,13 @@ def workerd_guest_dirs(workspace: Path) -> list[Path]:
 # source was deleted does not survive the rebuild unnoticed.
 _CLEAR_MODULES = "import shutil; shutil.rmtree('modules', ignore_errors=True)"
 
-# Fails when the rebuilt `modules/` differs from the committed one in any way:
-# a changed or deleted tracked file, or a new untracked one.
+# Fails when the rebuilt `modules/`, or the list of npm packages bundled into
+# it, differs from the committed one in any way: a changed or deleted tracked
+# file, or a new untracked one.
 _MODULES_DRIFT = (
     "import subprocess, sys; "
-    "out = subprocess.run(['git', 'status', '--porcelain', '--untracked-files=all', '--', 'modules'], "
+    "out = subprocess.run(['git', 'status', '--porcelain', '--untracked-files=all', '--', 'modules', "
+    "'third-party-licenses.json'], "
     "capture_output=True, text=True, check=True).stdout; "
     "print(out, end=''); sys.exit(1 if out else 0)"
 )
@@ -1537,6 +1555,16 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
             *_worker_bundle("link", "tools/link", link),
             *_worker_startup("link"),
         ]
+    if check == "discord_test":
+        discord = str(ctx.workspace / "tools" / "discord")
+        return [
+            Command("npm ci (tools/discord)", ["npm", "ci"], cwd=discord),
+            Command("tsc (tools/discord)", ["npm", "run", "typecheck"], cwd=discord),
+            Command("oxlint (tools/discord)", ["npm", "run", "lint"], cwd=discord),
+            _worker_test("discord", "tools/discord", discord),
+            *_worker_bundle("discord", "tools/discord", discord),
+            *_worker_startup("discord"),
+        ]
     if check == "lint":
         # Repository-wide: Prettier formatting and markdownlint, both run from
         # the root so their root configuration and ignore files apply.
@@ -1560,10 +1588,11 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
         # Storybook's static build, then every story checked with axe-core
         # inside the pinned Playwright image. The first run always records a
         # full set into the artifact (what the baselines bot proposes); with
-        # approved baselines fetched (`CI_VISUAL_BASELINES`), a second run
-        # compares against them and fails on any difference beyond
-        # Playwright's per-pixel threshold; the bot reads its report and
-        # failures (docs/contributing/ui/visual-testing.md).
+        # approved baselines fetched (`CI_VISUAL_BASELINES`), every recorded
+        # screenshot is then compared with them (ui/visual/compare.check.ts,
+        # which opens no page again) and any difference beyond Playwright's
+        # per-pixel threshold fails; the bot reads its report and failures
+        # (docs/contributing/ui/visual-testing.md).
         #
         # The same run covers the website and the diagnostics collector
         # (ui/visual/workers.spec.ts): the Playwright config starts their
@@ -1611,9 +1640,13 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
             cmds.append(
                 Command(
                     "compare with baselines (ui)",
-                    ["npm", "run", "test:visual"],
+                    ["npm", "run", "compare:visual"],
                     cwd=ui,
-                    env={"VISUAL_OUTPUT_DIR": str(out / "compare"), "VISUAL_BASELINES_DIR": baselines},
+                    env={
+                        "VISUAL_OUTPUT_DIR": str(out / "compare"),
+                        "VISUAL_RECORDED_DIR": str(out / "baselines"),
+                        "VISUAL_BASELINES_DIR": baselines,
+                    },
                 )
             )
         return cmds

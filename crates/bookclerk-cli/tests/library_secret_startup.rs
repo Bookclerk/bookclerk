@@ -145,6 +145,30 @@ fn enrolled_database_rejects_missing_and_wrong_keys_and_accepts_the_library_key(
     assert_eq!(secret_rows(files), secrets);
 }
 
+#[test]
+fn rotating_replaces_an_operator_token_that_cannot_be_read() {
+    let files_dir = tempfile::tempdir().unwrap();
+    let files = files_dir.path();
+    write_config(files);
+    stage_sqlite_plugin(files);
+    let approved = run_bookclerk(files, &["plugins", "approve", "sqlite", "--yes"], &[]);
+    assert!(approved.status.success(), "{}", stderr(&approved));
+    let minted = run_bookclerk(files, &["daemon", "token", "rotate"], &[]);
+    assert!(minted.status.success(), "{}", stderr(&minted));
+
+    rusqlite::Connection::open(files.join("library.db"))
+        .unwrap()
+        .execute("UPDATE encrypted_secrets SET format = 'sealed-v1'", [])
+        .unwrap();
+    let shown = run_bookclerk(files, &["daemon", "token"], &[]);
+    assert!(!shown.status.success(), "an unreadable token isn't shown");
+
+    let rotated = run_bookclerk(files, &["daemon", "token", "rotate"], &[]);
+    assert!(rotated.status.success(), "{}", stderr(&rotated));
+    let shown = run_bookclerk(files, &["daemon", "token"], &[]);
+    assert!(shown.status.success(), "{}", stderr(&shown));
+}
+
 const EVENTS_SECRET_SENTINEL: &str = "bc-show-sentinel-7f3c";
 
 fn credential_url() -> String {

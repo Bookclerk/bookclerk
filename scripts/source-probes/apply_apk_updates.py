@@ -28,6 +28,9 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from extract_apk_api import SPECS  # noqa: E402
 
+# The Libro.fm probe's folder, which extract_apk_api puts on the path.
+from constants import UnsafeConstant, check_constant  # noqa: E402
+
 CONTRACT_PY = ROOT / "scripts" / "source-probes" / "check_client_constants.py"
 
 
@@ -91,12 +94,14 @@ def main(argv: list[str] | None = None) -> int:
     contract_text = CONTRACT_PY.read_text(encoding="utf-8")
     changed: list[str] = []
     for name, value in sorted(suggested.items()):
-        if '"' in value or "\\" in value or "\n" in value:
-            print(f"error: refusing to write {name} with quote/backslash/newline: {value!r}", file=sys.stderr)
-            return 2
-        client_text, old = rewrite_const(client_text, name, value)
+        client_text, old = rewrite_const(client_text, name, str(value))
         if old is None:
             print(f"error: const {name} not found in {spec.client_file}", file=sys.stderr)
+            return 2
+        try:
+            check_constant(old, value)
+        except UnsafeConstant as err:
+            print(f"error: refusing to write {name}: {err}: {value!r}", file=sys.stderr)
             return 2
         if module_text is not None:
             module_text, module_old = rewrite_const(module_text, name, value)

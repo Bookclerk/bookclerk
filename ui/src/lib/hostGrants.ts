@@ -4,7 +4,7 @@
  * `[capabilities.host_env]` and `[capabilities.host_files]`.
  *
  * A `host_env` name `N` is never read from `N` itself: the host reads only
- * `BOOKCLERK_PLUGIN_<ID>_N`, which the operator sets for that plugin. A
+ * `BOOKCLERK_PLUGIN_<ID>__N`, which the operator sets for that plugin. A
  * `host_file` path (`~/…`, a named folder such as `xdg-config/…`, or an
  * absolute path) is read by the host, never inside a protected system
  * folder, and handed to the plugin read-only.
@@ -22,6 +22,15 @@ export const BUCKET_TOKEN_PREFIX = "bucket:";
 /** Grant token prefix for one `[[metrics.datasets]]` binding. */
 export const METRICS_TOKEN_PREFIX = "metrics:";
 
+/** Grant token prefix for one `[[kv_namespaces]]` binding. */
+export const KV_TOKEN_PREFIX = "kv:";
+
+/** Grant token prefix for one `[[webhooks]]` row. */
+export const WEBHOOK_TOKEN_PREFIX = "webhook:";
+
+/** Grant token prefix for one `[[notifications.types]]` row. */
+export const NOTIFY_TOKEN_PREFIX = "notify:";
+
 /** Grant token prefix for one `[[webhooks]]` row the plugin answers itself. */
 export const WEBHOOK_RESPOND_TOKEN_PREFIX = "webhook_respond:";
 
@@ -38,10 +47,10 @@ export interface BindingLabel {
  *
  * @param pluginId - The manifest `id`, as the grant carries it.
  * @param name - A `[capabilities.host_env]` name.
- * @returns `BOOKCLERK_PLUGIN_<ID>_<NAME>` with the id upper-cased.
+ * @returns `BOOKCLERK_PLUGIN_<ID>__<NAME>` with the id upper-cased.
  */
 export function hostEnvVariable(pluginId: string, name: string): string {
-  return `BOOKCLERK_PLUGIN_${pluginId.toUpperCase()}_${name}`;
+  return `BOOKCLERK_PLUGIN_${pluginId.toUpperCase()}__${name}`;
 }
 
 /**
@@ -61,7 +70,7 @@ export function bindingLabel(
     const name = token.slice(HOST_ENV_TOKEN_PREFIX.length);
     return {
       label: `Read the value you set for ${name}`,
-      detail: pluginId ? hostEnvVariable(pluginId, name) : `BOOKCLERK_PLUGIN_<ID>_${name}`,
+      detail: pluginId ? hostEnvVariable(pluginId, name) : `BOOKCLERK_PLUGIN_<ID>__${name}`,
     };
   }
   if (token.startsWith(HOST_FILE_TOKEN_PREFIX)) {
@@ -85,6 +94,24 @@ export function bindingLabel(
     return {
       label: "Read and write files in a folder of a storage destination",
       detail: token.slice(BUCKET_TOKEN_PREFIX.length),
+    };
+  }
+  if (token.startsWith(KV_TOKEN_PREFIX)) {
+    return {
+      label: "Keep its own data in the library",
+      detail: token.slice(KV_TOKEN_PREFIX.length),
+    };
+  }
+  if (token.startsWith(WEBHOOK_TOKEN_PREFIX)) {
+    return {
+      label: "Receive requests that outside services send to this public address",
+      detail: token.slice(WEBHOOK_TOKEN_PREFIX.length),
+    };
+  }
+  if (token.startsWith(NOTIFY_TOKEN_PREFIX)) {
+    return {
+      label: "Send people of the library this type of notification",
+      detail: token.slice(NOTIFY_TOKEN_PREFIX.length),
     };
   }
   if (token.startsWith(WEBHOOK_RESPOND_TOKEN_PREFIX)) {

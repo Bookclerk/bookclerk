@@ -32,10 +32,11 @@ use crate::entities::{
 };
 use crate::error::{LibraryError, Result};
 use crate::models::{
-    user_prefs_key, AccountRecord, AcquireStatus, AcquireStatusCounts, GlobalQueueEntry,
-    LibraryLayout, ListeningProgressRecord, OidcClientRecord, PortalIdentity, QueueWisher,
-    RequestStatus, StoredPasskey, TasteChart, TitleRequestRecord, TitleRequestSourceRecord,
-    UserPreferences, UserPreferencesEdit, UserRecord, UserRole, UserStatus,
+    user_prefs_key, AccountRecord, AcquireStatus, AcquireStatusCounts, DiscoverLayout,
+    GlobalQueueEntry, LibraryLayout, ListeningProgressRecord, OidcClientRecord, PortalIdentity,
+    QueueWisher, RequestStatus, StoreSearchLayout, StoredPasskey, TasteChart, TitleRequestRecord,
+    TitleRequestSourceRecord, UserPreferences, UserPreferencesEdit, UserRecord, UserRole,
+    UserStatus,
 };
 use crate::store_support::{batch, Bump, LiveTopic};
 use crate::wishlist_merge::apply_merged_sources;
@@ -801,6 +802,57 @@ impl LibraryStore {
         Ok(())
     }
 
+    /// Sets whether scheduled scans include an account that is still
+    /// connected, as the person it belongs to asked.
+    ///
+    /// One batch checks the link, writes the switch and tells open Accounts
+    /// pages, so an account unlinked meanwhile is left alone.
+    ///
+    /// # Arguments
+    ///
+    /// * `identity_id` - The portal identity the account must be linked to.
+    ///
+    /// # Returns
+    ///
+    /// False, with nothing changed, when the account is revoked, gone or not
+    /// linked to the identity: its scanning stays off until it is connected
+    /// again.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the write fails.
+    pub async fn set_connected_scan_enabled(
+        &self,
+        identity_id: i64,
+        plugin_key: &str,
+        account_id: &str,
+        scan_enabled: bool,
+    ) -> Result<bool> {
+        let linked = sea_orm::sea_query::Query::select()
+            .column(account_links::Column::AccountId)
+            .from(account_links::Entity)
+            .and_where(account_links::Column::IdentityId.eq(identity_id))
+            .and_where(account_links::Column::PluginKey.eq(plugin_key))
+            .to_owned();
+        let update = accounts::Entity::update_many()
+            .col_expr(
+                accounts::Column::ScanEnabled,
+                sea_orm::sea_query::Expr::value(i64::from(scan_enabled)),
+            )
+            .col_expr(
+                accounts::Column::UpdatedAt,
+                sea_orm::sea_query::Expr::value(now_str()),
+            )
+            .filter(accounts::Column::PluginKey.eq(plugin_key))
+            .filter(accounts::Column::AccountId.eq(account_id))
+            .filter(accounts::Column::AccountId.in_subquery(linked))
+            .filter(accounts::Column::ConnectionStatus.ne("revoked"));
+        let changed = self
+            .exec_bumped(update, LiveTopic::Accounts, Bump::Always)
+            .await?;
+        Ok(changed > 0)
+    }
+
     /// Mark bookstore credentials active again (after reconnect).
     ///
     /// # Errors
@@ -832,7 +884,8 @@ impl LibraryStore {
     }
 
     /// Mark bookstore credentials revoked, remove the account's holdings
-    /// (with `holding_removed` for each) and forget its sync token, without
+    /// (with `holding_removed` for each), forget its sync token and its
+    /// owner's answer about the Widevine device service, without
     /// deleting the account, its flat library rows or acquired files.
     ///
     /// The account no longer reaches the store, so the library no longer
@@ -855,6 +908,7 @@ impl LibraryStore {
         am.connection_status = Set(String::from("revoked"));
         am.updated_at = Set(now_str());
         am.update(&self.db).await.map_err(LibraryError::Orm)?;
+        self.forget_cdm_consent(plugin_key, account_id).await?;
         self.bump_live_topic(LiveTopic::Accounts).await?;
         self.remove_account_holdings(plugin_key, account_id, HoldingSelection::All)
             .await?;
@@ -1412,13 +1466,13 @@ impl LibraryStore {
                 .map_err(LibraryError::Orm)?;
         }
 
-        oidc_refresh_tokens::Entity::delete_many()
-            .filter(oidc_refresh_tokens::Column::UserId.eq(id))
+        oidc_auth_codes::Entity::delete_many()
+            .filter(oidc_auth_codes::Column::UserId.eq(id))
             .exec(txn)
             .await
             .map_err(LibraryError::Orm)?;
-        oidc_auth_codes::Entity::delete_many()
-            .filter(oidc_auth_codes::Column::UserId.eq(id))
+        oidc_refresh_tokens::Entity::delete_many()
+            .filter(oidc_refresh_tokens::Column::UserId.eq(id))
             .exec(txn)
             .await
             .map_err(LibraryError::Orm)?;
@@ -1455,6 +1509,11 @@ impl LibraryStore {
             .map_err(LibraryError::Orm)?;
         crate::entities::user_work_tags::Entity::delete_many()
             .filter(crate::entities::user_work_tags::Column::UserId.eq(id))
+            .exec(txn)
+            .await
+            .map_err(LibraryError::Orm)?;
+        crate::entities::playback_queue::Entity::delete_many()
+            .filter(crate::entities::playback_queue::Column::UserId.eq(id))
             .exec(txn)
             .await
             .map_err(LibraryError::Orm)?;
@@ -1825,29 +1884,6 @@ impl LibraryStore {
             });
         }
         Ok(out)
-    }
-
-    /// Delete all portal sessions for identities linked to `user_id`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the operation fails.
-    pub async fn delete_portal_sessions_for_user(&self, user_id: i64) -> Result<u64> {
-        let identities = portal_identities::Entity::find()
-            .filter(portal_identities::Column::UserId.eq(user_id))
-            .all(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
-        let mut total = 0u64;
-        for identity in identities {
-            let result = portal_sessions::Entity::delete_many()
-                .filter(portal_sessions::Column::IdentityId.eq(identity.id))
-                .exec(&self.db)
-                .await
-                .map_err(LibraryError::Orm)?;
-            total = total.saturating_add(result.rows_affected);
-        }
-        Ok(total)
     }
 
     /// Insert a user invite (store hash only).
@@ -2599,20 +2635,6 @@ impl LibraryStore {
         Ok(result.rows_affected > 0)
     }
 
-    /// Delete a portal session by token hash (logout / revoke).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the operation fails.
-    pub async fn delete_portal_session(&self, token_hash: &str) -> Result<bool> {
-        let result = portal_sessions::Entity::delete_many()
-            .filter(portal_sessions::Column::TokenHash.eq(token_hash))
-            .exec(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
-        Ok(result.rows_affected > 0)
-    }
-
     /// List portal sessions for an identity (id, created_at, expires_at).
     ///
     /// # Errors
@@ -2664,25 +2686,6 @@ impl LibraryStore {
                 })
             })
             .collect())
-    }
-
-    /// Delete a portal session by id only if it belongs to `identity_id`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the operation fails.
-    pub async fn delete_portal_session_by_id_for_identity(
-        &self,
-        id: i64,
-        identity_id: i64,
-    ) -> Result<bool> {
-        let result = portal_sessions::Entity::delete_many()
-            .filter(portal_sessions::Column::Id.eq(id))
-            .filter(portal_sessions::Column::IdentityId.eq(identity_id))
-            .exec(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
-        Ok(result.rows_affected > 0)
     }
 
     /// Count account_links referencing `account_id`.
@@ -3335,7 +3338,7 @@ impl LibraryStore {
         &self,
         state_hash: &str,
         call: &crate::ConsumeCallId,
-    ) -> Result<Option<(String, String, String, String, Option<i64>)>> {
+    ) -> Result<Option<crate::OidcRpState>> {
         lock_retry::retry_lost_consume(|| async {
             if let Some(atomic) = &self.atomic {
                 return atomic.take_oidc_rp_state(state_hash, call).await;
@@ -3350,7 +3353,7 @@ impl LibraryStore {
     pub(crate) async fn take_oidc_rp_state_on<C: ConnectionTrait>(
         txn: &C,
         state_hash: &str,
-    ) -> Result<Option<(String, String, String, String, Option<i64>)>> {
+    ) -> Result<Option<crate::OidcRpState>> {
         let now = now_str();
         let Some(model) = oidc_rp_states::Entity::find()
             .filter(oidc_rp_states::Column::StateHash.eq(state_hash))
@@ -3370,13 +3373,14 @@ impl LibraryStore {
         if model.expires_at.as_str() <= now.as_str() {
             return Ok(None);
         }
-        Ok(Some((
-            model.provider_id,
-            model.pkce_verifier,
-            model.nonce,
-            model.purpose,
-            model.user_id,
-        )))
+        Ok(Some(crate::OidcRpState {
+            provider_id: model.provider_id,
+            pkce_verifier: model.pkce_verifier,
+            nonce: model.nonce,
+            purpose: model.purpose,
+            user_id: model.user_id,
+            created_at: model.created_at,
+        }))
     }
 
     /// Store a WebAuthn credential for a user.
@@ -3671,9 +3675,23 @@ impl LibraryStore {
 
     /// Insert a WebAuthn ceremony state.
     ///
+    /// At most [`MAX_PENDING_CHALLENGES`] ceremonies of named users wait at
+    /// once, and as many that name none. Anyone can begin one that names no
+    /// user, so those are counted apart: one more drops the oldest of them,
+    /// and never keeps a named user's ceremony out.
+    ///
+    /// # Arguments
+    ///
+    /// * `challenge_id` - The ceremony's id, sent back to finish it.
+    /// * `user_id` - The user it is for, or `None` when the answer will say.
+    /// * `kind` - Which ceremony it is; only the same kind finishes it.
+    /// * `state_json` - The ceremony's private state.
+    /// * `expires_at` - When it stops being accepted.
+    ///
     /// # Errors
     ///
-    /// Returns an error when the operation fails.
+    /// Returns an error when the operation fails, or when too many
+    /// ceremonies of named users are waiting.
     pub async fn insert_webauthn_challenge(
         &self,
         challenge_id: &str,
@@ -3683,7 +3701,9 @@ impl LibraryStore {
         expires_at: chrono::DateTime<Utc>,
     ) -> Result<()> {
         let _ = self.prune_expired_webauthn_challenges().await;
-        if self.count_webauthn_challenges().await? >= 256 {
+        if user_id.is_none() {
+            self.drop_oldest_unnamed_challenges().await?;
+        } else if self.count_named_webauthn_challenges().await? >= MAX_PENDING_CHALLENGES {
             return Err(LibraryError::Other(anyhow::anyhow!(
                 "too many pending WebAuthn challenges"
             )));
@@ -3800,13 +3820,39 @@ impl LibraryStore {
             .map_err(LibraryError::Orm)
     }
 
-    /// Count pending WebAuthn challenges (for public-begin caps).
+    /// Makes room for one more ceremony that names no user: keeps the newest
+    /// [`MAX_PENDING_CHALLENGES`] less one of them and deletes the rest.
+    async fn drop_oldest_unnamed_challenges(&self) -> Result<()> {
+        use crate::column_read::SelectColumnExt as _;
+        let kept = webauthn_challenges::Entity::find()
+            .filter(webauthn_challenges::Column::UserId.is_null())
+            .order_by_desc(webauthn_challenges::Column::Id)
+            .limit(MAX_PENDING_CHALLENGES - 1)
+            .into_column::<i64, _>(webauthn_challenges::Column::Id)
+            .all(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        let full = u64::try_from(kept.len()).is_ok_and(|n| n >= MAX_PENDING_CHALLENGES - 1);
+        let Some(oldest) = kept.last().filter(|_| full) else {
+            return Ok(());
+        };
+        webauthn_challenges::Entity::delete_many()
+            .filter(webauthn_challenges::Column::UserId.is_null())
+            .filter(webauthn_challenges::Column::Id.lt(*oldest))
+            .exec(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(())
+    }
+
+    /// Count pending WebAuthn challenges of named users (for their cap).
     ///
     /// # Errors
     ///
     /// Returns an error when the operation fails.
-    pub async fn count_webauthn_challenges(&self) -> Result<u64> {
+    pub async fn count_named_webauthn_challenges(&self) -> Result<u64> {
         webauthn_challenges::Entity::find()
+            .filter(webauthn_challenges::Column::UserId.is_not_null())
             .count(&self.db)
             .await
             .map_err(LibraryError::Orm)
@@ -3917,6 +3963,39 @@ impl LibraryStore {
         enabled: bool,
         plugin_id: Option<&str>,
     ) -> Result<OidcClientRecord> {
+        self.insert_oidc_client_row(
+            client_id,
+            client_secret_hash,
+            redirect_uris,
+            name,
+            issue_refresh_token,
+            allowed_scopes,
+            enabled,
+            plugin_id,
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::insert_oidc_client`], with the plugin setting the redirect
+    /// URIs' origin was read from.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the row cannot be encoded or inserted.
+    #[allow(clippy::too_many_arguments)]
+    async fn insert_oidc_client_row(
+        &self,
+        client_id: &str,
+        client_secret_hash: Option<&str>,
+        redirect_uris: &[String],
+        name: Option<&str>,
+        issue_refresh_token: bool,
+        allowed_scopes: &[String],
+        enabled: bool,
+        plugin_id: Option<&str>,
+        origin_config_key: Option<&str>,
+    ) -> Result<OidcClientRecord> {
         let uris = serde_json::to_string(redirect_uris)
             .map_err(|e| LibraryError::Other(anyhow::anyhow!("redirect_uris json: {e}")))?;
         let scopes = serde_json::to_string(&normalize_oidc_scopes(allowed_scopes))
@@ -3936,6 +4015,7 @@ impl LibraryStore {
             allowed_scopes_json: Set(scopes),
             enabled: Set(i64::from(enabled)),
             plugin_id: Set(plugin),
+            origin_config_key: Set(origin_config_key.map(str::to_string)),
         };
         let model = am.insert(&self.db).await.map_err(LibraryError::Orm)?;
         Ok(oidc_client_from_model(model))
@@ -3943,23 +4023,27 @@ impl LibraryStore {
 
     /// Insert a plugin-owned OIDC client when missing; refresh redirect URIs when present.
     ///
-    /// New rows start **disabled**. Existing rows owned by the **same** plugin keep
-    /// `enabled`, name, scopes, and secret. Collisions with custom (operator) clients
-    /// or a different plugin's `client_id` are hard errors — this never mutates
-    /// an unowned row. Alias-era rows (`plugin_id = "audiobookshelf"`) are rewritten
-    /// to the provenance-qualified PluginKey (`…#audiobookshelf`) on the next
-    /// heartbeat from that guest; a different PluginKey with the same alias
-    /// cannot take the client over.
+    /// New rows start **disabled**. Existing rows owned by the **same** PluginKey
+    /// keep `enabled`, name, scopes, and secret, except that an enabled client is
+    /// disabled when its plugin moves it: when its redirect URIs gain a callback
+    /// path they did not have, or their origin comes from another setting. The
+    /// operator enables a client after reviewing where it sends people. A new
+    /// value of the same setting keeps it enabled, because the operator set it.
+    /// Collisions with custom (operator) clients or another key's `client_id`
+    /// are hard errors, also when both plugins have the same alias — this never
+    /// mutates an unowned row.
     ///
     /// # Errors
     ///
     /// Returns [`LibraryError::Conflict`] when `client_id` is already owned by a
     /// custom client or another plugin.
+    #[allow(clippy::too_many_arguments)]
     pub async fn upsert_plugin_oidc_client(
         &self,
         client_id: &str,
         plugin_id: &str,
         name: &str,
+        origin_config_key: &str,
         redirect_uris: &[String],
         issue_refresh_token: bool,
         allowed_scopes: &[String],
@@ -3977,7 +4061,7 @@ impl LibraryStore {
                          plugin `{plugin_id}` cannot take it over"
                     )));
                 }
-                Some(owner) if !oidc_plugin_owner_matches(owner, plugin_id) => {
+                Some(owner) if owner != plugin_id => {
                     return Err(LibraryError::Conflict(format!(
                         "OIDC client_id `{client_id}` is owned by plugin `{owner}`, \
                          not `{plugin_id}`"
@@ -3987,16 +4071,25 @@ impl LibraryStore {
             }
             let uris = serde_json::to_string(redirect_uris)
                 .map_err(|e| LibraryError::Other(anyhow::anyhow!("redirect_uris json: {e}")))?;
-            let mut am: oidc_clients::ActiveModel = oidc_clients::Entity::find()
+            let model = oidc_clients::Entity::find()
                 .filter(oidc_clients::Column::ClientId.eq(client_id))
                 .one(&self.db)
                 .await
                 .map_err(LibraryError::Orm)?
-                .ok_or_else(|| LibraryError::Other(anyhow::anyhow!("oidc client vanished")))?
-                .into();
+                .ok_or_else(|| LibraryError::Other(anyhow::anyhow!("oidc client vanished")))?;
+            let moved = model.origin_config_key.as_deref() != Some(origin_config_key)
+                || gains_callback_path(&existing.redirect_uris, redirect_uris);
+            let mut am: oidc_clients::ActiveModel = model.into();
             am.redirect_uris_json = Set(uris);
-            if existing.plugin_id.as_deref() != Some(plugin_id) {
-                am.plugin_id = Set(Some(plugin_id.to_string()));
+            am.origin_config_key = Set(Some(origin_config_key.to_string()));
+            if existing.enabled && moved {
+                tracing::warn!(
+                    plugin = %plugin_id,
+                    client_id = %client_id,
+                    "disabled an OIDC client whose plugin changed where it sends people; \
+                     review its redirect URIs before enabling it again"
+                );
+                am.enabled = Set(0);
             }
             let model = am.update(&self.db).await.map_err(LibraryError::Orm)?;
             return Ok(oidc_client_from_model(model));
@@ -4006,7 +4099,7 @@ impl LibraryStore {
         } else {
             allowed_scopes.to_vec()
         };
-        self.insert_oidc_client(
+        self.insert_oidc_client_row(
             client_id,
             None,
             redirect_uris,
@@ -4015,6 +4108,7 @@ impl LibraryStore {
             &scopes,
             false,
             Some(plugin_id),
+            Some(origin_config_key),
         )
         .await
     }
@@ -4086,20 +4180,6 @@ impl LibraryStore {
         Ok(Some(oidc_client_from_model(model)))
     }
 
-    /// Delete a registered OIDC client by `client_id`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the operation fails.
-    pub async fn delete_oidc_client(&self, client_id: &str) -> Result<bool> {
-        let res = oidc_clients::Entity::delete_many()
-            .filter(oidc_clients::Column::ClientId.eq(client_id))
-            .exec(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
-        Ok(res.rows_affected > 0)
-    }
-
     /// List registered OIDC clients, oldest first.
     ///
     /// # Errors
@@ -4129,226 +4209,6 @@ impl LibraryStore {
             return Ok(None);
         };
         Ok(Some(oidc_client_from_model(model)))
-    }
-
-    /// Persists a hashed OIDC authorization code with PKCE metadata.
-    ///
-    /// # Arguments
-    ///
-    /// * `code_hash` - SHA-256 hex digest of the authorization code.
-    /// * `client_id` - OIDC client_id.
-    /// * `user_id` - First-party user id.
-    /// * `redirect_uri` - OAuth redirect URI.
-    /// * `code_challenge` - PKCE code_challenge.
-    /// * `code_challenge_method` - PKCE method (`S256` or `plain`).
-    /// * `scope` - OAuth scope string.
-    /// * `expires_at` - Expiry timestamp.
-    ///
-    /// # Returns
-    ///
-    /// `Result<()>` — `Ok` on success.
-    ///
-    /// # Errors
-    ///
-    /// Returns a crate error when the database operation fails or inputs are invalid.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn insert_oidc_auth_code(
-        &self,
-        code_hash: &str,
-        client_id: &str,
-        user_id: i64,
-        redirect_uri: &str,
-        code_challenge: &str,
-        code_challenge_method: &str,
-        scope: &str,
-        expires_at: chrono::DateTime<Utc>,
-    ) -> Result<()> {
-        let am = oidc_auth_codes::ActiveModel {
-            id: NotSet,
-            code_hash: Set(code_hash.to_string()),
-            client_id: Set(client_id.to_string()),
-            user_id: Set(user_id),
-            redirect_uri: Set(redirect_uri.to_string()),
-            code_challenge: Set(code_challenge.to_string()),
-            code_challenge_method: Set(code_challenge_method.to_string()),
-            scope: Set(scope.to_string()),
-            expires_at: Set(expires_at.to_rfc3339()),
-            consumed_at: Set(None),
-            created_at: Set(now_str()),
-        };
-        am.insert(&self.db).await.map_err(LibraryError::Orm)?;
-        Ok(())
-    }
-
-    /// Reads an unconsumed, unexpired auth code without consuming it; returns
-    /// (client_id, user_id, redirect_uri, challenge, method, scope). For a
-    /// caller that records what the code grants before it consumes the code,
-    /// so a failed write leaves the code usable for a retry.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the read fails.
-    pub async fn peek_oidc_auth_code(
-        &self,
-        code_hash: &str,
-    ) -> Result<Option<(String, i64, String, String, String, String)>> {
-        let row = oidc_auth_codes::Entity::find()
-            .filter(oidc_auth_codes::Column::CodeHash.eq(code_hash))
-            .filter(oidc_auth_codes::Column::ConsumedAt.is_null())
-            .filter(oidc_auth_codes::Column::ExpiresAt.gt(now_str()))
-            .one(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
-        Ok(row.map(|row| {
-            (
-                row.client_id,
-                row.user_id,
-                row.redirect_uri,
-                row.code_challenge,
-                row.code_challenge_method,
-                row.scope,
-            )
-        }))
-    }
-
-    /// Atomically consume an auth code; returns (client_id, user_id, redirect_uri, challenge, method, scope).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the operation fails.
-    pub async fn consume_oidc_auth_code(
-        &self,
-        code_hash: &str,
-    ) -> Result<Option<(String, i64, String, String, String, String)>> {
-        use sea_orm::sea_query::Expr;
-
-        let now = now_str();
-        let Some(row) = oidc_auth_codes::Entity::find()
-            .filter(oidc_auth_codes::Column::CodeHash.eq(code_hash))
-            .filter(oidc_auth_codes::Column::ConsumedAt.is_null())
-            .filter(oidc_auth_codes::Column::ExpiresAt.gt(&now))
-            .one(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?
-        else {
-            return Ok(None);
-        };
-        let result = oidc_auth_codes::Entity::update_many()
-            .col_expr(oidc_auth_codes::Column::ConsumedAt, Expr::value(now))
-            .filter(oidc_auth_codes::Column::Id.eq(row.id))
-            .filter(oidc_auth_codes::Column::ConsumedAt.is_null())
-            .exec(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
-        if result.rows_affected != 1 {
-            return Ok(None);
-        }
-        Ok(Some((
-            row.client_id,
-            row.user_id,
-            row.redirect_uri,
-            row.code_challenge,
-            row.code_challenge_method,
-            row.scope,
-        )))
-    }
-
-    /// Persists a hashed OIDC refresh token.
-    ///
-    /// # Arguments
-    ///
-    /// * `token_hash` - SHA-256 hex digest of the opaque token.
-    /// * `client_id` - OIDC client_id.
-    /// * `user_id` - First-party user id.
-    /// * `scope` - OAuth scope string.
-    /// * `expires_at` - Expiry timestamp.
-    ///
-    /// # Returns
-    ///
-    /// `Result<()>` — `Ok` on success.
-    ///
-    /// # Errors
-    ///
-    /// Returns a crate error when the database operation fails or inputs are invalid.
-    pub async fn insert_oidc_refresh_token(
-        &self,
-        token_hash: &str,
-        client_id: &str,
-        user_id: i64,
-        scope: &str,
-        expires_at: chrono::DateTime<Utc>,
-    ) -> Result<()> {
-        let am = oidc_refresh_tokens::ActiveModel {
-            id: NotSet,
-            token_hash: Set(token_hash.to_string()),
-            client_id: Set(client_id.to_string()),
-            user_id: Set(user_id),
-            scope: Set(scope.to_string()),
-            expires_at: Set(expires_at.to_rfc3339()),
-            revoked_at: Set(None),
-            created_at: Set(now_str()),
-        };
-        am.insert(&self.db).await.map_err(LibraryError::Orm)?;
-        Ok(())
-    }
-
-    /// Loads a refresh token row by hash, if present.
-    ///
-    /// # Arguments
-    ///
-    /// * `token_hash` - SHA-256 hex digest of the opaque token.
-    ///
-    /// # Returns
-    ///
-    /// `Result<Option<(String, i64, String)>>` — `Ok` on success.
-    ///
-    /// # Errors
-    ///
-    /// Returns a crate error when the database operation fails or inputs are invalid.
-    pub async fn get_oidc_refresh_token(
-        &self,
-        token_hash: &str,
-    ) -> Result<Option<(String, i64, String)>> {
-        let now = now_str();
-        let Some(row) = oidc_refresh_tokens::Entity::find()
-            .filter(oidc_refresh_tokens::Column::TokenHash.eq(token_hash))
-            .filter(oidc_refresh_tokens::Column::RevokedAt.is_null())
-            .filter(oidc_refresh_tokens::Column::ExpiresAt.gt(now))
-            .one(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?
-        else {
-            return Ok(None);
-        };
-        Ok(Some((row.client_id, row.user_id, row.scope)))
-    }
-
-    /// Marks a refresh token revoked; returns whether a row was updated.
-    ///
-    /// # Arguments
-    ///
-    /// * `token_hash` - SHA-256 hex digest of the opaque token.
-    ///
-    /// # Returns
-    ///
-    /// `Result<bool>` — `Ok` on success.
-    ///
-    /// # Errors
-    ///
-    /// Returns a crate error when the database operation fails or inputs are invalid.
-    pub async fn revoke_oidc_refresh_token(&self, token_hash: &str) -> Result<bool> {
-        use sea_orm::sea_query::Expr;
-        let result = oidc_refresh_tokens::Entity::update_many()
-            .col_expr(
-                oidc_refresh_tokens::Column::RevokedAt,
-                Expr::value(now_str()),
-            )
-            .filter(oidc_refresh_tokens::Column::TokenHash.eq(token_hash))
-            .filter(oidc_refresh_tokens::Column::RevokedAt.is_null())
-            .exec(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
-        Ok(result.rows_affected > 0)
     }
 
     /// List recent security audit events (newest first).
@@ -5620,6 +5480,27 @@ impl LibraryStore {
         work: Option<&WishWork>,
         origin: personal_events::ChangeOrigin<'_>,
     ) -> Result<TitleRequestRecord> {
+        let book = work.map_or(WishBook::Described, WishBook::Known);
+        self.create_wish(req, book, origin).await
+    }
+
+    /// Creates a wishlist row for `book`, as
+    /// [`Self::create_title_request_for`] says.
+    ///
+    /// A wish for a [`WishBook::Unplaced`] book is always a row of its own:
+    /// its title may match a wish for another recording of the work, and
+    /// which one was meant is not known until a store placed it. The drain
+    /// that places it folds it into that wish when they are the same.
+    ///
+    /// # Errors
+    ///
+    /// Returns a crate error when the database operation fails or inputs are invalid.
+    async fn create_wish(
+        &self,
+        req: &NewTitleRequest,
+        book: WishBook<'_>,
+        origin: personal_events::ChangeOrigin<'_>,
+    ) -> Result<TitleRequestRecord> {
         let decoded;
         let req = if req.needs_html_entity_decode() {
             decoded = {
@@ -5638,9 +5519,9 @@ impl LibraryStore {
             .unwrap_or_else(|| Uuid::new_v4().to_string());
         // The wish names its work; wishing twice for one work in one kind
         // of recording is one wish.
-        let (work_id, edition_id) = match work {
-            Some(work) => (work.work_id.clone(), work.edition_id.clone()),
-            None => {
+        let (work_id, edition_id) = match &book {
+            WishBook::Known(work) => (work.work_id.clone(), work.edition_id.clone()),
+            WishBook::Described | WishBook::Unplaced(_) => {
                 self.work_for_wish(&crate::TitleQuery {
                     title: &req.title,
                     authors: req.authors.as_deref(),
@@ -5671,7 +5552,12 @@ impl LibraryStore {
                     .await?
                     .contains_key(edition),
             };
+        // An identifier that did reach an edition places the book after all.
+        let unplaced = matches!(book, WishBook::Unplaced(_)) && edition_id.is_none();
         for _ in 0..3 {
+            if unplaced {
+                break;
+            }
             let found = if provisional {
                 self.find_open_trackless_wish(req.identity_id, &work_id)
                     .await?
@@ -5709,6 +5595,14 @@ impl LibraryStore {
                 .await;
         }
 
+        // Written with the row, so no other wish takes it for a wish for any
+        // recording in between.
+        let named_as = match book {
+            WishBook::Unplaced(name) => Some(
+                serde_json::to_string(&[name]).map_err(|err| LibraryError::Other(err.into()))?,
+            ),
+            WishBook::Known(_) | WishBook::Described => None,
+        };
         let am = title_requests::ActiveModel {
             id: NotSet,
             uuid: Set(uuid),
@@ -5720,6 +5614,7 @@ impl LibraryStore {
             preferred_source: NotSet,
             resolved_edition_id: Set(req.resolved_edition_id.clone()),
             cover_url: Set(req.cover_url.clone()),
+            named_as: Set(named_as),
             created_at: Set(now.clone()),
             updated_at: Set(now),
         };
@@ -6209,6 +6104,9 @@ impl LibraryStore {
     /// whatever track it names, and a new wish for one track returns their
     /// wish for any recording when they have no wish for that track.
     ///
+    /// A wish a plugin made by a name no store has placed yet is passed
+    /// over: which recording it is for is not known.
+    ///
     /// # Arguments
     ///
     /// * `identity_id` - The wisher's portal identity; `None` for the operator.
@@ -6294,6 +6192,7 @@ impl LibraryStore {
             query = query.filter(title_requests::Column::Uuid.ne(uuid));
         }
         let mut rows = query.all(&self.db).await.map_err(LibraryError::Orm)?;
+        rows.retain(|row| row.edition_id.is_some() || row.named_as.is_none());
         if rows.is_empty() {
             return Ok(None);
         }
@@ -6807,6 +6706,8 @@ impl LibraryStore {
                  discover_excluded_sources_json = COALESCE(?, discover_excluded_sources_json), \
                  theme = COALESCE(?, theme), taste_chart = COALESCE(?, taste_chart), \
                  library_layout = COALESCE(?, library_layout), \
+                 store_search_layout = COALESCE(?, store_search_layout), \
+                 discover_layout = COALESCE(?, discover_layout), \
                  show_taste_match = COALESCE(?, show_taste_match), updated_at = ? \
                  WHERE subject_key = ?",
                 vec![
@@ -6818,6 +6719,8 @@ impl LibraryStore {
                     batch::text_opt(appearance.as_deref()),
                     batch::text_opt(edit.taste_chart.map(TasteChart::as_str)),
                     batch::text_opt(edit.library_layout.map(LibraryLayout::as_str)),
+                    batch::text_opt(edit.store_search_layout.map(StoreSearchLayout::as_str)),
+                    batch::text_opt(edit.discover_layout.map(DiscoverLayout::as_str)),
                     batch::int_opt(edit.show_taste_match.map(i64::from)),
                     batch::text(&now),
                     batch::text(subject_key),
@@ -7203,6 +7106,17 @@ pub struct WishWork {
     pub edition_id: Option<String>,
 }
 
+/// How a new wish names its book.
+enum WishBook<'a> {
+    /// A work the library has, as the caller looked it up.
+    Known(&'a WishWork),
+    /// By the wish's title, authors and identifiers alone.
+    Described,
+    /// By a name a plugin gave that no store has placed yet. The name is
+    /// kept with the wish, so the same name finds it again.
+    Unplaced(crate::models::WishName),
+}
+
 /// Input for upserting a per-storefront wishlist snapshot.
 #[derive(Debug, Clone, Default)]
 pub struct NewTitleRequestSource {
@@ -7391,19 +7305,22 @@ pub fn now_str() -> String {
 #[doc(hidden)]
 pub use bookclerk_library_schema::store_shared::current_trace_parent;
 
-/// True when `incoming` is the same OIDC owner as `stored`.
+/// True when `new` holds a callback path that no URI of `stored` has.
 ///
-/// Exact match, or an alias-era row (`audiobookshelf`) rewritten to that
-/// plugin's PluginKey (`…#audiobookshelf`). A stored PluginKey never matches
-/// a different key through the alias fragment.
-fn oidc_plugin_owner_matches(stored: &str, incoming: &str) -> bool {
-    if stored == incoming {
-        return true;
-    }
-    let Some((_, alias)) = incoming.rsplit_once('#') else {
-        return false;
-    };
-    !stored.contains(':') && stored == alias
+/// The operator picks the origin (the plugin's server URL) and the plugin the
+/// path, so a new path is the plugin's change, not the operator's.
+fn gains_callback_path(stored: &[String], new: &[String]) -> bool {
+    new.iter().any(|uri| {
+        !stored
+            .iter()
+            .any(|known| callback_path(known) == callback_path(uri))
+    })
+}
+
+/// Everything after `scheme://authority` in a redirect URI.
+fn callback_path(uri: &str) -> &str {
+    let rest = uri.split_once("://").map_or(uri, |(_, rest)| rest);
+    rest.find(['/', '?', '#']).map_or("", |at| &rest[at..])
 }
 
 /// Default OpenID scopes granted to a new Bookclerk-as-IdP client.
@@ -7481,6 +7398,10 @@ fn normalize_login_name(login_name: Option<&str>) -> Option<String> {
 /// lookup rewrites it. Keeps presence idle/active meaningful without a write
 /// on every request.
 const PORTAL_SESSION_LAST_USED_MIN_INTERVAL: chrono::Duration = chrono::Duration::seconds(60);
+
+/// Most WebAuthn ceremonies waiting for an answer at once, counted apart for
+/// named users and for sign-ins that name none.
+pub const MAX_PENDING_CHALLENGES: u64 = 256;
 
 /// Parses an RFC 3339 timestamp as UTC; unparseable values fall back to now.
 #[doc(hidden)]
@@ -7671,6 +7592,8 @@ fn map_user_preferences(m: user_preferences::Model) -> UserPreferences {
         theme: crate::normalize_theme(&m.theme),
         taste_chart: TasteChart::from_stored(&m.taste_chart),
         library_layout: LibraryLayout::from_stored(&m.library_layout),
+        store_search_layout: StoreSearchLayout::from_stored(&m.store_search_layout),
+        discover_layout: DiscoverLayout::from_stored(&m.discover_layout),
         show_taste_match: m.show_taste_match != 0,
         updated_at: parse_dt(&m.updated_at),
     }
@@ -7761,6 +7684,12 @@ fn map_request(m: title_requests::Model) -> TitleRequestRecord {
         language: None,
         store_editions: Vec::new(),
         purchase_hints: Vec::new(),
+        // An unreadable list only makes the wish harder to name again.
+        named_as: m
+            .named_as
+            .as_deref()
+            .and_then(|names| serde_json::from_str(names).ok())
+            .unwrap_or_default(),
         created_at: parse_dt(&m.created_at),
         updated_at: parse_dt(&m.updated_at),
     }
@@ -8034,10 +7963,12 @@ test_visible_mod! {
     mod edition_copies;
     mod edition_enrichment;
     mod edition_files;
+    mod file_fingerprints;
     mod entity_pages;
     mod stream_expressions;
     mod follow_request;
     mod follows;
+    mod cdm_consent;
     mod library_stats;
     mod listening;
     mod listening_history;
@@ -8045,8 +7976,14 @@ test_visible_mod! {
     mod listing_ids;
     mod listing_reads;
     mod notifications;
+    mod oidc_grants;
     mod overrides;
     mod pacing;
+    mod patron_activity;
+    mod patron_activity_lists;
+    mod plugin_fingerprints;
+    mod plugin_library;
+    mod patron_links;
     mod patron_places;
     mod patron_reviews;
     mod person_records;
@@ -8054,6 +7991,7 @@ test_visible_mod! {
     mod personal_merge;
     mod personal_request;
     mod playback;
+    mod playback_queue;
     mod playback_request;
     mod player_cards;
     mod player_catalog;
@@ -8084,6 +8022,7 @@ test_visible_mod! {
     mod wish_events;
     mod work_batch;
     mod work_detail;
+    mod work_join;
     mod work_search;
     mod work_split;
     mod work_tags;
@@ -8161,8 +8100,8 @@ pub use person_records::{
 };
 pub use preferences_request::{parse_preferences_patch, PatchPreferencesBody};
 pub use recording_tracks::{
-    default_track, group_by_track, wish_satisfied, HeldTracks, RecordingKind, RecordingTrack,
-    TrackGroup, TrackWork, WorkRecording,
+    default_track, furthest_acquire, group_by_track, wish_satisfied, HeldEdition, HeldTracks,
+    RecordingKind, RecordingTrack, TrackGroup, TrackWork, WorkRecording,
 };
 pub use recovery_codes::RecoveryCodeIssue;
 pub use recovery_requests::{

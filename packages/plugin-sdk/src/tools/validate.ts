@@ -12,6 +12,7 @@ import {
   MAX_WEBHOOK_RESPONSE_MS,
 } from "../abi.js";
 import { isValidALabel } from "./idna.js";
+import { RESERVED_SOURCE_LABELS, SOURCE_LABEL } from "../storefront.js";
 
 /**
  * Parsed `plugin.toml` shape accepted by the TypeScript author tools.
@@ -56,6 +57,17 @@ export type Manifest = {
     lists?: string[];
     /** Carriers `fetchTitle` can deliver; a subset of `lists`, storefronts only. */
     fetches?: string[];
+  };
+  /**
+   * `[source_ids]` — the sources whose own public ids the plugin reports for
+   * a book, by label. Optional; storefronts, metadata providers and
+   * `metadataFiles` plugins only.
+   */
+  source_ids?: {
+    /** Labels whose ids name an edition (`librivox`). */
+    editions?: string[];
+    /** Labels whose ids name a work. */
+    works?: string[];
   };
   /**
    * `[acquire]` — how fast the host may download from one store account when
@@ -146,6 +158,8 @@ export type Manifest = {
     encoding?: string;
     /** Default metrics temporality: `cumulative` (default) or `delta`. */
     temporality?: string;
+    /** Buckets of the histograms it receives: `explicit` (default) or `exponential`. */
+    histograms?: string;
     /** Largest batch body in bytes (65536 to 491520; default 491520). */
     max_batch_bytes?: number;
     /** Most records in one batch (1 to 100000; default 10000). */
@@ -203,6 +217,8 @@ export type Manifest = {
     /** `[[events.producers]]` rows the guest may publish through `EVENTS`. */
     producers?: EventProducerToml[];
   };
+  /** `[bindings]` — what the plugin looks up and changes for patrons. */
+  bindings?: BindingsToml;
   /** `[[databases]]` — plugin-owned database bindings on `env`. */
   databases?: Array<{ binding: string }>;
   /** `[vars]` — declares the `CONFIG` binding (values come from `[[settings]]`). */
@@ -274,7 +290,7 @@ export type Manifest = {
     };
     /**
      * Values the operator sets for this plugin as
-     * `BOOKCLERK_PLUGIN_<ID>_<NAME>`, delivered as `env.HOST_ENV`.
+     * `BOOKCLERK_PLUGIN_<ID>__<NAME>`, delivered as `env.HOST_ENV`.
      */
     host_env?: { names: string[]; reason: string };
     /** Host files or folders (`~/…`, `xdg-config/…` and the other named folders, or absolute), delivered as `env.HOST_FILES`. */
@@ -359,6 +375,111 @@ export type IdentityRequestToml = {
   /** Why the plugin wants to know who, shown on the consent screen (one line). */
   reason?: string;
 };
+
+/** What a `[bindings]` row does: look something up, or change it. */
+export type BindingAccessToml = "read" | "write";
+
+/** One `[bindings]` row for a part whose answers name nobody, or always do. */
+export type BindingRowToml = {
+  /** `read` looks the part up, `write` changes it. */
+  access: BindingAccessToml[];
+  /** True when the plugin cannot run without all of `access`; needs a `reason`. */
+  required?: boolean;
+  /** Why the plugin asks, shown on the consent screen (one line). */
+  reason?: string;
+};
+
+/** One `[bindings]` row for a part that can also say who an entry is about. */
+export type IdentityBindingRowToml = BindingRowToml & {
+  /** Asks to learn who each looked-up entry is about; needs `read`. */
+  identity?: IdentityRequestToml;
+};
+
+/** `[bindings]`: the parts of the bindings the plugin calls, one row each. */
+export type BindingsToml = {
+  /** The library's books, through `env.LIBRARY`. */
+  library?: {
+    /** The books and their details; `read` only. */
+    books?: BindingRowToml;
+    /** Downloads: `read` lists them, `write` asks for one. */
+    downloads?: BindingRowToml;
+    /** Which accounts, branches and patrons have a book; `read` only. */
+    holdings?: IdentityBindingRowToml;
+    /** What the stored audio sounds like; `read` only. */
+    fingerprints?: BindingRowToml;
+  };
+  /** What patrons do with books, through `env.ACTIVITY`. */
+  activity?: {
+    /** Wishes. */
+    wishlist?: IdentityBindingRowToml;
+    /** Followed series, authors and narrators. */
+    follows?: IdentityBindingRowToml;
+    /** Progress and reading status. */
+    progress?: IdentityBindingRowToml;
+    /** Ratings. */
+    ratings?: IdentityBindingRowToml;
+    /** Reviews. */
+    reviews?: IdentityBindingRowToml;
+  };
+  /** What the stores have and the library recommends, through `env.DISCOVER`. */
+  discover?: {
+    /** Books in the connected stores; `read` only. */
+    search?: BindingRowToml;
+    /** What the library recommends to each patron; `read` only. */
+    shelves?: BindingRowToml;
+  };
+  /**
+   * Who the patrons are, through `env.PATRONS`: `read` lists them by name,
+   * `write` links outside accounts to them.
+   */
+  patrons?: BindingRowToml;
+};
+
+/** What the rows of one part of a binding may ask for. */
+type BindingPart = {
+  /** Consent area, which also names the row: `bindings.<area>`. */
+  area: string;
+  /** Whether the row may list `write`. */
+  writable: boolean;
+  /** Whether the row may have an `identity` table. */
+  identity: boolean;
+};
+
+/** Every row `[bindings]` can have, in the order the consent screen shows them. */
+export const BINDING_PARTS: readonly BindingPart[] = [
+  { area: "library.books", writable: false, identity: false },
+  { area: "library.downloads", writable: true, identity: false },
+  { area: "library.holdings", writable: false, identity: true },
+  { area: "library.fingerprints", writable: false, identity: false },
+  { area: "activity.wishlist", writable: true, identity: true },
+  { area: "activity.follows", writable: true, identity: true },
+  { area: "activity.progress", writable: true, identity: true },
+  { area: "activity.ratings", writable: true, identity: true },
+  { area: "activity.reviews", writable: true, identity: true },
+  { area: "discover.search", writable: false, identity: false },
+  { area: "discover.shelves", writable: false, identity: false },
+  { area: "patrons", writable: true, identity: false },
+];
+
+/** The bindings whose rows are split into parts. */
+export const SPLIT_BINDINGS = ["library", "activity", "discover"] as const;
+
+/**
+ * The `[bindings]` rows of a validated manifest.
+ *
+ * @param m - A validated manifest.
+ * @returns Each row there is with its area, in the order of
+ *   {@link BINDING_PARTS}.
+ */
+export function bindingRows(m: Manifest): Array<{ area: string; row: IdentityBindingRowToml }> {
+  const tables: Record<string, unknown> = { ...m.bindings };
+  return BINDING_PARTS.flatMap(({ area }) => {
+    const [binding = "", part] = area.split(".");
+    const table = tables[binding] as Record<string, unknown> | undefined;
+    const row = part === undefined ? table : table?.[part];
+    return row === undefined ? [] : [{ area, row: row as IdentityBindingRowToml }];
+  });
+}
 
 /** One `[[events.producers]]` row. */
 export type EventProducerToml = {
@@ -658,6 +779,11 @@ export type SettingToml = {
   network?: (typeof SETTING_NETWORKS)[number];
   /** Port a value without one uses (1-65535); needs `network`. */
   default_port?: number;
+  /**
+   * When true, the library makes this secret itself (32 random bytes in
+   * base64url) and nobody can set or read it.
+   */
+  generated?: boolean;
 };
 
 /** Most `values` one enum entry may declare. */
@@ -687,6 +813,8 @@ type SettingEntry = {
   network?: unknown;
   /** Port the network grant uses when the value names none. */
   default_port?: unknown;
+  /** Whether the library makes the value. */
+  generated?: unknown;
 };
 
 /**
@@ -863,6 +991,7 @@ function settingColumnsError(entry: SettingEntry): string | null {
     if (column.network !== undefined || column.default_port !== undefined) {
       return `${where} may not declare \`network\` or \`default_port\``;
     }
+    if (column.generated === true) return `${where} may not be \`generated\``;
     const valuesErr = settingValuesError(column);
     if (valuesErr) return `table setting \`${key}\`: ${valuesErr}`;
     if (column.default !== undefined) {
@@ -900,6 +1029,23 @@ function settingNetworkError(entry: SettingEntry): string | null {
   return null;
 }
 
+/**
+ * Checks `generated` the way the host's `validate_generated` does.
+ *
+ * @param entry - Setting.
+ * @returns The first failed rule, or `null`.
+ */
+function settingGeneratedError(entry: SettingEntry): string | null {
+  const key = String(entry.key ?? "");
+  if (entry.generated !== true) return null;
+  if (entry.type !== "secret") {
+    return `setting \`${key}\` declares \`generated\` but is not a secret`;
+  }
+  return entry.required === true
+    ? `setting \`${key}\` is \`generated\`, so it may not be \`required\``
+    : null;
+}
+
 /** Setting key and column key grammar (host `is_valid_setting_key`). */
 const SETTING_KEY_RE = /^[a-z][a-z0-9_]{0,63}$/;
 
@@ -929,7 +1075,10 @@ function validateSettings(m: Manifest): void {
       fail(`setting \`${key}\` type must be one of ${SETTING_TYPES.join(", ")}`);
     }
     const shapeErr =
-      settingValuesError(spec) ?? settingColumnsError(spec) ?? settingNetworkError(spec);
+      settingValuesError(spec) ??
+      settingColumnsError(spec) ??
+      settingNetworkError(spec) ??
+      settingGeneratedError(spec);
     if (shapeErr) fail(shapeErr);
     if (spec.type === "account") {
       if (accountSetting !== null) {
@@ -1059,6 +1208,7 @@ const OBSERVABILITY_KEYS = new Set([
   "signals",
   "encoding",
   "temporality",
+  "histograms",
   "max_batch_bytes",
   "max_batch_records",
   "max_record_bytes",
@@ -1162,6 +1312,15 @@ function validateObservability(m: Manifest): void {
     table.temporality !== "delta"
   ) {
     throw new Error('plugin.toml: `[observability].temporality` must be "cumulative" or "delta"');
+  }
+  if (
+    table.histograms != null &&
+    table.histograms !== "explicit" &&
+    table.histograms !== "exponential"
+  ) {
+    throw new Error(
+      'plugin.toml: `[observability].histograms` must be "explicit" or "exponential"',
+    );
   }
   const batchBytes = observabilityNumber(table, "max_batch_bytes", MAX_OBSERVABILITY_BATCH_BYTES);
   if (batchBytes < 65536 || batchBytes > MAX_OBSERVABILITY_BATCH_BYTES) {
@@ -1736,7 +1895,7 @@ function validateNotificationTypes(m: Manifest): void {
 }
 
 /** Model tasks `[ai].serves` and `[ai].calls` may name. */
-export const AI_TASK_NAMES = ["textEmbeddings"] as const;
+export const AI_TASK_NAMES = ["textEmbeddings", "speechToText"] as const;
 
 /** Plugin id that names task aliases (`@library/text-embeddings`). */
 const AI_ALIAS_NAMESPACE = "library";
@@ -2041,6 +2200,7 @@ export function validateManifest(m: Manifest): void {
     validateDescription(description);
   }
   validateMedia(m);
+  validateSourceIds(m);
   validateAcquire(m);
   validateMetadata(m);
   validateWebhooks(m);
@@ -2120,6 +2280,7 @@ export function validateManifest(m: Manifest): void {
   validateBindings(m);
   validateTriggers(m);
   validateEventTables(m);
+  validateBindingRows(m);
   validateQueues(m);
   validateKvNamespaces(m);
 }
@@ -2193,6 +2354,66 @@ function validateMedia(m: Manifest): void {
     throw new Error(
       `plugin.toml: \`[media].fetches\` names \`${unlisted}\`, which \`lists\` does not`,
     );
+  }
+}
+
+/** Most labels each list of `[source_ids]` may hold. */
+const MAX_SOURCE_ID_LABELS = 32;
+
+/**
+ * Checks `[source_ids]` against the entrypoints, then its labels, with the
+ * host's rules and messages (`manifest-cases.json`).
+ *
+ * @param m - Manifest under validation.
+ * @throws {Error} When a plugin that reports no books has the table, both
+ *   lists are empty, a list is too long or repeats a label, or a label is
+ *   reserved or has another form.
+ */
+function validateSourceIds(m: Manifest): void {
+  const table = m.source_ids;
+  if (table == null) return;
+  const entrypoints = (m.entrypoints ?? []) as readonly string[];
+  if (!["storefront", "metadata", "metadataFiles"].some((e) => entrypoints.includes(e))) {
+    throw new Error(
+      "plugin.toml: `[source_ids]` needs the `storefront`, `metadata` or `metadataFiles` entrypoint",
+    );
+  }
+  for (const key of Object.keys(table)) {
+    if (key !== "editions" && key !== "works") {
+      throw new Error(`plugin.toml: \`[source_ids]\` has unknown key \`${key}\``);
+    }
+  }
+  const editions = table.editions ?? [];
+  const works = table.works ?? [];
+  if (editions.length === 0 && works.length === 0) {
+    throw new Error("plugin.toml: `[source_ids]` names no label in `editions` or `works`");
+  }
+  for (const [field, labels] of [
+    ["editions", editions],
+    ["works", works],
+  ] as const) {
+    if (labels.length > MAX_SOURCE_ID_LABELS) {
+      throw new Error(
+        `plugin.toml: \`[source_ids].${field}\` lists ${labels.length} labels; max is ${MAX_SOURCE_ID_LABELS}`,
+      );
+    }
+    const seen = new Set<string>();
+    for (const label of labels) {
+      if (!SOURCE_LABEL.test(label)) {
+        throw new Error(
+          `plugin.toml: \`[source_ids].${field}\` label \`${label}\` is not 1 to 64 lower-case letters, digits, \`-\` or \`_\``,
+        );
+      }
+      if (RESERVED_SOURCE_LABELS.includes(label)) {
+        throw new Error(
+          `plugin.toml: \`[source_ids].${field}\` label \`${label}\` is reserved; use its identifier scheme`,
+        );
+      }
+      if (seen.has(label)) {
+        throw new Error(`plugin.toml: \`[source_ids].${field}\` lists \`${label}\` twice`);
+      }
+      seen.add(label);
+    }
   }
 }
 
@@ -2469,10 +2690,10 @@ export const HOST_ENV_PLUGIN_PREFIX = "BOOKCLERK_PLUGIN_";
  *
  * @param pluginId - The manifest `id`.
  * @param name - A `[capabilities.host_env].names` entry.
- * @returns `BOOKCLERK_PLUGIN_<ID>_<NAME>` with the id upper-cased.
+ * @returns `BOOKCLERK_PLUGIN_<ID>__<NAME>` with the id upper-cased.
  */
 export function hostEnvVariable(pluginId: string, name: string): string {
-  return `${HOST_ENV_PLUGIN_PREFIX}${pluginId.toUpperCase()}_${name}`;
+  return `${HOST_ENV_PLUGIN_PREFIX}${pluginId.toUpperCase()}__${name}`;
 }
 
 /**
@@ -2544,7 +2765,7 @@ export const PROTECTED_WINDOWS_PATHS = [
   "Recovery",
 ] as const;
 
-/** Folders under the home folder no plugin may read: other programs' keys. */
+/** Files and folders under the home folder no plugin may read: other programs' keys, sign-ins and browser profiles. */
 export const PROTECTED_HOME_PATHS = [
   ".ssh",
   ".gnupg",
@@ -2552,6 +2773,33 @@ export const PROTECTED_HOME_PATHS = [
   ".password-store",
   ".local/share/keyrings",
   "Library/Keychains",
+  ".kube",
+  ".docker/config.json",
+  ".netrc",
+  "_netrc",
+  ".git-credentials",
+  ".config/git/credentials",
+  ".config/gh",
+  ".config/gcloud",
+  "AppData/Roaming/gcloud",
+  ".azure",
+  ".mozilla",
+  ".config/google-chrome",
+  ".config/chromium",
+  ".config/BraveSoftware",
+  ".config/microsoft-edge",
+  "Library/Application Support/Firefox",
+  "Library/Application Support/Google/Chrome",
+  "Library/Application Support/Chromium",
+  "Library/Application Support/BraveSoftware",
+  "Library/Application Support/Microsoft Edge",
+  "Library/Safari",
+  "Library/Cookies",
+  "AppData/Roaming/Mozilla",
+  "AppData/Local/Google/Chrome",
+  "AppData/Local/Chromium",
+  "AppData/Local/BraveSoftware",
+  "AppData/Local/Microsoft/Edge",
 ] as const;
 
 /**
@@ -2572,6 +2820,29 @@ function startsWithParts(parts: string[], prefix: string, ignoreCase: boolean): 
   );
 }
 
+/** Where the user's folders usually are in the home folder, on every operating system. */
+const USER_FOLDERS: Readonly<Record<string, readonly string[]>> = {
+  "xdg-config": [".config", "Library/Application Support", "AppData/Roaming"],
+  "xdg-data": [".local/share", "Library/Application Support", "AppData/Roaming"],
+  "xdg-cache": [".cache", "Library/Caches", "AppData/Local"],
+};
+
+/**
+ * The {@link PROTECTED_HOME_PATHS} that the user folder `root` also reaches, as paths inside it:
+ * they stay protected where the user moved the folder (`XDG_CONFIG_HOME`).
+ *
+ * @param root - One of the host path roots, such as `xdg-config`.
+ * @returns The paths relative to `root`; none for a folder that holds no protected one.
+ */
+function protectedIn(root: string): string[] {
+  const usual = USER_FOLDERS[root] ?? [];
+  return PROTECTED_HOME_PATHS.flatMap((path) =>
+    usual
+      .filter((folder) => path.startsWith(`${folder}/`))
+      .map((folder) => path.slice(folder.length + 1)),
+  );
+}
+
 /**
  * True when `path` may be listed in `[capabilities.host_files]`: `~/<path>`,
  * one of {@link HOST_PATH_ROOTS} optionally followed by `/<path>`, `/<path>` or
@@ -2584,6 +2855,7 @@ function startsWithParts(parts: string[], prefix: string, ignoreCase: boolean): 
 export function isValidHostFilePath(path: string): boolean {
   if (new TextEncoder().encode(path).length > MAX_HOST_FILE_PATH_LEN) return false;
   let kind: "home" | "unix" | "drive" | "named";
+  let root = "";
   let rest: string | undefined;
   if (path.startsWith("~/")) {
     kind = "home";
@@ -2599,6 +2871,7 @@ export function isValidHostFilePath(path: string): boolean {
     const word = slash < 0 ? path : path.slice(0, slash);
     if (!(HOST_PATH_ROOTS as readonly string[]).includes(word)) return false;
     kind = "named";
+    root = word;
     rest = slash < 0 ? undefined : path.slice(slash + 1);
   }
   const parts = rest === undefined ? [] : rest.split("/");
@@ -2617,7 +2890,7 @@ export function isValidHostFilePath(path: string): boolean {
     case "drive":
       return !inside(PROTECTED_WINDOWS_PATHS, true);
     case "named":
-      return true;
+      return !inside(protectedIn(root));
   }
 }
 
@@ -2940,6 +3213,11 @@ function validateBindings(m: Manifest): void {
   if (m.sockets) named.push(["sockets", m.sockets.binding || "SOCKETS", 0]);
   if ((m.notifications?.types ?? []).length > 0) named.push(["notifications", "NOTIFY", 0]);
   if ((m.ai?.calls ?? []).length > 0) named.push(["ai", "AI", 0]);
+  for (const binding of [...SPLIT_BINDINGS, "patrons"] as const) {
+    if (Object.keys(m.bindings?.[binding] ?? {}).length > 0) {
+      named.push([`bindings.${binding}`, binding.toUpperCase(), 0]);
+    }
+  }
   if ((m.webhooks ?? []).length > 0) named.push(["webhooks", "WEBHOOKS", 0]);
   for (const [index, kv] of (m.kv_namespaces ?? []).entries()) {
     named.push(["kv_namespaces", kv.binding || "KV", index]);
@@ -3115,9 +3393,104 @@ function validateScopeReason(field: string, row: IdentityRequestToml): void {
 }
 
 /**
- * Whether the manifest asks for more than one thing in `[events]` and says
- * it cannot run without any of them, which leaves an Administrator nothing
- * to turn down.
+ * Validates one `[bindings]` row.
+ *
+ * @param part - What the row may ask for.
+ * @param value - The row.
+ * @throws {Error} Naming the first bad field.
+ */
+function validateBindingRow(part: BindingPart, value: unknown): void {
+  const { area, writable, identity } = part;
+  const field = `plugin.toml: bindings.${area}`;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error(`${field} must be a table`);
+  }
+  const row = value as Partial<IdentityBindingRowToml>;
+  const known = ["access", "required", "reason", ...(identity ? ["identity"] : [])];
+  const unknown = Object.keys(row).find((key) => !known.includes(key));
+  if (unknown !== undefined) {
+    throw new Error(`${field} has an unknown field \`${unknown}\``);
+  }
+  const access: unknown = row.access;
+  if (
+    !Array.isArray(access) ||
+    access.length === 0 ||
+    access.some((kind) => kind !== "read" && kind !== "write") ||
+    new Set(access).size !== access.length
+  ) {
+    throw new Error(`${field}.access must list \`read\`, \`write\` or both, each once`);
+  }
+  if (access.includes("write") && !writable) {
+    throw new Error(`${field}.access can only list \`read\``);
+  }
+  validateScopeReason(field, row);
+  if (row.identity === undefined) return;
+  if (typeof row.identity !== "object" || row.identity === null || Array.isArray(row.identity)) {
+    throw new Error(`${field}.identity must be a table`);
+  }
+  const extra = Object.keys(row.identity).find((key) => key !== "required" && key !== "reason");
+  if (extra !== undefined) {
+    throw new Error(`${field}.identity has an unknown field \`${extra}\``);
+  }
+  if (!access.includes("read")) {
+    throw new Error(
+      `${field}.identity is about what \`read\` looks up, and access does not list it`,
+    );
+  }
+  validateScopeReason(`${field}.identity`, row.identity);
+}
+
+/**
+ * Validates the `[bindings]` rows as the host does.
+ *
+ * @param m - Manifest under validation.
+ * @throws {Error} Naming the first bad row.
+ */
+function validateBindingRows(m: Manifest): void {
+  const table = "plugin.toml: bindings";
+  const bindings: unknown = m.bindings;
+  if (bindings === undefined) return;
+  const isTable = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  if (!isTable(bindings)) throw new Error(`${table} must be a table`);
+  const split: readonly string[] = SPLIT_BINDINGS;
+  const other = Object.keys(bindings).find((key) => !split.includes(key) && key !== "patrons");
+  if (other !== undefined) throw new Error(`${table} has an unknown field \`${other}\``);
+  for (const binding of split) {
+    const rows = bindings[binding] ?? {};
+    if (!isTable(rows)) throw new Error(`${table}.${binding} must be a table`);
+    const unknown = Object.keys(rows).find(
+      (key) => !BINDING_PARTS.some(({ area }) => area === `${binding}.${key}`),
+    );
+    if (unknown !== undefined) {
+      throw new Error(`${table}.${binding} has an unknown field \`${unknown}\``);
+    }
+  }
+  const rows = new Map<string, unknown>(bindingRows(m).map(({ area, row }) => [area, row]));
+  for (const part of BINDING_PARTS) {
+    if (rows.has(part.area)) validateBindingRow(part, rows.get(part.area));
+  }
+}
+
+/**
+ * The scopes the `[bindings]` rows ask for, each once with whether its row
+ * is required; asking who entries belong to is not among them.
+ *
+ * @param m - A validated manifest.
+ * @returns Scope names such as `activity.wishlist:write`, in manifest order.
+ */
+export function bindingScopes(m: Manifest): Array<{ scope: string; required: boolean }> {
+  return bindingRows(m).flatMap(({ area, row }) =>
+    (["read", "write"] as const)
+      .filter((access) => row.access.includes(access))
+      .map((access) => ({ scope: `${area}:${access}`, required: row.required === true })),
+  );
+}
+
+/**
+ * Whether the manifest asks for more than one thing in `[events]` and
+ * `[bindings]` and says it cannot run without any of them, which leaves an
+ * Administrator nothing to turn down.
  *
  * @param m - A validated manifest.
  * @returns `true` when `check` should warn.
@@ -3126,6 +3499,8 @@ export function requiresEveryScope(m: Manifest): boolean {
   const rows = [
     ...(m.events?.consumers ?? []).flatMap((row) => (row.identity ? [row, row.identity] : [row])),
     ...(m.events?.producers ?? []),
+    ...bindingScopes(m),
+    ...bindingRows(m).flatMap(({ row }) => row.identity ?? []),
   ];
   return rows.length > 1 && rows.every((row) => row.required === true);
 }
@@ -3767,7 +4142,7 @@ function cidrError(raw: string): string | null {
 }
 
 /** Newest compatibility date the pinned workerd binary honors. */
-export const WORKERD_PIN_COMPAT_DATE = "2026-12-16";
+export const WORKERD_PIN_COMPAT_DATE = "2026-12-17";
 
 /** Author flags allowed on this pin. Required together for Python guests. */
 export const PYTHON_COMPATIBILITY_FLAGS = [

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import unittest
+from typing import Any
 from unittest import mock
 
 from bookclerk_plugin_sdk import workerd as workerd_module
@@ -913,6 +914,14 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(echo.seen["list"], [b"x"])
         self.assertIsInstance(echo.seen["bytes"], bytes)
 
+        # The Workers runtime hands over arguments it already converted, with
+        # the ``memoryview`` values still inside.
+        converted = JsParams().to_py()
+        record = await echo.bookclerkInvoke({}, "parse", converted)
+        self.assertEqual(record, {"present": ["title"], "title": "Nested"})
+        self.assertEqual(echo.seen["list"], [b"x"])
+        self.assertIsInstance(echo.seen["bytes"], bytes)
+
     async def test_ai_defaults_and_dispatch(self) -> None:
         """AiEntrypoint is healthy, lists nothing, refuses run, and dispatches overrides."""
         from bookclerk_plugin_sdk.workerd import pack_embedding_vectors, unpack_embedding_vectors
@@ -953,6 +962,104 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
             pack_embedding_vectors([[1.0, 2.0], [3.0]])
         with self.assertRaises(PluginError):
             unpack_embedding_vectors(b"\x00" * 6, 2)
+
+    async def test_ai_speech_dispatch_and_samples(self) -> None:
+        """A speech-to-text model reads samples and returns words; samples pack both ways."""
+        from bookclerk_plugin_sdk.workerd import pack_speech_samples, unpack_speech_samples
+
+        class Ears(AiEntrypoint):
+            async def run(self, params: dict) -> dict:
+                samples = unpack_speech_samples(params["input"]["speechToText"]["audio"])
+                return {
+                    "output": {
+                        "speechToText": {
+                            "text": "It",
+                            "words": [{"text": "It", "startMs": 0, "endMs": len(samples)}],
+                            "revision": "r2",
+                        }
+                    }
+                }
+
+        ran = await Ears().bookclerkInvoke(
+            {},
+            "run",
+            {
+                "model": "ears",
+                "input": {"speechToText": {"audio": pack_speech_samples([1, -2, 300])}},
+            },
+        )
+        self.assertEqual(
+            ran["output"]["speechToText"]["words"], [{"text": "It", "startMs": 0, "endMs": 3}]
+        )
+        self.assertEqual(pack_speech_samples([1, -2]), b"\x01\x00\xfe\xff")
+        self.assertEqual(unpack_speech_samples(b"\x01\x00\xfe\xff"), [1, -2])
+        with self.assertRaises(PluginError) as odd:
+            unpack_speech_samples(b"\x00" * 3)
+        self.assertEqual(odd.exception.code, "invalid_params")
+        with self.assertRaises(PluginError) as wide:
+            pack_speech_samples([40000])
+        self.assertEqual(wide.exception.code, "invalid_params")
+
+    async def test_ai_binding_runs_speech_models(self) -> None:
+        """``env.AI`` sends audio as bytes with its language and hints and reads the words."""
+        from bookclerk_plugin_sdk.workerd import AiBinding
+
+        class _AiStub:
+            def __init__(self) -> None:
+                self.calls: list[tuple] = []
+
+            async def run(self, model: str, request: dict) -> dict:
+                self.calls.append((model, request))
+                if model == "@ears/ears":
+                    return {"text": "", "words": [], "model": model, "revision": "r2"}
+                return {
+                    "text": "It was",
+                    "words": [{"text": "It", "startMs": 0, "endMs": 80}],
+                    "language": "en",
+                    "confidence": 93,
+                    "model": "@ears/ears",
+                    "revision": "r2",
+                }
+
+        stub = _AiStub()
+        ai = AiBinding(_Settled(stub))
+        heard = await ai.run(
+            "@library/speech-to-text", audio=[1, -2], language="en", hints=["Winston Smith"]
+        )
+        self.assertEqual(
+            heard,
+            {
+                "text": "It was",
+                "words": [{"text": "It", "startMs": 0, "endMs": 80}],
+                "model": "@ears/ears",
+                "revision": "r2",
+                "language": "en",
+                "confidence": 93,
+            },
+        )
+        silent = await ai.run("@ears/ears", audio=b"\x01\x00")
+        self.assertEqual(silent, {"text": "", "words": [], "model": "@ears/ears", "revision": "r2"})
+        self.assertEqual(
+            stub.calls,
+            [
+                (
+                    "@library/speech-to-text",
+                    {"audio": b"\x01\x00\xfe\xff", "language": "en", "hints": ["Winston Smith"]},
+                ),
+                ("@ears/ears", {"audio": b"\x01\x00", "hints": []}),
+            ],
+        )
+        for bad in (
+            {"audio": "abc"},
+            {"audio": 7},
+            {"audio": b"\x00\x00", "hints": "Winston"},
+            {"audio": b"\x00\x00", "hints": [7]},
+            {"audio": b"\x00\x00", "text": "both"},
+        ):
+            with self.assertRaises(PluginError) as ctx:
+                await ai.run("@ears/ears", **bad)
+            self.assertEqual(ctx.exception.code, "invalid_params")
+        self.assertEqual(len(stub.calls), 2)
 
     async def test_ai_binding_wraps_the_granted_stub(self) -> None:
         """``env.AI`` forwards runs in the adapter's shape and refuses a run without a model."""
@@ -1006,6 +1113,176 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             stub.calls, [("@library/text-embeddings", {"text": ["a query"], "role": "query"})]
+        )
+
+    async def test_library_and_discover_follow_the_approved_scopes(self) -> None:
+        """Approved parts reach ``env``, and calls take the adapter's shape."""
+
+        class _LibraryStub:
+            def __init__(self) -> None:
+                self.calls: list[tuple] = []
+
+            def __getattr__(self, method: str) -> Any:
+                async def call(argument: Any) -> dict:
+                    self.calls.append((method, argument))
+                    return {
+                        "method": method,
+                        "outcome": "queued",
+                        "shelves": [method],
+                        # As the adapter hands them over: any bytes-like object.
+                        "bytes": bytearray(b"\x01\x00"),
+                        "size": 9,
+                    }
+
+                return call
+
+        stub = _LibraryStub()
+        seen: list = []
+
+        class Bot(AiEntrypoint):
+            async def run(self, params: dict) -> dict:
+                library = getattr(self.env, "LIBRARY", None)
+                discover = getattr(self.env, "DISCOVER", None)
+                seen.append((library is not None, discover is not None))
+                if library is None or discover is None:
+                    return {}
+                book = {"asin": "B0X"}
+                seen.append((await library.books.search())["method"])
+                seen.append((await library.books.get(book, for_patron="7"))["method"])
+                seen.append((await library.books.names("series", limit=5))["method"])
+                seen.append((await library.downloads.list(work_id="w1"))["method"])
+                seen.append(await library.downloads.request(book))
+                seen.append((await library.holdings.list(patron_id="7"))["method"])
+                seen.append((await library.fingerprints.list(limit=3))["method"])
+                seen.append(await library.fingerprints.get("ab", 4))
+                seen.append((await discover.search("wolf", cursor="c"))["method"])
+                seen.append(await discover.shelves.list("7"))
+                seen.append((await discover.shelves.get("7", "new"))["method"])
+                return {}
+
+        call = ("run", {"model": "tiny", "input": {}})
+        scopes = [
+            "library.books:read",
+            "library.downloads:write",
+            "library.holdings:read",
+            "library.fingerprints:read",
+            "discover.search:read",
+            "discover.shelves:read",
+        ]
+        await Bot().bookclerkInvoke({"bindings": _Settled(stub), "scopes": scopes}, *call)
+        await Bot().bookclerkInvoke({"bindings": _Settled(stub), "scopes": []}, *call)
+        self.assertEqual(
+            seen,
+            [
+                (True, True),
+                "books",
+                "book",
+                "names",
+                "downloads",
+                "queued",
+                "holdings",
+                "fingerprints",
+                {"bytes": b"\x01\x00", "size": 9},
+                "stores",
+                ["shelves"],
+                "shelf",
+                (False, False),
+            ],
+        )
+        book = {"asin": "B0X"}
+        self.assertEqual(
+            stub.calls,
+            [
+                ("books", {}),
+                ("book", {"book": book, "forPatron": "7"}),
+                ("names", {"kind": "series", "limit": 5}),
+                ("downloads", {"state": "all", "workId": "w1"}),
+                ("requestDownload", {"book": book}),
+                ("holdings", {"patronId": "7"}),
+                ("fingerprints", {"limit": 3}),
+                ("fingerprint", {"digest": "ab", "offset": 4}),
+                ("stores", {"query": "wolf", "cursor": "c"}),
+                ("shelves", "7"),
+                ("shelf", {"patronId": "7", "shelfId": "new"}),
+            ],
+        )
+
+    async def test_activity_and_patrons_follow_the_approved_scopes(self) -> None:
+        """Approved parts reach ``env``, and calls take the adapter's shape."""
+
+        class _ActivityStub:
+            def __init__(self) -> None:
+                self.calls: list[tuple] = []
+
+            async def change(self, edit: dict) -> dict:
+                self.calls.append(("change", edit))
+                return {"outcome": "saved"}
+
+            async def list(self, query: dict) -> dict:
+                self.calls.append(("list", query))
+                return {"entries": [{"kind": "rating", "value": {"workId": "w1"}}], "cursor": "c"}
+
+            async def linkUrl(self, params: dict) -> dict:
+                self.calls.append(("linkUrl", params))
+                return {"url": "https://l/#t", "expiresAtUnixMs": 1}
+
+            async def linked(self, external_id: str) -> dict:
+                self.calls.append(("linked", external_id))
+                return {"patronId": "7"} if external_id == "known" else {"patronId": None}
+
+        stub = _ActivityStub()
+        seen: list = []
+
+        class Bot(AiEntrypoint):
+            async def run(self, params: dict) -> dict:
+                env = self.env
+                book = {"asin": "B0X"}
+                if getattr(env, "ACTIVITY", None) is None:
+                    seen.append("no ACTIVITY")
+                    return {}
+                seen.append((env.ACTIVITY.wishlist, env.ACTIVITY.follows is not None))
+                seen.append(await env.ACTIVITY.follows.add("7", "author", "p1"))
+                seen.append(await env.ACTIVITY.progress.set_position("7", book, 5))
+                seen.append(await env.ACTIVITY.ratings.list(work_id="w1"))
+                seen.append(await env.PATRONS.linked("known"))
+                seen.append(await env.PATRONS.linked("other"))
+                seen.append((await env.PATRONS.link_url("9", "@riley"))["url"])
+                return {}
+
+        scopes = [
+            "activity.follows:write",
+            "activity.progress:write",
+            "activity.ratings:read",
+            "patrons:write",
+        ]
+        call = ("run", {"model": "tiny", "input": {}})
+        await Bot().bookclerkInvoke({"bindings": _Settled(stub), "scopes": scopes}, *call)
+        await Bot().bookclerkInvoke({"bindings": _Settled(stub), "scopes": []}, *call)
+        self.assertEqual(
+            seen,
+            [
+                (None, True),
+                "saved",
+                "saved",
+                {"entries": [{"workId": "w1"}], "cursor": "c"},
+                "7",
+                None,
+                "https://l/#t",
+                "no ACTIVITY",
+            ],
+        )
+        follow = {"kind": "addFollow", "value": {"kind": "author", "id": "p1"}}
+        position = {"kind": "setPosition", "value": {"book": {"asin": "B0X"}, "positionMs": 5}}
+        self.assertEqual(
+            stub.calls,
+            [
+                ("change", {"patronId": "7", "change": follow}),
+                ("change", {"patronId": "7", "change": position}),
+                ("list", {"kind": "rating", "workId": "w1"}),
+                ("linked", "known"),
+                ("linked", "other"),
+                ("linkUrl", {"externalId": "9", "label": "@riley"}),
+            ],
         )
 
     async def test_notifier_defaults_and_dispatch(self) -> None:

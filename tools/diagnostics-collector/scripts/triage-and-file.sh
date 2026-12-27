@@ -61,56 +61,13 @@ if [[ $regressions -gt 0 ]]; then
   count=$(jq '.reports | length' "$REPORTS_FILE")
 fi
 
+# The collector builds each report's entry (triageItem in
+# dashboard/triage-now.ts), the same one Triage now sends. A collector that
+# does not is older than this script: stop, so the reports stay queued.
 # Cap by complete JSON array elements (never mid-object) so the model always gets valid JSON.
 jq -c '
   .reports
-  | map({
-      report_id: (.report_id // .report.report_id // .file_name),
-      file_name,
-      upload_timestamp_ms,
-      trigger: (.report.payload.trigger // .report.trigger // "report"),
-      version: (.report.payload.version // .report.version // "?"),
-      os: (.report.payload.os // .report.os // "?"),
-      arch: (.report.payload.arch // null),
-      distro: (.report.payload.distro // null),
-      rustc_channel: (.report.payload.rustc_channel // null),
-      received_at_unix_ms: (.report.received_at_unix_ms // null),
-      event_count: ((.report.payload.events // .report.events // []) | length),
-      # Units of work of the last 15 minutes: the busiest series by summed
-      # time, then the failed and slowest units. triageTelemetry in
-      # report-telemetry.ts builds the same entry for Triage now.
-      telemetry: (try (
-        (.report.payload.telemetry // null)
-        | if type == "object" then {
-            busiest: ([((.minutes | arrays) // [])[] | ((.series | arrays) // [])[]]
-              | group_by([.kind, .outcome, .plugin, .op, .status])
-              | map({kind: .[0].kind, outcome: .[0].outcome, plugin: .[0].plugin,
-                  op: ((.[0].op | strings) // null | if . then .[0:200] else . end),
-                  status: .[0].status, count: (map(.count) | add),
-                  total_ms: (map(.total_ms) | add), max_ms: (map(.max_ms) | max),
-                  worst_p95_ms: (map(.p95_ms) | max)})
-              | sort_by(-.total_ms, -.count) | .[0:10]
-              | map(with_entries(select(.value != null)))),
-            failed: (((.failed | arrays) // []) | .[0:10]
-              | map({kind, outcome, plugin, op: ((.op | strings) // null | if . then .[0:200] else . end), status, duration_ms}
-                | with_entries(select(.value != null)))),
-            slowest: (((.slowest | arrays) // []) | .[0:5]
-              | map({kind, outcome, plugin, op: ((.op | strings) // null | if . then .[0:200] else . end), status, duration_ms}
-                | with_entries(select(.value != null))))
-          } else null end
-      ) catch null),
-      events: ((.report.payload.events // .report.events // [])
-        | map(select(.target != "sql_trace"
-            or ((.fields | arrays) // []
-              | any(. == ["outcome", "failed"] or . == ["outcome", "abandoned"]))))
-        | .[0:40]
-        | map({
-            level,
-            target,
-            message: ((.message | strings) // "" | .[0:500]),
-            fields: ((.fields | arrays) // [] | .[0:20])
-          }))
-    })
+  | map(.triage_item // error("a pulled report has no triage_item; deploy the collector first"))
 ' "$REPORTS_FILE" \
   | tr -d '\000-\010\013\014\016-\037' \
   | python3 -c '

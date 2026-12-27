@@ -1,0 +1,1 @@
+4CREATE INDEX IF NOT EXISTS i ON books (title, )

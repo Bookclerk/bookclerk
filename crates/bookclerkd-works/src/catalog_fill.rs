@@ -976,6 +976,7 @@ mod tests {
                         notify: Some(true),
                         wish_track: None,
                     },
+                    bookclerk_library::ChangeOrigin::Patron,
                 )
                 .await
                 .unwrap()

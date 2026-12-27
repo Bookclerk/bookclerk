@@ -8,6 +8,7 @@
 //! at the record boundary and uses these entities (`Entity::find`,
 //! `ActiveModel`) for the majority of CRUD.
 
+pub mod account_cdm_consent;
 pub mod account_credential_revisions;
 pub mod account_downloads;
 pub mod account_links;
@@ -62,6 +63,8 @@ pub mod edition_chapters;
 pub mod edition_copies;
 pub mod edition_enrich_attempts;
 pub mod edition_evidence_checks;
+pub mod edition_file_fingerprint_segments;
+pub mod edition_file_fingerprints;
 pub mod edition_file_streams;
 pub mod edition_files;
 pub mod edition_identifiers;
@@ -139,6 +142,7 @@ pub mod person_outbox;
 pub mod person_profiles;
 pub mod person_records;
 pub mod playback_furthest;
+pub mod playback_queue;
 pub mod playback_sessions;
 pub mod player_card_tokens;
 pub mod player_cards;
@@ -151,6 +155,9 @@ pub mod plugin_installs;
 pub mod plugin_instance_defaults;
 pub mod plugin_instances;
 pub mod plugin_kv;
+pub mod plugin_patron_changes;
+pub mod plugin_patron_link_requests;
+pub mod plugin_patron_links;
 pub mod plugin_placements;
 pub mod plugin_schemas;
 pub mod plugin_versions;
@@ -163,6 +170,7 @@ pub mod recovery_notices;
 pub mod recovery_policy;
 pub mod recovery_requests;
 pub mod remote_plugin_consents;
+pub mod removed_reviews;
 pub mod resolution_conflicts;
 pub mod resolution_overrides;
 pub mod saved_filters;

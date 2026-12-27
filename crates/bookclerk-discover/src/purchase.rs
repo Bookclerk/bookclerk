@@ -4,7 +4,7 @@ use bookclerk_config::task::JoinSetExt as _;
 use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
-use bookclerk_enrich::normalize_region;
+use bookclerk_enrich::{normalize_region, region_tld};
 use bookclerk_library::ListedProduct;
 use bookclerk_source::{
     PriceLookup, PricedAnswer, PurchaseHintOpts, SourcePurchaseHint, SourceRegistry,
@@ -187,6 +187,12 @@ pub struct PurchaseHintsResponse {
     pub hints: Vec<PurchaseHint>,
     /// Lowest-priced hint (or first catalog hit when no prices resolved).
     pub best: Option<PurchaseHint>,
+    /// Stores among `hints` the caller has an account at, in lower case: a
+    /// member price is theirs only there, and elsewhere the list price is.
+    /// Omitted when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schema(example = json!(["libro"]))]
+    pub member_stores: Vec<String>,
     /// True when the batch deadline cut this lookup short (the hints are the
     /// query's trusted seeds alone), or when the hints could not be checked
     /// against the card's recording in time: a client should not keep the
@@ -508,6 +514,7 @@ pub async fn retain_card_recordings(
         let preferred = preferred_source_set(&query.preferred_sources);
         response.best = best_purchase_hint_preferring(&response.hints, &preferred)
             .map(|h| best_hint_for_caller(h, &preferred));
+        response.member_stores = member_stores(&response.hints, &preferred);
     }
     Ok(())
 }
@@ -607,6 +614,20 @@ pub fn best_purchase_hint_preferring<'a>(
 /// True when the caller has a linked account for this storefront (member pricing).
 fn source_is_preferred(source: &str, preferred: &std::collections::HashSet<String>) -> bool {
     !preferred.is_empty() && preferred.contains(&source.to_ascii_lowercase())
+}
+
+/// The stores of `hints` the caller has an account at, each once, in lower
+/// case and in alphabetical order.
+fn member_stores(
+    hints: &[PurchaseHint],
+    preferred: &std::collections::HashSet<String>,
+) -> Vec<String> {
+    let stores: std::collections::BTreeSet<String> = hints
+        .iter()
+        .filter(|hint| source_is_preferred(&hint.source, preferred))
+        .map(|hint| hint.source.to_ascii_lowercase())
+        .collect();
+    stores.into_iter().collect()
 }
 
 /// Price used when ranking `best` for a caller.
@@ -868,9 +889,11 @@ pub async fn resolve_purchase_hints_batch(
         sort_hints_for_display(&mut found, &preferred);
         let best = best_purchase_hint_preferring(&found, &preferred)
             .map(|h| best_hint_for_caller(h, &preferred));
+        let member_stores = member_stores(&found, &preferred);
         let response = PurchaseHintsResponse {
             hints: found,
             best,
+            member_stores,
             incomplete: !answered[i] || unplaced[i],
         };
         if answered[i] && !unplaced[i] {
@@ -1227,11 +1250,16 @@ fn record_names_card(record: &bookclerk_source::CatalogHit, query: &PurchaseHint
         bookclerk_source::records::IdentifierScheme::Asin => asin
             .as_deref()
             .is_some_and(|asin| id.value.trim().eq_ignore_ascii_case(asin)),
-        // A card names no Open Library or Hardcover id to compare.
+        // A card names no Open Library, Hardcover, catalog or source id to
+        // compare.
         bookclerk_source::records::IdentifierScheme::OpenLibraryEdition
         | bookclerk_source::records::IdentifierScheme::OpenLibraryWork
         | bookclerk_source::records::IdentifierScheme::HardcoverBook
-        | bookclerk_source::records::IdentifierScheme::HardcoverEdition => false,
+        | bookclerk_source::records::IdentifierScheme::HardcoverEdition
+        | bookclerk_source::records::IdentifierScheme::CatalogEdition
+        | bookclerk_source::records::IdentifierScheme::CatalogWork
+        | bookclerk_source::records::IdentifierScheme::SourceEdition
+        | bookclerk_source::records::IdentifierScheme::SourceWork => false,
     })
 }
 
@@ -1783,7 +1811,7 @@ fn audible_hint(asin: &str, title: Option<String>, region: &str) -> PurchaseHint
         title,
         Some(format!(
             "https://www.audible{}/pd/{}",
-            region_host_suffix(region),
+            region_tld(region),
             asin
         )),
     )
@@ -1797,22 +1825,6 @@ fn libro_hint(isbn_or_slug: &str, title: Option<String>) -> PurchaseHint {
         title,
         Some(format!("https://libro.fm/audiobooks/{isbn_or_slug}")),
     )
-}
-
-/// Audible hostname suffix for a marketplace code (`us` → `.com`, `uk` → `.co.uk`).
-fn region_host_suffix(region: &str) -> &'static str {
-    match region {
-        "uk" => ".co.uk",
-        "ca" => ".ca",
-        "au" => ".com.au",
-        "fr" => ".fr",
-        "de" => ".de",
-        "jp" => ".co.jp",
-        "it" => ".it",
-        "in" => ".in",
-        "es" => ".es",
-        _ => ".com",
-    }
 }
 
 /// Parse `$12.34` / `12.34` / `FREE` into cents.
@@ -2229,6 +2241,7 @@ mod tests {
                 priced("chirp", "unlisted", 1_800),
             ],
             best: Some(priced("chirp", "G1", 1_499)),
+            member_stores: Vec::new(),
             incomplete: false,
         };
         retain_card_recording(&library, &registry, &query, &mut response)
@@ -2255,6 +2268,7 @@ mod tests {
         let mut all = PurchaseHintsResponse {
             hints: vec![priced("chirp", "G1", 1_499), priced("libro", "L1", 2_000)],
             best: None,
+            member_stores: Vec::new(),
             incomplete: false,
         };
         retain_card_recording(&library, &registry, &unknown, &mut all)
@@ -2272,6 +2286,7 @@ mod tests {
         let mut priced_both = PurchaseHintsResponse {
             hints: vec![priced("libro", "L1", 2_000), priced("chirp", "G1", 1_499)],
             best: None,
+            member_stores: Vec::new(),
             incomplete: false,
         };
         retain_card_recording(&library, &registry, &by_asin, &mut priced_both)
@@ -2286,7 +2301,9 @@ mod tests {
 
         // The batch form checks all three cards with one pool read and
         // keeps exactly what the one-card checks kept.
-        let queries = vec![query.clone(), unknown.clone(), by_asin.clone()];
+        let mut linked = by_asin.clone();
+        linked.preferred_sources = vec!["libro".into(), "chirp".into()];
+        let queries = vec![query.clone(), unknown.clone(), linked];
         let mut batch = vec![
             PurchaseHintsResponse {
                 hints: vec![
@@ -2295,16 +2312,19 @@ mod tests {
                     priced("chirp", "unlisted", 1_800),
                 ],
                 best: None,
+                member_stores: Vec::new(),
                 incomplete: false,
             },
             PurchaseHintsResponse {
                 hints: vec![priced("chirp", "G1", 1_499), priced("libro", "L1", 2_000)],
                 best: None,
+                member_stores: Vec::new(),
                 incomplete: false,
             },
             PurchaseHintsResponse {
                 hints: vec![priced("libro", "L1", 2_000), priced("chirp", "G1", 1_499)],
                 best: None,
+                member_stores: vec!["chirp".into(), "libro".into()],
                 incomplete: false,
             },
         ];
@@ -2317,6 +2337,8 @@ mod tests {
         assert_eq!(products(&batch[0]), products(&response));
         assert_eq!(products(&batch[1]), products(&all));
         assert_eq!(products(&batch[2]), products(&priced_both));
+        // No store has a hint left, so none is named among the caller's.
+        assert!(batch[2].member_stores.is_empty());
     }
 
     /// A Sunlit Man listing `product` of `kind`, credited like the
@@ -2730,6 +2752,7 @@ mod tests {
             ("it", "audible.it"),
             ("in", "audible.in"),
             ("es", "audible.es"),
+            ("br", "audible.com.br"),
         ] {
             assert_eq!(
                 audible_hint("b0abc", None, region).url.as_deref(),
@@ -2817,6 +2840,18 @@ mod tests {
         assert_eq!(display.price_cents, Some(999));
         assert_eq!(display.price_label.as_deref(), Some("$9.99"));
         assert!(display.member_price_cents.is_none());
+    }
+
+    #[test]
+    fn an_answer_names_the_stores_the_caller_is_a_member_of() {
+        let hints = vec![
+            PurchaseHint::link("Libro", "L", None, None),
+            PurchaseHint::link("audible", "A", None, None),
+            PurchaseHint::link("libro", "L2", None, None),
+        ];
+        let linked = preferred_source_set(&[String::from("LIBRO"), String::from("chirp")]);
+        assert_eq!(member_stores(&hints, &linked), vec!["libro"]);
+        assert!(member_stores(&hints, &preferred_source_set(&[])).is_empty());
     }
 
     #[test]
@@ -2917,5 +2952,41 @@ mod tests {
             .map(|h| (h.source.as_str(), h.product_id.as_str()))
             .collect();
         assert_eq!(rows, [("audible", "B00X"), ("libro", "B00X")]);
+    }
+
+    #[test]
+    fn a_record_names_a_card_by_isbn_or_asin_alone() {
+        use bookclerk_source::records::IdentifierScheme as Scheme;
+        let query = PurchaseHintsQuery {
+            isbn: Some("978-0-593-13520-4".into()),
+            asin: Some("B08G9PRS1K".into()),
+            ..PurchaseHintsQuery::default()
+        };
+        let named = |scheme, value: &str| {
+            let record = bookclerk_source::CatalogHit {
+                identifiers: vec![bookclerk_source::records::Identifier {
+                    scheme,
+                    value: value.into(),
+                    marketplace: None,
+                }],
+                ..bookclerk_source::CatalogHit::default()
+            };
+            record_names_card(&record, &query)
+        };
+        assert!(named(Scheme::Isbn, "9780593135204"));
+        assert!(named(Scheme::Asin, "b08g9prs1k"));
+        assert!(!named(Scheme::Isbn, "9780593135211"));
+        for scheme in [
+            Scheme::OpenLibraryEdition,
+            Scheme::OpenLibraryWork,
+            Scheme::HardcoverBook,
+            Scheme::HardcoverEdition,
+            Scheme::CatalogEdition,
+            Scheme::CatalogWork,
+            Scheme::SourceEdition,
+            Scheme::SourceWork,
+        ] {
+            assert!(!named(scheme, "9780593135204"), "{scheme:?}");
+        }
     }
 }

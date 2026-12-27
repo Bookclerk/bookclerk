@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::isolation::Isolation;
 
 /// `[media]` — decode, encode, and packaging worker pool.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct MediaConfig {
     /// Maximum codec jobs running at once. `0` derives one worker per core,
@@ -19,6 +19,22 @@ pub struct MediaConfig {
     /// case the worker is found beside the running executable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_bin: Option<std::path::PathBuf>,
+    /// Whether this node computes an acoustic fingerprint of each stored
+    /// audio file in the background (the `file_fingerprint` job). On by
+    /// default; `false` stops new walks and keeps the prints already
+    /// stored.
+    pub fingerprints: bool,
+}
+
+impl Default for MediaConfig {
+    fn default() -> Self {
+        Self {
+            workers: 0,
+            isolation: Isolation::default(),
+            worker_bin: None,
+            fingerprints: true,
+        }
+    }
 }
 
 impl MediaConfig {
@@ -42,6 +58,13 @@ impl MediaConfig {
                 self.worker_bin = Some(std::path::PathBuf::from(trimmed));
             }
         }
+        if let Ok(value) = std::env::var("BOOKCLERK_MEDIA_FINGERPRINTS") {
+            match value.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "on" | "yes" => self.fingerprints = true,
+                "0" | "false" | "off" | "no" => self.fingerprints = false,
+                _ => {}
+            }
+        }
     }
 }
 
@@ -60,11 +83,21 @@ mod tests {
     }
 
     #[test]
+    fn fingerprints_default_to_on_and_can_be_turned_off() {
+        assert!(MediaConfig::default().fingerprints);
+        let parsed: MediaConfig = toml::from_str("workers = 2").expect("deserialize");
+        assert!(parsed.fingerprints);
+        let off: MediaConfig = toml::from_str("fingerprints = false").expect("deserialize");
+        assert!(!off.fingerprints);
+    }
+
+    #[test]
     fn section_round_trips_through_toml() {
         let config = MediaConfig {
             workers: 4,
             isolation: Isolation::BestEffort,
             worker_bin: None,
+            fingerprints: false,
         };
         let encoded = toml::to_string(&config).expect("serialize");
         let decoded: MediaConfig = toml::from_str(&encoded).expect("deserialize");

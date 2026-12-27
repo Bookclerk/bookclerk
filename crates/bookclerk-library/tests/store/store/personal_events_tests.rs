@@ -129,7 +129,7 @@ impl Reader {
     /// the change.
     async fn types_from(&mut self, origin: ChangeOrigin<'_>) -> Vec<String> {
         let plugin = match origin {
-            ChangeOrigin::Store(key) => serde_json::json!(key),
+            ChangeOrigin::Store(key) | ChangeOrigin::Plugin(key) => serde_json::json!(key),
             ChangeOrigin::Patron
             | ChangeOrigin::Library
             | ChangeOrigin::Import
@@ -264,7 +264,7 @@ async fn what_a_store_sync_reads_names_the_store_under_every_profile() {
             .store
             .apply_personal_pull(
                 reader.user,
-                "audible",
+                ChangeOrigin::Store("audible"),
                 &titles[0],
                 &PersonalPull {
                     review: Some(Some(review())),
@@ -419,6 +419,7 @@ async fn listening_publishes_the_shelf_it_moves_to_under_every_profile() {
             let heard = |listened| crate::OfflineListening {
                 at: chrono::Utc::now(),
                 listened: ms(listened),
+                origin: crate::ChangeOrigin::Patron,
             };
             for (listened, moves) in [(1_000, false), (90_000, true), (90_000, false)] {
                 store
@@ -485,6 +486,7 @@ async fn offline_listening_alone_publishes_the_shelf() {
     let heard = crate::OfflineListening {
         at: chrono::Utc::now(),
         listened: ms(90_000),
+        origin: crate::ChangeOrigin::Patron,
     };
     for moves in [true, false] {
         let moved = reader

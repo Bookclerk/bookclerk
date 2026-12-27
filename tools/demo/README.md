@@ -24,6 +24,15 @@ sells, for Sam's books and the branch's titles alike.
 A title not found live uses its committed store record
 (`crates/bookclerk-demo-seed/records.json`) when there is one, and otherwise
 keeps built-in fields under a made-up `demo-…` id.
+Each record is pooled first, as a store's catalog answer is, because it
+carries the store's own ids of the authors and series, which the rows a
+scan of names alone writes do not. `bookclerk-demo-seed --fill-pages` then
+asks each storefront for those authors and series: the biography, the
+picture and the first page of books (Audible is the store that has
+biographies and pictures). Their pages show them at once, and `bookclerkd`
+does not go on to list every book of every author. An author only another
+store sells has no biography, and neither have narrators: Audible has no id
+for them, and the image ships no metadata plugin that would.
 The seed also adds the visitor's own account, the library's Owner
 ("Demo visitor", login `demo`, with the public `VISITOR_PASSWORD` the banner
 shows, which `packaging/demo/bake-seed.sh` passes to the seed in
@@ -36,7 +45,14 @@ and metrics, which the Observability page reads. It sets the store to
 `memory_only`, with 8 MiB of rows per signal, no read cache and 32 MiB per
 query (see [observability](../../docs/server/observability.md)): the store
 keeps the newest rows in memory, writes no files and needs no files
-destination, so the image still ships none and acquire fails closed.
+destination, so the image still ships none and acquire fails closed. The
+library reports that it has no storage (`acquires_books` and `plays_books` in
+`GET /api/auth/me`), and the web app then shows no Acquire and no Play.
+
+Both people have listened (`crates/bookclerk-demo-seed/src/listening.rs`):
+the seed writes the sittings, the books they finished and the one each is in
+the middle of, up to the day before the image was built, so Stats has
+something to show. No book is heard before it was bought.
 The accounts hold no tokens. It writes through the library code of the same
 commit, never raw SQL, and its test runs against a fresh database in CI, so
 a schema change that breaks it fails there.
@@ -60,9 +76,11 @@ fails when the model was not installed or the library was not embedded.
 Next it bakes the covers a new session shows first, so a container does
 not download and decode them while the visitor waits on a quarter of a
 CPU. With `bookclerkd` stopped, `bookclerk-demo-seed --list-covers` lists
-each held work's cover (as the Library page shows it), then the covers of
-the store listings Discover ranks from (its cached store calls and stored
-candidates), at most 400. `bookclerkd` runs again while
+what the visitor sees first at the front: the first twelve cards of each of
+their stored Discover shelves, each held work's cover (as the Library page
+shows it), the wished books, the pictures of authors and series, the rest
+of the visitor's shelves, and then the other store listings Discover ranks
+from, at most 500 in all. `bookclerkd` runs again while
 `bookclerk-demo-seed --bake-covers` requests each one from it, which
 downloads it through the `media_download` plugin and stores the processed JPEGs
 in `cache/covers/`. A cover that fails is left for a container to fetch.
@@ -74,7 +92,9 @@ make for itself, and the build fails if any of it is left:
 
 - `master.key`, and the fingerprint of it the library keeps;
 - the URL-signing keys of the covers and samples caches;
-- library leases, node heartbeats, plugin sessions and logs.
+- library leases, node heartbeats, plugin sessions and logs;
+- how long plugin deliveries took during the build, which Activity would
+  otherwise average into the container's own.
 
 `--bake-finish` refuses a library that holds any sealed secret, sign-in
 session or claim ticket. The node identity (`node-identity.json`) is baked,
@@ -89,9 +109,11 @@ container's own `master.key` with the Worker's password. It also copies
 the embedding model into the embedder's data dir, so Discover ranks with
 the model from the first page. Without a
 template, or when the copy fails, it seeds live as before; if that fails
-too, `bookclerkd` starts with an empty library. A `.demo-seeded` marker
-records that the library holds the sample data, so a boot after a failed
-seed tries again.
+too, `bookclerkd` starts with whatever was written. A `.demo-seeded` marker
+records that the library holds the sample data. A seed keeps the storefront
+records it is writing in `.demo-seed-records.json` until it has written
+everything, so the boot after a failed seed finishes it with the same
+records and adds no title twice.
 
 ## How a session works
 
@@ -166,7 +188,16 @@ every content signal to `no` (`use=immediate`).
      cookies. The first request, the visitor's tab opening the page, carries
      them, and the Worker records which session opened that token (a
      SHA-256 of it, in D1, for six minutes); later requests without a
-     cookie are routed by the token. bookclerkd admits the page by its
+     session cookie are routed by the token. That first answer also sets
+     `__Secure-demo-sign-in`, a cookie for that one page's path (an HMAC of
+     the token's hash and the session, `SameSite=None` so the sandboxed page's
+     form posts carry it). Loading a page without a session cookie needs it,
+     so a sign-in link sent to somebody else opens the demo's front page, or
+     an "ended" page from their own copy if they have one, rather than
+     linking their store account to the sender's copy. Only
+     requests the browser marks as a page's parts (`Sec-Fetch-Mode` `cors`,
+     `no-cors` or `same-origin`) go by the token alone, because some browsers
+     withhold the cookie from them. bookclerkd admits the page by its
      token alone and never hands the library's cookies to the store. The
      Worker leaves COEP and the banner off these pages and sends them with
      `Referrer-Policy: no-referrer`;
@@ -241,7 +272,9 @@ them, so the web app loads every image from the demo's own origin.
 Plugins and the media worker run with `isolation = "best-effort"` because
 the Containers kernel has no Landlock. This is a demo-only exception: each
 visitor's VM is the boundary, seccomp and network policy still apply, and
-shipped builds keep `"required"`.
+shipped builds keep `"required"`. The image also sets
+`BOOKCLERK_PLUGIN_JAIL_SESSION_CGROUPS=off`, because the container delegates
+no cgroup and each start would otherwise warn about it.
 
 ## Limits
 
@@ -256,7 +289,9 @@ Set in `wrangler.toml` `[vars]`:
 | `SIGNINS_PER_SESSION` | 5 | Store sign-in starts per session |
 | `SIGNINS_PER_DAY` | 10 | Store sign-in starts per IP per day |
 
-IP addresses are stored only as a keyed hash that changes every day.
+One IP is an IPv4 address or the `/64` network of an IPv6 address, since one
+visitor can use any address in their `/64`. IPs are stored only as a keyed
+hash that changes every day.
 
 ## Usage reports
 
@@ -375,6 +410,15 @@ the Workers runtime through `@cloudflare/vitest-plugin`, on the Worker's
 compatibility date and against real D1 databases with `migrations/`
 applied, and the tests of the page scripts run in Node. `npm run coverage`
 adds a V8 coverage report.
+
+`test/launch-browser.test.ts` opens the launch page in a real Chrome (the
+installed one, or the binary `CHROME_PATH` names) and checks that the
+check widget comes back after its frame is lost or the page returns from
+the background. It answers every request from the repository, with a
+stand-in for the widget's script, so it reaches no other host.
+`DEMO_TEST_TURNSTILE=live npx vitest run --project browser` runs the same
+tests against the real script with Cloudflare's always-passing test key.
+
 `npm run typecheck` checks everything with the Workers and Node types
 (`tsconfig.json`) and the Worker's sources again with the Workers types only
 (`tsconfig.worker.json`). The scripts under `public/_demo/` are browser

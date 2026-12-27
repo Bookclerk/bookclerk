@@ -170,7 +170,8 @@ it("admits only two concurrent submissions and repairs the remaining B2 versions
       [429, 429],
     );
   });
-  assert.equal(objects.size, 7);
+  // The quota was already spent, so neither reached the bucket.
+  assert.equal(objects.size, 5);
   await reconcileQueue(env, db);
   assert.deepEqual((await queue()).results, receipts([...objects.keys()].sort()));
   assert.deepEqual(await indexedAndAccessible(db), [accepted, accepted]);
@@ -213,7 +214,7 @@ it("makes no D1 writes when the first submission arrives with its allowance disa
   await withoutWrites(db, async () => {
     assert.equal((await submit(env)).status, 429);
   });
-  assert.equal(objects.size, 1);
+  assert.equal(objects.size, 0);
   assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM install_salts").first<number>("n"), 0);
   assert.deepEqual(await indexedAndAccessible(db), [[], []]);
 });

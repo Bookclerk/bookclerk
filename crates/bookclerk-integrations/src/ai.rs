@@ -15,7 +15,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use bookclerk_plugin_abi::ai::{check_binding_run_params, check_run_output, AiError, AiModelName};
+use bookclerk_plugin_abi::ai::{
+    check_binding_run_params, check_input_fits_model, check_run_output, AiError, AiModelName,
+};
 use bookclerk_plugin_abi::{AiModel, AiRunOk, AiRunParams, AiTask, PluginError, PluginErrorCode};
 use tracing::warn;
 
@@ -289,8 +291,9 @@ impl AiRouter {
     ///
     /// # Errors
     ///
-    /// `invalid_params` for a malformed run or an input of another task
-    /// than the model's, `not_found` when nothing deployed serves the
+    /// `invalid_params` for a malformed run, an input of another task
+    /// than the model's or audio longer than the model takes, `not_found`
+    /// when nothing deployed serves the
     /// model, `deadline_exceeded` when the plugin does not answer in time,
     /// `unavailable` when it fails or sends a reply that fails
     /// [`check_run_output`], and the plugin's own `invalid_params`,
@@ -315,6 +318,7 @@ impl AiRouter {
                 "a plugin cannot run its own models through `AI`",
             ));
         }
+        check_input_fits_model(&model, &params.input)?;
         let full_name = format!("@{}/{}", plugin.id(), model.model_id);
         let input = params.input;
         let run = plugin.ai_run(AiRunParams {
@@ -494,6 +498,8 @@ mod tests {
                     dimensions: Some(2),
                     max_tokens: Some(512),
                     languages: vec!["en".into()],
+                    max_audio_ms: None,
+                    word_times: false,
                 }],
             })
         }
@@ -522,6 +528,7 @@ mod tests {
                         revision: self.revision(),
                         fallbacks: Vec::new(),
                     },
+                    speech_to_text: Default::default(),
                 },
                 model: None,
             })
@@ -577,6 +584,7 @@ mod tests {
                         })
                         .collect(),
                 },
+                speech_to_text: Default::default(),
             },
         }
     }

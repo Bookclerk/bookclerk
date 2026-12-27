@@ -32,6 +32,8 @@ bookclerk-observability = { path = "../crates/bookclerk-observability" }
 # observability_store_query runs queries, observability_store_key reads
 # file keys and observability_attribute reads attributes as it does.
 bookclerk-plugin-observability-store = { path = "../crates/bookclerk-plugins/optional/observability-store" }
+# exponential_histogram reads the OTLP points the host builds.
+opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "metrics"] }
 bytes = "1"
 # observability_store_query reads statements with DataFusion's sqlparser,
 # the independent oracle for the read-only refusal.
@@ -41,31 +43,37 @@ bookclerk-mp4 = { path = "../crates/bookclerk-mp4" }
 bookclerk-workerd = { path = "../crates/bookclerk-workerd" }
 bookclerk-plugin-sdk = { path = "../crates/bookclerk-plugin-sdk", features = ["http"] }
 # content_coding holds the SDK's streaming decoders to whole-buffer readers.
-brotli-decompressor = "5"
+brotli-decompressor = "6"
 flate2 = "1"
 bookclerk-resolve = { path = "../crates/bookclerk-resolve" }
 bookclerk-node-proto = { path = "../crates/bookclerk-node-proto" }
 bookclerk-cover = { path = "../crates/bookclerk-cover" }
+bookclerk-fingerprint = { path = "../crates/bookclerk-fingerprint" }
 bookclerk-tags = { path = "../crates/bookclerk-tags" }
 bookclerk-genres = { path = "../crates/bookclerk-genres" }
 bookclerk-model-pack = { path = "../crates/bookclerk-model-pack" }
+bookclerk-sentencepiece = { path = "../crates/bookclerk-sentencepiece" }
+# sized_body reads an object body a storage plugin streams.
+bookclerk-storage = { path = "../crates/bookclerk-storage" }
 bookclerk-plugin-catalog = { path = "../crates/bookclerk-plugin-catalog" }
 bookclerk-archive = { path = "../crates/bookclerk-archive" }
 # media_decode drives the media worker's demux and decode path.
-# With the FFmpeg decoders, so media_decode also fuzzes WMA, AC-3/E-AC-3
-# and AMR input.
-bookclerk-media = { path = "../crates/bookclerk-media", features = ["libav"] }
+bookclerk-codecs = { path = "../crates/bookclerk-codecs" }
+bookclerk-media = { path = "../crates/bookclerk-media" }
 # media_keep_codec writes each input to a scratch file for the packager.
 tempfile = "3"
 bookclerk-config = { path = "../crates/bookclerk-config" }
 bookclerk-intake = { path = "../crates/bookclerk-intake" }
 bookclerk-audible-catalog = { path = "../crates/bookclerk-audible-catalog" }
-# audible_decrypt drives the Audible plugin's progressive decrypt passes.
+# audible_decrypt drives the Audible plugin's progressive decrypt passes,
+# widevine_device its check of provisioned Widevine device files.
 bookclerk-plugin-source-audible = { path = "../crates/bookclerk-plugins/optional/source-audible" }
 bookclerk-library = { path = "../crates/bookclerk-library" }
+# local_identity makes a library key from known bytes.
+bookclerk-secrets = { path = "../crates/bookclerk-secrets", features = ["test-support"] }
 bookclerk-search = { path = "../crates/bookclerk-search" }
 bookclerk-library-schema = { path = "../crates/bookclerk-library-schema" }
-# plan_authz drives the scan and acquire planners over an in-memory library.
+# plan_authz drives the scan, acquire and fill planners over an in-memory library.
 bookclerk-control-plane = { path = "../crates/bookclerk-control-plane" }
 bookclerk-player-api = { path = "../crates/bookclerk-player-api" }
 bookclerk-plugin-database-sqlite = { path = "../crates/bookclerk-plugins/platform/database-sqlite", features = ["host-helpers"] }
@@ -84,7 +92,7 @@ capnp = "0.28"
 base64 = "0.23"
 hmac = "0.13"
 sha2 = "0.11"
-# Independent Ed25519 verifier for webhook_request.
+# Independent Ed25519 verifier for webhook_request; access_token signs with it.
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 # Destination ids in unsubscribe_token scopes.
 uuid = "1"
@@ -260,6 +268,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "cookie_write"
+path = "fuzz_targets/cookie_write.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "output_copies"
 path = "fuzz_targets/output_copies.rs"
 test = false
@@ -311,6 +326,13 @@ bench = false
 [[bin]]
 name = "observability_settings"
 path = "fuzz_targets/observability_settings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "exponential_histogram"
+path = "fuzz_targets/exponential_histogram.rs"
 test = false
 doc = false
 bench = false
@@ -430,6 +452,13 @@ bench = false
 [[bin]]
 name = "delete_if_match"
 path = "fuzz_targets/delete_if_match.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sized_body"
+path = "fuzz_targets/sized_body.rs"
 test = false
 doc = false
 bench = false
@@ -624,6 +653,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "media_job_reply"
+path = "fuzz_targets/media_job_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "media_pcm_wire"
 path = "fuzz_targets/media_pcm_wire.rs"
 test = false
@@ -652,6 +688,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "take_title_request"
+path = "fuzz_targets/take_title_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "branch_request"
 path = "fuzz_targets/branch_request.rs"
 test = false
@@ -675,6 +718,13 @@ bench = false
 [[bin]]
 name = "clerk_token_request"
 path = "fuzz_targets/clerk_token_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "branch_confirm_request"
+path = "fuzz_targets/branch_confirm_request.rs"
 test = false
 doc = false
 bench = false
@@ -806,6 +856,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "access_token"
+path = "fuzz_targets/access_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "player_socket"
 path = "fuzz_targets/player_socket.rs"
 test = false
@@ -834,6 +891,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "connected_services_request"
+path = "fuzz_targets/connected_services_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "password_reset_request"
 path = "fuzz_targets/password_reset_request.rs"
 test = false
@@ -857,6 +921,34 @@ bench = false
 [[bin]]
 name = "taste_request"
 path = "fuzz_targets/taste_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oidc_refresh_token"
+path = "fuzz_targets/oidc_refresh_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "provider_sign_in"
+path = "fuzz_targets/provider_sign_in.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "passkey_claim"
+path = "fuzz_targets/passkey_claim.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "queue_entry_request"
+path = "fuzz_targets/queue_entry_request.rs"
 test = false
 doc = false
 bench = false
@@ -941,6 +1033,13 @@ bench = false
 [[bin]]
 name = "audible_decrypt"
 path = "fuzz_targets/audible_decrypt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "widevine_device"
+path = "fuzz_targets/widevine_device.rs"
 test = false
 doc = false
 bench = false
@@ -1142,6 +1241,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "local_access"
+path = "fuzz_targets/local_access.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "local_identity"
+path = "fuzz_targets/local_identity.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "chapter_request"
 path = "fuzz_targets/chapter_request.rs"
 test = false
@@ -1163,8 +1276,36 @@ doc = false
 bench = false
 
 [[bin]]
+name = "sentencepiece_model"
+path = "fuzz_targets/sentencepiece_model.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "artifact_url"
+path = "fuzz_targets/artifact_url.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "model_fetch"
 path = "fuzz_targets/model_fetch.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "activity_route"
+path = "fuzz_targets/activity_route.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "library_route"
+path = "fuzz_targets/library_route.rs"
 test = false
 doc = false
 bench = false
@@ -1234,6 +1375,13 @@ bench = false
 [[bin]]
 name = "event_consent"
 path = "fuzz_targets/event_consent.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fingerprint_segment"
+path = "fuzz_targets/fingerprint_segment.rs"
 test = false
 doc = false
 bench = false

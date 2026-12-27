@@ -1,5 +1,5 @@
 {
-  "format": 1,
+  "format": 2,
   "model_id": "tiny",
   "dimensions": 4,
   "max_tokens": 16,
@@ -46,9 +46,12 @@
     }
   ],
   "base_rows": {
-    "file": "base.rows",
-    "bytes": 76,
-    "sha256": "f75e62868a63dd0b4d2e1ce79b3e0bd1e2f937177022deee5ebfd69ec6cae58b"
+    "pack": {
+      "file": "base.rows",
+      "bytes": 108,
+      "sha256": "b2c38ef2770117af8c9f3ed31653159b17a1511dd7dc9c4f5b6605a9a0df8005"
+    },
+    "head_sha256": "0e47bf200b0807275099836d437f895cdd39a05678608f529007c85b6e69dd85"
   },
   "languages": {}
 }

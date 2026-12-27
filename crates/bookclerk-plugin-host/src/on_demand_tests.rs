@@ -577,6 +577,19 @@ async fn a_failed_wake_is_an_error_the_worker_retries() {
         .expect_err("wake fails");
     assert!(err.to_string().contains("spawn refused"), "{err}");
     assert!(!proxy.is_awake());
+    // A sign-in that never reached the guest is no wrong password.
+    let password = format!("probe-{}", std::process::id());
+    let login = proxy
+        .authenticate_user("reader", &password)
+        .await
+        .expect_err("wake fails");
+    assert!(
+        matches!(
+            login,
+            bookclerk_integrations::IntegrationError::Unavailable(_)
+        ),
+        "{login:?}"
+    );
 }
 
 #[tokio::test]

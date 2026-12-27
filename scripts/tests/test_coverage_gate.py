@@ -685,7 +685,11 @@ class RatchetTest(unittest.TestCase):
         self.assertEqual(job["permissions"], {"contents": "read", "actions": "read"})
         steps = {s.get("name"): s for s in job["steps"]}
         self.assertIn("--ratchet", steps["Raise the floors"]["run"])
-        pr = steps["Create or update pull request"]["with"]
+        publish = {s.get("name"): s for s in workflow["jobs"]["publish"]["steps"]}
+        self.assertEqual(publish["Raise the floors"]["run"], f'cp "$RUNNER_TEMP/floors/coverage_areas.toml" {cg.AREAS_FILE}')
+        # From the job that computed them, not the one that ran PyPI packages.
+        self.assertEqual(publish["Fetch the raised floors"]["with"]["artifact-ids"], "${{ needs.ratchet.outputs.floors }}")
+        pr = publish["Create or update pull request"]["with"]
         self.assertEqual(pr["add-paths"].split(), [cg.AREAS_FILE])
         self.assertTrue(pr["sign-commits"])
         self.assertFalse(job["steps"][0]["with"]["persist-credentials"])
@@ -718,13 +722,17 @@ class RatchetTest(unittest.TestCase):
         self.assertIn('git checkout --quiet --detach "$tip"', landed["run"])
         self.assertIn("on-main=false", landed["run"])
         self.assertEqual(steps["Find the merge group run"]["if"], "steps.landed.outputs.on-main != 'false'")
-        self.assertEqual(steps["Create or update pull request"]["with"]["base"], "main")
+        publish = workflow["jobs"]["publish"]
+        self.assertEqual(publish["needs"], ["ratchet", "check"])
+        self.assertEqual(publish["steps"][0]["with"]["ref"], "${{ needs.ratchet.outputs.main }}")
+        create = next(s for s in publish["steps"] if s.get("name") == "Create or update pull request")
+        self.assertEqual(create["with"]["base"], "main")
 
     def test_floors_workflow_leaves_a_queued_pull_request_alone(self) -> None:
         import yaml
 
         workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "coverage-floors.yml").read_text(encoding="utf-8"))
-        steps = workflow["jobs"]["ratchet"]["steps"]
+        steps = workflow["jobs"]["publish"]["steps"]
         names = [s.get("name") for s in steps]
         # A queued pull request's branch cannot be updated (#881): the check
         # runs before both writes, and both skip when it says queued.

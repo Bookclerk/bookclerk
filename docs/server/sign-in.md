@@ -50,6 +50,11 @@ An Owner can **elevate** to operator, with an IdP step-up, a passkey or
 their password. Elevated, they get **Server** and **Plugins** settings and
 impersonation. Administrators can add users but cannot elevate.
 
+The IdP must confirm that the Owner signed in just now, which GitHub and
+Discord can't do; an Owner who signs in with those elevates with a passkey
+or a password (see
+[Elevation and sign-out](integrations.md#elevation-and-sign-out)).
+
 Some changes need elevation because each one decides who can sign in, or
 deletes something hard to rebuild. An Owner's everyday session can read
 these but not change them:
@@ -65,8 +70,8 @@ Because the second-factor policy and the sign-in providers need elevation,
 an Owner who can't elevate also can't weaken the checks that guard
 elevation.
 
-Wrong elevation passwords count toward the same lockout as other sign-in
-attempts, both for the client address and for the Owner. After too many
+Wrong elevation passwords count toward two lockouts: the client address's,
+shared with its sign-in attempts, and one for the Owner. After too many
 misses, `POST /api/auth/elevate` answers `429` with a `Retry-After` header,
 even from another address, until the lockout ends. A passkey or IdP step-up
 still works meanwhile.
@@ -76,9 +81,20 @@ re-check by a signed-in user shares: elevation, changing your password, and
 the `current_password` that changes to your own sign-in ask for once a
 session is more than fifteen minutes old (authenticator and passkey
 changes). Misses on any of them add up, and while the account
-is locked each answers `429`. A correct password clears the count.
+is locked each answers `429`. A correct password clears the count. It is
+apart from the counts [sign-in itself uses](#too-many-failed-sign-ins).
 
 ## Sign-in methods
+
+### Passwords
+
+- A new password has at least 8 characters and at most 1,024 bytes, and
+  isn't only spaces. This holds wherever one is set: a claim ticket, your
+  account, a reset link, or by an administrator.
+- A password is used exactly as typed, spaces at either end included.
+- Changing yours needs the current one. Setting a first one, on an account
+  that signs in another way, needs a session less than fifteen minutes
+  old: sign out and in again first.
 
 ### Passwords and second factors
 
@@ -87,6 +103,9 @@ is locked each answers `429`. A correct password clears the count.
 - When TOTP is on, a password sign-in returns
   `{ mfa: { method: "totp", challenge_id } }` instead of a session cookie.
 - Passkey sign-in never asks for a TOTP code.
+- Asking for a passkey sign-in answers `401` `passkey_unavailable` for a
+  name nobody has, a disabled account and an account without a passkey
+  alike.
 - Enrolling shows a QR code, a setup key to copy, and an `otpauth://`
   **Open in authenticator app** link.
 
@@ -103,6 +122,62 @@ is locked each answers `429`. A correct password clears the count.
 
 A failed password sign-in returns
 `{ error: "invalid_credentials", message: "Invalid login or password." }`.
+The answer, and the work done before it, are the same for a wrong password,
+a name nobody has and an account without a password, so a guess does not
+show who has an account. A disabled account is told so only after its right
+password.
+
+A code already used to sign in, to reset a password or to approve a shared
+branch is refused; wait for the app to show the next one. Each host
+remembers used codes in memory, so for as long as a code is valid (about a
+minute) another host of the same library, or this one after a restart, still
+takes it.
+
+### Too many failed sign-ins
+
+Failed passwords and authenticator codes are counted twice, for the client
+and for the account, and either count can lock sign-in for a while. Failed
+passkeys, claim tickets, recovery codes and player passwords count for the
+client only. A locked route answers `429` with a `Retry-After` header and
+checks no password or code. When the account is what is locked, the
+authenticator step also ends that sign-in: after the wait, start again with
+the password.
+
+| Count | Covers | Lockout |
+| --- | --- | --- |
+| Per client | Every attempt from one address: passwords, authenticator codes, passkeys, integration sign-ins. Password-reset links, claim tickets and player passwords each have a count of their own. So does asking for a reset link, where every valid request counts | `login_lockout_secs` (60 seconds) after `login_max_failures` (5) misses within `login_lockout_secs` |
+| Per account | Every attempt at one account, from any address, apart for its password by login name, its password by email address, its authenticator code and the authenticator code entered to finish a password reset | The same at first, but the misses can be up to 24 hours apart. It doubles each time another `login_max_failures` misses are reached, up to an hour (or `login_lockout_secs`, if that is longer) |
+
+- **A client** is an IPv4 address, or the `/64` network of an IPv6 address.
+  Behind a proxy, list it in `daemon.trusted_proxies` (see
+  [Security → Network](security.md#network)).
+- **What clears a count.** An account's count clears when that step
+  succeeds, or after 24 hours without a miss once its lockout is over. A
+  password or code that is right on one of your own devices (below) clears
+  that device's count, not the one strangers share. A passkey sign-in clears
+  neither. A client's own sign-in does not clear the misses it made against
+  other accounts; those end with the lockout time. The operator token is the
+  exception: signing in with it, while the library has no active Owner,
+  clears the client's whole count. Setting a new password for the account,
+  by an administrator or from a reset link, also ends its lockouts and
+  forgets the devices below until they next sign in.
+- **Your own devices keep working.** A client that completed a sign-in to
+  the account in the last 30 days has a count of its own, so strangers who
+  guess at your account do not lock you out there. Each account remembers
+  its 32 most recent clients. Someone who shares your address, such as a
+  household behind one router, shares that count.
+- **Other ways in.** Passkeys, single sign-on and a password-reset link
+  still work while an account's password is locked. A passkey is refused
+  from an address that is itself locked, until that lockout ends.
+- **Names nobody has** are counted and locked like real ones, so a lockout
+  does not show who has an account.
+- Each lockout of a library account in the table above is written to the
+  security audit log as `sign_in_locked`, with the account, the step and how
+  long it lasts. Lockouts of names nobody has and of integration accounts
+  are not.
+- Counts are kept in memory by each host. A restart clears them.
+
+Set both numbers in `[daemon.auth]`.
 
 ### Recovery codes
 
@@ -199,6 +274,25 @@ recoveries and set the waits with `bookclerk users recovery` (see the
 
 ### Passkeys
 
+- **Without a username.** `POST /api/auth/passkeys/login/begin` with no
+  `login` answers a challenge that lists no passkeys, so the browser offers
+  the ones it holds for the library. The answer is the same whoever asks.
+  `login/finish` reads the account from the user handle the passkey answers
+  with, and signs in only when the passkey is stored for that account, its
+  signature verifies, and the device checked the person (a PIN, a
+  fingerprint or a face). Every mismatch answers the same `401`.
+- **With a username.** A `login` in the body asks for that account's own
+  passkeys by id. This works for every passkey, also one the browser can't
+  list.
+- New passkeys are asked for as discoverable ones, which the browser can
+  list. One that was made before, or on a security key with no room to store
+  it, may need the username.
+- A passkey sign-in that fails, at either step, counts toward the client
+  address's [sign-in lockout](#too-many-failed-sign-ins), and both steps
+  answer `429` while it lasts. A finished sign-in does not clear the count.
+- A challenge lasts five minutes and is used once. At most 256 challenges
+  for no named account wait at a time. One more drops the oldest, so they
+  never keep an account's own challenges out.
 - Passkeys can have a name of up to 80 characters. An empty name shows as
   `Passkey`.
 - The relying party is `integrations.public_origin`. Without one, it is
@@ -268,7 +362,7 @@ than the OS hint alone:
 
 | Item | Detail |
 | --- | --- |
-| Operator token | Sealed in `encrypted_secrets`, or set by `BOOKCLERK_OPERATOR_TOKEN`. `bookclerk daemon token` prints it |
+| Operator token | Sealed in `encrypted_secrets`, or set by `BOOKCLERK_OPERATOR_TOKEN` (at least 32 characters). `bookclerk daemon token` prints it |
 | Sign-in link | Tray **Copy sign-in link** or `bookclerk login`: a loopback `?code=` URL, valid 180 seconds by default; the tray then removes that URL if it is still on the clipboard |
 | Operator cookie | `bookclerk_operator_session` (`Path=/`), also used by elevated Owners |
 | Portal cookie | `bookclerk_portal_session` (`Path=/`), the session of a first-party user |
@@ -441,9 +535,19 @@ and closes the socket with code 4401 once the card is signed out, revoked,
 expired, its user disabled, or its person must enroll a second factor (a
 new socket then gets 403 `mfa_enrollment_required`). A socket the clerk
 leaves silent for 60 seconds is closed, as is one that has not taken a
-frame within 10 seconds, and a library serves at most 512 clerk sockets at
-once (more get 503 `clerk_sockets_busy`). A frame from the clerk is at
-most 64 KiB.
+frame within 10 seconds. A frame from the clerk is at most 64 KiB.
+
+How many sockets a library serves at once:
+
+| Limit | Sockets | Answer past it |
+| --- | --- | --- |
+| One library card | 8 | 429 `too_many_clerk_sockets` |
+| All of one patron's cards and patron links | 32 | 429 `too_many_clerk_sockets` |
+| The whole library | 512 | 503 `clerk_sockets_busy` |
+
+Both answers carry `Retry-After`. On one socket the library takes 100
+frames at once and then 10 a second; a clerk that sends faster waits and
+loses nothing.
 
 ### Patron links
 
@@ -633,7 +737,8 @@ A browser sign-in opens in the system browser:
 
 1. The library answers a path under `/api/portal/sign-in/` that works once,
    within two minutes. The clerk joins it to the library's address and opens
-   it. The first visit spends the path and leads on to the sign-in.
+   it. The first visit spends the path and leads on to the library's own
+   page, which names the plugin and has the button to the sign-in.
 2. The person signs in on the store's page.
 3. The library shows its own last page. When the sign-in started in the
    desktop app (`app` is `true`), that page has **Back to Bookclerk**, a
@@ -716,19 +821,24 @@ A branch in Settings → Branches has **Use a library card instead**. See
 | Recovery codes | `GET /api/auth/recovery-codes` (`{ remaining }`), `POST /api/auth/recovery-codes` `{ current_password? }` (a new set, `{ codes }`); TOTP enrollment and passkey registration answer `recovery_codes` for a first second factor |
 | Recovery | `POST /api/auth/password-reset/recovery` `{ token, password }` (starts one; `{ completes_at }`), `POST /api/auth/recovery/cancel` `{ token }` (no sign-in), `GET /api/users/recoveries?after&limit`, `POST /api/users/{id}/recovery/approve?started_at=…`, `DELETE /api/users/{id}/recovery?started_at=…` (operator, Owner or Administrator; `started_at` names the recovery reviewed, and one that started again since, or a refusal whose account changed role after its permission check, answers `409` `recovery_changed`), `GET`/`PUT /api/auth/recovery-policy` `{ member_delay_days, administrator_delay_days }` (operator or Owner) |
 | Second-factor policy | `GET`/`PUT /api/auth/mfa-policy` `{ require_second_factor }` (Owner or operator reads, operator changes) |
-| Preferences | `GET`/`PATCH /api/preferences`: `default_view`, `disabled_shelves`, `theme`, `taste_chart`, `library_layout`, `show_taste_match` (subject `user:{id}`, `portal:{identity_id}` or `operator`) |
+| Preferences | `GET`/`PATCH /api/preferences`: `default_view`, `disabled_shelves`, `theme`, `taste_chart`, `library_layout`, `store_search_layout`, `discover_layout`, `show_taste_match` (subject `user:{id}`, `portal:{identity_id}` or `operator`) |
 | Portal | `/api/portal/*` (Accounts, invite claims) |
 | Library cards | `GET`/`POST /api/auth/clerk-consent` (the consent page, any signed-in user), `POST /api/clerk/v1/token` (the clerk redeems its code), `GET /api/clerk/v1/connect` (the clerk socket), `GET /api/clerk/v1/stores`, `POST /api/clerk/v1/stores/sign-in`, `/stores/password` (connect the person's store accounts), `POST /api/clerk/v1/sign-out` (ends the card or patron link sent) |
 | Library cards (clerk side) | `GET /api/config/clerk`, `POST /api/config/clerk/inspect`, `/start`, `/callback`, `/sign-out`, `GET /api/config/clerk/stores`, `POST /api/config/clerk/stores/sign-in`, `/stores/password` (operator or Owner) |
 | Patron links (branch side) | `GET /api/me/linked-libraries`, `POST /api/me/linked-libraries/start`, `/callback`, `/unlink` (the signed-in patron; see [Patron links](#patron-links)) |
 
 `GET /api/auth/me` returns
-`{ authenticated, role, default_view, can_acquire, elevated, administers_nodes, impersonating?, portal?, user?, second_factor? }`:
+`{ authenticated, role, default_view, can_acquire, acquires_books, plays_books, elevated, administers_nodes, impersonating?, portal?, user?, second_factor? }`:
 
 - `role` is `operator`, `owner`, `administrator` or `member`.
 - `administers_nodes` is true for the operator, an Owner or Administrator,
   and a Member who owns a node. The web app shows Status, and the nodes in
   Settings, only when it is true.
+- `acquires_books` is about the library, not the caller: whether a storage
+  destination runs on any live node, so there is somewhere to download a
+  book to. `plays_books` is the same for the server that answers, whose
+  books are the ones it can play. The web app leaves out **Acquire** or
+  **Play** where they are false; a server that cannot tell answers true.
 - `user` is the first-party user, when there is one.
 - `default_view` comes from the caller's preferences.
 - Portal users also get
@@ -790,6 +900,8 @@ The web app keeps the address bar in step with the screen:
 
 - Only `/invite?ticket=` claims an invite. On any other path, including
   `/discover`, the `ticket` is ignored and dropped from the address.
+- **I have an invitation** on the sign-in page takes a pasted link. It uses
+  only the link's `ticket`, on this library, whatever address the link names.
 - A missing, invalid, expired or used ticket gets a branded **400** or
   **410** page instead of the form.
 - The invite page is sent with `Cache-Control: no-store`.
@@ -843,9 +955,13 @@ teal, brick and parchment palette.
 
 ### Wishlist
 
-- **Your wishes**: removing one removes your row and lowers or drops the
-  title in the shared queue.
-- **Global queue** (sidebar): one shared order for everyone, ranked by
+- **Ready to play**: wished books the library now holds, in the kind of
+  recording wished for, that you have not started. `GET /api/wishlist` sends
+  how far each such recording has come as `arrival` (its download, the
+  edition to play, whether you started it), within your patron scope.
+- **Your wishlist**: removing a wish removes your row and lowers or drops the
+  title in the shared list.
+- **Wished for by everyone**: one shared order for everyone, ranked by
   Discover taste with a strong boost for titles several people want. It is
   store-agnostic, and each row shows who wishlisted it.
 
@@ -907,6 +1023,10 @@ checks each request again.
 
 - **Profile**: display name, email and picture. The role is shown;
   numeric user ids are not.
+- **What other patrons see**: whether you show your place in books, and
+  your listening. Hiding yours hides the others' from you too (see
+  [Other patrons' places](playback.md#other-patrons-places) and
+  [Listening stats](stats.md#who-sees-what)).
 - **How you sign in**: password, named passkeys, authenticator app,
   [recovery codes](#recovery-codes) and linked identity providers.
 - **Operator access** (Owners): elevation to the operator.
@@ -936,6 +1056,10 @@ own address, so the browser never contacts Gravatar or the provider (see
   and signing it out takes effect at its next launch.
 - **Player apps**: player passwords for phone and car apps, each shown
   once (see [Player apps](player-apps.md)).
+- **Connected services** (when there are any): accounts elsewhere, such as a
+  chat account, that a plugin knows as you, each with **Remove**, and what
+  plugins changed for you in the last 90 days (see
+  [Plugins that act for patrons](plugins.md#plugins-that-act-for-patrons)).
 - **Notifications on this device**: system alerts from this browser.
 
 ### Settings → Other libraries (patrons)
@@ -989,7 +1113,8 @@ Each row shows presence:
 The library's defaults: [member
 controls](../guide/sharing.md#limit-what-a-patron-may-do), [Administrator
 switches](../guide/sharing.md#limit-what-an-administrator-may-do) (Owners
-only), what members see, and collections.
+only), what patrons see of each other (**Between patrons**), what members
+see, and collections.
 
 ### Settings → Signing in
 
@@ -1013,12 +1138,13 @@ banner at the top names them (`Impersonating Alex as Owner`), with
 - The Settings pages follow the impersonated role: the patron pages for
   Owners and Administrators, all of Signing in for Owners.
 - The operator's pages, such as **Plugins**, stay operator-only until impersonation ends.
-- Starting ends the session you were signed in with in that browser, so it
-  leaves your list of sessions and no copy of its cookie works. Your other
-  devices stay signed in. The desktop app keeps its own session until you
-  sign out.
-- **Stop** signs an elevated Owner back in as themselves, so ending
+- Starting sets the session you were signed in with in that browser aside:
+  no copy of its cookie works. It stays in your list of sessions, where
+  ending it also signs out the apps you approved in it. Your other devices
+  stay signed in. The desktop app keeps its own session until you sign out.
+- **Stop** signs an elevated Owner back in to that session, so ending
   elevation afterwards leaves them signed in rather than signed out.
+- Signing out while impersonating ends that session and its apps too.
 - Impersonation ends with the operator session behind it: 15 minutes after an
   Owner elevated. A few seconds before, the web app stops it and ends the
   elevation, so the Owner is signed in as themselves again. When no tab was
@@ -1035,37 +1161,47 @@ tab on the sign-in screen stays there until it is reloaded.
 
 ### Settings → the operator's pages
 
-For the operator, or an elevated Owner. **Getting books** has auto-acquire
-and quality upgrades; **Files and names** the output settings; **Address and
-safety** the listen addresses, operator sign-in, isolation and jail limits;
-**Problem reports** what is shared; and **Plugins** turns plugins on.
-**Save settings** saves what you changed on Getting books, Address and
-safety, Problem reports and Plugins together.
+For the operator, or an elevated Owner:
+
+- **Getting books**: auto-acquire and quality upgrades.
+- **Files and names**: the output settings, with an example of where a
+  book would be saved.
+- **Address and safety**: the listen addresses, operator sign-in, isolation
+  and the limits of each plugin.
+- **Problem reports**: what is shared, and the reports already sent.
+- **Plugins**: every plugin, on or off, each with a page of its own.
+
+A switch or a choice is saved as soon as you make it. A text has its own
+**Save**.
 
 Turning on a plugin shows a branded consent dialog. You can widen or
 narrow its grants, within the host's workerd and disk caps and its domain
-allowlists.
+allowlists. The shield beside a plugin, and **Review or change** on its
+page, open the same dialog again at any time; a change applies once you
+save it.
 
 ### Settings → Branches
 
-The servers that run the library's work, with their budgets, come first.
-Then, for the operator or an elevated Owner, the libraries this server is a
-branch of:
+One card for each branch, this server first: what running plugins have set
+aside, what the machine uses now, the books it brings, its name and owner,
+the most plugins may use, its labels, **Take no new work**, and, for a
+[shared branch](branches.md#listing-and-removing) that has stopped, **Remove
+it**. Then, for the operator or an elevated Owner, the libraries this server
+is a branch of:
 
 - **Join a library**: the address, the fingerprint for a self-signed
   library, then a sign-in on that library. Or choose **I have an invite**.
-- **Leave library**.
+- **Leave this library**, or **Use a library card instead**.
 - Each library plugin that asks to run here, with a deny checkbox for each
   domain and binding, a switch to deny network, **Approve** (for the
   request shown, archive included) and **Revoke**. A refused approval
   shows the daemon's reason.
 
 For the operator and Owners, the page also has **Let new branches join**,
-the address to join, the fingerprint a joining operator checks, and the
-[shared branches](branches.md#listing-and-removing).
+the address to join and the fingerprint a joining operator checks.
 
-- Branch invites come from **Add a branch** on a patron's page (and in each
-  user's own menu), and are shown once.
+- Branch invites come from **Add a branch** on this page for your own, and
+  on a patron's page for theirs, and are shown once.
 - On a fresh install, the operator first sees a welcome screen: **Start a
   new library** or **Join a library**. The desktop app first asks
   whether the computer is a clerk, which opens **Sign in to your library**

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Copy, X } from "lucide-react";
+import { BranchConfirmButtons, BranchConfirmFields } from "@/components/BranchConfirm";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,8 +10,10 @@ import {
   joinErrorMessage,
   listBranchInvites,
   mintBranchInvite,
+  proveBranchStepUp,
   revokeBranchInvite,
   type BranchInviteView,
+  type StepUpMethod,
 } from "@/lib/join";
 import { cn } from "@/lib/utils";
 import { useKeyChanged, useLoad } from "@/lib/hooks";
@@ -44,13 +47,16 @@ function useNow(active: boolean): number {
  * button and a countdown to expiry. The invite lives only in this
  * component's state (never storage, the URL, or a log) and is dropped when
  * the dialog closes. Below it, the user's outstanding invites with Revoke
- * (no secrets).
+ * (no secrets). An Owner or Administrator confirms with a second factor.
  */
 export function AddBranchDialog({ open, onClose, userId, userLabel }: AddBranchDialogProps) {
   const [label, setLabel] = useState("");
   const [minted, setMinted] = useState<{ url: string; expiresAt: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [invites, setInvites] = useState<BranchInviteView[]>([]);
+  // How this user must confirm making an invite; `null` when nothing is asked.
+  const [confirmBy, setConfirmBy] = useState<StepUpMethod[] | null>(null);
+  const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const now = useNow(open);
@@ -66,6 +72,7 @@ export function AddBranchDialog({ open, onClose, userId, userLabel }: AddBranchD
       // everyone's, but this dialog is about their own branches.
       const body = await listBranchInvites(userId == null);
       if (lifetime.current !== mine) return;
+      setConfirmBy(body.step_up ?? null);
       setInvites(
         body.links.filter(
           (link) => (userId == null || link.for_user_id === userId) && link.state === "pending",
@@ -87,6 +94,7 @@ export function AddBranchDialog({ open, onClose, userId, userLabel }: AddBranchD
     setMinted(null);
     setCopied(false);
     setLabel("");
+    setCode("");
     setError(null);
   }
 
@@ -109,19 +117,23 @@ export function AddBranchDialog({ open, onClose, userId, userLabel }: AddBranchD
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  async function onMint() {
+  async function onMint(method?: StepUpMethod) {
     const mine = lifetime.current;
     setBusy(true);
     setError(null);
     setCopied(false);
     try {
+      const stepUp = method ? await proveBranchStepUp(method, code) : undefined;
+      if (lifetime.current !== mine) return;
       const body = await mintBranchInvite({
         user_id: userId,
         label: label.trim() || undefined,
+        step_up: stepUp,
       });
       // Closed (or reopened for someone else) while minting: the invite
       // stays outstanding in that user's list, but is not shown here.
       if (lifetime.current !== mine) return;
+      setCode("");
       setMinted({ url: body.url, expiresAt: body.link.expires_at });
       await reload();
     } catch (err) {
@@ -218,18 +230,25 @@ export function AddBranchDialog({ open, onClose, userId, userLabel }: AddBranchD
             <label className="block text-sm font-medium text-ink" htmlFor="add-branch-label">
               Label (optional)
             </label>
-            <div className="flex gap-2">
-              <Input
-                id="add-branch-label"
-                placeholder="Den PC"
-                maxLength={64}
-                value={label}
-                onChange={(e) => setLabel(e.target.value)}
+            <Input
+              id="add-branch-label"
+              placeholder="Den PC"
+              maxLength={64}
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              disabled={busy}
+            />
+            {confirmBy ? (
+              <BranchConfirmFields confirmBy={confirmBy} code={code} onCode={setCode} busy={busy} />
+            ) : null}
+            <div className="flex flex-wrap gap-2">
+              <BranchConfirmButtons
+                confirmBy={confirmBy}
+                code={code}
                 disabled={busy}
+                label="Make invite"
+                onConfirm={(method) => void onMint(method)}
               />
-              <Button type="button" disabled={busy} onClick={() => void onMint()}>
-                Make invite
-              </Button>
             </div>
           </div>
         )}

@@ -1,0 +1,71 @@
+{
+  "generation": "ol-2026-12-01",
+  "records": {
+    "76456": [
+      {
+        "id": "E3P8NNBJTAPJSFZJJVJ7TQN33X4",
+        "type": "edition",
+        "data": {
+          "title": "Project Hail Mary",
+          "subtitle": "A Novel",
+          "publishers": [
+            "Ballantine Books"
+          ],
+          "published": "May 4, 2021",
+          "media": "audio",
+          "pages": 496,
+          "work": "W14JV21GZ8C7CH9FMVD3RCS3HB9",
+          "authors": [
+            "P28MRJAGNAK19HEDZN3YGHP9XV1"
+          ],
+          "series": [],
+          "inSeries": [
+            {
+              "name": "Sun eater",
+              "position": "1"
+            },
+            {
+              "name": "Bare"
+            }
+          ],
+          "languages": [
+            "eng"
+          ],
+          "covers": [
+            11200092
+          ],
+          "identifiers": [
+            [
+              "asin",
+              "B08G9PRS1K"
+            ],
+            [
+              "lccn",
+              "2020047010"
+            ],
+            [
+              "isbn",
+              "080442957X"
+            ]
+          ]
+        },
+        "id_note": "x"
+      },
+      {
+        "id": "S3P8NNBJTAPJSFZJJVJ7TQN33X4",
+        "type": "series",
+        "data": {
+          "name": "Hail Mary",
+          "qid": "Q9"
+        }
+      },
+      {
+        "id": "E3P8NNBJTAPJSFZJJVJ7TQN33X4",
+        "type": "recording"
+      }
+    ]
+  },
+  "truncated": [
+    "76456"
+  ]
+}

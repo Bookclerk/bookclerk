@@ -6,10 +6,16 @@
 // limit, and the answer comes from the Parquet files in the private B2
 // bucket through Cloudflare's cache.
 
-import { importSecret, verifyToken, type Tier } from "./access.ts";
+import { importSecret, signToken, verifyToken, type Tier } from "./access.ts";
 import { b2Bucket, bucketConfig, type BucketEnv, type CatalogBucket } from "./bucket.ts";
 import { formatPrefix, MAX_BODY, parseLookupRequest } from "./lookup-request.ts";
 import { MAX_NAME_BODY, parseNameRequest } from "./name-request.ts";
+import {
+  LIBRIVOX_MANIFEST_KEY,
+  parseLibrivoxManifest,
+  type LibrivoxManifest,
+} from "./librivox-records.ts";
+import type { NameFile } from "./name-files.ts";
 import { keyBytes, type RecordAnswer } from "./records.ts";
 import { formatId } from "./ids.ts";
 import { parseVectorManifest, VECTOR_MANIFEST_KEY, type VectorManifest } from "./vector-files.ts";
@@ -20,6 +26,39 @@ import {
   type FactAnswer,
   type FactManifest,
 } from "./wikidata-facts.ts";
+import {
+  MAX_SESSION_BODY,
+  parseSessionRequest,
+  SESSION_SECONDS,
+  base64Url,
+  sessionFailure,
+  sessionKeyId,
+} from "./session.ts";
+import {
+  KEY_HEADER,
+  parseSignedHeaders,
+  registrationFailure,
+  SIGNATURE_HEADER,
+  signedFailure,
+  TIME_HEADER,
+} from "./contributor.ts";
+import { MAX_OFFER_BODY, parseOfferRequest, type Offer } from "./fingerprint-offer.ts";
+import { answerOffers, registerKey, registeredDay, takePrint } from "./intake.ts";
+import { HASH_MICROS, MAX_CLIP_BODY, MAX_PRINT_BODY, parseClip, parsePrint } from "./prints.ts";
+import type { CatalogClaims } from "./claims.ts";
+import {
+  FINGERPRINT_MANIFEST_KEY,
+  parseFingerprintManifest,
+  type FingerprintManifest,
+} from "./fingerprint-files.ts";
+import { mergeFingerprints, type MergeResult } from "./fingerprint-merge.ts";
+import {
+  FOLD_LEASE,
+  FOLD_LEASE_SECONDS,
+  foldFingerprints,
+  type FoldResult,
+} from "./fingerprint-fold.ts";
+import { lookupPrints, matchClip } from "./fingerprint-match.ts";
 import { MAX_MCP_BODY, parseMcpRequest } from "./mcp-request.ts";
 import { answerMcp } from "./mcp-server.ts";
 import type { WikidataImport } from "./wikidata-import.ts";
@@ -40,6 +79,9 @@ import {
 /** Path prefix the Worker serves under on the shared API host. */
 export const BASE_PATH = "/catalog";
 
+/** Path of the sign-in route, the one POST route that takes no token. */
+export const SESSION_PATH = `${BASE_PATH}/v1/session`;
+
 /** Path of the batched lookup. */
 export const LOOKUP_PATH = `${BASE_PATH}/v1/lookup`;
 
@@ -57,6 +99,30 @@ export const FACTS_PATH = `${BASE_PATH}/v1/facts`;
 
 /** Path of the MCP endpoint. */
 export const MCP_PATH = `${BASE_PATH}/mcp`;
+
+/** Path of contributor key registration, a POST route that takes no token. */
+export const KEYS_PATH = `${BASE_PATH}/v1/keys`;
+
+/** Path of fingerprint offers, signed by a registered key. */
+export const OFFER_PATH = `${BASE_PATH}/v1/fingerprints/offer`;
+
+/** Path of fingerprint uploads, signed by a registered key. */
+export const PRINTS_PATH = `${BASE_PATH}/v1/fingerprints`;
+
+/** Path of the lookup of published prints by digest prefix. */
+export const PRINT_LOOKUP_PATH = `${BASE_PATH}/v1/fingerprints/lookup`;
+
+/** Path of the match of a clip of audio against the published prints. */
+export const MATCH_PATH = `${BASE_PATH}/v1/fingerprints/match`;
+
+/** The cron in wrangler.toml that runs the fingerprint fold, every hour. */
+export const FOLD_CRON = "17 * * * *";
+
+/**
+ * The cron that merges layers of the published fingerprint set between
+ * folds, as wrangler.toml spells it: every ten minutes from 2 past.
+ */
+export const MERGE_CRON = "2-52/10 * * * *";
 
 /** Seconds a manifest is trusted before it is read again. */
 const MANIFEST_TTL = 300;
@@ -79,6 +145,13 @@ export interface Env extends BucketEnv {
   readonly LIMIT_STEWARD: RateLimiter;
   /** The Wikidata import's object, bound where the import is deployed. */
   readonly WIKIDATA_IMPORT?: DurableObjectNamespace<WikidataImport>;
+  /**
+   * The intake database (migrations/), bound where contributions are
+   * taken. Without it the contribution routes answer 503.
+   */
+  readonly INTAKE?: D1Database;
+  /** The claims object, which also keeps the fold's lease; bound where imports or the fold run. */
+  readonly CLAIMS?: DurableObjectNamespace<CatalogClaims>;
 }
 
 /** The Wikidata dump each scheduled run reads. */
@@ -164,8 +237,53 @@ const LIMITS: Readonly<Record<Tier, (env: Env) => RateLimiter>> = {
 /** Signing keys imported in this isolate, by secret. */
 const secrets = new Map<string, Promise<CryptoKey>>();
 
+/**
+ * The token signing key, imported once per isolate and secret.
+ *
+ * @param env - Bindings.
+ * @returns The HMAC key.
+ * @throws RangeError when the secret is shorter than 32 characters.
+ */
+function signingKey(env: Env): Promise<CryptoKey> {
+  let secret = secrets.get(env.TOKEN_SECRET);
+  if (secret === undefined) {
+    secret = importSecret(env.TOKEN_SECRET);
+    secrets.set(env.TOKEN_SECRET, secret);
+  }
+  return secret;
+}
+
 /** Footers parsed in this isolate. */
 const footers = new FooterCache();
+
+/** The LibriVox manifest last read, and when. */
+let librivoxCache: { manifest: LibrivoxManifest | undefined; at: number } | undefined;
+
+/**
+ * The live LibriVox manifest, read again after MANIFEST_TTL seconds.
+ *
+ * @param bucket - The catalog bucket.
+ * @param now - Current time in seconds.
+ * @returns The manifest, or undefined when there is none or it is malformed.
+ */
+async function liveLibrivoxManifest(
+  bucket: CatalogBucket,
+  now: number,
+): Promise<LibrivoxManifest | undefined> {
+  if (librivoxCache !== undefined && now - librivoxCache.at < MANIFEST_TTL)
+    return librivoxCache.manifest;
+  let manifest: LibrivoxManifest | undefined;
+  const bytes = await bucket.get(LIBRIVOX_MANIFEST_KEY);
+  if (bytes !== undefined) {
+    try {
+      manifest = parseLibrivoxManifest(JSON.parse(new TextDecoder().decode(bytes)));
+    } catch {
+      manifest = undefined;
+    }
+  }
+  librivoxCache = { manifest, at: now };
+  return manifest;
+}
 
 /** The manifest last read, and when. */
 let manifestCache: { manifest: Manifest | undefined; at: number } | undefined;
@@ -243,6 +361,49 @@ async function liveFactManifest(
   return manifest;
 }
 
+/** The fingerprint manifest last read, and when. */
+let fingerprintCache: { manifest: FingerprintManifest | undefined; at: number } | undefined;
+
+/**
+ * The live fingerprint manifest, read again after MANIFEST_TTL seconds.
+ *
+ * @param bucket - The catalog bucket.
+ * @param now - Current time in seconds.
+ * @returns The manifest, or undefined when there is none or it is malformed.
+ */
+async function liveFingerprintManifest(
+  bucket: CatalogBucket,
+  now: number,
+): Promise<FingerprintManifest | undefined> {
+  if (fingerprintCache !== undefined && now - fingerprintCache.at < MANIFEST_TTL)
+    return fingerprintCache.manifest;
+  let manifest: FingerprintManifest | undefined;
+  const bytes = await bucket.get(FINGERPRINT_MANIFEST_KEY);
+  if (bytes !== undefined) {
+    try {
+      manifest = parseFingerprintManifest(JSON.parse(new TextDecoder().decode(bytes)));
+    } catch {
+      manifest = undefined;
+    }
+  }
+  fingerprintCache = { manifest, at: now };
+  return manifest;
+}
+
+/**
+ * The other sources' record files, read beside Open Library's.
+ *
+ * @param wikidata - The live Wikidata manifest.
+ * @param librivox - The live LibriVox manifest.
+ * @returns Each source's files.
+ */
+function recordLayers(
+  wikidata: FactManifest | undefined,
+  librivox: LibrivoxManifest | undefined,
+): (readonly NameFile[])[] {
+  return [wikidata?.records, librivox?.records].filter((files) => files !== undefined);
+}
+
 /**
  * Bytes as base64.
  *
@@ -313,14 +474,35 @@ async function records(request: Request, env: Env, deps: Deps): Promise<Response
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
   const manifest = await liveManifest(deps.bucket, now);
   if (manifest === undefined) return reply("catalog not loaded\n", 503);
-  const results = await lookupRecords(parsed.request.prefixes, manifest, deps.readBlock, footers);
+  // The other sources' own rows of the records, when their imports have published any.
+  const wikidata = await liveFactManifest(deps.bucket, now);
+  const librivox = await liveLibrivoxManifest(deps.bucket, now);
+  const sources = {
+    ...(wikidata === undefined ? {} : { wikidata: wikidata.generation }),
+    ...(librivox === undefined ? {} : { librivox: librivox.generation }),
+  };
+  const results = await lookupRecords(
+    parsed.request.prefixes,
+    manifest,
+    deps.readBlock,
+    footers,
+    recordLayers(wikidata, librivox),
+  );
   const out: Record<string, RecordAnswer[]> = {};
   const truncated: string[] = [];
   for (const [prefix, found] of results) {
     out[formatPrefix(prefix)] = found.records;
     if (found.truncated) truncated.push(formatPrefix(prefix));
   }
-  return json({ generation: manifest.generation, records: out, truncated }, 200);
+  return json(
+    {
+      generation: manifest.generation,
+      ...(Object.keys(sources).length === 0 ? {} : { sources }),
+      records: out,
+      truncated,
+    },
+    200,
+  );
 }
 
 /**
@@ -397,6 +579,23 @@ async function vectors(request: Request, env: Env, deps: Deps): Promise<Response
 }
 
 /**
+ * Checks a POST's token and counts it against the token's rate limit.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param now - Current time in seconds.
+ * @returns The refusal to send, or undefined when the request may go on.
+ */
+async function refusal(request: Request, env: Env, now: number): Promise<Response | undefined> {
+  const token = await verifyToken(await signingKey(env), request.headers.get("authorization"), now);
+  if (token === undefined)
+    return reply("missing or invalid token\n", 401, { "www-authenticate": "Bearer" });
+  const { success } = await LIMITS[token.tier](env).limit({ key: token.key });
+  if (!success) return reply("rate limit reached\n", 429, { "retry-after": "60" });
+  return undefined;
+}
+
+/**
  * Checks a POST's token, rate limit and content type, then reads its body.
  *
  * @param request - The POST request.
@@ -411,16 +610,17 @@ async function authorizedBody(
   now: number,
   cap: number,
 ): Promise<string | Response> {
-  let secret = secrets.get(env.TOKEN_SECRET);
-  if (secret === undefined) {
-    secret = importSecret(env.TOKEN_SECRET);
-    secrets.set(env.TOKEN_SECRET, secret);
-  }
-  const token = await verifyToken(await secret, request.headers.get("authorization"), now);
-  if (token === undefined)
-    return reply("missing or invalid token\n", 401, { "www-authenticate": "Bearer" });
-  const { success } = await LIMITS[token.tier](env).limit({ key: token.key });
-  if (!success) return reply("rate limit reached\n", 429, { "retry-after": "60" });
+  return (await refusal(request, env, now)) ?? jsonBody(request, cap);
+}
+
+/**
+ * Checks a POST's content type and size, then reads its body.
+ *
+ * @param request - The POST request.
+ * @param cap - Longest body accepted, in bytes.
+ * @returns The body, or the refusal to send.
+ */
+async function jsonBody(request: Request, cap: number): Promise<string | Response> {
   if (!(request.headers.get("content-type") ?? "").startsWith("application/json"))
     return reply("expected application/json\n", 415);
   const declared = Number(request.headers.get("content-length") ?? "0");
@@ -484,8 +684,12 @@ async function mcp(request: Request, env: Env, deps: Deps): Promise<Response> {
       return json({ jsonrpc: "2.0", id: parsed.id, error: parsed.error }, parsed.status);
     case "call": {
       const manifest = await liveManifest(deps.bucket, now);
+      const wikidata = await liveFactManifest(deps.bucket, now);
+      const librivox = await liveLibrivoxManifest(deps.bucket, now);
       const answer = await answerMcp(parsed.id, parsed.method, parsed.tool, parsed.arguments, {
         manifest,
+        fingerprints: await liveFingerprintManifest(deps.bucket, now),
+        layers: recordLayers(wikidata, librivox),
         readBlock: deps.readBlock,
         footers,
       });
@@ -494,11 +698,338 @@ async function mcp(request: Request, env: Env, deps: Deps): Promise<Response> {
   }
 }
 
+/**
+ * Answers a sign-in: an hour's basic token for the key that signed the
+ * request (session.ts). The request carries no token, so what holds it back
+ * is the work each one needs and the zone's rate limit.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - The clock.
+ * @returns The response: the token, its tier and its life in seconds.
+ */
+async function session(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const body = await jsonBody(request, MAX_SESSION_BODY);
+  if (body instanceof Response) return body;
+  const parsed = parseSessionRequest(body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const now = deps.now();
+  const { origin, pathname } = new URL(request.url);
+  const failure = await sessionFailure(`${origin}${pathname}`, parsed.request, now);
+  if (failure !== undefined) return json({ error: failure }, 403);
+  const tier = "basic";
+  const token = await signToken(await signingKey(env), {
+    key: await sessionKeyId(parsed.request.publicKey),
+    tier,
+    expires: now + SESSION_SECONDS,
+  });
+  return json({ token, tier, expires_in: SESSION_SECONDS }, 200);
+}
+
+/**
+ * Registers a contributor key (contributor.ts). The request carries no
+ * token, so what holds it back is the minute of work each one needs and the
+ * zone's rate limit.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - The clock.
+ * @returns The response: the key's id.
+ */
+async function registerContributor(request: Request, env: Env, deps: Deps): Promise<Response> {
+  if (env.INTAKE === undefined) return json({ error: "closed" }, 503);
+  const body = await jsonBody(request, MAX_SESSION_BODY);
+  if (body instanceof Response) return body;
+  const parsed = parseSessionRequest(body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const now = deps.now();
+  const { origin, pathname } = new URL(request.url);
+  const failure = await registrationFailure(`${origin}${pathname}`, parsed.request, now);
+  if (failure !== undefined) return json({ error: failure }, 403);
+  const key = await sessionKeyId(parsed.request.publicKey);
+  await registerKey(env.INTAKE, key, parsed.request.key, now);
+  return json({ key }, 200);
+}
+
+/** A contribution whose key is registered and whose signature holds. */
+interface Contribution {
+  /** The intake database. */
+  readonly db: D1Database;
+  /** The signing key's id. */
+  readonly key: string;
+  /** The body's bytes. */
+  readonly body: Uint8Array<ArrayBuffer>;
+  /** SHA-256 of the body, 43 base64url characters. */
+  readonly digest: string;
+}
+
+/**
+ * Reads a signed contribution: checks its headers, that its key is
+ * registered, its size, its signature over the body, and the key's rate
+ * limit. The key is looked up before the body is read, so an unregistered
+ * sender's bytes are never buffered.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param now - Current time, whole seconds since the Unix epoch.
+ * @param type - The content type the route takes.
+ * @param cap - Longest body accepted, in bytes.
+ * @returns The contribution, or the refusal to send.
+ */
+async function contribution(
+  request: Request,
+  env: Env,
+  now: number,
+  type: string,
+  cap: number,
+): Promise<Contribution | Response> {
+  if (env.INTAKE === undefined) return json({ error: "closed" }, 503);
+  if (!(request.headers.get("content-type") ?? "").startsWith(type))
+    return reply(`expected ${type}\n`, 415);
+  const parsed = parseSignedHeaders({
+    key: request.headers.get(KEY_HEADER),
+    at: request.headers.get(TIME_HEADER),
+    signature: request.headers.get(SIGNATURE_HEADER),
+  });
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const key = await sessionKeyId(parsed.request.publicKey);
+  if ((await registeredDay(env.INTAKE, key)) === undefined)
+    return json({ error: "unregistered" }, 403);
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (declared > cap) return reply("body too large\n", 413);
+  const body = await readCappedBytes(request, cap);
+  if (body === undefined) return reply("body too large\n", 413);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", body));
+  const { origin, pathname } = new URL(request.url);
+  const failure = await signedFailure(`${origin}${pathname}`, parsed.request, digest, now);
+  if (failure !== undefined) return json({ error: failure }, 403);
+  // Counted only once the signature holds, so nobody else can use up a
+  // key's allowance by naming it.
+  const { success } = await env.LIMIT_CONTRIBUTOR.limit({ key });
+  if (!success) return reply("rate limit reached\n", 429, { "retry-after": "60" });
+  return { db: env.INTAKE, key, body, digest: base64Url(digest) };
+}
+
+/**
+ * Answers fingerprint offers: which prints the catalog wants sent
+ * (fingerprint-offer.ts, intake.ts).
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - The clock and the bucket.
+ * @returns The response: one answer per offer, in order; `refused` for an
+ *   offer that is not valid by itself.
+ */
+async function offerFingerprints(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const now = deps.now();
+  const sent = await contribution(request, env, now, "application/json", MAX_OFFER_BODY);
+  if (sent instanceof Response) return sent;
+  const parsed = parseOfferRequest(new TextDecoder().decode(sent.body));
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const good = parsed.offers.filter((offer): offer is Offer => !("fault" in offer));
+  const answered = await answerOffers(sent.db, deps.bucket, sent.key, good, now);
+  // An offer refused by itself is answered in its place among the rest.
+  let next = 0;
+  const answers = parsed.offers.map((offer) => ("fault" in offer ? "refused" : answered[next++]));
+  return json({ answers }, 200);
+}
+
+/**
+ * Takes an uploaded print the catalog asked for (prints.ts, intake.ts).
+ *
+ * @param request - The POST request, its body the print's bytes.
+ * @param env - Bindings.
+ * @param deps - The bucket and the clock.
+ * @returns The response: 200 once the print is held, 409 when no open ask
+ *   of the key names it.
+ */
+async function uploadFingerprint(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const now = deps.now();
+  const sent = await contribution(request, env, now, "application/octet-stream", MAX_PRINT_BODY);
+  if (sent instanceof Response) return sent;
+  const parsed = parsePrint(sent.body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const taken = await takePrint(
+    sent.db,
+    deps.bucket,
+    sent.key,
+    sent.digest,
+    sent.body,
+    parsed.hashes,
+    now,
+  );
+  return taken ? json({ accepted: true }, 200) : json({ error: "not_asked" }, 409);
+}
+
+/**
+ * Answers which published prints start with some digest prefixes. A node
+ * sends the first 20 bits of the digests of files it holds and keeps the
+ * rows that are its own, so the Worker learns a group of prints, not the
+ * file.
+ *
+ * @param request - The POST request, its body a lookup's (lookup-request.ts).
+ * @param env - Bindings.
+ * @param deps - Block reader and clock.
+ * @returns The response: under each prefix, each print as [digest, hashes,
+ *   subjects, whether it has more subjects than listed].
+ */
+async function lookupFingerprints(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const now = deps.now();
+  const body = await authorizedBody(request, env, now, MAX_BODY);
+  if (body instanceof Response) return body;
+  const parsed = parseLookupRequest(body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const manifest = await liveFingerprintManifest(deps.bucket, now);
+  if (manifest === undefined) return reply("fingerprints not loaded\n", 503);
+  const results = await lookupPrints(parsed.request.prefixes, manifest, deps.readBlock, footers);
+  const prints: Record<string, [string, number, readonly string[], boolean][]> = {};
+  const truncated: string[] = [];
+  for (const [prefix, found] of results) {
+    prints[formatPrefix(prefix)] = found.prints.map((p) => [
+      p.digest,
+      p.hashes,
+      p.subjects,
+      p.more,
+    ]);
+    if (found.truncated) truncated.push(formatPrefix(prefix));
+  }
+  return json({ sequence: manifest.sequence, prints, truncated }, 200);
+}
+
+/**
+ * Answers which published prints a clip of audio is from. The clip is
+ * used for the one request and never logged or stored.
+ *
+ * @param request - The POST request, its body the clip's print (prints.ts parseClip).
+ * @param env - Bindings.
+ * @param deps - Block reader and clock.
+ * @returns The response: each match's digest, where in it the clip starts,
+ *   how closely it agrees and the subjects the print is vested for.
+ */
+async function matchFingerprint(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const now = deps.now();
+  const refused = await refusal(request, env, now);
+  if (refused !== undefined) return refused;
+  if (!(request.headers.get("content-type") ?? "").startsWith("application/octet-stream"))
+    return reply("expected application/octet-stream\n", 415);
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (declared > MAX_CLIP_BODY) return reply("body too large\n", 413);
+  const body = await readCappedBytes(request, MAX_CLIP_BODY);
+  if (body === undefined) return reply("body too large\n", 413);
+  const parsed = parseClip(body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const manifest = await liveFingerprintManifest(deps.bucket, now);
+  if (manifest === undefined) return reply("fingerprints not loaded\n", 503);
+  const found = await matchClip(parsed.hashes, manifest, deps.readBlock, footers);
+  return json(
+    {
+      sequence: manifest.sequence,
+      matches: found.matches.map((m) => ({
+        digest: m.digest,
+        hashes: m.hashes,
+        offset_ms: Math.round((m.offset * HASH_MICROS) / 1000),
+        error: Math.round(m.error * 1000) / 1000,
+        subjects: m.subjects,
+        more: m.more,
+      })),
+      truncated: found.truncated,
+    },
+    200,
+  );
+}
+
+/**
+ * The fold's lease as one run holds it.
+ *
+ * @param env - Bindings; the claims object must be bound.
+ * @param deps - The clock.
+ * @param holder - A name for this run, which no other run uses.
+ * @returns `take`, which takes the lease the first time it is called and
+ *   after that only renews it, so a run whose lease ended while another
+ *   run came and went does not write over that run's manifest; and
+ *   `release`, which gives the lease up so the next run need not wait for
+ *   it to end. Undefined when the claims object is not bound.
+ */
+function foldLease(
+  env: Env,
+  deps: Pick<Deps, "now">,
+  holder: string,
+): { take: () => Promise<boolean>; release: () => Promise<void> } | undefined {
+  if (env.CLAIMS === undefined) return undefined;
+  const claims = env.CLAIMS.getByName("claims");
+  let taken = false;
+  return {
+    take: async () => {
+      if (taken) return claims.renew(FOLD_LEASE, holder, deps.now(), FOLD_LEASE_SECONDS);
+      taken = await claims.lease(FOLD_LEASE, holder, deps.now(), FOLD_LEASE_SECONDS);
+      return taken;
+    },
+    release: async () => {
+      if (taken) await claims.renew(FOLD_LEASE, holder, deps.now(), 0);
+    },
+  };
+}
+
+/**
+ * Runs the fingerprint fold once, under its lease.
+ *
+ * @param env - Bindings; the intake database and the claims object must be bound.
+ * @param deps - The bucket and the clock.
+ * @param holder - A name for this run, which no other run uses.
+ * @returns What the run did, or undefined when a binding is missing.
+ */
+export async function runFold(
+  env: Env,
+  deps: Pick<Deps, "bucket" | "now">,
+  holder: string,
+): Promise<FoldResult | undefined> {
+  const lease = foldLease(env, deps, holder);
+  if (env.INTAKE === undefined || lease === undefined) return undefined;
+  try {
+    return await foldFingerprints({
+      db: env.INTAKE,
+      bucket: deps.bucket,
+      now: deps.now(),
+      lease: lease.take,
+    });
+  } finally {
+    await lease.release();
+  }
+}
+
+/**
+ * Runs the merge of fingerprint layers once, under the fold's lease.
+ *
+ * @param env - Bindings; the claims object must be bound.
+ * @param deps - The bucket and the clock.
+ * @param holder - A name for this run, which no other run uses.
+ * @returns What the run did, or undefined when the binding is missing.
+ */
+export async function runMerge(
+  env: Env,
+  deps: Pick<Deps, "bucket" | "now">,
+  holder: string,
+): Promise<MergeResult | undefined> {
+  const lease = foldLease(env, deps, holder);
+  if (lease === undefined) return undefined;
+  try {
+    return await mergeFingerprints({ bucket: deps.bucket, now: deps.now(), lease: lease.take });
+  } finally {
+    await lease.release();
+  }
+}
+
 /** The POST routes, by path. */
 const POST_ROUTES: ReadonlyMap<
   string,
   (request: Request, env: Env, deps: Deps) => Promise<Response>
 > = new Map([
+  [SESSION_PATH, session],
+  [KEYS_PATH, registerContributor],
+  [OFFER_PATH, offerFingerprints],
+  [PRINTS_PATH, uploadFingerprint],
+  [PRINT_LOOKUP_PATH, lookupFingerprints],
+  [MATCH_PATH, matchFingerprint],
   [LOOKUP_PATH, lookup],
   [NAMES_PATH, names],
   [RECORDS_PATH, records],
@@ -508,15 +1039,18 @@ const POST_ROUTES: ReadonlyMap<
 ]);
 
 /**
- * Reads a request body as text, stopping once it passes a cap, so a body
- * without a Content-Length is never buffered whole.
+ * Reads a request body, stopping once it passes a cap, so a body without a
+ * Content-Length is never buffered whole.
  *
  * @param request - The request.
  * @param cap - Most bytes read.
- * @returns The body, or undefined when it is longer than cap.
+ * @returns The body's bytes, or undefined when it is longer than cap.
  */
-export async function readCapped(request: Request, cap: number): Promise<string | undefined> {
-  if (request.body === null) return "";
+export async function readCappedBytes(
+  request: Request,
+  cap: number,
+): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  if (request.body === null) return new Uint8Array(0);
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let length = 0;
@@ -530,13 +1064,25 @@ export async function readCapped(request: Request, cap: number): Promise<string 
     }
     chunks.push(value);
   }
-  const bytes = new Uint8Array(length);
+  const whole = new Uint8Array(length);
   let at = 0;
   for (const chunk of chunks) {
-    bytes.set(chunk, at);
+    whole.set(chunk, at);
     at += chunk.length;
   }
-  return new TextDecoder().decode(bytes);
+  return whole;
+}
+
+/**
+ * Reads a request body as text, stopping once it passes a cap.
+ *
+ * @param request - The request.
+ * @param cap - Most bytes read.
+ * @returns The body, or undefined when it is longer than cap.
+ */
+export async function readCapped(request: Request, cap: number): Promise<string | undefined> {
+  const bytes = await readCappedBytes(request, cap);
+  return bytes === undefined ? undefined : new TextDecoder().decode(bytes);
 }
 
 /** The deployed dependencies this isolate built, by bucket settings. */
@@ -604,6 +1150,14 @@ export default {
   // a start while a run is going, apart from giving a run whose ticks
   // stopped a new one.
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    // The hourly cron folds vested fingerprints into the published set,
+    // and it and the ten-minute cron merge that set's layers.
+    if (controller.cron === FOLD_CRON || controller.cron === MERGE_CRON) {
+      const deps = deployedDeps(env);
+      if (controller.cron === FOLD_CRON) await runFold(env, deps, crypto.randomUUID());
+      await runMerge(env, deps, crypto.randomUUID());
+      return;
+    }
     if (env.WIKIDATA_IMPORT === undefined) return;
     await env.WIKIDATA_IMPORT.getByName("wikidata").begin(
       WIKIDATA_DUMP_URL,

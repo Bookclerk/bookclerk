@@ -368,13 +368,15 @@ impl OnDemandIntegration {
     ///
     /// # Errors
     ///
-    /// Returns an error when the proxy is retired or the guest cannot start.
+    /// Returns [`IntegrationError::Unavailable`] when the proxy is retired or
+    /// the guest cannot start: nothing was asked of the guest.
     async fn awake(&self) -> bookclerk_integrations::Result<(Arc<dyn AwakeGuest>, Busy)> {
         self.activation.awake().await.map_err(|err| match err {
-            WakeError::Retired => {
-                IntegrationError::message(format!("integration `{}` was stopped", self.identity.id))
-            }
-            WakeError::Start(detail) => IntegrationError::message(format!(
+            WakeError::Retired => IntegrationError::Unavailable(format!(
+                "integration `{}` was stopped",
+                self.identity.id
+            )),
+            WakeError::Start(detail) => IntegrationError::Unavailable(format!(
                 "integration `{}` did not start on demand: {detail}",
                 self.identity.id
             )),

@@ -318,6 +318,65 @@ async fn people_alike_are_told_by_role() {
     assert!(none.similar.is_empty() && none.known_for.genres.is_empty());
 }
 
+/// A store may know one author under two ids. The list names them once, and
+/// a page never lists its own author's other id as similar.
+#[tokio::test]
+async fn one_name_is_listed_once_and_never_beside_its_own_page() {
+    let files = tempfile::tempdir().unwrap();
+    let model = FakeModel::new();
+    let (state, library) = library(&files, Some(&model)).await;
+    for (product, title, author) in [
+        ("X1", "Dragon Moon", "Bo Finch"),
+        ("X2", "Dragon Star", "ANN DRAKE"),
+    ] {
+        let listing = resolve::Listing::from_draft(&resolve::ListingDraft {
+            plugin_key: "libro".into(),
+            marketplace: Some("us".into()),
+            product_id: product.into(),
+            work_kind: Some(resolve::WorkKind::Book),
+            expression_kind: Some(resolve::ExpressionKind::Narration),
+            media_kind: Some(resolve::MediaKind::Audio),
+            language: Some("en".into()),
+            title: title.into(),
+            categories: Some("Epic Fantasy".into()),
+            credits: vec![(author.into(), resolve::CreditRole::Author, None)],
+            store_ids: vec![resolve::DraftStoreId {
+                kind: Some(resolve::StoreEntityKind::Contributor),
+                name: author.into(),
+                value: format!("SECOND-{product}"),
+            }],
+            ..resolve::ListingDraft::default()
+        })
+        .unwrap();
+        library.record_catalog_listing(&listing).await.unwrap();
+        let mut row = NewBook::minimal(product, "acct", "us", title);
+        row.source = "libro".into();
+        row.plugin_key = "libro".into();
+        row.categories = Some("Epic Fantasy".into());
+        row.authors = Some(author.into());
+        library.upsert_book(&row).await.unwrap();
+    }
+    stock(&library, &["W1", "W2", "F1", "F2"]).await;
+    embed(&state, &library).await;
+    let works = library.list_works_page(None, 100).await.unwrap();
+    let ids: Vec<String> = works.into_iter().map(|work| work.id).collect();
+    let people = library
+        .people_of_works(&ids, PersonRole::Author)
+        .await
+        .unwrap();
+    let finches = people.iter().filter(|p| p.entity.name == "Bo Finch");
+    assert_eq!(finches.count(), 2, "the library keeps two: {people:?}");
+
+    let answer = people_like(&state, &library, "Ann Drake", PersonRole::Author).await;
+    let listed = names(&answer);
+    assert_eq!(
+        listed.iter().filter(|name| **name == "Bo Finch").count(),
+        1,
+        "{answer}"
+    );
+    assert!(!listed.contains(&"ANN DRAKE"), "{answer}");
+}
+
 #[tokio::test]
 async fn without_a_model_a_page_still_says_what_it_is_known_for() {
     let files = tempfile::tempdir().unwrap();

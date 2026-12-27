@@ -10,18 +10,25 @@ import {
   capLinks,
   descriptionJson,
   editionData,
+  type EditionData,
+  type EditionMediaData,
   isRecordKind,
+  AUDIO_EDITIONS,
+  audioEditionJson,
   LINK_NAME,
   personData,
   RECORD_IDENTIFIERS,
   RECORD_ITEMS,
+  RECORD_KIND_OF,
   RECORD_KINDS,
+  RECORD_SOURCES,
   RECORD_BYTES,
   RECORD_LINKS,
   RECORD_TEXT,
   recordAnswers,
   recordJson,
   recordKey,
+  resolveRecord,
   workData,
   workSameKey,
 } from "./records.ts";
@@ -102,8 +109,203 @@ describe("records", () => {
   it("keys records by id hex and tells record kinds from name kinds", () => {
     assert.equal(recordKey(Uint8Array.of(0, 15, 255)), "000fff");
     for (const code of Object.values(RECORD_KINDS)) assert.ok(isRecordKind(code));
-    for (const code of [0, 8, 1.5, ...Object.values(NAME_KINDS)])
+    for (const code of [
+      0,
+      16,
+      22,
+      23,
+      24,
+      26,
+      27,
+      28,
+      29,
+      39,
+      1.5,
+      ...Object.values(NAME_KINDS).flatMap((c) => [c, c + 1]),
+    ])
       assert.equal(isRecordKind(code), false, String(code));
+  });
+
+  it("names one source for every kind of entry", () => {
+    for (const code of Object.values(RECORD_KINDS)) {
+      assert.ok(RECORD_SOURCES[code] !== undefined, String(code));
+      assert.ok(RECORD_KIND_OF[code] !== undefined, String(code));
+    }
+  });
+
+  it("lists LibriVox's recordings after a work's other audio editions", () => {
+    const key = "01".repeat(16);
+    const entry = (kind: number, n: number, id: [string, string]) => ({
+      key,
+      kind,
+      name: JSON.stringify({ audio: [id] }),
+      cid: new Uint8Array(16).fill(n),
+    });
+    const shop = entry(RECORD_KINDS.audioEdition, 9, ["asin", "B00ABC1234"]);
+    const volunteer = entry(RECORD_KINDS.librivoxEditionOf, 4, ["librivox", "47"]);
+    const answer = (entries: Parameters<typeof recordAnswers>[0]) => recordAnswers(entries)[0];
+    const id = (n: number): string =>
+      formatId({ kind: "edition", bytes: new Uint8Array(16).fill(n) });
+    for (const entries of [
+      [shop, volunteer],
+      [volunteer, shop],
+    ]) {
+      assert.deepEqual(answer(entries)?.audio, [
+        { id: id(9), identifiers: [["asin", "B00ABC1234"]] },
+        { id: id(4), identifiers: [["librivox", "47"]] },
+      ]);
+      assert.deepEqual(answer(entries)?.editions, [id(4)]);
+    }
+    // A full list keeps the shops' editions.
+    const many = Array.from({ length: AUDIO_EDITIONS }, (_, n) =>
+      entry(RECORD_KINDS.audioEdition, 100 + n, ["asin", `B00ABC12${n + 10}`]),
+    );
+    const full = answer([volunteer, ...many])?.audio ?? [];
+    assert.equal(full.length, AUDIO_EDITIONS);
+    assert.ok(full.every((e) => e.id !== id(4)));
+  });
+
+  it("joins every source's entries on a record and folds them, in any order", () => {
+    const work = new Uint8Array(16).fill(1);
+    const series = new Uint8Array(16).fill(3);
+    const key = recordKey(work);
+    const facts = {
+      qid: "Q1",
+      authors: [],
+      series: [
+        { qid: "Q9", label: "Saga", ordinal: "2", id: formatId({ kind: "series", bytes: series }) },
+      ],
+      genres: [{ qid: "Q2", label: "Fantasy" }, { qid: "Q3" }],
+      awards: [],
+      published: "1954-07-29",
+      format: "audio",
+      pages: 400,
+    };
+    const plot = {
+      text: "What happens. ".repeat(20).trim(),
+      article: "W",
+      revision: "7",
+      licence: "CC-BY-SA-4.0",
+    };
+    const entries = [
+      {
+        key,
+        name: '{"title":"W","subjects":["fantasy","Epic"]}',
+        kind: RECORD_KINDS.work,
+        cid: work,
+      },
+      { key, name: JSON.stringify(facts), kind: RECORD_KINDS.workFacts, cid: work },
+      { key, name: JSON.stringify(plot), kind: RECORD_KINDS.workPlot, cid: work },
+      { key, name: '{"text":"x"}', kind: RECORD_KINDS.workPlot, cid: work },
+      { key, name: '{"label":"no id"}', kind: RECORD_KINDS.workFacts, cid: work },
+      {
+        key: recordKey(series),
+        name: '{"name":"Saga","qid":"Q9"}',
+        kind: RECORD_KINDS.series,
+        cid: series,
+      },
+      { key: recordKey(series), name: LINK_NAME, kind: RECORD_KINDS.seriesWork, cid: work },
+    ];
+    const want = [
+      {
+        id: formatId({ kind: "work", bytes: work }),
+        type: "work",
+        data: { title: "W", subjects: ["fantasy", "Epic"] },
+        wikidata: facts,
+        plot,
+        resolved: {
+          genres: [
+            { value: "Fantasy", source: "wikidata" },
+            { value: "Epic", source: "openlibrary" },
+          ],
+          series: [
+            {
+              value: { id: formatId({ kind: "series", bytes: series }), name: "Saga", place: "2" },
+              source: "wikidata",
+            },
+          ],
+          published: { value: "1954-07-29", source: "wikidata" },
+        },
+      },
+      {
+        id: formatId({ kind: "series", bytes: series }),
+        type: "series",
+        data: { name: "Saga", qid: "Q9" },
+        works: [formatId({ kind: "work", bytes: work })],
+      },
+    ];
+    assert.deepEqual(recordAnswers(entries), want);
+    assert.deepEqual(
+      recordAnswers(
+        [...entries].reverse().filter((e) => e.name.length > 20 || e.name === LINK_NAME),
+      ),
+      want,
+    );
+  });
+
+  it("prefers a work's own plot to one carried from an edition, in any order", () => {
+    const work = new Uint8Array(16).fill(4);
+    const key = recordKey(work);
+    const text = "A long enough plot summary to be kept by the parser. ".repeat(5).trim();
+    const own = { text, article: "Work", revision: "9", licence: "CC-BY-SA-4.0" };
+    const other = { ...own, article: "Another work article" };
+    const carried = { ...own, article: "An edition", via: "edition" };
+    const entry = (plot: object) => ({
+      key,
+      name: JSON.stringify(plot),
+      kind: RECORD_KINDS.workPlot,
+      cid: work,
+    });
+    for (const order of [
+      [carried, own],
+      [own, carried],
+    ])
+      assert.deepEqual(recordAnswers(order.map(entry))[0]?.plot, own);
+    // With no plot of its own, the carried one stands in, without its mark.
+    const { via: _via, ...plain } = carried;
+    assert.deepEqual(recordAnswers([entry(carried)])[0]?.plot, plain);
+    // Two plots of the same standing: the first by article title, either way round.
+    for (const order of [
+      [own, other],
+      [other, own],
+    ])
+      assert.deepEqual(recordAnswers(order.map(entry))[0]?.plot, other);
+  });
+
+  it("resolves an edition from Open Library where Wikidata says nothing", () => {
+    const data = {
+      title: "E",
+      inSeries: [{ name: "Saga", position: "3" }],
+      published: "1999",
+      media: "print",
+      pages: 320,
+    } as unknown as EditionData;
+    assert.deepEqual(resolveRecord({ type: "edition", data }), {
+      series: [{ value: { name: "Saga", place: "3" }, source: "openlibrary" }],
+      published: { value: "1999", source: "openlibrary" },
+      media: { value: "print", source: "openlibrary" },
+      pages: { value: 320, source: "openlibrary" },
+    });
+    // Wikidata's format wins for an edition; Open Library's page count stays.
+    const wikidata = {
+      qid: "Q1",
+      authors: [],
+      series: [],
+      genres: [],
+      awards: [],
+      format: "ebook",
+      pages: 1,
+    } as const;
+    assert.deepEqual(resolveRecord({ type: "edition", data, wikidata })?.media, {
+      value: "ebook",
+      source: "wikidata",
+    });
+    assert.deepEqual(resolveRecord({ type: "edition", data, wikidata })?.pages, {
+      value: 320,
+      source: "openlibrary",
+    });
+    assert.equal(resolveRecord({ type: "person", data: { name: "P" } as never }), undefined);
+    assert.equal(resolveRecord({ type: "work" }), undefined);
   });
 
   it("folds links into their works and drops what it cannot read", () => {
@@ -151,6 +353,20 @@ describe("records", () => {
     const kept = JSON.parse(json) as { title: string; publishers: string[] };
     assert.equal(kept.title, wide, "only lists shrink");
     assert.ok(kept.publishers.length < 16);
+    // A recording keeps its length and the text it was read from, with fewer narrators.
+    const recorded = recordJson({
+      ...data,
+      readFrom: ["gutenberg", "1184"],
+      recording: {
+        seconds: 60,
+        narrators: Array.from({ length: 64 }, () => ({ id: "P", name: "n".repeat(500) })),
+      },
+    });
+    assert.ok(recorded !== undefined && new TextEncoder().encode(recorded).length <= RECORD_BYTES);
+    const read = JSON.parse(recorded) as Required<EditionData>;
+    assert.deepEqual(read.readFrom, ["gutenberg", "1184"]);
+    assert.equal(read.recording.seconds, 60);
+    assert.ok(read.recording.narrators.length > 0 && read.recording.narrators.length < 64);
     // A record that fits passes unchanged.
     const small = personData({
       type: "author",
@@ -183,6 +399,129 @@ describe("records", () => {
     assert.equal(count(other), 3);
     assert.equal(kept[0]?.kind, RECORD_KINDS.work);
     assert.equal(kept.at(-1)?.kind, RECORD_KINDS.edition);
+  });
+
+  it("keeps the first audio editions of a work apart from its links", async () => {
+    const work = recordKey(new Uint8Array(16).fill(1));
+    async function* stream() {
+      for (let i = 0; i < AUDIO_EDITIONS + 3; i++)
+        yield { key: work, kind: RECORD_KINDS.audioEdition };
+      yield { key: work, kind: RECORD_KINDS.editionOf };
+    }
+    const kept: number[] = [];
+    for await (const e of capLinks(stream(), 1)) kept.push(e.kind);
+    assert.deepEqual(kept, [
+      ...Array.from({ length: AUDIO_EDITIONS }, () => RECORD_KINDS.audioEdition),
+      RECORD_KINDS.editionOf,
+    ]);
+  });
+
+  it("lists a work's audio editions with their identifiers", () => {
+    const [work, audio, print] = [7, 8, 9].map((n) => new Uint8Array(16).fill(n));
+    assert.ok(work !== undefined && audio !== undefined && print !== undefined);
+    const edition = (media: "audio" | "print") =>
+      editionData(
+        {
+          type: "edition",
+          olid: "OL1M",
+          revision: 1,
+          title: "Dune",
+          publishers: [],
+          media,
+          works: [],
+          authors: [],
+          series: [],
+          languages: [],
+          covers: [],
+          identifiers: [{ scheme: "isbn", value: "9781427201430" }],
+        },
+        undefined,
+        [],
+      );
+    assert.equal(audioEditionJson(edition("print")), undefined);
+    const name = audioEditionJson(edition("audio"));
+    assert.ok(name !== undefined && name < LINK_NAME);
+    const key = recordKey(work);
+    const kind = RECORD_KINDS.audioEdition;
+    assert.deepEqual(
+      recordAnswers([
+        { key, name, kind, cid: audio },
+        // Not what the import writes: passed over.
+        { key, name: '{"audio":1}', kind, cid: print },
+        { key, name: "~", kind, cid: print },
+      ]),
+      [
+        {
+          id: formatId({ kind: "work", bytes: work }),
+          type: "work",
+          audio: [
+            {
+              id: formatId({ kind: "edition", bytes: audio }),
+              identifiers: [["isbn", "9781427201430"]],
+            },
+          ],
+        },
+      ],
+    );
+  });
+
+  it("lets Wikidata's carrier correct a work's audio editions, in any order", () => {
+    const work = new Uint8Array(16).fill(7);
+    const key = recordKey(work);
+    const cid = (n: number) => new Uint8Array(16).fill(n);
+    const id = (n: number) => formatId({ kind: "edition", bytes: cid(n) });
+    const says = (n: number, data: EditionMediaData | object) => ({
+      key,
+      name: JSON.stringify(data),
+      kind: RECORD_KINDS.workEditionMedia,
+      cid: cid(n),
+    });
+    const listed = (n: number) => ({
+      key,
+      name: JSON.stringify({ audio: [["isbn", String(n)]] }),
+      kind: RECORD_KINDS.audioEdition,
+      cid: cid(n),
+    });
+    const entries = [
+      listed(1),
+      listed(2),
+      listed(3),
+      // An ebook after all; still audio; a recording only Wikidata knows;
+      // a print edition nobody listed; two items that disagree; no carrier.
+      says(1, { media: "ebook" }),
+      says(2, { audio: [["isbn", "x"]], media: "audio" }),
+      says(4, { audio: [["isbn", "4"]], media: "audio" }),
+      says(5, { media: "print" }),
+      says(6, { media: "print" }),
+      says(6, { audio: [["isbn", "6"]], media: "audio" }),
+      says(3, { media: 1 }),
+    ];
+    for (const order of [entries, [...entries].reverse()]) {
+      const audio = recordAnswers(order)[0]?.audio ?? [];
+      assert.deepEqual(
+        audio.map((a) => [a.id, a.identifiers[0]?.[1]]).sort(),
+        [
+          [id(2), "2"],
+          [id(3), "3"],
+          [id(4), "4"],
+          [id(6), "6"],
+        ].sort(),
+      );
+    }
+    assert.equal(recordAnswers([listed(1), says(1, { media: "ebook" })])[0]?.audio, undefined);
+  });
+
+  it("caps Wikidata's carriers under a work, audio ones first", async () => {
+    const key = recordKey(new Uint8Array(16).fill(1));
+    const kind = RECORD_KINDS.workEditionMedia;
+    async function* stream() {
+      for (let i = 0; i < 4; i++) yield { key, kind };
+    }
+    const kept: number[] = [];
+    for await (const e of capLinks(stream(), 3)) kept.push(e.kind);
+    assert.equal(kept.length, 3);
+    const audio: EditionMediaData = { audio: [["isbn", "1"]], media: "audio" };
+    assert.ok(JSON.stringify(audio) < JSON.stringify({ media: "ebook" }));
   });
 
   it("splits an edition's series statements", () => {

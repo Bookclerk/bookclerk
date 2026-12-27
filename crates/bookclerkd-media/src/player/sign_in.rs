@@ -32,7 +32,9 @@ use bookclerk_player_api::oauth::{
     OAuthError, CONSENT_PAGE_PATH, MOBILE_REDIRECT_PATH, PASSWORD_SYMBOLS, PLAYER_CLIENT_ID,
     PLAYER_CODE_TTL_SECS,
 };
-use bookclerk_player_api::request::{parse_card_token, parse_login_request, MAX_LOGIN_BODY_BYTES};
+use bookclerk_player_api::request::{
+    parse_card_token, parse_login_request, LoginRequest, MAX_LOGIN_BODY_BYTES,
+};
 use bookclerk_player_api::wire::{
     AuthFormData, LoginResponse, Permissions, Ping, ServerSettings, Status, User, AUTH_METHODS,
     STATUS_APP,
@@ -46,6 +48,7 @@ use super::{ok, Patron, PlayerError, PlayerResult};
 use crate::api::AppState;
 use crate::auth::UserCaller;
 use crate::http_error::ErrorMessage;
+use bookclerkd_auth::auth::ClientIp;
 
 /// Most progress rows a patron's sign-in answer carries.
 const MAX_USER_PROGRESS: u64 = 500;
@@ -189,6 +192,7 @@ impl NewTokens {
 ///
 /// # Arguments
 ///
+/// * `state` - Tells what this node plays, which the bookmarks are timed by.
 /// * `library` - The library handle to read from.
 /// * `user` - The patron.
 /// * `identity_has_sso` - Whether the card came from the browser sign-in.
@@ -199,6 +203,7 @@ impl NewTokens {
 ///
 /// A 500 when the library cannot be read.
 pub(crate) async fn user_wire(
+    state: &AppState,
     library: &LibraryStore,
     user: &UserRecord,
     token: &str,
@@ -228,6 +233,18 @@ pub(crate) async fn user_wire(
     )
     .await
     .map_err(|err| PlayerError::failed(ROUTE, &err))?;
+    let bookmarks = crate::bookmark_places::app_bookmarks(
+        state,
+        library,
+        user.id,
+        bookmarks
+            .into_iter()
+            .filter(|b| shown.contains(&b.edition_id))
+            .collect(),
+        ROUTE,
+    )
+    .await
+    .map_err(|err| PlayerError::failed(ROUTE, &err))?;
     let download = bookclerk_control_plane::user_may(
         library,
         user.id,
@@ -252,7 +269,6 @@ pub(crate) async fn user_wire(
         series_hide_from_continue_listening: Vec::new(),
         bookmarks: bookmarks
             .into_iter()
-            .filter(|b| shown.contains(&b.edition_id))
             .map(super::listening::bookmark_wire)
             .collect(),
         is_active: true,
@@ -282,13 +298,14 @@ pub(crate) async fn user_wire(
 ///
 /// A 500 when the library cannot be read.
 async fn login_response(
+    state: &AppState,
     library: &LibraryStore,
     user: &UserRecord,
     token: &str,
     tokens: Option<&NewTokens>,
 ) -> PlayerResult<LoginResponse> {
     Ok(LoginResponse {
-        user: user_wire(library, user, token, tokens).await?,
+        user: user_wire(state, library, user, token, tokens).await?,
         user_default_library_id: bookclerk_player_api::ids::WHOLE_LIBRARY_ID.to_owned(),
         server_settings: server_settings(),
         ereader_devices: Vec::new(),
@@ -333,6 +350,7 @@ async fn signing_in_user(
 /// A 401 when the password the card names was removed meanwhile, a 500
 /// when the library cannot be written.
 async fn issue_card(
+    state: &AppState,
     library: &LibraryStore,
     user: &UserRecord,
     password_id: Option<&str>,
@@ -376,7 +394,7 @@ async fn issue_card(
             Some(&detail),
         )
         .await;
-    let answer = login_response(library, user, &tokens.access, Some(&tokens)).await?;
+    let answer = login_response(state, library, user, &tokens.access, Some(&tokens)).await?;
     Ok(no_store(Json(answer).into_response()))
 }
 
@@ -394,17 +412,74 @@ async fn issue_card(
         (status = 401, description = "No such player password, or it belongs to someone else.", body = String, content_type = "text/plain"),
         (status = 403, description = "The patron must enroll a second factor first.", body = String, content_type = "text/plain"),
         (status = 413, description = "The body is over 4 KiB.", body = String, content_type = "text/plain"),
+        (status = 429, description = "Too many refused sign-ins from this client; try again after `Retry-After` seconds.", body = String, content_type = "text/plain", headers(("Retry-After" = u64, description = "Seconds to wait before retrying."))),
         (status = 500, description = "The library could not be read or written.", body = String, content_type = "text/plain"),
     ),
 )]
 pub(crate) async fn post_login(
     State(state): State<Arc<AppState>>,
+    ClientIp(client): ClientIp,
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response, PlayerError> {
-    const ROUTE: &str = "POST /player/login";
     let bytes = read_body(body, MAX_LOGIN_BODY_BYTES).await?;
     let request = parse_login_request(&bytes).map_err(|_| PlayerError::bad_request())?;
+    // An app that hangs up must not leave its attempt counted unchecked.
+    let work = async move {
+        login_throttled(&state, &client, &headers, &request)
+            .await
+            .into_response()
+    };
+    Ok(bookclerkd_core::api::finish(work).await)
+}
+
+/// [`post_login`] once the request is read: counts the attempt for the
+/// client and settles it.
+///
+/// # Errors
+///
+/// What [`login_counted`] refuses with; a locked client is answered 429.
+async fn login_throttled(
+    state: &AppState,
+    client: &str,
+    headers: &HeaderMap,
+    request: &LoginRequest,
+) -> PlayerResult<Response> {
+    // Counted apart from the client's other sign-ins: an app that keeps
+    // trying a removed password must not lock its patron out of the web app.
+    let auth = state.auth_snapshot().await;
+    let key = format!("player:{client}");
+    let attempt = match auth.begin_login_attempt(&key).await {
+        Ok(attempt) => attempt,
+        Err(retry_after) => {
+            let mut res = super::text(StatusCode::TOO_MANY_REQUESTS, "Too Many Requests");
+            res.headers_mut().insert(
+                header::RETRY_AFTER,
+                HeaderValue::from(retry_after.as_secs().max(1)),
+            );
+            return Ok(res);
+        }
+    };
+    let result = login_counted(state, headers, request).await;
+    if !matches!(&result, Err(err) if err.status() == StatusCode::UNAUTHORIZED) {
+        auth.withdraw_login_attempt(&attempt).await;
+    }
+    result
+}
+
+/// [`post_login`] once the attempt is counted for the client.
+///
+/// # Errors
+///
+/// A 401 for a password or username that is not right, a 403 when a second
+/// factor must be enrolled first, a 500 when the library cannot be read or
+/// written.
+async fn login_counted(
+    state: &AppState,
+    headers: &HeaderMap,
+    request: &LoginRequest,
+) -> PlayerResult<Response> {
+    const ROUTE: &str = "POST /player/login";
     let library = state.library_snapshot().await;
     let Some(password) = normalize_player_password(&request.password) else {
         audit_refusal(&library, "player", "not_a_player_password").await;
@@ -418,7 +493,7 @@ pub(crate) async fn post_login(
         audit_refusal(&library, "player", "unknown_password").await;
         return Err(PlayerError::unauthorized());
     };
-    let user = signing_in_user(&state, &library, found.user_id).await?;
+    let user = signing_in_user(state, &library, found.user_id).await?;
     let named = |value: &Option<String>| {
         value
             .as_deref()
@@ -428,7 +503,15 @@ pub(crate) async fn post_login(
         audit_refusal(&library, &format!("user:{}", user.id), "username_mismatch").await;
         return Err(PlayerError::unauthorized());
     }
-    issue_card(&library, &user, Some(&found.id), &found.label, &headers).await
+    issue_card(
+        state,
+        &library,
+        &user,
+        Some(&found.id),
+        &found.label,
+        headers,
+    )
+    .await
 }
 
 /// Trades a refresh token for a new access and refresh token.
@@ -473,7 +556,7 @@ pub(crate) async fn post_refresh(
         .user_id
         .ok_or_else(PlayerError::unauthorized)?;
     let user = signing_in_user(&state, &library, user_id).await?;
-    let answer = login_response(&library, &user, &tokens.access, Some(&tokens)).await?;
+    let answer = login_response(&state, &library, &user, &tokens.access, Some(&tokens)).await?;
     Ok(no_store(Json(answer).into_response()))
 }
 
@@ -518,10 +601,18 @@ pub(crate) async fn post_logout(
     ),
 )]
 pub(crate) async fn post_authorize(
+    State(state): State<Arc<AppState>>,
     Extension(patron): Extension<Patron>,
 ) -> Result<Json<LoginResponse>, PlayerError> {
     Ok(Json(
-        login_response(&patron.library, &patron.user, patron.token.as_str(), None).await?,
+        login_response(
+            &state,
+            &patron.library,
+            &patron.user,
+            patron.token.as_str(),
+            None,
+        )
+        .await?,
     ))
 }
 
@@ -535,10 +626,18 @@ pub(crate) async fn post_authorize(
     ),
 )]
 pub(crate) async fn get_me(
+    State(state): State<Arc<AppState>>,
     Extension(patron): Extension<Patron>,
 ) -> Result<Json<User>, PlayerError> {
     Ok(Json(
-        user_wire(&patron.library, &patron.user, patron.token.as_str(), None).await?,
+        user_wire(
+            &state,
+            &patron.library,
+            &patron.user,
+            patron.token.as_str(),
+            None,
+        )
+        .await?,
     ))
 }
 
@@ -669,7 +768,7 @@ pub(crate) async fn get_openid_callback(
     const ROUTE: &str = "GET /player/auth/openid/callback";
     let exchange = parse_openid_callback(uri.query().unwrap_or_default()).map_err(oauth_refusal)?;
     let library = state.library_snapshot().await;
-    let Some((client_id, user_id, redirect_uri, challenge, method, _scope)) = library
+    let Some(code) = library
         .consume_oidc_auth_code(&hash_token(&exchange.code))
         .await
         .map_err(|err| PlayerError::failed(ROUTE, &err))?
@@ -677,11 +776,12 @@ pub(crate) async fn get_openid_callback(
         audit_refusal(&library, "player", "unknown_code").await;
         return Err(PlayerError::unauthorized());
     };
-    let app = bookclerk_player_api::oauth::app_for_redirect(&redirect_uri);
-    let matches = client_id == PLAYER_CLIENT_ID
-        && method == "S256"
+    let user_id = code.user_id;
+    let app = bookclerk_player_api::oauth::app_for_redirect(&code.redirect_uri);
+    let matches = code.client_id == PLAYER_CLIENT_ID
+        && code.code_challenge_method == "S256"
         && app.is_some()
-        && pkce_s256_matches(&exchange.code_verifier, &challenge);
+        && pkce_s256_matches(&exchange.code_verifier, &code.code_challenge);
     let Some(app) = app.filter(|_| matches) else {
         // Any other client's code is spent too, as every failed exchange is.
         audit_refusal(&library, &format!("user:{user_id}"), "code_mismatch").await;
@@ -690,7 +790,7 @@ pub(crate) async fn get_openid_callback(
     bookclerk_config::register_secret(&exchange.code_verifier);
     let user = signing_in_user(&state, &library, user_id).await?;
     let label = app.strip_prefix("the ").unwrap_or(app);
-    issue_card(&library, &user, None, label, &headers).await
+    issue_card(&state, &library, &user, None, label, &headers).await
 }
 
 /// A player password as Account settings lists it.
@@ -761,6 +861,15 @@ fn account_user(caller: &UserCaller) -> Result<i64, Response> {
         )
             .into_response()),
     }
+}
+
+/// The refusal for an account that is disabled or not yet confirmed.
+fn account_not_active() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(ErrorMessage::new("this account is not active")),
+    )
+        .into_response()
 }
 
 /// An Account settings route's 500.
@@ -1077,13 +1186,7 @@ pub(crate) async fn post_player_consent(
     let library = state.library_snapshot().await;
     match library.get_user(user_id).await {
         Ok(Some(user)) if user.status == UserStatus::Active => {}
-        Ok(_) => {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(ErrorMessage::new("this account is not active")),
-            )
-                .into_response()
-        }
+        Ok(_) => return account_not_active(),
         Err(err) => return account_failed(ROUTE, &err),
     }
     // The serializer is not `Send`: it is built after the last await.
@@ -1092,20 +1195,26 @@ pub(crate) async fn post_player_consent(
         let code = random_token();
         bookclerk_config::register_secret(code.as_str());
         let expires = chrono::Utc::now() + chrono::Duration::seconds(PLAYER_CODE_TTL_SECS);
-        if let Err(err) = library
+        let stored = library
             .insert_oidc_auth_code(
                 &hash_token(&code),
-                PLAYER_CLIENT_ID,
-                user_id,
-                consent.app_redirect,
-                &body.params.code_challenge,
-                "S256",
-                "player",
+                bookclerk_library::OidcAuthCode {
+                    client_id: PLAYER_CLIENT_ID.to_string(),
+                    user_id,
+                    redirect_uri: consent.app_redirect.to_string(),
+                    code_challenge: body.params.code_challenge.clone(),
+                    code_challenge_method: String::from("S256"),
+                    scope: String::from("player"),
+                    session_id: None,
+                },
+                bookclerk_library::OidcCodeClient::BuiltIn,
                 expires,
             )
-            .await
-        {
-            return account_failed(ROUTE, &err);
+            .await;
+        match stored {
+            Ok(true) => {}
+            Ok(false) => return account_not_active(),
+            Err(err) => return account_failed(ROUTE, &err),
         }
         let detail = json!({ "app": consent.app_name }).to_string();
         let _ = library

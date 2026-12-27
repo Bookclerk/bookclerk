@@ -13,6 +13,7 @@
  * range-checked, and only `https` links are kept.
  */
 import { creditsFromNames, identifier, normalizeIdentifier, parseHtml, sampleUrl, seriesEntries, } from "@bookclerk/plugin-sdk/workerd";
+import { fullSizeImage } from "./magento.js";
 import { asciiLower, collapse, seriesPath, trim } from "./util.js";
 /** The publisher every GraphicAudio production is sold under. */
 export const PUBLISHER = "GraphicAudio";
@@ -456,7 +457,7 @@ export function parseProductDetail(html) {
         hit.url = url;
     const cover = page.attr('link[itemprop="image"]', "href");
     if (cover !== undefined && isHttps(cover))
-        hit.coverUrl = cover;
+        hit.coverUrl = fullSizeImage(cover);
     const synopsis = description(page);
     if (synopsis !== undefined)
         hit.description = synopsis;

@@ -1,0 +1,46 @@
+{
+ "responseHeader": {
+  "status": 0,
+  "QTime": 117,
+  "params": {
+   "query": "collection:librivoxaudio AND title:(monte cristo)",
+   "qin": "collection:librivoxaudio AND title:(monte cristo)",
+   "fields": "identifier,title,creator",
+   "wt": "json",
+   "sort": "downloads desc",
+   "rows": 5,
+   "start": 0
+  }
+ },
+ "response": {
+  "numFound": 7,
+  "start": 0,
+  "docs": [
+   {
+    "creator": "Alexandre Dumas",
+    "identifier": "count_monte_cristo_0711_librivox",
+    "title": "The Count of Monte Cristo"
+   },
+   {
+    "creator": "Alexandre Dumas",
+    "identifier": "count_montecristo_1308_librivox",
+    "title": "The Count of Monte Cristo"
+   },
+   {
+    "creator": "Alexandre Dumas",
+    "identifier": "comte_monte_cristo_jg_librivox",
+    "title": "Le Comte de Monte Cristo"
+   },
+   {
+    "creator": "Alexandre Dumas",
+    "identifier": "countofmontecristo_1303_librivox",
+    "title": "The Count of Monte Cristo"
+   },
+   {
+    "creator": "Alexandre Dumas",
+    "identifier": "el_conde_de_monte_cristo_volumen_1_2312_librivox",
+    "title": "El conde de Monte Cristo, volumen 1"
+   }
+  ]
+ }
+}

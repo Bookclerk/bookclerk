@@ -64,6 +64,11 @@ export interface DocsVersion {
   label: string;
   /** Its URL prefix, ending in `/` (`/docs/` or `/docs/v/<ref>/`). */
   base: string;
+  /**
+   * For a snapshot, the full id of the published commit its ref names, once
+   * the Worker has checked it; absent for the versions the site is built with.
+   */
+  commit?: string;
 }
 
 /** A section heading of a doc, as the "On this page" list shows it. */
@@ -122,6 +127,7 @@ export const NAV: NavSpec[] = [
       "guide/discover",
       "guide/web-app",
       "guide/listening",
+      "guide/stats",
       "guide/sharing",
       "guide/branches",
       "guide/from-libation",
@@ -165,6 +171,7 @@ export const NAV: NavSpec[] = [
       "plugins/manifest",
       "plugins/capabilities",
       "plugins/abi",
+      "plugins/compatibility",
       "plugins/registry",
       "plugins/sql-contract/README",
       "plugins/sql-contract/v1",
@@ -186,6 +193,7 @@ export const NAV: NavSpec[] = [
       "internals/embedding-benchmarks",
       "internals/taste-evaluation",
       "internals/model-packs",
+      "internals/speech-model-packs",
       "internals/jobs",
       "internals/storage-bounds",
       "internals/guest-jail",
@@ -223,6 +231,7 @@ export const NAV: NavSpec[] = [
       "adr/README",
       "adr/plugin-capabilities-v3",
       "adr/plugin-workers-rpc-workerd",
+      "adr/linux-jail-kernels",
       "adr/first-party-identity",
       "adr/plugin-oidc-clients",
       "adr/sql-database-contract",
@@ -236,6 +245,8 @@ export const NAV: NavSpec[] = [
       "adr/library-data-model",
       "adr/web-api-contract-checks",
       "adr/licensing",
+      "adr/fdk-aac-exception",
+      "adr/rust-audio-decoders",
       "adr/event-delivery-model",
       "adr/host-event-names",
       "adr/library-catalog-network",
@@ -243,6 +254,8 @@ export const NAV: NavSpec[] = [
       "adr/edition-chapters",
       "adr/audio-streams",
       "adr/cover-fingerprints",
+      "adr/audio-fingerprints",
+      "adr/fingerprint-contribution",
       "adr/patron-scopes",
       "adr/storage-destinations",
       "adr/uploads-and-ingest",
@@ -250,19 +263,28 @@ export const NAV: NavSpec[] = [
       "adr/playback",
       "adr/listening-stats",
       "adr/master-key-store",
+      "adr/local-operator-access",
       "adr/desktop-window-identity",
       "adr/store-sign-in-from-apps",
       "adr/install-setup",
       "adr/ingress-plugins",
+      "adr/hosted-dashboard",
+      "adr/direct-connections",
       "adr/notifications",
       "adr/one-click-unsubscribe",
       "adr/drop-folders",
       "adr/player-api",
       "adr/book-samples",
       "adr/ai-models",
+      "adr/rust-embedder",
+      "adr/transcripts",
       "adr/genre-vocabulary",
+      "adr/open-stores",
+      "adr/sealed-values",
       "adr/plugin-host-values",
       "adr/plugin-consent-scopes",
+      "adr/plugin-activity-bindings",
+      "adr/plugin-library-bindings",
       "adr/copy-sources",
       "adr/sealed-ci-reports",
       "adr/sealed-report-lifetimes",
@@ -274,6 +296,7 @@ export const NAV: NavSpec[] = [
       "adr/global-catalog",
       "adr/person-state",
       "adr/sign-in-relay",
+      "adr/discord-bot",
     ],
   },
 ];

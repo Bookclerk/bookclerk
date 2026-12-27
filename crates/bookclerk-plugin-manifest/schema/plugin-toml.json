@@ -68,6 +68,28 @@
         }
       }
     },
+    "source_ids": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "Sources whose own public ids the plugin reports for a book, by label. The host drops a source id whose label is not declared. Only for plugins exporting the storefront, metadata or metadataFiles entrypoint. isbn, asin, oclc, lccn, olid, openlibrary, hardcover and catalog are reserved.",
+      "properties": {
+        "editions": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "description": "Labels whose ids name an edition.",
+          "items": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9_-]+$" }
+        },
+        "works": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "description": "Labels whose ids name a work.",
+          "items": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9_-]+$" }
+        }
+      }
+    },
     "metadata_files": {
       "type": "object",
       "additionalProperties": false,
@@ -218,6 +240,7 @@
     },
     "triggers": { "$ref": "#/$defs/Triggers" },
     "events": { "$ref": "#/$defs/Events" },
+    "bindings": { "$ref": "#/$defs/Bindings" },
     "databases": {
       "type": "array",
       "description": "Named plugin-owned database bindings (Workers-style).",
@@ -378,8 +401,8 @@
   "$defs": {
     "AiTask": {
       "type": "string",
-      "enum": ["textEmbeddings"],
-      "description": "What a model does: textEmbeddings turns each text into one vector."
+      "enum": ["textEmbeddings", "speechToText"],
+      "description": "What a model does: textEmbeddings turns each text into one vector; speechToText writes down what is said in a stretch of audio."
     },
     "NotifierAddressField": {
       "type": "object",
@@ -654,6 +677,119 @@
         }
       }
     },
+    "Bindings": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What the plugin looks up and changes through `env.LIBRARY`, `env.ACTIVITY`, `env.DISCOVER` and `env.PATRONS`. Each row asks an Administrator for the consent scope of the same name.",
+      "properties": {
+        "library": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "books": { "$ref": "#/$defs/LookupBindingRow" },
+            "downloads": { "$ref": "#/$defs/BindingRow" },
+            "holdings": {
+              "allOf": [{ "$ref": "#/$defs/IdentityBindingRow" }],
+              "properties": { "access": { "items": { "const": "read" } } }
+            },
+            "fingerprints": { "$ref": "#/$defs/LookupBindingRow" }
+          }
+        },
+        "activity": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "wishlist": { "$ref": "#/$defs/IdentityBindingRow" },
+            "follows": { "$ref": "#/$defs/IdentityBindingRow" },
+            "progress": { "$ref": "#/$defs/IdentityBindingRow" },
+            "ratings": { "$ref": "#/$defs/IdentityBindingRow" },
+            "reviews": { "$ref": "#/$defs/IdentityBindingRow" }
+          }
+        },
+        "discover": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "search": { "$ref": "#/$defs/LookupBindingRow" },
+            "shelves": { "$ref": "#/$defs/LookupBindingRow" }
+          }
+        },
+        "patrons": { "$ref": "#/$defs/BindingRow" }
+      }
+    },
+    "BindingAccess": {
+      "type": "array",
+      "items": { "enum": ["read", "write"] },
+      "minItems": 1,
+      "uniqueItems": true,
+      "description": "`read` looks things up, `write` changes them."
+    },
+    "BindingRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["access"],
+      "properties": {
+        "access": { "$ref": "#/$defs/BindingAccess" },
+        "required": {
+          "type": "boolean",
+          "default": false,
+          "description": "True when the plugin cannot run without all of `access`; needs a reason."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Why the plugin asks, shown on the consent screen (one line)."
+        }
+      }
+    },
+    "LookupBindingRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["access"],
+      "properties": {
+        "access": { "type": "array", "items": { "const": "read" }, "minItems": 1, "maxItems": 1 },
+        "required": {
+          "type": "boolean",
+          "default": false,
+          "description": "True when the plugin cannot run without all of `access`; needs a reason."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Why the plugin asks, shown on the consent screen (one line)."
+        }
+      }
+    },
+    "IdentityBindingRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["access"],
+      "properties": {
+        "access": { "$ref": "#/$defs/BindingAccess" },
+        "required": {
+          "type": "boolean",
+          "default": false,
+          "description": "True when the plugin cannot run without all of `access`; needs a reason."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Why the plugin asks, shown on the consent screen (one line)."
+        },
+        "identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Ask to learn who each looked-up entry is about; only with `read`.",
+          "properties": {
+            "required": { "type": "boolean", "default": false },
+            "reason": { "type": "string", "minLength": 1, "maxLength": 300 }
+          }
+        }
+      }
+    },
     "Queues": {
       "type": "object",
       "additionalProperties": false,
@@ -862,7 +998,7 @@
           "minLength": 10,
           "maxLength": 10,
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
-          "description": "Calendar YYYY-MM-DD. A date newer than the pinned workerd compatibility date 2026-12-16 warns and falls back to that pin when the isolate loads. The pattern checks shape only; checkers reject impossible days such as 2026-02-31."
+          "description": "Calendar YYYY-MM-DD. A date newer than the pinned workerd compatibility date 2026-12-17 warns and falls back to that pin when the isolate loads. The pattern checks shape only; checkers reject impossible days such as 2026-02-31."
         },
         "compatibility_flags": {
           "type": "array",

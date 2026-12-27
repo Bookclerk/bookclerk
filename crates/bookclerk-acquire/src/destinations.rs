@@ -134,6 +134,31 @@ impl AcquireDestinations {
         })
     }
 
+    /// `self` with the ones of `all` named in `ids` added after its own, to
+    /// read from: a copy plan made from `self` writes nothing to them.
+    #[must_use]
+    pub(crate) fn with_sources(&self, all: &AcquireDestinations, ids: &[String]) -> Self {
+        let sources = all.items.iter().filter(|dest| {
+            self.destination(&dest.id).is_none() && ids.iter().any(|id| id == dest.id.as_str())
+        });
+        AcquireDestinations {
+            items: self
+                .items
+                .iter()
+                .chain(sources)
+                .map(|dest| AcquireDestination {
+                    id: dest.id.clone(),
+                    backend: dest.backend.clone_box(),
+                    options: dest.options.clone(),
+                    filter: dest.filter.clone(),
+                })
+                .collect(),
+            primary: self.primary.clone(),
+            multi_destination: self.multi_destination,
+            store: self.store,
+        }
+    }
+
     /// Splits the destinations into the ones that answer a listing now and
     /// the ones that do not.
     ///
@@ -226,6 +251,27 @@ impl AcquireDestinations {
             },
             unreachable,
         ))
+    }
+
+    /// Whether `dest`, one of these, receives `copy` when an acquire writes
+    /// there, or any copy at all when `None`: its filter's copy rules take
+    /// it, and the library makes it now. The `original` copy counts as made
+    /// whatever `output.copies` says, since an acquire keeps it for a
+    /// delivery with several audio streams; it is not enough for `None`.
+    #[must_use]
+    pub fn receives(&self, dest: &AcquireDestination, copy: Option<&OutputCopy>) -> bool {
+        if self.items.is_empty() {
+            return false;
+        }
+        let made = self.primary_destination().options.copies_to_make();
+        match copy {
+            None => made.iter().any(|copy| dest.filter.accepts_copy(copy)),
+            Some(copy) => {
+                let kept_as_delivered =
+                    copy.format == bookclerk_config::CopyFormat::Original && !made.is_empty();
+                (made.contains(copy) || kept_as_delivered) && dest.filter.accepts_copy(copy)
+            }
+        }
     }
 
     /// The copies of each book this acquire makes and the destinations

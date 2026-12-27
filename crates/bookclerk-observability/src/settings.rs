@@ -1091,12 +1091,14 @@ mod tests {
     #[test]
     fn a_signal_must_reach_an_instance_that_carries_it() {
         use bookclerk_plugin_manifest::{
-            ObservabilityEncodingKind, ObservabilityManifest, ObservabilitySignalKind,
+            HistogramKind, ObservabilityEncodingKind, ObservabilityManifest,
+            ObservabilitySignalKind,
         };
         let table = |signals: &[ObservabilitySignalKind]| ObservabilityManifest {
             signals: signals.to_vec(),
             encoding: ObservabilityEncodingKind::OtlpJson,
             temporality: TemporalityKind::Cumulative,
+            histograms: HistogramKind::Explicit,
             max_batch_bytes: 1 << 20,
             max_batch_records: 100,
             max_record_bytes: 1 << 16,

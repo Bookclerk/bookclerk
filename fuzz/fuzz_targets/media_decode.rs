@@ -1,5 +1,5 @@
 //! Coverage-guided fuzzing of the media worker's demux and decode path
-//! (`bookclerk-media::decode_pcm_bytes`) over whole untrusted audio files.
+//! (`bookclerk-codecs::decode_pcm_bytes`) over whole untrusted audio files.
 //! The oracle in `fuzz/oracles/media_decode.rs` is shared with the crate's
 //! corpus replay test.
 

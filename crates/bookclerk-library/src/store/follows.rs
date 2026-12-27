@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use super::entity_pages::{EntityRef, PersonRole};
 use super::library_model::find_chunked_paged;
+use super::personal_events::ChangeOrigin;
 use super::person_records::{follow_ref, subject_change};
 use super::store_entities::StoreEntityKey;
 use super::{DiscoverSubject, LibraryStore};
@@ -269,7 +270,7 @@ fn parse_time(s: &str) -> DateTime<Utc> {
 
 impl LibraryStore {
     /// The series or person a follow of `kind` names.
-    async fn resolve_followed(&self, kind: FollowKind, id: &str) -> Result<Option<EntityRef>> {
+    pub(super) async fn resolve_followed(&self, kind: FollowKind, id: &str) -> Result<Option<EntityRef>> {
         match kind {
             FollowKind::Series => self.resolve_series(id).await,
             FollowKind::Author | FollowKind::Narrator => self.resolve_contributor(id).await,
@@ -309,6 +310,7 @@ impl LibraryStore {
     /// * `identity_id` - The portal identity a series follow wishes as;
     ///   `None` keeps the one stored.
     /// * `choice` - What is followed and how.
+    /// * `origin` - Who made the change, for the event.
     ///
     /// # Returns
     ///
@@ -325,6 +327,7 @@ impl LibraryStore {
         subject: &DiscoverSubject,
         identity_id: Option<i64>,
         choice: &FollowChoice<'_>,
+        origin: ChangeOrigin<'_>,
     ) -> Result<Option<FollowSet>> {
         let Some(entity) = self.resolve_followed(choice.kind, choice.id).await? else {
             return Ok(None);
@@ -530,7 +533,7 @@ impl LibraryStore {
                 (created_at, backlog_since)
             }
         };
-        self.publish_follow_event(followed, &subject_key, choice.kind, &entity.id)
+        self.publish_follow_event(followed, &subject_key, choice.kind, &entity.id, origin)
             .await;
         let backlog = wish_track
             .clone()
@@ -555,7 +558,8 @@ impl LibraryStore {
         }))
     }
 
-    /// Stops `subject` following a series or person.
+    /// Stops `subject` following a series or person; `origin` is who asked,
+    /// for the event.
     ///
     /// # Returns
     ///
@@ -570,6 +574,7 @@ impl LibraryStore {
         subject: &DiscoverSubject,
         kind: FollowKind,
         id: &str,
+        origin: ChangeOrigin<'_>,
     ) -> Result<bool> {
         let (ids, survivor) = match self.resolve_followed(kind, id).await? {
             Some(entity) => {
@@ -645,7 +650,7 @@ impl LibraryStore {
             self.note_person_change(markers).await?;
         }
         if removed > 0 {
-            self.publish_follow_event(crate::FOLLOW_REMOVED, &subject_key, kind, &survivor)
+            self.publish_follow_event(crate::FOLLOW_REMOVED, &subject_key, kind, &survivor, origin)
                 .await;
         }
         Ok(removed > 0)
@@ -1193,6 +1198,7 @@ impl LibraryStore {
         subject_key: &str,
         kind: FollowKind,
         id: &str,
+        origin: ChangeOrigin<'_>,
     ) {
         let name = match self.resolve_followed(kind, id).await {
             Ok(entity) => entity.map(|e| e.name),
@@ -1206,6 +1212,8 @@ impl LibraryStore {
             "entityKind": kind.as_str(),
             "entityId": id,
             "name": name,
+            "origin": origin.as_str(),
+            "originPlugin": origin.plugin_key(),
         });
         let spec = crate::PublishDomainEventSpec {
             event_type: event_type.into(),

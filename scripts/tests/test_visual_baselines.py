@@ -30,6 +30,7 @@ import unittest
 import unittest.mock
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from typing import ClassVar
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
@@ -318,7 +319,7 @@ def oracle_role(raw: bytes) -> str | Exception:
 
 
 def oracle_command(raw: bytes) -> tuple | None | Exception:
-    """Independent reading of a reply: ``(number, login)``, ``None``, or a refusal."""
+    """Independent reading of a reply: ``(number, login, set)``, ``None``, or a refusal."""
     try:
         e = json.loads(raw)
     except (ValueError, RecursionError):
@@ -335,11 +336,74 @@ def oracle_command(raw: bytes) -> tuple | None | Exception:
     if type(c.get("body")) is not str:
         return ValueError()
     text = c["body"].strip()
-    if not text.isascii() or text.lower() != "@bookclerk approve-visuals":
+    words = text.split(" ")
+    if not text.isascii() or [w.lower() for w in words[:2]] != [
+        "@bookclerk",
+        "approve-visuals",
+    ]:
+        return None
+    digits = "".join(words[2:]).lower()
+    if len(words) > 2 and (len(words) != 3 or len(digits) != 12 or set(digits) - set(HEX)):
         return None
     if type(i.get("number")) is not int or type(s.get("login")) is not str:
         return ValueError()
-    return (i["number"], s["login"]) if i["number"] > 0 else None
+    return (i["number"], s["login"], digits) if i["number"] > 0 else None
+
+
+def oracle_uploaded(raw: bytes) -> bool | Exception:
+    """Independent reading of a run's jobs and artifacts, times as plain digits.
+
+    Decides for artifact ``ui-visual-7`` of job ``Recheck #7``. Only UTC times
+    written the way GitHub writes them are read; the corpus and the mutations
+    keep to one day, so a second count within it is enough.
+    """
+
+    def seconds(value: object) -> int:
+        if type(value) is not str or value[:11] != "2026-12-25T" or value[-1:] != "Z":
+            raise ValueError(value)
+        h, m, s = value[11:-1].split(":")
+        if not all(len(x) == 2 and x.isdigit() and x.isascii() for x in (h, m, s)):
+            raise ValueError(value)
+        if int(h) > 23 or int(m) > 59 or int(s) > 59:
+            raise ValueError(value)
+        return int(h) * 3600 + int(m) * 60 + int(s)
+
+    e = json.loads(raw)
+    jobs, arts = e["jobs"], e["artifacts"]
+    if len(jobs["jobs"]) != jobs["total_count"]:
+        return ValueError()
+    ours = [j for j in jobs["jobs"] if j["name"] == "Recheck #7"]
+    if len(ours) != 1 or type(ours[0]["steps"]) is not list:
+        return False
+    if len(arts["artifacts"]) != arts["total_count"]:
+        return ValueError()
+    steps = [s for s in ours[0]["steps"] if s["name"] == "Upload the visual results"]
+    named = [a for a in arts["artifacts"] if a["name"] == "ui-visual-7"]
+    if len(steps) != 1 or steps[0]["conclusion"] != "success" or not named:
+        return False
+    if any(type(a["id"]) is not int for a in named):
+        return ValueError()
+    last = sorted(named, key=lambda a: a["id"])[-1]
+    try:
+        made = seconds(last["created_at"])
+        begun, ended = (
+            seconds(steps[0][k]) for k in ("started_at", "completed_at")
+        )
+    except ValueError:
+        return ValueError()
+    return begun - made <= 3 and made - ended <= 3
+
+
+def module_uploaded(raw: bytes) -> bool:
+    """The module's verdict on the same pair of answers."""
+    e = json.loads(raw)
+    return vb.uploaded_by(
+        json.dumps(e["jobs"]).encode(),
+        json.dumps(e["artifacts"]).encode(),
+        "Recheck #7",
+        "Upload the visual results",
+        "ui-visual-7",
+    )
 
 
 def oracle_membership(raw: bytes) -> bool | Exception:
@@ -398,6 +462,8 @@ def assert_matches(test: unittest.TestCase, kind: str, raw: bytes, msg: str) -> 
             verdict(lambda r: vb.parse_command(r, BOT), raw),
             oracle_command(raw),
         )
+    elif kind == "uploaded":
+        got, want = verdict(module_uploaded, raw), oracle_uploaded(raw)
     elif kind == "membership":
         got, want = verdict(vb.parse_membership, raw), oracle_membership(raw)
     elif kind == "role":
@@ -650,7 +716,9 @@ class MutationFuzzTests(unittest.TestCase):
     ITERATIONS = 6000
 
     def test_mutations_match_oracle(self) -> None:
-        cases = corpus()
+        # The ``uploaded`` answers are GitHub's own, and their oracle reads
+        # only well-formed ones.
+        cases = [c for c in corpus() if c[0] != "uploaded"]
         rng = random.Random(20261115)
         for n in range(self.ITERATIONS):
             kind, case, raw = rng.choice(cases)
@@ -851,7 +919,7 @@ class DiffAndRenderTests(unittest.TestCase):
             BOT,
         )
         self.assertEqual(body.count('<img alt="proposed"'), 1)
-        self.assertIn("`@bookclerk approve-visuals`", body)
+        self.assertIn(f"`@bookclerk approve-visuals {'b' * 12}`", body)
         event = {
             "action": "edited",
             "comment": {
@@ -1823,6 +1891,39 @@ class BotTests(unittest.TestCase):
         self.assertNotIn("- [x]", write.sent[-1][2]["body"])
 
     def test_a_visual_reviewer_without_write_approves_by_reply(self) -> None:
+        self.reply_approval("B" * 12)
+
+    def test_a_reply_approves_only_the_set_it_names(self) -> None:
+        """Screenshots pushed after the reviewer looked are not what they approved."""
+        for named, why in (("c" * 12, "other screenshots"), ("", "does not say")):
+            with self.subTest(named=named), self.assertRaises(AssertionError) as refused:
+                self.reply_approval(named)
+            text = str(refused.exception)
+            self.assertIn(why, text)
+            self.assertIn(f"`@bookclerk approve-visuals {'b' * 12}`", text)
+
+    def test_only_the_set_last_proposed_can_be_approved(self) -> None:
+        """An edited marker, or a proposal pushed since, voids the comment."""
+        with unittest.mock.patch.object(self.bot, "pending_set", lambda *_: "c" * 40):
+            out, write = self.approve_with("a" * 40, "b" * 40)
+        self.assertIn("not the set last proposed", out)
+        self.assertNotIn("PUT", [m for m, _, _ in write.sent])
+
+    def test_the_pending_branch_names_the_set(self) -> None:
+        path = "repos/B/v/git/ref/heads/pending/pr-9"
+        for answer, want in (
+            ((200, {"object": {"sha": "b" * 40}}), "b" * 40),
+            ((200, {"object": {"sha": "b"}}), None),
+            ((404, {}), None),
+        ):
+            with self.subTest(answer=answer):
+                send = FakeGitHub({("GET", path): answer})
+                self.assertEqual(self.bot.pending_set(send, "B/v", 9), want)
+        with self.assertRaises(self.bot.BotError):
+            self.bot.pending_set(FakeGitHub({("GET", path): (500, {})}), "B/v", 9)
+
+    def reply_approval(self, named: str) -> None:
+        """A designer replies, naming ``named``; asserts the set was approved."""
         body = vb.render_comment(
             "a" * 40,
             "b" * 40,
@@ -1837,7 +1938,7 @@ class BotTests(unittest.TestCase):
                 "comment": {
                     "id": 9,
                     "user": {"login": "designer", "type": "User"},
-                    "body": " @Bookclerk Approve-Visuals \n",
+                    "body": f" @Bookclerk Approve-Visuals {named} \n",
                 },
                 "issue": {"number": 990, "pull_request": {}},
                 "sender": {"login": "designer", "type": "User"},
@@ -1888,6 +1989,10 @@ class BotTests(unittest.TestCase):
                     {"object": {"sha": "b" * 40}},
                 ),
                 ("GET", f"{base}/git/commits/" + "b" * 40): (200, SET_MESSAGE),
+                ("GET", f"{base}/git/ref/heads/pending/pr-990"): (
+                    200,
+                    {"object": {"sha": "b" * 40}},
+                ),
                 ("POST", f"{base}/git/refs"): (201, {}),
             }
         )
@@ -2032,6 +2137,10 @@ class BotTests(unittest.TestCase):
                     {"object": {"sha": "b" * 40}},
                 ),
                 ("GET", f"{base}/git/commits/" + "b" * 40): (200, SET_MESSAGE),
+                ("GET", f"{base}/git/ref/heads/pending/pr-990"): (
+                    200,
+                    {"object": {"sha": "b" * 40}},
+                ),
                 ("POST", f"{base}/git/refs"): (201, {}),
             }
         )
@@ -2043,7 +2152,7 @@ class BotTests(unittest.TestCase):
         )
         out = self.bot.approve(self.env, send, write, baselines)
         self.assertEqual(
-            baselines.sent[0][2],
+            next(body for method, _, body in baselines.sent if method == "POST"),
             {"ref": "refs/tags/approved/" + "b" * 40, "sha": "b" * 40},
         )
         return out, write
@@ -2084,6 +2193,10 @@ class BotTests(unittest.TestCase):
                     {"object": {"sha": pending}},
                 ),
                 ("GET", f"{base}/git/commits/" + pending): (200, SET_MESSAGE),
+                ("GET", f"{base}/git/ref/heads/pending/pr-990"): (
+                    200,
+                    {"object": {"sha": "b" * 40}},
+                ),
                 ("POST", f"{base}/git/refs"): (201, {}),
             }
         )
@@ -2352,6 +2465,7 @@ class RecheckTests(unittest.TestCase):
                 "event": "push",
                 "head_branch": "main",
                 "head_sha": self.BASE,
+                "id": 44,
                 "head_repository": {"full_name": "Bookclerk/bookclerk"},
                 **run,
             },
@@ -2379,9 +2493,46 @@ class RecheckTests(unittest.TestCase):
             (art / f"ui-visual-{n}" / "record-complete").write_text("")
         self.env["ARTIFACT_DIR"] = str(art)
 
-    def recheck_github(self, pull: dict) -> FakeGitHub:
+    #: What the run's jobs and artifacts look like when nobody cheated.
+    JOBS: ClassVar[list[dict]] = [
+        {
+            "name": job,
+            "steps": [
+                {
+                    "name": step,
+                    "conclusion": "success",
+                    "started_at": f"2026-12-25T1{hour}:00:00Z",
+                    "completed_at": f"2026-12-25T1{hour}:00:09Z",
+                }
+            ],
+        }
+        for hour, job, step in (
+            (0, "Pick the pull requests to recheck", "Upload the targets"),
+            (1, "Recheck #990", "Upload the visual results"),
+        )
+    ]
+    MADE: ClassVar[dict[str, str]] = {
+        "recheck-targets": "2026-12-25T10:00:03Z",
+        "ui-visual-990": "2026-12-25T11:00:03Z",
+    }
+
+    def recheck_github(self, pull: dict, **made: str) -> FakeGitHub:
+        run = f"{self.REPO}/actions/runs/44"
+        times = {**self.MADE, **{k.replace("_", "-"): v for k, v in made.items()}}
+        artifacts = [
+            {"id": n, "name": name, "created_at": at}
+            for n, (name, at) in enumerate(times.items(), 1)
+        ]
         return FakeGitHub(
             {
+                ("GET", f"{run}/jobs?per_page=100"): (
+                    200,
+                    {"total_count": len(self.JOBS), "jobs": self.JOBS},
+                ),
+                ("GET", f"{run}/artifacts?per_page=100"): (
+                    200,
+                    {"total_count": len(artifacts), "artifacts": artifacts},
+                ),
                 ("GET", f"{self.REPO}/pulls/990"): (200, pull),
                 (
                     "GET",
@@ -2432,6 +2583,32 @@ class RecheckTests(unittest.TestCase):
                 out, write, pushed = self.run_recheck(self.recheck_github(pull))
                 self.assertIn("moved on", out)
                 self.assertEqual((write.sent, pushed), ([], []))
+
+    def test_a_set_another_job_uploaded_is_not_proposed(self) -> None:
+        """Every job of the run can upload under any pull request's name."""
+        self.recheck_event()
+        self.recheck_artifacts([990])
+        early = "2026-12-25T10:40:00Z"
+        out, write, pushed = self.run_recheck(
+            self.recheck_github(self.pull(990), ui_visual_990=early)
+        )
+        self.assertIn("not uploaded by its own job", out)
+        self.assertEqual((write.sent, pushed), ([], []))
+        with self.assertRaisesRegex(self.bot.BotError, "job that picks them"):
+            self.run_recheck(
+                self.recheck_github(self.pull(990), recheck_targets=early)
+            )
+
+    def test_the_workflow_names_the_steps_the_bot_looks_for(self) -> None:
+        workflow = (
+            self.bot.ROOT / ".github" / "workflows" / "visual-recheck.yml"
+        ).read_text(encoding="utf-8")
+        job, step = self.bot.RECHECK_TARGETS_JOB
+        self.assertIn(f"\n    name: {job}\n", workflow)
+        self.assertIn(f"\n      - name: {step}\n", workflow)
+        job, step = self.bot.RECHECK_SET_JOB
+        self.assertIn(f"\n    name: {job}${{{{ matrix.target.number }}}}\n", workflow)
+        self.assertIn(f"\n      - name: {step}\n", workflow)
 
     def test_a_target_without_a_complete_set_is_skipped(self) -> None:
         self.recheck_event()

@@ -1,13 +1,16 @@
 import { useId, useMemo, useState, type ReactNode } from "react";
-import { Download, RefreshCw } from "lucide-react";
+import { Copy, Download, RefreshCw } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import { PageHeading } from "@/components/PageHeading";
 import { Button } from "@/components/ui/button";
+import { useReadPluginNames } from "@/components/usePluginNames";
 import {
   DELIVERY_ACTIONS,
   UPKEEP_PARAM,
+  activityPlugin,
   deliveryNote,
+  duration,
   groupJobs,
   jobNote,
   jobProgress,
@@ -35,10 +38,13 @@ import {
   type StatusResponse,
 } from "@/lib/api";
 import { storeLabel } from "@/lib/catalogTitle";
+import { askForFill } from "@/lib/fill";
 import { useLatest, useLoad } from "@/lib/hooks";
 import { coalesced } from "@/lib/latestRead";
 import { inAppClick } from "@/lib/links";
 import { useLiveRefresh } from "@/lib/live";
+import { NO_PLUGIN_NAMES, namePluginKeys } from "@/lib/pluginNames";
+import { useServerCan } from "@/lib/serverCan";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 
 /** How often the page reads again while the live socket is down. */
@@ -207,23 +213,18 @@ function Section({
   );
 }
 
-/** Seconds as `45 s`, `12 min` or `3 h`. */
-function span(seconds: number): string {
-  if (seconds < 90) return `${seconds} s`;
-  if (seconds < 90 * 60) return `${Math.round(seconds / 60)} min`;
-  return `${Math.round(seconds / 3600)} h`;
-}
-
 /** The delivery queue's counts, and how quickly it is worked through. */
 function QueueCounts({ events }: { events: EventQueueStatus }) {
   const speed = [
     events.oldest_pending_age_secs != null
-      ? `the oldest has waited ${span(events.oldest_pending_age_secs)}`
+      ? `the oldest has waited ${duration(events.oldest_pending_age_secs * 1000)}`
       : null,
     events.dispatch_latency_ms_avg != null
-      ? `starts in ${events.dispatch_latency_ms_avg} ms`
+      ? `starts in ${duration(events.dispatch_latency_ms_avg)}`
       : null,
-    events.handler_latency_ms_avg != null ? `takes ${events.handler_latency_ms_avg} ms` : null,
+    events.handler_latency_ms_avg != null
+      ? `takes ${duration(events.handler_latency_ms_avg)}`
+      : null,
     events.retries_total ? `${events.retries_total} retried` : null,
     events.suspensions_total ? `${events.suspensions_total} paused so far` : null,
   ].filter(Boolean);
@@ -258,6 +259,7 @@ export function ActivityPage({ onLogout, nav }: { onLogout: () => void; nav: App
     new URLSearchParams(window.location.search).has(UPKEEP_PARAM),
   );
   const logout = useLatest(onLogout);
+  const acquires = useServerCan().acquire;
 
   // A busy library announces changes faster than three reads answer.
   const refresh = useMemo(
@@ -290,14 +292,21 @@ export function ActivityPage({ onLogout, nav }: { onLogout: () => void; nav: App
     openPollMs: OPEN_POLL_MS,
   });
 
-  /** Sends one button's request, says what came of it, and reads again. */
-  async function act(key: string, done: string, send: () => Promise<unknown>) {
+  /**
+   * Sends one button's request, says what came of it, and reads again.
+   * `done` is said once it worked, or made from what `send` answers.
+   */
+  async function act<T>(
+    key: string,
+    done: string | ((answer: T) => string),
+    send: () => Promise<T>,
+  ) {
     setBusy(key);
     setActionError(null);
     setSaid("");
     try {
-      await send();
-      setSaid(done);
+      const answer = await send();
+      setSaid(typeof done === "string" ? done : done(answer));
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "That did not work");
     } finally {
@@ -320,6 +329,7 @@ export function ActivityPage({ onLogout, nav }: { onLogout: () => void; nav: App
     );
   }
 
+  const names = useReadPluginNames() ?? NO_PLUGIN_NAMES;
   const status = snapshot?.status;
   const now = snapshot?.at ?? new Date(0);
   const groups = groupJobs(snapshot?.jobs ?? [], now, upkeep);
@@ -327,22 +337,22 @@ export function ActivityPage({ onLogout, nav }: { onLogout: () => void; nav: App
 
   /** One job's row; a failed one offers another try, an unfinished one a stop. */
   const jobRow = (job: JobInfo) => {
-    const title = jobTitle(job);
+    const title = jobTitle(job, names);
     const { retry } = job;
     const open = job.status === "pending" || job.status === "running";
     return (
       <Row
         key={job.id}
         title={title}
-        note={jobNote(job, now)}
+        note={jobNote(job, now, names)}
         progress={job.status === "running" ? jobProgress(job) : null}
         facts={[
           ["Job", job.id],
           ["Kind", job.kind],
           ["Status", job.status],
-          ["Progress", job.progress],
+          ["Progress", job.progress && namePluginKeys(job.progress, names)],
           ["Error", job.error_kind],
-          ["Reason", job.error],
+          ["Reason", job.error && namePluginKeys(job.error, names)],
           ["Tries", job.attempt_count ? `${job.attempt_count}/${job.max_attempts ?? "?"}` : null],
           ["Account", job.account],
           ["Asked for as", job.title_id],
@@ -363,7 +373,7 @@ export function ActivityPage({ onLogout, nav }: { onLogout: () => void; nav: App
           >
             Cancel
           </Button>
-        ) : retry && !job.superseded ? (
+        ) : retry && !job.superseded && (acquires || retry.action === "scan") ? (
           <Button
             type="button"
             variant="secondary"
@@ -415,22 +425,44 @@ export function ActivityPage({ onLogout, nav }: { onLogout: () => void; nav: App
                   <RefreshCw className="h-4 w-4" aria-hidden />
                   Scan stores
                 </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={busy !== null || !status || status.pending === 0}
-                  onClick={() =>
-                    void act("acquire", "Downloads asked for", () => triggerAcquire({}))
-                  }
-                >
-                  <Download className="h-4 w-4" aria-hidden />
-                  {status && status.pending > 0 ? `Acquire ${status.pending}` : "Acquire"}
-                </Button>
+                {acquires ? (
+                  <>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={busy !== null || !status || status.pending === 0}
+                      onClick={() =>
+                        void act("acquire", "Downloads asked for", () => triggerAcquire({}))
+                      }
+                    >
+                      <Download className="h-4 w-4" aria-hidden />
+                      {status && status.pending > 0 ? `Acquire ${status.pending}` : "Acquire"}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={busy !== null}
+                      onClick={() =>
+                        void act(
+                          "fill",
+                          (said) => said ?? "",
+                          () => askForFill(),
+                        )
+                      }
+                    >
+                      <Copy className="h-4 w-4" aria-hidden />
+                      Fill destinations
+                    </Button>
+                  </>
+                ) : null}
               </>
             }
           >
             <p className="text-sm text-ink/70">
               Downloads, scans and what the library sends to its plugins.
+              {acquires
+                ? null
+                : " This library has no storage, so it cannot download or play books."}
             </p>
           </PageHeading>
           {error ? (
@@ -457,7 +489,9 @@ export function ActivityPage({ onLogout, nav }: { onLogout: () => void; nav: App
                   nav.onNavigate("library");
                 }}
               />
-              <Stat value={storeLabel(status.storage_backend)} label="storage" />
+              {acquires ? (
+                <Stat value={storeLabel(status.storage_backend)} label="storage" />
+              ) : null}
             </ul>
           ) : null}
           {snapshot ? (
@@ -495,18 +529,18 @@ export function ActivityPage({ onLogout, nav }: { onLogout: () => void; nav: App
                 aside={status?.events ? <QueueCounts events={status.events} /> : null}
               >
                 {deliveries.map(({ row, state }) => {
-                  const name = storeLabel(row.pluginId);
+                  const name = activityPlugin(row.pluginId, names);
                   return (
                     <Row
                       key={row.id}
                       title={name}
-                      note={deliveryNote(row, state, now)}
+                      note={deliveryNote(row, state, now, names)}
                       facts={[
-                        ["Delivery", row.id],
+                        ["Delivery", namePluginKeys(row.id, names)],
                         ["Event", row.eventId],
                         ["State", row.state],
                         ["Tries", row.attemptCount],
-                        ["Reason", row.errorMessage],
+                        ["Reason", row.errorMessage && namePluginKeys(row.errorMessage, names)],
                         ["Changed at", row.updatedAt],
                       ]}
                     >

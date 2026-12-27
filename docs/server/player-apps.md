@@ -26,6 +26,10 @@ no Audiobookshelf server is involved. The decisions are in the
    `/player` added, such as `https://books.example.com/player`.
 4. Sign in with your sign-in name (or email) and the player password.
 
+On a server with no [storage](output.md#how-destinations-work), **Player
+apps** has no form for a new password, since an app would find nothing to
+play. Passwords you made earlier are still listed there, to remove.
+
 > [!NOTE]
 > Your account password never works in an app. An app that offers a
 > browser sign-in (often labelled with the identity provider's button)
@@ -37,7 +41,9 @@ no Audiobookshelf server is involved. The decisions are in the
 - Search all visible acquired books by author, narrator, or series. Library
   statistics count the full visible collection and its known runtime.
 - Stream any book you can see, and keep your place, finished books and
-  bookmarks in step with the web app.
+  bookmarks in step with the web app. A book in several languages plays in
+  the one you last listened in, and your bookmarks move to the matching
+  place in it.
 - See a book's chapters and skip between them.
 - Save books for offline listening when the **Download** member control is
   on for you.
@@ -63,5 +69,8 @@ app also stops working after 30 days unused.
   [security checklist](security.md)).
 - Apps reach the live socket at `/player/socket.io/` over a websocket. A
   reverse proxy must pass websocket upgrades on that path.
+- After too many wrong player passwords from one address, the app's sign-in
+  is answered `429` until the
+  [lockout](sign-in.md#too-many-failed-sign-ins) ends.
 - Cards are `portal_sessions` rows of kind `player`; player passwords are
   in `player_passwords` (digests only). See [Database](database.md).

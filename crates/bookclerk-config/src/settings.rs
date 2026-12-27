@@ -572,11 +572,14 @@ pub struct DaemonAuthConfig {
     pub enabled: bool,
     /// Browser session lifetime in hours after `POST /api/auth/login`.
     pub session_ttl_hours: u64,
-    /// Failed sign-in attempts before a lockout, counted per client IP across
-    /// the sign-in routes, and per account for password re-checks by a
-    /// signed-in user (elevation, password change, `current_password`).
+    /// Failed sign-in attempts before a lockout. Counted per client (an IPv4
+    /// address or an IPv6 `/64`), per account over all clients, and per
+    /// account for password re-checks by a signed-in user (elevation,
+    /// password change, `current_password`).
     pub login_max_failures: u32,
-    /// How long a client stays locked out after exceeding [`Self::login_max_failures`].
+    /// How long a lockout lasts, in seconds, after [`Self::login_max_failures`]
+    /// misses. An account's lockout doubles each time it is reached again,
+    /// up to an hour.
     pub login_lockout_secs: u64,
     /// When true, password login requires TOTP or the user must sign in with a passkey.
     #[serde(default)]
@@ -876,7 +879,7 @@ impl Config {
                 self.database.sqlite.path = Some(PathBuf::from(v));
             }
         }
-        if let Ok(v) = std::env::var("BOOKCLERK_DATABASE_POSTGRES_URL") {
+        if let Some(v) = crate::secret_var("BOOKCLERK_DATABASE_POSTGRES_URL") {
             if !v.trim().is_empty() {
                 self.database.postgres.url = Some(v.trim().to_string());
             }
@@ -1052,11 +1055,6 @@ impl Config {
         {
             self.output.xhe_aac = parse_bool(&v).unwrap_or(self.output.xhe_aac);
         }
-        if let Ok(v) = std::env::var("BOOKCLERK_OUTPUT_WIDEVINE_CDM")
-            .or_else(|_| std::env::var("BOOKCLERK_WIDEVINE_CDM"))
-        {
-            self.output.widevine_cdm = Some(PathBuf::from(v));
-        }
         if let Ok(v) = std::env::var("BOOKCLERK_OUTPUT_WIDEVINE_CDM_PROVIDER")
             .or_else(|_| std::env::var("BOOKCLERK_WIDEVINE_CDM_PROVIDER"))
         {
@@ -1211,7 +1209,7 @@ impl Config {
                 crate::oidc_client_secret_env_key(&provider.id),
                 crate::oidc_apple_private_key_env_key(&provider.id),
             ] {
-                if let Ok(v) = std::env::var(&env_key) {
+                if let Some(v) = crate::secret_var(&env_key) {
                     let trimmed = v.trim();
                     if !trimmed.is_empty() {
                         crate::redact::register_secret(trimmed);
@@ -1224,7 +1222,7 @@ impl Config {
             "AWS_SECRET_ACCESS_KEY",
             "AWS_SESSION_TOKEN",
         ] {
-            if let Ok(v) = std::env::var(env_key) {
+            if let Some(v) = crate::secret_var(env_key) {
                 let trimmed = v.trim();
                 if !trimmed.is_empty() {
                     crate::redact::register_secret(trimmed);
@@ -1234,7 +1232,7 @@ impl Config {
         // Operators commonly keep a Cloudflare token in the environment for
         // other tools; keep it out of logs even though no first-party
         // database reads it any more.
-        if let Ok(v) = std::env::var("CLOUDFLARE_API_TOKEN") {
+        if let Some(v) = crate::secret_var("CLOUDFLARE_API_TOKEN") {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
                 crate::redact::register_secret(trimmed);
@@ -1247,7 +1245,7 @@ impl Config {
                 crate::redact::register_secret(trimmed);
             }
         }
-        if let Ok(v) = std::env::var("BOOKCLERK_DATABASE_POSTGRES_URL") {
+        if let Some(v) = crate::secret_var("BOOKCLERK_DATABASE_POSTGRES_URL") {
             let trimmed = v.trim().to_string();
             if !trimmed.is_empty() {
                 crate::redact::register_secret(&trimmed);
@@ -1263,8 +1261,7 @@ impl Config {
         }
     }
 
-    /// Resolve relative file paths (Widevine CDM, scratch dir, database
-    /// files) under `files_dir`.
+    /// Resolve relative file paths (scratch dir, database files) under `files_dir`.
     ///
     /// Absolute paths are unchanged; relative ones become
     /// `{BOOKCLERK_FILES_DIR}/<path>` so systemd/Docker cwd does not matter.
@@ -1272,11 +1269,6 @@ impl Config {
         let Some(paths) = &self.paths else {
             return;
         };
-        if let Some(cdm) = &self.output.widevine_cdm {
-            if cdm.is_relative() {
-                self.output.widevine_cdm = Some(paths.files_dir.join(cdm));
-            }
-        }
         if let Some(scratch) = &self.output.in_progress {
             if scratch.is_relative() {
                 self.output.in_progress = Some(paths.files_dir.join(scratch));
@@ -1296,12 +1288,12 @@ impl Config {
 
     /// Warn / note about Widevine / auth encryption setup.
     pub fn warn_unsupported_options(&self) {
-        if self.output.widevine && self.output.widevine_cdm.is_none() {
+        if self.output.widevine {
             tracing::info!(
-                "output.widevine=true — L3 CDM auto-provisions via AudibleCdm on first Widevine \
-                 acquire (Android auth from `bookclerk auth login`), stored in encrypted_secrets. \
-                 Optional BYO: output.widevine_cdm / {{files_dir}}/widevine.wvd \
-                 (or set output.widevine_cdm_provider=off)"
+                "output.widevine=true — a Widevine acquire needs an L3 CDM: the Audible plugin's \
+                 own widevine_device setting, or one from output.widevine_cdm_provider (default: \
+                 AudibleCdm, a third-party service; off = never) once the account's owner allows \
+                 it on the Accounts page"
             );
         }
         if self.auth_password().is_none() {

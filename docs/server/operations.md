@@ -83,6 +83,7 @@ them in.
 | `POST /api/auth/bootstrap` | Operator | Create the first Owner (once) |
 | `POST /api/auth/elevate` | Owner, with password, passkey or OIDC step-up | A short-lived elevated operator session |
 | `GET`/`POST`/`PATCH /api/users…` | Provisioner | List, create and change users; mint new claim tickets |
+| `GET /api/plugins/names` | Operator or Administrator | The installed plugins' names, by plugin key, id and instance id, to show in place of them |
 | `GET`/`POST /api/plugins/{id}/consent` | Operator | A plugin's grant status, or approve it (widen or narrow, within host caps) |
 | `GET`/`PATCH /api/settings` | Operator | Daemon, library, plugin and confinement settings. `events.*` and `output.*` are compare-and-swap against the database (one authority per request) |
 | `GET`/`PUT /api/config/domains/core.events` | Operator | The authoritative `[events]` document and revision |
@@ -93,6 +94,7 @@ them in.
 | `POST /api/library/scan` (also `/scan`) | Yes | Queue a scan. Any user may call `/api/library/scan`; a Member or an Administrator whose library-wide switch is off scans only the store accounts linked to them. The `/scan` alias stays with Administrators |
 | `POST /api/library/acquire` (also `/acquire`) | Yes | Queue an acquire. Any user may call `/api/library/acquire`; a Member or an Administrator whose library-wide switch is off acquires only from the store accounts linked to them. `editions` queues editions from a work's detail. The `/acquire` alias stays with Administrators |
 | `POST /api/library/convert` | Yes | Queue a convert: add a copy (`copy`, such as `{"format": "mp3", "quality": "64k-mono"}`) to stored books named by `titles` or `editions`, beside the original (see [Adding a copy to a stored book](output.md#adding-a-copy-to-a-stored-book)). Operator, Owners and Administrators only |
+| `POST /api/library/fill` | Yes | Queue a fill: give each destination the stored books it lacks, copied from another destination (all of them, or `titles`, or one `account`; see [Filling a destination added later](output.md#filling-a-destination-added-later)). Operator, Owners and Administrators only |
 | `GET /api/library/works` | Yes | The library's works, one row per work, paged by cursor and filterable by media kind, kind, acquire status, account, any facet, or several facets at once (`filters`); each carries its narrators, stores and the caller's place in it; `q` searches titles, people, series and store identifiers and, with an embedding model, what the works are about ([Library search](../internals/library-search.md)) |
 | `GET /api/library/works/{id}` | Yes | One work with its editions, store listings, holdings and the caller's own state |
 | `GET`/`PUT /api/library/works/{id}/tags` | Provisioner | A work's library tags, or replace the ones set in Bookclerk (sidecar tags stay); `facet=library_tag` filters the works list by one |
@@ -180,12 +182,18 @@ The CLI keeps the token on this machine:
   operator auth is off, still use the first listed address.
 - It connects straight to the socket: `HTTP_PROXY`, `HTTPS_PROXY` and
   `ALL_PROXY` are ignored, and it does not follow redirects.
+- Before each request that carries the token, it makes the daemon prove that
+  it holds this library's key, so a program that took the port while the
+  daemon was stopped is not sent the token. The proof is for the address
+  the CLI dialled and this files directory's node: a daemon behind a
+  container's port mapping or an SSH tunnel cannot give it. Run the CLI
+  where the daemon runs, with the same files directory
+  (`docker exec bookclerk bookclerk …`).
 
 `bookclerk daemon token rotate` still rotates the token when it can't call
 the daemon, and says the reload failed.
 
-The tray follows the same rules: it sends the token only to a loopback
-address, never through a proxy.
+The tray runs inside `bookclerkd` and never sends the token anywhere.
 
 Every command and option is in the [CLI reference](cli-reference.md).
 
@@ -197,7 +205,10 @@ Operator auth is on by default (`[daemon.auth]`).
 
 - The token is sealed in `encrypted_secrets`. Legacy `operator.token`
   files are imported once, then deleted.
-- `BOOKCLERK_OPERATOR_TOKEN` overrides it.
+- `BOOKCLERK_OPERATOR_TOKEN` overrides it. It must be at least 32
+  characters, or the daemon and the CLI refuse to use it: anyone who can
+  reach the daemon can try to guess it. `openssl rand -hex 32` makes a good
+  one.
 - Show the durable Bearer token with `bookclerk daemon token`, and replace
   it with `bookclerk daemon token rotate`.
 - `Authorization: Bearer` API access always works.
@@ -213,9 +224,16 @@ For a browser session, use the tray's **Copy sign-in link**, or run
 `http://localhost:<port>/api/auth/tray-handoff?code=…`, on the port of the
 loopback bind.
 
+The link names `localhost` only while the daemon holds both `127.0.0.1` and
+`::1` on that port, as it does by default. Otherwise another program could
+answer at the other address, so the link names the one the daemon holds.
+Passkeys don't work there; add the missing address to `daemon.listen`, or
+stop the program that took it, to get `localhost` back.
+
 Under the hood, the CLI calls `POST /api/auth/tray-handoff/prepare` with
 the Bearer token, then opens `GET /api/auth/tray-handoff?code=…` with the
-one-time code. The durable token never appears in the URL.
+one-time code. The tray makes its code inside the daemon. The durable token
+never appears in the URL.
 
 The handoff is refused unless:
 
@@ -239,6 +257,11 @@ More about the code:
   the clipboard if it is still there. It never copies the durable token.
 - **Copy sign-in link** and **Open Bookclerk** each mint a new code, and
   invalidate any unused earlier one.
+- A browser that the tray opens is a program with the link in its command
+  line, which other users of a Linux computer can read. So on Linux a code
+  from the tray works only in a browser of the user `bookclerkd` runs as.
+  A link from `bookclerk login` works in any browser on the computer; treat
+  it like a password until it is used.
 
 Browser operator sessions are stored hashed in `operator_sessions`. They
 survive a restart, and logging out revokes them on the server.
@@ -251,8 +274,10 @@ survive a restart, and logging out revokes them on the server.
 - The operator token and elevated Owners can assign any role, including
   Owner.
 - Demoting, disabling or deleting the last active Owner is refused.
-- Changing a password needs the current one (setting the first password
-  from an invite or bootstrap doesn't).
+- Changing your password needs the current one. Setting your first one
+  needs a session less than fifteen minutes old (from an invite or
+  bootstrap it needs neither). See
+  [Passwords](sign-in.md#passwords).
 - An elevated session ends when its Owner is demoted, disabled, deleted
   or has their password changed.
 
@@ -285,14 +310,19 @@ editing TOML.
 
 ### Requests the proxy must allow
 
-- Cookie-authenticated `POST`, `PATCH` and `DELETE` under `/api/*` need a
-  matching `Origin` (or `Referer`) host. Sign-in, redeem and password
-  paths are exempt.
+- `POST`, `PUT`, `PATCH` and `DELETE` requests with a session cookie need a
+  matching `Origin` (or `Referer`) host, on every path: that of
+  `public_origin`, or the request's own `Host` when `public_origin` is unset
+  or a loopback address. The sign-in and redeem paths are exempt, and so are
+  routes that never use the cookie: unsubscribe links, webhooks, player apps,
+  `/oidc/token` and `/oidc/revoke`. API clients that send the Bearer token
+  need no `Origin`.
 - The web app's live socket (`GET /api/live`) is a WebSocket, as is the
   branch-node socket (`GET /api/node/v1/connect`) in `proxy` mode. The proxy
   must forward the upgrade.
 - The live socket also needs `Origin` to equal `public_origin` exactly.
-  Without a working socket, the web app falls back to polling.
+  A loopback `public_origin` also allows the daemon's other loopback
+  addresses. Without a working socket, the web app falls back to polling.
 
 ### Example: nginx
 
@@ -327,6 +357,19 @@ trusted_proxies = ["127.0.0.1", "::1"]
 [integrations]
 public_origin = "https://bookclerk.example.com"
 ```
+
+### Always use HTTPS (HSTS)
+
+Bookclerk sends no `Strict-Transport-Security` header. The header covers
+every port of the host name, including services Bookclerk knows nothing
+about, so add it at the proxy once everything on that name works over
+HTTPS. In the nginx example, put this in the `server` block:
+
+```nginx
+add_header Strict-Transport-Security "max-age=31536000" always;
+```
+
+Browsers then refuse plain HTTP for that name for a year after each visit.
 
 ### Validate API requests at the proxy
 
@@ -651,9 +694,11 @@ gh attestation verify oci://ghcr.io/bookclerk/bookclerk:edge --owner bookclerk
 ### Run it
 
 Hand the auth password to the container as a file, not an environment
-variable. Anyone who can run `docker inspect`, or read
-`/proc/<pid>/environ` inside the container, sees a variable's value; a
-file mounted under `/run/secrets/` shows up only as its path.
+variable. Anyone who can run `docker inspect` sees a variable's value, and
+so does anyone in the container who can read `/proc/<pid>/environ` of a
+process other than Bookclerk's own, such as an init program (`--init`) or a
+`docker exec` session. A file mounted under `/run/secrets/` shows up only as
+its path.
 
 1. Write the password to a file in a directory only you can read. The
    file must be readable by the container's `bookclerk` user:
@@ -783,7 +828,7 @@ docker exec bookclerk bookclerk daemon token
 ```
 
 The second command prints the sealed operator token.
-`BOOKCLERK_OPERATOR_TOKEN` overrides it; pass it by name
+`BOOKCLERK_OPERATOR_TOKEN` (at least 32 characters) overrides it; pass it by name
 (`-e BOOKCLERK_OPERATOR_TOKEN`), never with its value on the command line.
 
 ### Platform plugins on start

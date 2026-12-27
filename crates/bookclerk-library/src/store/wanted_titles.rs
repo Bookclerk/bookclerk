@@ -97,7 +97,7 @@ fn unix_ms(at: &str) -> Option<u64> {
 }
 
 /// The stored scheme of a plugin's identifier scheme.
-fn stored_scheme(scheme: bookclerk_plugin_abi::IdentifierScheme) -> resolve::IdentifierScheme {
+pub(super) fn stored_scheme(scheme: bookclerk_plugin_abi::IdentifierScheme) -> resolve::IdentifierScheme {
     use bookclerk_plugin_abi::IdentifierScheme as Abi;
     use bookclerk_resolve::IdentifierScheme as Stored;
     match scheme {
@@ -107,6 +107,28 @@ fn stored_scheme(scheme: bookclerk_plugin_abi::IdentifierScheme) -> resolve::Ide
         Abi::OpenLibraryWork => Stored::OpenLibraryWork,
         Abi::HardcoverBook => Stored::HardcoverBook,
         Abi::HardcoverEdition => Stored::HardcoverEdition,
+        Abi::CatalogEdition => Stored::CatalogEdition,
+        Abi::CatalogWork => Stored::CatalogWork,
+        Abi::SourceEdition => Stored::SourceEdition,
+        Abi::SourceWork => Stored::SourceWork,
+    }
+}
+
+/// The plugin's name of a stored identifier scheme.
+pub(super) fn wire_scheme(scheme: resolve::IdentifierScheme) -> bookclerk_plugin_abi::IdentifierScheme {
+    use bookclerk_plugin_abi::IdentifierScheme as Abi;
+    use bookclerk_resolve::IdentifierScheme as Stored;
+    match scheme {
+        Stored::Isbn => Abi::Isbn,
+        Stored::Asin => Abi::Asin,
+        Stored::OpenLibraryEdition => Abi::OpenLibraryEdition,
+        Stored::OpenLibraryWork => Abi::OpenLibraryWork,
+        Stored::HardcoverBook => Abi::HardcoverBook,
+        Stored::HardcoverEdition => Abi::HardcoverEdition,
+        Stored::CatalogEdition => Abi::CatalogEdition,
+        Stored::CatalogWork => Abi::CatalogWork,
+        Stored::SourceEdition => Abi::SourceEdition,
+        Stored::SourceWork => Abi::SourceWork,
     }
 }
 

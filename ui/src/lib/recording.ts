@@ -3,7 +3,7 @@
  *
  * @module
  */
-import type { RecordingTrack } from "@/lib/api";
+import type { QueueEntryRef, RecordingCount, RecordingTrack } from "@/lib/api";
 
 /**
  * The key the server builds for a track (`narration:full:en`, `*` for no
@@ -16,6 +16,25 @@ import type { RecordingTrack } from "@/lib/api";
 export function recordingKey(track: RecordingTrack | null | undefined): string {
   if (!track) return "";
   return `${track.kind}:${track.abridged ? "abridged" : "full"}:${track.language || "*"}`;
+}
+
+/**
+ * How a wish names the request-queue entry it joins.
+ *
+ * @param entry - The entry's work id and track.
+ * @param entry.work_id - The library work the entry is for.
+ * @param entry.recording - The entry's track; absent for any recording.
+ * @returns The pair the server reads, or null for an entry with no work.
+ */
+export function queueEntryRef(entry: {
+  work_id?: string | null;
+  recording?: RecordingTrack | null;
+}): QueueEntryRef | null {
+  const work_id = entry.work_id?.trim();
+  if (!work_id) return null;
+  if (!entry.recording) return { work_id };
+  const { kind, abridged, language } = entry.recording;
+  return { work_id, recording: { kind, abridged, language } };
 }
 
 /**
@@ -93,6 +112,25 @@ export function languageName(code: string, locale?: string): string {
 }
 
 /**
+ * A language as a store writes it, for reading: a code's name
+ * ({@link languageName}), or the store's own word with a capital
+ * (`english` -> `English`).
+ *
+ * @param language - The store's language, if any.
+ * @param locale - The reader's locale.
+ * @returns The name, or `null` for none.
+ */
+export function writtenLanguage(
+  language: string | null | undefined,
+  locale?: string,
+): string | null {
+  const written = language?.trim();
+  if (!written) return null;
+  if (/^[a-z]{2,3}(-|$)/i.test(written)) return languageName(written, locale);
+  return written.charAt(0).toLocaleUpperCase(locale) + written.slice(1);
+}
+
+/**
  * The label to show beside a title when its recording is not the usual one
  * (anything but an unabridged narration), so a dramatised or abridged wish
  * reads differently from the narrated book. With `withLanguage`, the
@@ -132,4 +170,48 @@ export function languagesDiffer(
     items.filter((i) => i.work_id === workId && i.recording).map((i) => i.recording?.language),
   );
   return languages.size > 1;
+}
+
+/**
+ * The forms one work comes in, for its card on a page that lists each work
+ * once: `2 narrations · Dramatized · Also in German`.
+ *
+ * @param recordings - The work's kinds of recording.
+ * @param language - The language the card stands under; `null` among the
+ *   books in the viewer's own languages.
+ * @param locale - The reader's locale, for the language names.
+ * @returns The line, or `null` when there is one unabridged narration and
+ *   nothing else to say.
+ */
+export function workForms(
+  recordings: readonly RecordingCount[],
+  language: string | null,
+  locale?: string,
+): string | null {
+  const isHere = (r: RecordingCount) =>
+    language ? r.recording.language === language || !r.recording.language : !r.other_language;
+  const forms = new Map<string, { track: RecordingTrack; count: number }>();
+  for (const { recording, count } of recordings.filter(isHere)) {
+    const track = { ...recording, language: null };
+    const known = forms.get(recordingKey(track));
+    if (known) known.count += count;
+    else forms.set(recordingKey(track), { track, count });
+  }
+  const elsewhere = new Set(
+    recordings.filter((r) => !isHere(r)).flatMap((r) => r.recording.language ?? []),
+  );
+  const parts = [...forms.values()].map(({ track, count }) =>
+    track.kind === "narration" && !track.abridged && count > 1
+      ? `${count} narrations`
+      : recordingLabel(track, locale),
+  );
+  const [only] = forms.values();
+  const plain =
+    forms.size === 1 && only?.count === 1 && notableRecording(only.track, locale) === null;
+  const said = plain ? [] : parts;
+  if (elsewhere.size > 0) {
+    const names = [...elsewhere].map((code) => languageName(code, locale)).sort();
+    said.push(`Also in ${new Intl.ListFormat(locale, { type: "conjunction" }).format(names)}`);
+  }
+  return said.length > 0 ? said.join(" · ") : null;
 }

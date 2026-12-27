@@ -1,0 +1,19 @@
+[
+  {
+    "target": "granted_http",
+    "sanitizer": "address",
+    "kind": "panic",
+    "signature": "abababababababababababababababababababababababababababababababab",
+    "oracle": false,
+    "summary": "panic at crates/x.rs:1:1: boom",
+    "panic_location": "crates/x.rs:1:1",
+    "frames": [
+      "x::parse @ crates/x.rs:1:1"
+    ],
+    "reproducer": "abababababababababababababababababababababababababababababababab.bin",
+    "reproducer_size": true,
+    "minimized": true,
+    "top_function": "x::parse",
+    "duplicates": 0
+  }
+]

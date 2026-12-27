@@ -1809,6 +1809,82 @@ async fn author_values(store: &LibraryStore, scope: Option<&WorkScope>) -> Vec<S
     }
 }
 
+/// A store lists a work's other recordings too. The library names the
+/// narrators of the one it holds, not those of a recording nobody here can
+/// listen to.
+#[tokio::test]
+async fn a_work_names_the_narrators_of_its_held_recordings_only() {
+    let store = store().await;
+    let work = scan_full(
+        &store,
+        "B0HELDREC1",
+        "Atomic Days",
+        "A. Author",
+        Extras {
+            narrators: Some("Held Reader"),
+            ..Extras::default()
+        },
+    )
+    .await;
+    let listing = crate::CatalogListing {
+        draft: bookclerk_resolve::ListingDraft {
+            plugin_key: "audible".into(),
+            marketplace: Some("us".into()),
+            product_id: "B0OTHERREC".into(),
+            title: "Atomic Days".into(),
+            language: Some("en".into()),
+            work_kind: Some(WorkKind::Book),
+            expression_kind: Some(bookclerk_resolve::ExpressionKind::Dramatisation),
+            media_kind: Some(MediaKind::Audio),
+            credits: vec![
+                (
+                    "A. Author".into(),
+                    bookclerk_resolve::CreditRole::Author,
+                    None,
+                ),
+                (
+                    "Other Reader".into(),
+                    bookclerk_resolve::CreditRole::Narrator,
+                    None,
+                ),
+            ],
+            ..bookclerk_resolve::ListingDraft::default()
+        },
+        detail: crate::ListingDetail::default(),
+        offers: Vec::new(),
+    };
+    let recorded = store.record_catalog_listings(&[listing]).await.unwrap();
+    assert_eq!(
+        store
+            .work_of_listing(recorded.ids[0].as_deref().unwrap())
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(work.as_str()),
+        "both recordings are of one work"
+    );
+    let ids = std::slice::from_ref(&work);
+    store.refresh_library_works(ids).await.unwrap();
+    let names = store.work_row_names(ids).await.unwrap();
+    assert_eq!(names[&work].narrators, ["Held Reader"]);
+    // The Narrators tab agrees.
+    let browsed = store
+        .library_entities_page(
+            crate::BrowseKind::Person(crate::PersonRole::Narrator),
+            None,
+            10,
+            None,
+        )
+        .await
+        .unwrap();
+    let browsed: Vec<&str> = browsed
+        .rows
+        .iter()
+        .map(|r| r.entity.name.as_str())
+        .collect();
+    assert_eq!(browsed, ["Held Reader"]);
+}
+
 #[tokio::test]
 async fn a_catalog_cover_on_a_held_edition_refreshes_its_row() {
     use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
@@ -2577,6 +2653,7 @@ async fn listening_filters_and_places_follow_every_player_under(profile: Profile
         WorkListening {
             is_finished: false,
             is_started: true,
+            played_here: true,
             position: Some(ms(60_000)),
             duration: Some(ms(600_000)),
         },
@@ -2587,6 +2664,7 @@ async fn listening_filters_and_places_follow_every_player_under(profile: Profile
         WorkListening {
             is_finished: true,
             is_started: true,
+            played_here: true,
             position: None,
             duration: Some(ms(600_000)),
         },
@@ -2646,11 +2724,16 @@ async fn listening_filters_and_places_follow_every_player_under(profile: Profile
     let ended = WorkListening {
         is_finished: true,
         is_started: true,
+        played_here: false,
         position: None,
         duration: None,
     };
-    assert_eq!(places[children], ended, "{profile:?}");
-    assert_eq!(places[messiah], ended, "{profile:?}");
+    assert_eq!(places[children], ended, "{profile:?}: heard elsewhere");
+    let ended_here = WorkListening {
+        played_here: true,
+        ..ended
+    };
+    assert_eq!(places[messiah], ended_here, "{profile:?}");
 
     // Playing it again, here or there, is listening again.
     store

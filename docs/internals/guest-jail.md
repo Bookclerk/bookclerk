@@ -47,10 +47,11 @@ through `ContentSource` /
 an alias) —
 DRM (Adrm/CENC) is decrypted inside the Audible plugin before the host sees
 media. Guest `fetchTitle` returns its files by role (`part`, `whole`,
-`cover`, `catalogRecord`, `annotations`, `archive`) as streamed bodies
-with stable keys, never paths, and carries an optional `pdfUrl`. The host
-drains each body into a folder only it names, so a guest cannot point the
-host at a host file, and expands an `archive` (a store's ZIP of parts) only
+`cover`, `catalogRecord`, `annotations`, `companionPdf`, `archive`) as
+streamed bodies with stable keys, never paths and never an address. The
+host drains each body into a folder only it names, so a guest cannot point
+the host at a host file, requests nothing on a guest's behalf, so a guest
+cannot reach past its network grant through the host, and expands an `archive` (a store's ZIP of parts) only
 in the confined media worker. Catalog methods are on the
 Workers RPC wire for external guests. When an account is removed (Accounts
 page or `bookclerk library revoke-account`), the host first calls the guest's
@@ -130,8 +131,8 @@ each jail once from an unsandboxed parent on every OS.
 What each jail grants is decided entirely by the host. The gateway jail is
 `LocalIpc`: no IP socket at all on Linux and macOS (its RPC bridge to the
 pinned `workerd` is a Unix socket), and on Windows only the in-container
-loopback the bridge needs (`privateNetworkClientServer`, no
-`internetClient`). An isolate's front door gets the same jail; its egress
+loopback the bridge needs, which takes no network capability, so neither the
+internet nor the local network is reachable. An isolate's front door gets the same jail; its egress
 leaves as tunnels the host checks (see
 [the egress relay](workerd-bridge.md#the-egress-relay)). It may write
 only the host-owned `<plugin state root>/session-<nonce>/` (the plugin state
@@ -190,7 +191,8 @@ the session drops.
 Plus the system read paths every process needs to start (the loader, shared
 libraries, the CA bundle — including `/var/lib/ca-certificates` on
 openSUSE/SLE where `/etc/ssl` only symlinks there — resolver config) and a
-writable `/dev/null`.
+writable `/dev/null`. [The macOS profile](#the-macos-profile) lists what that
+means on macOS.
 
 On Linux, a jail that runs `workerd` (the gateway, or an isolate's front door)
 may also read `/sys/devices/system/node/node<N>/cpulist`, one file per NUMA
@@ -199,7 +201,7 @@ refuses. The rest of that directory stays closed, and a native guest's jail
 gets none of it.
 
 A jailed process may signal the processes of its own jail and no other
-(Landlock's signal scope on Linux from ABI 6, `target same-sandbox` on
+(Landlock's signal scope on Linux 6.12 and later, `target same-sandbox` on
 macOS). That is how a front door ends its `workerd` when the host dies without
 cleaning up: the inherited link closes, the launcher kills its child and exits,
 and a native guest exits on its own closed link. On Windows the session's
@@ -216,6 +218,51 @@ carries name directories outside every jail, so a guest reaching for a temp file
 the ordinary way would fail on a permission error unrelated to anything it was
 denied. `XDG_RUNTIME_DIR` is dropped for the same reason and has no per-guest
 equivalent to point at.
+
+### Sockets on Linux
+
+Seccomp allows a jail only the address families its policy names, so a
+family nobody listed (vsock, netlink, raw packets) is refused:
+
+| Jail | May create |
+| --- | --- |
+| Native guest, media worker | No socket |
+| Networked database adapter with no other entrypoint | Unix sockets, except datagram ones |
+| Gateway, or an isolate's front door | Unix sockets, except datagram ones |
+
+A connected pair (`socketpair`) of Unix stream sockets works in every jail,
+because it reaches nobody else and async runtimes wake themselves with one.
+Unix datagram sockets are refused everywhere: half a pair can still send to
+any datagram socket on the host.
+
+The filter also refuses what would go around it:
+
+- **io_uring**, whose operations no seccomp filter sees.
+- **The x32 syscall table**, which numbers the same calls differently.
+- **New namespaces**, through `clone`, `unshare` or `setns`. `clone3`
+  answers `ENOSYS`, because a filter can't read its flags; C libraries then
+  use `clone`.
+
+### What each kernel enforces
+
+Landlock grew over several Linux releases. `isolation = "required"` accepts
+Linux 5.13 and later; use 6.12 or later where you can. The reasons are in
+[the ADR](../adr/linux-jail-kernels.md).
+
+| Linux | What the jail gains |
+| --- | --- |
+| 5.13 | The file allowlist. Seccomp refuses sockets and, up to 6.2, truncating files by name |
+| 6.2 | Landlock refuses truncation itself |
+| 6.7 | Landlock refuses TCP too, as a second layer behind seccomp |
+| 6.12 | No signals and no abstract Unix sockets to processes outside the jail |
+| 7.1 | No Unix socket with a path that a process outside the jail listens on |
+
+So before 6.12 a guest can signal other processes of the same user, and
+before 7.1 the two kinds of jail that may create Unix sockets can dial the
+host's. An isolate can't do that by itself; it would first have to break out
+of V8 into the front door. `bookclerk plugins doctor` prints what the
+running kernel can't refuse on its `jail=` line, and the launcher logs how
+well each layer holds when it starts a guest.
 
 ### Why fetched files stream back instead of being shared on disk
 
@@ -254,7 +301,7 @@ The drain runs on the plugin's call thread, inside the same call as
    `TMPDIR` before answering is held to the same budget while the call
    runs, and a stopped call has what it added there removed.
 3. The next attempt at the title cannot read the resume folder while an
-   earlier drain still writes it: calls on one plugin run one at a time.
+   earlier drain still writes it: fetches of one plugin run one at a time.
 
 A failed attempt keeps what arrived. The next one, also after a restart, offers each file back to the
 guest at the bytes already held, with the validator the guest gave it, and
@@ -319,13 +366,74 @@ Rust opens files `O_CLOEXEC`; the point is that this stops being a property
 of every library the host links, re-checked on every dependency bump, and
 becomes a property of the jail.
 
+## Guests have no terminal
+
+The host starts every plugin jail in a session of its own
+(`bookclerk_sandbox::start_in_new_session`) on Linux and macOS. A process that
+shares a session with the terminal the host was started from can queue input on
+that terminal (`TIOCSTI`) as if someone had typed it, and the shell then runs it
+outside the jail. In its own session a guest has no controlling terminal to
+write to.
+
+A media worker stays in the host's session, so a signal from that terminal still
+ends it with the host. Its jail opens no terminal: Landlock doesn't list one,
+and the macOS profile refuses it along with every `ioctl` on it.
+
+The session is also a process group led by the jail, which is what teardown
+signals. A Ctrl+C in the host's terminal reaches the host and not its plugins,
+which the host then stops itself.
+
+## The macOS profile
+
+Seatbelt matches rules on physical paths and refuses what no rule allows. The
+profile is broader than the Linux policy, because the loader and libSystem need
+more before a program can start. It allows:
+
+| Area | Allowed |
+| --- | --- |
+| Devices | `/dev/null`, `/dev/zero`, `/dev/random` and `/dev/urandom`, for reading and `ioctl`; only `/dev/null` for writing. No terminal |
+| System files | `/bin`, `/sbin`, `/System/Library`, the dyld cache, and `bin`, `lib`, `libexec`, `sbin` and `share` under `/usr` |
+| Package managers | The program and library folders of Homebrew (`/opt/homebrew`, `/usr/local`) and MacPorts (`/opt/local`), and their OpenSSL and CA folders. Not `var` or the rest of `etc`, which hold the user's own services |
+| `/Library` | `Frameworks` and `Apple` (Rosetta) only |
+| `/etc` | `ssl`, `hosts`, `resolv.conf`, `protocols`, `services`, `passwd`, `group` and `localtime` |
+| Mach services | Logging and user lookup. A jail with outbound network also gets resolver and proxy configuration (`configd`) and certificate evaluation (`trustd`). The `local` destination also gets file change notifications (`FSEvents`), for its [`watch` setting](../server/output.md#watching-the-folder) |
+| Unix sockets | Only in the folders the host names. A jail with outbound network can also reach the system resolver's (`/var/run/mDNSResponder`) |
+| Special sockets | None. A jail with outbound network gets the two families the resolver uses |
+| `sysctl` | Reading |
+| File metadata | Everywhere: a guest can tell that a path exists and how large it is, but not read it |
+
+The keychain, the pasteboard, the preferences daemon, LaunchServices and Darwin
+notifications are refused. A native macOS plugin that needs another service or
+folder gets an error from that call. There is no setting that widens the
+profile.
+
+A native plugin's jail has no outbound network of its own, so it can't reach
+`trustd` either: that service downloads whatever address a certificate names,
+which would be a way around the network grant. A plugin that does its own TLS
+over the [socket proxy](workerd-bridge.md) brings its own root certificates, or
+reads `/etc/ssl/cert.pem`. The Rust SDK does the first.
+
+A rule names its path exactly. A path that holds a line break, or that is not
+UTF-8, can't be written into a profile, so the launch fails and the error names
+the path.
+
+> [!WARNING]
+> On macOS a guest can read the arguments and environment of every process of
+> the same user, the host's included (`KERN_PROCARGS2`). The kernel answers
+> without asking the sandbox, so no profile rule refuses it. The host takes its
+> secrets out of its environment when it starts
+> (`bookclerk_config::take_environment_secrets`), but can't do so for a shell or
+> script that started it; see
+> [Security](../server/security.md#prefer-a-file-or-the-keychain-to-a-variable).
+
 ## Windows confinement
 
 Windows cannot confine a process after it has started. `bookclerk-jail` therefore
 `CreateProcess`es the guest into an AppContainer (via
 `bookclerk_sandbox::spawn::run_appcontainer`), ACLs the policy's **explicit**
 read/write paths for a **per-launch** Package SID, maps `NetPolicy` to
-capability names (`internetClient`, `privateNetworkClientServer`, …), places the
+capability names (`internetClient` for `Outbound`, none for `Deny` and
+`LocalIpc`), places the
 guest in a kill-on-close Job Object, and proxies stdio until the guest exits.
 
 Native-behind-workerd guests get a **second** AppContainer (`NetPolicy::Deny`,
@@ -420,8 +528,11 @@ available where a store offers them.
 
 ### Guest IPC directory
 
-On Unix the host creates one mode `0700` directory for a guest's pathname
-sockets (the Postgres mediator), short enough that `{dir}/.s.PGSQL.<port>`
+The host creates one mode `0700` directory for a guest's pathname sockets
+(the Postgres mediator): on macOS for every native guest, on Linux only for
+a networked database adapter with no other entrypoint, and not when the
+operator denied its network, because every other
+Linux guest may create no socket at all. The path is short enough that `{dir}/.s.PGSQL.<port>`
 fits in a macOS `sockaddr_un` (104-byte `sun_path`). That directory is the
 guest's only pathname-socket grant and a write; `/tmp` itself and the gateway
 session directory are not. Linux Postgres still binds through
@@ -491,9 +602,14 @@ unsupported. Bookclerk does not signal pids read from `cgroup.procs`. Creating t
 leaf or writing `pids.max` is often refused inside desktop app
 cgroup scopes (browsers, IDEs) and unprivileged containers. Bookclerk warns
 about it once per process (later sessions log it at debug, since the cause
-doesn't change) and falls back to process-group SIGKILL. That fallback is a different path: a descendant that
-has called `setsid` is outside the group, and without a delegated cgroup
-this path does not own it. The host
+doesn't change) and falls back to process-group SIGKILL. That fallback is a
+different path: a descendant that has called `setsid` is outside the group,
+and without a delegated cgroup this path does not own it. The warning comes
+under every isolation mode.
+`plugins.jail.session_cgroups = "off"` skips the attempt, and so the
+warning, on a host whose operator knows there is no cgroup to use; the
+hosted demo's image sets it, because each visitor's container is a virtual
+machine with its own limits. The host
 records each leader's pid and start time (`/proc/<pid>/stat` starttime on
 Linux, `sysctl(KERN_PROC_PID)` `kinfo_proc` on macOS, which still answers
 for an unreaped zombie). It observes leader exit with `waitid`

@@ -29,6 +29,10 @@ impl ContentSource for PasswordStore {
         STORE
     }
 
+    fn display_name(&self) -> &str {
+        "Password store"
+    }
+
     fn portal_auth_mode(&self) -> PortalAuthMode {
         PortalAuthMode::Password
     }

@@ -98,9 +98,11 @@ viewports and in light and dark. No daemon runs behind it:
   has started for half a second, so a tab or dialog that loads its data
   after opening is shown with it.
 - The live-updates socket is held open without messages.
+- Plugins are loaded from a folder, so their keys are paths. The test fails
+  when a page shows a [plugin key](README.md#plugin-names).
 
 The pages are `PAGES` in `app.spec.ts`: sign-in, Discover, Library,
-Wishlist, Accounts, Status, the three Observability tabs (Explore with custom data points too) and every Settings
+Wishlist, Accounts, Status, the four Observability tabs (Explore with custom data points too) and every Settings
 page, plus dialogs and states
 that open from a page (book details, the player, plugin consent, adding a
 branch) or appear only in some states (a fresh install's welcome screen, a
@@ -186,7 +188,7 @@ export const Fractional: Story = { args: { value: 3.6 } };
 - Render the component as the app lays it out, not a layout made up for
   the story. A component that reads shared app state (the page's player,
   say) exports a view that takes that state as props, such as
-  `PlayerBarView`, and the story renders the view.
+  `MiniPlayer`, and the story renders the view.
 - A whole page uses `parameters: { layout: "fullscreen" }`, which gives it
   the viewport's height as the app's `#root` does.
 - Give a form control a label in the story, as the app does. axe-core
@@ -217,6 +219,12 @@ first:
 ```
 
 Add `app`, `workers` or `stories` after `--` to run only one of the specs.
+To compare two recorded sets, say from before and after a change:
+
+```bash
+VISUAL_RECORDED_DIR=/tmp/after VISUAL_BASELINES_DIR=/tmp/before npm run compare:visual
+```
+
 Set `VISUAL_COVERAGE_CHECK=1` on a run of all of them to check coverage as
 CI does, and `VISUAL_COVERAGE_REPORT=1` as well to list every component and
 whether it rendered.
@@ -258,8 +266,9 @@ alone. `scripts/tests/test_dev_env.py` fails when any of them disagree. A
 new browser can render some screenshots differently; approve those in the
 visual comment as usual.
 
-Each run first records a full set of screenshots, then, once any are
-approved, compares with them. The job uploads a `ui-visual` artifact:
+Each run opens every page once to record a full set of screenshots, then,
+once any are approved, compares the recorded images with them
+([How CI compares](#how-ci-compares)). The job uploads a `ui-visual` artifact:
 `baselines/` holds the recorded set, `record/` and `compare/` the HTML
 reports and Playwright's JSON report (`results.json`), with the expected,
 actual and diff image of each mismatch, and `compared.lock` the lock the
@@ -305,6 +314,15 @@ repository and writes each screenshot's image into one folder. The
 repository is public, so this needs no token and works the same on a pull
 request from a fork. It sets `CI_VISUAL_BASELINES` to that folder, and the
 check compares after recording.
+
+The comparison (`npm run compare:visual`, `ui/visual/compare.check.ts`)
+reads the images the recording run wrote and opens no page again. It has one
+test per recorded image, so none can be left out, and it fails when a
+viewport recorded nothing. It uses the comparer behind Playwright's
+`toHaveScreenshot`, with the limit `ui/visual/playwright.config.ts` sets; a
+limit set on a single `toHaveScreenshot` call has no effect on it. The
+recording run already waits until two screenshots in a row are the same.
+The axe-core and behaviour tests run in the recording run only.
 
 The `Visual baselines` workflow compares against the same lock CI used:
 the one in the pull request merged into its base branch. A pull request
@@ -353,14 +371,19 @@ its new screenshots are approved. The `Visual baselines` workflow
    requests a review from the `visual-reviewers` team, so its members are
    notified.
 2. An approver ticks the checkbox. Ticking needs write access, so a visual
-   reviewer without it replies `@bookclerk approve-visuals` instead, the
-   same form as the other bot commands. The workflow adds an eyes reaction
+   reviewer without it replies `@bookclerk approve-visuals <set>` instead,
+   the same form as the other bot commands. `<set>` is the first 12
+   characters of the set's commit, and the comment shows the whole line to
+   copy. A reply that names no set, or another one than the comment now
+   shows, approves nothing, so nobody approves screenshots that appeared
+   after they looked. The workflow adds an eyes reaction
    to the ticked comment or the reply as soon as it starts, which can take
    a few minutes when every runner is busy. A reply also gets a rocket
    reaction and an answer that mentions the approver once the approval
    lands, or a confused reaction and the reason when it doesn't.
-3. The workflow checks the approver and that the pull request is open. It
-   then tags the set `approved/<commit>` and, in the lock on the pull
+3. The workflow checks the approver, that the pull request is open, and
+   that the set is the one `pending/pr-<number>` holds, because anyone with
+   write access can edit the comment. It then tags the set `approved/<commit>` and, in the lock on the pull
    request's branch, points the screenshots the set adds or changes at it
    and drops the ones it removes, leaving every other entry alone. It
    commits that through the API, so GitHub signs the commit. For a fork,
@@ -446,11 +469,19 @@ tick saved from the browser comes back with CRLF line endings (see
 
 The recheck works the same way. Its first job runs main's code only and
 uploads the list of pull requests, head commits and merge commits before
-any job that runs pull request code starts. Artifact names can't be
-reused within a run, so no later job can replace the list, and the bot
-reads it strictly (`parse_targets`). The jobs that build and screenshot a
+any job that runs pull request code starts. The bot reads that list
+strictly (`parse_targets`). The other jobs of the run could upload an
+artifact under any name, so the bot also asks GitHub when each artifact was
+made. It takes the list only if the first job's upload step made it, and a
+pull request's screenshots only if that pull request's own job did
+(`uploaded_by`). That narrows a swap to the seconds around the upload
+rather than ruling it out. A swapped set still can't slip in: the approver
+sees the images it holds, and the pull request's own CI compares what it
+draws with them. The jobs that build and screenshot a
 merge commit have a read-only token and no secrets, like the CI jobs of a
-pull request. Only pull requests a maintainer queued are rechecked,
+pull request. The recheck runs on `main`, where a job could otherwise save
+[caches that later runs restore](../ci.md#who-may-write-the-cache), so the
+workflow has no cache at all. Only pull requests a maintainer queued are rechecked,
 because turning on auto-merge needs write access, and every proposal
 still needs approval.
 

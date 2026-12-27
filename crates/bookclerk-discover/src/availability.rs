@@ -15,7 +15,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use bookclerk_control_plane::{branch_offers_for_works, works_of_listings, BranchOffer};
-use bookclerk_library::LibraryStore;
+use bookclerk_library::{LibraryStore, WorkScope};
 
 use crate::catalog_search::CatalogSearchHit;
 use crate::error::Result;
@@ -125,13 +125,16 @@ pub async fn join_branch_availability(
 
 /// Sets `available_through` on every hit of a catalog search page.
 ///
-/// A hit's work is the work of the first of its store editions the shared
-/// listing pool holds (an owned, wished or recommended book's listing). A
-/// hit the pool knows nothing about gets an empty list.
+/// A hit's works are the works of its store editions the shared listing pool
+/// holds (an owned, wished or recommended book's listing). The hit gets the
+/// offers of the first of them that has any and that the caller may see. A
+/// hit the pool knows nothing about gets an empty list, and so does one
+/// whose every work the library holds but the caller may not see.
 ///
 /// # Arguments
 ///
 /// * `library` - The library whose pool and branch answers are read.
+/// * `scope` - What the caller may see, or `None` for everything.
 /// * `hits` - The page's hits.
 /// * `plugin_key_of` - The PluginKey a storefront id's listings are pooled
 ///   under, or `None` for a source that is not deployed.
@@ -141,6 +144,7 @@ pub async fn join_branch_availability(
 /// Returns the library read error.
 pub async fn join_search_branch_availability(
     library: &LibraryStore,
+    scope: Option<&WorkScope>,
     hits: &mut [CatalogSearchHit],
     plugin_key_of: impl Fn(&str) -> Option<String>,
 ) -> Result<()> {
@@ -157,26 +161,38 @@ pub async fn join_search_branch_availability(
         return Ok(());
     }
     let work_of_listing = works_of_listings(library, &listings).await?;
-    let work_of_hit: Vec<Option<String>> = hits
+    let works_of_hit: Vec<Vec<String>> = hits
         .iter()
         .map(|h| {
             h.store_editions
                 .iter()
                 .filter_map(keyed)
-                .find_map(|key| work_of_listing.get(&key).cloned())
+                .filter_map(|key| work_of_listing.get(&key).cloned())
+                .collect()
         })
         .collect();
-    let works: Vec<String> = work_of_hit
+    let works: Vec<String> = works_of_hit
         .iter()
         .flatten()
         .cloned()
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let available = by_work(branch_offers_for_works(library, &works).await?);
-    for (hit, work) in hits.iter_mut().zip(work_of_hit) {
-        hit.available_through = work
-            .and_then(|w| available.get(&w).cloned())
+    let mut available = by_work(branch_offers_for_works(library, &works).await?);
+    if let Some(scope) = scope {
+        // Only a held work can be hidden: a wish or a suggestion has no
+        // page of its own to be hidden by.
+        let offered: Vec<String> = available.keys().cloned().collect();
+        let held = library.held_works(&offered).await?;
+        let hidden = library
+            .works_hidden_by(scope, held.into_iter().collect::<Vec<_>>())
+            .await?;
+        available.retain(|work, _| !hidden.contains(work));
+    }
+    for (hit, works) in hits.iter_mut().zip(works_of_hit) {
+        hit.available_through = works
+            .iter()
+            .find_map(|w| available.get(w).cloned())
             .unwrap_or_default();
     }
     Ok(())

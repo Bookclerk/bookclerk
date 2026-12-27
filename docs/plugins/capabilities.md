@@ -42,6 +42,11 @@ tcp = [{ host = "api.example.com", ports = [443] }]
 | `deny` | Sibling guest jail `NetPolicy::Deny`; no socket proxy grants | OS jail `LocalIpc` (no IP socket); no host egress link; isolate `globalOutbound` → blocked |
 | `outbound` | Sibling guest jail still `Deny`; TCP via `bookclerk_plugin_sdk::connect` → multiplexed CONNECT on the inherited `fd:`/`handle:` link | Isolate `globalOutbound` → egress worker; `fetch()` and `connect()` share one `EgressPolicy`; the launcher relays each as a tunnel the host checks and dials |
 
+> [!NOTE]
+> On macOS a native plugin can't use the system's certificate check, the
+> keychain or a terminal. Use the SDK's TLS, or bundle root certificates. See
+> [the macOS profile](../internals/guest-jail.md#the-macos-profile).
+
 ### Network rules
 
 - `capabilities.network.domains` is the **fetch** allowlist (workerd
@@ -273,16 +278,17 @@ hard caps are `120000` and `1000`.
 - Local workerd **can't** Cap'n Proto-emit Cloudflare-style `cpuMs` and
   `subRequests`, so Bookclerk injects the clamped `subrequests` budget
   into `EGRESS_POLICY`.
-- The egress bridge enforces it **per egress invocation**: one plugin
-  `fetch()` plus that call's redirect hops, answering **429** when it is
-  exceeded. That matches Cloudflare's per-invocation subrequest budget,
-  not an isolate-lifetime or module-scope counter.
-- Bookclerk plugins live across many host RPCs. Counting subrequests
-  across several plugin `fetch()` calls inside one RPC would need a
-  Cloudflare-comparable invocation unit, and is deferred.
-- `cpu_ms` is clamped and logged at isolate start. OS-jail CPU enforcement
-  is a follow-up
-  (see [#143](https://github.com/Bookclerk/bookclerk/issues/143)).
+- The egress bridge enforces it for each plugin `fetch()` and the
+  redirects it follows, answering **429** when it is exceeded. The next
+  `fetch()` starts at zero. Cloudflare counts every subrequest of an
+  invocation together; Bookclerk
+  [decided not to](compatibility.md#subrequests-count-per-fetch).
+- `cpu_ms` is clamped and logged when the isolate starts, and nothing
+  stops a plugin that goes over it. The operating system holds a plugin
+  back instead: on Windows, and on Linux where the host may create a
+  cgroup, its jail may use at most `[plugins.jail] cpu_rate_percent` of
+  one CPU core, 80 by default. macOS has no such limit. See
+  [Availability](../internals/guest-jail.md#availability).
 
 ### OAuth sign-in
 
@@ -304,7 +310,8 @@ port, plus the address-space rules), and the broker owns the handshake
 headers, so a plugin can't use a socket to reach a host its grant doesn't
 cover. A raw TLS stream (`tls://host:port`) needs a `tcp` entry for its
 host and port; a `domains` entry doesn't cover it. The consent token is
-`sockets`.
+`sockets`. It covers the one `[sockets]` binding, and names no hosts of its
+own because the network grant already does.
 
 ### Inbound webhooks
 
@@ -313,8 +320,9 @@ the library's public address and keep them for the plugin (see
 [Inbound webhooks](abi.md#inbound-webhooks-webhooks)). It grants no
 network reach: the plugin only reads, or with `respond = true` answers,
 requests the host already checked, for its own instance and rows. The
-consent token is `webhooks`. Each webhook with `respond = true` has a token
-of its own, `webhook_respond:<name>`, because its answers speak for the
+consent token is `webhook:<name>`, one for each row, so a version that adds
+a public address has to ask for it. Each webhook with `respond = true` has a
+second token, `webhook_respond:<name>`, because its answers speak for the
 library to an outside service. Without it the host doesn't start the plugin
 for that webhook.
 
@@ -336,10 +344,10 @@ reason = "Shared AWS credentials and profiles."
 
 - **`host_env`** lists 1 to 32 exact names (`[A-Z_][A-Z0-9_]*`, at most
   64 bytes, never starting with `BOOKCLERK_`). The host reads name `N`
-  only from `BOOKCLERK_PLUGIN_<ID>_N`, where `<ID>` is the manifest `id`
-  in upper case, so the operator sets each value explicitly for that
+  only from `BOOKCLERK_PLUGIN_<ID>__N`, where `<ID>` is the manifest `id`
+  in upper case and two underscores follow it, so the operator sets each value explicitly for that
   plugin. `AWS_PROFILE` for the `s3` plugin comes from
-  `BOOKCLERK_PLUGIN_S3_AWS_PROFILE`. Nothing outside that prefix reaches
+  `BOOKCLERK_PLUGIN_S3__AWS_PROFILE`. Nothing outside that prefix reaches
   a plugin. The plugin reads the values as
   [`env.HOST_ENV`](abi.md#host-values-envhost_env-and-envhost_files), by
   the short name; a name whose variable is unset is absent.
@@ -375,6 +383,19 @@ reason = "Shared AWS credentials and profiles."
   - other programs' keys in the home folder: `~/.ssh`, `~/.gnupg`,
     `~/.pki`, `~/.password-store`, `~/.local/share/keyrings` and
     `~/Library/Keychains`;
+  - other programs' saved sign-ins there: `~/.kube`,
+    `~/.docker/config.json`, `~/.netrc` (and `~/_netrc`),
+    `~/.git-credentials`, `~/.config/git/credentials`, `~/.config/gh`,
+    `~/.config/gcloud` (on Windows `~/AppData/Roaming/gcloud`) and
+    `~/.azure`, but not `~/.aws`, which the S3 destination asks for;
+  - browser profiles there: Firefox, Chrome, Chromium, Brave, Edge and
+    Safari, where each operating system keeps them;
+  - the same names under `xdg-config`, `xdg-data` and `xdg-cache`
+    (`xdg-config/gh`, `xdg-data/keyrings`), wherever the user moved those
+    folders;
+  - Bookclerk's download scratch: `cache` in the files directory and the
+    `output.in_progress` folder. Only host files are kept out of it: an
+    output root may still hold it;
   - Bookclerk's own state in the files directory: `master.key`,
     `operator.token`, the database and its sidecars, `node-identity.json`,
     `config.toml`, `plugin-grants.json`, `plugin-databases`, `plugins`,
@@ -386,7 +407,9 @@ reason = "Shared AWS credentials and profiles."
 
   A manifest naming one is refused when it is checked or installed. The
   host checks again on every read, after following symlinks, so a link
-  inside an approved folder that points at a protected one is skipped.
+  inside an approved folder that points at a protected one is skipped. It
+  then opens the path it checked one folder at a time and follows no
+  link, so a folder swapped between the check and the read is not read.
   The same list guards the local destination's output root, which also
   may not hold a protected folder (so it can't be `/`, a drive's root,
   the home folder or the files directory itself).
@@ -502,8 +525,11 @@ another process of the same plugin may be starting.
 Consent is keyed by `entrypoints`, the granted bindings (`[vars]`,
 `[secrets]`, `[work_fs]`, `[oauth]`, `[sockets]`, `[[kv_namespaces]]`,
 `[[databases]]`, `[[buckets]]`, `[[metrics.datasets]]`), every
-[scope](#scopes-what-a-plugin-learns-and-sends) of its events, every webhook
-it answers (`webhook_respond:<name>`), every `[triggers] crons` schedule (`cron:<schedule>`), every model task under
+[scope](#scopes-what-a-plugin-learns-and-sends) of its events and
+`[bindings]`, every webhook
+it receives (`webhook:<name>`) or answers (`webhook_respond:<name>`), every
+`[[kv_namespaces]]` row (`kv:<BINDING>`), every notification type it raises
+(`notify:<type>`), every `[triggers] crons` schedule (`cron:<schedule>`), every model task under
 `[ai].calls` (`ai:<task>`), and every host value (`host_env:<NAME>`,
 `host_file:<path>`). There is no separate method list.
 
@@ -513,30 +539,62 @@ A plugin learns about the library through [events](abi.md#host-events). The
 operator approves them as scopes, which group events into plain sentences.
 The consent screen shows them under **What it learns and sends**.
 
+A plugin can also look things up and change them, through
+[`env.ACTIVITY`](abi.md#what-patrons-do-envactivity),
+[`env.PATRONS`](abi.md#patrons-and-their-outside-accounts-envpatrons),
+[`env.LIBRARY`](abi.md#what-the-library-has-envlibrary) and
+[`env.DISCOVER`](abi.md#stores-and-recommendations-envdiscover). Its
+[`[bindings]`](manifest.md#bindings-calls-into-the-library) rows ask for the same
+scopes: `:read` covers an area's events and its lookups, `:write` its
+changes. Neither includes the other.
+
 | Scope | What the plugin learns | Events |
 | --- | --- | --- |
 | `library.books:read` | Which books are in the library, and when their details change | `edition_linked`, `edition_updated` |
 | `library.downloads:read` | Which books are downloaded or uploaded, and when | `book_queued`, `book_download_started`, `book_acquired`, `book_acquire_failed`, `book_acquire_reset`, `ingest_batch_finished` |
 | `library.holdings:read` | Which books are bought or shared, and when one is lost | `holding_added`, `holding_removed`, `holding_access_ended`, `holding_access_restored` |
+| `library.fingerprints:read` | Which recordings the library has stored, by what they sound like, and the stores they came from | None: a lookup |
 | `activity.wishlist:read` | When the wishlist changes | `wishlist_added`, `wishlist_updated`, `wishlist_removed` |
 | `activity.follows:read` | Which series, authors and narrators are followed | `follow_added`, `follow_updated`, `follow_removed` |
 | `activity.progress:read` | Which books are started, finished or shelved, and how far along they are | `progress_started`, `progress_updated`, `progress_finished`, `progress_synced`, `reading_status_changed` |
 | `activity.ratings:read` | How books are rated | `rating_saved`, `rating_removed` |
 | `activity.reviews:read` | Which books are reviewed, without the text | `review_saved`, `review_removed` |
+| `patrons:read` | The names of all patrons | None: a lookup |
+| `discover.search:read` | Books in the connected stores | None: a lookup |
+| `discover.shelves:read` | What the library recommends to each patron | None: a lookup |
 | `plugins.<event>:read` | An event other plugins send, from any plugin or, as `plugins.<event>@<plugin key>:read`, from one | That event |
 | `plugins.<event>:write` | Nothing: the plugin sends this event, and other plugins can receive it | That event |
 
+These let a plugin change something:
+
+| Scope | What the plugin can do |
+| --- | --- |
+| `activity.wishlist:write` | Add and remove wishes for any patron |
+| `activity.follows:write` | Follow and unfollow series, authors and narrators for any patron |
+| `activity.progress:write` | Change how far any patron is in a book, and which shelf it is on |
+| `activity.ratings:write` | Rate books for any patron |
+| `activity.reviews:write` | Write and remove reviews for any patron, which are never posted to a store |
+| `library.downloads:write` | Ask for downloads of books that accounts here hold |
+| `patrons:write` | Link patrons to their accounts elsewhere, once they confirm it |
+
+> [!WARNING]
+> "For any patron" means that the plugin decides who a change is for. Approve
+> a `:write` scope only for a plugin you trust to know who is asking. It can
+> do no more than that patron could, and each patron sees what plugins changed
+> for them under **Settings → Devices and apps → Connected services**.
+
 **Who it is about** is a scope of its own: `activity.wishlist.identity:read`
 adds the patron to `activity.wishlist:read`. Every scope above but
-`library.books` and `:write` has one. Without it the host removes names
-before the plugin gets the event (see
+`library.books`, `library.fingerprints`, `patrons`, `discover` and `:write` has one. Without it the host removes names
+before the plugin gets the event or the entry it looked up (see
 [Who an event is about](abi.md#who-an-event-is-about)). Turning down a scope
 also turns down its identity.
 
 > [!NOTE]
 > In a small household, "a book was finished" can point to one person even
 > without a name. That is why the consent screen marks every `activity` scope
-> as sensitive.
+> as sensitive. `discover.shelves` is marked too: a shelf says what a patron
+> likes.
 
 **Required and optional.** A scope is optional unless the manifest says
 otherwise:
@@ -656,7 +714,8 @@ setting names any more is withdrawn.
 
 A `grant` override's `bindings` may keep or drop the tokens the consent
 request lists for manifest rows: `database:<NAME>`, `queue:<BINDING>`,
-`queue_consumer:<queue>`, `cron:<schedule>`, `webhook_respond:<name>` and
+`queue_consumer:<queue>`, `cron:<schedule>`, `kv:<BINDING>`,
+`webhook:<name>`, `webhook_respond:<name>`, `notify:<type>` and
 `bucket:<BINDING>`. Each one must match a
 token in the request exactly; one the manifest doesn't declare is
 rejected. A dropped token isn't granted.

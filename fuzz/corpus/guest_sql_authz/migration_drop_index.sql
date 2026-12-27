@@ -1,0 +1,1 @@
+4DROP INDEX IF EXISTS books_title

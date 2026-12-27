@@ -31,8 +31,8 @@ GITHUB_REPOSITORY = "Bookclerk/bookclerk"
 # free neurons a day across all Workers AI use; this keeps triage to a fifth).
 TRIAGE_MODEL = "@cf/ibm-granite/granite-4.0-h-micro"
 TRIAGE_DAILY_NEURONS = "2000"
-# New queue rows allowed per UTC day. The B2 object remains available when
-# /submit returns 429. Give scheduled recovery a separate allowance so it
+# New queue rows allowed per UTC day. Once they are used up /submit returns
+# 429 before storing anything. Give scheduled recovery a separate allowance so it
 # can make progress on a day the public endpoint fills its own quota.
 INGEST_SUBMIT_DAILY_ROWS = "2000"
 INGEST_REPAIR_DAILY_ROWS = "500"
@@ -65,6 +65,28 @@ simple = { limit = 10, period = 60 }
 name = "MCP_LIMIT"
 namespace_id = "1011"
 simple = { limit = 60, period = 60 }
+
+# /submit and /checkin (client-network.ts): requests a minute from one network
+# (an IPv4 address or an IPv6 /48), which the binding counts by the minute
+# and the collector never stores. SUBMIT_LIMIT is the most a network may send;
+# past SUBMIT_STEADY_LIMIT its reports only use the first quarter of the
+# day's quota. So one network cannot spend a route's daily quota
+# (INGEST_SUBMIT_DAILY_ROWS, CHECKIN_DAILY_ROWS) alone;
+# client-network.test.ts checks that.
+[[ratelimits]]
+name = "SUBMIT_LIMIT"
+namespace_id = "1012"
+simple = { limit = 5, period = 60 }
+
+[[ratelimits]]
+name = "SUBMIT_STEADY_LIMIT"
+namespace_id = "1014"
+simple = { limit = 1, period = 60 }
+
+[[ratelimits]]
+name = "CHECKIN_LIMIT"
+namespace_id = "1013"
+simple = { limit = 3, period = 60 }
 
 # OAuth grants and tokens for MCP clients (mcp-oauth.ts), stored hashed and
 # encrypted by the OAuth library. No id: created on the first deploy like

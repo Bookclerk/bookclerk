@@ -932,7 +932,7 @@ fn push_similar(builder: &mut FeedBuilder<'_>, disabled_shelves: &[String]) {
     builder.push_items(
         "similar_taste",
         "Similar to your books and wishes",
-        Some("Embedding / taste overlap"),
+        Some("Matched by what the books are about"),
         items,
     );
 }
@@ -1613,6 +1613,7 @@ fn store_display_name(source: &str) -> String {
         "libro" => String::from("Libro.fm"),
         "chirp" => String::from("Chirp"),
         "graphicaudio" => String::from("GraphicAudio"),
+        "librivox" => String::from("LibriVox"),
         other => {
             let mut chars = other.chars();
             match chars.next() {
@@ -2701,7 +2702,7 @@ mod tests {
                 authors: Some("Other Writer".into()),
                 reasons: vec![
                     "libro related to “Seed By Ada”".into(),
-                    format!("{} (sim 0.40)", crate::recommend::SIMILAR_REASON),
+                    crate::recommend::SIMILAR_REASON.into(),
                 ],
                 categories: vec!["similar_taste".into()],
                 ..rec("OtherBook", 18.0, &[])

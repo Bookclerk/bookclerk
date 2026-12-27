@@ -1,0 +1,1 @@
+4CREATE TABLE IF NOT EXISTS spans (book INTEGER, part INTEGER, len INTEGER, PRIMARY KEY (book, part), CONSTRAINT one_len UNIQUE (book, len), CHECK (len > part), FOREIGN KEY (book) REFERENCES books (id) ON DELETE CASCADE)

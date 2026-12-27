@@ -256,7 +256,7 @@ async fn a_member_hears_a_sample_that_is_not_listening() {
     // Which sample the details may offer: the held edition's own, for a
     // caller who may hear it, and nothing for an edition this node holds no
     // audio of (no store here offers one either).
-    let isolated = bookclerk_media::pool().is_isolated();
+    let isolated = bookclerk_media::pool().has_worker();
     assert_eq!(
         title_sample(&world, riley, &held).await,
         if isolated {
@@ -280,7 +280,7 @@ async fn a_member_hears_a_sample_that_is_not_listening() {
         "the operator has no library user to hear it"
     );
 
-    if bookclerk_media::pool().is_isolated() {
+    if bookclerk_media::pool().has_worker() {
         let formats = [
             ("", "audio/mpeg", &[0xff_u8][..]),
             ("?format=mp3", "audio/mpeg", &[0xff][..]),
@@ -389,7 +389,7 @@ async fn a_member_hears_a_sample_that_is_not_listening() {
 fn two_languages() -> Vec<u8> {
     let dir = tempfile::tempdir().unwrap();
     let one = dir.path().join("one.m4b");
-    bookclerk_media::package_m4b_from_pcm(&vec![0i16; 44_100 * 2 * 2], 44_100, 2, &one, &[])
+    bookclerk_codecs::package_m4b_from_pcm(&vec![0i16; 44_100 * 2 * 2], 44_100, 2, &one, &[])
         .unwrap();
     let bytes = std::fs::read(&one).unwrap();
     let samples: Vec<Vec<u8>> = bookclerk_mp4::parse_mp4(&one)
@@ -422,7 +422,7 @@ fn two_languages() -> Vec<u8> {
 async fn a_sample_is_cut_from_the_stream_a_player_plays() {
     use bookclerk_library::{AudioStream, FileProbe};
     use bookclerk_tags::{AudioCodec, StreamRole};
-    if !bookclerk_media::pool().is_isolated() {
+    if !bookclerk_media::pool().has_worker() {
         assert!(
             std::env::var_os("BOOKCLERK_REQUIRE_TEST_GUESTS").is_none(),
             "the media worker is not built"
@@ -574,6 +574,10 @@ struct Streamer {
     body: Vec<u8>,
     /// Whether it states their length up front.
     states_length: bool,
+    /// How much longer the body is by its ranges than it is.
+    other_length: u64,
+    /// Holds the body's second part back until told to send it.
+    hold: Option<Arc<tokio::sync::Notify>>,
 }
 
 #[async_trait::async_trait]
@@ -615,6 +619,20 @@ impl bookclerk_integrations::Integration for Streamer {
         })
     }
 
+    async fn download_media(
+        &self,
+        params: bookclerk_plugin_abi::MediaDownloadParams,
+    ) -> bookclerk_integrations::Result<Vec<bookclerk_integrations::FetchedMedia>> {
+        let from = usize::try_from(params.range_start).unwrap();
+        let to = from + usize::try_from(params.range_length).unwrap();
+        Ok(vec![bookclerk_integrations::FetchedMedia {
+            url: params.urls[0].clone(),
+            body: Some(self.body[from..to].to_vec()),
+            complete_length: Some(u64::try_from(self.body.len()).unwrap() + self.other_length),
+            ..bookclerk_integrations::FetchedMedia::default()
+        }])
+    }
+
     async fn stream_media(
         &self,
         params: bookclerk_plugin_abi::MediaDownloadParams,
@@ -627,7 +645,10 @@ impl bookclerk_integrations::Integration for Streamer {
             .await
             .unwrap();
         let (first, rest) = self.body.split_at(self.body.len() / 2);
-        for part in [first, rest] {
+        for (index, part) in [first, rest].into_iter().enumerate() {
+            if let (1, Some(hold)) = (index, &self.hold) {
+                hold.notified().await;
+            }
             body.send(MediaBodyEvent::Bytes(part.to_vec()))
                 .await
                 .unwrap();
@@ -639,6 +660,7 @@ impl bookclerk_integrations::Integration for Streamer {
             error: None,
             not_modified: false,
             missing: false,
+            complete_length: None,
             headers: bookclerk_integrations::CoverHeaders::default(),
         }])
     }
@@ -654,6 +676,8 @@ async fn a_store_download_streams_into_the_cut() {
         registry.register(Arc::new(Streamer {
             body: wav(),
             states_length,
+            other_length: 0,
+            hold: None,
         }));
         let registry = tokio::sync::RwLock::new(registry);
         let (body, size) = download(&registry, "https://samples.example/a.wav".into())
@@ -675,4 +699,49 @@ async fn a_store_download_streams_into_the_cut() {
         download(&none, "https://samples.example/a.wav".into()).await,
         Err(SampleFailure::Unavailable(_))
     ));
+}
+
+/// The end of a sample is read while its download has only begun, and only
+/// from the body that is downloading.
+#[tokio::test]
+async fn the_end_of_a_store_sample_is_read_before_it_arrives() {
+    use bookclerk_media::RangeSource as _;
+    let wanted: Vec<u8> = (0..3_000_000_u32)
+        .map(|n| n.to_le_bytes()[0] ^ n.to_le_bytes()[1])
+        .collect();
+    for other_length in [0, 1] {
+        let hold = Arc::new(tokio::sync::Notify::new());
+        let mut registry = bookclerk_integrations::IntegrationRegistry::new();
+        registry.register(Arc::new(Streamer {
+            body: wanted.clone(),
+            states_length: true,
+            other_length,
+            hold: Some(Arc::clone(&hold)),
+        }));
+        let registry = tokio::sync::RwLock::new(registry);
+        let (body, size) = download(&registry, "https://samples.example/a.m4a".into())
+            .await
+            .unwrap();
+        let end = {
+            let body = body.clone();
+            bookclerk_config::task::spawn(async move {
+                body.read_range(bookclerk_media::ByteSpan {
+                    offset: size - 100,
+                    len: 100,
+                })
+                .await
+            })
+        };
+        if other_length == 0 {
+            assert_eq!(end.await.unwrap().unwrap(), wanted[wanted.len() - 100..]);
+            hold.notify_one();
+        } else {
+            // Another body's range is no use: the read waits for this one.
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            assert!(!end.is_finished());
+            hold.notify_one();
+            assert_eq!(end.await.unwrap().unwrap(), wanted[wanted.len() - 100..]);
+        }
+        assert_eq!(body.finished_len().await.unwrap(), size);
+    }
 }

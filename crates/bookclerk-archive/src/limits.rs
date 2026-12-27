@@ -39,6 +39,16 @@ impl Limits {
         ratio_floor_bytes: 1024 * 1024,
     };
 
+    /// The caps for an installed plugin package: 50,000 entries, 1 GiB in
+    /// all, 512 MiB per entry, 100:1 past 1 MiB.
+    pub const PACKAGE: Self = Self {
+        max_entries: 50_000,
+        max_total_bytes: GIB,
+        max_entry_bytes: GIB / 2,
+        max_ratio: 100,
+        ratio_floor_bytes: 1024 * 1024,
+    };
+
     /// The same caps with the total lowered to `total` when that is smaller,
     /// for an uploader with less quota left than the default total.
     ///

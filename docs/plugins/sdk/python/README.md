@@ -212,6 +212,55 @@ A remote library whose message announced a new user returns
 `{"poll_events": True}` from `web_socket_message`, and the host calls
 `poll_events` right away instead of at its next scheduled poll.
 
+## What patrons do
+
+A plugin with [`[bindings]`](../../manifest.md#bindings-calls-into-the-library) rows
+gets `self.env.ACTIVITY` and `self.env.PATRONS`. A part an Administrator
+refused is `None`:
+
+```python
+async def wish(self, chat_user_id: str, asin: str) -> str:
+    patron_id = await self.env.PATRONS.linked(chat_user_id)
+    if patron_id is None:
+        return "Link your library account first."
+    outcome = await self.env.ACTIVITY.wishlist.add(patron_id, {"asin": asin})
+    return "Added to your wishlist." if outcome == "saved" else "It is there already."
+```
+
+See [What patrons do](../../abi.md#what-patrons-do-envactivity) for the
+methods, how books are named and what each outcome means, and
+[Patrons and their outside accounts](../../abi.md#patrons-and-their-outside-accounts-envpatrons)
+for linking.
+
+## What the library and the stores have
+
+The same table of [`[bindings]`](../../manifest.md#bindings-calls-into-the-library)
+rows gives `self.env.LIBRARY` and `self.env.DISCOVER`:
+
+```python
+async def find(self, patron_id: str, words: str) -> list[str]:
+    page = await self.env.LIBRARY.books.search(words, for_patron=patron_id)
+    if not page["books"]:
+        page = await self.env.DISCOVER.search(words, for_patron=patron_id)
+    return [book["title"] for book in page["books"]]
+```
+
+`self.env.LIBRARY.fingerprints` lists what the stored audio sounds like and
+reads it in pieces:
+
+```python
+async def print_bytes(self, digest: str) -> bytes:
+    out = b""
+    while True:
+        part = await self.env.LIBRARY.fingerprints.get(digest, offset=len(out))
+        out += part["bytes"]
+        if len(out) >= part["size"] or not part["bytes"]:
+            return out
+```
+
+See [What the library has](../../abi.md#what-the-library-has-envlibrary) and
+[Stores and recommendations](../../abi.md#stores-and-recommendations-envdiscover).
+
 ## Inbound webhooks
 
 A plugin that declares `[[webhooks]]` (see

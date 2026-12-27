@@ -62,6 +62,7 @@ mod destination_filters;
 mod download_requests;
 mod library_links;
 mod observability;
+mod open_titles;
 use bookclerk_library::config_documents::documents;
 mod enrollment;
 mod identity;
@@ -98,6 +99,7 @@ mod schemas;
 mod secret;
 mod semaphore;
 mod shared_branches;
+mod storage_reach;
 mod template;
 #[cfg(test)]
 mod test_support;
@@ -183,7 +185,8 @@ pub use connections_request::{
 pub use copies::{
     authorize_copy, authorize_playback, open_copy, plan_copy, plan_playback, stored_copy_files,
     stored_copy_files_in, CopyDownload, CopyHolder, CopyListing, CopyPlan, CopyPlanFile,
-    CopyPlanned, OpenedCopy, PlaybackPlan, PlaybackTrack, StoredCopyFile, COPY_TOKEN_TTL_SECS,
+    CopyPlanned, OpenedCopy, PlaybackPlan, PlaybackRecording, PlaybackTrack, StoredCopyFile,
+    COPY_TOKEN_TTL_SECS,
 };
 pub use cron_fires::{
     claim_cron_fire, ensure_cron_cursor, load_cron_cursor, CronCursor, CronFireClaim,
@@ -209,8 +212,8 @@ pub use documents::{
     PLUGIN_INSTANCE_CONFIG_NAMESPACE, PLUGIN_INSTANCE_SCOPE_TYPE,
 };
 pub use download_requests::{
-    parse_download_request, plan_download_request, DownloadRequestAsk, DownloadRequestBody,
-    DownloadRequestPlan,
+    parse_download_request, plan_download_request, plan_edition_download, DownloadRequestAsk,
+    DownloadRequestBody, DownloadRequestPlan,
 };
 pub use enrollment::{
     authorized_enrollment_link, check_redeem_request, enrollment_link_brings_accounts,
@@ -226,19 +229,19 @@ pub use enrollment::{
 };
 pub use identity::{
     current_process_incarnation, encode_node_identity_file, install_node_identity, list_node_ids,
-    list_nodes, load_node, load_or_create_node_identity, node_identity_path, node_target,
-    BranchRelationship, NodeIdentity, NodeKind, NodeRecord, NODE_IDENTITY_FILE,
+    list_nodes, load_node, load_or_create_node_identity, node_identity, node_identity_path,
+    node_target, BranchRelationship, NodeIdentity, NodeKind, NodeRecord, NODE_IDENTITY_FILE,
 };
 pub use ingest::{
     add_expanded_members, batch_exists, batch_members, cancel_batch, create_intake_batch,
     create_upload_batch, delete_finished_before, final_batches_on, finish_batch,
     first_active_owner, idle_upload_batches, load_batch, load_member, mark_committed,
     parse_upload_manifest, parse_upload_offset, patron_holding_id, record_ingest_acquired,
-    record_received, review_items, set_member_outcomes, staged_bytes, start_batch, user_batches,
-    CreateRefusal, ExpandedEntry, IngestBatch, IngestBatchId, IngestMember, IngestSource,
-    IngestState, IntakeRef, ManifestError, ManifestFile, MemberOutcome, MemberSpec, OutcomeUpdate,
-    ReviewItem, Sha256Hex, UploadManifest, UploadQuota, MAX_BATCH_FILES, MAX_INTAKE_REF_BYTES,
-    MAX_REASON_BYTES,
+    record_received, review_items, set_member_outcomes, settle_expansion, staged_bytes,
+    start_batch, user_batches, CreateRefusal, ExpandedEntry, IngestBatch, IngestBatchId,
+    IngestMember, IngestSource, IngestState, IntakeRef, ManifestError, ManifestFile, MemberOutcome,
+    MemberSpec, OutcomeUpdate, ReviewItem, Sha256Hex, StagingQuota, UploadManifest, UploadQuota,
+    MAX_BATCH_FILES, MAX_INTAKE_REF_BYTES, MAX_REASON_BYTES,
 };
 pub use ingress::{
     accept_reported_origin, activate_ingress, deactivate_ingress, ingress_settings,
@@ -246,12 +249,13 @@ pub use ingress::{
     OriginReport, INGRESS_NAMESPACE, INGRESS_SCHEMA_VERSION,
 };
 pub use instance_config::{
-    import_instance_config_if_absent, load_instance_config, parse_setting_text,
-    reconcile_instance_configs_to_schema, replace_instance_config, resolve_instance_bindings,
-    resolve_instance_bindings_with, seal_instance_secret, set_secret_ref, set_setting,
-    InstanceBindingGrant, InstanceConfigDocument, InstanceConfigReplace, InstanceSecretRefV1,
-    PluginInstanceConfigV1, PrunedInstanceConfig, RequiredSettings, ResolvedInstanceBindings,
-    SettingCell, SettingValue, MAX_INSTANCE_SECRET_REFS, MAX_INSTANCE_SETTINGS,
+    clear_generated_secret, import_instance_config_if_absent, load_instance_config,
+    parse_setting_text, reconcile_instance_configs_to_schema, replace_instance_config,
+    resolve_instance_bindings, resolve_instance_bindings_with, seal_instance_secret,
+    set_secret_ref, set_setting, InstanceBindingGrant, InstanceConfigDocument,
+    InstanceConfigReplace, InstanceSecretRefV1, PluginInstanceConfigV1, PrunedInstanceConfig,
+    RequiredSettings, ResolvedInstanceBindings, SettingCell, SettingValue,
+    MAX_INSTANCE_SECRET_BYTES, MAX_INSTANCE_SECRET_REFS, MAX_INSTANCE_SETTINGS,
     MAX_INSTANCE_SETTING_BYTES, PLUGIN_INSTANCE_CONFIG_SCHEMA_VERSION,
 };
 pub use instances::{
@@ -336,11 +340,11 @@ pub use node_status::{
 pub use observability::{
     load_observability_settings, replace_observability_settings, ObservabilityReplace,
 };
+pub use open_titles::{open_store_account, parse_take_title, TakeTitleAsk, TakeTitleBody};
 pub use output::{
-    import_output_if_absent, is_output_setting_key, load_output, overlay_output,
-    portable_output_seed, replace_output, OutputReplace, OutputSettingsV1,
-    MAX_OUTPUT_REPLACEMENT_RULES, MAX_OUTPUT_TEMPLATE_BYTES, OUTPUT_NAMESPACE,
-    OUTPUT_SCHEMA_VERSION, OUTPUT_SETTING_ALIASES, OUTPUT_SETTING_KEYS,
+    import_output_if_absent, is_output_setting_key, load_output, overlay_output, replace_output,
+    OutputReplace, OutputSettingsV1, MAX_OUTPUT_REPLACEMENT_RULES, MAX_OUTPUT_TEMPLATE_BYTES,
+    OUTPUT_NAMESPACE, OUTPUT_SCHEMA_VERSION, OUTPUT_SETTING_ALIASES, OUTPUT_SETTING_KEYS,
 };
 pub use ownership::{nodes_owned_by, set_node_owner, verify_node_owner};
 pub use patron_links::{
@@ -393,10 +397,10 @@ pub use remote_results::{
     MAX_SCAN_RESULT_ROWS,
 };
 pub use remote_work::{
-    claim_remote_job, finish_remote_job, handed_secret_refs, job_secret_refs, live_remote_job,
-    release_remote_job, remote_job_fence, remote_lease_owner, renew_remote_job,
-    write_back_job_secret, JobSecret, JobSecretRef, RemoteClaimSettings, RemoteFinish,
-    RemoteJobClaim, RemoteOutcome, RemoteRenew, WriteBack, MAX_WRITE_BACK_BYTES,
+    claim_remote_job, finish_remote_job, handed_secret_refs, job_secret_refs, lease_owner_node,
+    live_remote_job, local_lease_owner, release_remote_job, remote_job_fence, remote_lease_owner,
+    renew_remote_job, write_back_job_secret, JobSecret, JobSecretRef, RemoteClaimSettings,
+    RemoteFinish, RemoteJobClaim, RemoteOutcome, RemoteRenew, WriteBack, MAX_WRITE_BACK_BYTES,
     REMOTE_LEASE_OWNER_PREFIX, SECRETS_UNAVAILABLE,
 };
 pub use requirements_sweep::{
@@ -418,13 +422,14 @@ pub use semaphore::{
 pub use shared_branches::{
     library_contents, remove_shared_node, shared_nodes_visible_to, LibraryContents,
 };
+pub use storage_reach::{storage_reach, StorageReach};
 pub use template::{strip_install_state, TemplateStrip};
 pub use trust::{
     accounts_owned_by, acquire_titles_of_editions, claimant_may_run, handoff_routed_job,
     job_for_node_owner, job_item_accounts, job_trusted, node_may_claim_job,
     node_may_claim_job_in_scope, node_trust, node_trust_in_scope, plan_acquire,
-    plan_connected_scan, plan_scan, remote_node_may_view_job, remote_node_requester, AccountKey,
-    Claimant, NodeTrust, ScanRequester, TitleUse,
+    plan_connected_scan, plan_fill, plan_scan, remote_node_may_view_job, remote_node_requester,
+    AccountKey, Claimant, NodeTrust, ScanRequester, TitleUse,
 };
 pub use uploads::{
     abort_job_uploads, abort_upload, authorize_upload, commit_copy_offer, copy_offer_scope,
@@ -716,7 +721,7 @@ pub async fn bootstrap_control_plane(
     let output = import_output_if_absent(
         store,
         &ConfigActor::Bootstrap,
-        &output::portable_output_seed(&seed.output, files_dir),
+        &seed.output,
         "bootstrap-core-output",
     )
     .await?;

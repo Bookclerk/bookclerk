@@ -593,6 +593,24 @@ async function isbnHit(base: string, isbn: string): Promise<CatalogHit | undefin
 }
 
 /**
+ * Gives each hit of a relevance search its place in Libro.fm's own order, so
+ * catalog search can put them among the other stores' instead of after
+ * them. Libro.fm has no other order to ask for: for any other sort the hits
+ * stay unranked.
+ *
+ * @param params - The host's search.
+ * @param limit - Hits per page.
+ * @param hits - The page's hits, in the store's order.
+ * @returns The same hits.
+ */
+function ranked(params: SearchCatalogParams, limit: number, hits: CatalogHit[]): CatalogHit[] {
+  if (params.sort !== "relevance") return hits;
+  const before = (Math.max(1, params.page) - 1) * limit;
+  for (const [index, hit] of hits.entries()) hit.rankHint = before + index + 1;
+  return hits;
+}
+
+/**
  * Catalog search, keyed by ISBN (or the store's slug).
  *
  * @param base - API origin.
@@ -609,7 +627,7 @@ export async function searchCatalog(
   const limit = params.limit === 0 ? DEFAULT_SEARCH_LIMIT : params.limit;
   const hits = await searchHits(base, q, limit, params.page);
   for (const hit of hits) hit.origin = "search";
-  return hits;
+  return ranked(params, limit, hits);
 }
 
 /**

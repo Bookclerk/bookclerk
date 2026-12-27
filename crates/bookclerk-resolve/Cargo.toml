@@ -11,6 +11,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+bookclerk-language.workspace = true
 unicode-normalization = "0.1"
 
 [lints]

@@ -1690,6 +1690,9 @@ and the same jobs of other subjects.
   nothing), once: it then keeps the titles at the lower revision.
 - A changed row that does not match its checksum is read from the
   library's model for that work alone, and refreshed.
+- A work joined into another takes its row with it. The join marks the
+  row of the work that stays, and the build drops every kept title whose
+  work `entity_merges` says was joined into a changed one.
 - Six hours after a daemon last read every row, it reads them all again.
   The changed-rows read trusts that the revision only counts up; this
   bounds how long titles can stay wrong when something broke that
@@ -2037,9 +2040,11 @@ the work's display title ends in its cover edition's subtitle after a
 colon, the subtitle is taken off and sent as `subtitle`, so "Path of
 Daggers: Book Eight of The Wheel of Time" is listed as "Path of
 Daggers". An example the library holds where the caller may see it is
-`held` and carries its `cover_path`; a wish for a book the library does
-not have is neither. The tile lists each with a small cover to the left
-of its title, and a held one opens that book's page. Every
+`held`; a wish for a book the library does not have is not. Both carry a
+`cover_path` when there is a cover: a held one its Library cover, a wish the
+one on the Wishlist, else its store listings' (in a language the viewer reads,
+where it is sold in one). The tile lists each with a
+small cover to the left of its title, which opens that book's page. Every
 axis's tile is laid out in one cell with only the shown one visible, so
 the tile is as tall as the longest of them and nothing under the chart
 moves as the shown axis changes.
@@ -2629,7 +2634,7 @@ title is **not** in the household library.
   title-meta gap-fills from storefront `catalog_detail` (narrator, runtime,
   description, publisher, genres, abridged): the request carries the title's
   `store_editions` (at most 16), and the host asks each listing store that
-  declares `catalog.detailByProductId` (Audible, Chirp, Libro.fm, GraphicAudio) for its own
+  declares `catalog.detailByProductId` (Audible, Chirp, Libro.fm, GraphicAudio, LibriVox) for its own
   product (two at most), then the stores that declare `catalog.detailByIsbn`
   (Libro.fm) for the ISBN, three lookups and 3.5 s at most. No plugin id is
   named. The server caches each answer under the set of deployed metadata
@@ -2674,7 +2679,9 @@ Multi-region storefronts are deferred (US default for now).
 A wish answers as fast as a database write, and the store calls it needs
 run later in one job with every other wish made meanwhile:
 
-1. `POST /api/wishlist` reads only the shared pool. A wish naming an
+1. `POST /api/wishlist` reads only the shared pool. A wish that joins a
+   request-queue entry is for that entry's work and edition (see
+   [Joining an entry](#joining-an-entry)). Any other wish naming an
    edition the pool lists is for that listing's work; otherwise its own
    title, authors and identifiers find the work, with no store call. The
    route saves the wish and the card's store rows, appends one
@@ -2697,7 +2704,8 @@ run later in one job with every other wish made meanwhile:
    time only leaves fewer rows.
 4. It points the wish at the work of the first edition the stores placed,
    or cancels it in favour of the wisher's earlier open wish for that
-   work, one wish at a time so two that converge on a work fold into one;
+   work, one wish at a time so two that converge on a work fold into one.
+   A wish that joined a queue entry stays where the entry put it;
    the store rows of a cancelled wish move to the wish it folded into. A
    fold is one atomic batch: the wish is cancelled and a surviving wish
    for any recording takes its track together, or neither changes.
@@ -2808,8 +2816,20 @@ Library current in the navigation.
   library holds that kind of recording (`recording_held`, by the rule that
   meets a wish), so a dramatised edition can be wished for while only the
   narration is held. A stored listing
-  answers first; only a listing nothing has stored asks its store. A book
+  answers first; only a listing nothing has stored asks its store, and the
+  store's answer then joins the [shared listing pool](#shared-listing-pool),
+  which gives the book a work and its authors, narrators and series their
+  pages. An answer the caller's scope refuses is not stored. A book
   outside the caller's scope is not found, like an unknown one.
+- **Free titles.** A store that declares `catalog.openTitles` (LibriVox)
+  gives its books away with no sign-in. For an edition of one, the page
+  offers **Add to library**, which is `POST /api/store-books/take`. The
+  host reads the title from the store again, holds it for free through the
+  patron's own account there, which it makes the first time, and queues its
+  acquire as a download the patron asked for. It needs the
+  `link_accounts` member control and follows the caller's scope. The store
+  list (`GET /api/portal/sources`) says which stores are open
+  (`open_titles`). See [Open stores](../plugins/abi.md#open-stores).
 - **Combined ratings.** `POST /api/discover/title-ratings` takes the
   title-meta body and answers one rating for each source: Audible by ASIN,
   every listing store, and the metadata providers by ASIN and ISBN, asked
@@ -2842,7 +2862,13 @@ stored.
   reads the page of the series or person it merged into
   (`entity_merges`). `GET /api/works/{work_id}/entities` gives a work's
   series, authors and narrators with their ids, so a book's page links
-  each name to its page; a name without one keeps its catalog search.
+  each name to its page, also where a store spells it with other
+  punctuation, accents or middle initials. A book opened from a store
+  search has names with pages once its store's answer is in the pool (see
+  [Book pages](#book-pages)); a name pressed before that waits for it. A
+  name still without a page, as when the store did not answer, keeps its
+  catalog search. A person's page links that search too, since it lists
+  only the books known here and few stores list a person's books whole.
 - **Books.** A series page lists its entries in reading order
   (`series_entries.sort_position`, then the rest); a person page lists the
   works they are credited on in that role (an author also as a podcast's
@@ -2872,13 +2898,38 @@ stored.
   all, is counted apart). Cards link and price under the storefront id
   the listing's plugin is registered as, as on Discover; a listing priced
   in minor units with no store text keeps its price. An author page
-  lists the held books by title, then the others newest first, with the
-  series of their books (each with how many are held) and the narrators
-  they work with; a narrator page names the authors they read instead.
+  names the narrators they work with, then lists the series of their books
+  (as tiles, the ones the library holds most of first), the held books by
+  title and the others newest first; a narrator page names the authors they
+  read instead.
   Under the page, the [similar series and people](#similar-series-and-people)
   answer adds the genres and themes the books share, as buttons that keep
   only the books with one; until it comes, a narrator page offers the top
   three genres of the books not held.
+- **Languages.** A person page sets the books in languages the caller does
+  not read apart: `other_languages` names their works, one group a
+  language, most books first, and the web app lists each group under its
+  own heading after the caller's books, closed until it is pressed unless the
+  caller's own part is empty. The caller's languages come from
+  the rule the shelves use (`bookclerk_discover::subject_languages`): the
+  one chosen in Preferences (`__all__` groups nothing), else the ones in
+  their stored taste, else the ones their books show. A held work is judged
+  by its held recordings, a store card by the language it is sold in; a
+  work with a recording in one of the caller's languages, or in no known
+  one, is in no group. A work sold in several languages gets its card from
+  the listings in the caller's, here and on the work's own store page, so a
+  translation gives it neither title, cover nor price. A series stands with
+  the first part of the page that lists one of its books, and its tile
+  counts the books in that part's language.
+- **One card a work.** A person page lists works, not recordings:
+  `recordings` names each work's kinds of recording
+  ([tracks](#recording-tracks)), how many there are of each, whether
+  the library holds one and whether it is in a language the caller does not
+  read. The web app writes them on the work's card, so another form of a work
+  (an ebook is a `text` recording) adds words to a card and never a second
+  card. A recording neither held nor listed by a store is left out. A
+  translation the resolver could not tie to its original, as when only its
+  translated title is known, is a work of its own.
 - **Store text.** The description, image, store page and book count come
   from the fullest `store_entities` profile of the page's store ids. When
   none is listed, or the newest is more than seven days old, opening the
@@ -3205,6 +3256,32 @@ held the Discover gate and slowed every Wishlist load as libraries grew.
    read queues a pass and still answers with what it has. The day limit
    covers taste changes no event announces, such as a removed book.
 
+#### Joining an entry
+
+A wish made from a queue row, or from the page of a book opened from one,
+sends the row's `work_id` and `recording` as `queue_entry` in
+`POST /api/wishlist`. The row's text can't stand in for them: a wish a
+follow made names a work and an edition but has no ASIN, ISBN or store
+edition.
+
+- The server looks the entry up among the open wishes, by work and
+  recording compared field by field. The wish takes the entry's work and
+  the edition of its newest wish that names one, so it is for the same
+  recording as the row.
+- The entry must be one the queue shows: it has an open wish, and the
+  stored ranking does not hide it as already in the library. Everyone who
+  may read the queue sees the same rows, so nothing more depends on the
+  caller. Otherwise the wish is placed from its own text and identifiers,
+  as a wish naming no entry is.
+- The [drain](#batched-intake) still adds the stores' rows and prices to
+  the wish, but leaves it on the entry's edition. A wish that joined a row
+  for any recording stays on that row's work, and takes an edition only
+  when a store places one the card names on that work.
+
+The field only picks among rows the server read, and none of it is stored.
+Its shape is a fuzzed boundary (`queue_entry_request` in
+[Fuzzing](../contributing/fuzzing.md)).
+
 > [!NOTE]
 > Store titles and prices for the queue live in the shared store listing
 > pool, not in this table.
@@ -3312,6 +3389,12 @@ book (normalized genres, language, the stored cover, the patron's state),
 with the Library's Play and Acquire when the viewer may use them, so a
 book looks and acts the same from Search as from the Library.
 
+For a patron with a scope, a hit whose held work the scope hides is marked
+as one the library does not have: `in_library`, `library_languages` and
+`library_work_id` stay empty. The scope can hide a book by a library tag or
+a collection, which the store's own listing never carries, so the hit itself
+may still be in the results.
+
 Stores give ISBNs where they can: Audible's catalog `isbn` attribute and
 Libro.fm's product ids are ISBNs, and Chirp, which lists none, names a
 publisher's cover image after the edition's ISBN-13, which the Chirp plugin
@@ -3331,7 +3414,7 @@ it.
 | `q` | Query (min 2 chars) |
 | `page_size` | Default 24, clamp 1–48 (`limit` still accepted) |
 | `cursor` | Opaque hex cursor (per-source page counters + query fingerprint) |
-| `sort` | `relevance` (default) / `popularity` / `rating` / `title` / `author` / `price` / `length` / `for_you` ([the taste match](#the-taste-match)) — storefront rank (`rankHint`, declared by Audible today) for relevance/popularity; host re-ranks price/length/rating/title/author. Rating sort uses a Bayesian average of `rating_overall` with `rating_count` (prior mean 4.0, strength 100) so tiny sample 5.0s do not outrank high-volume 4.8s |
+| `sort` | `relevance` (default) / `popularity` / `rating` / `title` / `author` / `price` / `length` / `for_you` ([the taste match](#the-taste-match)) — storefront rank (`rankHint`: every bundled store declares it for relevance, only Audible for popularity; hits without one come after the ranked ones); host re-ranks price/length/rating/title/author. Rating sort uses a Bayesian average of `rating_overall` with `rating_count` (prior mean 4.0, strength 100) so tiny sample 5.0s do not outrank high-volume 4.8s |
 | `sort_dir` | `asc` / `desc` (defaults: desc for relevance/popularity/rating/price; asc for title/author/length). Relevance ignores direction for ranking |
 | `field` | Optional scoped search: `author` / `narrator` / `series` / `genre` |
 | `rank` | `meaning` (default) / `store` — how a `relevance` page is ordered; see [Ordering a page with its meaning](#ordering-a-page-with-its-meaning) |
@@ -3419,7 +3502,10 @@ search and the shelves; `null` = the browser's in search and the
 shelves of a listed store's feeds are hidden with it),
 `taste_chart` (how [My Taste](#my-taste) draws the taste: `treemap`, the
 default, `sunburst` or `bubbles`). `library_layout` there is how the
-Library shows its titles: `shelves`, the default, `covers` or `list`, and
+Library shows its titles: `shelves`, the default, `covers` or `list`,
+`store_search_layout` how store search shows its results: `covers`, the
+default, `list` or `prices`, `discover_layout` how Discover shows its
+shelves: `spotlight`, the default, or `shelves`, and
 `show_taste_match` whether books show [the taste match](#the-taste-match)
 (`true`, the default). The match is still sent when it is `false`: the web
 app leaves it out.
@@ -3576,20 +3662,24 @@ a work of the book model and its audio editions:
    feed first names it. A sweep every 10 minutes queues the job when a
    row is due, so a new feed entry is looked up within about 10 minutes.
 2. Each batch asks the metadata providers' `editions` method (see
-   [Metadata providers](../plugins/abi.md#metadata-providers)) for 50
+   [Metadata providers](../plugins/abi.md#metadata-providers)) for 20
    due ISBNs with the audio media kind, at most 20 batches per job with
-   a 2-second pause between them. The job stops early when a whole batch
+   a 2-second pause between them. A batch is smaller than the contract
+   allows, so a provider that spaces its requests to a rate limit still
+   answers within the call timeout. The job stops early when a whole batch
    fails, such as when every provider is rate limited.
 3. An answer that places the ISBN in an edition group with work
    identifiers creates or finds the catalog work the same way a wished
    listing does (by strong identifiers, never by title), records the
-   provider's work ids in `work_identifiers`, and stores up to 16 audio
-   ISBNs of the group. The row becomes `placed` and is looked up again
+   providers' work ids in `work_identifiers` (at most 11), and stores up
+   to 16 audio ISBNs. When several providers know the ISBN their answers
+   are added together, and a group without work identifiers (Hardcover)
+   still adds its audio ISBNs. The row becomes `placed` and is looked up again
    after 30 days.
-4. A clean answer without a group is a miss, and a failed answer is
-   retried. Both back off from one minute, doubling per attempt, up to
-   one hour. A failed refresh of a placed row keeps its work and audio
-   ISBNs.
+4. A clean answer that names no work is a miss, asked again after 30
+   days. A failed answer is retried after one minute, doubling per
+   attempt, up to one hour. A refresh of a placed row that fails or
+   misses keeps its work and audio ISBNs.
 
 The `discover recommend` CLI path, which ranks without the stored pool,
 reads the same feeds straight from each store that answers them and
@@ -3778,7 +3868,11 @@ entrypoint together, each asked the strongest way the store supports (see
 above), so Audible prices up to fifty titles in one catalog request and
 Chirp prices a page in one aliased GraphQL query; Libro.fm and GraphicAudio
 have no bulk endpoint, so the SDK's default `purchaseHints` looks their
-titles up four at a time inside the guest. Audible and Chirp resolve
+titles up four at a time inside the guest. A store's plugin
+answers up to three price calls and, on lanes of their own, four searches
+or title details at once, beside whatever scan or download its plugin is running, so the shelves of a page
+do not wait for each other; a batch the page stopped waiting for is
+cancelled at the store's plugin. Audible and Chirp resolve
 the titles whose product id they already know first, then look the rest up
 by title for at most five seconds, so a slow search never costs a known
 title its price; Audible prices each query in its own marketplace. The batch answers within

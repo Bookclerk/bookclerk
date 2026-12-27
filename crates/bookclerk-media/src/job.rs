@@ -13,15 +13,14 @@ use serde::{Deserialize, Serialize};
 use crate::chapter_align::ChapterAlignOptions;
 use crate::error::Result;
 use crate::metadata::FixupRequest;
-use crate::opus_enc::OpusEncodeOptions;
+use crate::opus::OpusEncodeOptions;
 use crate::package_m4b::PackageM4bRequest;
-use crate::MediaOutcome;
 use bookclerk_mp4::TrimRange;
 
 /// A single codec operation.
 ///
 /// These are the CPU-bound paths that decode or encode attacker-influenced
-/// audio through LAME, FDK-AAC and libopus, all of which are C libraries.
+/// audio, which no host does itself. LAME, which writes the MP3, is in C.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum MediaJob {
@@ -39,7 +38,7 @@ pub enum MediaJob {
         #[serde(default)]
         max_output_bytes: Option<u64>,
     },
-    /// Encode audio to Ogg Opus via Symphonia and libopus.
+    /// Encode audio to Ogg Opus via Symphonia and kodecs-opus.
     EncodeOpus {
         /// Absolute path of the source audio to encode.
         input: PathBuf,
@@ -113,19 +112,15 @@ pub enum MediaJob {
     },
 }
 
-/// What a finished job produced.
+/// What a finished job produced. Names no path: the host knows where it
+/// asked for the output, and takes nobody's word for where it is.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum MediaJobOutput {
     /// A single written file.
-    File {
-        /// Path to the written media file.
-        output: PathBuf,
-    },
+    File,
     /// A written file plus the chapter list that was muxed into it.
     FileWithChapters {
-        /// Path to the written media file.
-        output: PathBuf,
         /// Chapter titles paired with start offsets in milliseconds.
         chapters: Vec<(String, u64)>,
         /// The audio track read from a single input, by its container's id
@@ -138,11 +133,9 @@ pub enum MediaJobOutput {
         /// Chapter titles paired with start offsets in milliseconds.
         chapters: Vec<(String, u64)>,
     },
-    /// A single-stream view's header, written to `output`, and the range
-    /// of the stored file that follows it.
+    /// A single-stream view's header, written to the job's output, and the
+    /// range of the stored file that follows it.
     StreamView {
-        /// Path to the written header.
-        output: PathBuf,
         /// Where the view's media begins in the stored file.
         source_start: u64,
         /// How many bytes of the stored file follow the header.
@@ -156,23 +149,12 @@ pub enum MediaJobOutput {
 }
 
 impl MediaJobOutput {
-    /// The written file, when this job produced one.
-    #[must_use]
-    pub fn output(&self) -> Option<&Path> {
-        match self {
-            Self::File { output }
-            | Self::FileWithChapters { output, .. }
-            | Self::StreamView { output, .. } => Some(output),
-            Self::Chapters { .. } | Self::Extracted { .. } => None,
-        }
-    }
-
     /// The audio track packaging read from a single part, when it said.
     #[must_use]
     pub fn packaged_track(&self) -> Option<u32> {
         match self {
             Self::FileWithChapters { track, .. } => *track,
-            Self::File { .. }
+            Self::File
             | Self::Chapters { .. }
             | Self::StreamView { .. }
             | Self::Extracted { .. } => None,
@@ -184,7 +166,7 @@ impl MediaJobOutput {
     pub fn chapters(&self) -> Option<&[(String, u64)]> {
         match self {
             Self::FileWithChapters { chapters, .. } | Self::Chapters { chapters } => Some(chapters),
-            Self::File { .. } | Self::StreamView { .. } | Self::Extracted { .. } => None,
+            Self::File | Self::StreamView { .. } | Self::Extracted { .. } => None,
         }
     }
 }
@@ -228,7 +210,17 @@ impl MediaJob {
         if let Self::ExtractArchive { output_dir, .. } = self {
             return vec![output_dir.clone()];
         }
-        let output = match self {
+        self.output()
+            .and_then(Path::parent)
+            .map(|parent| vec![parent.to_path_buf()])
+            .unwrap_or_default()
+    }
+
+    /// The one file the job writes; `None` for a job that writes nothing or
+    /// a folder.
+    #[must_use]
+    pub fn output(&self) -> Option<&Path> {
+        match self {
             Self::EncodeMp3 { output, .. }
             | Self::EncodeOpus { output, .. }
             | Self::RemuxTrimmed { output, .. }
@@ -237,11 +229,37 @@ impl MediaJob {
             Self::Fixup { request } => Some(&request.output),
             Self::PackageM4b { request } => Some(&request.output),
             Self::AlignChapters { .. } | Self::ExtractArchive { .. } => None,
-        };
-        output
-            .and_then(|path| path.parent())
-            .map(|parent| vec![parent.to_path_buf()])
-            .unwrap_or_default()
+        }
+    }
+
+    /// Whether the job rewrites its input where it lies: a fix-up whose
+    /// input is its output, asked for when there is no room for a copy.
+    #[must_use]
+    pub(crate) fn edits_in_place(&self) -> bool {
+        matches!(self, Self::Fixup { request } if request.input == request.output)
+    }
+
+    /// The same job writing its one file to `to`; a job without one is
+    /// unchanged. One that [edits in place](Self::edits_in_place) then also
+    /// reads `to`, and still edits in place.
+    #[must_use]
+    pub(crate) fn with_output(mut self, to: PathBuf) -> Self {
+        match &mut self {
+            Self::EncodeMp3 { output, .. }
+            | Self::EncodeOpus { output, .. }
+            | Self::RemuxTrimmed { output, .. }
+            | Self::KeepStream { output, .. }
+            | Self::StreamView { output, .. } => *output = to,
+            Self::Fixup { request } => {
+                if request.input == request.output {
+                    request.input.clone_from(&to);
+                }
+                request.output = to;
+            }
+            Self::PackageM4b { request } => request.output = to,
+            Self::AlignChapters { .. } | Self::ExtractArchive { .. } => {}
+        }
+        self
     }
 
     /// Short label for logs and error messages.
@@ -282,120 +300,6 @@ impl MediaJob {
         }
         Ok(())
     }
-
-    /// Check that every declared input is readable.
-    ///
-    /// Called before the codecs run so a missing or jailed-away input produces
-    /// [`crate::MediaError::InputMissing`] naming the path, rather than a bare
-    /// `No such file or directory` from somewhere inside a decoder.
-    fn check_inputs(&self) -> Result<()> {
-        for path in self.read_paths() {
-            if !path.exists() {
-                return Err(crate::MediaError::InputMissing(path));
-            }
-        }
-        Ok(())
-    }
-
-    /// Execute the job on the calling thread.
-    ///
-    /// This is the entry point the worker binary calls after confining itself.
-    /// It is also used directly when process isolation is turned off.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::MediaError::InputMissing`] when a declared input cannot
-    /// be reached, and propagates codec and I/O failures otherwise.
-    pub fn run(self) -> Result<MediaJobOutput> {
-        self.check_inputs()?;
-        match self {
-            Self::EncodeMp3 {
-                input,
-                output,
-                lame,
-                max_sample_rate,
-                max_output_bytes,
-            } => {
-                crate::mp3::encode_to_mp3_native(
-                    &input,
-                    &output,
-                    &lame,
-                    max_sample_rate,
-                    max_output_bytes,
-                )?;
-                Ok(MediaJobOutput::File { output })
-            }
-            Self::EncodeOpus {
-                input,
-                output,
-                options,
-                max_output_bytes,
-            } => {
-                crate::opus_enc::encode_to_opus_native(&input, &output, options, max_output_bytes)?;
-                Ok(MediaJobOutput::File { output })
-            }
-            Self::RemuxTrimmed {
-                input,
-                output,
-                trim,
-            } => {
-                crate::native::remux_trimmed(&input, &output, trim)?;
-                Ok(MediaJobOutput::File { output })
-            }
-            Self::KeepStream {
-                input,
-                output,
-                track,
-            } => {
-                crate::native::keep_stream(&input, &output, track)?;
-                Ok(MediaJobOutput::File { output })
-            }
-            Self::StreamView {
-                input,
-                output,
-                track,
-            } => {
-                let (source_start, source_len) =
-                    crate::native::stream_view(&input, &output, track)?;
-                Ok(MediaJobOutput::StreamView {
-                    output,
-                    source_start,
-                    source_len,
-                })
-            }
-            Self::Fixup { request } => {
-                let output = request.output.clone();
-                crate::metadata::fixup_audiobook_sync(&request)?;
-                Ok(MediaJobOutput::File { output })
-            }
-            Self::PackageM4b { request } => {
-                let done = crate::package_m4b::package_m4b_from_parts_native(&request)?;
-                Ok(MediaJobOutput::FileWithChapters {
-                    output: done.output,
-                    chapters: done.chapters,
-                    track: done.track,
-                })
-            }
-            Self::AlignChapters {
-                path,
-                chapters,
-                options,
-            } => Ok(MediaJobOutput::Chapters {
-                chapters: crate::chapter_align::align_chapter_starts(&path, &chapters, options),
-            }),
-            Self::ExtractArchive {
-                input,
-                output_dir,
-                limits,
-            } => Ok(MediaJobOutput::Extracted {
-                report: Box::new(crate::archive::extract_in_worker(
-                    &input,
-                    &output_dir,
-                    &limits,
-                )?),
-            }),
-        }
-    }
 }
 
 /// Wire form of a finished job. `Result` is not `Serialize`, so the worker and
@@ -424,15 +328,6 @@ impl From<Result<MediaJobOutput>> for MediaJobReply {
     }
 }
 
-/// Convenience for tests and for callers that only need the written file.
-impl From<MediaJobOutput> for MediaOutcome {
-    fn from(value: MediaJobOutput) -> Self {
-        Self {
-            output: value.output().map(Path::to_path_buf).unwrap_or_default(),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,110 +349,24 @@ mod tests {
         assert_eq!(job.write_dirs(), vec![PathBuf::from("/out/book")]);
     }
 
-    /// A stream copy reads its source, writes beside its output, and runs
-    /// in process to a file holding only the stream asked for.
     #[test]
-    fn keep_stream_copies_the_one_track_it_names() {
-        let job = MediaJob::KeepStream {
+    fn stream_jobs_declare_their_source_and_output_directory() {
+        let keep = MediaJob::KeepStream {
             input: PathBuf::from("/cache/in.m4b"),
             output: PathBuf::from("/work/es.m4b"),
             track: 2,
         };
-        assert_eq!(job.read_paths(), vec![PathBuf::from("/cache/in.m4b")]);
-        assert_eq!(job.write_dirs(), vec![PathBuf::from("/work")]);
-        assert_eq!(job.label(), "keep_stream");
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let input = dir.path().join("in.m4b");
-        let output = dir.path().join("out").join("es.m4b");
-        bookclerk_mp4::fixture::ProgressiveFixture::with_generated_samples(4)
-            .with_more_audio(vec![vec![7; 6]; 2])
-            .write(&input)
-            .expect("fixture");
-        let job = MediaJob::KeepStream {
-            input: input.clone(),
-            output: output.clone(),
-            track: 2,
-        };
-        let done = job.run().expect("keep stream");
-        assert_eq!(done.output(), Some(output.as_path()));
-        let kept = bookclerk_mp4::parse_mp4(&output).expect("parse");
-        assert_eq!(kept.audio.track_id, Some(2));
-        assert!(kept.more_audio.is_empty());
-
-        let missing = MediaJob::KeepStream {
-            input: dir.path().join("absent.m4b"),
-            output,
-            track: 2,
-        };
-        assert!(matches!(
-            missing.run(),
-            Err(crate::MediaError::InputMissing(_))
-        ));
-    }
-
-    #[test]
-    fn stream_view_writes_the_header_and_names_the_range() {
-        let job = MediaJob::StreamView {
+        assert_eq!(keep.read_paths(), vec![PathBuf::from("/cache/in.m4b")]);
+        assert_eq!(keep.write_dirs(), vec![PathBuf::from("/work")]);
+        assert_eq!(keep.label(), "keep_stream");
+        let view = MediaJob::StreamView {
             input: PathBuf::from("/cache/boxes.bin"),
             output: PathBuf::from("/cache/views/es.head"),
             track: 2,
         };
-        assert_eq!(job.read_paths(), vec![PathBuf::from("/cache/boxes.bin")]);
-        assert_eq!(job.write_dirs(), vec![PathBuf::from("/cache/views")]);
-        assert_eq!(job.label(), "stream_view");
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let stored = dir.path().join("book.m4b");
-        bookclerk_mp4::fixture::ProgressiveFixture::with_generated_samples(4)
-            .with_more_audio(vec![vec![7; 6]; 2])
-            .write(&stored)
-            .expect("fixture");
-        let file = std::fs::read(&stored).expect("read");
-        let size = u64::try_from(file.len()).expect("len");
-        // The host hands over `ftyp` then `moov`, found by their headers.
-        let mut boxes = Vec::new();
-        let mut at = 0u64;
-        while at < size {
-            let start = usize::try_from(at).expect("offset");
-            let top = bookclerk_mp4::TopLevelBox::parse(&file[start..], at, size).expect("box");
-            let end = usize::try_from(top.end()).expect("end");
-            if &top.kind == b"ftyp" || &top.kind == b"moov" {
-                boxes.extend_from_slice(&file[start..end]);
-            }
-            at = top.end();
-        }
-        let input = dir.path().join("boxes.bin");
-        std::fs::write(&input, &boxes).expect("write boxes");
-        let output = dir.path().join("views").join("es.head");
-        let done = MediaJob::StreamView {
-            input,
-            output: output.clone(),
-            track: 2,
-        }
-        .run()
-        .expect("view");
-        let MediaJobOutput::StreamView {
-            source_start,
-            source_len,
-            ..
-        } = done
-        else {
-            panic!("a view answers with its range");
-        };
-        assert_eq!(done.output(), Some(output.as_path()));
-        let header = std::fs::read(&output).expect("header");
-        let start = usize::try_from(source_start).expect("start");
-        let len = usize::try_from(source_len).expect("len");
-        let view = dir.path().join("view.m4b");
-        std::fs::write(
-            &view,
-            [header.as_slice(), &file[start..start + len]].concat(),
-        )
-        .expect("write view");
-        let kept = bookclerk_mp4::parse_mp4(&view).expect("parse view");
-        assert_eq!(kept.audio.track_id, Some(2));
-        assert!(kept.more_audio.is_empty());
+        assert_eq!(view.read_paths(), vec![PathBuf::from("/cache/boxes.bin")]);
+        assert_eq!(view.write_dirs(), vec![PathBuf::from("/cache/views")]);
+        assert_eq!(view.label(), "stream_view");
     }
 
     #[test]
@@ -624,7 +433,6 @@ mod tests {
     #[test]
     fn replies_round_trip_through_json() {
         let reply = MediaJobReply::Ok(MediaJobOutput::FileWithChapters {
-            output: PathBuf::from("/out/book.m4b"),
             chapters: vec![("One".into(), 0), ("Two".into(), 1_000)],
             track: Some(2),
         });
@@ -633,7 +441,7 @@ mod tests {
         match decoded {
             MediaJobReply::Ok(output) => {
                 assert_eq!(output.chapters().map(<[_]>::len), Some(2));
-                assert_eq!(output.output(), Some(Path::new("/out/book.m4b")));
+                assert_eq!(output.packaged_track(), Some(2));
             }
             MediaJobReply::Err { message } => panic!("expected ok, got {message}"),
         }

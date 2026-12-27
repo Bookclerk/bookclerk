@@ -42,8 +42,15 @@ version before it keeps running, with what it was approved for.
 1. **Trust.** Installing checks the trust policy.
 2. **Artifacts.** It fetches each artifact and verifies it. A registry
    artifact must match the archive digest its package manifest declares.
-   A local archive's digest is computed from the operator's own file.
-3. **Contents.** The node extracts the archive to scratch, parses
+   A local archive's digest is computed from the operator's own file. Only
+   a package you point at on this computer may name other files on it; one
+   from a registry must give `https` URLs (`http` only for `localhost` or
+   a loopback address).
+3. **Contents.** The node extracts the archive to scratch, at most 50,000
+   entries, 1 GiB in all and 512 MiB in one file. It refuses links, two
+   names that one of the supported systems would give the same file, a
+   folder spelled two ways (`assets` and `ASSETS`), and names Windows can't
+   hold. Then it parses
    `plugin.toml`, checks that the file the package manifest names as
    `executable` is present, and computes the payload-root digest.
 4. **Same plugin on every platform.** Every artifact must carry the same
@@ -58,6 +65,8 @@ version before it keeps running, with what it was approved for.
    target (URL, archive digest, payload-root digest), the coordinate it
    came from, and the consent grant.
 
+A plugin keeps its `id`: a version with another one is refused, even after
+an uninstall, because host variables and approvals are named after it.
 Installing the same version twice does nothing. Installing different bytes
 under an installed version is refused.
 
@@ -122,8 +131,9 @@ When a present deployment needs the active version, the node:
 3. Verifies the payload-root digest against the row.
 4. Renames the tree to `plugins/.versions/<digest>`.
 
-A partial extract never reaches the final path, and a cached digest is
-immutable. Digests no deployment on the node references are swept after
+A partial extract never reaches the final path. A tree that is already
+there is hashed again before a deployment starts from it, and one that
+changed since is replaced from the artifact. Digests no deployment on the node references are swept after
 an hour.
 
 The host recomputes an installed tree's payload-root digest each time it
@@ -159,6 +169,9 @@ Platform guests (`local`, `sqlite`, `embedder`, `media_download`,
 development trees under `plugins/<fs-id>`.
 `embedder` ships without its model: each node downloads the chosen one
 on first start (see [Model downloads](configuration.md#model-downloads)).
+The optional `transcriber` plugin gets its speech model the same way
+once it is installed, and needs its memory raised before the model fits
+(see [Speech model packs](../internals/speech-model-packs.md#memory)).
 Those are staged on one machine, not installed into the library. Their
 provenance is `platform_bundled`, `verified_staged` or
 `local_development`, while an installed version is `installed`.
@@ -271,13 +284,17 @@ The daemon offers the same operations to an operator session:
 - A line under the name says what the plugin is for, from the
   [`description`](../plugins/manifest.md#description) of the package
   installed on this node.
-- The Deployed switch writes this node's deployment (after consent, when
-  needed).
+- The switch beside a plugin writes this node's deployment (after consent,
+  when needed).
+- The shield beside it opens its consent again, to read or change.
 - For a plugin with an active installed version, the consent dialog shows
   and changes that version's grant, as `plugins approve` does. It applies on
   every node, and a running guest restarts under it.
+- Its page, `/settings/plugins/<id>`, has its settings, where it runs, its
+  permission and its version. An instance that is not the default has its
+  instance id in the address.
 - Secret fields are write-only.
-- Save writes the document with compare-and-swap.
+- Each setting is saved on its own, with compare-and-swap.
 
 `PATCH /api/settings` no longer edits plugin keys (see
 [Configuration](configuration.md) for the keys it takes).
@@ -431,6 +448,36 @@ another.
 Accounts are keyed by plugin key, not instance. Every instance of a
 plugin, on every host, serves the same connected accounts.
 
+## Plugins that act for patrons
+
+Some plugins serve people outside the library, such as a chat bot that adds
+to a wishlist. When you [approve](#consent-rides-on-the-version) such a
+plugin, look for scopes that say **for any patron**: the plugin decides which
+patron a request is for, and Bookclerk makes the change as that patron.
+
+- The plugin can do no more than the patron could, and nothing while the
+  patron is disabled.
+- A plugin can ask Bookclerk to link an account elsewhere to a patron. It
+  hands the person an address that works once, for 15 minutes. They sign in,
+  see which plugin and which account ask, and choose **Link account**.
+- The address starts with the library's public address, so a library without
+  one can't make it (see [Public address](ingress.md)).
+
+A patron finds both under **Settings → Devices and apps → Connected services**: the
+linked accounts, each with **Remove**, and what plugins changed for them in
+the last 90 days. The section is hidden when there is neither. An
+Administrator can't link accounts for someone else, also not while acting as
+them.
+
+Such a plugin may also look up your books, read what Discover recommends to
+a patron, or **ask for downloads**. A download it asks for is one you could
+start yourself: a book an account here already holds, at that account's
+pace. It is recorded with the plugin's name in the audit log, and a patron
+who may not ask for books can't do it through a plugin.
+
+To stop a plugin from acting for anyone, turn off its **for any patron**
+scopes in **Settings → Plugins**; links stay, but do nothing.
+
 ## Placement
 
 By default an operator deploys an instance node by node with
@@ -506,7 +553,8 @@ A node is **live** while its last heartbeat is younger than three
 intervals (90 s). A node where only the CLI ran has no heartbeat and is
 never live.
 
-**Draining** a node (`nodes set --drain`, or the Drain button) stops the
+**Draining** a node (`nodes set --drain`, or **Take no new work** in
+**Settings → Branches**) stops the
 scheduler placing anything there and moves its scheduled replicas
 elsewhere. Deployments made by hand keep running.
 
@@ -516,6 +564,13 @@ A node's **headroom** is its budget minus what is committed:
   use, so work outside Bookclerk on a shared desktop counts.
 - For memory, headroom is the budget minus the reservations, and never
   more than the memory the machine has free.
+
+On a small machine the reservations can pass the budget, because they are
+the plugins' upper limits and not what they use. The **Status** page and
+**Settings → Branches** then say so. Nothing is refused: plugins that share
+too little CPU are slower when busy together, and the system can stop one
+when they need more memory than there is. To lower the limits, set
+`[plugins.jail]`.
 
 ### Candidates
 
@@ -612,7 +667,7 @@ over, a paused scheduler cannot replay its old plan.
 
 - `plugins deploy|undeploy` and the deployment API refuse a placed
   instance (409).
-- The Settings Deployed switch is read-only for it.
+- Its switch in Settings is read-only.
 - Enrollment records a new node `unplaced` for it, rather than `present`.
 
 `plugins deploy --manual` (or deleting the placement) hands the
@@ -636,11 +691,13 @@ In the web app:
 - `GET /api/config/plugin-instances` and the Settings plugin groups carry
   each instance's `placement` (requested and placed replicas,
   constraints, detail).
-- **Settings → Plugins** shows "Placed n/m" on the row. Expanded, it has
-  replica and label fields, and **Manage by hand**.
-- **Settings → Branches** shows each node's heartbeat, reservations and
-  measured use against its budget, and availability. It has fields for
-  the budgets and labels, and a Drain switch.
+- **Settings → Plugins** says "On 1 of 2 branches" on the row. Under **Where
+  it runs**, the plugin's page has **Chosen by** (you, on each branch, or
+  Bookclerk), and the number of branches and their label.
+- **Settings → Branches** shows each node's reservations and measured use
+  against its budget, with its heartbeat and availability under **About
+  this branch**. It has fields for the budgets and labels, and **Take no
+  new work** to drain it.
 
 ### Node-local instances
 
@@ -748,6 +805,9 @@ receipt can't redirect `--purge-state` onto another PluginKey.
 [plugins]
 isolation = "required"  # required | best-effort | off
 # jail_bin = "/usr/local/bin/bookclerk-jail"
+
+[plugins.jail]
+# session_cgroups = "auto"  # auto | off (Linux)
 ```
 
 These environment variables override the file:
@@ -756,6 +816,7 @@ These environment variables override the file:
 | --- | --- |
 | `BOOKCLERK_PLUGIN_ISOLATION` | The isolation mode |
 | `BOOKCLERK_PLUGIN_JAIL` | The path to `bookclerk-jail` |
+| `BOOKCLERK_PLUGIN_JAIL_SESSION_CGROUPS` | Whether plugin sessions get cgroups |
 | `BOOKCLERK_PLUGIN_WORKERD` | The path to `bookclerk-workerd` |
 | `BOOKCLERK_WORKERD_BIN` | The path to the pinned `workerd` |
 
@@ -782,9 +843,34 @@ jail is handled. Confirm what is in effect with
 
 | Platform | Backend | File system | Syscalls | Network | Memory, CPU, PIDs |
 | --- | --- | --- | --- | --- | --- |
-| Linux | Landlock and seccomp-bpf | Allowlist, ABI-probed | Deny list | Per policy | cgroup v2 best-effort (`memory.max`, `cpu.max`, `pids.max`) when the spec sets limits |
+| Linux | Landlock and seccomp-bpf | Allowlist | Deny list | Allow-list of socket families, per policy | cgroup v2 best-effort (`memory.max`, `cpu.max`, `pids.max`) when the spec sets limits |
 | macOS | Seatbelt (`sandbox_init`) | Deny-default SBPL profile | Not applicable | Per policy | Not supported (file system and network only; no fake enforcement) |
 | Windows | AppContainer | ACL allowlist at spawn | Not applicable | Capability SIDs | Job Object (spec fields override label heuristics) |
+
+### Kernel version on Linux
+
+Plugins need Linux 5.13 or later. Use 6.12 or later where you can (Debian
+13 ships it): older kernels can't stop a plugin from sending signals to
+other programs that run as Bookclerk's user. Whatever the kernel, give
+Bookclerk a user of its own.
+
+`bookclerk plugins doctor` shows the backend and what your kernel can't
+refuse on its `jail=` line. The full list is in
+[What each kernel enforces](../internals/guest-jail.md#what-each-kernel-enforces).
+
+### Session cgroups on Linux
+
+Bookclerk puts each plugin session in a cgroup of its own, which holds it
+to its memory, CPU and thread limits and lets the host end every process
+the session started. Many containers and desktop sessions don't allow
+that. Bookclerk then logs `session cgroup unavailable` once each time it
+starts and runs the plugin without those limits; the file, system call and
+network limits stay.
+
+To clear the warning, delegate a cgroup to Bookclerk. If you can't, and
+something else already limits Bookclerk (such as a memory limit on its
+container), set `session_cgroups = "off"`: Bookclerk stops trying and
+stops warning.
 
 ## Installing the launcher
 

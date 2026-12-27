@@ -95,6 +95,11 @@ escape hatch that Microsoft documents as **dev-only** — and measured for
 Bookclerk’s unpackaged `CreateAppContainerProfile` guests, even an active
 `-a/-is` session did not restore host→guest connect.
 
+Loopback between processes of **one** container needs no capability. The
+gateway and an isolate's front door (`NetPolicy::LocalIpc`) use it for the
+workerd bridge and get none. `privateNetworkClientServer` would also open the
+private network to them, so only `NetPolicy::Full` maps to it.
+
 There is no AppContainer capability SID for “talk to localhost.” Product code
 must **not** call CheckNetIsolation or ship a LoopbackExempt dependency.
 

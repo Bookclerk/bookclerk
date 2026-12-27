@@ -1,11 +1,11 @@
 //! Per-fetch download options: the host's wire fetch knobs plus the
 //! instance's `bitrate` setting.
 
-use std::path::PathBuf;
-
 use audible_rs::downloader::Quality;
 use bookclerk_plugin_sdk::FetchOptions;
 use serde_json::Value;
+
+use crate::cdm::OwnDevice;
 
 /// Audible license bitrate tier, the instance's `bitrate` setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -64,10 +64,11 @@ pub struct DownloadOptions {
     pub widevine: bool,
     /// Prefer xHE-AAC on the Widevine path when offered.
     pub xhe_aac: bool,
-    /// Bring-your-own Widevine `.wvd` the host granted to the guest.
-    pub widevine_cdm: Option<PathBuf>,
-    /// Remote L3 CDM provider URL (`None` = classic Libation AudibleCdm;
-    /// empty or `off` = disabled).
+    /// The operator's own Widevine device file, from the plugin's settings.
+    pub own_device: Option<OwnDevice>,
+    /// The service that may hand out a Widevine device file: `default`
+    /// (AudibleCdm) or a URL; `None` = the account's owner has not allowed
+    /// it; `off` = the operator turned it off.
     pub widevine_cdm_provider: Option<String>,
     /// Cover image size to request (`500`, `1215` or `native`).
     pub cover_size: String,
@@ -82,6 +83,8 @@ pub struct DownloadOptions {
     pub save_metadata_json: bool,
     /// Hand back the account's clips and bookmarks as an `annotations` file.
     pub download_clips_bookmarks: bool,
+    /// Hand back the title's PDF as a `companionPdf` file when it has one.
+    pub download_pdf: bool,
 }
 
 impl Default for DownloadOptions {
@@ -90,7 +93,7 @@ impl Default for DownloadOptions {
             quality: Bitrate::default(),
             widevine: false,
             xhe_aac: false,
-            widevine_cdm: None,
+            own_device: None,
             widevine_cdm_provider: None,
             cover_size: String::from("500"),
             chapter_layout: String::from("tree"),
@@ -98,6 +101,7 @@ impl Default for DownloadOptions {
             download_speed_limit_kbps: 0,
             save_metadata_json: false,
             download_clips_bookmarks: false,
+            download_pdf: false,
         }
     }
 }
@@ -106,7 +110,8 @@ impl DownloadOptions {
     /// Builds the options for one fetch from the host's wire knobs.
     ///
     /// Empty `cover_size` and `chapter_layout` keep the defaults (`500` and
-    /// `tree`).
+    /// `tree`). `own_device` stays unset: it comes from the plugin's sealed
+    /// settings, not with the call.
     ///
     /// # Arguments
     ///
@@ -119,7 +124,7 @@ impl DownloadOptions {
             quality: Bitrate::from_source_config(source_config),
             widevine: fetch.widevine,
             xhe_aac: fetch.xhe_aac,
-            widevine_cdm: fetch.widevine_cdm_path.as_deref().map(PathBuf::from),
+            own_device: None,
             widevine_cdm_provider: fetch.widevine_cdm_provider.clone(),
             cover_size: non_empty_or(&fetch.cover_size, defaults.cover_size),
             chapter_layout: non_empty_or(&fetch.chapter_layout, defaults.chapter_layout),
@@ -127,6 +132,7 @@ impl DownloadOptions {
             download_speed_limit_kbps: fetch.download_speed_limit_kbps,
             save_metadata_json: fetch.save_metadata_json,
             download_clips_bookmarks: fetch.download_clips_bookmarks,
+            download_pdf: fetch.download_pdf,
         }
     }
 }
@@ -167,7 +173,6 @@ mod tests {
         let fetch = FetchOptions {
             widevine: true,
             xhe_aac: true,
-            widevine_cdm_path: Some("/grant/device.wvd".into()),
             widevine_cdm_provider: Some("off".into()),
             cover_size: "1215".into(),
             chapter_layout: String::new(),
@@ -175,6 +180,7 @@ mod tests {
             download_speed_limit_kbps: 512,
             save_metadata_json: true,
             download_clips_bookmarks: true,
+            download_pdf: true,
             ..FetchOptions::default()
         };
         let options = DownloadOptions::from_host(&fetch, &json!({"bitrate": "normal"}));
@@ -184,7 +190,7 @@ mod tests {
                 quality: Bitrate::Normal,
                 widevine: true,
                 xhe_aac: true,
-                widevine_cdm: Some(PathBuf::from("/grant/device.wvd")),
+                own_device: None,
                 widevine_cdm_provider: Some("off".into()),
                 cover_size: "1215".into(),
                 chapter_layout: "tree".into(),
@@ -192,6 +198,7 @@ mod tests {
                 download_speed_limit_kbps: 512,
                 save_metadata_json: true,
                 download_clips_bookmarks: true,
+                download_pdf: true,
             }
         );
     }

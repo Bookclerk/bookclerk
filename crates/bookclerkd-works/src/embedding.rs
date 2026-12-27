@@ -253,6 +253,7 @@ impl ModelEmbedder {
                         })
                         .collect(),
                 },
+                speech_to_text: Default::default(),
             },
         };
         let reply = self
@@ -1021,6 +1022,8 @@ pub(crate) mod tests {
                     dimensions: Some(3),
                     max_tokens: Some(512),
                     languages: vec!["en".into(), "de".into()],
+                    max_audio_ms: None,
+                    word_times: false,
                 }],
             })
         }
@@ -1059,6 +1062,7 @@ pub(crate) mod tests {
                         revision,
                         fallbacks: Vec::new(),
                     },
+                    speech_to_text: Default::default(),
                 },
                 model: None,
             })

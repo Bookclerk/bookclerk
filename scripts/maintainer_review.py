@@ -74,6 +74,7 @@ from cla_check import (
     _object,
     _sha,
     _string,
+    is_exempt,
     parse_account,
     parse_pull_request,
     parse_pull_refs,
@@ -88,9 +89,8 @@ CHECK_NAME = "Maintainer review"
 ERROR_DESCRIPTION = "The maintainer review check could not decide; see the run."
 
 #: Bot accounts whose pull requests need no approval: Dependabot and the
-#: automation App, which open dependency bumps that CI then verifies. Only
-#: API accounts of type ``Bot`` match, and ``[bot]`` logins cannot be
-#: registered by people.
+#: automation App, which open dependency bumps that CI then verifies. The
+#: account id is checked too (see ``cla_check.BOT_ALLOWLIST``).
 TRUSTED_BOTS = frozenset({"dependabot[bot]", "bookclerk[bot]"})
 
 #: The collaborator permissions (the API's legacy ``permission`` field, where
@@ -437,7 +437,7 @@ def is_sensitive(file: ChangedFile) -> bool:
 
 def is_trusted_bot(account: Account) -> bool:
     """Tells whether ``account`` is one of ``TRUSTED_BOTS``."""
-    return account.type is AccountType.BOT and account.login in TRUSTED_BOTS
+    return account.login in TRUSTED_BOTS and is_exempt(account)
 
 
 def evaluate(

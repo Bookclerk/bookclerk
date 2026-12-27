@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "report_id": "7c1e4a90-2b6f-4d0e-9a51-3f8e2d61b0d3",
+  "received_at_unix_ms": 1763000100000,
+  "payload": {
+    "trigger": "error_burst",
+    "version": "0.9.0",
+    "os": "linux",
+    "events": [
+      {
+        "ts_unix_ms": 1763000000000,
+        "level": "ERROR",
+        "target": "bookclerkd::startup",
+        "message": "port in use",
+        "fields": []
+      },
+      {
+        "ts_unix_ms": 1763000000000,
+        "level": "WARN",
+        "target": "bookclerk_plugin_host::jail",
+        "message": "no delegated cgroup; memory limits are off",
+        "fields": []
+      },
+      {
+        "ts_unix_ms": 1763000090000,
+        "level": "ERROR",
+        "target": "bookclerkd::api",
+        "message": "request 0 timed out",
+        "fields": [
+          [
+            "route",
+            "/api/covers/{token}"
+          ]
+        ]
+      },
+      {
+        "ts_unix_ms": 1763000090001,
+        "level": "ERROR",
+        "target": "bookclerkd::api",
+        "message": "request 1 timed out",
+        "fields": [
+          [
+            "route",
+            "/api/covers/{token}"
+          ]
+        ]
+      },
+      {
+        "ts_unix_ms": 1763000090002,
+        "level": "ERROR",
+        "target": "bookclerkd::api",
+        "message": "request 2 timed out",
+        "fields": [
+          [
+            "route",
+            "/api/covers/{token}"
+          ]
+        ]
+      }
+    ]
+  }
+}

@@ -49,7 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             Role::Document
         };
-        ids.push(encoder.frame(encoder.body_ids(&text.text, role)?));
+        ids.push(encoder.frame(encoder.body_ids(&text.text, role)));
     }
     println!("{}", serde_json::json!({ "ids": ids }));
     Ok(())

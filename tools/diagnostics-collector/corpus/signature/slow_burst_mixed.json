@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "report_id": "7c1e4a90-2b6f-4d0e-9a51-3f8e2d61b0d1",
+  "received_at_unix_ms": 1763000100000,
+  "payload": {
+    "trigger": "slow_burst",
+    "version": "0.9.0",
+    "os": "linux",
+    "events": [
+      {
+        "ts_unix_ms": 1763000000000,
+        "level": "WARN",
+        "target": "bookclerk_plugin_host::jail",
+        "message": "no delegated cgroup; memory limits are off",
+        "fields": []
+      },
+      {
+        "ts_unix_ms": 1763000000001,
+        "level": "ERROR",
+        "target": "bookclerk_library::scan",
+        "message": "scan 7 failed",
+        "fields": []
+      },
+      {
+        "ts_unix_ms": 1763000090000,
+        "level": "WARN",
+        "target": "bookclerk::slow",
+        "message": "slow response",
+        "fields": [
+          [
+            "route",
+            "/api/authors"
+          ],
+          [
+            "latency_ms",
+            "900"
+          ]
+        ]
+      },
+      {
+        "ts_unix_ms": 1763000090001,
+        "level": "WARN",
+        "target": "bookclerk::slow",
+        "message": "slow response",
+        "fields": [
+          [
+            "route",
+            "/api/covers/{token}"
+          ],
+          [
+            "latency_ms",
+            "4100"
+          ]
+        ]
+      },
+      {
+        "ts_unix_ms": 1763000090002,
+        "level": "WARN",
+        "target": "bookclerk::slow",
+        "message": "slow response",
+        "fields": [
+          [
+            "route",
+            "/api/covers/{token}"
+          ],
+          [
+            "latency_ms",
+            "2300"
+          ]
+        ]
+      }
+    ]
+  }
+}

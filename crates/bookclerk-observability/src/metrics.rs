@@ -4,13 +4,16 @@
 //! spans that end a unit of work, so no code outside this crate changes to
 //! feed them. Two manual readers, one cumulative and one delta, are
 //! collected every `metrics.interval` for the destinations that chose each
-//! temporality. Dimensions never hold titles, paths, account ids or user
-//! ids, so cardinality stays bounded and nothing personal sits in a label.
+//! temporality. A second provider with exponential histograms records
+//! beside the first from the moment a destination asks for them, since the
+//! SDK picks the buckets per provider. Dimensions never hold titles, paths,
+//! account ids or user ids, so cardinality stays bounded and nothing
+//! personal sits in a label.
 
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
-use bookclerk_plugin_manifest::TemporalityKind;
+use bookclerk_plugin_manifest::{HistogramKind, TemporalityKind};
 use opentelemetry::metrics::{Counter, Histogram, MeterProvider as _};
 use opentelemetry::KeyValue;
 use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
@@ -18,10 +21,12 @@ use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::metrics::data::ResourceMetrics;
 use opentelemetry_sdk::metrics::reader::MetricReader;
 use opentelemetry_sdk::metrics::{
-    InstrumentKind, ManualReader, Pipeline, SdkMeterProvider, Temporality,
+    Aggregation, Instrument, InstrumentKind, ManualReader, Pipeline, SdkMeterProvider, Stream,
+    Temporality,
 };
 use opentelemetry_sdk::trace::SpanData;
 
+use crate::exponential::{MAX_BUCKETS, MAX_SCALE};
 use crate::record::{attribute, status_code, InvocationKind, Outcome, PLUGIN_ATTRIBUTE};
 
 /// Instrumentation scope of the built-in metrics.
@@ -71,9 +76,20 @@ impl MetricReader for SharedReader {
     }
 }
 
-/// The built-in instruments and their readers.
+/// The built-in metrics, with explicit histogram buckets and, once a
+/// destination asks, with exponential ones too.
 #[derive(Debug)]
 pub struct BuiltInMetrics {
+    /// The instruments whose histograms have explicit bounds.
+    explicit: Instruments,
+    /// The instruments whose histograms are exponential, from the first
+    /// [`Self::keep_exponential`] on.
+    exponential: OnceLock<Instruments>,
+}
+
+/// The built-in instruments of one provider and their readers.
+#[derive(Debug)]
+struct Instruments {
     /// Keeps the instruments alive.
     _provider: SdkMeterProvider,
     /// Reader for destinations that want cumulative sums.
@@ -102,10 +118,10 @@ impl Default for BuiltInMetrics {
     }
 }
 
-impl BuiltInMetrics {
-    /// Creates the provider, its two readers and the instruments.
-    #[must_use]
-    pub fn new() -> Self {
+impl Instruments {
+    /// Creates the provider, its two readers and the instruments, whose
+    /// histograms keep the buckets `histograms` names.
+    fn new(histograms: HistogramKind) -> Self {
         let cumulative = Arc::new(
             ManualReader::builder()
                 .with_temporality(Temporality::Cumulative)
@@ -116,10 +132,13 @@ impl BuiltInMetrics {
                 .with_temporality(Temporality::Delta)
                 .build(),
         );
-        let provider = SdkMeterProvider::builder()
+        let builder = SdkMeterProvider::builder()
             .with_reader(SharedReader(cumulative.clone()))
-            .with_reader(SharedReader(delta.clone()))
-            .build();
+            .with_reader(SharedReader(delta.clone()));
+        let provider = match histograms {
+            HistogramKind::Explicit => builder.build(),
+            HistogramKind::Exponential => builder.with_view(exponential_view).build(),
+        };
         let meter = provider.meter(METRICS_SCOPE);
         let histogram = |name: &'static str, description: &'static str, bounds: &[f64]| {
             meter
@@ -161,10 +180,88 @@ impl BuiltInMetrics {
             delta,
         }
     }
+}
+
+/// The SDK view that gives every histogram exponential buckets.
+fn exponential_view(instrument: &Instrument) -> Option<Stream> {
+    if instrument.kind() != InstrumentKind::Histogram {
+        return None;
+    }
+    Stream::builder()
+        .with_aggregation(Aggregation::Base2ExponentialHistogram {
+            max_size: u32::from(MAX_BUCKETS),
+            max_scale: i8::try_from(MAX_SCALE).ok()?,
+            record_min_max: true,
+        })
+        .build()
+        .ok()
+}
+
+impl BuiltInMetrics {
+    /// Creates the instruments with explicit histogram buckets.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            explicit: Instruments::new(HistogramKind::Explicit),
+            exponential: OnceLock::new(),
+        }
+    }
+
+    /// Starts recording exponential histograms as well, for the rest of
+    /// the process. Their counts start here, as do those of the counters
+    /// sent with them.
+    pub fn keep_exponential(&self) {
+        let _ = self
+            .exponential
+            .get_or_init(|| Instruments::new(HistogramKind::Exponential));
+    }
+
+    /// The instruments that record now.
+    fn instruments(&self) -> impl Iterator<Item = &Instruments> {
+        std::iter::once(&self.explicit).chain(self.exponential.get())
+    }
 
     /// Records a finished span, when it ends a unit of work or a store
     /// download.
     pub fn record_span(&self, span: &SpanData) {
+        for instruments in self.instruments() {
+            instruments.record_span(span);
+        }
+    }
+
+    /// Counts records a destination lost.
+    pub fn record_dropped(&self, destination: &str, signal: &'static str, records: u64) {
+        for instruments in self.instruments() {
+            instruments.record_dropped(destination, signal, records);
+        }
+    }
+
+    /// Collects one interval in `temporality`, its histograms with the
+    /// buckets `histograms` names.
+    ///
+    /// # Returns
+    ///
+    /// The request, or `None` when nothing was recorded, the reader failed,
+    /// or exponential buckets are asked for before
+    /// [`Self::keep_exponential`].
+    #[must_use]
+    pub fn collect(
+        &self,
+        temporality: TemporalityKind,
+        histograms: HistogramKind,
+    ) -> Option<ExportMetricsServiceRequest> {
+        match histograms {
+            HistogramKind::Explicit => Some(&self.explicit),
+            HistogramKind::Exponential => self.exponential.get(),
+        }?
+        .collect(temporality)
+    }
+}
+
+impl Instruments {
+    /// Records a finished span, when it ends a unit of work or a store
+    /// download.
+    fn record_span(&self, span: &SpanData) {
         if span.name == DOWNLOAD_SPAN {
             self.record_download(span);
             return;
@@ -244,7 +341,7 @@ impl BuiltInMetrics {
     }
 
     /// Counts records a destination lost.
-    pub fn record_dropped(&self, destination: &str, signal: &'static str, records: u64) {
+    fn record_dropped(&self, destination: &str, signal: &'static str, records: u64) {
         if records > 0 {
             self.dropped.add(
                 records,
@@ -258,8 +355,7 @@ impl BuiltInMetrics {
 
     /// Collects one interval in `temporality`, or `None` when nothing was
     /// recorded or the reader failed.
-    #[must_use]
-    pub fn collect(&self, temporality: TemporalityKind) -> Option<ExportMetricsServiceRequest> {
+    fn collect(&self, temporality: TemporalityKind) -> Option<ExportMetricsServiceRequest> {
         let reader = match temporality {
             TemporalityKind::Cumulative => &self.cumulative,
             TemporalityKind::Delta => &self.delta,
@@ -347,7 +443,9 @@ pub(crate) mod tests {
             ],
         ));
         metrics.record_span(&finished("db.batch", vec![]));
-        let request = metrics.collect(TemporalityKind::Cumulative).unwrap();
+        let request = metrics
+            .collect(TemporalityKind::Cumulative, HistogramKind::Explicit)
+            .unwrap();
         let names: Vec<_> = request.resource_metrics[0].scope_metrics[0]
             .metrics
             .iter()
@@ -365,10 +463,18 @@ pub(crate) mod tests {
     fn delta_collections_reset_and_cumulative_ones_do_not() {
         let metrics = BuiltInMetrics::new();
         metrics.record_dropped("grafana", "logs", 4);
-        assert!(metrics.collect(TemporalityKind::Delta).is_some());
-        assert!(metrics.collect(TemporalityKind::Delta).is_none());
-        assert!(metrics.collect(TemporalityKind::Cumulative).is_some());
-        assert!(metrics.collect(TemporalityKind::Cumulative).is_some());
+        assert!(metrics
+            .collect(TemporalityKind::Delta, HistogramKind::Explicit)
+            .is_some());
+        assert!(metrics
+            .collect(TemporalityKind::Delta, HistogramKind::Explicit)
+            .is_none());
+        assert!(metrics
+            .collect(TemporalityKind::Cumulative, HistogramKind::Explicit)
+            .is_some());
+        assert!(metrics
+            .collect(TemporalityKind::Cumulative, HistogramKind::Explicit)
+            .is_some());
     }
 
     #[test]
@@ -388,7 +494,9 @@ pub(crate) mod tests {
         metrics.record_span(&finished("event.deliver", vec![]));
         metrics.record_span(&finished("http.request", vec![]));
         metrics.record_dropped("grafana", "logs", 0);
-        let request = metrics.collect(TemporalityKind::Delta).unwrap();
+        let request = metrics
+            .collect(TemporalityKind::Delta, HistogramKind::Explicit)
+            .unwrap();
         let json = serde_json::to_string(&request).unwrap();
         for needle in [
             "libro",
@@ -427,7 +535,9 @@ pub(crate) mod tests {
         metrics.record_span(&download(1_i64.into(), "exception"));
         metrics.record_span(&download(1_i64.into(), "canceled"));
         metrics.record_span(&finished("store.download", vec![]));
-        let request = metrics.collect(TemporalityKind::Delta).unwrap();
+        let request = metrics
+            .collect(TemporalityKind::Delta, HistogramKind::Explicit)
+            .unwrap();
         let found: Vec<_> = request.resource_metrics[0].scope_metrics[0]
             .metrics
             .iter()
@@ -455,6 +565,48 @@ pub(crate) mod tests {
                 ("bookclerk.download.size", "By", 2, Some(500.0)),
             ]
         );
+    }
+
+    #[test]
+    fn exponential_histograms_are_kept_once_asked_for() {
+        use opentelemetry_proto::tonic::metrics::v1::metric::Data;
+        let metrics = BuiltInMetrics::new();
+        let job = || finished("job", vec![KeyValue::new("job_kind", "library.scan")]);
+        metrics.record_span(&job());
+        let exponential = |temporality| metrics.collect(temporality, HistogramKind::Exponential);
+        assert!(exponential(TemporalityKind::Delta).is_none());
+        metrics.keep_exponential();
+        metrics.record_span(&job());
+        metrics.record_span(&job());
+        metrics.keep_exponential();
+        metrics.record_dropped("azure", "metrics", 2);
+        for temporality in [TemporalityKind::Delta, TemporalityKind::Cumulative] {
+            let request = exponential(temporality).unwrap();
+            let duration = request.resource_metrics[0].scope_metrics[0]
+                .metrics
+                .iter()
+                .find(|metric| metric.name == "bookclerk.job.duration")
+                .unwrap();
+            let Some(Data::ExponentialHistogram(histogram)) = &duration.data else {
+                panic!("{duration:?}");
+            };
+            let point = &histogram.data_points[0];
+            assert_eq!((point.count, point.sum), (2, Some(0.5)));
+            assert_eq!((point.min, point.max), (Some(0.25), Some(0.25)));
+            // One value repeated keeps the finest scale and one bucket.
+            assert_eq!(point.scale, i32::from(MAX_SCALE));
+            assert_eq!(point.positive.as_ref().unwrap().bucket_counts, [2]);
+            let json = serde_json::to_string(&request).unwrap();
+            assert!(json.contains("bookclerk.observability.dropped"));
+            assert!(!json.contains("explicitBounds"), "{json}");
+        }
+        // The explicit histograms still hold every record.
+        let request = metrics
+            .collect(TemporalityKind::Delta, HistogramKind::Explicit)
+            .unwrap();
+        let json = serde_json::to_string(&request).unwrap();
+        assert!(json.contains("explicitBounds"));
+        assert!(!json.contains("exponentialHistogram"));
     }
 
     #[test]

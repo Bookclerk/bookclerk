@@ -5,7 +5,7 @@
  *
  * @module
  */
-import { SKIP_MS } from "@/lib/player";
+import { playerSettings } from "@/lib/playerSettings";
 
 /** The actions the binding answers. */
 export const MEDIA_ACTIONS = [
@@ -127,13 +127,15 @@ export function bindMediaSession(
     play: () => player.resume(),
     pause: () => player.pause(),
     stop: () => void player.stop(),
-    seekbackward: (details) => player.skip(-(details.seekOffset ?? SKIP_MS / 1000) * 1000),
-    seekforward: (details) => player.skip((details.seekOffset ?? SKIP_MS / 1000) * 1000),
+    seekbackward: (details) =>
+      player.skip(-(details.seekOffset ?? playerSettings().skipSeconds) * 1000),
+    seekforward: (details) =>
+      player.skip((details.seekOffset ?? playerSettings().skipSeconds) * 1000),
     seekto: (details) => {
       if (typeof details.seekTime === "number") player.seek(details.seekTime * 1000);
     },
-    previoustrack: () => player.skip(-SKIP_MS),
-    nexttrack: () => player.skip(SKIP_MS),
+    previoustrack: () => player.skip(-playerSettings().skipSeconds * 1000),
+    nexttrack: () => player.skip(playerSettings().skipSeconds * 1000),
   };
   for (const action of MEDIA_ACTIONS) {
     try {

@@ -185,15 +185,7 @@ pub fn effective_cpu_cores(value: Option<f64>) -> f64 {
 }
 
 /// Host binding names operators may grant (widen or narrow).
-pub const KNOWN_HOST_BINDINGS: &[&str] = &[
-    "config",
-    "secrets",
-    "plugin_kv",
-    "work_fs",
-    "oauth",
-    "sockets",
-    "webhooks",
-];
+pub const KNOWN_HOST_BINDINGS: &[&str] = &["config", "secrets", "work_fs", "oauth", "sockets"];
 
 /// Grant-entry prefix for named plugin database bindings (`database:<NAME>`).
 pub const DATABASE_BINDING_PREFIX: &str = "database:";
@@ -210,6 +202,19 @@ pub const QUEUE_CONSUMER_BINDING_PREFIX: &str = "queue_consumer:";
 /// (`cron:<normalized cron>`): the host may fire that schedule's
 /// `scheduled(controller)` trigger.
 pub const CRON_BINDING_PREFIX: &str = "cron:";
+
+/// Grant `bindings` entry prefix for one `[[kv_namespaces]]` row
+/// (`kv:<BINDING>`): the plugin may keep keys in that namespace.
+pub const KV_BINDING_PREFIX: &str = "kv:";
+
+/// Grant `bindings` entry prefix for one `[[webhooks]]` row
+/// (`webhook:<name>`): the public route takes requests for that address, and
+/// the plugin may read them.
+pub const WEBHOOK_BINDING_PREFIX: &str = "webhook:";
+
+/// Grant `bindings` entry prefix for one `[[notifications.types]]` row
+/// (`notify:<type>`): the plugin may raise notifications of that type.
+pub const NOTIFY_TYPE_BINDING_PREFIX: &str = "notify:";
 
 /// Grant `bindings` entry prefix for one `[[webhooks]]` row with
 /// `respond = true` (`webhook_respond:<name>`): the plugin may answer the
@@ -228,7 +233,7 @@ pub const OBSERVABILITY_BINDING_PREFIX: &str = "observability:";
 
 /// Grant `bindings` entry prefix for one `[capabilities.host_env]` name
 /// (`host_env:<NAME>`): the guest may read the host variable
-/// `BOOKCLERK_PLUGIN_<ID>_<NAME>` as `HOST_ENV.<NAME>`.
+/// `BOOKCLERK_PLUGIN_<ID>__<NAME>` as `HOST_ENV.<NAME>`.
 pub const HOST_ENV_BINDING_PREFIX: &str = "host_env:";
 
 /// Grant `bindings` entry prefix for one `[capabilities.host_files]` path
@@ -482,6 +487,50 @@ pub fn cron_grant(cron: &str) -> String {
     format!("{CRON_BINDING_PREFIX}{cron}")
 }
 
+/// Grant token for the `[[kv_namespaces]]` binding `binding`.
+#[must_use]
+pub fn kv_grant(binding: &str) -> String {
+    format!("{KV_BINDING_PREFIX}{binding}")
+}
+
+/// Grant token for receiving requests to the `[[webhooks]]` row `name`.
+#[must_use]
+pub fn webhook_grant(name: &str) -> String {
+    format!("{WEBHOOK_BINDING_PREFIX}{name}")
+}
+
+/// Grant token for raising notifications of the declared type `id`.
+#[must_use]
+pub fn notify_type_grant(id: &str) -> String {
+    format!("{NOTIFY_TYPE_BINDING_PREFIX}{id}")
+}
+
+/// Names of the `[[webhooks]]` rows `grant` approves.
+pub(crate) fn granted_webhook_names(grant: &PluginGrant) -> BTreeSet<String> {
+    grant
+        .bindings
+        .iter()
+        .filter_map(|binding| binding.strip_prefix(WEBHOOK_BINDING_PREFIX))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The `[[webhooks]]` rows of `manifest` that `grant` approves, in manifest
+/// order. The `WEBHOOKS` binding and the public route serve these and no
+/// others.
+#[must_use]
+pub fn granted_webhooks(
+    manifest: &PluginManifest,
+    grant: &PluginGrant,
+) -> Vec<bookclerk_plugin_manifest::WebhookManifest> {
+    manifest
+        .webhooks
+        .iter()
+        .filter(|row| grant.allows_webhook(&row.name))
+        .cloned()
+        .collect()
+}
+
 /// Grant token for answering requests to the `[[webhooks]]` row `name`.
 #[must_use]
 pub fn webhook_respond_grant(name: &str) -> String {
@@ -531,13 +580,20 @@ pub fn granted_queue_consumers(grant: &PluginGrant) -> Vec<String> {
 ///
 /// # Returns
 ///
-/// A short label for error messages (`cron`, `webhook answer`, `queue producer`,
+/// A short label for error messages (`cron`, `key/value namespace`,
+/// `webhook`, `notification type`, `webhook answer`, `queue producer`,
 /// `queue consumer`, `model task`, `observability signal`, `host variable`,
 /// `host file`, `bucket`, `metrics dataset`), or `None`
 /// for any other entry.
 fn manifest_token_kind(binding: &str) -> Option<&'static str> {
     if binding.starts_with(CRON_BINDING_PREFIX) {
         Some("cron")
+    } else if binding.starts_with(KV_BINDING_PREFIX) {
+        Some("key/value namespace")
+    } else if binding.starts_with(WEBHOOK_BINDING_PREFIX) {
+        Some("webhook")
+    } else if binding.starts_with(NOTIFY_TYPE_BINDING_PREFIX) {
+        Some("notification type")
     } else if binding.starts_with(WEBHOOK_RESPOND_BINDING_PREFIX) {
         Some("webhook answer")
     } else if binding.starts_with(QUEUE_PRODUCER_BINDING_PREFIX) {
@@ -1004,6 +1060,27 @@ impl PluginGrant {
         // Exact match: cron tokens are case-sensitive, unlike host bindings.
         let token = cron_grant(cron);
         self.bindings.iter().any(|binding| *binding == token)
+    }
+
+    /// True when this grant lets the plugin receive requests to the webhook
+    /// `name`.
+    #[must_use]
+    pub fn allows_webhook(&self, name: &str) -> bool {
+        self.bindings.contains(&webhook_grant(name))
+    }
+
+    /// True when this grant lets the plugin use the `[[kv_namespaces]]`
+    /// binding `binding`.
+    #[must_use]
+    pub fn allows_kv(&self, binding: &str) -> bool {
+        self.bindings.contains(&kv_grant(binding))
+    }
+
+    /// True when this grant lets the plugin raise notifications of the
+    /// declared type `id`.
+    #[must_use]
+    pub fn allows_notify_type(&self, id: &str) -> bool {
+        self.bindings.contains(&notify_type_grant(id))
     }
 
     /// True when this grant lets the plugin answer requests to the webhook
@@ -1517,8 +1594,8 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
     if b.secrets {
         bindings.insert("secrets".into());
     }
-    if b.plugin_kv {
-        bindings.insert("plugin_kv".into());
+    for row in &manifest.kv_namespaces {
+        bindings.insert(kv_grant(row.binding_name()));
     }
     if b.work_fs {
         bindings.insert("work_fs".into());
@@ -1529,8 +1606,11 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
     if b.sockets {
         bindings.insert("sockets".into());
     }
-    if b.webhooks {
-        bindings.insert("webhooks".into());
+    for webhook in &manifest.webhooks {
+        bindings.insert(webhook_grant(&webhook.name));
+    }
+    for declared in &manifest.notifications.types {
+        bindings.insert(notify_type_grant(&declared.id));
     }
     for name in &b.databases {
         bindings.insert(format!("{DATABASE_BINDING_PREFIX}{name}"));
@@ -1905,8 +1985,8 @@ pub fn consent_summary(grant: &PluginGrant) -> Vec<String> {
         .collect();
     if !tasks.is_empty() {
         lines.push(format!(
-            "Can run the library's models on text it chooses ({}); the text goes to the model \
-             plugin that serves the task",
+            "Can run the library's models on text or audio it chooses ({}); what it sends goes \
+             to the model plugin that serves the task",
             tasks.join(", ")
         ));
     }
@@ -1946,7 +2026,7 @@ pub fn consent_summary(grant: &PluginGrant) -> Vec<String> {
             .as_deref()
             .unwrap_or("no reason given");
         lines.push(format!(
-            "Reads values you set on this computer as `BOOKCLERK_PLUGIN_{id}_<NAME>`: {} \
+            "Reads values you set on this computer as `BOOKCLERK_PLUGIN_{id}__<NAME>`: {} \
              (plugin's reason: {reason})",
             host_env.join(", ")
         ));
@@ -1974,6 +2054,29 @@ pub fn consent_summary(grant: &PluginGrant) -> Vec<String> {
              go to every observability destination that takes metrics, and a local store \
              keeps each point as written, with its index"
         ));
+    }
+    for (prefix, says) in [
+        (
+            KV_BINDING_PREFIX,
+            "Keeps its own keys and values in the library, in the namespaces bound as",
+        ),
+        (
+            WEBHOOK_BINDING_PREFIX,
+            "Receives requests that outside services send to its public webhook addresses",
+        ),
+        (
+            NOTIFY_TYPE_BINDING_PREFIX,
+            "Sends notifications to people of the library, of the types",
+        ),
+    ] {
+        let named: Vec<&str> = grant
+            .bindings
+            .iter()
+            .filter_map(|binding| binding.strip_prefix(prefix))
+            .collect();
+        if !named.is_empty() {
+            lines.push(format!("{says}: {}", named.join(", ")));
+        }
     }
     let responders = granted_webhook_responders(grant);
     if !responders.is_empty() {
@@ -2124,14 +2227,14 @@ pub fn grant_within_ceiling(existing: &PluginGrant, requested: &PluginGrant) -> 
 
 /// True when a stored grant is usable for enable/spawn of this PluginKey.
 ///
-/// Identity match is enough. Extra capabilities on a newer manifest stay
-/// pending until the operator approves them; [`effective_grant`] intersects.
+/// The grant must be for the same PluginKey and the same manifest `id`: the
+/// id names the host variables it approved, so a package that renames itself
+/// asks again. That match is enough. Extra capabilities on a newer manifest
+/// stay pending until the operator approves them; [`effective_grant`]
+/// intersects.
 #[must_use]
 pub fn grant_covers(existing: &PluginGrant, requested: &PluginGrant) -> bool {
-    if !existing.plugin_key.is_empty() || !requested.plugin_key.is_empty() {
-        return existing.plugin_key == requested.plugin_key;
-    }
-    existing.plugin_id == requested.plugin_id
+    existing.plugin_key == requested.plugin_key && existing.plugin_id == requested.plugin_id
 }
 
 /// Structural capabilities the current manifest requests that the stored grant
@@ -2681,11 +2784,12 @@ fn merge_cidrs(existing: &PluginGrant, requested: &PluginGrant) -> BTreeSet<Stri
 /// approval plus persisted operator additions/denials: the manifest can drop
 /// a destination but never add one the operator did not approve, and
 /// undeclared public redirects follow the manifest only while the stored
-/// grant allows them.
+/// grant allows them. A stored grant that names no network mode denies the
+/// network: what the manifest asks for is never an approval.
 #[must_use]
 pub fn effective_grant(existing: &PluginGrant, requested: &PluginGrant) -> PluginGrant {
     let network_mode = if existing.network_mode.is_empty() {
-        requested.network_mode.clone()
+        "deny".to_string()
     } else {
         existing.network_mode.clone()
     };
@@ -3334,13 +3438,17 @@ pub fn grant_has_binding(grant: &PluginGrant, name: &str) -> bool {
 
 /// Maps a `describe()` env binding name onto the persisted grant token.
 ///
-/// Host bindings (`CONFIG`, `[secrets]`, `[work_fs]`, `[oauth]`, `[sockets]`, KV) are
-/// authorized through [`PluginGrant::bindings`]. Producer `EVENTS` names are
+/// Host bindings (`CONFIG`, `[secrets]`, `[work_fs]`, `[oauth]`, `[sockets]`)
+/// are authorized through [`PluginGrant::bindings`]. A `[[kv_namespaces]]`
+/// binding needs no token to start: one the operator did not approve
+/// ([`PluginGrant::allows_kv`]) is left out of the guest's `env`. `WEBHOOKS` serves every
+/// `[[webhooks]]` row, so it needs one of them approved ([`require_webhooks`])
+/// rather than one token. Producer `EVENTS` names are
 /// authorized through [`PluginGrant::scopes`] instead.
 fn grant_binding_for_described(manifest: &PluginManifest, env_name: &str) -> Option<&'static str> {
     use bookclerk_plugin_manifest::{
-        CONFIG_BINDING, DEFAULT_KV_BINDING, DEFAULT_OAUTH_BINDING, DEFAULT_SECRETS_BINDING,
-        DEFAULT_SOCKETS_BINDING, DEFAULT_WORK_FS_BINDING,
+        CONFIG_BINDING, DEFAULT_OAUTH_BINDING, DEFAULT_SECRETS_BINDING, DEFAULT_SOCKETS_BINDING,
+        DEFAULT_WORK_FS_BINDING,
     };
     // Queue producer bindings are checked by `validate_described_capabilities`
     // through `queue_producers`; the env name itself needs no grant token here.
@@ -3383,17 +3491,25 @@ fn grant_binding_for_described(manifest: &PluginManifest, env_name: &str) -> Opt
     {
         return Some("sockets");
     }
-    if !manifest.webhooks.is_empty() && env_name == bookclerk_plugin_manifest::WEBHOOKS_BINDING {
-        return Some("webhooks");
-    }
-    if manifest
-        .kv_namespaces
-        .iter()
-        .any(|kv| env_name == kv.name_or(DEFAULT_KV_BINDING))
-    {
-        return Some("plugin_kv");
-    }
     None
+}
+
+/// Fails closed when a guest expects `WEBHOOKS` and the grant approves none
+/// of its `[[webhooks]]` rows. With some approved the guest starts, and the
+/// binding and the public route refuse the others by name.
+///
+/// # Errors
+///
+/// Returns an error naming the plugin to approve again.
+fn require_webhooks(manifest: &PluginManifest, grant: &PluginGrant) -> Result<()> {
+    if manifest.webhooks.is_empty() || !granted_webhooks(manifest, grant).is_empty() {
+        return Ok(());
+    }
+    Err(PluginError::message(format!(
+        "plugin `{}` grant approves none of its webhooks; re-approve with \
+         `bookclerk plugins approve {}`",
+        grant.plugin_id, grant.plugin_id
+    )))
 }
 
 /// Fail closed when a delivery site needs a binding the covering grant lacks.
@@ -3649,37 +3765,6 @@ fn overlay_unique_occupant(
     )
 }
 
-/// TCP host/port a Postgres URL would dial (`None` for Unix-socket URLs).
-///
-/// Query `host` / `hostaddr` / `port` override the URL authority. A `host`
-/// that starts with `/` is a libpq directory for `.s.PGSQL.{port}`. Copied
-/// into the host so production does not link the postgres adapter crate.
-#[must_use]
-pub(crate) fn postgres_tcp_target(url: &str) -> Option<(String, u16)> {
-    let parsed = url::Url::parse(url).ok()?;
-    let mut host = parsed
-        .host_str()
-        .filter(|h| !h.is_empty())
-        .map(str::to_string);
-    let mut port = parsed.port().unwrap_or(5432);
-    let mut unix_socket = parsed
-        .host_str()
-        .is_some_and(|h| h.starts_with('/') || h.starts_with("%2F") || h.starts_with("%2f"));
-    for (key, value) in parsed.query_pairs() {
-        match &*key {
-            "host" if value.starts_with('/') => unix_socket = true,
-            "host" => host = Some(value.into_owned()),
-            "hostaddr" => host = Some(value.into_owned()),
-            "port" => port = value.parse().ok()?,
-            _ => {}
-        }
-    }
-    if unix_socket {
-        return None;
-    }
-    Some((host?, port))
-}
-
 /// Overlay TCP for the active Postgres URL (host-owned, not persisted).
 fn overlay_postgres_url(
     grant: &mut PluginGrant,
@@ -3693,7 +3778,7 @@ fn overlay_postgres_url(
     let Ok(url) = resolve_postgres_url(config) else {
         return;
     };
-    let Some((host, port)) = postgres_tcp_target(&url) else {
+    let Some((host, port)) = bookclerk_db_exec::pg_transport::tcp_target(&url) else {
         return;
     };
     overlay_tcp_host(grant, &host, port);
@@ -3724,11 +3809,17 @@ fn overlay_database_slot_matches(
     overlay_unique_occupant(plugin, kind_id.unwrap_or(spec), discovered)
 }
 
-/// Grants TCP for `host:port` plus loopback/private CIDRs when `host` is not public.
+/// Grants TCP for `host:port`, plus the loopback or private address `host`
+/// is or, for this name only, resolves to.
 fn overlay_tcp_host(grant: &mut PluginGrant, host: &str, port: u16) {
     add_tcp_grant(grant, host, port);
     for cidr in implied_cidrs_for_host(host) {
         grant.address_cidrs.insert(cidr);
+    }
+    // A container or LAN server is usually named, and its name resolves to a
+    // private address. The operator wrote the name, so it alone may.
+    if let Some(name) = bookclerk_plugin_manifest::normalize_local_name(host) {
+        grant.setting_network.local_names.insert(name);
     }
 }
 
@@ -3756,7 +3847,12 @@ fn implied_cidrs_for_host(host: &str) -> Vec<String> {
     if is_restricted_hostname(host) {
         return vec!["127.0.0.1/32".into(), "::1/128".into()];
     }
-    let Ok(ip) = host.parse::<IpAddr>() else {
+    // A URL writes an IPv6 address in brackets.
+    let literal = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    let Ok(ip) = literal.parse::<IpAddr>() else {
         return Vec::new();
     };
     if is_public_internet(ip) {
@@ -3962,6 +4058,9 @@ pub fn validate_described_capabilities(
         }
         if let Some(grant_name) = grant_binding_for_described(manifest, binding) {
             require_binding(grant, grant_name)?;
+        }
+        if binding == bookclerk_plugin_manifest::WEBHOOKS_BINDING {
+            require_webhooks(manifest, grant)?;
         }
     }
     if portal_auth_mode == PortalAuthMode::Oauth {
@@ -4640,11 +4739,110 @@ label = "Hook secret"
         assert_eq!(granted_webhook_responders(&grant), ["asked"]);
         assert!(grant.allows_webhook_respond("asked"));
         assert!(!grant.allows_webhook_respond("heard"));
+        assert!(grant.allows_webhook("asked") && grant.allows_webhook("heard"));
         let summary = consent_summary(&grant).join("\n");
         assert!(
             summary.contains("Answers requests that outside services send to its webhooks: asked"),
             "{summary}"
         );
+    }
+
+    /// A row the operator did not approve is out whatever else is approved,
+    /// and a row a later manifest adds stays out until it is.
+    #[test]
+    fn webhooks_kv_and_notifications_are_approved_by_name() {
+        let manifest = PluginManifest::parse(
+            r#"
+api_version = 3
+id = "demo"
+runtime = "native"
+command = "./demo"
+entrypoints = ["cli"]
+
+[capabilities.network]
+mode = "deny"
+
+[[webhooks]]
+name = "heard"
+signature = { scheme = "none" }
+
+[[webhooks]]
+name = "added"
+signature = { scheme = "none" }
+
+[[kv_namespaces]]
+
+[[kv_namespaces]]
+binding = "CURSORS"
+
+[[notifications.types]]
+id = "expiring"
+title = "Your store session is expiring"
+audience = "patron"
+"#,
+        )
+        .expect("manifest");
+        let requested = consent_request_alias(&manifest);
+        for token in [
+            "webhook:heard",
+            "webhook:added",
+            "kv:KV",
+            "kv:CURSORS",
+            "notify:expiring",
+        ] {
+            assert!(requested.bindings.contains(token), "{requested:?}");
+        }
+        let summary = consent_summary(&requested).join("\n");
+        for says in [
+            "public webhook addresses: added, heard",
+            "namespaces bound as: CURSORS, KV",
+            "Sends notifications to people of the library, of the types: expiring",
+        ] {
+            assert!(summary.contains(says), "{summary}");
+        }
+
+        let mut approved = requested.clone();
+        for token in ["webhook:added", "kv:CURSORS", "notify:expiring"] {
+            approved.bindings.remove(token);
+        }
+        let effective = effective_grant(&approved, &requested);
+        assert!(effective.allows_webhook("heard") && !effective.allows_webhook("added"));
+        assert!(effective.allows_kv("KV") && !effective.allows_kv("CURSORS"));
+        assert!(!effective.allows_notify_type("expiring"));
+        let names: Vec<String> = granted_webhooks(&manifest, &effective)
+            .into_iter()
+            .map(|row| row.name)
+            .collect();
+        assert_eq!(names, ["heard"]);
+        require_webhooks(&manifest, &effective).unwrap();
+        // It starts without the namespace and the webhook nobody approved.
+        validate_described_capabilities(
+            &manifest,
+            &effective,
+            &manifest.capabilities(),
+            PortalAuthMode::Unspecified,
+        )
+        .unwrap();
+        approved.bindings.remove("webhook:heard");
+        assert!(require_webhooks(&manifest, &approved).is_err());
+
+        let mut invented = requested.clone();
+        invented.bindings.insert("webhook:other".into());
+        let err = validate_approved_grant(&invented, &requested).unwrap_err();
+        assert!(
+            err.to_string().contains("grant webhook `webhook:other`"),
+            "{err}"
+        );
+    }
+
+    /// A stored grant with no network mode never takes the manifest's.
+    #[test]
+    fn a_stored_grant_without_a_network_mode_denies_the_network() {
+        let requested = sample_grant(&["api.example.com"], &[], &[]);
+        assert_eq!(requested.network_mode, "outbound");
+        let mut stored = requested.clone();
+        stored.network_mode.clear();
+        assert_eq!(effective_grant(&stored, &requested).network_mode, "deny");
     }
 
     #[test]
@@ -4844,20 +5042,6 @@ mode = "outbound"
             grant.tcp.is_empty() && grant.address_cidrs.is_empty(),
             "third-party postgres alias must not inherit host URL overlay: {grant:?}"
         );
-    }
-
-    #[test]
-    fn postgres_tcp_target_parses_host_port_and_skips_unix() {
-        assert_eq!(
-            postgres_tcp_target("postgres://u:p@db.example.com:6543/library"),
-            Some(("db.example.com".into(), 6543))
-        );
-        assert_eq!(
-            postgres_tcp_target("postgres://localhost/db"),
-            Some(("localhost".into(), 5432))
-        );
-        assert!(postgres_tcp_target("postgres://%2Fvar%2Frun%2Fpostgresql/db").is_none());
-        assert!(postgres_tcp_target("postgres://ignored/db?host=/var/run/postgresql").is_none());
     }
 
     const STORAGE_PLUGIN_TOML: &str = r#"
@@ -5128,6 +5312,39 @@ mode = "outbound"
             crate::authority::authority_revision(&moved),
             "destination change must invalidate effective runtime authority"
         );
+
+        // A container or LAN server named in the URL, and only that name, may
+        // resolve to a private address.
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        for host in ["postgres", "db.lan"] {
+            config.database.postgres.url = Some(format!("postgres://u:p@{host}:5432/library"));
+            let mut named = persisted.clone();
+            overlay_host_implied_network(
+                &mut named,
+                &plugin,
+                &config,
+                std::slice::from_ref(&plugin),
+            );
+            let policy = named.egress_policy();
+            assert!(policy.allows_tcp(host, 5432), "{host}");
+            assert!(policy.allows_ip_for(host, ip("172.18.0.2")), "{host}");
+            assert!(!policy.allows_ip_for(host, ip("127.0.0.1")), "{host}");
+            assert!(!policy.allows_ip_for(host, ip("169.254.169.254")), "{host}");
+            assert!(!policy.allows_ip_for("other", ip("172.18.0.2")), "{host}");
+        }
+        for (host, address) in [("[::1]", "::1"), ("[fd00::5]", "fd00::5")] {
+            config.database.postgres.url = Some(format!("postgres://u:p@{host}:5432/library"));
+            let mut literal = persisted.clone();
+            overlay_host_implied_network(
+                &mut literal,
+                &plugin,
+                &config,
+                std::slice::from_ref(&plugin),
+            );
+            let policy = literal.egress_policy();
+            assert!(policy.allows_tcp(address, 5432), "{host}");
+            assert!(policy.allows_ip_for(address, ip(address)), "{host}");
+        }
     }
 
     #[test]
@@ -5151,6 +5368,19 @@ mode = "outbound"
         a.plugin_id = "sqlite".into();
         b.plugin_id = "sqlite".into();
         assert!(!grant_covers(&a, &b));
+    }
+
+    /// An approval names the variables of the id it was given for, so a
+    /// package that renames itself under the same key asks again.
+    #[test]
+    fn grant_covers_rejects_a_changed_alias() {
+        let mut approved = sample_grant(&[], &["host_env:SECRET_ACCESS_KEY"], &[]);
+        approved.plugin_key = "npm:https://registry.npmjs.org/#backup".into();
+        approved.plugin_id = "backup".into();
+        let mut requested = approved.clone();
+        assert!(grant_covers(&approved, &requested));
+        requested.plugin_id = "s3_aws".into();
+        assert!(!grant_covers(&approved, &requested));
     }
 
     #[test]
@@ -6584,11 +6814,11 @@ binding = "KV"
         );
         let effective = require_grant(dir.path(), &widened).unwrap();
         assert!(grant_has_binding(&effective, "config"));
-        assert!(!grant_has_binding(&effective, "plugin_kv"));
+        assert!(!effective.allows_kv("KV"));
         let requested = consent_request(&widened.manifest, widened.plugin_key());
         let pending = pending_structural(&effective, &requested);
         assert!(
-            pending.bindings.contains("plugin_kv"),
+            pending.bindings.contains("kv:KV"),
             "new KV binding must stay pending: {pending:?}"
         );
     }
@@ -6979,7 +7209,9 @@ mode = "deny"
         assert!(effective_grant(&approved, &baseline).allows_ai_task(task));
         let summary = consent_summary(&approved).join("\n");
         assert!(
-            summary.contains("Can run the library's models on text it chooses (textEmbeddings)"),
+            summary.contains(
+                "Can run the library's models on text or audio it chooses (textEmbeddings)"
+            ),
             "{summary}"
         );
 
@@ -7121,7 +7353,7 @@ mode = "deny"
         let summary = consent_summary(&approved).join("\n");
         assert!(
             summary.contains(
-                "`BOOKCLERK_PLUGIN_S3_<NAME>`: AWS_PROFILE (plugin's reason: AWS chain.)"
+                "`BOOKCLERK_PLUGIN_S3__<NAME>`: AWS_PROFILE (plugin's reason: AWS chain.)"
             ),
             "{summary}"
         );

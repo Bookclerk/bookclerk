@@ -31,6 +31,8 @@ const FRAGMENTS = [
   '"￿"',
   "../",
   "wikidata/",
+  "records/",
+  '"records": null',
   "000-000.parquet",
   '"size": 0',
   '"first": "~"',
@@ -43,6 +45,8 @@ interface Expected {
   readonly generation: string;
   /** The files, in document order. */
   readonly files: { path: string; first: string; size: number }[];
+  /** The record files, in document order. */
+  readonly records: { path: string; first: string; size: number }[];
 }
 
 /**
@@ -79,13 +83,29 @@ function oracle(value: unknown): Expected | undefined {
   if (typeof generation !== "string" || generation.length < 1 || generation.length > 40)
     return undefined;
   if (!only(generation, "abcdefghijklmnopqrstuvwxyz0123456789-")) return undefined;
-  if (!Array.isArray(value.files) || value.files.length > 100_000) return undefined;
+  const files = listOracle(value.files, "wikidata/" + generation + "/");
+  const records = listOracle(
+    value.records === undefined || value.records === null ? [] : value.records,
+    "wikidata/" + generation + "/records/",
+  );
+  if (files === undefined || records === undefined) return undefined;
+  return { generation, files, records };
+}
+
+/**
+ * The independent check of one list of files.
+ *
+ * @param list - The parsed JSON list.
+ * @param folder - The folder its files must sit in.
+ * @returns The files, or undefined when the list is invalid.
+ */
+function listOracle(list: unknown, folder: string): Expected["files"] | undefined {
+  if (!Array.isArray(list) || list.length > 100_000) return undefined;
   const files: Expected["files"] = [];
   let previous: Buffer | undefined;
-  for (const item of value.files as unknown[]) {
+  for (const item of list as unknown[]) {
     if (!isObject(item)) return undefined;
     const { path, first, size } = item;
-    const folder = "wikidata/" + generation + "/";
     if (typeof path !== "string" || path.slice(0, folder.length) !== folder) return undefined;
     const rest = path.slice(folder.length);
     if (rest.length !== 15 || rest[3] !== "-" || rest.slice(7) !== ".parquet") return undefined;
@@ -99,7 +119,7 @@ function oracle(value: unknown): Expected | undefined {
     previous = bytes;
     files.push({ path, first, size });
   }
-  return { generation, files };
+  return files;
 }
 
 /**
@@ -127,6 +147,11 @@ function check(text: string, label: string): void {
     got.files.map((f) => ({ path: f.path, first: f.first, size: f.size })),
     want.files,
     `${label}: files`,
+  );
+  assert.deepEqual(
+    got.records.map((f) => ({ path: f.path, first: f.first, size: f.size })),
+    want.records,
+    `${label}: records`,
   );
 }
 

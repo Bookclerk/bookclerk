@@ -7,6 +7,7 @@ import fnmatch
 import http.server
 import importlib.util
 import json
+import random
 import re
 import sys
 import tempfile
@@ -23,11 +24,15 @@ from typing import Any, ClassVar
 
 import tomllib
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[2]
 # The two ClusterFuzzLite run actions: outside .github/, where Dependabot
 # can bump the run image their Dockerfiles pin.
 CFLITE_ACTIONS = ROOT / ".clusterfuzzlite" / "actions"
 FIXTURES = Path(__file__).resolve().parent / "fuzz_crash_fixtures"
+# findings.json files, named `ok__<case>` or `bad__<case>`.
+FINDINGS_CORPUS = Path(__file__).resolve().parent / "fuzz_findings_corpus"
 
 
 def _load() -> ModuleType:
@@ -80,6 +85,124 @@ def _finding(**overrides: Any) -> Any:
     }
     base.update(overrides)
     return triage.Finding(**base)
+
+
+class ParseFindingsTests(unittest.TestCase):
+    """The job with the App key checks what the fuzzing job wrote."""
+
+    SIG = "ab" * 32
+
+    def item(self, **changes: Any) -> dict[str, Any]:
+        base = json.loads(json.dumps(triage.asdict(_finding())))
+        return {**base, "signature": self.SIG, "reproducer": f"{self.SIG}.bin", **changes}
+
+    def test_what_reproduce_writes_is_read(self) -> None:
+        found = triage.parse_findings(json.dumps([self.item()]).encode())
+        self.assertEqual([f.signature for f in found], [self.SIG])
+        self.assertEqual(triage.parse_findings(b"[]"), [])
+
+    # The oracle's own reading of the format, written out from the docs of
+    # `Finding` rather than taken from the class: field -> (type, required).
+    FORMAT: ClassVar[dict[str, tuple[type, bool]]] = {
+        "target": (str, True),
+        "sanitizer": (str, True),
+        "kind": (str, True),
+        "signature": (str, True),
+        "oracle": (bool, True),
+        "summary": (str, True),
+        "panic_location": (str, True),
+        "frames": (list, True),
+        "reproducer": (str, True),
+        "reproducer_size": (int, True),
+        "minimized": (bool, True),
+        "top_function": (str, False),
+        "duplicates": (int, False),
+    }
+    HEX = frozenset("0123456789abcdef")
+    NAME = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
+
+    def oracle(self, raw: bytes) -> list[dict[str, Any]] | None:
+        """The findings ``raw`` holds, or ``None`` when it must be refused."""
+        try:
+            items = json.loads(raw)
+        except (ValueError, RecursionError):
+            return None
+        if type(items) is not list:
+            return None
+        for item in items:
+            if type(item) is not dict or any(key not in self.FORMAT for key in item):
+                return None
+            for name, (kind, required) in self.FORMAT.items():
+                if name not in item:
+                    if required:
+                        return None
+                elif type(item[name]) is not kind:
+                    return None
+            if any(type(frame) is not str for frame in item["frames"]):
+                return None
+            signature, target = item["signature"], item["target"]
+            if len(signature) != 64 or set(signature) - self.HEX:
+                return None
+            if not 1 <= len(target) <= 100 or set(target) - self.NAME:
+                return None
+            if item["reproducer"] != signature + ".bin":
+                return None
+        return [{"top_function": "", "duplicates": 0, **item} for item in items]
+
+    def read(self, raw: bytes) -> list[dict[str, Any]] | None:
+        """What ``parse_findings`` makes of ``raw``; any other error escapes."""
+        try:
+            return [triage.asdict(finding) for finding in triage.parse_findings(raw)]
+        except ValueError:
+            return None
+
+    def test_corpus(self) -> None:
+        names = set()
+        for path in sorted(FINDINGS_CORPUS.iterdir()):
+            raw = path.read_bytes()
+            names.add(path.name.split("__")[0])
+            with self.subTest(path.name):
+                self.assertEqual(self.read(raw) is not None, path.name.startswith("ok__"))
+                self.assertEqual(self.read(raw), self.oracle(raw))
+        self.assertEqual(names, {"ok", "bad"})
+        self.assertIsNone(self.read(b"[" * 200_000))
+
+    def test_mutations_against_an_oracle(self) -> None:
+        rng = random.Random(20261225)
+        seeds = [path.read_bytes() for path in sorted(FINDINGS_CORPUS.iterdir())]
+        documents = [json.loads(raw) for raw in seeds if self.oracle(raw)]
+        values: list[Any] = [
+            None, True, 0, -1, 1.5, "", "x", "../x", "a\n", "\u0661", [], ["f"], [1], {},
+            self.SIG, self.SIG + ".bin", "0" * 64, "0" * 64 + ".bin", "\uff10" * 64, "t" * 100, "t" * 101,
+        ]
+        accepted = refused = 0
+        for turn in range(20_000):
+            if turn % 2:
+                items = json.loads(json.dumps(rng.choice(documents)))
+                for _ in range(rng.randrange(1, 4)):
+                    item = rng.choice(items)
+                    name = rng.choice([*self.FORMAT, "extra"])
+                    if rng.random() < 0.2:
+                        item.pop(name, None)
+                    elif rng.random() < 0.3:
+                        # A consistent pair, so more than the seeds is accepted.
+                        item["signature"] = "".join(rng.choices("0123456789abcdef", k=64))
+                        item["reproducer"] = item["signature"] + ".bin"
+                    else:
+                        item[name] = rng.choice(values)
+                raw = json.dumps(items).encode()
+            else:
+                data = bytearray(rng.choice(seeds))
+                for _ in range(rng.randrange(1, 4)):
+                    at = rng.randrange(len(data) + 1)
+                    data[at : at + rng.randrange(3)] = bytes(rng.choices(b'{}[]",:\\0a.\xff\n', k=rng.randrange(3)))
+                raw = bytes(data)
+            expected = self.oracle(raw)
+            self.assertEqual(self.read(raw), expected, raw)
+            accepted += expected is not None
+            refused += expected is None
+        self.assertGreater(accepted, 1_000)
+        self.assertGreater(refused, 1_000)
 
 
 class ClassifyTest(unittest.TestCase):
@@ -359,6 +482,21 @@ class WorkflowTest(unittest.TestCase):
                     self.assertIn("uses: ./.github/actions/cflite-free-disk", steps[index - 1], name)
         build = (ROOT / ".clusterfuzzlite" / "build.sh").read_text(encoding="utf-8")
         self.assertIn('rm -rf "$CARGO_TARGET_DIR"', build)
+
+    def test_the_app_key_never_meets_a_fuzzer(self) -> None:
+        """The job that files builds and runs nothing; the output reaches it sealed."""
+        jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "cflite-batch.yml").read_text(encoding="utf-8"))["jobs"]
+        holders = {name for name, job in jobs.items() if "AUTOMATION_APP_" in json.dumps(job)}
+        self.assertEqual(holders, {"file"})
+        text = json.dumps(jobs["file"])
+        for tool in ("build_fuzzers", "docker ", "private-run", "reproduce \\"):
+            self.assertNotIn(tool, text)
+        # Only a kind that is always kept: an empty id would say that nothing
+        # reproduced, in a public log.
+        hand_over = next(s for s in jobs["triage"]["steps"] if s.get("id") == "seal")
+        self.assertIn("--kind fuzz-crashes", hand_over["run"])
+        for step in jobs["file"]["steps"][-2:]:
+            self.assertIn("needs.triage.result == 'success' && github.ref == 'refs/heads/main'", step["if"])
 
     def test_timeout_inputs_are_kept(self) -> None:
         """ClusterFuzzLite drops timeout inputs unless told to keep them."""

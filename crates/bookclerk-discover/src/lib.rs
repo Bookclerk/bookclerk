@@ -46,6 +46,7 @@ mod shelf_request;
 mod shelves;
 mod stored_feed;
 mod stored_taste;
+mod taste_alike;
 mod taste_axes;
 #[cfg(test)]
 mod taste_eval;
@@ -72,8 +73,9 @@ pub use catalog_fill::{
     RELATED_MAX_AGE,
 };
 pub use catalog_search::{
-    catalog_search, catalog_search_page, catalog_search_with_field, CatalogSearchFilters,
-    CatalogSearchHit, CatalogSearchPage, CatalogSearchPageOpts,
+    catalog_search, catalog_search_page, catalog_search_page_from, catalog_search_start,
+    catalog_search_with_field, CatalogSearchFilters, CatalogSearchHit, CatalogSearchPage,
+    CatalogSearchPageOpts,
 };
 pub use edition_lookups::{isbn13, look_up_due_editions, LookupBatch};
 pub use embed::{
@@ -85,7 +87,8 @@ pub use embed::{
     NARRATIVE_WEIGHT, OLD_SPACE_MAX_AGE, TEXT_VECTOR_MAX_AGE,
 };
 pub use entity_pages::{
-    listing_cards, missing_price, recording_card, store_product_card, work_cards, MissingPrice,
+    catalog_hit_card, listing_cards, missing_price, recording_card, store_product_card, work_cards,
+    MissingPrice, StoreProduct,
 };
 pub use error::DiscoverError;
 pub use genre_concepts::{genre_concepts_json, genre_concepts_of_text, GenreConcept, GenreFacet};
@@ -104,14 +107,15 @@ pub use metadata_enrich::{
 };
 pub use passages::{look_up_due_passages, passage_languages, PassageBatch, PASSAGE_BATCH_WORKS};
 pub use people::{look_up_due_people, PersonBatch, PERSON_BATCH};
+pub use pool::catalog_listing;
 pub use precompute::{
     drop_hidden_seed_shelves, feed_standing, fetch_allocated_subject_candidates,
     fetch_subject_candidates, household_blend_weight, load_subject_taste, rank_subject_feed,
-    refresh_subject_taste, store_key, stored_subject_feed, stored_subject_feed_state, FeedStanding,
-    FeedWindow, FetchReport, OwnedIdentities, RankReport, StoredSubjectFeed, SubjectTaste,
-    FEED_CALL_MAX_AGE, HOUSEHOLD_BLEND_WEIGHT, OWN_TASTE_THRESHOLD, RANKING_POLICY_VERSION,
-    STARTER_GENRES, STARTER_GENRE_MIN_SEEDS, STORE_CALL_MAX_AGE, STORE_CALL_TIMEOUT,
-    STORE_FETCH_DEADLINE,
+    refresh_subject_taste, store_key, stored_subject_feed, stored_subject_feed_state,
+    subject_languages, FeedStanding, FeedWindow, FetchReport, OwnedIdentities, RankReport,
+    StoredSubjectFeed, SubjectTaste, FEED_CALL_MAX_AGE, HOUSEHOLD_BLEND_WEIGHT,
+    OWN_TASTE_THRESHOLD, RANKING_POLICY_VERSION, STARTER_GENRES, STARTER_GENRE_MIN_SEEDS,
+    STORE_CALL_MAX_AGE, STORE_CALL_TIMEOUT, STORE_FETCH_DEADLINE,
 };
 pub use purchase::{
     best_purchase_hint, best_purchase_hint_preferring, format_money_label,
@@ -122,9 +126,12 @@ pub use purchase::{
 };
 pub use recommend::{
     combine_wishlist_score, listening_engagement, rank_request_queue_taste, recommend,
-    recommend_feed, RankedQueueEntry, RecommendOptions, Recommendation, WISH_COUNT_WEIGHT,
+    recommend_feed, RankedQueueEntry, RecommendOptions, Recommendation, ShelfLanguages,
+    WISH_COUNT_WEIGHT,
 };
-pub use request_queue::{read_request_queue, StoredRequestQueue, REQUEST_QUEUE_MAX_AGE};
+pub use request_queue::{
+    read_queue_entry, read_request_queue, StoredRequestQueue, REQUEST_QUEUE_MAX_AGE,
+};
 pub use shelf_request::{
     parse_shelf_page_request, ShelfId, ShelfPageRequest, ShelfRequestError, SHELF_ID_MAX_BYTES,
     SHELF_OFFSET_MAX, SHELF_PAGE_DEFAULT, SHELF_PAGE_MAX,
@@ -135,7 +142,8 @@ pub use shelves::{
     FeedState, ShelfKindInfo, ShelfLayout, ShelfSort, ShelfTaste, FIRST_SCREEN, MIN_ROW_ITEMS,
     ROW_LEN, SERIES_CAP, SHELF_DEPTH,
 };
-pub use stored_feed::ScoringContext;
+pub use stored_feed::{ScoringContext, STORED_FEED_FORMAT};
+pub use taste_alike::taste_alike;
 pub use taste_axes::{
     axis_centroid, cluster, genre_paths, genre_rungs, name_axes, narrowest_genres, taste_fit,
     AxisBook, AxisScale, AxisSeed, GenreRung, AXIS_MIN_WORKS, MAX_AXIS_SEEDS, MAX_TASTE_AXES,

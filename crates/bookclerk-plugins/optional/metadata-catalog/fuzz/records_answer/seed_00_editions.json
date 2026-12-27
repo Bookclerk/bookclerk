@@ -1,0 +1,120 @@
+{
+  "generation": "ol-2026-12-01",
+  "sources": {
+    "wikidata": "wd-2026-12-02"
+  },
+  "records": {
+    "76456": [
+      {
+        "id": "E3P8NNBJTAPJSFZJJVJ7TQN33X4",
+        "type": "edition",
+        "data": {
+          "title": "Project Hail Mary",
+          "subtitle": "A Novel",
+          "publishers": [
+            "Ballantine Books"
+          ],
+          "published": "May 4, 2021",
+          "media": "print",
+          "pages": 496,
+          "work": "W14JV21GZ8C7CH9FMVD3RCS3HB9",
+          "authors": [
+            "P28MRJAGNAK19HEDZN3YGHP9XV1"
+          ],
+          "series": [],
+          "inSeries": [],
+          "languages": [
+            "eng"
+          ],
+          "covers": [
+            11200092
+          ],
+          "identifiers": [
+            [
+              "olid",
+              "OL305M"
+            ],
+            [
+              "isbn",
+              "9780593135204"
+            ],
+            [
+              "oclc",
+              "1176322138"
+            ]
+          ]
+        },
+        "resolved": {
+          "published": {
+            "value": "May 4, 2021",
+            "source": "openlibrary"
+          },
+          "media": {
+            "value": "print",
+            "source": "openlibrary"
+          },
+          "pages": {
+            "value": 496,
+            "source": "openlibrary"
+          }
+        }
+      }
+    ],
+    "82879": [
+      {
+        "id": "E42GYDSFPC92J3SPWVTTXNTQBH9",
+        "type": "edition",
+        "data": {
+          "title": "Neighbour 0",
+          "publishers": [
+            "Ballantine Books"
+          ],
+          "published": "May 4, 2021",
+          "media": "print",
+          "pages": 496,
+          "work": "W13DYJ8A843K5AE4JRYWHVAARC5",
+          "authors": [
+            "P7TQBGMZC8KA5MCS7RKFXGAMWXN"
+          ],
+          "series": [],
+          "inSeries": [],
+          "languages": [
+            "eng"
+          ],
+          "covers": [
+            11200092
+          ],
+          "identifiers": [
+            [
+              "olid",
+              "OL300M"
+            ],
+            [
+              "isbn",
+              "9780306406157"
+            ],
+            [
+              "oclc",
+              "1176322138"
+            ]
+          ]
+        },
+        "resolved": {
+          "published": {
+            "value": "May 4, 2021",
+            "source": "openlibrary"
+          },
+          "media": {
+            "value": "print",
+            "source": "openlibrary"
+          },
+          "pages": {
+            "value": 496,
+            "source": "openlibrary"
+          }
+        }
+      }
+    ]
+  },
+  "truncated": []
+}

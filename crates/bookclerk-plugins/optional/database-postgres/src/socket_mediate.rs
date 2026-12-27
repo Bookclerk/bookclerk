@@ -1,41 +1,43 @@
 //! Guest-local Unix sockets that splice into the workerd TCP gateway.
 //!
 //! sqlx/SeaORM only dial TCP or `{dir}/.s.PGSQL.{port}`. When
-//! [`bookclerk_plugin_sdk::SOCKET_PROXY_ENV`] is set, every engine connect is
-//! rewritten onto a short Unix listener in this process; accept loops call
+//! [`bookclerk_plugin_sdk::SOCKET_PROXY_ENV`] is set, every engine connect
+//! goes to a short Unix listener in this process; accept loops call
 //! [`bookclerk_plugin_sdk::connect_socket`] so ambient `AF_INET` is unused.
+//!
+//! The splice moves bytes and nothing else: TLS runs between sqlx and the
+//! server, end to end, as [`PgTransport`] settles it.
 
 #![allow(clippy::missing_docs_in_private_items)]
 
+use std::path::PathBuf;
+
+use bookclerk_db_exec::pg_transport::PgTransport;
 use sea_orm::DbErr;
 
 #[cfg(unix)]
 use std::collections::HashSet;
 #[cfg(unix)]
-use std::path::{Path, PathBuf};
+use std::path::Path;
 #[cfg(unix)]
 use std::sync::OnceLock;
 
-#[cfg(unix)]
-use crate::postgres::postgres_tcp_target;
-
-/// Rewrites `url` so sqlx dials a guest-local Unix socket that is spliced
-/// through the Bookclerk socket proxy.
+/// Directory of the guest-local Unix socket that is spliced to `transport`'s
+/// server through the Bookclerk socket proxy.
 ///
-/// When `BOOKCLERK_SOCKET_PROXY` is unset (plugin crate unit tests), the
-/// original URL is returned unchanged unless nested Deny is in force. When
-/// [`bookclerk_plugin_sdk::NESTED_NATIVE_JAIL_ENV`] is `1` without a proxy,
-/// this fails closed — nested `NetPolicy::Deny` forbids ambient TCP. When
-/// the proxy is set on a non-Unix host, this also fails closed because sqlx
-/// has no Windows Unix-socket path to splice through the named-pipe
-/// SOCKET_PROXY.
+/// # Returns
+///
+/// `None` when `BOOKCLERK_SOCKET_PROXY` is unset (plugin crate unit tests)
+/// and sqlx dials the server itself.
 ///
 /// # Errors
 ///
-/// Returns when nested Deny is set without SOCKET_PROXY, the URL is not a
-/// TCP Postgres target, the local listener cannot be bound, the rewritten
-/// URL cannot be produced, or the platform cannot mediate through SOCKET_PROXY.
-pub async fn mediated_connect_url(url: &str) -> Result<String, DbErr> {
+/// Returns when nested Deny
+/// ([`bookclerk_plugin_sdk::NESTED_NATIVE_JAIL_ENV`] is `1`) is set without
+/// a proxy, the URL is not a TCP Postgres target, the local listener cannot
+/// be bound, or the platform cannot mediate: sqlx has no Windows Unix-socket
+/// path to splice through the named-pipe proxy.
+pub async fn mediated_socket_dir(transport: &PgTransport) -> Result<Option<PathBuf>, DbErr> {
     if std::env::var_os(bookclerk_plugin_sdk::SOCKET_PROXY_ENV).is_none() {
         if bookclerk_plugin_sdk::nested_native_jail_requested() {
             return Err(DbErr::Custom(format!(
@@ -44,11 +46,11 @@ pub async fn mediated_connect_url(url: &str) -> Result<String, DbErr> {
                 bookclerk_plugin_sdk::NESTED_NATIVE_JAIL_ENV,
             )));
         }
-        return Ok(url.to_string());
+        return Ok(None);
     }
     #[cfg(not(unix))]
     {
-        let _ = url;
+        let _ = transport;
         Err(DbErr::Custom(
             "postgres guest cannot splice sqlx through SOCKET_PROXY on this platform; nested Deny forbids ambient TCP"
                 .to_string(),
@@ -56,59 +58,16 @@ pub async fn mediated_connect_url(url: &str) -> Result<String, DbErr> {
     }
     #[cfg(unix)]
     {
-        let (host, port) = postgres_tcp_target(url).ok_or_else(|| {
+        let (host, port) = transport.target().ok_or_else(|| {
             DbErr::Custom(
                 "postgres guest cannot dial a Unix-socket URL through the workerd socket proxy"
                     .into(),
             )
         })?;
-        let socket_dir = ensure_forwarder(host, port).await?;
-        postgres_url_with_unix_host(url, &socket_dir)
+        ensure_forwarder(host.to_string(), port)
+            .await
+            .map(|dir| Some(PathBuf::from(dir)))
     }
-}
-
-/// Sets (or replaces) the libpq `host=` query so sqlx uses `socket_dir`.
-///
-/// sqlx `sslmode=prefer` (the default) sends `SSLRequest` even on a Unix
-/// socket. Through the splice that becomes TLS-to-origin. Docker and many
-/// operator servers answer `S` then present a self-signed cert; Prefer does
-/// not fall back after `S`, so the handshake RST looks like a connection
-/// error. Keep `require` / `verify-ca` / `verify-full` for operators who
-/// asked for origin TLS; otherwise force `disable` on this local hop.
-///
-/// # Errors
-///
-/// Returns when `url` is not a valid Postgres URL.
-#[cfg(any(unix, test))]
-pub fn postgres_url_with_unix_host(url: &str, socket_dir: &str) -> Result<String, DbErr> {
-    let mut parsed =
-        url::Url::parse(url).map_err(|err| DbErr::Custom(format!("postgres URL: {err}")))?;
-    let query: Vec<(String, String)> = parsed
-        .query_pairs()
-        .map(|(key, value)| (key.into_owned(), value.into_owned()))
-        .collect();
-    let keep_origin_tls = query.iter().any(|(key, value)| {
-        (key == "sslmode" || key == "ssl-mode")
-            && matches!(value.as_str(), "require" | "verify-ca" | "verify-full")
-    });
-    parsed.set_query(None);
-    {
-        let mut pairs = parsed.query_pairs_mut();
-        for (key, value) in &query {
-            if key == "host" || key == "hostaddr" {
-                continue;
-            }
-            if (key == "sslmode" || key == "ssl-mode") && !keep_origin_tls {
-                continue;
-            }
-            pairs.append_pair(key, value);
-        }
-        pairs.append_pair("host", socket_dir);
-        if !keep_origin_tls {
-            pairs.append_pair("sslmode", "disable");
-        }
-    }
-    Ok(parsed.into())
 }
 
 #[cfg(unix)]
@@ -358,13 +317,14 @@ async fn splice_to_proxy(
     // `fd:` / `handle:` proxies are mux streams. `PluginSocket::into_split`
     // only accepts a pathname Unix socket and panics on a mux link, which
     // sqlx reports as "connection reset by peer".
-    let remote = remote.into_stream();
-    let (mut lr, mut lw) = local.into_split();
-    let (mut rr, mut rw) = tokio::io::split(remote);
-    let _ = tokio::join!(
-        tokio::io::copy(&mut lr, &mut rw),
-        tokio::io::copy(&mut rr, &mut lw),
-    );
+    let mut remote = remote.into_stream();
+    let mut local = local;
+    // Passes each side's close on. Otherwise a client that gives up (a
+    // refused certificate, a sign-in timeout) would leave its server
+    // connection open until the server drops it.
+    if let Err(err) = tokio::io::copy_bidirectional(&mut local, &mut remote).await {
+        tracing::debug!(error = %err, "postgres socket mediator connection ended");
+    }
     Ok(())
 }
 
@@ -376,51 +336,9 @@ mod tests {
     /// `SOCKET_PROXY_ENV` is process-wide; tests that read or mutate it must not overlap.
     static SOCKET_PROXY_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    #[test]
-    fn unix_host_query_overrides_tcp_authority() {
-        let out = postgres_url_with_unix_host(
-            "postgres://postgres:postgres@localhost:5432/bookclerk?sslmode=prefer",
-            "/proc/self/fd/7",
-        )
-        .expect("rewrite");
-        let parsed = url::Url::parse(&out).expect("url");
-        assert_eq!(parsed.username(), "postgres");
-        assert_eq!(parsed.password(), Some("postgres"));
-        assert_eq!(parsed.path(), "/bookclerk");
-        let host = parsed
-            .query_pairs()
-            .find(|(k, _)| k == "host")
-            .map(|(_, v)| v.into_owned());
-        assert_eq!(host.as_deref(), Some("/proc/self/fd/7"));
-        assert!(parsed
-            .query_pairs()
-            .any(|(k, v)| k == "sslmode" && v == "disable"));
-    }
-
-    #[test]
-    fn unix_host_keeps_require_sslmode() {
-        let out = postgres_url_with_unix_host(
-            "postgres://u@db.example.com:5432/db?sslmode=require",
-            "/tmp/bc-pg",
-        )
-        .expect("rewrite");
-        let parsed = url::Url::parse(&out).expect("url");
-        assert!(parsed
-            .query_pairs()
-            .any(|(k, v)| k == "sslmode" && v == "require"));
-    }
-
-    #[test]
-    fn unix_host_replaces_existing_host_query() {
-        let out = postgres_url_with_unix_host("postgres://h/db?host=db.example.com", "/tmp/bc-pg")
-            .expect("rewrite");
-        let parsed = url::Url::parse(&out).expect("url");
-        let hosts: Vec<_> = parsed
-            .query_pairs()
-            .filter(|(k, _)| k == "host")
-            .map(|(_, v)| v.into_owned())
-            .collect();
-        assert_eq!(hosts, vec!["/tmp/bc-pg".to_string()]);
+    /// The transport of a loopback URL.
+    fn local() -> PgTransport {
+        PgTransport::from_url("postgres://postgres@localhost:5432/postgres").expect("url")
     }
 
     #[tokio::test]
@@ -432,9 +350,8 @@ mod tests {
         let previous_jail = std::env::var_os(bookclerk_plugin_sdk::NESTED_NATIVE_JAIL_ENV);
         std::env::remove_var(bookclerk_plugin_sdk::SOCKET_PROXY_ENV);
         std::env::remove_var(bookclerk_plugin_sdk::NESTED_NATIVE_JAIL_ENV);
-        let url = "postgres://postgres:postgres@localhost:5432/postgres";
-        let out = mediated_connect_url(url).await.expect("noop");
-        assert_eq!(out, url);
+        let out = mediated_socket_dir(&local()).await.expect("noop");
+        assert_eq!(out, None);
         match previous {
             Some(value) => std::env::set_var(bookclerk_plugin_sdk::SOCKET_PROXY_ENV, value),
             None => std::env::remove_var(bookclerk_plugin_sdk::SOCKET_PROXY_ENV),
@@ -454,7 +371,7 @@ mod tests {
         let previous_jail = std::env::var_os(bookclerk_plugin_sdk::NESTED_NATIVE_JAIL_ENV);
         std::env::remove_var(bookclerk_plugin_sdk::SOCKET_PROXY_ENV);
         std::env::set_var(bookclerk_plugin_sdk::NESTED_NATIVE_JAIL_ENV, "1");
-        let err = mediated_connect_url("postgres://postgres@localhost:5432/postgres")
+        let err = mediated_socket_dir(&local())
             .await
             .expect_err("nested Deny must not use ambient TCP");
         let msg = err.to_string();
@@ -480,7 +397,7 @@ mod tests {
             bookclerk_plugin_sdk::SOCKET_PROXY_ENV,
             r"\\.\pipe\bc-s-test",
         );
-        let err = mediated_connect_url("postgres://postgres@localhost:5432/postgres")
+        let err = mediated_socket_dir(&local())
             .await
             .expect_err("windows proxy must fail closed");
         let msg = err.to_string();
@@ -542,15 +459,11 @@ mod tests {
             stream.write_all(b"SQL").await.unwrap();
         });
         std::env::set_var(bookclerk_plugin_sdk::SOCKET_PROXY_ENV, &proxy_path);
-        let rewritten = mediated_connect_url("postgres://postgres@localhost:5432/postgres")
+        let sock_dir = mediated_socket_dir(&local())
             .await
-            .expect("mediate");
-        let parsed = url::Url::parse(&rewritten).expect("rewritten url");
-        let sock_dir = parsed
-            .query_pairs()
-            .find(|(key, _)| key == "host")
-            .map(|(_, value)| value.into_owned())
-            .expect("host query");
+            .expect("mediate")
+            .expect("a socket directory");
+        let sock_dir = sock_dir.to_str().expect("utf-8 path");
         assert!(
             sock_dir.starts_with('/'),
             "sqlx host must be a Unix directory: {sock_dir}"

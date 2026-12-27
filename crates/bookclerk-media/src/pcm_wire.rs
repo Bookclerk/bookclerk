@@ -36,8 +36,11 @@
 //! request asked for, nothing after `End` or `Failed`). The
 //! host still checks each `Need` against the file it is reading.
 
-use crate::decode::MAX_SAMPLE_RATE_HZ;
-use crate::sample_enc::SampleCodec;
+use crate::sample::SampleCodec;
+
+/// Highest sample rate a decoded stream may report, in Hz. Anything above
+/// is refused as malformed rather than handed to an encoder.
+pub const MAX_SAMPLE_RATE_HZ: u32 = 768_000;
 
 /// First worker argument that selects the PCM decoder.
 pub const PCM_WORKER_ARG: &str = "pcm";

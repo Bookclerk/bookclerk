@@ -74,6 +74,8 @@ flag_management:
       paths: [tools/catalog/]
     - name: link
       paths: [tools/link/]
+    - name: discord
+      paths: [tools/discord/]
     - name: collector
       paths: [tools/diagnostics-collector/]
     - name: python-sdk
@@ -99,8 +101,8 @@ component_management:
         - crates/bookclerk-plugin-abi-wire/
         - crates/bookclerk-db-exec/
         - crates/bookclerk-media-worker/
+        - crates/bookclerk-codecs/
         - crates/bookclerk-mp4/
-        - crates/bookclerk-libav/
         - crates/bookclerk-secrets/
     - component_id: daemon
       name: daemon

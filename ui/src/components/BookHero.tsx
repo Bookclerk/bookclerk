@@ -1,17 +1,19 @@
 import { useId, useState, type ReactNode } from "react";
-import { Bookmark, Check, Download, Library, Pause, Play } from "lucide-react";
+import { Bookmark, Check, Download, Library, Pause, Play, Plus } from "lucide-react";
 import { BookCover } from "@/components/BookCover";
-import { NameList, type MetaSearch } from "@/components/BookFacts";
+import { NameList } from "@/components/BookFacts";
+import type { NameLinks } from "@/components/useNameLinks";
 import { BookShelfPanel } from "@/components/BookShelfPanel";
 import { BranchRequestButtons } from "@/components/BranchRequestButtons";
 import { CoverBackdrop } from "@/components/CoverBackdrop";
+import { PlayNextButton } from "@/components/PlayNextButton";
 import { SampleButton } from "@/components/SampleButton";
 import { StarRating } from "@/components/StarRating";
 import { WisherAvatars } from "@/components/WisherAvatars";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { OwnState } from "@/components/useOwnState";
-import type { AcquireStatus, WorkDetail, WorkEntities } from "@/lib/api";
+import type { AcquireStatus, WorkDetail } from "@/lib/api";
 import { canAcquireMore, detailIdentityKey, displayReasons } from "@/lib/bookDetail";
 import { countsLine, type CombinedRating } from "@/lib/bookRatings";
 import { splitMetaList } from "@/lib/catalogTitle";
@@ -20,6 +22,7 @@ import { SHELVES } from "@/lib/ownShelf";
 import { inAppClick } from "@/lib/links";
 import type { PlaybackManifest } from "@/lib/playback";
 import { formatRemaining } from "@/lib/playerTimeline";
+import type { SampleOffer } from "@/lib/samplePlayer";
 import type { TitleDetail } from "@/lib/titleDetail";
 import { playWork, usePlayerState, webPlayer } from "@/lib/webPlayer";
 
@@ -73,7 +76,10 @@ function PlayButton({
   const mine = player.target?.workId === work.id;
   const playing = mine && (player.status === "playing" || player.status === "loading");
   const place = manifest?.progress;
-  const started = mine || (place != null && place.position_ms > 0 && !place.is_finished);
+  // A book that failed to play before it began has not been started.
+  const started =
+    (mine && (player.status !== "error" || player.positionMs > 0)) ||
+    (place != null && place.position_ms > 0 && !place.is_finished);
   return (
     <Button
       className="min-h-11 min-w-36 px-5"
@@ -101,23 +107,29 @@ function PlayButton({
 }
 
 /** Props of {@link BookHero}. */
-export interface BookHeroProps {
+export interface BookHeroProps extends NameLinks {
   /** The book. */
   detail: TitleDetail;
   /** The library's record, when it holds the book. */
   work: WorkDetail | null;
-  /** The names that have pages. */
-  names: WorkEntities | null;
   /** The score of everyone together. */
   rating: CombinedRating;
+  /** Whether the stores have answered, so no score means there is none. */
+  ratingsRead: boolean;
   /** The patron's own state, when they can keep one. */
   own: OwnState | null;
   /** What the patron can listen to. */
   manifest: PlaybackManifest | null;
   /** Whether Play is offered. */
   playable: boolean;
+  /** What the full player says the book can be had for, when it is not held. */
+  sampleOffer?: SampleOffer;
   /** Queues what is left to acquire, when the viewer may. */
   onAcquire?: () => void;
+  /** Adds a free edition of the book, when a store gives one away. */
+  onAddFree?: () => void;
+  /** Whether the library lists that edition already, without a copy of it. */
+  freeHeld?: boolean;
   /** Wishes for the book, when it can be wished for. */
   onWish?: () => void;
   /** Takes the wish back, when there is one. */
@@ -128,8 +140,6 @@ export interface BookHeroProps {
   problem: string | null;
   /** Shows or clears a problem. */
   onProblem: (problem: string | null) => void;
-  /** Opens a search for a name. */
-  onSearch: MetaSearch;
   /** The Back button. */
   back: ReactNode;
 }
@@ -141,10 +151,10 @@ export interface BookHeroProps {
  * @param props - See {@link BookHeroProps}.
  */
 export function BookHero(props: BookHeroProps) {
-  const { detail, work, names, rating, own, manifest, busy, problem, onProblem, onSearch } = props;
+  const { detail, work, rating, own, manifest, busy, problem, onProblem } = props;
   const [shelfOpen, setShelfOpen] = useState(false);
   const shelfId = useId();
-  const link = { names, onSearch };
+  const link = { names: props.names, pressed: props.pressed, onPress: props.onPress };
   const by = splitMetaList(detail.authors).length > 0;
   const read = splitMetaList(detail.narrators).length > 0;
   const status = detail.acquire_status ? STATUS[detail.acquire_status] : null;
@@ -205,6 +215,8 @@ export function BookHero(props: BookHeroProps) {
                 <Badge className="bg-teal/15 text-teal-text">On your wishlist</Badge>
               ) : null}
             </div>
+            {/* The line keeps its place while the scores are read, so they never
+                push the buttons below from under a press. */}
             {rating.overall !== null ? (
               <a
                 href="#ratings"
@@ -214,13 +226,15 @@ export function BookHero(props: BookHeroProps) {
                   ratings?.scrollIntoView({ block: "start" });
                   ratings?.focus({ preventScroll: true });
                 })}
-                className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-md hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal"
+                className="flex w-fit max-w-full items-center gap-x-2.5 rounded-md hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal"
               >
                 <StarRating value={rating.overall} starClassName="h-5 w-5" />
                 <span className="font-semibold tabular-nums">{rating.overall.toFixed(1)}</span>
-                {counts ? <span className="text-ink/80">{counts}</span> : null}
+                {counts ? <span className="min-w-0 truncate text-ink/80">{counts}</span> : null}
               </a>
-            ) : null}
+            ) : (
+              <p className="min-h-6 text-ink/70">{props.ratingsRead ? "No ratings yet" : null}</p>
+            )}
             {wishers.length > 0 ? (
               <div className="flex flex-wrap items-center gap-2.5 text-ink/80">
                 <WisherAvatars
@@ -235,10 +249,12 @@ export function BookHero(props: BookHeroProps) {
               </div>
             ) : null}
             {reason ? <p className="text-ink/80">{reason}</p> : null}
-            {manifest ? <Progress manifest={manifest} /> : null}
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
               {props.playable && work ? (
-                <PlayButton work={work} manifest={manifest} onProblem={onProblem} />
+                <>
+                  <PlayButton work={work} manifest={manifest} onProblem={onProblem} />
+                  <PlayNextButton workId={work.id} title={detail.title} />
+                </>
               ) : null}
               {props.onAcquire && canAcquireMore(detail) ? (
                 <Button
@@ -250,8 +266,23 @@ export function BookHero(props: BookHeroProps) {
                   Acquire
                 </Button>
               ) : null}
+              {props.onAddFree ? (
+                <Button className="min-h-11 px-5" disabled={busy} onClick={props.onAddFree}>
+                  {props.freeHeld ? (
+                    <Download className="h-4 w-4" aria-hidden />
+                  ) : (
+                    <Plus className="h-4 w-4" aria-hidden />
+                  )}
+                  {props.freeHeld ? "Download" : "Add to library"}
+                </Button>
+              ) : null}
               {props.onWish ? (
-                <Button className="min-h-11 px-5" disabled={busy} onClick={props.onWish}>
+                <Button
+                  variant={props.onAddFree ? "secondary" : undefined}
+                  className="min-h-11 px-5"
+                  disabled={busy}
+                  onClick={props.onWish}
+                >
                   <Bookmark className="h-4 w-4" aria-hidden />
                   Wishlist
                 </Button>
@@ -267,18 +298,6 @@ export function BookHero(props: BookHeroProps) {
                   Remove from wishlist
                 </Button>
               ) : null}
-              <SampleButton
-                sampleKey={detailIdentityKey(detail)}
-                editionId={detail.library_edition_id}
-                query={{
-                  title: detail.title,
-                  authors: detail.authors,
-                  asin: detail.asin,
-                  isbn: detail.isbn,
-                  store_editions: detail.store_editions ?? [],
-                }}
-                coverPath={detail.cover_path}
-              />
               {own ? (
                 <>
                   <Button
@@ -303,7 +322,22 @@ export function BookHero(props: BookHeroProps) {
                   </Button>
                 </>
               ) : null}
+              {/* Last, since it only shows once a sample was found. */}
+              <SampleButton
+                sampleKey={detailIdentityKey(detail)}
+                editionId={detail.library_edition_id}
+                query={{
+                  title: detail.title,
+                  authors: detail.authors,
+                  asin: detail.asin,
+                  isbn: detail.isbn,
+                  store_editions: detail.store_editions ?? [],
+                }}
+                coverPath={detail.cover_path}
+                offer={props.sampleOffer}
+              />
             </div>
+            {manifest ? <Progress manifest={manifest} /> : null}
             {own && shelfOpen ? <BookShelfPanel id={shelfId} own={own} /> : null}
             <BranchRequestButtons through={detail.available_through} />
             {detail.error_message ? (

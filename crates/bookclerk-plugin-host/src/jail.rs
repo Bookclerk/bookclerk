@@ -41,11 +41,14 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(target_os = "linux")]
+use bookclerk_config::SessionCgroups;
 use bookclerk_config::{Config, Isolation};
 use bookclerk_sandbox::{Enforcement, NetPolicy, Spec};
 
 use crate::discover::{DiscoveredPlugin, StateScope};
 use crate::manifest::JailNetworkNeed;
+use crate::no_follow::{walk, EntryKind, Unreadable, WalkError, WalkLimits};
 use crate::spawn_plan::{GuestRuntimeKind, SpawnPlan};
 use crate::{PluginError, PluginGrant, PluginRuntimeKind, Result};
 
@@ -78,6 +81,42 @@ fn note_session_cgroup_unavailable(
             error = %err,
             "session cgroup unavailable; process-group kill is the fallback and does not cover a descendant that calls setsid (later spawns log this at debug)"
         );
+    }
+}
+
+/// Makes a session's cgroup when the operator's setting allows one.
+///
+/// # Arguments
+///
+/// * `mode` - `plugins.jail.session_cgroups`.
+/// * `warned` - Whether this process already warned that it can't.
+/// * `create` - Makes the cgroup; not called when `mode` is
+///   [`SessionCgroups::Off`].
+///
+/// # Returns
+///
+/// The cgroup's directory, or `None` when the setting is off or the system
+/// refused; the session's teardown then kills its process group.
+#[cfg(target_os = "linux")]
+fn session_cgroup_for<E: std::fmt::Display>(
+    mode: SessionCgroups,
+    warned: &std::sync::atomic::AtomicBool,
+    create: impl FnOnce() -> std::result::Result<PathBuf, E>,
+) -> Option<PathBuf> {
+    match mode {
+        SessionCgroups::Auto => match create() {
+            Ok(path) => Some(path),
+            Err(err) => {
+                note_session_cgroup_unavailable(&err, warned);
+                None
+            }
+        },
+        SessionCgroups::Off => {
+            tracing::debug!(
+                "plugins.jail.session_cgroups is off; process-group kill ends the session"
+            );
+            None
+        }
     }
 }
 
@@ -141,48 +180,39 @@ pub(crate) const PLUGIN_STATE_BUDGET_BYTES: u64 =
 /// over its disk budget.
 const DISPOSABLE_CACHE_DIR: &str = ".cache";
 
-/// Shallow recursive size used for availability budgets (best-effort).
-///
-/// Uses `symlink_metadata` so a guest cannot force the host to walk outside
-/// `data/` / `tmp/` via directory symlinks.
-fn dir_size_bytes(root: &Path) -> std::io::Result<u64> {
-    let mut total = 0u64;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        if !dir.starts_with(root) {
-            continue;
-        }
-        for entry in std::fs::read_dir(&dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if !path.starts_with(root) {
-                continue;
-            }
-            let meta = std::fs::symlink_metadata(&path)?;
-            let ft = meta.file_type();
-            if ft.is_symlink() {
-                // Count the symlink node itself; do not follow.
-                total = total.saturating_add(meta.len());
-            } else if ft.is_dir() {
-                stack.push(path);
-            } else {
-                total = total.saturating_add(meta.len());
-            }
-        }
-    }
-    Ok(total)
-}
+/// How much of a plugin's state folder the host measures before a spawn. A
+/// tree past it counts as over any budget.
+const STATE_WALK: WalkLimits = WalkLimits {
+    entries: 1_000_000,
+    depth: 128,
+};
 
-/// [`dir_size_bytes`] of a state directory, counting a missing one as empty.
+/// Size of a state directory; a missing one is empty, and a link counts as
+/// itself, never as what it points at.
+///
+/// # Returns
+///
+/// The bytes, or `None` when the tree is past [`STATE_WALK`].
 ///
 /// # Errors
 ///
 /// Returns an error naming the directory when it cannot be measured.
-fn state_dir_bytes(plugin_id: &str, dir: &Path) -> Result<u64> {
-    match dir_size_bytes(dir) {
-        Ok(n) => Ok(n),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(0),
-        Err(err) => Err(PluginError::message(format!(
+fn state_dir_bytes(plugin_id: &str, dir: &Path) -> Result<Option<u64>> {
+    let mut total = 0u64;
+    let walked = walk(
+        dir,
+        STATE_WALK,
+        Unreadable::FailsUnlessGone,
+        |_, stat| match stat.kind {
+            EntryKind::Folder => {}
+            EntryKind::File | EntryKind::Other => total = total.saturating_add(stat.len),
+        },
+    );
+    match walked {
+        Ok(()) => Ok(Some(total)),
+        Err(WalkError::TooLarge) => Ok(None),
+        Err(WalkError::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => Ok(Some(0)),
+        Err(WalkError::Io(err)) => Err(PluginError::message(format!(
             "could not measure plugin `{plugin_id}` state directory {}: {err}",
             dir.display()
         ))),
@@ -245,8 +275,9 @@ pub(crate) fn ensure_plugin_state_within_budget_limit(
     limit_bytes: u64,
 ) -> Result<()> {
     for dir in [data, scratch] {
+        let over = |used: Option<u64>| used.is_none_or(|bytes| bytes > limit_bytes);
         let mut used = state_dir_bytes(plugin_id, dir)?;
-        if used > limit_bytes && dir == data && clear_disposable_cache(plugin_id, data) {
+        if over(used) && dir == data && clear_disposable_cache(plugin_id, data) {
             tracing::warn!(
                 plugin = %plugin_id,
                 path = %dir.display(),
@@ -256,7 +287,11 @@ pub(crate) fn ensure_plugin_state_within_budget_limit(
             );
             used = state_dir_bytes(plugin_id, dir)?;
         }
-        if used > limit_bytes {
+        if over(used) {
+            let size = used.map_or_else(
+                || "too large a tree to measure".to_owned(),
+                |bytes| format!("{bytes} bytes"),
+            );
             tracing::error!(
                 plugin = %plugin_id,
                 path = %dir.display(),
@@ -265,7 +300,7 @@ pub(crate) fn ensure_plugin_state_within_budget_limit(
                 "plugin state directory exceeds host disk budget"
             );
             return Err(PluginError::message(format!(
-                "plugin `{plugin_id}` state directory {} is {used} bytes \
+                "plugin `{plugin_id}` state directory {} is {size} \
                  (limit {limit_bytes}); clear it before reload",
                 dir.display()
             )));
@@ -375,6 +410,33 @@ impl Drop for SessionCgroup {
             }
         }
     }
+}
+
+/// Describes the confinement this machine offers plugins, for diagnostics.
+///
+/// # Returns
+///
+/// The backend and, in parentheses, what it does and does not cover here.
+#[must_use]
+pub fn host_confinement() -> String {
+    let caps = bookclerk_sandbox::capabilities();
+    format!("{} ({})", caps.backend, caps.detail)
+}
+
+/// Whether `plugin`'s native guest gets a directory for pathname sockets.
+///
+/// macOS confines the guest to that directory, so every guest has one. Linux
+/// cannot before kernel 7.1: a guest that may create a Unix socket at all can
+/// connect to any its user can reach, such as the session D-Bus. There only a
+/// networked database adapter gets one, because its driver dials the server
+/// through a socket of its own (see the `postgres` plugin), and only when that
+/// is all the plugin does and `grant` leaves its network on.
+#[cfg(unix)]
+fn guest_needs_ipc_dir(plugin: &DiscoveredPlugin, grant: Option<&PluginGrant>) -> bool {
+    !cfg!(target_os = "linux")
+        || (plugin.manifest.entrypoints == [crate::Entrypoint::DatabaseAdapter]
+            && plugin.manifest.jail_network_need() == JailNetworkNeed::Outbound
+            && !network_denied(grant))
 }
 
 /// Mode `0700` directory the guest may use for pathname sockets.
@@ -533,16 +595,17 @@ impl GuestJail {
             // extra allowance. `session_limits` stays the process count the
             // Windows outer Job rewrites; it is not copied into the cgroup.
             let thread_limits = session_cgroup_thread_limits(session_limits, spawn.runtime);
-            match bookclerk_sandbox::create_session_cgroup(
-                &thread_limits,
-                &session_cgroup_suffix(plugin),
-            ) {
-                Ok(path) => Some(SessionCgroup::new(path)),
-                Err(err) => {
-                    note_session_cgroup_unavailable(&err, &SESSION_CGROUP_WARNED);
-                    None
-                }
-            }
+            session_cgroup_for(
+                config.plugins.jail.session_cgroups,
+                &SESSION_CGROUP_WARNED,
+                || {
+                    bookclerk_sandbox::create_session_cgroup(
+                        &thread_limits,
+                        &session_cgroup_suffix(plugin),
+                    )
+                },
+            )
+            .map(SessionCgroup::new)
         } else {
             None
         };
@@ -553,7 +616,7 @@ impl GuestJail {
         #[cfg(not(target_os = "linux"))]
         let cgroup_dir = None;
         #[cfg(unix)]
-        let guest_ipc = if siblings {
+        let guest_ipc = if siblings && guest_needs_ipc_dir(plugin, grant.as_ref()) {
             match bookclerk_sandbox::create_guest_ipc_dir() {
                 Ok(path) => Some(GuestIpcDir::new(path)),
                 Err(err) => {
@@ -1147,6 +1210,9 @@ fn build_spec_with_grant(
         inherit_handles: Vec::new(),
         cgroup_dir,
         unix_socket_dirs,
+        // The plugin that holds the output root watches it; no other one does.
+        file_events: role != JailRole::Gateway
+            && local_storage_write_root(plugin, local_output_root).is_some(),
     }
 }
 
@@ -1233,6 +1299,11 @@ fn apply_global_jail_resource_overrides(
     }
 }
 
+/// Whether the operator turned the plugin's network off.
+fn network_denied(grant: Option<&PluginGrant>) -> bool {
+    grant.is_some_and(|g| g.network_mode.eq_ignore_ascii_case("deny"))
+}
+
 /// Maps manifest network need and a deny grant onto Landlock/AppContainer `NetPolicy` (workerd-fronted guests get `LocalIpc`).
 fn jail_net_policy(
     plugin: &DiscoveredPlugin,
@@ -1250,11 +1321,10 @@ fn jail_net_policy(
         // loopback bridge there.
         return NetPolicy::LocalIpc;
     }
-    let denied = grant.is_some_and(|g| g.network_mode.eq_ignore_ascii_case("deny"));
     match plugin.manifest.jail_network_need() {
         JailNetworkNeed::None => NetPolicy::Deny,
         JailNetworkNeed::Outbound => {
-            if denied {
+            if network_denied(grant) {
                 NetPolicy::Deny
             } else {
                 NetPolicy::Outbound
@@ -1560,8 +1630,12 @@ mod tests {
         let warned = std::sync::atomic::AtomicBool::new(false);
         tracing::subscriber::with_default(subscriber, || {
             tracing::callsite::rebuild_interest_cache();
-            note_session_cgroup_unavailable(&"no delegated cgroup", &warned);
-            note_session_cgroup_unavailable(&"no delegated cgroup", &warned);
+            for _ in 0..2 {
+                let made = session_cgroup_for(SessionCgroups::Auto, &warned, || {
+                    Err::<PathBuf, _>("no delegated cgroup")
+                });
+                assert_eq!(made, None);
+            }
         });
         let text = String::from_utf8(bytes.lock().expect("log buf").clone()).expect("utf-8 log");
         let lines: Vec<&str> = text.lines().collect();
@@ -1569,6 +1643,24 @@ mod tests {
         assert!(lines[0].contains("WARN"), "{text}");
         assert!(lines[1].contains("DEBUG"), "{text}");
         assert!(warned.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_session_cgroup_is_never_tried_when_the_operator_turned_them_off() {
+        let warned = std::sync::atomic::AtomicBool::new(false);
+        let made = session_cgroup_for(
+            SessionCgroups::Off,
+            &warned,
+            || -> std::result::Result<PathBuf, String> { panic!("tried to make a cgroup") },
+        );
+        assert_eq!(made, None);
+        assert!(!warned.load(std::sync::atomic::Ordering::Relaxed));
+
+        let made = session_cgroup_for(SessionCgroups::Auto, &warned, || {
+            Ok::<_, String>(PathBuf::from("/sys/fs/cgroup/session"))
+        });
+        assert_eq!(made, Some(PathBuf::from("/sys/fs/cgroup/session")));
     }
 
     /// The `media` line a test manifest with `entrypoints` needs: storefronts
@@ -1668,25 +1760,36 @@ entrypoints = ["{entrypoint}"]
     }
 
     fn sqlite_plugin_at(files: &Path) -> DiscoveredPlugin {
-        let key = bookclerk_plugin_catalog::PluginKey::platform(
+        platform_plugin_at(
+            files,
             "bookclerk-plugin-database-sqlite",
             "sqlite",
+            "databaseAdapter",
         )
-        .unwrap();
+    }
+
+    /// A native plugin installed under `files` with a platform receipt, so the
+    /// host treats it as the verified first-party artifact.
+    fn platform_plugin_at(
+        files: &Path,
+        package: &str,
+        id: &str,
+        entrypoint: &str,
+    ) -> DiscoveredPlugin {
+        let key = bookclerk_plugin_catalog::PluginKey::platform(package, id).unwrap();
         let root = files.join("plugins").join(key.fs_id());
         std::fs::create_dir_all(&root).expect("platform plugin dir");
-        let plugin =
-            plugin_with_entrypoint(&root, "sqlite", JailNetworkNeed::None, "databaseAdapter");
+        let plugin = plugin_with_entrypoint(&root, id, JailNetworkNeed::None, entrypoint);
         bookclerk_plugin_catalog::stamp_platform_receipt(
             &plugin.root,
             files,
-            "bookclerk-plugin-database-sqlite",
+            package,
             &plugin.manifest,
             "0.0.0",
         )
-        .expect("stamp platform sqlite");
+        .expect("stamp platform plugin");
         DiscoveredPlugin::try_new(plugin.manifest, plugin.root, plugin.command, Some(files))
-            .expect("stamped platform sqlite")
+            .expect("stamped platform plugin")
     }
 
     /// Diagnostic-transport plan: the jail execs the native command itself.
@@ -1876,6 +1979,52 @@ entrypoints = ["{entrypoint}"]
         }
     }
 
+    /// The folder watcher needs a service that reports file names from the whole
+    /// disk, so only the guest that holds the output root gets it.
+    #[test]
+    fn only_the_guest_that_holds_the_output_root_gets_file_events() {
+        let files = tempfile::tempdir().expect("tempdir");
+        let install = tempfile::tempdir().expect("tempdir");
+        let helpers = tempfile::tempdir().expect("tempdir");
+        let session = tempfile::tempdir().expect("tempdir");
+        let config = config_at(files.path());
+        let output_root = files.path().join("books");
+        let local = platform_plugin_at(
+            files.path(),
+            "bookclerk-plugin-destination-local",
+            "local",
+            "storage",
+        );
+        let alias =
+            plugin_with_entrypoint(install.path(), "local", JailNetworkNeed::None, "storage");
+        let sqlite = sqlite_plugin_at(files.path());
+        let granted = |plugin: &DiscoveredPlugin, role: JailRole, root: Option<&Path>| {
+            let spec = build_spec_with_grant(
+                plugin,
+                &fronted(plugin, helpers.path()),
+                &config,
+                &plugin_data_dir(&config, plugin).unwrap(),
+                &plugin_scratch_dir(&config, plugin).unwrap(),
+                Some(session.path()),
+                role,
+                Enforcement::Required,
+                None,
+                None,
+                None,
+                root,
+            );
+            assert_eq!(spec.file_events, spec.writes.contains(&output_root));
+            spec.file_events
+        };
+        let root = Some(output_root.as_path());
+        assert!(granted(&local, JailRole::Guest, root));
+        assert!(granted(&local, JailRole::Combined, root));
+        assert!(!granted(&local, JailRole::Gateway, root));
+        assert!(!granted(&local, JailRole::Guest, None));
+        assert!(!granted(&alias, JailRole::Guest, root));
+        assert!(!granted(&sqlite, JailRole::Guest, root));
+    }
+
     #[test]
     fn planning_sqlite_precreates_library_sidecars() {
         // Planning persists a platform grant for the real sqlite PluginKey,
@@ -2049,6 +2198,63 @@ entrypoints = ["{entrypoint}"]
         assert!(!gateway.reads.contains(&helpers.path().to_path_buf()));
     }
 
+    /// On Linux a guest that may create Unix sockets reaches the host's, so
+    /// only a plugin that is nothing but a networked database adapter may.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_networked_database_adapter_may_create_unix_sockets() {
+        let files = tempfile::tempdir().expect("tempdir");
+        let helpers = tempfile::tempdir().expect("tempdir");
+        let mut config = config_at(files.path());
+        config.plugins.isolation = Isolation::Required;
+        config.plugins.jail_bin = Some(helpers.path().join("bookclerk-jail"));
+
+        for (id, network, entrypoints, granted) in [
+            ("store", JailNetworkNeed::Outbound, "storefront", false),
+            ("file_db", JailNetworkNeed::None, "databaseAdapter", false),
+            (
+                "both",
+                JailNetworkNeed::Outbound,
+                r#"databaseAdapter", "storage"#,
+                false,
+            ),
+            ("net_db", JailNetworkNeed::Outbound, "databaseAdapter", true),
+        ] {
+            let install = tempfile::tempdir().expect("tempdir");
+            let plugin = plugin_with_entrypoint(install.path(), id, network, entrypoints);
+            let plan = fronted(&plugin, helpers.path());
+            let jail = GuestJail::plan(&config, &plugin, &plan).expect("plan");
+            let Start::Confined { spec, .. } = jail.guest_start.as_ref().expect("guest start")
+            else {
+                panic!("{id} must be confined under required isolation");
+            };
+            assert_eq!(jail.guest_ipc.is_some(), granted, "{id}");
+            assert_eq!(
+                spec.unix_socket_dirs.as_ref().map(Vec::is_empty),
+                Some(!granted),
+                "{id}: {:?}",
+                spec.unix_socket_dirs
+            );
+        }
+
+        let install = tempfile::tempdir().expect("tempdir");
+        let plugin = plugin_with_entrypoint(
+            install.path(),
+            "net_db",
+            JailNetworkNeed::Outbound,
+            "databaseAdapter",
+        );
+        let grant = |mode: &str| PluginGrant {
+            network_mode: mode.into(),
+            ..PluginGrant::empty()
+        };
+        assert!(guest_needs_ipc_dir(&plugin, Some(&grant("outbound"))));
+        assert!(
+            !guest_needs_ipc_dir(&plugin, Some(&grant("deny"))),
+            "an operator who denied the network also denied its sockets"
+        );
+    }
+
     /// Production confined guests receive one short IPC directory, not `/tmp`
     /// and not the gateway session directory.
     #[cfg(unix)]
@@ -2059,7 +2265,12 @@ entrypoints = ["{entrypoint}"]
         let helpers = tempfile::tempdir().expect("tempdir");
         let mut config = config_at(files.path());
         config.plugins.isolation = Isolation::Required;
-        let plugin = plugin_at(install.path(), "sqlite", JailNetworkNeed::None);
+        let plugin = plugin_with_entrypoint(
+            install.path(),
+            "postgres",
+            JailNetworkNeed::Outbound,
+            "databaseAdapter",
+        );
         let plan = fronted(&plugin, helpers.path());
         config.plugins.jail_bin = Some(helpers.path().join("bookclerk-jail"));
 

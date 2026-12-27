@@ -637,6 +637,18 @@ async fn branches_show_their_sharing_and_the_owner_removes_what_a_branch_left() 
     assert_eq!(branch["owner_name"], "Riley");
     assert_eq!(branch["joined"], true);
     assert!(branch["share_books"].is_null(), "not reported yet");
+    // It joined and has not reported since: when it joined is the last
+    // anybody heard of it.
+    assert_eq!(branch["live"], false);
+    let joined_at = branch["last_heard_at"].as_str().unwrap().to_string();
+    assert!(chrono::DateTime::parse_from_rfc3339(&joined_at).is_ok());
+    let report = bookclerk_control_plane::NodeSampler::new(files.path()).sample();
+    bookclerk_control_plane::record_node_heartbeat(&store, &node_id, &report)
+        .await
+        .unwrap();
+    let (_, _, view) = call(&operator, "GET", "/api/config/branches", None).await;
+    assert_eq!(view["branches"][0]["live"], true);
+    assert!(view["branches"][0]["last_heard_at"].as_str().unwrap() >= joined_at.as_str());
 
     let CatalogBegin::Opened(session) = begin_catalog(&store, &node_id, true, false).await.unwrap()
     else {
@@ -1304,6 +1316,45 @@ async fn a_keeping_branch_pushes_newer_sign_ins_to_the_library() {
     assert!(wanted().await.is_empty());
     super::super::work::ask_keepers_for(&store, &state, "other-node", &handed).await;
     assert_eq!(wanted().await, [kept]);
+
+    // A host's guest needed a Widevine device service: the library asks the
+    // account's owner, and names the service to hosts once they allow it.
+    assert!(super::super::work::cdm_services(&store, &state, &handed)
+        .await
+        .is_empty());
+    super::super::work::ask_cdm_consents(&store, &state, &handed[1..]).await;
+    assert!(super::super::work::cdm_services(&store, &state, &handed)
+        .await
+        .is_empty());
+    let asked = store
+        .cdm_consent(&plugin_key, "here@example.com")
+        .await
+        .unwrap()
+        .expect("asked");
+    assert_eq!(asked.service, bookclerk_library::CdmService::Default);
+    let identity = store
+        .ensure_local_portal_identity(member, None)
+        .await
+        .unwrap()
+        .id;
+    assert!(store
+        .answer_cdm_consent(
+            identity,
+            &plugin_key,
+            "here@example.com",
+            &asked.question,
+            true
+        )
+        .await
+        .unwrap());
+    let grants = super::super::work::cdm_services(&store, &state, &handed).await;
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].account_id, "here@example.com");
+    assert_eq!(grants[0].service, "default");
+    state.config.write().await.output.widevine_cdm_provider = Some("off".into());
+    assert!(super::super::work::cdm_services(&store, &state, &handed)
+        .await
+        .is_empty());
 }
 
 /// A keeper branch's first push from the copy it was sent is answered with

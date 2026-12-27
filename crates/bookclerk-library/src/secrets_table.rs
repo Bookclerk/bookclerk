@@ -144,8 +144,68 @@ pub async fn upsert_secret_on<C: ConnectionTrait>(
     db: &C,
     record: &EncryptedSecretRecord,
 ) -> Result<()> {
+    encrypted_secrets::Entity::insert(row_for(record))
+        .on_conflict(
+            identity_conflict()
+                .update_columns([
+                    encrypted_secrets::Column::Format,
+                    encrypted_secrets::Column::Ciphertext,
+                    encrypted_secrets::Column::KdfAlgorithm,
+                    encrypted_secrets::Column::KdfSalt,
+                    encrypted_secrets::Column::KdfMCost,
+                    encrypted_secrets::Column::KdfTCost,
+                    encrypted_secrets::Column::KdfPCost,
+                    encrypted_secrets::Column::CipherAlgorithm,
+                    encrypted_secrets::Column::CipherNonce,
+                    encrypted_secrets::Column::UpdatedAt,
+                ])
+                .to_owned(),
+        )
+        .exec(db)
+        .await
+        .map_err(LibraryError::Orm)?;
+    forget_cached_secret(record);
+    Ok(())
+}
+
+/// Stores a secret unless its row already exists, which is left as it is.
+///
+/// For a secret made on first use: read the row back afterwards, since
+/// another node may have stored its own first.
+///
+/// # Errors
+///
+/// Returns an error when the database write fails.
+pub async fn insert_secret_if_absent(
+    db: &DatabaseConnection,
+    record: &EncryptedSecretRecord,
+) -> Result<()> {
+    let written = encrypted_secrets::Entity::insert(row_for(record))
+        .on_conflict(identity_conflict().do_nothing().to_owned())
+        .exec_without_returning(db)
+        .await;
+    match written {
+        // The row was there already.
+        Ok(_) | Err(sea_orm::DbErr::RecordNotInserted) => Ok(()),
+        Err(err) => Err(LibraryError::Orm(err)),
+    }
+}
+
+/// The conflict on a row's identity columns.
+fn identity_conflict() -> OnConflict {
+    OnConflict::columns([
+        encrypted_secrets::Column::Kind,
+        encrypted_secrets::Column::Provider,
+        encrypted_secrets::Column::AccountType,
+        encrypted_secrets::Column::AccountId,
+        encrypted_secrets::Column::Name,
+    ])
+}
+
+/// The row `record` is written as, last changed now.
+fn row_for(record: &EncryptedSecretRecord) -> encrypted_secrets::ActiveModel {
     let now = now_str();
-    let am = encrypted_secrets::ActiveModel {
+    encrypted_secrets::ActiveModel {
         id: sea_orm::NotSet,
         kind: Set(record.kind.clone()),
         provider: Set(record.provider.clone()),
@@ -167,42 +227,7 @@ pub async fn upsert_secret_on<C: ConnectionTrait>(
             record.created_at.clone()
         }),
         updated_at: Set(now),
-    };
-
-    encrypted_secrets::Entity::insert(am)
-        .on_conflict(
-            OnConflict::columns([
-                encrypted_secrets::Column::Kind,
-                encrypted_secrets::Column::Provider,
-                encrypted_secrets::Column::AccountType,
-                encrypted_secrets::Column::AccountId,
-                encrypted_secrets::Column::Name,
-            ])
-            .update_columns([
-                encrypted_secrets::Column::Format,
-                encrypted_secrets::Column::Ciphertext,
-                encrypted_secrets::Column::KdfAlgorithm,
-                encrypted_secrets::Column::KdfSalt,
-                encrypted_secrets::Column::KdfMCost,
-                encrypted_secrets::Column::KdfTCost,
-                encrypted_secrets::Column::KdfPCost,
-                encrypted_secrets::Column::CipherAlgorithm,
-                encrypted_secrets::Column::CipherNonce,
-                encrypted_secrets::Column::UpdatedAt,
-            ])
-            .to_owned(),
-        )
-        .exec(db)
-        .await
-        .map_err(LibraryError::Orm)?;
-    cache_invalidate_key(&cache_key_parts(
-        &record.kind,
-        record.provider.as_deref(),
-        &record.account_type,
-        record.account_id.as_deref(),
-        &record.name,
-    ));
-    Ok(())
+    }
 }
 
 /// Drops the cached plaintext of `record`'s row, for a caller that rewrote
@@ -278,6 +303,28 @@ pub async fn delete_secrets_for_account(
         .await
         .map_err(LibraryError::Orm)?;
     cache_invalidate_account(account_id);
+    Ok(())
+}
+
+/// Deletes every secret sealed for one plugin instance: those an operator
+/// typed and those the library made.
+///
+/// # Arguments
+///
+/// * `db` - The library database.
+/// * `instance_id` - The plugin instance's id.
+///
+/// # Errors
+///
+/// Returns an error when the delete fails.
+pub async fn delete_secrets_for_instance(db: &DatabaseConnection, instance_id: &str) -> Result<()> {
+    encrypted_secrets::Entity::delete_many()
+        .filter(encrypted_secrets::Column::AccountType.eq(secret_account_type::PLUGIN_INSTANCE))
+        .filter(encrypted_secrets::Column::AccountId.eq(instance_id))
+        .exec(db)
+        .await
+        .map_err(LibraryError::Orm)?;
+    cache_invalidate_account(instance_id);
     Ok(())
 }
 
@@ -360,7 +407,8 @@ async fn find_model(
 }
 
 /// Maps a SeaORM row onto [`EncryptedSecretRecord`] (ciphertext stays sealed).
-fn model_to_record(model: encrypted_secrets::Model) -> EncryptedSecretRecord {
+#[must_use]
+pub fn model_to_record(model: encrypted_secrets::Model) -> EncryptedSecretRecord {
     EncryptedSecretRecord {
         id: Some(model.id),
         kind: model.kind,
@@ -389,7 +437,7 @@ mod tests {
     use super::*;
     use crate::master_key::{ensure_shared_test_dek, master_key_test_read_lock_async};
 
-    /// Shared process DEK for sealed-v1 tests (read-locked so mutators wait).
+    /// Shared process DEK for sealing tests (read-locked so mutators wait).
     async fn setup_dek() -> tokio::sync::RwLockReadGuard<'static, ()> {
         let guard = master_key_test_read_lock_async().await;
         ensure_shared_test_dek();
@@ -397,7 +445,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn upsert_sealed_v1_and_get() {
+    async fn upsert_sealed_and_get() {
         let _dek = setup_dek().await;
         let db = bookclerk_plugin_database_sqlite::open_memory()
             .await
@@ -426,7 +474,7 @@ mod tests {
         .unwrap()
         .unwrap();
 
-        assert_eq!(fetched.format, FORMAT_SEALED_V1);
+        assert_eq!(fetched.format, FORMAT_SEALED_V2);
         let recovered = unseal_secret(&fetched).unwrap();
         assert_eq!(recovered, plaintext);
         // Second unseal must hit the process cache (same ciphertext).
@@ -510,6 +558,29 @@ mod tests {
         assert_eq!(all.len(), 1);
         let recovered = unseal_secret(&all[0]).unwrap();
         assert_eq!(recovered, &[1u8]);
+    }
+
+    #[tokio::test]
+    async fn insert_if_absent_keeps_the_first_secret() {
+        let _dek = setup_dek().await;
+        let db = bookclerk_plugin_database_sqlite::open_memory()
+            .await
+            .unwrap();
+        for i in 0u8..2 {
+            let rec = build_sealed_record(
+                &[i],
+                secret_kind::S3,
+                "s3",
+                secret_account_type::OPERATOR,
+                "default",
+                "default",
+            )
+            .unwrap();
+            insert_secret_if_absent(&db, &rec).await.unwrap();
+        }
+        let all = list_secrets(&db, secret_kind::S3).await.unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(unseal_secret(&all[0]).unwrap(), &[0u8]);
     }
 
     #[tokio::test]

@@ -6,8 +6,8 @@
 # the process to bookclerkd, which mints and wraps this container's own
 # master.key, records its fingerprint and creates the covers URL key. When
 # there is no baked library, or copying it fails, the container seeds live
-# as before; a seed failure is logged and bookclerkd starts with an empty
-# library rather than not at all, and the next boot tries again.
+# as before; a seed failure is logged and bookclerkd starts with whatever
+# was written rather than not at all, and the next boot finishes the seed.
 set -u
 
 dir=${BOOKCLERK_FILES_DIR:-/config}
@@ -74,7 +74,7 @@ if [ ! -e "$marker" ]; then
 	if /opt/bookclerk/bookclerk-demo-seed; then
 		touch "$marker"
 	else
-		echo 'bookclerk-demo-seed failed; starting with an empty library' >&2
+		echo 'bookclerk-demo-seed failed; starting without all of the sample data' >&2
 	fi
 fi
 

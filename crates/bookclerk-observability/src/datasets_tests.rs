@@ -82,7 +82,9 @@ fn doubles_aggregate_as_declared_and_weights_count() {
         ],
     );
     let snapshot = metrics.snapshot(TemporalityKind::Cumulative, 30);
-    let request = snapshot.request(Redaction::Secrets).expect("request");
+    let request = snapshot
+        .request(Redaction::Secrets, HistogramKind::Explicit)
+        .expect("request");
     let scope = &request.resource_metrics[0].scope_metrics[0];
     assert_eq!(scope.scope.as_ref().map(|s| s.name.as_str()), Some("libro"));
 
@@ -150,7 +152,7 @@ fn undeclared_blobs_and_doubles_get_positional_names() {
     );
     let request = metrics
         .snapshot(TemporalityKind::Cumulative, 20)
-        .request(Redaction::Secrets)
+        .request(Redaction::Secrets, HistogramKind::Explicit)
         .expect("request");
     let Some(Data::Sum(extra)) = &metric(&request, "downloads.double5").data else {
         panic!("an undeclared double is a sum");
@@ -173,14 +175,18 @@ fn delta_snapshots_reset_and_cumulative_ones_keep_counting() {
     metrics.record(&dataset, &[point(10, &["a", "b"], &[1.0, 2.0], 1)]);
     let first = metrics.snapshot(TemporalityKind::Delta, 20);
     assert_eq!(
-        count(&first.request(Redaction::Secrets).expect("first")),
+        count(
+            &first
+                .request(Redaction::Secrets, HistogramKind::Explicit)
+                .expect("first")
+        ),
         Some(number_data_point::Value::AsDouble(2.0))
     );
     assert!(metrics.snapshot(TemporalityKind::Delta, 30).is_empty());
     metrics.record(&dataset, &[point(40, &["a", "b"], &[1.0, 3.0], 1)]);
     let delta = metrics
         .snapshot(TemporalityKind::Delta, 50)
-        .request(Redaction::Secrets)
+        .request(Redaction::Secrets, HistogramKind::Explicit)
         .expect("delta");
     assert_eq!(count(&delta), Some(number_data_point::Value::AsDouble(3.0)));
     let Some(Data::Sum(sum)) = &metric(&delta, "downloads.count").data else {
@@ -189,7 +195,7 @@ fn delta_snapshots_reset_and_cumulative_ones_keep_counting() {
     assert_eq!(sum.data_points[0].start_time_unix_nano, 30);
     let cumulative = metrics
         .snapshot(TemporalityKind::Cumulative, 60)
-        .request(Redaction::Secrets)
+        .request(Redaction::Secrets, HistogramKind::Explicit)
         .expect("cumulative");
     assert_eq!(
         count(&cumulative),
@@ -212,7 +218,7 @@ fn the_largest_value_is_per_interval() {
     );
     let request = metrics
         .snapshot(TemporalityKind::Cumulative, 40)
-        .request(Redaction::Secrets)
+        .request(Redaction::Secrets, HistogramKind::Explicit)
         .expect("request");
     let Some(Data::Gauge(peak)) = &metric(&request, "downloads.peak").data else {
         panic!("gauge");
@@ -234,7 +240,7 @@ fn attribute_sets_past_the_limit_fold_into_one_overflow_series() {
     assert!(!metrics.record(&dataset, &[point(11, &["libro", "new"], &[1.0, 1.0], 1)]));
     let request = metrics
         .snapshot(TemporalityKind::Cumulative, 20)
-        .request(Redaction::Secrets)
+        .request(Redaction::Secrets, HistogramKind::Explicit)
         .expect("request");
     let Some(Data::Sum(points)) = &metric(&request, "downloads.data_points").data else {
         panic!("sum");
@@ -260,12 +266,16 @@ fn the_reports_level_hides_titles_and_merges_what_it_makes_alike() {
         ],
     );
     let snapshot = metrics.snapshot(TemporalityKind::Cumulative, 20);
-    let open = snapshot.request(Redaction::Secrets).expect("open");
+    let open = snapshot
+        .request(Redaction::Secrets, HistogramKind::Explicit)
+        .expect("open");
     let Some(Data::Sum(points)) = &metric(&open, "downloads.data_points").data else {
         panic!("sum");
     };
     assert_eq!(points.data_points.len(), 2);
-    let hidden = snapshot.request(Redaction::Reports).expect("hidden");
+    let hidden = snapshot
+        .request(Redaction::Reports, HistogramKind::Explicit)
+        .expect("hidden");
     let Some(Data::Sum(points)) = &metric(&hidden, "downloads.data_points").data else {
         panic!("sum");
     };
@@ -286,7 +296,7 @@ fn requests_merge_into_the_first_resource() {
     metrics.record(&downloads(), &[point(10, &["a", "b"], &[1.0], 1)]);
     let extra = metrics
         .snapshot(TemporalityKind::Cumulative, 20)
-        .request(Redaction::Secrets);
+        .request(Redaction::Secrets, HistogramKind::Explicit);
     let base = ExportMetricsServiceRequest {
         resource_metrics: vec![ResourceMetrics {
             resource: None,
@@ -321,11 +331,128 @@ fn a_changed_aggregation_starts_the_double_afresh() {
     metrics.record(&after, &[point(20, &["a", "b"], &[1.0, 3.0], 1)]);
     let request = metrics
         .snapshot(TemporalityKind::Cumulative, 30)
-        .request(Redaction::Secrets)
+        .request(Redaction::Secrets, HistogramKind::Explicit)
         .expect("request");
     let Some(Data::Histogram(count)) = &metric(&request, "downloads.count").data else {
         panic!("count is now a histogram");
     };
     assert_eq!(count.data_points[0].count, 1);
     assert_eq!(count.data_points[0].sum, Some(3.0));
+}
+
+#[test]
+fn exponential_histograms_are_kept_only_while_asked_for() {
+    let metrics = DatasetMetrics::new(1);
+    let dataset = downloads();
+    let write = |time, bytes, weight| {
+        metrics.record(
+            &dataset,
+            &[point(time, &["libro", "Dune"], &[bytes], weight)],
+        );
+    };
+    let sent = |temporality, now, histograms| {
+        metrics
+            .snapshot(temporality, now)
+            .request(Redaction::Secrets, histograms)
+            .expect("request")
+    };
+    let has_bytes = |request: &ExportMetricsServiceRequest| {
+        request.resource_metrics[0].scope_metrics[0]
+            .metrics
+            .iter()
+            .any(|m| m.name == "downloads.bytes")
+    };
+    // Nobody asked: the histogram has no exponential form to send.
+    write(10, 7.0, 1);
+    let request = sent(TemporalityKind::Delta, 15, HistogramKind::Exponential);
+    assert!(!has_bytes(&request));
+
+    metrics.keep_exponential(|temporality| temporality == TemporalityKind::Delta);
+    write(20, 7.0, 1);
+    write(21, 600.0, 4);
+    write(22, -1.0, 1);
+    write(23, 0.0, 1);
+    let snapshot = metrics.snapshot(TemporalityKind::Delta, 30);
+    let request = snapshot
+        .request(Redaction::Secrets, HistogramKind::Exponential)
+        .expect("request");
+    let Some(Data::ExponentialHistogram(histogram)) = &metric(&request, "downloads.bytes").data
+    else {
+        panic!("bytes is an exponential histogram");
+    };
+    let point = &histogram.data_points[0];
+    assert_eq!((point.start_time_unix_nano, point.time_unix_nano), (15, 30));
+    assert_eq!((point.count, point.zero_count), (7, 1));
+    assert_eq!(point.sum, Some(2406.0));
+    assert_eq!((point.min, point.max), (Some(-1.0), Some(600.0)));
+    let positive = point.positive.as_ref().expect("positive buckets");
+    assert_eq!(positive.bucket_counts.iter().sum::<u64>(), 5);
+    assert!(positive.bucket_counts.len() <= usize::from(MAX_BUCKETS));
+    // The same interval still has its explicit form.
+    let request = snapshot
+        .request(Redaction::Secrets, HistogramKind::Explicit)
+        .expect("request");
+    let Some(Data::Histogram(histogram)) = &metric(&request, "downloads.bytes").data else {
+        panic!("bytes is a histogram");
+    };
+    assert_eq!(histogram.data_points[0].count, 7);
+    // The other temporality was not asked for.
+    let request = sent(TemporalityKind::Cumulative, 31, HistogramKind::Exponential);
+    assert!(!has_bytes(&request));
+
+    // The choice survives a delta collection, and stopping forgets.
+    write(40, 1.0, 1);
+    let request = sent(TemporalityKind::Delta, 45, HistogramKind::Exponential);
+    assert!(has_bytes(&request));
+    metrics.keep_exponential(|_| true);
+    write(50, 1.0, 1);
+    let request = sent(TemporalityKind::Cumulative, 55, HistogramKind::Exponential);
+    let Some(Data::ExponentialHistogram(histogram)) = &metric(&request, "downloads.bytes").data
+    else {
+        panic!("bytes is an exponential histogram");
+    };
+    assert_eq!(histogram.data_points[0].count, 1);
+    assert_eq!(histogram.data_points[0].start_time_unix_nano, 50);
+    metrics.keep_exponential(|_| false);
+    let request = sent(TemporalityKind::Cumulative, 60, HistogramKind::Exponential);
+    assert!(!has_bytes(&request));
+}
+
+#[test]
+fn redaction_merges_exponential_histograms() {
+    let metrics = DatasetMetrics::new(1);
+    metrics.keep_exponential(|_| true);
+    let dataset = downloads();
+    for (title, bytes) in [("Dune", 3.0), ("Emma", 5000.0)] {
+        metrics.record(&dataset, &[point(10, &["libro", title], &[bytes], 2)]);
+    }
+    let request = metrics
+        .snapshot(TemporalityKind::Cumulative, 20)
+        .request(Redaction::Reports, HistogramKind::Exponential)
+        .expect("request");
+    let Some(Data::ExponentialHistogram(histogram)) = &metric(&request, "downloads.bytes").data
+    else {
+        panic!("bytes is an exponential histogram");
+    };
+    assert_eq!(histogram.data_points.len(), 1);
+    let point = &histogram.data_points[0];
+    assert_eq!((point.count, point.sum), (4, Some(10_006.0)));
+}
+
+#[test]
+fn histograms_past_the_full_size_ones_are_coarser() {
+    let mut keeper = ExponentialKeeper {
+        wanted: true,
+        kept: FULL_EXPONENTIAL_HISTOGRAMS - 1,
+    };
+    assert_eq!(
+        keeper.open(1),
+        Some(Box::new(ExponentialHistogram::new(1, MAX_BUCKETS)))
+    );
+    assert_eq!(
+        keeper.open(1),
+        Some(Box::new(ExponentialHistogram::new(1, COARSE_BUCKETS)))
+    );
+    keeper.wanted = false;
+    assert_eq!(keeper.open(1), None);
 }

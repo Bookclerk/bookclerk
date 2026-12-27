@@ -317,7 +317,7 @@ else
   fail "fd_proc_path is Unix-only and will not compile on Windows"
 fi
 
-if grep -A40 'pub async fn mediated_connect_url' \
+if grep -A40 'pub async fn mediated_socket_dir' \
     crates/bookclerk-plugins/optional/database-postgres/src/socket_mediate.rs \
     | grep -q 'cannot splice sqlx through SOCKET_PROXY'; then
   ok "postgres SOCKET_PROXY fail-closes on non-Unix"
@@ -325,20 +325,12 @@ else
   fail "postgres still returns ambient TCP URLs when SOCKET_PROXY is set on Windows"
 fi
 
-if grep -A35 'pub async fn mediated_connect_url' \
+if grep -A35 'pub async fn mediated_socket_dir' \
     crates/bookclerk-plugins/optional/database-postgres/src/socket_mediate.rs \
     | grep -q 'nested_native_jail_requested'; then
   ok "postgres fail-closes nested Deny without SOCKET_PROXY"
 else
   fail "postgres still returns ambient TCP URLs under nested jail without SOCKET_PROXY"
-fi
-
-if grep -B2 'pub fn postgres_url_with_unix_host' \
-    crates/bookclerk-plugins/optional/database-postgres/src/socket_mediate.rs \
-    | grep -q 'any(unix, test)'; then
-  ok "postgres Unix-socket URL rewrite is not dead on Windows lib clippy"
-else
-  fail "postgres_url_with_unix_host is compiled unused on Windows lib"
 fi
 
 if grep -A35 'fn open_granted_binding_databases' crates/bookclerkd/src/jobs.rs \

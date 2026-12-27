@@ -4,6 +4,8 @@
 //! holds the embedder package's model list to the pins the pack builder
 //! publishes under.
 //!
+//! The `artifact_url` corpus has its own module.
+//!
 //! `UPDATE_FUZZ_SEEDS=1` rewrites the generated seeds; without it the test
 //! fails when a generated seed no longer matches its file.
 // Test code: a failed assertion or a missing corpus file is the test failing.
@@ -15,6 +17,9 @@ use bookclerk_plugin_catalog::{parse_token_reply, ModelOffers};
 
 #[path = "../../../fuzz/oracles/model_fetch.rs"]
 mod oracle;
+
+#[path = "fuzz_corpus/artifact_url.rs"]
+mod artifact_url;
 
 /// The repository root.
 fn root() -> PathBuf {
@@ -116,11 +121,11 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
         ),
         (
             "offers_id_climbs.json",
-            swapped("\"harrier-270m-q4\": {", "\"../harrier\": {"),
+            swapped("\"bekko-a8m\": {", "\"../bekko\": {"),
         ),
         (
             "offers_id_hidden.json",
-            swapped("\"harrier-270m-q4\": {", "\".incoming-bekko-a8m\": {"),
+            swapped("\"bekko-a8m\": {", "\".incoming-bekko-a8m\": {"),
         ),
         (
             "offers_default_missing.json",
@@ -133,8 +138,8 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
         (
             "offers_digest_short.json",
             swapped(
-                "f826a998307bf33fb41522eb8623e116e1a71c5e8384c68c07785cede5cef2eb",
-                "f826a998",
+                "4fe507f857f23f564702cb87f264884c32f1125239de708c32ce10c0fe25f0cd",
+                "4fe507f8",
             ),
         ),
         (
@@ -187,11 +192,14 @@ fn fuzz_corpus_model_fetch_holds_invariants() {
     assert_eq!((tokens, lists), (1, 1), "accepted token replies and lists");
 }
 
-#[test]
-fn the_embedder_offers_exactly_the_published_packs() {
-    let offers = ModelOffers::read(&embedder_dir())
+/// Holds a model plugin's package to the pack builder's pins: it offers
+/// exactly the published models of `kind`, each pinned to the published
+/// description and downloaded from the published registry, and its
+/// `model` setting lists the same ids, labels and default.
+fn assert_offers_the_published_packs(package_dir: &Path, kind: &str) {
+    let offers = ModelOffers::read(package_dir)
         .expect("models.json is valid")
-        .expect("the embedder package carries models.json");
+        .expect("the package carries models.json");
     let pins: serde_json::Value = serde_json::from_slice(
         &std::fs::read(root().join("scripts/model-packs/models.json")).expect("builder pins"),
     )
@@ -201,8 +209,16 @@ fn the_embedder_offers_exactly_the_published_packs() {
     let published = pins["models"].as_object().expect("models");
 
     let offered: Vec<&str> = offers.models().map(|(id, _)| id).collect();
-    let built: Vec<&str> = published.keys().map(String::as_str).collect();
+    // A pin without a kind is an embedding model.
+    let built: Vec<&str> = published
+        .iter()
+        .filter(|(_, pin)| pin["kind"].as_str().unwrap_or("embedding") == kind)
+        .map(|(id, _)| id.as_str())
+        .collect();
+    assert!(!built.is_empty(), "no {kind} model is published");
     assert_eq!(offered, built, "the offered and the built models differ");
+    assert!(offers.is_published_under(registry));
+    assert!(!offers.is_published_under(host));
     for (id, offer) in offers.models() {
         assert_eq!(
             offer.model_json.sha256.as_str(),
@@ -225,7 +241,7 @@ fn the_embedder_offers_exactly_the_published_packs() {
 
     // The `model` setting offers the same ids, with the same default.
     let manifest: toml::Value =
-        toml::from_str(&std::fs::read_to_string(embedder_dir().join("plugin.toml")).expect("toml"))
+        toml::from_str(&std::fs::read_to_string(package_dir.join("plugin.toml")).expect("toml"))
             .expect("plugin.toml");
     let setting = manifest["settings"]
         .as_array()
@@ -253,4 +269,19 @@ fn the_embedder_offers_exactly_the_published_packs() {
             "{id}: the setting and the offer are labeled differently"
         );
     }
+}
+
+#[test]
+fn the_embedder_offers_exactly_the_published_packs() {
+    assert_offers_the_published_packs(&embedder_dir(), "embedding");
+}
+
+#[test]
+fn the_transcriber_offers_exactly_the_published_speech_packs() {
+    let package = root().join("crates/bookclerk-plugins/optional/ai-transcriber");
+    assert_offers_the_published_packs(&package, "speech");
+    // The registry is the one the host installs a first-party model
+    // plugin's models from.
+    let offers = ModelOffers::read(&package).expect("valid").expect("list");
+    assert!(offers.is_published_under(bookclerk_plugin_catalog::FIRST_PARTY_MODEL_REGISTRY));
 }

@@ -498,13 +498,17 @@ pub struct AcquireAsk {
     /// Instead of downloading, add this copy to each title's stored edition
     /// from the copy the library holds (an administrator's convert).
     pub convert: Option<bookclerk_config::OutputCopy>,
+    /// Instead of downloading, only give each destination the stored books
+    /// it lacks (an administrator's fill).
+    pub copies_only: bool,
 }
 
 /// Admit acquire jobs through the acquire planner.
 ///
 /// `control_plane::plan_acquire` decides what `requester` may acquire and
 /// splits the request: one job per title id, and for a user who is not an
-/// Owner or Administrator one job per account they own.
+/// Owner or Administrator one job per account they own. A fill
+/// ([`AcquireAsk::copies_only`]) is planned by `control_plane::plan_fill`.
 ///
 /// # Returns
 ///
@@ -526,14 +530,19 @@ pub async fn enqueue_acquire(
     // Plan and admit against one store under one permit, as scans do.
     let _permit = admission_permit(&state).await?;
     let library = state.library_snapshot().await;
-    let plan = bookclerk_control_plane::plan_acquire(
-        &library,
-        requester,
-        ask.account.as_deref(),
-        &ask.titles,
-        ask.plugin_instance_id.as_deref(),
-    )
-    .await?;
+    let plan = if ask.copies_only {
+        bookclerk_control_plane::plan_fill(&library, requester, ask.account.as_deref(), &ask.titles)
+            .await?
+    } else {
+        bookclerk_control_plane::plan_acquire(
+            &library,
+            requester,
+            ask.account.as_deref(),
+            &ask.titles,
+            ask.plugin_instance_id.as_deref(),
+        )
+        .await?
+    };
     let mut admitted = Vec::with_capacity(plan.len());
     for payload in plan {
         let mut spec = enqueue_spec(
@@ -549,6 +558,7 @@ pub async fn enqueue_acquire(
         spec.payload.pdf_only = ask.pdf_only;
         spec.payload.paced = ask.paced;
         spec.payload.convert.clone_from(&ask.convert);
+        spec.payload.copies_only = payload.copies_only;
         admitted.push(admit_into(&state, &library, spec).await?);
     }
     Ok(admitted)

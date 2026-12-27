@@ -137,6 +137,7 @@ pub async fn queue_quality_upgrades(state: Arc<AppState>) -> anyhow::Result<usiz
                     force: true,
                     paced: true,
                     convert: None,
+                    copies_only: false,
                     ..AcquireAsk::default()
                 },
                 JobTrigger::Scheduler,
@@ -219,7 +220,7 @@ pub(crate) async fn find_upgrades(
             let language = title
                 .language
                 .as_deref()
-                .and_then(bookclerk_resolve::language::normalize_language);
+                .and_then(bookclerk_resolve::normalize_language);
             if let Some(stream) = held_stream(&files, language.as_deref()) {
                 held.push((title, stream));
             }

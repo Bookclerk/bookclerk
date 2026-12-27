@@ -53,7 +53,8 @@
  * Bindings: AI (Workers AI), TRIAGE_BUDGET (KV, the daily neuron ledger),
  * DASHBOARD_DB (D1, the dashboard's report index and sessions), OAUTH_KV
  * (KV, MCP grants and tokens; see mcp-oauth.ts), MCP_LIMIT (rate limit on
- * MCP tool calls), ASSETS
+ * MCP tool calls), SUBMIT_LIMIT, SUBMIT_STEADY_LIMIT and CHECKIN_LIMIT (rate limits on the open
+ * routes, per sender's network; see client-network.ts), ASSETS
  * (dashboard styles, script and fonts under /static/), LIVE (the LiveHub
  * Durable Object that pushes "changed" to open dashboard pages; see
  * dashboard/live.ts).
@@ -72,6 +73,7 @@ import {
 } from "./dashboard/github.ts";
 import { reportIdOf } from "./dashboard/report-ids.ts";
 import { announceChange } from "./dashboard/live.ts";
+import { triageItem } from "./dashboard/triage-now.ts";
 import { CACHE_CONTROL } from "./cache-control.ts";
 import { withCrossOriginPolicy } from "./cross-origin.ts";
 import {
@@ -96,6 +98,7 @@ import {
   pruneUsage,
   recordCheckin,
 } from "./checkin.ts";
+import { BURST_SHARE, withinSenderLimit } from "./client-network.ts";
 import { sweepDemoRuns } from "./demo-runs.ts";
 import { lookupFetch } from "./lookup.ts";
 import { authorizationServer, cleanupRevoked, mcpOAuthFetch } from "./mcp-oauth.ts";
@@ -127,7 +130,7 @@ import {
   type B2Auth,
 } from "./dashboard/storage.ts";
 import type { Background, Env } from "./env.ts";
-import { asObject, isObject } from "./json.ts";
+import { asObject, isObject, type JsonObject } from "./json.ts";
 
 // The Durable Object class must be exported from the main module.
 export { LiveHub } from "./dashboard/live.ts";
@@ -155,6 +158,8 @@ export type PulledReport = {
   } | null;
   /** The stored object. */
   report: unknown;
+  /** The report as the triage model reads it (`triageItem`). */
+  triage_item: JsonObject;
 };
 
 /** A report `GET /report` linked to an issue instead of returning it. */
@@ -414,7 +419,7 @@ export default {
 
   async scheduled(_controller, env, ctx): Promise<void> {
     const now = Date.now();
-    ctx.waitUntil(dashboardScheduled(env, now));
+    ctx.waitUntil(dashboardScheduled(env, now, b2Access(env)));
     const db = env.DASHBOARD_DB;
     if (db) {
       if (env.B2_BUCKET_ID) ctx.waitUntil(reconcileQueue(env, db));
@@ -758,12 +763,15 @@ async function handleSummaryDone(request: Request, env: Env): Promise<Response> 
 /**
  * `POST /submit`: validates a client's redacted report, enriches it and
  * stores it in B2, then indexes it for the dashboard in the background.
+ * Nothing is stored for a sender past its network's limit, or once the
+ * day's admission quota is used up.
  *
  * @param request - The client's request.
  * @param env - Worker bindings.
  * @param ctx - Execution context, for the background index write.
- * @returns 201 with the report's ID and object key, or 4xx for a body
- *   that is refused.
+ * @returns 201 with the report's ID and object key, 4xx for a body that is
+ *   refused, 429 past the sender's limit or the daily quota, or 503 when
+ *   the database that counts it fails.
  */
 async function handleSubmit(request: Request, env: Env, ctx: Background): Promise<Response> {
   // The declared length is only a claim, so it settles nothing alone: the
@@ -783,23 +791,39 @@ async function handleSubmit(request: Request, env: Env, ctx: Background): Promis
   }
   // The install ID never reaches storage: with the dashboard database bound
   // it becomes this month's install key (checkin.ts), otherwise it is
-  // dropped. A database failure only costs the key, never the report.
+  // dropped. Failing to work out the key only costs the key.
   const { install_id: installId, ...payload } = checked;
+  const asText = JSON.stringify(payload);
+  // The stored report keeps the User-Agent, so it is checked here too: a
+  // report refused for its content does not count against its sender.
+  const userAgent = truncate(request.headers.get("user-agent") || "", 200);
+  if (looksLikeSecretLeak(asText) || looksLikeSecretLeak(userAgent)) {
+    return json({ error: "payload rejected by secret heuristics" }, 400);
+  }
+
+  const tooMany = "too many reports from your network; wait a minute";
+  if (!(await withinSenderLimit(env.SUBMIT_LIMIT, request))) return json({ error: tooMany }, 429);
+  const steady = await withinSenderLimit(env.SUBMIT_STEADY_LIMIT, request);
   const receivedAt = Date.now();
   let key: string | null = null;
-  if (env.DASHBOARD_DB && isInstallId(installId)) {
+  if (env.DASHBOARD_DB) {
+    // Asked before the upload, so a flood past the quota stores nothing. The
+    // report could not be recorded without the database either.
+    const cap = queueCap(env, "submit");
+    let left: number;
     try {
-      // An over-budget upload still reaches B2 without creating a new monthly salt.
-      if (await remainingQuota(env.DASHBOARD_DB, receivedAt, queueCap(env, "submit"), "submit"))
-        key = await installKey(env.DASHBOARD_DB, installId, receivedAt);
+      left = await remainingQuota(env.DASHBOARD_DB, receivedAt, cap, "submit");
+    } catch (err) {
+      console.error(`ingest quota unavailable: ${errorText(err)}`);
+      return json({ error: "ingest queue unavailable" }, 503);
+    }
+    if (left === 0) return json({ error: "daily ingest limit reached" }, 429);
+    if (!steady && left <= cap * (1 - BURST_SHARE)) return json({ error: tooMany }, 429);
+    try {
+      if (isInstallId(installId)) key = await installKey(env.DASHBOARD_DB, installId, receivedAt);
     } catch (err) {
       console.error(`install key failed: ${err instanceof Error ? err.message : String(err)}`);
     }
-  }
-
-  const asText = JSON.stringify(payload);
-  if (looksLikeSecretLeak(asText)) {
-    return json({ error: "payload rejected by secret heuristics" }, 400);
   }
 
   const reportId = crypto.randomUUID();
@@ -808,7 +832,7 @@ async function handleSubmit(request: Request, env: Env, ctx: Background): Promis
     report_id: reportId,
     received_at_unix_ms: receivedAt,
     worker: "bookclerk-diagnostics",
-    user_agent: truncate(request.headers.get("user-agent") || "", 200),
+    user_agent: userAgent,
     ...(key ? { install_key: key } : {}),
     payload,
   };
@@ -839,8 +863,8 @@ async function handleSubmit(request: Request, env: Env, ctx: Background): Promis
   const db = env.DASHBOARD_DB;
   let accessCode: string | null = null;
   if (db) {
-    // B2 already holds the object. On saturation the separate reconciliation
-    // allowance can admit it without issuing an access code or indexing it here.
+    // B2 already holds the object. When uploads that were under way together
+    // took the last of the quota, the separate reconciliation allowance can admit it without issuing an access code or indexing it here.
     try {
       const recorded = await admit(
         db,
@@ -893,8 +917,8 @@ async function handleSubmit(request: Request, env: Env, ctx: Background): Promis
  * @param request - The client's request.
  * @param env - Worker bindings.
  * @returns 204 when stored or already counted this week, 400 for a body
- *   that is refused, 413 for one too long, 429 when today's cap is reached
- *   and 503 without the dashboard database.
+ *   that is refused, 413 for one too long, 429 past the sender's limit or
+ *   when today's cap is reached and 503 without the dashboard database.
  */
 async function handleCheckin(request: Request, env: Env): Promise<Response> {
   const db = env.DASHBOARD_DB;
@@ -905,6 +929,8 @@ async function handleCheckin(request: Request, env: Env): Promise<Response> {
   if (text === null) return json({ error: "payload too large" }, 413);
   const checkin = parseCheckin(text);
   if (!checkin) return json({ error: "invalid check-in" }, 400);
+  if (!(await withinSenderLimit(env.CHECKIN_LIMIT, request)))
+    return json({ error: "too many check-ins from your network; wait a minute" }, 429);
   const outcome = await recordCheckin(
     db,
     checkin,
@@ -1123,6 +1149,11 @@ async function handleReport(request: Request, env: Env, url: URL): Promise<Respo
           }
         : null,
       report: parsed,
+      triage_item: await triageItem(
+        String(asObject(parsed).report_id || f.fileName),
+        f.fileName,
+        parsed,
+      ),
     });
   }
 

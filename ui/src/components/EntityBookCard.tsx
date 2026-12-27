@@ -25,6 +25,7 @@ export function EntityBookCard({
   coverPath,
   eyebrow,
   note,
+  forms,
   match,
   listening,
   onOpen,
@@ -34,6 +35,8 @@ export function EntityBookCard({
   coverPath?: string | null;
   eyebrow?: string | null;
   note: string;
+  /** The narrations, translations and other forms the card stands for. */
+  forms?: string | null;
   match?: number | null;
   listening?: WorkListening;
   onOpen: () => void;
@@ -62,6 +65,7 @@ export function EntityBookCard({
             {note}
             <TasteMatch match={match} progress={listening} />
           </span>
+          {forms ? <span className="text-sm text-ink/70">{forms}</span> : null}
         </span>
       </button>
       {children ? (

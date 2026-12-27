@@ -57,8 +57,8 @@ Types:
 - TypeScript is `strict` with no `any`; Python has type hints on every
   function.
 - Cloudflare Worker code (`tools/site`, `tools/demo`,
-  `tools/diagnostics-collector`, `tools/catalog`, `tools/link`), its build
-  scripts and its
+  `tools/diagnostics-collector`, `tools/catalog`, `tools/link`,
+  `tools/discord`), its build scripts and its
   tests are strict TypeScript too: only `.ts` modules (never new `.js` /
   `.mjs`), no build
   step (Wrangler bundles the sources; Vitest runs the tests, the Worker's
@@ -188,8 +188,8 @@ See [`docs/contributing/licensing.md`](docs/contributing/licensing.md).
 
 `bookclerk-jail`, `bookclerk-sandbox`, `bookclerk-workerd`,
 `bookclerk-plugin-host`, `bookclerk-plugin-abi` (`plugin.capnp`),
-`bookclerk-db-exec`, `docs/plugins/sql-contract/`, `bookclerk-media-worker`,
-`bookclerk-mp4`, `bookclerk-libav`, `bookclerk-keystore`, `bookclerk-secrets`, secrets / `master.key` / operator-token code, and
+`bookclerk-db-exec`, `docs/plugins/sql-contract/`, `bookclerk-media-worker`, `bookclerk-codecs`,
+`bookclerk-mp4`, `bookclerk-keystore`, `bookclerk-secrets`, secrets / `master.key` / operator-token code, and
 `.github/workflows/`.
 
 ## Review guidelines
@@ -248,7 +248,7 @@ description rather than widening the change silently.
   tables or `BOOKCLERK_*` env overrides. The one route from the host's
   environment or files to a plugin is consented
   [host values](docs/adr/plugin-host-values.md): variables only under
-  `BOOKCLERK_PLUGIN_<ID>_`, files read-only and never inside a protected
+  `BOOKCLERK_PLUGIN_<ID>__`, files read-only and never inside a protected
   folder, read by the host.
 - Prefer a plugin entrypoint or job/event over host special-casing.
 
@@ -376,7 +376,6 @@ cargo dev --skip-build        # install/stage + exec when target/ is already war
 cargo dev-cli -- version      # same platform build, then CLI
 cargo build-app --platform --optional --examples
 cargo ensure-workerd          # pinned Cloudflare workerd beside helpers
-cargo ensure-onnxruntime      # pinned ONNX Runtime library for the embedder plugin
 cargo install-platform --skip-build
 cargo stage-plugins --optional --examples --skip-build
 cargo stage-plugins --plugin libro --skip-build   # individual guest(s) by plugin.toml id
@@ -394,8 +393,8 @@ optional), plus `cache/`, `logs/` (reserved; Bookclerk does not rotate log
 files), `search_index/`, and `plugins/` under it. Third-party plugins are discovered from `plugin.toml` under
 `plugins/` (and `BOOKCLERK_PLUGIN_DIRS`); enablement and settings live in
 the database (see `docs/server/plugins.md`). A guest is confined to its install
-directory (read-only), `plugin-state/<PluginKey fs-id>/data` (its `HOME`), `plugin-state/<PluginKey fs-id>/tmp` (its
-`TMPDIR`), and the download cache root; on a branch, a joined library's guests use
+directory (read-only), `plugin-state/<PluginKey fs-id>/data` (its `HOME`) and `plugin-state/<PluginKey fs-id>/tmp` (its
+`TMPDIR`), and never gets the download cache root; on a branch, a joined library's guests use
 `plugin-state/link-<32 hex>/<PluginKey fs-id>/` instead. Network consent uses
 `[capabilities.network]` domains (approve before enable); redirect hops after an
 allowed initial host do not require re-approval.
@@ -464,19 +463,24 @@ When exercising real store credentials in this cloud environment:
   configured" — expected; the daemon + control plane still run for everything
   else. Tokens live in the `encrypted_secrets` DB table (Audible, Libro.fm,
   GraphicAudio, Chirp), sealed with the process DEK from `master.key`
-  (XChaCha20-Poly1305, `sealed-v1` format). Set `BOOKCLERK_AUTH_PASSWORD`
+  (XChaCha20-Poly1305, `sealed-v2` format, bound to the row). Set `BOOKCLERK_AUTH_PASSWORD`
   (preferred) or `[auth].password` to wrap `master.key` at rest — strongly
   recommended for production. A later password wraps existing BCK1 via
   `bookclerk config master-key wrap` or daemon config reload.
 - Audible Adrm/Widevine decrypt is native inside the Audible plugin (sources
-  always return Plain). Host packaging is `bookclerk-media` (MP3 via
-  Symphonia+LAME, metadata fix-up, chapter remux). No installed `ffmpeg`
-  or `aaxclean-cli` is required; release builds and test builds
-  compile a pinned, decoders-only FFmpeg from source for WMA, AC-3/E-AC-3
-  and AMR (`bookclerk-libav`, needs `curl`, `tar`, `make`; on Windows,
-  MSVC plus MSYS2 with `make`). Widevine L3
-  CDMs auto-provision via classic Libation AudibleCdm (Accounts connect
-  registers as Android); optional BYO `.wvd` still works. Spatial/Atmos (L1) is not available. Neither a CDM nor
+  always return Plain). Packaging is `bookclerk-codecs` (MP3 via
+  Symphonia+LAME, AAC via FDK AAC, metadata fix-up, chapter remux), which
+  only `bookclerk-media-worker` links: a host that linked it would mix FDK
+  AAC with code under the GPL alone (`docs/contributing/licensing.md`). WMA, AC-3/E-AC-3
+  and AMR decode in Rust (`karbon-audio`). No installed `ffmpeg`
+  or `aaxclean-cli` is required; test builds on Linux compile a pinned,
+  decoders-only FFmpeg from source to compare those decoders with
+  (`bookclerk-libav`, needs `curl`, `tar`, `make`), and no package holds
+  it. Widevine L3
+  CDMs come from classic Libation's AudibleCdm service on an account's first
+  Widevine fetch, only after the account's owner allows it on the Accounts
+  page, and are sealed in its credentials (Accounts connect registers as
+  Android). Spatial/Atmos (L1) is not available. Neither a CDM nor
   an installed ffmpeg is required to build, test, or run non-acquire
   commands.
 - Plugin configuration is **database only**. A plugin declares its settings in
@@ -503,7 +507,7 @@ When exercising real store credentials in this cloud environment:
 - S3/MinIO: `bucket`, `region`, `endpoint`, `force_path_style`, `prefix` and
   the `access_key_id` / `secret_access_key` / `session_token` secrets are the
   `s3` plugin's settings (a TypeScript workerd guest). With no sealed keys
-  it reads consented host values (`BOOKCLERK_PLUGIN_S3_AWS_*` variables,
+  it reads consented host values (`BOOKCLERK_PLUGIN_S3__AWS_*` variables,
   `~/.aws/credentials` and `~/.aws/config`), then ECS and EC2 metadata.
   `endpoint` may be host-only; `https://` is prepended for a bare hostname,
   and a custom endpoint is always addressed path style. Local output root is the `local` plugin's

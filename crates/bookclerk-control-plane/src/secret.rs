@@ -6,7 +6,7 @@
 //! means possessing `master.key` (raw or password-wrapped) for that DEK.
 
 use chrono::Utc;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{EntityTrait, QueryOrder};
 
 use super::batch::{self, exec, int, request, text};
 use super::identity::preferred_library_id;
@@ -17,7 +17,6 @@ use crate::master_key::{
     configure_master_key_with, discard_minted_master_key, master_key_fingerprint,
     resolve_master_key_detailed, uncache_master_key, MasterKey,
 };
-use crate::secrets::FORMAT_SEALED_V1;
 use crate::store::LibraryStore;
 use std::path::Path;
 
@@ -106,7 +105,8 @@ async fn initialize_root(
         SecretProbe::Reject => {
             forget_rejected_key(files_dir, resolved);
             return Err(LibraryError::Other(anyhow::anyhow!(
-                "secret root mismatch: database has sealed secrets this master key cannot unseal"
+                "secret root mismatch: database has sealed secrets this master key cannot unseal, \
+                 or that an older Bookclerk sealed"
             )));
         }
         SecretProbe::None | SecretProbe::Matches => {}
@@ -177,31 +177,32 @@ fn forget_rejected_key(files_dir: &Path, resolved: &crate::master_key::MasterKey
     uncache_master_key(&resolved.key);
 }
 
-/// Result of opening one existing `sealed-v1` row with a candidate DEK.
+/// Result of opening one existing sealed row with a candidate DEK.
 enum SecretProbe {
-    /// No `sealed-v1` rows exist yet.
+    /// No sealed rows exist yet.
     None,
-    /// At least one sealed row opens with this DEK.
+    /// A sealed row opens with this DEK.
     Matches,
     /// A sealed row exists and this DEK cannot open it.
     Reject,
 }
 
 /// Checks whether `key` can unseal an existing sealed secret.
+///
+/// Any row counts, whatever its format: one in a format this build does not
+/// read rejects the key, since nothing then vouches for it.
 async fn probe_sealed_secrets(store: &LibraryStore, key: &MasterKey) -> Result<SecretProbe> {
     use crate::entities::encrypted_secrets;
     let row = encrypted_secrets::Entity::find()
-        .filter(encrypted_secrets::Column::Format.eq(FORMAT_SEALED_V1))
+        .order_by_asc(encrypted_secrets::Column::Id)
         .one(store.db())
         .await
         .map_err(LibraryError::Orm)?;
     let Some(row) = row else {
         return Ok(SecretProbe::None);
     };
-    let Some(nonce) = row.cipher_nonce.as_deref() else {
-        return Ok(SecretProbe::Reject);
-    };
-    match crate::master_key::unseal_with_dek(&row.ciphertext, nonce, key) {
+    let record = crate::secrets::model_to_record(row);
+    match crate::secrets::unseal_secret_with(&record, key) {
         Ok(_) => Ok(SecretProbe::Matches),
         Err(_) => Ok(SecretProbe::Reject),
     }

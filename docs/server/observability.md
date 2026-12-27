@@ -245,7 +245,7 @@ its log batches fail.
 
 Without an access key or an API key, the plugin signs with the AWS
 credentials the host shares, found the way the `s3` plugin finds them:
-`BOOKCLERK_PLUGIN_CLOUDWATCH_AWS_*` variables, the `~/.aws/credentials`
+`BOOKCLERK_PLUGIN_CLOUDWATCH__AWS_*` variables, the `~/.aws/credentials`
 and `~/.aws/config` files, then the ECS or EC2 role. The host hands
 these over only after you approve the plugin's host values.
 
@@ -295,9 +295,8 @@ endpoint, metrics to its metrics ingestion endpoint.
 
 Logs go to the `Microsoft-OTLP-Logs` stream and spans to
 `Microsoft-OTLP-Traces`. Metrics are sent as deltas, which Application
-Insights requires. Duration histograms keep explicit buckets: they
-reach the rule's tables, but Application Insights' prebuilt dashboards
-read exponential histograms only. A signal whose endpoint is not set
+Insights requires, and histograms as exponential histograms, the only
+kind its prebuilt dashboards read. A signal whose endpoint is not set
 fails its batches, so leave the destination out of that signal's list;
 the plugin's health check names the signals it sends.
 
@@ -591,7 +590,8 @@ The store writes each file in row groups of at most 2 MiB of records
 whose times overlap the range, so a narrow query over a large hour holds
 only those. It checks their page headers
 before it decodes them, and refuses a row group whose pages declare
-more than 32 MiB; only the rows in range count toward `query_memory_mib`. When a query ends, the
+more than 32 MiB, or a file whose pages together declare more than
+256 MiB or 16,777,216 rows; only the rows in range count toward `query_memory_mib`. When a query ends, the
 store hands the memory it used back to the system, so its size returns
 to what it holds between queries. An answer is at most 480 KiB, and `truncated` says when rows were
 left out.
@@ -625,7 +625,10 @@ fewer rows: an hour's small files are merged like the others, and
 The **Observability** page in the web app runs the same queries. The
 operator, the Owner and Administrators see it in the navigation; nobody
 else can open it. A picker at the top chooses how far back it reads: 15
-minutes, an hour (the default), 6 hours, a day or 7 days.
+minutes, an hour (the default), 6 hours, a day or 7 days. The address holds
+the tab, the range and the query, SQL or trace that is open, so you can
+bookmark or share a view, and the browser's Back button returns to the one
+before.
 
 - **Explore** is the Query Builder. Pick logs, spans, metrics or
   [custom data points](#datasets), what to
@@ -639,8 +642,7 @@ minutes, an hour (the default), 6 hours, a day or 7 days.
   newest 200 matching records. For custom data points, also pick one
   dataset or every dataset; blobs and doubles are fields to filter,
   measure and split by, and counts, sums and averages are weighted by
-  `_sample_interval`. **Write your own SQL** runs any query of
-  your own over the range.
+  `_sample_interval`.
 - **Dashboards** charts the [built-in metrics](#what-is-sent): units of
   work by outcome, how long they took by kind, web requests by status
   class, how long jobs took, and records destinations dropped. The
@@ -654,6 +656,16 @@ minutes, an hour (the default), 6 hours, a day or 7 days.
   span to see its status and attributes; the log lines written inside the
   trace are listed below. A trace id in any table opens it, and so does
   `/observability?trace=<trace id>`.
+- **SQL** runs a query of your own over the range and shows its first 200
+  rows. It starts with the query behind Explore's list.
+
+The page calls each plugin by its name. The store keeps the plugin's key
+instead, the identity it has across upgrades, which for a plugin loaded
+from a folder is the path to that folder. A **Plugin** filter in Explore
+takes either, and a plugin that was removed goes by the last part of its
+key; SQL reads what is stored, so filter there on a part of the
+key, such as `strpos(plugin, 'audible') > 0`. Other destinations receive
+the key.
 
 Each chart names its lines in a legend, shows every value at a time
 when you point at it or use the arrow keys, and offers its numbers as a
@@ -661,10 +673,10 @@ table. A line whose name has a meaning keeps the same colour in every
 chart, from the same palette as the rest: errors (`ERROR`, `exception`,
 `5xx`) are burnt orange and dashed, warnings (`WARN`, `4xx`,
 `exceededDeadline`) amber and dotted, successes (`ok`, `2xx`) teal,
-`INFO` blue, `DEBUG` and `canceled` lavender, and `TRACE` slate. Other names, such as
+`INFO` and `3xx` blue, `DEBUG`, `canceled` and `1xx` lavender, and `TRACE` slate. Other names, such as
 plugins or job kinds, take colours none of those use (pink, green, plum,
 lime, cyan and raspberry), so they never read as an error or a level. When other
-nodes didn't hand over their last minutes, the page says which, as
+branches didn't hand over their last minutes, the page says which, as
 `partial` does.
 
 ### More than one node

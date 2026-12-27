@@ -318,9 +318,10 @@ fn run_loopback_self() -> Result<(), String> {
         .local_addr()
         .map_err(|err| format!("local_addr: {err}"))?
         .port();
+    // A refused connection must fail the probe, not leave it waiting.
     listener
-        .set_nonblocking(false)
-        .map_err(|err| format!("set blocking: {err}"))?;
+        .set_nonblocking(true)
+        .map_err(|err| format!("set nonblocking: {err}"))?;
     let exe = std::env::current_exe().map_err(|err| err.to_string())?;
     let mut child = Command::new(&exe)
         .arg("--connect-tcp")
@@ -328,9 +329,22 @@ fn run_loopback_self() -> Result<(), String> {
         .arg(port.to_string())
         .spawn()
         .map_err(|err| format!("spawn connect child: {err}"))?;
-    let (mut stream, _) = listener
-        .accept()
-        .map_err(|err| format!("accept loopback: {err}"))?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(err)
+                if err.kind() == std::io::ErrorKind::WouldBlock
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => return Err(format!("accept loopback: {err}")),
+        }
+    };
+    stream
+        .set_nonblocking(false)
+        .map_err(|err| format!("set blocking: {err}"))?;
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .map_err(|err| format!("read timeout: {err}"))?;

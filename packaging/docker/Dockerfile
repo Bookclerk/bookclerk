@@ -29,7 +29,7 @@
 # Base images are pinned by digest; Dependabot (docker ecosystem) bumps them.
 # The node major must equal the `nodejs` pin in /.tool-versions.
 
-FROM node:26-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS ui
+FROM node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS ui
 WORKDIR /src/ui
 COPY ui/package.json ui/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -43,11 +43,8 @@ COPY tools/diagnostics-collector/visual/pages.ts /src/tools/diagnostics-collecto
 RUN npm run build
 
 FROM rust:1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS builder
-# cmake builds the bundled libopus (opusic-sys) for the media worker's Opus
-# encoder. The base image's curl, xz and make fetch and build the pinned
-# FFmpeg decoders (bookclerk-libav) that package-platform turns on.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends capnproto cmake \
+    && apt-get install -y --no-install-recommends capnproto \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .

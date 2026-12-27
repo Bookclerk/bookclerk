@@ -261,6 +261,63 @@ returned. Keep returning a user until it is acknowledged, so a reply lost
 on the way to the host does not lose the user. A host older than
 `ackEvents` passes no params; treat each returned user as delivered then.
 
+## What patrons do
+
+A plugin with [`[bindings]`](../../manifest.md#bindings-calls-into-the-library) rows
+gets `this.env.ACTIVITY` and `this.env.PATRONS`. Both are optional in the
+generated `Env`, since an Administrator can refuse them:
+
+```ts
+async wish(chatUserId: string, asin: string): Promise<string> {
+  const patronId = await this.env.PATRONS?.linked(chatUserId);
+  if (!patronId) return "Link your library account first.";
+  const wishlist = this.env.ACTIVITY?.wishlist;
+  if (!wishlist) return "This library doesn't let me add wishes.";
+  const outcome = await wishlist.add({ patronId, book: { asin } });
+  return outcome === "saved" ? "Added to your wishlist." : "It is on your wishlist already.";
+}
+```
+
+See [What patrons do](../../abi.md#what-patrons-do-envactivity) for the
+methods, how books are named and what each outcome means, and
+[Patrons and their outside accounts](../../abi.md#patrons-and-their-outside-accounts-envpatrons)
+for linking.
+
+## What the library and the stores have
+
+The same table of [`[bindings]`](../../manifest.md#bindings-calls-into-the-library)
+rows gives `this.env.LIBRARY` and `this.env.DISCOVER`:
+
+```ts
+async find(patronId: string, words: string): Promise<string[]> {
+  const search = { query: words, forPatron: patronId };
+  const mine = await this.env.LIBRARY?.books?.search(search);
+  if (mine?.books.length) return mine.books.map((book) => book.title);
+  const stores = await this.env.DISCOVER?.search?.(search);
+  return stores?.books.map((book) => book.title) ?? [];
+}
+```
+
+`this.env.LIBRARY.fingerprints` lists what the stored audio sounds like and
+reads it in pieces:
+
+```ts
+async print(digest: string): Promise<Uint8Array> {
+  const parts: Uint8Array[] = [];
+  let offset = 0;
+  for (;;) {
+    const { bytes, size } = await this.env.LIBRARY!.fingerprints!.get({ digest, offset });
+    parts.push(bytes);
+    offset += bytes.length;
+    if (offset >= size || bytes.length === 0) break;
+  }
+  return new Uint8Array(await new Blob(parts as BlobPart[]).arrayBuffer());
+}
+```
+
+See [What the library has](../../abi.md#what-the-library-has-envlibrary) and
+[Stores and recommendations](../../abi.md#stores-and-recommendations-envdiscover).
+
 ## Inbound webhooks
 
 A plugin that declares `[[webhooks]]` (see

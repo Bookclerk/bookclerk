@@ -42,6 +42,12 @@ a later change supersedes one, its **Status** says so.
   checked against examples in tests and against real responses in CI.
 - [Project licensing](licensing.md): AGPL for the project, MIT OR
   Apache-2.0 for the plugin SDKs, a CLA and a trademark policy.
+- [FDK AAC and the license exception](fdk-aac-exception.md): the AAC
+  library stays under an added permission, and only the media worker links
+  codecs.
+- [Audio codecs in Rust](rust-audio-decoders.md): every codec but the
+  MP3 encoder is Rust, and FFmpeg, FDK AAC and libopus in C are only test
+  references.
 - [Event delivery model](event-delivery-model.md): events fan out to
   every subscriber, jobs have one handler, and subscriptions follow
   deployments.
@@ -61,6 +67,12 @@ a later change supersedes one, its **Status** says so.
   stream.
 - [Cover fingerprints](cover-fingerprints.md): a 64-bit perceptual hash
   of every processed cover, stored per image and found by band lookups.
+- [Contributing audio fingerprints](fingerprint-contribution.md): how the
+  `catalog` plugin sends the fingerprints of store audiobooks to the global
+  catalog, with a key the library makes
+- [Audio fingerprints](audio-fingerprints.md): an acoustic fingerprint of
+  every stored audio file, computed in the background from the media
+  worker's decoded samples.
 - [Patron scopes and linked sign-in](patron-scopes.md): which part of the
   library a Member sees, and how a linked server's permissions and
   suspensions follow one authority.
@@ -90,8 +102,16 @@ a later change supersedes one, its **Status** says so.
 - [Master key store](master-key-store.md): the library key can live in
   the OS keychain, `master.key` then only points at it, and recovery
   copies replace copying the file.
+- [Local operator access](local-operator-access.md): one key per purpose,
+  and what a program on the same computer must prove before it gets or uses
+  operator access.
 - [Ingress plugins](ingress-plugins.md): one action gives an install a
   stable public address, through relay or dynamic DNS plugins.
+- [Hosted dashboard](hosted-dashboard.md) (accepted, not built): a hosted relay gives
+  each library an address on a separate domain, a clerk answers while the
+  library is away, and an account site holds the subscription.
+- [Direct connections](direct-connections.md) (accepted, not built): a signed-in page
+  talks to the install over WebRTC, with TURN as the fallback for audio.
 - [Notifications](notifications.md): the host routes events into send
   jobs by administrator rules and patron preferences, notifier plugins
   send them, and account mail carries reset and recovery.
@@ -110,14 +130,31 @@ a later change supersedes one, its **Status** says so.
 - [Model plugins and the AI binding](ai-models.md): models run in jailed
   plugins behind an `ai` entrypoint, every caller reaches them through
   one `AI` binding, and the host loads no model.
+- [The embedder in Rust](rust-embedder.md): the embedder plugin runs one
+  8-bit model with a Rust runtime and a Rust tokenizer, without C or C++,
+  to use less time and memory.
+- [Transcripts](transcripts.md): speech to text is a task of the `ai`
+  entrypoint, served by an optional plugin and run by a background job;
+  a transcript stays with its audio, and only vectors leave the library.
 - [Genre vocabulary](genre-vocabulary.md): one curated vocabulary in four
   facets; plugins send store labels and ladders unchanged, and the host
   matches them.
 - [Plugin consent scopes](plugin-consent-scopes.md): an Administrator
   approves what a plugin learns and sends scope by scope, and who an event is
   about is a scope of its own
+- [Plugin activity bindings](plugin-activity-bindings.md): a plugin looks
+  up and changes what patrons do with books through `env.ACTIVITY`, and a
+  patron links their outside account to themselves through `env.PATRONS`.
+- [Plugin library bindings](plugin-library-bindings.md): a plugin looks up
+  books, downloads and holdings and asks for downloads through
+  `env.LIBRARY`, and searches the stores and reads recommendations through
+  `env.DISCOVER`.
+- [Open stores](open-stores.md): a store whose titles are free needs no
+  accounts, and a patron adds them one at a time.
+- [Sealed values](sealed-values.md): a sealed secret opens only in the row
+  it was stored in, and older formats are refused.
 - [Plugin host values](plugin-host-values.md): a plugin reads host
-  variables (only under `BOOKCLERK_PLUGIN_<ID>_`) and files read-only,
+  variables (only under `BOOKCLERK_PLUGIN_<ID>__`) and files read-only,
   never inside a protected folder, through consent, and the host reads
   them for it.
 - [Copy sources](copy-sources.md): every copy into storage goes through
@@ -153,6 +190,12 @@ a later change supersedes one, its **Status** says so.
 - [Sign-in relay](sign-in-relay.md): one registered OAuth redirect at
   `link.<DOMAIN>` relays a provider's callback to the library that started
   the sign-in, by redirect or sealed for an unreachable library to fetch.
+- [Discord bot](discord-bot.md): one hosted bot on a Worker passes Discord
+  commands to the library a person linked, over a WebSocket the library
+  opened, and keeps only who linked what.
+- [What the Linux jail needs from the kernel](linux-jail-kernels.md): an
+  allow-list of socket families, the minimum kernel, and why there is no
+  network namespace.
 
 ## Adding a record
 

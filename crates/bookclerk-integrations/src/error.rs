@@ -33,6 +33,11 @@ pub enum IntegrationError {
     #[error("{0}")]
     Message(String),
 
+    /// The plugin, or the service behind it, did not answer; asking again
+    /// later may work.
+    #[error("unavailable: {0}")]
+    Unavailable(String),
+
     /// The plugin's service asked to be called less often (ABI
     /// `rate_limited`).
     #[error("rate limited: {message}")]

@@ -16,6 +16,7 @@ export const PRIMARY_LINKS: readonly NavLink[] = [
   { id: "discover", label: "Discover" },
   { id: "library", label: "Library" },
   { id: "wishlist", label: "Wishlist" },
+  { id: "stats", label: "Stats" },
 ];
 
 /**

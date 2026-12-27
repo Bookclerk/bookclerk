@@ -56,7 +56,7 @@ pub struct Spec {
     /// Network reachability granted to the confined process.
     #[serde(default)]
     pub net: NetPolicy,
-    /// Whether `execve` is permitted.
+    /// Whether starting processes and `execve` are permitted.
     ///
     /// A launcher that has to `exec` the real program cannot deny this to
     /// itself. What it can rely on is that the restrictions are inherited and
@@ -119,16 +119,26 @@ pub struct Spec {
     /// overwrite them with a per-process budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cgroup_dir: Option<PathBuf>,
-    /// macOS Seatbelt pathname Unix-socket directories.
+    /// Directories the process may use for pathname Unix sockets.
     ///
-    /// `None` (default, omitted on the wire) keeps the historical rule: bind
-    /// and connect under every writable path. `Some(dirs)` allows UDS only in
-    /// those directories (`Some([])` grants none). The native-behind-workerd
-    /// gateway sets the host-chosen session directory. `build_spec_with_grant`
-    /// starts the Deny guest at `Some([])`; the host then replaces that with
-    /// the guest's private IPC directory.
+    /// macOS confines sockets to them: `Some(dirs)` allows binding and
+    /// connecting only there, `Some([])` nowhere, and `None` (default, omitted
+    /// on the wire) under every writable path.
+    ///
+    /// Linux has no such rule before kernel 7.1, so what counts is whether
+    /// there is a directory at all: without one (`None` or `Some([])`) a
+    /// `Deny` or `Outbound` jail cannot create a Unix socket, apart from a
+    /// connected pair.
+    ///
+    /// The native-behind-workerd gateway sets the host-chosen session
+    /// directory. `build_spec_with_grant` starts the Deny guest at `Some([])`;
+    /// the host then names a private directory for a guest that needs one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unix_socket_dirs: Option<Vec<PathBuf>>,
+    /// Whether file-system change notifications are reachable on macOS (see
+    /// [`Policy::file_events`]). `false` is omitted on the wire.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub file_events: bool,
 }
 
 /// Default for [`Spec::system_paths`]: include system library/loader paths.
@@ -156,6 +166,7 @@ impl Spec {
             inherit_handles: Vec::new(),
             cgroup_dir: None,
             unix_socket_dirs: None,
+            file_events: false,
         }
     }
 
@@ -174,6 +185,7 @@ impl Spec {
             .cpu_rate(self.cpu_rate_percent)
             .unix_socket_dirs(self.unix_socket_dirs.clone())
             .cgroup_dir(self.cgroup_dir.clone())
+            .file_events(self.file_events)
     }
 }
 
@@ -199,6 +211,7 @@ mod tests {
             inherit_handles: vec![42],
             cgroup_dir: Some(PathBuf::from("/sys/fs/cgroup/bookclerk-session")),
             unix_socket_dirs: Some(vec![PathBuf::from("/tmp/session")]),
+            file_events: true,
         };
         let json = serde_json::to_string(&spec).expect("encode");
         assert_eq!(
@@ -279,6 +292,8 @@ mod tests {
         assert!(spec.inherit_handles.is_empty());
         assert_eq!(spec.cgroup_dir, None);
         assert_eq!(spec.unix_socket_dirs, None);
+        assert!(!spec.file_events);
+        assert!(!spec.policy().file_events_allowed());
     }
 
     #[test]
@@ -299,6 +314,7 @@ mod tests {
             writes: vec![dir.path().to_path_buf()],
             net: NetPolicy::LocalIpc,
             system_paths: false,
+            file_events: true,
             ..Spec::new("plugin:libro")
         };
         let policy = spec.policy();
@@ -306,5 +322,6 @@ mod tests {
         assert_eq!(policy.net_policy(), NetPolicy::LocalIpc);
         assert_eq!(policy.resolved_writes().len(), 1);
         assert!(policy.resolved_reads().is_empty());
+        assert!(policy.file_events_allowed());
     }
 }

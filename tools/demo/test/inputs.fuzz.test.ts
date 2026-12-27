@@ -36,9 +36,11 @@ import {
   requestCountry,
 } from "../src/alerts.ts";
 import {
+  loadsDocument,
   routedSession,
   SIGN_IN_PAGE_SECONDS,
   signInPageToken,
+  signInTokenHash,
   type SignInPageStore,
 } from "../src/sign-in-pages.ts";
 import {
@@ -317,7 +319,72 @@ function oracleCase(subs: string[]): string {
     .join("-");
 }
 
+/**
+ * Reads a `sign_in_fetch` input, one `Name: value` header a line; a line no
+ * request can carry is left out.
+ *
+ * @param text - The lines.
+ * @returns The headers, and the pairs in them for the oracle.
+ */
+function fetchHeaders(text: string): { headers: Headers; pairs: [string, string][] } {
+  const headers = new Headers();
+  const pairs: [string, string][] = [];
+  for (const line of text.split("\n")) {
+    const colon = line.indexOf(":");
+    if (colon === -1 || !/^[\t\x20-\x7e]*$/.test(line)) continue;
+    const pair: [string, string] = [line.slice(0, colon), line.slice(colon + 1).trim()];
+    try {
+      headers.append(...pair);
+    } catch {
+      continue;
+    }
+    pairs.push(pair);
+  }
+  return { headers, pairs };
+}
+
+/**
+ * Oracle: whether a request must be taken for a document load. Only a
+ * request with one `Sec-Fetch-Mode` that a page's parts use, and no
+ * `Sec-Fetch-Dest` that shows a document, is not one.
+ *
+ * @param pairs - The request's headers.
+ * @returns True for a document load.
+ */
+function oracleDocument(pairs: [string, string][]): boolean {
+  const all = (name: string) =>
+    pairs.filter(([n]) => n.toLowerCase() === name).map(([, value]) => value);
+  const modes = all("sec-fetch-mode");
+  const dests = all("sec-fetch-dest");
+  const part =
+    modes.length === 1 &&
+    (modes[0] === "cors" || modes[0] === "no-cors" || modes[0] === "same-origin");
+  if (!part) return true;
+  if (dests.length !== 1) return false;
+  return /^(?:document|embed|object|i?frame|fencedframe)$/.test(dests[0]!);
+}
+
+/** Fragments for `sign_in_fetch` mutations. */
+const FETCH_FRAGMENTS = [
+  "\n",
+  ":",
+  ",",
+  " ",
+  "Sec-Fetch-Mode: cors",
+  "Sec-Fetch-Mode: navigate",
+  "Sec-Fetch-Dest: iframe",
+  "Sec-Fetch-Dest: image",
+  "no-",
+];
+
 describe("demo input boundaries", () => {
+  it("only a request a browser marks as a page's part is not a document load", () => {
+    fuzz("sign_in_fetch", FETCH_FRAGMENTS, (input, label) => {
+      const { headers, pairs } = fetchHeaders(input);
+      assert.equal(loadsDocument(headers), oracleDocument(pairs), label);
+    });
+  });
+
   it("sign-in page token is exactly the mount's 32-hex-digit first segment", () => {
     fuzz(
       "sign_in_path",
@@ -328,8 +395,9 @@ describe("demo input boundaries", () => {
     );
   });
 
-  it("a cookieless sign-in page request reaches only the session that first opened it", async () => {
+  it("a cookieless sign-in page request reaches only the session that first opened it, and loads only in its browser", async () => {
     const paths = seeds("sign_in_path").map(([, text]) => text);
+    const fetches = seeds("sign_in_fetch").map(([, text]) => text);
     const rand = rng(0x5191);
     const fragments = ["/", "a", "0", "f", "?", "/api/portal/sign-in/"];
     for (let i = 0; i < ROUNDS; i++) {
@@ -342,7 +410,23 @@ describe("demo input boundaries", () => {
         now += Math.floor(rand() * 200);
         const path = pool[Math.floor(rand() * pool.length)]!;
         const cookie = [null, null, "s1", "s2"][Math.floor(rand() * 4)] ?? null;
-        const got = await routedSession(store, path, cookie, now);
+        const seed = fetches[Math.floor(rand() * fetches.length)]!;
+        const sent = fetchHeaders(rand() < 0.5 ? seed : mutate(rand, seed, FETCH_FRAGMENTS));
+        // The page cookies a browser may hold: none, or one session's.
+        const holder = [null, "s1", "s2"][Math.floor(rand() * 3)] ?? null;
+        const prove = (hash: string, id: string) => Promise.resolve(`${id}:${hash}`);
+        const held = oracleSignInToken(path);
+        const proofs =
+          holder === null || held === null ? [] : [`${holder}:${await signInTokenHash(held)}`];
+        const routed = await routedSession(store, {
+          path,
+          id: cookie,
+          document: loadsDocument(sent.headers),
+          proofs,
+          now,
+          prove,
+        });
+        const got = routed?.id ?? null;
         const token = oracleSignInToken(path);
         let want: string | null;
         if (cookie !== null) {
@@ -353,7 +437,14 @@ describe("demo input boundaries", () => {
         } else {
           const first = opened.get(token);
           want = first !== undefined && now < first.at + SIGN_IN_PAGE_SECONDS ? first.id : null;
+          // A document opens only in the browser that holds the opener's cookie.
+          if (oracleDocument(sent.pairs) && want !== holder) want = null;
         }
+        // Only opening a sign-in page with a session hands out its cookie.
+        assert.equal(
+          routed?.cookie?.includes(`=${cookie}:`) ?? false,
+          cookie !== null && token !== null,
+        );
         assert.equal(
           got,
           want,

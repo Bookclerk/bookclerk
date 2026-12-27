@@ -339,6 +339,25 @@ mod tests {
         }
     }
 
+    /// The contract's rule for a label (the manifest check) and the
+    /// library's (the stored value) are one rule.
+    #[test]
+    fn source_labels_mean_the_same_to_the_contract_and_the_library() {
+        use bookclerk_plugin_abi::source_ids;
+        assert_eq!(
+            source_ids::RESERVED_SOURCE_LABELS,
+            bookclerk_resolve::RESERVED_SOURCE_LABELS
+        );
+        let long = "a".repeat(65);
+        for label in ["librivox", "my-store_2", "", "A", "a b", "é", "isbn", &long] {
+            assert_eq!(
+                source_ids::is_source_label(label),
+                normalize_identifier(IdentifierScheme::SourceWork, &format!("{label}:1")).is_some(),
+                "{label}"
+            );
+        }
+    }
+
     #[test]
     fn sample_urls_are_absolute_https_links() {
         assert_eq!(

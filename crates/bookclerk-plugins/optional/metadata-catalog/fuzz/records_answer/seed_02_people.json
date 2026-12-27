@@ -1,0 +1,41 @@
+{
+  "generation": "ol-2026-12-01",
+  "sources": {
+    "wikidata": "wd-2026-12-02"
+  },
+  "records": {
+    "74347": [
+      {
+        "id": "P3M6HWVY2VZXWQCGM64G4KFV8RB",
+        "type": "person",
+        "data": {
+          "name": "Author 3",
+          "alternateNames": []
+        },
+        "bio": {
+          "text": "Biography of book 3. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while.",
+          "article": "Article 3",
+          "revision": "1003",
+          "licence": "CC-BY-SA-4.0"
+        }
+      }
+    ],
+    "17a25": [
+      {
+        "id": "P0QM9DQZ48P05JNH4NFHMC4EECZ",
+        "type": "person",
+        "data": {
+          "name": "Author 2",
+          "alternateNames": []
+        },
+        "bio": {
+          "text": "Biography of book 2. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while. It goes on for a while.",
+          "article": "Article 2",
+          "revision": "1002",
+          "licence": "CC-BY-SA-4.0"
+        }
+      }
+    ]
+  },
+  "truncated": []
+}

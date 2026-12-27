@@ -312,6 +312,19 @@ struct SearchCursorV1 {
     pending: Vec<PendingSearchRow>,
 }
 
+impl SearchCursorV1 {
+    /// The first page of the search with fingerprint `fp`.
+    fn beginning(fp: String) -> Self {
+        Self {
+            v: 1,
+            fp,
+            pages: HashMap::new(),
+            exhausted: HashSet::new(),
+            pending: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// Ranked leftover candidate held between "load more" requests.
 struct PendingSearchRow {
@@ -398,50 +411,44 @@ pub async fn catalog_search_with_field(
     Ok(page.items)
 }
 
-/// Paged multi-store catalog browse (filters + sort + cursor).
+/// Where a page of a catalog search starts: at the beginning, or after the
+/// page whose cursor named it.
+#[derive(Debug)]
+pub struct CatalogSearchStart(SearchCursorV1);
+
+/// Looks up where a search goes on, for [`catalog_search_page_from`].
+///
+/// [`catalog_search_page`] starts over for a cursor it does not know, which
+/// suits a page a person scrolls; a caller that walks pages asks first. The
+/// answer holds the position itself, so a cursor that expires meanwhile
+/// changes nothing.
 ///
 /// # Arguments
 ///
-/// * `registry` - Configured content-source or integration registry.
-/// * `pool` - The library whose shared listing pool names the recording
-///   each hit is, so one recording sold by several stores is one row; `None`
-///   merges hits only by shared ISBN, ASIN or store product.
-/// * `opts` - Options struct for this operation.
+/// * `opts` - The search, as [`catalog_search_page_from`] will be given it.
 ///
 /// # Returns
 ///
-/// On success, the inner `CatalogSearchPage` value.
-///
-/// # Errors
-///
-/// Returns an error when the underlying I/O, parse, network, or store operation fails.
-pub async fn catalog_search_page(
-    registry: &SourceRegistry,
-    pool: Option<&bookclerk_library::LibraryStore>,
-    opts: CatalogSearchPageOpts<'_>,
-) -> Result<CatalogSearchPage> {
-    let q = opts.query.trim();
-    // API defaults to 24 (12–48); typeahead may pass a smaller limit (e.g. 10).
-    let page_size = opts.page_size.clamp(1, 48);
-    let sort_wire = opts.sort.as_wire().to_string();
-    let sort_dir_wire = opts.sort_dir.as_wire().to_string();
-    if q.is_empty() || page_size == 0 {
-        return Ok(CatalogSearchPage {
-            items: Vec::new(),
-            page_size,
-            has_more: false,
-            next_cursor: None,
-            sort: sort_wire,
-            sort_dir: sort_dir_wire,
-        });
-    }
-
-    let region = opts.region.trim().to_ascii_lowercase();
-    let region = if region.is_empty() {
-        String::from("us")
-    } else {
-        region
+/// The beginning without a cursor, and `None` for a cursor that was not
+/// handed out for this same search or has expired.
+#[must_use]
+pub fn catalog_search_start(opts: &CatalogSearchPageOpts<'_>) -> Option<CatalogSearchStart> {
+    let fp = search_identity(opts).2;
+    let Some(raw) = opts.cursor else {
+        return Some(CatalogSearchStart(SearchCursorV1::beginning(fp)));
     };
+    decode_cursor(raw)
+        .filter(|c| raw.starts_with(CURSOR_TOKEN_PREFIX) && c.v == 1 && c.fp == fp)
+        .map(CatalogSearchStart)
+}
+
+/// What makes a search this search and no other.
+///
+/// # Returns
+///
+/// The preferred language, the filters with their languages normalized, and
+/// the fingerprint a cursor of the search carries.
+fn search_identity(opts: &CatalogSearchPageOpts<'_>) -> (String, CatalogSearchFilters, String) {
     let preferred = opts
         .language
         .and_then(bookclerk_source::normalize_language)
@@ -465,33 +472,89 @@ pub async fn catalog_search_page(
     }
 
     let fp = cursor_fingerprint(
-        q,
-        &sort_wire,
-        &sort_dir_wire,
+        opts.query.trim(),
+        opts.sort.as_wire(),
+        opts.sort_dir.as_wire(),
         opts.field.map(|f| f.as_wire()),
         Some(preferred.as_str()),
         &filters,
     );
+    (preferred, filters, fp)
+}
 
-    let mut cursor = match opts.cursor {
-        Some(raw) => match decode_cursor(raw) {
-            Some(c) if c.v == 1 && c.fp == fp => c,
-            _ => SearchCursorV1 {
-                v: 1,
-                fp: fp.clone(),
-                pages: HashMap::new(),
-                exhausted: HashSet::new(),
-                pending: Vec::new(),
-            },
-        },
-        None => SearchCursorV1 {
-            v: 1,
-            fp: fp.clone(),
-            pages: HashMap::new(),
-            exhausted: HashSet::new(),
-            pending: Vec::new(),
-        },
+/// Paged multi-store catalog browse (filters + sort + cursor).
+///
+/// # Arguments
+///
+/// * `registry` - Configured content-source or integration registry.
+/// * `pool` - The library whose shared listing pool names the recording
+///   each hit is, so one recording sold by several stores is one row; `None`
+///   merges hits only by shared ISBN, ASIN or store product.
+/// * `opts` - Options struct for this operation.
+///
+/// # Returns
+///
+/// On success, the inner `CatalogSearchPage` value.
+///
+/// # Errors
+///
+/// Returns an error when the underlying I/O, parse, network, or store operation fails.
+pub async fn catalog_search_page(
+    registry: &SourceRegistry,
+    pool: Option<&bookclerk_library::LibraryStore>,
+    opts: CatalogSearchPageOpts<'_>,
+) -> Result<CatalogSearchPage> {
+    let fp = search_identity(&opts).2;
+    let start = opts
+        .cursor
+        .and_then(decode_cursor)
+        .filter(|c| c.v == 1 && c.fp == fp)
+        .unwrap_or_else(|| SearchCursorV1::beginning(fp));
+    catalog_search_page_from(registry, pool, opts, CatalogSearchStart(start)).await
+}
+
+/// [`catalog_search_page`] from a known position.
+///
+/// # Arguments
+///
+/// * `registry` - As [`catalog_search_page`].
+/// * `pool` - As [`catalog_search_page`].
+/// * `opts` - The search; its cursor is not read again.
+/// * `start` - From [`catalog_search_start`], for the same search.
+///
+/// # Errors
+///
+/// As [`catalog_search_page`].
+pub async fn catalog_search_page_from(
+    registry: &SourceRegistry,
+    pool: Option<&bookclerk_library::LibraryStore>,
+    opts: CatalogSearchPageOpts<'_>,
+    start: CatalogSearchStart,
+) -> Result<CatalogSearchPage> {
+    let q = opts.query.trim();
+    // API defaults to 24 (12–48); typeahead may pass a smaller limit (e.g. 10).
+    let page_size = opts.page_size.clamp(1, 48);
+    let sort_wire = opts.sort.as_wire().to_string();
+    let sort_dir_wire = opts.sort_dir.as_wire().to_string();
+    if q.is_empty() || page_size == 0 {
+        return Ok(CatalogSearchPage {
+            items: Vec::new(),
+            page_size,
+            has_more: false,
+            next_cursor: None,
+            sort: sort_wire,
+            sort_dir: sort_dir_wire,
+        });
+    }
+
+    let region = opts.region.trim().to_ascii_lowercase();
+    let region = if region.is_empty() {
+        String::from("us")
+    } else {
+        region
     };
+    let (preferred, filters, _) = search_identity(&opts);
+    let CatalogSearchStart(mut cursor) = start;
 
     let source_ids: Vec<String> = registry.all().iter().map(|s| s.id().to_string()).collect();
     for id in &source_ids {
@@ -1974,6 +2037,49 @@ pub(crate) mod tests {
                 .collect(),
             ..CatalogHit::default()
         }
+    }
+
+    /// A walk goes on from where its cursor pointed when it was looked up,
+    /// also when the cursor expires before the stores are asked.
+    #[tokio::test]
+    async fn a_search_goes_on_from_the_position_looked_up() {
+        use bookclerk_source::records::ExpressionKind;
+
+        let mut registry = SourceRegistry::new();
+        let mut second = sunlit("b", ExpressionKind::Dramatisation, None);
+        second.title = "Sunlit Shores".into();
+        registry.register(search_store(
+            "walked",
+            vec![sunlit("a", ExpressionKind::Narration, None), second],
+        ));
+        let opts = |cursor| CatalogSearchPageOpts {
+            query: "sunlit",
+            region: "us",
+            page_size: 1,
+            cursor,
+            sort: CatalogSearchSort::Relevance,
+            sort_dir: CatalogSortDir::Desc,
+            field: None,
+            language: Some("en"),
+            all_languages: false,
+            filters: CatalogSearchFilters::default(),
+        };
+        let start = catalog_search_start(&opts(None)).unwrap();
+        let first = catalog_search_page_from(&registry, None, opts(None), start)
+            .await
+            .unwrap();
+        let cursor = first.next_cursor.unwrap();
+        assert!(catalog_search_start(&opts(Some("s1:unknown"))).is_none());
+        let start = catalog_search_start(&opts(Some(&cursor))).unwrap();
+        // Another search's position under this name: the cursor is gone.
+        let id = cursor.strip_prefix(CURSOR_TOKEN_PREFIX).unwrap();
+        cursor_cache().insert(id.to_owned(), SearchCursorV1::beginning("other".into()));
+        assert!(catalog_search_start(&opts(Some(&cursor))).is_none());
+        let rest = catalog_search_page_from(&registry, None, opts(Some(&cursor)), start)
+            .await
+            .unwrap();
+        assert_eq!(rest.items.len(), 1);
+        assert_ne!(rest.items[0].title, first.items[0].title);
     }
 
     /// The rows a search for "sunlit" returns, each as its sorted

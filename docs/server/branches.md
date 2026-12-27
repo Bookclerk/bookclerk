@@ -137,7 +137,8 @@ To make one in the web app:
 1. Open a patron in **Settings → All patrons**, then choose
    **Add a branch**. The operator or an Owner may make one for anyone.
    Every signed-in user also has **Add a branch** in their own menu, for
-   a branch of their own.
+   a branch of their own. An Owner or Administrator confirms with a second
+   factor, as for [a trusted branch](#confirming-a-trusted-branch).
 2. Copy the invite. The dialog shows it **once**, with a countdown to
    expiry (24 hours by default).
 3. Hand it to the branch's operator over a private channel.
@@ -192,6 +193,11 @@ Open **Settings → Branches → Join a library**, or the welcome screen.
    **<library>** as yours?" The page says what joining means: the library
    can send that branch work for your accounts, and the branch's operator
    approves each plugin. Choose **Allow** or **Deny**.
+   - When the answer goes to another computer, the page names its address
+     and asks you to check it. Allow it only if you started joining from
+     there; nobody needs to send you a link to this page.
+   - An Owner or Administrator also
+     [confirms it's them](#confirming-a-trusted-branch).
 4. **Connected.** The library sends the browser back to this install's
    `/join/callback`. The daemon finishes the join and starts the branch's
    connection at once, with no restart. The page shows "Connected to
@@ -202,6 +208,25 @@ Open **Settings → Branches → Join a library**, or the welcome screen.
 invite instead. The SPA sends it straight to this daemon in a POST body
 and keeps nothing. A pinned invite trusts exactly the library's
 self-signed key.
+
+### Confirming a trusted branch
+
+A branch follows its owner's role. A Member's branch runs only
+its owner's work, so allowing it takes one click. The branch of an **Owner
+or Administrator** can be given any patron's work, with the store sign-ins
+that work needs. Allowing one therefore needs a fresh second factor on the
+same page: the 6-digit code from your authenticator app, or your passkey.
+
+If your account has neither, set one up first: the page can't allow the
+branch until you do. Too many wrong
+tries lock the confirmation for a few minutes, and refusals are recorded in
+the security audit log.
+
+A [branch invite](#branch-invites) asks for the same when an Owner or
+Administrator makes it, and for nothing more when it is used. Three ways in
+ask for no second factor, because they already have full control of the
+library: the operator, an Owner elevated to operator, and
+`bookclerk nodes invite`, which runs on the library's own server.
 
 ### How the sign-in works
 
@@ -223,8 +248,9 @@ The exchange runs in five steps:
 2. **Consent** (on the library). `/oidc/authorize` checks the request and
    sends it to the consent page `/join/approve`. A malformed request is
    refused there and never redirected. Allowing checks that the signed-in
-   user is active, that new branches may join, and that the connection
-   passes the transport policy. Then it issues a single-use code that
+   user is active, that new branches may join, that the connection
+   passes the transport policy, and, for an Owner or Administrator, that
+   the confirmation (`step_up`) is right. Then it issues a single-use code that
    lives 60 seconds.
 3. **Callback** (`POST /api/config/join/callback`). The SPA relays `code`
    and `state` to its own daemon. The daemon takes the pending join for
@@ -620,7 +646,9 @@ The joining daemon writes them as its own bootstrap:
   into a new item there and `master.key` only names it.
 - The database plugin's credential (the PostgreSQL URL),
   sealed with the key and kept in the same store: in `database.credential`,
-  or in an item in the OS keychain or `systemd-creds` that it names. It is
+  or in an item in the OS keychain or `systemd-creds` that it names. A URL
+  that carries certificates (`sslrootcert`) can be too large for such an
+  item, and then it stays in the file, still sealed with the key. It is
   tagged with its plugin, so no other database plugin is ever handed it.
   Nothing needs setting by hand, and nothing holds the credential in the
   clear. Undoing a failed join deletes it again.
@@ -659,9 +687,13 @@ bootstrap files and asks you to restart `bookclerkd`.
 
 ### Listing and removing
 
-**Settings → Branches** on the library (operator or Owner) lists every owner
-node, this server first, and who approved it (`GET /api/config/shared-branches`).
+**Settings → Branches** on the library (operator or Owner) has a card for
+every owner node, this server first (`GET /api/config/shared-branches`).
 Another user sees only the ones they own.
+
+A card says whether its branch is **Online**, or **Offline** and when it was
+last heard from (`live` and `last_heard_at` in `GET /api/config/branches`).
+A branch with no name of its own goes by its owner, or by **This server**.
 
 A shared branch that isn't running can be removed there
 (`DELETE /api/config/nodes/{node_id}`) by the operator, or by an Owner after
@@ -825,7 +857,9 @@ when it takes the title.
    destination added later lacks an acquired title's copy, the shared
    node copies it there itself, from a destination that stores it, when
    the host starts the run, whatever `output.multi_destination` says and
-   overwriting nothing. It never asks a store for it.
+   overwriting nothing. It never asks a store for it. The books only a
+   branch shares get their copy from a
+   [fill](output.md#filling-a-destination-added-later).
 2. The answer, `acquire.targets`, lists the titles still to fetch and every output
    destination deployed on the shared node that answered, each with its own
    naming options (templates, replacement characters, path limits). Each
@@ -1386,7 +1420,7 @@ all on by default:
   and A no longer counts B as holding what it got from B. Files already
   delivered stay in A's outputs. B also lists nothing in answer to A's
   catalog questions.
-- **Include books from my own branches.** Off: B shares only books
+- **Pass on books from my own branches.** Off: B shares only books
   acquired on B itself, and C's titles are withdrawn from A on the next
   pass.
 - **List my members' books to <library>.** Off: B answers A's catalog
@@ -1435,9 +1469,9 @@ The same people may change them, through the same routes:
 
 ### Branch titles on the library
 
-**Settings → Branches** on A lists each branch with its owner, what it
-shares (read-only, because B's operator or an Owner of B sets it), counts
-of its titles, and A's **Acquire all of this branch's members' books**
+Under **Books it brings**, **Settings → Branches** on A says for each branch
+what it shares (read-only, because B's operator or an Owner of B sets it), counts
+of its titles, and A's **Acquire every member's books from this branch**
 (see [Acquiring all of a branch's members'
 books](#acquiring-all-of-a-branchs-members-books)).
 
@@ -1717,7 +1751,7 @@ stopping, or at once when it stops cleanly.
 
 ## Leaving
 
-Open **Settings → Branches → Leave library**, or run
+Open **Settings → Branches → Leave this library**, or run
 `bookclerk libraries leave [--library <id>]`.
 
 1. The branch tells the library first, with a `node.leaving` frame. The

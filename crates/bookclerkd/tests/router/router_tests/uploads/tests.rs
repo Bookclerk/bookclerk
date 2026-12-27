@@ -412,12 +412,7 @@ impl bookclerk_integrations::Integration for UploadChapterProvider {
 /// chapters it carries become its copy's file claim.
 #[tokio::test]
 async fn an_uploaded_files_chapters_and_running_time_are_recorded() {
-    bookclerk_media::replace_pool(bookclerk_media::MediaPool::new(
-        bookclerk_media::MediaPoolConfig {
-            confinement: bookclerk_media::Confinement::Off,
-            ..bookclerk_media::MediaPoolConfig::default()
-        },
-    ));
+    bookclerk_media::replace_pool(bookclerk_codecs::in_process_pool());
     let (state, app, library) = phase2_harness(TOKEN).await;
     let files = tempfile::tempdir().unwrap();
     let storage = tempfile::tempdir().unwrap();

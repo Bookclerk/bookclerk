@@ -111,12 +111,14 @@ mod keys;
 mod linked_feed;
 mod lookup;
 mod origin;
+mod passkey_assertion;
 mod patron_link;
 mod person;
 mod requests;
 mod sealed;
 mod shared_branch;
 mod signature;
+mod step_up;
 mod tunnel;
 mod upload_part;
 mod window;
@@ -174,14 +176,15 @@ pub use ed25519_dalek::SigningKey;
 pub use frames::{
     deployments_page_problem, is_destination_id, is_probe_language, is_storage_key,
     scan_pass_end_problem, scan_removed_problem, target_destinations_problem, AcquireTarget, Body,
-    CallNumber, ClaimFilter, ClaimScope, Frame, FrameError, HeldFence, JobStatusEntry,
-    KeeperOutcome, PlanDestination, ProbeStream, RemoteArtifact, RemoteDeployment, RemoteVersion,
-    ScanImport, ScanToken, TargetTitle, UploadAnswer, UploadCommitRequest, UploadProbe, WorkJob,
-    ITEM_JOB, MAX_CALL_NUMBER_BYTES, MAX_DESTINATION_ID_BYTES, MAX_PROBE_BITRATE_KBPS,
-    MAX_PROBE_DURATION_MS, MAX_PROBE_LANGUAGE_BYTES, MAX_PROBE_NAME_BYTES, MAX_PROBE_STREAMS,
-    MAX_SCAN_BATCH_ROWS, MAX_SCAN_PRODUCT_ID_BYTES, MAX_SCAN_REMOVED_IDS, MAX_SCAN_ROW_BYTES,
-    MAX_SCAN_SYNC_TOKEN_BYTES, MAX_SCAN_TOKENS, MAX_STATUS_JOBS, MAX_UPLOAD_FILES,
-    MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_KEY_BYTES, REFRESH_KEPT_ELSEWHERE,
+    CallNumber, CdmServiceGrant, ClaimFilter, ClaimScope, Frame, FrameError, HeldFence,
+    JobStatusEntry, KeeperOutcome, PlanDestination, ProbeStream, RemoteArtifact, RemoteDeployment,
+    RemoteVersion, ScanImport, ScanToken, TargetTitle, UploadAnswer, UploadCommitRequest,
+    UploadProbe, WorkJob, CDM_SERVICE_NOT_ALLOWED, ITEM_JOB, MAX_CALL_NUMBER_BYTES,
+    MAX_DESTINATION_ID_BYTES, MAX_PROBE_BITRATE_KBPS, MAX_PROBE_DURATION_MS,
+    MAX_PROBE_LANGUAGE_BYTES, MAX_PROBE_NAME_BYTES, MAX_PROBE_STREAMS, MAX_SCAN_BATCH_ROWS,
+    MAX_SCAN_PRODUCT_ID_BYTES, MAX_SCAN_REMOVED_IDS, MAX_SCAN_ROW_BYTES, MAX_SCAN_SYNC_TOKEN_BYTES,
+    MAX_SCAN_TOKENS, MAX_STATUS_JOBS, MAX_UPLOAD_FILES, MAX_UPLOAD_FILE_BYTES,
+    MAX_UPLOAD_KEY_BYTES, REFRESH_KEPT_ELSEWHERE,
 };
 pub use join::{
     is_branch_name, is_branch_redirect_uri, is_library_name, pkce_challenge, OAuthEnrollAnswer,
@@ -205,6 +208,7 @@ pub use lookup::{
     MAX_LOOKUP_IDENTIFIERS, MAX_LOOKUP_WORKS, MAX_WORK_REF_BYTES,
 };
 pub use origin::{BranchOrigin, MAX_BRANCH_ORIGIN_BYTES};
+pub use passkey_assertion::PasskeyAssertion;
 pub use patron_link::{
     parse_patron_link_callback, parse_patron_link_library, PatronLinkCallback,
     MAX_PATRON_LINK_BODY_BYTES,
@@ -245,6 +249,9 @@ pub use signature::{
     verify_auth, ArtifactRequest, AuthContext, AuthError, ARTIFACT_AUTH_SCHEME, ARTIFACT_DOMAIN,
     ARTIFACT_REQUEST_MAX_SKEW_SECS, AUTH_DOMAIN, NONCE_LEN,
 };
+#[doc(hidden)]
+pub use step_up::{credential_schema, parse_node_invite, PostNodeInvite};
+pub use step_up::{parse_step_up, StepUp};
 pub use tunnel::{
     normalize_tunnel_path, tunnel_refusal, TunnelExposure, TunnelRefusal, BRANCH_API_PATHS,
     LEGACY_CONTROL_PATHS, OPERATOR_ONLY_PATHS,

@@ -36,7 +36,8 @@ use bookclerk_observability::settings::{
 };
 use bookclerk_observability::ObservabilitySettingsV1;
 use bookclerk_plugin_manifest::{
-    ObservabilityEncodingKind, ObservabilityManifest, ObservabilitySignalKind, TemporalityKind,
+    HistogramKind, ObservabilityEncodingKind, ObservabilityManifest, ObservabilitySignalKind,
+    TemporalityKind,
 };
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize as _;
@@ -518,6 +519,7 @@ fn installed() -> DestinationsByName<ObservabilityManifest> {
         signals: signals.to_vec(),
         encoding: ObservabilityEncodingKind::OtlpProtobuf,
         temporality: TemporalityKind::Cumulative,
+        histograms: HistogramKind::Explicit,
         max_batch_bytes: 1 << 20,
         max_batch_records: 1000,
         max_record_bytes: 1 << 16,

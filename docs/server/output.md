@@ -24,6 +24,10 @@ files.
   `bookclerk plugins config …` or in **Settings → Plugins**; see
   [Managing plugins](plugins.md#enabling-and-settings-database).
 
+A library with no destination at all still lists books, looks after the
+wishlist and suggests new ones. Its web app shows no **Acquire** and no
+**Play**, and **Activity** says that the library has no storage.
+
 | Destination | Package | Credentials | On by default |
 | --- | --- | --- | --- |
 | Local filesystem | `local` (platform) | none | Yes, on every host at enrollment |
@@ -222,19 +226,19 @@ The plugin looks for keys in this order and uses the first it finds:
 1. The `access_key_id` and `secret_access_key` secrets (with
    `session_token` for temporary keys), sealed in the database.
 2. Variables you set for the plugin in the host's environment, named
-   with the plugin's prefix: `BOOKCLERK_PLUGIN_S3_AWS_ACCESS_KEY_ID`,
-   `BOOKCLERK_PLUGIN_S3_AWS_SECRET_ACCESS_KEY` and
-   `BOOKCLERK_PLUGIN_S3_AWS_SESSION_TOKEN`. Bookclerk never reads the bare
+   with the plugin's prefix (note the two underscores): `BOOKCLERK_PLUGIN_S3__AWS_ACCESS_KEY_ID`,
+   `BOOKCLERK_PLUGIN_S3__AWS_SECRET_ACCESS_KEY` and
+   `BOOKCLERK_PLUGIN_S3__AWS_SESSION_TOKEN`. Bookclerk never reads the bare
    `AWS_*` names.
 3. A profile in `~/.aws/credentials` and `~/.aws/config`: the one
-   `BOOKCLERK_PLUGIN_S3_AWS_PROFILE` names, or `default`. The host reads
+   `BOOKCLERK_PLUGIN_S3__AWS_PROFILE` names, or `default`. The host reads
    the files and hands the plugin their contents; the plugin cannot write
    to them.
-4. ECS task credentials, when `BOOKCLERK_PLUGIN_S3_AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`
+4. ECS task credentials, when `BOOKCLERK_PLUGIN_S3__AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`
    or `…_FULL_URI` is set (with `…_AWS_CONTAINER_AUTHORIZATION_TOKEN` when
    the endpoint needs one). The full URI must be on `169.254.170.2`.
 5. The EC2 instance role, read over IMDSv2, unless
-   `BOOKCLERK_PLUGIN_S3_AWS_EC2_METADATA_DISABLED` is `true`.
+   `BOOKCLERK_PLUGIN_S3__AWS_EC2_METADATA_DISABLED` is `true`.
 
 Steps 2 to 4 use [values from the host](../plugins/capabilities.md#values-from-the-host): the plugin's
 consent form lists every variable and file it asks for, and it gets only
@@ -245,7 +249,7 @@ five minutes before they expire.
 > ECS sets `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` in the task's
 > environment, not the prefixed name. Copy it in the task definition or the
 > container's entrypoint, for example
-> `BOOKCLERK_PLUGIN_S3_AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=$AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`.
+> `BOOKCLERK_PLUGIN_S3__AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=$AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`.
 
 A profile that assumes a role (`role_arn`), uses IAM Identity Center
 (SSO), runs a `credential_process` or reads a web identity token is
@@ -274,6 +278,14 @@ header, all of which should be refused, and then removes the scratch
 object. When the bucket does not refuse all four, Bookclerk checks each
 condition just before the write instead, and a writer outside Bookclerk
 can slip into that moment.
+
+A [drop folder](drop-folders.md) removes a file only while it is still the
+version Bookclerk listed, by sending `If-Match` with the delete. Amazon S3
+enforces that; it needs `s3:GetObject` besides `s3:DeleteObject`. Many
+S3-compatible services ignore the header and delete anyway, even some that
+enforce it on uploads, so on a custom `endpoint` the plugin tries it on a
+scratch object of its own first. Where the service fails that test, the
+plugin refuses such deletes and the drop folder keeps its files.
 
 Large files go up in parts. A failed upload is cancelled, but one the
 plugin was stopped in the middle of stays in the bucket until a lifecycle
@@ -358,7 +370,11 @@ The `r2` plugin writes to a Cloudflare R2 bucket through R2's S3 API. R2
 enforces the `If-None-Match` and `If-Match` headers, so a write that must
 not replace an object, or must replace only the object Bookclerk last
 read, sends the condition with the upload and R2 refuses it if another
-writer got there first; unlike the `s3` plugin, it needs no probe. A move
+writer got there first; unlike the `s3` plugin, it needs no probe. R2 does
+not document a condition on deletes, so a drop folder on R2 keeps its files
+after ingest unless R2 passes the same delete test as an S3-compatible
+service (see [Moves and conditional writes](#moves-and-conditional-writes)).
+A move
 copies the object and then deletes the original, as for `s3`. The plugin
 follows the bucket's changes through a Cloudflare Queue instead of Amazon
 SQS.
@@ -387,15 +403,16 @@ bucket's files and nothing else. It fills in the account, bucket and keys.
 1. In the Cloudflare dashboard, create an account API token with
    **Workers R2 Storage: Edit** and **Account API Tokens: Edit**. The
    setup uses it once and does not store it; you can delete it afterwards.
-2. In **Settings**, open the R2 instance, choose a bucket name (and a
-   jurisdiction, if you need one), paste the token and select **Run guided
-   setup**. Leave the account ID empty when the token can see only one
+2. In **Settings → Plugins**, open the R2 instance, then **Create what it
+   needs** under **Set it up for me**. Choose a bucket name (and a
+   jurisdiction, if you need one), paste the token and select **Set it
+   up**. Leave the account ID empty when the token can see only one
    account.
 3. Approve the plugin's network access and deploy it, as in steps 4 and 5
    below.
 
 Running the setup again creates a fresh bucket token and deletes the old
-one. Before you delete the instance, **Remove what setup created** deletes
+one. Before you delete the instance, **Remove what this created** deletes
 the bucket token; it needs a token like the one in step 1. It never deletes
 the bucket or your books.
 
@@ -749,8 +766,8 @@ when a player scans the whole destination, so it doesn't see the book
 twice.
 
 With companion PDFs on (`output.download_pdf`), each destination gets
-one PDF. The setting is per destination: the acquire fetches the PDF
-when any destination keeps it, and writes it only to the destinations
+one PDF. The setting is per destination: the store's plugin downloads the PDF
+when any destination keeps it, and the acquire writes it only to the destinations
 that do. A destination that takes the main output keeps it beside the
 main output, at the usual name. A destination that takes only extra
 copies gets it beside the first of them, in that copy's folder:
@@ -798,7 +815,10 @@ another's fails, the copy stays pending on that destination and the next
 acquire of the book writes every language again from the store's
 delivery: no stored copy, this node's or another library's, is known to
 keep every stream (an M4B packaged from several parts keeps each part's
-first stream). A book whose recorded files show one language is filled
+first stream). The player offers the languages of such a copy as a choice
+and plays the one language's files (see
+[Books in several languages](playback.md#books-in-several-languages)).
+A book whose recorded files show one language is filled
 from a stored copy as any other: no file was written for one language of
 several (see below), and an MP3, chapter-split MP3 or Opus copy whose
 every file was read back with its language, or an `original` copy whose
@@ -930,8 +950,8 @@ bookclerk config set library.upgrade_quality true
 bookclerk config set library.upgrade_daily_limit 5
 ```
 
-The same switch is **Upgrade quality automatically** under
-**Settings → Branches**. It is off by default.
+The same switch is **Replace a book when a better file comes out** in
+**Settings → Getting books**. It is off by default.
 
 Once a day for each store account, the daemon:
 
@@ -1010,9 +1030,10 @@ time:
 An acquire run also visits an edition that is already acquired when a
 destination that takes it has no copy at all: one deployed after the
 acquire, or one whose filter took the edition later. A failed copy is
-left for you: other acquires of the edition don't write it, and a
-forced acquire of the title (`bookclerk library acquire --force`) tries it
-again.
+left for you: other acquires of the edition don't write it. A
+[fill](#filling-a-destination-added-later) tries it again from a stored
+copy, and a forced acquire of the title (`bookclerk library acquire
+--force`) from a new download.
 
 > [!NOTE]
 > Editions acquired before copies were recorded get their copies from
@@ -1069,8 +1090,9 @@ missing it when:
 - it is a plain multi-part download, which is not matched on a
   destination by name.
 
-Some runs can't ask the store: the one that fills your destinations while
-a branch downloads for the library, and any run for a title whose store
+Some runs can't ask the store: a [fill](#filling-a-destination-added-later),
+the one that fills your destinations while a branch downloads for the
+library, and any run for a title whose store
 ended your access to it, such as one from a lapsed membership. Such a run
 gives the destination the audio from a stored copy, with the record and
 cover that copy has, and leaves out the ones it lacks. When several
@@ -1080,6 +1102,73 @@ file with several audio streams (see [Keeping several
 copies](#keeping-several-copies)): it waits for a run that can ask the
 store, unless the store ended your access, since then there is no other
 delivery to wait for.
+
+### Filling a destination added later
+
+A destination added after books were delivered, or one whose filter now
+takes more books, starts without them. An administrator can fill it from
+the books other destinations hold, without a download. A fill never starts
+by itself.
+
+In the web app, choose **Fill destinations** in **Activity**, or **Copy
+them** on a storage plugin's page in **Settings → Plugins**. Both ask first,
+fill every destination of the library, and show the copying in
+**Activity**. **Copy them** waits until the plugin runs, and a drop folder
+has none. An Administrator whose **Scan and acquire library-wide** switch is
+off fills only from their own store accounts.
+
+From the command line:
+
+```sh
+bookclerk library fill
+```
+
+Name books to fill only those (`bookclerk library fill <book>`), or a
+store account with `--account`. The web API takes the same request as
+`POST /api/library/fill`.
+
+The fill runs as one job on a host that has the library's destinations:
+
+- It visits every stored book a destination lacks, the library's own and
+  the ones only a branch shares, and leaves books that still wait for
+  their download alone. Naming an account leaves out the branches' books.
+- It copies as described [above](#copying-to-the-destinations-missing-a-title),
+  whatever `output.multi_destination` says, overwrites nothing and never
+  asks a store. The record and cover come from the stored copy; clips,
+  and a companion PDF the stored copy lacks, wait for an acquire.
+- It works through the library a book at a time. Downloads and other jobs
+  get their turn in between, and after a restart it goes on where it was.
+- It also makes copies again that failed for good or wait for a retry. A
+  copy whose file [went missing](#noticing-changes-made-outside-bookclerk)
+  is left as `output.missing_files` left it, unless you name the book.
+- A destination whose filter no longer takes a book still serves as the
+  source of its copy, so changing the filters and filling moves nothing out
+  of reach. Nothing is written there.
+- It gives a destination only copies the library makes now and its filter
+  takes. A failed copy in a format since dropped from `output.copies` is
+  passed over.
+- It looks for a book on a destination by its recorded and planned names,
+  without listing the destination. A file someone else put there under
+  another name is not noticed, and the book is copied beside it.
+- A book it could not copy is left as it was: it stays downloaded where it
+  is, and the fill schedules no download for it. A copy that already waited
+  for a retry keeps waiting, and an acquire run may still download it. The
+  job ends as failed with how many there are. Run the fill again to try them
+  again. A destination that did not answer is named the same way.
+- A copy only the store can bring, such as a book's other languages or the
+  extra copy of the store's own file, is left as it is and counts as not
+  copied. The book's other copies are still made.
+- A destination you add while it runs is filled too, when the host running
+  the fill has it. When hosts with different destinations took turns at the
+  fill, the one that ends it names the destinations it could not finish.
+
+An acquire run gives a destination the books it lacks too, so with
+`library.auto_acquire` on, the library's own books get there without a
+fill. That run also downloads what is waiting.
+
+> [!NOTE]
+> A fill copies the audio of the whole library to a new destination. On
+> metered storage or a slow uplink, set the destination's filter first.
 
 ## Noticing changes made outside Bookclerk
 
@@ -1136,16 +1225,16 @@ copy.
 > it has stored there (and more than 10), more likely failed partway,
 > with a wrong prefix, a missing permission or an unmounted disk, than saw
 > the files really go. Bookclerk keeps those files and copies as they
-> were, and **Settings → Plugins** shows **Listing error** on the destination, with
-> the reason in its tooltip. A listing that fails outright shows the same.
-> Fix the cause, and the next listing applies what it finds. Up to 10
-> missing files always follow `output.missing_files`, so a destination
-> with only a few books never stays stuck behind the guard.
+> were, and **Settings → Plugins** shows **Could not list files** on the
+> destination, with the reason under its name. A listing that fails outright
+> shows the same. Fix the cause, and the next listing applies what it finds.
+> Up to 10 missing files always follow `output.missing_files`, so a
+> destination with only a few books never stays stuck behind the guard.
 
-**Settings → Plugins** shows each destination's state beside its name:
-**Feed healthy**, **Feed gap**, **Feed failing**, **Listing error**, **Listed** or **Not
-listed yet**. Hover over it for the number of files, the last and next
-listing, and any error. The same fields are the instance's
+**Settings → Plugins** says beside a destination when it **Missed some
+changes**, is **Not seeing changes** or **Could not list files**. Open the
+destination for how it follows outside changes, the number of files, the
+last and next listing, and any error. The same fields are the instance's
 `storage_sync` in the web API.
 
 ## Naming
@@ -1291,14 +1380,11 @@ If a sidecar file fails, Bookclerk logs it and still keeps the audio.
 
 An M4B normally holds AAC audio, which every audiobook player plays. When
 a store delivers Opus, FLAC, ALAC, E-AC-3 or AC-4 audio, Bookclerk
-re-encodes it to AAC for the M4B. Two codecs are kept as they are
-whatever this setting says, because no decoder for them is built in:
-E-AC-3 in a build without the [FFmpeg decoders](media.md#ffmpeg-decoders)
-(release builds have them, so there it re-encodes), and AC-4 in every
-build. The advanced setting
+re-encodes it to AAC for the M4B. AC-4 is kept as it is whatever this
+setting says, because Bookclerk has no decoder for it. The advanced setting
 `output.keep_codec_in_m4b` (off by default; **Settings → Files and names →
-Advanced**) keeps that audio unchanged inside the M4B instead, with its
-own sample entry, tags and chapters:
+Keep unusual audio as it is in M4B**) keeps that audio unchanged inside the
+M4B instead, with its own sample entry, tags and chapters:
 
 ```sh
 bookclerk config set output.keep_codec_in_m4b true

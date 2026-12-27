@@ -1,7 +1,11 @@
+/** The GraphQL documents the guest sends to Chirp. */
 /**
- * The GraphQL documents the guest sends, word for word the ones the Rust
- * guest sent, so Chirp sees the same client.
+ * The cover selection every document shares: a JPEG 700 pixels square, the
+ * size Chirp's app asks for. Chirp scales to the size asked, so a smaller
+ * one would look grainy wherever Bookclerk shows a large cover, and asking
+ * for the same size everywhere gives a title one cover address.
  */
+const COVER_FIELD = 'coverUrl: optimizedCoverUrl(format: "f_jpg", quality: "q_auto:eco", sizePixels: 700)';
 /** `SIGN_IN` operation document. */
 export const SIGN_IN = `
 mutation signIn($email: String!, $password: String!) {
@@ -32,7 +36,7 @@ query AndroidCurrentUserAudiobooks($page: Int!, $pageSize: Int!) {
       abridged
       publisher
       releasedOn
-      coverUrl: optimizedCoverUrl(format: "f_jpg", quality: "q_auto:eco", sizePixels: 700)
+      ${COVER_FIELD}
       description
     }
   }
@@ -44,7 +48,7 @@ query AndroidSingleAudiobook($id: ID!) {
   audiobook(id: $id, clientCapabilities: [CHIRP_AUDIO]) {
     id
     displayTitle
-    coverUrl: optimizedCoverUrl(format: "f_jpg", quality: "q_auto:eco", sizePixels: 700)
+    ${COVER_FIELD}
     tracks {
       id
       mediaUrl
@@ -77,7 +81,7 @@ query BookclerkCatalogSearch($query: String!, $page: Int!, $pageSize: Int!) {
         displayAuthors
         displayNarrators
         url
-        coverUrl: optimizedCoverUrl(format: "f_jpg", quality: "q_auto:eco", sizePixels: 200)
+        ${COVER_FIELD}
         durationMs
         description
         publisher
@@ -105,7 +109,7 @@ query BookclerkAudiobookDetail($id: ID!) {
     displayAuthors
     displayNarrators
     url
-    coverUrl: optimizedCoverUrl(format: "f_jpg", quality: "q_auto:eco", sizePixels: 200)
+    ${COVER_FIELD}
     durationMs
     description
     publisher
@@ -136,7 +140,7 @@ query BookclerkRelatedAudiobooks($id: ID!) {
       displayAuthors
       displayNarrators
       url
-      coverUrl: optimizedCoverUrl(format: "f_jpg", quality: "q_auto:eco", sizePixels: 200)
+      ${COVER_FIELD}
       language
       abridged
       promotedTags { displayName }
@@ -170,7 +174,7 @@ query BookclerkSeriesAudiobooks($slug: String!) {
           displayAuthors
           displayNarrators
           url
-          coverUrl: optimizedCoverUrl(format: "f_jpg", quality: "q_auto:eco", sizePixels: 200)
+          ${COVER_FIELD}
           language
           abridged
           promotedTags { displayName }
@@ -198,7 +202,7 @@ query BookclerkAuthorSummary($slug: String!) {
       displayAuthors
       displayNarrators
       url
-      coverUrl: optimizedCoverUrl(format: "f_jpg", quality: "q_auto:eco", sizePixels: 200)
+      ${COVER_FIELD}
       language
       abridged
       promotedTags { displayName }
@@ -222,7 +226,7 @@ query BookclerkTypeahead($searchTerm: String!) {
       displayAuthors
       displayNarrators
       url
-      coverUrl: optimizedCoverUrl(format: "f_jpg", quality: "q_auto:eco", sizePixels: 200)
+      ${COVER_FIELD}
       durationMs
       publisher
       releasedOn
@@ -248,7 +252,7 @@ query BookclerkTopDeals($count: Int!) {
     displayAuthors
     displayNarrators
     url
-    coverUrl: optimizedCoverUrl(format: "f_jpg", quality: "q_auto:eco", sizePixels: 200)
+    ${COVER_FIELD}
     language
     abridged
     promotedTags { displayName }
@@ -269,7 +273,7 @@ query BookclerkFreeDeals {
     displayAuthors
     displayNarrators
     url
-    coverUrl: optimizedCoverUrl(format: "f_jpg", quality: "q_auto:eco", sizePixels: 200)
+    ${COVER_FIELD}
     language
     abridged
     promotedTags { displayName }

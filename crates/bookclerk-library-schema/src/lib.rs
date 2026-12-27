@@ -74,6 +74,8 @@ pub mod models;
 pub mod plugin_databases;
 pub mod proxy_txn;
 #[doc(hidden)]
+pub mod queue_entry_ref;
+#[doc(hidden)]
 pub mod recording_track;
 #[doc(hidden)]
 pub mod schema_state;
@@ -165,15 +167,15 @@ pub use models::{
     plugin_scheduled_dedup_key, portal_prefs_key, push_queue_wisher, queue_entry_key,
     queue_name_or_bus, subscription_matches_event, user_prefs_key, wake_grants_from_subscriptions,
     AccountLinkRecord, AccountRecord, AcquireStatus, AcquireStatusCounts, BranchRequestTarget,
-    ClaimTicketRecord, DomainEventRecord, EmbeddingRecord, EnqueueJobSpec, EnqueueOutcome,
-    EventCatalogSubscription, EventDeliveryFence, EventDeliveryMetrics, EventDeliveryRecord,
-    EventFacts, EventStreamPage, EventStreamRead, EventStreamStart, EventSubscriber,
-    EventSubscriberCatalogRecord, EventSubscriberNodeRecord, EventWakeGrant, GlobalQueueEntry,
-    JobClaimCursor, JobClaimPage, JobFence, JobKind, JobPayload, JobRecord, JobResourceClass,
-    JobState, JobTempPath, JobTrigger, LibraryLayout, ListeningProgressRecord, MatchPercent,
-    OidcClientRecord, OperatorSessionRecord, PendingWakeProgress, PortalIdentity,
+    ClaimTicketRecord, DiscoverLayout, DomainEventRecord, EmbeddingRecord, EnqueueJobSpec,
+    EnqueueOutcome, EventCatalogSubscription, EventDeliveryFence, EventDeliveryMetrics,
+    EventDeliveryRecord, EventFacts, EventStreamPage, EventStreamRead, EventStreamStart,
+    EventSubscriber, EventSubscriberCatalogRecord, EventSubscriberNodeRecord, EventWakeGrant,
+    GlobalQueueEntry, JobClaimCursor, JobClaimPage, JobFence, JobKind, JobPayload, JobRecord,
+    JobResourceClass, JobState, JobTempPath, JobTrigger, LibraryLayout, ListeningProgressRecord,
+    MatchPercent, OidcClientRecord, OperatorSessionRecord, PendingWakeProgress, PortalIdentity,
     PortalSessionKind, PortalSessionRecord, PublishDomainEventOutcome, PublishDomainEventSpec,
-    QueueWisher, ReadingShelf, RequestStatus, SecurityAuditEvent, StoredPasskey,
+    QueueWisher, ReadingShelf, RequestStatus, SecurityAuditEvent, StoreSearchLayout, StoredPasskey,
     StorefrontAllowance, TasteChart, TasteHolder, TasteTitle, TitleRequestRecord,
     TitleRequestSourceRecord, UserIntegrationHint, UserInviteRecord, UserListeningHint,
     UserPreferences, UserPresenceExtras, UserRecord, UserRole, UserSsoPicture, UserStatus,
@@ -191,6 +193,7 @@ pub use proxy_txn::{
     is_txn_broken, note_begin_failed, note_commit_failed, query_rows_seen, take_txn_fault,
     txn_broken_err, AtomicInterruptKind, AtomicInterruptPhase, ExecBudget,
 };
+pub use queue_entry_ref::{QueueEntryRef, QueueEntryRefError, MAX_QUEUE_ENTRY_WORK_ID_BYTES};
 pub use recording_track::{RecordingKind, RecordingTrack};
 pub use typed_atomic_exec::TypedAtomicExec;
 

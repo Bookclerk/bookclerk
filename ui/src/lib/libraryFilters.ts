@@ -13,10 +13,15 @@ export function formatDuration(minutes: number | null): string {
   return `${h}h ${m}m`;
 }
 
+/** A date with no time, or with midnight UTC for one. */
+const DAY_ONLY = /^\d{4}-\d{2}-\d{2}(?:[T ]00:00(?::00(?:\.0+)?)?(?:Z|\+00:00))?$/;
+
 /**
- * Formats an ISO date for library tables.
+ * Formats an ISO date for library tables. A day without a time
+ * (`2023-05-02`, or midnight UTC, which is how stores give a publication
+ * date) is that day everywhere, not the evening before in zones behind UTC.
  *
- * @param iso - ISO timestamp, or `null`.
+ * @param iso - ISO timestamp or date, or `null`.
  * @returns Locale short date, raw string on parse failure, or `—`.
  */
 export function formatDate(iso: string | null): string {
@@ -27,5 +32,6 @@ export function formatDate(iso: string | null): string {
     year: "numeric",
     month: "short",
     day: "numeric",
+    timeZone: DAY_ONLY.test(iso.trim()) ? "UTC" : undefined,
   });
 }

@@ -125,6 +125,15 @@ stored_enum! {
         HardcoverBook => "hardcover_book",
         /// Hardcover edition id (decimal); a strong edition identifier.
         HardcoverEdition => "hardcover_edition",
+        /// Global catalog id of an edition (`E…`); a strong edition identifier.
+        CatalogEdition => "catalog_edition",
+        /// Global catalog id of a work (`W…`); names a work.
+        CatalogWork => "catalog_work",
+        /// Another source's id of an edition, as `label:value`; a strong
+        /// edition identifier.
+        SourceEdition => "source_edition",
+        /// Another source's id of a work, as `label:value`; names a work.
+        SourceWork => "source_work",
     }
 }
 
@@ -212,10 +221,15 @@ impl IdentifierScheme {
     #[must_use]
     pub const fn level(self) -> Level {
         match self {
-            Self::Isbn | Self::Asin | Self::OpenLibraryEdition | Self::HardcoverEdition => {
-                Level::Edition
+            Self::Isbn
+            | Self::Asin
+            | Self::OpenLibraryEdition
+            | Self::HardcoverEdition
+            | Self::CatalogEdition
+            | Self::SourceEdition => Level::Edition,
+            Self::OpenLibraryWork | Self::HardcoverBook | Self::CatalogWork | Self::SourceWork => {
+                Level::Work
             }
-            Self::OpenLibraryWork | Self::HardcoverBook => Level::Work,
         }
     }
 
@@ -230,7 +244,11 @@ impl IdentifierScheme {
             | Self::OpenLibraryEdition
             | Self::OpenLibraryWork
             | Self::HardcoverBook
-            | Self::HardcoverEdition => Strength::Strong,
+            | Self::HardcoverEdition
+            | Self::CatalogEdition
+            | Self::CatalogWork
+            | Self::SourceEdition
+            | Self::SourceWork => Strength::Strong,
         }
     }
 
@@ -243,7 +261,11 @@ impl IdentifierScheme {
             | Self::OpenLibraryEdition
             | Self::OpenLibraryWork
             | Self::HardcoverBook
-            | Self::HardcoverEdition => false,
+            | Self::HardcoverEdition
+            | Self::CatalogEdition
+            | Self::CatalogWork
+            | Self::SourceEdition
+            | Self::SourceWork => false,
         }
     }
 }
@@ -323,6 +345,8 @@ mod tests {
         assert_eq!(IdentifierScheme::Asin.strength(), Strength::Strong);
         assert!(IdentifierScheme::Asin.marketplace_scoped());
         assert!(!IdentifierScheme::Isbn.marketplace_scoped());
+        assert_eq!(IdentifierScheme::CatalogWork.level(), Level::Work);
+        assert_eq!(IdentifierScheme::CatalogEdition.level(), Level::Edition);
         assert_eq!(IdentifierScheme::OpenLibraryWork.level(), Level::Work);
         assert_eq!(IdentifierScheme::OpenLibraryEdition.level(), Level::Edition);
     }

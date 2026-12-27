@@ -73,6 +73,7 @@ impl RequestAcquirer for DaemonAcquirer {
                 // download it starts itself.
                 paced: true,
                 convert: None,
+                copies_only: false,
                 ..crate::jobs::AcquireAsk::default()
             },
             JobTrigger::Scheduler,

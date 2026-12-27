@@ -59,6 +59,9 @@ Scheduled GitHub Actions (staggered weekly) keep reverse-engineered surfaces hon
   goes up as a pull request that closes the issue. `probe_all.py` reads its
   endpoints from `client.ts`, so the re-run exercises the new values.
   Pull requests and issues use the automation App token (`docs/contributing/automation.md#automation-app`).
+  A second job, `report`, holds it. The probe job runs downloaded tools on
+  the APK, so it has no such secret, and `report` checks every constant again
+  before writing it (`scripts/librofm-apk-probe/constants.py`).
 
 - **Public endpoints always run.** Missing credential secrets do **not** fail
   the job; auth checks are marked `skipped`.

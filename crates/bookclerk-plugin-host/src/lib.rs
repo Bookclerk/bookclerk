@@ -56,11 +56,13 @@ mod enrollment_tests;
 static PROCESS_DEK_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 mod activation;
+mod activity_binding;
 mod ai_binding;
 mod authority;
 mod bucket_binding;
 mod bundled_platform;
 mod call_scope;
+mod call_window;
 mod consent;
 mod crates_io;
 mod db_stream;
@@ -80,9 +82,11 @@ mod install_preflight;
 mod instance_bindings;
 mod jail;
 mod kv_binding;
+mod library_binding;
 mod manifest;
 pub mod metrics_dataset;
 mod model_delivery;
+mod no_follow;
 mod notify_raiser;
 mod on_demand;
 mod on_demand_source;
@@ -117,6 +121,7 @@ pub use bookclerk_plugin_sdk::{
 };
 
 pub use activation::OnDemandStatus;
+pub use activity_binding::{set_web_app_origin, PATRON_LINK_PATH};
 pub use ai_binding::{AI_BINDING_RUN_TIMEOUT, AI_ITEMS_PER_MINUTE};
 pub use authority::{
     apply_grant_store, authority_revision, fence_plugin_key, fence_stale_grant_revisions,
@@ -141,26 +146,27 @@ pub use consent::{
     effective_extra_processes, effective_grant, effective_memory_mib, format_cpu_cores,
     grant_covers, grant_has_binding, grant_revision, grant_within_ceiling, granted_buckets,
     granted_database_bindings, granted_host_env, granted_host_files, granted_jobs_from_manifest,
-    granted_queue_consumers, granted_webhook_responders, host_cpu_cores_max, host_cpu_rate_max,
-    host_env_grant, host_file_grant, host_overlay_config_digest, inject_workerd_grant_env,
-    is_platform_envelope, jail_process_overhead, missing_required_scopes, network_compatible,
-    node_logical_cpus, overlay_host_implied_network, pending_structural, percent_to_cores,
-    queue_consumer_grant, queue_producer_grant, reapprove_grant, reasked_scopes,
-    reconcile_host_overlay_authority, refuse_scopes, require_binding, require_grant, scope_granted,
-    spawn_config_for_grant, spawn_grant, validate_approved_grant, validate_described_capabilities,
+    granted_queue_consumers, granted_webhook_responders, granted_webhooks, host_cpu_cores_max,
+    host_cpu_rate_max, host_env_grant, host_file_grant, host_overlay_config_digest,
+    inject_workerd_grant_env, is_platform_envelope, jail_process_overhead, kv_grant,
+    missing_required_scopes, network_compatible, node_logical_cpus, notify_type_grant,
+    overlay_host_implied_network, pending_structural, percent_to_cores, queue_consumer_grant,
+    queue_producer_grant, reapprove_grant, reasked_scopes, reconcile_host_overlay_authority,
+    refuse_scopes, require_binding, require_grant, scope_granted, spawn_config_for_grant,
+    spawn_grant, validate_approved_grant, validate_described_capabilities,
     validate_described_config_options, validate_described_media, validated_bucket_targets,
-    validated_host_file_targets, webhook_respond_grant, windows_session_active_processes,
-    BucketTarget, EventAccess, PendingStructural, PluginGrant, PluginGrantStore,
-    SettingNetworkOverlay, AI_TASK_BINDING_PREFIX, BUCKET_BINDING_PREFIX, GRANTS_FILE,
-    GRANT_SCHEMA_VERSION, HOST_ENV_BINDING_PREFIX, HOST_FILE_BINDING_PREFIX, KNOWN_HOST_BINDINGS,
-    MAX_HOST_FILE_TARGET_LEN, PENDING_HEADER, PLUGIN_JAIL_ACTIVE_PROCESSES_MAX,
-    PLUGIN_JAIL_CPU_CORES_DEFAULT, PLUGIN_JAIL_CPU_RATE_DEFAULT, PLUGIN_JAIL_CPU_RATE_MAX,
-    PLUGIN_JAIL_EXTRA_PROCESSES_DEFAULT, PLUGIN_JAIL_EXTRA_PROCESSES_MAX,
-    PLUGIN_JAIL_MEMORY_MIB_DEFAULT, PLUGIN_JAIL_MEMORY_MIB_MAX, PLUGIN_STATE_BUDGET_MIB_DEFAULT,
-    PLUGIN_STATE_BUDGET_MIB_MAX, QUEUE_CONSUMER_BINDING_PREFIX, QUEUE_PRODUCER_BINDING_PREFIX,
-    WEBHOOK_RESPOND_BINDING_PREFIX, WINDOWS_SESSION_PROCESS_BASELINE, WORKERD_GRANT_CPU_MS_ENV,
-    WORKERD_GRANT_DOMAINS_ENV, WORKERD_GRANT_NETWORK_MODE_ENV, WORKERD_GRANT_POLICY_ENV,
-    WORKERD_GRANT_SUBREQUESTS_ENV,
+    validated_host_file_targets, webhook_grant, webhook_respond_grant,
+    windows_session_active_processes, BucketTarget, EventAccess, PendingStructural, PluginGrant,
+    PluginGrantStore, SettingNetworkOverlay, AI_TASK_BINDING_PREFIX, BUCKET_BINDING_PREFIX,
+    GRANTS_FILE, GRANT_SCHEMA_VERSION, HOST_ENV_BINDING_PREFIX, HOST_FILE_BINDING_PREFIX,
+    KNOWN_HOST_BINDINGS, KV_BINDING_PREFIX, MAX_HOST_FILE_TARGET_LEN, NOTIFY_TYPE_BINDING_PREFIX,
+    PENDING_HEADER, PLUGIN_JAIL_ACTIVE_PROCESSES_MAX, PLUGIN_JAIL_CPU_CORES_DEFAULT,
+    PLUGIN_JAIL_CPU_RATE_DEFAULT, PLUGIN_JAIL_CPU_RATE_MAX, PLUGIN_JAIL_EXTRA_PROCESSES_DEFAULT,
+    PLUGIN_JAIL_EXTRA_PROCESSES_MAX, PLUGIN_JAIL_MEMORY_MIB_DEFAULT, PLUGIN_JAIL_MEMORY_MIB_MAX,
+    PLUGIN_STATE_BUDGET_MIB_DEFAULT, PLUGIN_STATE_BUDGET_MIB_MAX, QUEUE_CONSUMER_BINDING_PREFIX,
+    QUEUE_PRODUCER_BINDING_PREFIX, WEBHOOK_BINDING_PREFIX, WEBHOOK_RESPOND_BINDING_PREFIX,
+    WINDOWS_SESSION_PROCESS_BASELINE, WORKERD_GRANT_CPU_MS_ENV, WORKERD_GRANT_DOMAINS_ENV,
+    WORKERD_GRANT_NETWORK_MODE_ENV, WORKERD_GRANT_POLICY_ENV, WORKERD_GRANT_SUBREQUESTS_ENV,
 };
 pub use crates_io::search_crates_io;
 pub use db_stream::DbStream;
@@ -172,11 +178,11 @@ pub use deployment::{
 pub use destinations::{build_acquire_destinations, build_storage_backend};
 pub use discover::{
     discover_plugins, first_party_database_kind, identity_matches_occupancy,
-    is_first_party_local_output, is_first_party_local_output_key, occupancy_matches_alias,
-    occupancy_names_alias, occupancy_spec, plugin_matches_occupancy, plugin_search_dirs,
-    resolve_plugin_ref, resolve_plugin_slot, settings_table, settings_table_for,
-    stamp_occupancy_plugin_key, upgrade_unique_alias_occupancy, DiscoveredPlugin, LinkStateDir,
-    StateScope,
+    installed_plugin_names, is_first_party_local_output, is_first_party_local_output_key,
+    occupancy_matches_alias, occupancy_names_alias, occupancy_spec, plugin_matches_occupancy,
+    plugin_search_dirs, resolve_plugin_ref, resolve_plugin_slot, settings_table,
+    settings_table_for, stamp_occupancy_plugin_key, upgrade_unique_alias_occupancy,
+    DiscoveredPlugin, LinkStateDir, PluginNaming, StateScope,
 };
 pub use enrollment::{
     enroll_local_plugins, enroll_one, has_covering_grant, is_bootstrap_only, EnrolledPlugin,
@@ -200,7 +206,9 @@ pub use host_control_plane::{
     PresentDeployment,
 };
 pub use host_grants::HostGrants;
-pub use host_paths::{resolve_host_path, state_files, PathRefusal, ProtectedPaths};
+pub use host_paths::{
+    resolve_host_path, scratch_folders, state_files, PathRefusal, ProtectedPaths,
+};
 pub use ingress::{
     BrokeredOrigin, IngressHost, LibraryOrigin, OriginUpgrade, INGRESS_HEALTH_INTERVAL,
 };
@@ -219,8 +227,9 @@ pub use install_preflight::{
 pub use instance_bindings::{
     binding_grant_flags, prepare_open_for_instance, prepared_open_from_resolved, PreparedOpen,
 };
-pub use jail::{guest_reservation, plugin_data_dir};
-pub use kv_binding::{KvNamespaces, LibraryKvNamespace, KV_GRANT_BINDING};
+pub use jail::{guest_reservation, host_confinement, plugin_data_dir};
+pub use kv_binding::{KvNamespaces, LibraryKvNamespace};
+pub use library_binding::{set_library_services, LibraryServices, PluginDownload};
 pub use manifest::{
     embedded_logo_api_path, entrypoint_family, logo_content_type, validate_logo,
     BindingCapabilities, CapabilitiesManifest, CredentialSharing, DatabaseBindingManifest,
@@ -254,8 +263,8 @@ pub use remote_consent::{
     LocalPlatformInstall, RemoteApprovalError, RemoteConsentState, RemoteNarrowing,
 };
 pub use rpc_session::{
-    plugin_instance_key, ExecutorIdentity, GuestDatabaseFactory, PluginSession, PluginStorage,
-    RpcBackupOps, SessionServices, HOST_SHARED_ACCOUNT, OPERATOR_ACCOUNT,
+    plugin_instance_key, ExecutorIdentity, GuestDatabaseFactory, LookupKind, PluginSession,
+    PluginStorage, RpcBackupOps, SessionServices, HOST_SHARED_ACCOUNT, OPERATOR_ACCOUNT,
 };
 pub use setting_grants::{
     apply_setting_destinations, approve_setting_destinations, destinations_in_use,
@@ -278,5 +287,4 @@ pub use user_poll::{ON_DEMAND_USER_POLL_INTERVAL, RESIDENT_USER_POLL_INTERVAL};
 pub use vat_stop::stop_all_vats;
 pub use webhook_binding::{
     set_webhook_public_origin, webhook_public_origin, HostWebhooks, WebhookEndpoint,
-    WEBHOOKS_GRANT_BINDING,
 };

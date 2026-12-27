@@ -1,14 +1,14 @@
 # The web app
 
 You use Bookclerk in your web browser. On the computer that runs it, open
-<http://localhost:8787>; from other devices, use the address your operator
-gives you.
+[your library](http://localhost:8787) at `http://localhost:8787`; from other
+devices, use the address your operator gives you.
 
 ## Screens
 
-**Discover**, **Library** and **Wishlist** are across the top of every page,
-or along the bottom on a phone held upright. Everything else is in the account menu: press
-your picture at the top right. It also holds **Preferences**, the light and
+**Discover**, **Library**, **Wishlist** and **Stats** are across the top of
+every page, or along the bottom on a phone held upright. Everything else is
+in the account menu: press your picture at the top right. It also holds **Preferences**, the light and
 dark switch, **Add a branch** and **Sign out**.
 
 - **Discover**: suggestions and catalog search across every store. See
@@ -18,15 +18,24 @@ dark switch, **Add a branch** and **Sign out**.
   [My taste](discover.md#my-taste)).
 - **Library**: every book in the library, whoever bought it, once
   however many accounts or formats it has. See [The Library](#the-library).
-- **Wishlist**: your wishlist and the Global queue everyone shares.
+- **Wishlist**: books you wished for that are ready to play, the rest of
+  your wishlist, and what everyone in the library wishes for.
+- **Stats**: what you listened to, what the patrons listen to together, and
+  what the library holds. See [Stats](stats.md).
 - **Accounts**: connect and disconnect your store accounts. See
   [Stores](stores.md).
 - **Activity**: for Administrators, Owners and the operator, what the
   library is doing now. Press the pulse icon at the top right. See
   [See what the library is doing](#see-what-the-library-is-doing).
 - **Status**: for Administrators, Owners, the operator, and Members who
-  own a branch, the health of the server and of the branches they look
-  after.
+  own a branch, how the library does: how many branches are live, how much
+  of their processor and memory running plugins have set aside, the jobs
+  and messages waiting, and a card for each branch they look after. Those
+  who see Activity also see there what each branch is working on.
+  **Branch settings** leads to where a branch is changed.
+- **Observability**: for Administrators, Owners and the operator, the
+  library's own logs, traces and charts, when a store keeps them. See
+  [The Observability page](../server/observability.md#the-observability-page).
 - **Settings**: your account and the devices you are signed in on; and, for
   the people who run the library, patrons, what they can do, signing in,
   branches, plugins and the server. See [Settings](#settings).
@@ -108,7 +117,9 @@ The top of the page has the cover, who wrote it and who reads it, and what you
 can do with the book:
 
 - **Play**, when its audio is here (see
-  [Listen in the web app](listening.md)), or **Sample** for a short preview;
+  [Listen in the web app](listening.md)), or **Sample** for a short preview,
+  which says **Loading sample…** until it starts;
+- **Play next**, which puts it at the front of [Up next](listening.md#up-next);
 - **Add to shelf**, for its shelf and the days you started and finished it;
 - **Mark finished**;
 - **Acquire**, for people allowed to download books;
@@ -121,7 +132,7 @@ Below that, the page has:
 - what it is about, its genres and its details; **What the stores say** lists
   each store's own words;
 - a button for each store that sells it, which opens the store in a new tab,
-  and its prices when you came from Discover or the wishlist;
+  and its prices when you came from Discover, the wishlist or **My taste**;
 - **Included in series**, with how many of the series you have;
 - [how it fits your taste](discover.md#how-a-book-fits-your-taste);
 - **Your tags**, which only you see;
@@ -148,8 +159,9 @@ three of them gave stars with a review.
 > A review you write is shown, with your name and its stars, to the other
 > patrons who can see the book, unless you or the library turned that off
 > (see [Sharing reviews](../server/playback.md#sharing-reviews)). To turn it
-> off, open your review and choose **Don’t share any of my reviews**; you then
-> no longer see the other patrons' either. Stars without a review stay yours
+> off, open your review and choose **Don’t share any of my reviews**, or turn
+> off **Show my reviews** in **Settings → Your account**; you then no longer
+> see the other patrons' either. Stars without a review stay yours
 > alone, as do your shelves, dates and tags.
 
 Tick **Also post on** the store to send the review to your store account too
@@ -161,6 +173,10 @@ People allowed to download books also see **Scan stores**, which looks for
 new books in every connected account, and **Acquire pending**, which
 downloads every book that waits and says how many there are. **Acquire** on a
 book downloads that one. Everyone else sees **Refresh**.
+
+A library with nowhere to keep books, because no
+[storage](../server/output.md#how-destinations-work) is on, shows neither
+**Acquire** nor **Play**.
 
 ## See what the library is doing
 
@@ -192,6 +208,12 @@ the 200 newest that stopped.
 **Details** on any row has what a report about it needs. **Scan stores** and
 **Acquire** are here as well as in the Library.
 
+**Fill destinations** copies stored books to every place that lacks them,
+such as a bucket added after the books were downloaded. It asks first,
+downloads nothing, and shows what it copies under **Running**. A library with
+no storage set up does not show it. See
+[A place you add later](where-books-go.md#a-place-you-add-later).
+
 ## Settings
 
 Settings is a list of pages in four groups. You see the ones you can use:
@@ -205,11 +227,14 @@ Settings is a list of pages in four groups. You see the ones you can use:
 
 - Not sure where something is? Type it in **Find a setting** at the top of
   the list, such as `passkey` or `explicit`.
-- Every page, and every patron's own page, has an address you can bookmark
+- Every page, and the page of every patron and plugin, has an address you can bookmark
   or send, and the browser's Back button returns to where you were.
 - On a phone, Settings opens on the list, and each page has a link back.
-- A red dot beside **All patrons** means someone is waiting to be let back
-  in.
+- A red dot beside a page means it needs you: under **All patrons** someone
+  waits to be let back in, under **Plugins** one asks for something you have
+  not allowed yet.
+- A switch or a choice is saved as soon as you make it. A text has its own
+  **Save**.
 - An Owner turns on the operator's pages with **Operator access** in **Your
   account**. It ends by itself after 15 minutes, or when you choose **End
   now**.
@@ -245,7 +270,13 @@ Depending on how your library is set up, you can sign in with:
   if your Owner turned one on;
 - your Audiobookshelf account, if your library is connected to one.
 
-New people join with an invite link; see
+To use a passkey, choose **Use a passkey** and pick yours: you don't need to
+type your username. If your browser doesn't offer the passkey, as can happen
+with an older one or a security key, type your username first, then choose
+**Use a passkey** again. For a password, type your username and the password.
+
+New people join with an invite link: open it, or choose **I have an
+invitation** on the sign-in page and paste it there. See
 [Sharing with your household](sharing.md).
 
 > [!TIP]

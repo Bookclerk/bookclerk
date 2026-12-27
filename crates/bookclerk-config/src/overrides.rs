@@ -112,7 +112,6 @@ fn apply_dotted_override(config: &mut Config, key: &str, value: &str) {
         },
         "output.widevine" => config.output.widevine = parse_bool(v).unwrap_or(false),
         "output.xhe_aac" => config.output.xhe_aac = parse_bool(v).unwrap_or(false),
-        "output.widevine_cdm" => config.output.widevine_cdm = Some(PathBuf::from(v)),
         "output.widevine_cdm_provider" => {
             config.output.widevine_cdm_provider = Some(v.to_string());
         }
@@ -506,6 +505,11 @@ fn apply_dotted_override(config: &mut Config, key: &str, value: &str) {
                 config.media.isolation = isolation;
             }
         }
+        "media.fingerprints" => {
+            if let Some(on) = parse_bool(v) {
+                config.media.fingerprints = on;
+            }
+        }
         "plugins.jail.memory_mib" => {
             if v.is_empty() {
                 config.plugins.jail.memory_mib = None;
@@ -568,7 +572,6 @@ mod tests {
         ("output.languages", "en,es"),
         ("output.widevine", "true"),
         ("output.xhe_aac", "true"),
-        ("output.widevine_cdm", "/cdm/device.wvd"),
         ("output.widevine_cdm_provider", "libation"),
         ("output.naming_profile", "classic"),
         ("output.folder_template", "<author>"),
@@ -652,6 +655,7 @@ mod tests {
         ("plugins.isolation", "off"),
         ("plugins.webhooks", "off"),
         ("media.isolation", "off"),
+        ("media.fingerprints", "false"),
         ("plugins.jail.memory_mib", "777"),
         ("plugins.jail.cpu_rate_percent", "7"),
         ("plugins.jail.extra_processes", "7"),

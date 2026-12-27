@@ -6,8 +6,9 @@ use bookclerk_audible_catalog::{
     catalog_origin, fetch_contributor, fetch_products_by_asins, fetch_series_listing,
     is_valid_asin, normalize_region, public_http_client, region_tld, search_catalog_by_genre_name,
     search_catalog_by_narrator, search_catalog_by_series_asin, search_catalog_products,
-    search_catalog_products_paged, search_catalog_storefront, search_category_bestsellers_at,
-    search_similar_products, CatalogProduct, ContributorProfile, GenreRung,
+    search_catalog_products_paged, search_catalog_products_paged_at, search_catalog_storefront,
+    search_category_bestsellers_at, search_similar_products, CatalogProduct, ContributorProfile,
+    GenreRung,
 };
 use bookclerk_plugin_sdk::{GenreLabel, GenreLabelPiece};
 use bookclerk_storefront::records::{self, CreditRole, IdentifierScheme};
@@ -1173,11 +1174,31 @@ pub async fn list_author(
     } else {
         region
     });
+    let origin = catalog_origin(&region);
+    list_author_from(&http, &origin, &region, &asin, name, page, limit).await
+}
+
+/// [`list_author`] against the catalog at `origin`, for the valid author
+/// ASIN `asin` and marketplace `region` (already normalized; it names the
+/// author page's site).
+///
+/// # Errors
+///
+/// Returns [`SourceError::Api`] when the catalog search fails.
+async fn list_author_from(
+    http: &bookclerk_plugin_sdk::http::Client,
+    origin: &str,
+    region: &str,
+    asin: &str,
+    name: &str,
+    page: u32,
+    limit: u32,
+) -> bookclerk_storefront::Result<bookclerk_storefront::EntityPage> {
     let (window, _) = page_window(usize::MAX, 1, limit);
     let size = window.len();
-    let products = search_catalog_products_paged(
-        &http,
-        &region,
+    let products = search_catalog_products_paged_at(
+        http,
+        origin,
         "",
         Some(name),
         None,
@@ -1210,7 +1231,7 @@ pub async fn list_author(
     let found = profile_name.is_some() || page > 1 || full;
     // The host keeps the first page's profile, so only that page asks.
     let about = if found && page <= 1 {
-        author_profile(&http, &catalog_origin(&region), &region, &asin).await
+        author_profile(http, origin, region, asin).await
     } else {
         ContributorProfile::default()
     };
@@ -1220,7 +1241,7 @@ pub async fn list_author(
             name: profile_name.or(about.name),
             description: about.biography,
             image_url: about.image_url,
-            url: found.then(|| format!("https://www.audible{}/author/{asin}", region_tld(&region))),
+            url: found.then(|| format!("https://www.audible{}/author/{asin}", region_tld(region))),
         },
         hits: credited
             .into_iter()
@@ -2150,6 +2171,46 @@ mod tests {
             .await
             .unwrap();
         assert!(!invalid.found);
+    }
+
+    /// An author with fewer books than one page holds is listed from the
+    /// first page: Audible counts pages from 0, and its next page is empty.
+    #[tokio::test]
+    async fn a_short_author_page_lists_the_books_and_the_profile() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path("/1.0/catalog/products"))
+            .and(query_param("author", "Ann"))
+            .and(query_param("page", "0"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "products": [
+                { "asin": "B0BOOK0001", "title": "Hers",
+                  "authors": [{ "asin": "B0AUTHOR01", "name": "Ann" }] },
+                { "asin": "B0BOOK0002", "title": "A namesake's",
+                  "authors": [{ "asin": "B0AUTHOR09", "name": "Ann" }] },
+            ] })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path(
+                "/1.0/catalog/contributors/B0AUTHOR01",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "contributor": { "bio": "Writes.", "name": "Ann" }
+            })))
+            .mount(&server)
+            .await;
+        let http = public_http_client().unwrap();
+        let page = list_author_from(&http, &server.uri(), "us", "B0AUTHOR01", "Ann", 1, 10)
+            .await
+            .unwrap();
+        assert!(page.found);
+        assert_eq!(page.profile.description.as_deref(), Some("Writes."));
+        let titles: Vec<&str> = page.hits.iter().map(|h| h.title.as_str()).collect();
+        assert_eq!(titles, ["Hers"]);
+        assert_eq!(page.next_page, None);
     }
 
     /// A failed or unknown profile leaves the author's books listed without

@@ -1,7 +1,7 @@
 //! Where extracted files go.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -28,6 +28,31 @@ pub trait Sink {
     /// The I/O error, when the file cannot be created; the entry is then
     /// refused as corrupt and the walk goes on.
     fn create(&mut self, path: &EntryPath) -> io::Result<Self::Writer>;
+
+    /// Creates the folder at `path`, and any it sits in; one that is there
+    /// already is fine. Called only under [`crate::Policy::Package`].
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - The folder to create.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error, when the folder cannot be created or something else
+    /// has its name.
+    fn create_dir(&mut self, path: &EntryPath) -> io::Result<()>;
+
+    /// Marks a written file as one the archive says is executable. Called
+    /// only under [`crate::Policy::Package`].
+    ///
+    /// # Arguments
+    ///
+    /// * `file` - The writer [`Sink::create`] returned, still open.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error, when the mode cannot be changed.
+    fn set_executable(&mut self, file: &Self::Writer) -> io::Result<()>;
 
     /// Removes a file created for an entry that was then refused.
     ///
@@ -65,14 +90,19 @@ impl DirSink {
         &self.root
     }
 
-    /// Creates each folder `path` sits in, refusing anything that is not a
-    /// real folder.
+    /// Creates each folder `path` sits in and returns where `path` goes.
     fn make_parents(&self, path: &EntryPath) -> io::Result<PathBuf> {
-        let mut dir = self.root.clone();
         let parts: Vec<&str> = path.components().collect();
         let (file, folders) = parts
             .split_last()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty path"))?;
+        Ok(self.make_dirs(folders)?.join(file))
+    }
+
+    /// Creates nested `folders` under the root, refusing anything that is
+    /// not a real folder, and returns the innermost.
+    fn make_dirs(&self, folders: &[&str]) -> io::Result<PathBuf> {
+        let mut dir = self.root.clone();
         for part in folders {
             dir.push(part);
             match std::fs::symlink_metadata(&dir) {
@@ -87,7 +117,7 @@ impl DirSink {
                 Err(err) => return Err(err),
             }
         }
-        Ok(dir.join(file))
+        Ok(dir)
     }
 }
 
@@ -99,6 +129,22 @@ impl Sink for DirSink {
         // `create_new` is `O_CREAT | O_EXCL`, which fails on an existing
         // name, a symbolic link included, rather than following it.
         OpenOptions::new().write(true).create_new(true).open(target)
+    }
+
+    fn create_dir(&mut self, path: &EntryPath) -> io::Result<()> {
+        let parts: Vec<&str> = path.components().collect();
+        self.make_dirs(&parts).map(|_| ())
+    }
+
+    #[cfg(unix)]
+    fn set_executable(&mut self, file: &File) -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+        file.set_permissions(std::fs::Permissions::from_mode(0o755))
+    }
+
+    #[cfg(not(unix))]
+    fn set_executable(&mut self, _file: &File) -> io::Result<()> {
+        Ok(())
     }
 
     fn discard(&mut self, path: &EntryPath) {
@@ -119,6 +165,8 @@ type Buffer = Rc<RefCell<Vec<u8>>>;
 pub struct MemorySink {
     /// Buffers by path, filled by their writers.
     buffers: BTreeMap<EntryPath, Buffer>,
+    /// Folders created from the archive's own entries.
+    folders: BTreeSet<EntryPath>,
 }
 
 /// The writer [`MemorySink`] hands out.
@@ -154,6 +202,12 @@ impl MemorySink {
             .map(|(path, buffer)| (path.clone(), buffer.borrow().clone()))
             .collect()
     }
+
+    /// The folders the archive listed, by path.
+    #[must_use]
+    pub fn folders(&self) -> &BTreeSet<EntryPath> {
+        &self.folders
+    }
 }
 
 impl Sink for MemorySink {
@@ -166,6 +220,15 @@ impl Sink for MemorySink {
         let buffer = Buffer::default();
         self.buffers.insert(path.clone(), buffer.clone());
         Ok(MemoryWriter { buffer })
+    }
+
+    fn create_dir(&mut self, path: &EntryPath) -> io::Result<()> {
+        self.folders.insert(path.clone());
+        Ok(())
+    }
+
+    fn set_executable(&mut self, _file: &MemoryWriter) -> io::Result<()> {
+        Ok(())
     }
 
     fn discard(&mut self, path: &EntryPath) {

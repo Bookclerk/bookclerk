@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Symlink containment regressions for package + sparse-workerd helpers. */
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -20,10 +21,10 @@ function mustThrow(label, fn, pattern = /symlink|\.\.|unsafe|escape|must not con
 }
 
 async function main() {
-  let assertPathInside, packagePlugin, materializeConfig, syncEmbed;
+  let assertPathInside, licenseFiles, packagePlugin, materializeConfig, syncEmbed;
   try {
     ({ assertPathInside } = await import("../dist/sparse-workerd/ensure.js"));
-    ({ packagePlugin } = await import("../dist/tools/package.js"));
+    ({ licenseFiles, packagePlugin } = await import("../dist/tools/package.js"));
     ({ materializeConfig } = await import("../dist/sparse-workerd/config.js"));
     ({ syncEmbed } = await import("../dist/tools/check.js"));
   } catch {
@@ -71,6 +72,53 @@ mode = "deny"
   mustThrow("packagePlugin refuses module symlink", () =>
     packagePlugin(plugin, path.join(tmp, "dist")),
   );
+
+  // License files at the plugin's top are packed; a linked one is refused.
+  const licensed = path.join(tmp, "licensed");
+  fs.mkdirSync(path.join(licensed, "modules"), { recursive: true });
+  fs.mkdirSync(path.join(licensed, "notice"));
+  fs.copyFileSync(path.join(plugin, "plugin.toml"), path.join(licensed, "plugin.toml"));
+  fs.writeFileSync(path.join(licensed, "modules", "main.js"), "export default class X {}");
+  if (licenseFiles(licensed).length !== 0) throw new Error("a plugin without license files");
+  const licenses = ["LICENSE-MIT", "THIRD-PARTY-NOTICES.txt", "license.rst"];
+  const others = ["license.key", "LICENSE_KEY", "licenses.md", "noticeboard"];
+  for (const name of [...licenses, ...others]) fs.writeFileSync(path.join(licensed, name), name);
+  if (licenseFiles(licensed).join() !== licenses.join()) {
+    throw new Error(`license files: ${licenseFiles(licensed)}`);
+  }
+  const licensedArchive = packagePlugin(licensed, path.join(tmp, "dist-licensed"));
+  const listing = spawnSync("tar", ["-tzf", licensedArchive], { encoding: "utf8" }).stdout;
+  const packed = listing.split("\n").map((name) => name.replace(/^\.\//, ""));
+  if (!licenses.every((name) => packed.includes(name)) || others.some((n) => packed.includes(n))) {
+    throw new Error(`packed files: ${packed}`);
+  }
+  console.log("ok packagePlugin packs license files");
+  fs.symlinkSync(outside, path.join(licensed, "COPYING"));
+  mustThrow("packagePlugin refuses a linked license file", () =>
+    packagePlugin(licensed, path.join(tmp, "dist-licensed")),
+  );
+
+  // The binary is packed beside the license files and never replaces one.
+  const named = path.join(tmp, "named");
+  fs.mkdirSync(path.join(named, "bin"), { recursive: true });
+  const nativeToml = (command) => `api_version = 3
+id = "native_notice"
+runtime = "native"
+command = "${command}"
+entrypoints = ["cli"]
+[capabilities.network]
+mode = "deny"
+`;
+  fs.writeFileSync(path.join(named, "NOTICE"), "terms");
+  fs.writeFileSync(path.join(named, "bin", "NOTICE"), "#!/bin/sh\n");
+  fs.writeFileSync(path.join(named, "plugin.toml"), nativeToml("bin/NOTICE"));
+  mustThrow(
+    "packagePlugin refuses a binary named like a license file",
+    () => packagePlugin(named, path.join(tmp, "dist-named")),
+    /rename the binary/,
+  );
+  fs.writeFileSync(path.join(named, "plugin.toml"), nativeToml("./NOTICE"));
+  packagePlugin(named, path.join(tmp, "dist-named"));
 
   // Outside TOML via leaf symlink must be refused before archive publish.
   const tomlOutside = path.join(tmp, "evil-plugin.toml");

@@ -11,9 +11,10 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { MAX_COVER_PX, MIN_COVER_PX } from "@/components/libraryLayoutState";
+import { LayoutSwitch, type LayoutOption } from "@/components/LayoutSwitch";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { LIBRARY_LAYOUTS, type LibraryLayout, type ListeningStage, type WorkSort } from "@/lib/api";
+import { type LibraryLayout, type ListeningStage, type WorkSort } from "@/lib/api";
 import type { BrowseMode } from "@/lib/libraryAddress";
 import { cn } from "@/lib/utils";
 
@@ -44,19 +45,12 @@ const STAGES: { value: ListeningStage | null; label: string }[] = [
   { value: "finished", label: "Finished" },
 ];
 
-/** Each layout's name and icon. */
-const LAYOUTS: Record<LibraryLayout, { label: string; icon: LucideIcon }> = {
-  shelves: { label: "Shelves", icon: GalleryHorizontalEnd },
-  covers: { label: "Covers", icon: LayoutGrid },
-  list: { label: "List", icon: List },
-};
-
-/** The frame of a group of joined buttons. */
-const segmentsClass = "flex shrink-0 gap-0.5 rounded-lg bg-ink/8 p-1 text-sm";
-
-/** One button of such a group. */
-const segmentClass =
-  "flex items-center justify-center gap-2 rounded-md px-3 py-1.5 font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-teal disabled:cursor-not-allowed disabled:text-ink/60";
+/** The Library's layouts, in the order the switch shows them. */
+const LAYOUTS: readonly LayoutOption<LibraryLayout>[] = [
+  { value: "shelves", label: "Shelves", icon: GalleryHorizontalEnd },
+  { value: "covers", label: "Covers", icon: LayoutGrid },
+  { value: "list", label: "List", icon: List },
+];
 
 /**
  * The Library's name, its tabs, what can be done to the whole library, and
@@ -64,8 +58,8 @@ const segmentClass =
  * on a row of their own.
  *
  * @param props - The tab and layout shown with what changes them, and the
- *   actions; `onScan` and `onAcquirePending` are for those who may acquire,
- *   everyone else gets Refresh.
+ *   actions. `canScan` is for those who may scan and acquire, everyone else
+ *   gets Refresh; `canAcquire` also needs a library with storage.
  */
 export function LibraryHeading({
   browse,
@@ -74,6 +68,7 @@ export function LibraryHeading({
   onLayout,
   busy,
   pending,
+  canScan,
   canAcquire,
   onScan,
   onAcquirePending,
@@ -85,6 +80,7 @@ export function LibraryHeading({
   onLayout: (next: LibraryLayout) => void;
   busy: boolean;
   pending: number;
+  canScan: boolean;
   canAcquire: boolean;
   onScan: () => void;
   onAcquirePending: () => void;
@@ -119,43 +115,23 @@ export function LibraryHeading({
         ))}
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-2">
-        {canAcquire ? (
+        {canScan ? (
           <>
             <HeadingAction icon={ScanSearch} label="Scan stores" disabled={busy} onClick={onScan} />
-            <HeadingAction
-              icon={Download}
-              label={acquireLabel}
-              disabled={busy || pending === 0}
-              onClick={onAcquirePending}
-            />
+            {canAcquire ? (
+              <HeadingAction
+                icon={Download}
+                label={acquireLabel}
+                disabled={busy || pending === 0}
+                onClick={onAcquirePending}
+              />
+            ) : null}
           </>
         ) : (
           <HeadingAction icon={RefreshCw} label="Refresh" disabled={busy} onClick={onRefresh} />
         )}
         {browse === "titles" ? (
-          <div role="group" aria-label="Layout" className={segmentsClass}>
-            {LIBRARY_LAYOUTS.map((value) => {
-              const { label, icon: Icon } = LAYOUTS[value];
-              return (
-                <button
-                  key={value}
-                  type="button"
-                  aria-pressed={layout === value}
-                  onClick={() => onLayout(value)}
-                  title={label}
-                  className={cn(
-                    segmentClass,
-                    layout === value
-                      ? "bg-card-strong text-ink shadow-sm"
-                      : "text-ink/75 hover:text-ink",
-                  )}
-                >
-                  <Icon className="h-4 w-4" aria-hidden />
-                  <span className="sr-only sm:not-sr-only">{label}</span>
-                </button>
-              );
-            })}
-          </div>
+          <LayoutSwitch options={LAYOUTS} layout={layout} onLayout={onLayout} />
         ) : null}
       </div>
     </div>

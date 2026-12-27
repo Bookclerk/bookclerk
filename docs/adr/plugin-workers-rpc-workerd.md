@@ -5,6 +5,12 @@
 - **Updated:** 2026-09-25 (native-behind-workerd is two host-spawned sibling
   jails joined by inherited links; nesting is removed because Seatbelt and
   AppContainer cannot re-apply / cross-connect)
+- **Updated:** 2026-12-26 (item 9: the subrequest budget stays per `fetch()`
+  rather than waiting for an invocation unit, because one host call may scan
+  a whole library; see
+  [Subrequests count per `fetch()`](../plugins/compatibility.md#subrequests-count-per-fetch).
+  The jail's CPU rate limit, tracked separately then, has shipped; see
+  [Availability](../internals/guest-jail.md#availability))
 - **Superseded in part by:** [`plugin-capabilities-v3.md`](plugin-capabilities-v3.md)
   (2026-09-10) for product `api_version = 3` — capability entrypoints, typed
   Cap'n payloads, `env.EVENTS` / outbox replace role factories and
@@ -15,6 +21,9 @@
   see [Browser sign-in](../internals/guest-jail.md#browser-sign-in-oauth-and-similar))
 - **Updated:** 2026-12-22 (`NetPolicy::OutboundListen`, named in decision 6 as
   the earlier jail, no longer exists; no jail policy grants a guest a listener)
+- **Updated:** 2026-12-25 (Linux seccomp allows named socket families instead
+  of refusing `AF_INET`, `AF_INET6` and `AF_PACKET`; see
+  [`linux-jail-kernels.md`](linux-jail-kernels.md))
 
 ## Context
 

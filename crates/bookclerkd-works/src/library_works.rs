@@ -34,6 +34,7 @@ use bookclerk_library::{
     WorkSort,
 };
 use bookclerk_search::{SearchError, SearchText, WorkSearchIndex};
+use bookclerkd_core::plugin_names::{store_id_of, store_ids, StoreIds};
 use serde::{Deserialize, Serialize};
 
 use crate::api::AppState;
@@ -476,7 +477,7 @@ pub struct WorkSummaryJson {
     /// audio edition beside a held ebook, or a second narration).
     #[schema(example = 1)]
     acquirable_editions: u64,
-    /// Narrators of the work's editions, by name.
+    /// Narrators of the recordings the library holds, by name.
     #[schema(example = json!(["George Guidall"]))]
     narrators: Vec<String>,
     /// The stores the work is held through: the id of the deployed
@@ -709,6 +710,14 @@ pub(crate) enum IdentifierSchemeJson {
     HardcoverBook,
     /// Hardcover edition id (decimal).
     HardcoverEdition,
+    /// Global catalog id of the edition (`E…`).
+    CatalogEdition,
+    /// Global catalog id of the work (`W…`).
+    CatalogWork,
+    /// Another source's id of the edition, as `label:value` (`librivox:47`).
+    SourceEdition,
+    /// Another source's id of the work, as `label:value`.
+    SourceWork,
 }
 
 impl From<IdentifierScheme> for IdentifierSchemeJson {
@@ -720,6 +729,10 @@ impl From<IdentifierScheme> for IdentifierSchemeJson {
             IdentifierScheme::OpenLibraryWork => Self::OpenlibraryWork,
             IdentifierScheme::HardcoverBook => Self::HardcoverBook,
             IdentifierScheme::HardcoverEdition => Self::HardcoverEdition,
+            IdentifierScheme::CatalogEdition => Self::CatalogEdition,
+            IdentifierScheme::CatalogWork => Self::CatalogWork,
+            IdentifierScheme::SourceEdition => Self::SourceEdition,
+            IdentifierScheme::SourceWork => Self::SourceWork,
         }
     }
 }
@@ -1051,6 +1064,13 @@ pub fn read_failed(route: &str, err: &bookclerk_library::LibraryError) -> WorksE
 }
 
 impl WorkSummaryJson {
+    /// The work's id.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
     /// Same-origin path of the work's cover, when it has one.
     pub(crate) fn cover_path(&self) -> Option<&str> {
         self.cover_path.as_deref()
@@ -1069,7 +1089,7 @@ fn summary(
     let mut stores: Vec<String> = names
         .sources
         .into_iter()
-        .map(|key| store_ids.get(&key).cloned().unwrap_or(key))
+        .map(|key| store_id_of(store_ids, &key))
         .collect();
     stores.sort_unstable();
     stores.dedup();
@@ -1117,23 +1137,6 @@ fn holding_json(holding: ListingHolding) -> HoldingJson {
         purchased_at: holding.purchased_at,
         added_at: holding.added_at,
     }
-}
-
-/// The deployed storefronts' ids by their plugin key, so the wire names a
-/// listing's store by the id store names and icons are looked up by.
-pub(crate) type StoreIds = std::collections::HashMap<String, String>;
-
-/// [`StoreIds`] of the storefronts deployed on this node.
-///
-/// # Arguments
-///
-/// * `sources` - The deployed storefronts.
-pub(crate) fn store_ids(sources: &bookclerk_source::SourceRegistry) -> StoreIds {
-    sources
-        .all()
-        .into_iter()
-        .map(|source| (source.plugin_key().to_string(), source.id().to_string()))
-        .collect()
 }
 
 /// The wire form of one listing.
@@ -1458,6 +1461,77 @@ async fn search_page_matching(
         },
         None => (0, None),
     };
+    let found = search_from(state, library, q, went_by, start, filters, least).await?;
+    let next = found.next.map(|at| {
+        SearchCursor {
+            q: q.to_string(),
+            filters: match found.order {
+                Order::Words => words_key,
+                Order::Blend => blend_key,
+            },
+            at,
+        }
+        .encode()
+    });
+    Ok((found.rows, next))
+}
+
+/// One page of `q`'s matches by its words alone, by position.
+///
+/// The order never depends on this node's embedding model, so a caller that
+/// only keeps a position can go on from it.
+///
+/// # Returns
+///
+/// The rows, and the position to go on from; `None` when no match is left.
+///
+/// # Errors
+///
+/// A 503 before the node's works index is first built, a 500 when the index
+/// or the library cannot be read.
+#[doc(hidden)]
+pub async fn search_words_from(
+    state: &Arc<AppState>,
+    library: &bookclerk_library::LibraryStore,
+    q: &str,
+    start: usize,
+    filters: &WorkPageQuery,
+) -> Result<(Vec<LibraryWorkRow>, Option<usize>), WorksError> {
+    let words = Some(Order::Words);
+    let found = search_from(state, library, q, words, start, filters, None).await?;
+    Ok((found.rows, found.next))
+}
+
+/// One page of search results, by position.
+struct FoundPage {
+    /// The works, best first.
+    rows: Vec<LibraryWorkRow>,
+    /// The position just past the last match used; `None` when no match is
+    /// left.
+    next: Option<usize>,
+    /// What the page was ordered by.
+    order: Order,
+}
+
+/// The page of `q`'s matches at `start`, as [`search_page`] describes it.
+///
+/// # Arguments
+///
+/// * `went_by` - What the earlier pages were ordered by; `None` for a first
+///   page, which takes the best order this node can give.
+///
+/// # Errors
+///
+/// As [`search_page`], without the cursor's.
+async fn search_from(
+    state: &Arc<AppState>,
+    library: &bookclerk_library::LibraryStore,
+    q: &str,
+    went_by: Option<Order>,
+    start: usize,
+    filters: &WorkPageQuery,
+    least: Option<(&KeptProfile, MatchFloor)>,
+) -> Result<FoundPage, WorksError> {
     let search_error = |err| match err {
         SearchError::NotReady => (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1487,10 +1561,10 @@ async fn search_page_matching(
             .await
             .map_err(search_error)?,
     };
-    let (candidates, total, filter_key) = match blended {
+    let (candidates, total, order) = match blended {
         Some(ids) => {
             let total = ids.len();
-            (Candidates::Blend(ids), total, blend_key)
+            (Candidates::Blend(ids), total, Order::Blend)
         }
         None if went_by == Some(Order::Blend) => {
             return Err(crate::library_meaning::unavailable(
@@ -1502,7 +1576,7 @@ async fn search_page_matching(
                 .await
                 .map_err(search_error)?;
             let total = window.total;
-            (Candidates::Words(window), total, words_key)
+            (Candidates::Words(window), total, Order::Words)
         }
     };
     let limit = usize::try_from(filters.limit).unwrap_or(usize::MAX).max(1);
@@ -1543,15 +1617,11 @@ async fn search_page_matching(
         size = size.saturating_mul(2).min(limit.max(SEARCH_CHUNK));
     }
     let at = start.saturating_add(consumed);
-    let next = (at < total).then(|| {
-        SearchCursor {
-            q: q.to_string(),
-            filters: filter_key,
-            at,
-        }
-        .encode()
-    });
-    Ok((rows, next))
+    Ok(FoundPage {
+        rows,
+        next: (at < total).then_some(at),
+        order,
+    })
 }
 
 /// How a page is ordered and filtered by the caller's taste.
@@ -2251,6 +2321,13 @@ pub(crate) async fn put_work_state(
         ));
     };
     let library = state.library_snapshot().await;
+    // A page opened before the work was joined into another names the id it
+    // had then.
+    let id = library
+        .current_work_id(&id)
+        .await
+        .map_err(|err| read_failed("PUT /api/library/works/{id}/state", &err))?
+        .unwrap_or(id);
     // The finished flag and the shelf follow each other, so an edit of one
     // needs the other's stored value.
     let current = library
@@ -2406,6 +2483,11 @@ pub(crate) struct FacetValueJson {
     /// `genre`, the vocabulary concept's name.
     #[schema(example = "Science Fiction")]
     value: String,
+    /// For `source`: the store's plugin id, to show in place of `value`, which
+    /// is the plugin's key and may hold a folder's path.
+    #[schema(example = json!(null))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    store: Option<String>,
     /// How many held works have it.
     #[schema(example = 12)]
     works: u64,
@@ -2431,12 +2513,18 @@ pub(crate) struct FacetValueJson {
 ///
 /// * `facet` - The facet listed.
 /// * `value` - The value as the index lists it.
-fn facet_value_json(facet: WorkFacetParam, value: bookclerk_library::FacetValue) -> FacetValueJson {
+/// * `stores` - The deployed storefronts, which name a `source`.
+fn facet_value_json(
+    facet: WorkFacetParam,
+    value: bookclerk_library::FacetValue,
+    stores: &StoreIds,
+) -> FacetValueJson {
     let concept = (facet == WorkFacetParam::Genre)
         .then(|| bookclerk_genres::ConceptId::parse(&value.key).ok())
         .flatten()
         .and_then(|id| bookclerk_genres::Vocabulary::bundled().concept(&id));
     FacetValueJson {
+        store: (facet == WorkFacetParam::Source).then(|| store_id_of(stores, &value.value)),
         value: value.value,
         works: value.works,
         id: concept.map(|c| c.id.as_str().to_string()),
@@ -2543,11 +2631,12 @@ pub(crate) async fn list_facet_values(
         .library_facet_values(of, after.as_deref(), limit, scope.as_ref())
         .await
         .map_err(|err| read_failed(ROUTE, &err))?;
+    let stores = store_ids(&*state.sources.read().await);
     Ok(Json(FacetValuesJson {
         values: page
             .values
             .into_iter()
-            .map(|v| facet_value_json(facet, v))
+            .map(|v| facet_value_json(facet, v, &stores))
             .collect(),
         next_cursor: page.next.as_deref().map(facet_cursor),
     }))
@@ -2645,7 +2734,8 @@ pub enum CoverReadError {
 /// # Errors
 ///
 /// [`CoverReadError`] when the library or a destination holding the cover
-/// cannot be read.
+/// cannot be read, or the cover is larger than
+/// [`bookclerk_plugin_abi::MAX_IMAGE_BYTES`].
 #[doc(hidden)]
 pub async fn edition_cover_bytes(
     state: &AppState,
@@ -2679,9 +2769,13 @@ pub async fn edition_cover_bytes(
             others.push(destination);
         }
     }
+    // Not `get`: the acquire writes covers of any size, and that refuses
+    // one over 256 KiB.
+    let limit = u64::from(bookclerk_plugin_abi::MAX_IMAGE_BYTES);
     let mut found = None;
     for destination in recorded.into_iter().chain(others) {
-        match destination.backend.get(&cover_key).await {
+        let backend = destination.backend.as_ref();
+        match bookclerk_storage::read_object(backend, &cover_key, limit).await {
             Ok(bytes) => {
                 found = Some(bytes);
                 break;

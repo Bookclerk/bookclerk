@@ -62,24 +62,39 @@ pub use bookclerk_library_schema::migrations;
 /// Public library DTOs and status enums (`AcquireStatus`, prefs) re-exported from this crate.
 #[doc(hidden)]
 pub use bookclerk_library_schema::models;
+pub use bookclerk_library_schema::{
+    QueueEntryRef, QueueEntryRefError, MAX_QUEUE_ENTRY_WORK_ID_BYTES,
+};
+pub use bookclerk_secrets::local_access;
+pub use bookclerk_secrets::local_identity;
 pub use bookclerk_secrets::master_key;
 pub use bookclerk_secrets::master_key_recovery;
+pub use oidc_refresh_token::OidcRefreshToken;
+pub use passkey_claim::{
+    claimed_passkey, passkey_user_handle, ClaimedPasskey, MAX_CREDENTIAL_ID_BYTES,
+};
 mod named_atomic;
 pub mod notifications;
+mod oidc_refresh_token;
 pub mod operator_token;
 pub mod pacing;
+mod passkey_claim;
+mod password_work;
 pub use bookclerk_library_schema::proxy_txn;
 pub use bookclerk_secrets::password;
 mod playing_order;
+mod provider_sign_in;
 pub use playing_order::{
     compare_numbered, numbered_before, order_is_recorded, sort_in_playing_order, PlayingPosition,
 };
+pub use provider_sign_in::signed_in_since;
 pub mod quality;
 #[doc(hidden)]
 pub use bookclerk_library_schema::schema_state;
 use bookclerk_library_schema::schema_walk;
 pub use bookclerk_secrets::recovery_code;
 pub mod scope;
+pub use bookclerk_secrets::sealed_for;
 #[path = "secrets_table.rs"]
 pub mod secrets;
 mod session_client;
@@ -139,7 +154,7 @@ pub use bookclerk_storefront::text::{
 };
 pub use db_atomic::{
     db_atomic_operation_id, db_atomic_request_hash, db_consume_operation_id, execute_db_atomic,
-    execute_named_atomic, ConsumeCallId,
+    execute_named_atomic, ConsumeCallId, OidcRpState,
 };
 pub use email::gravatar_hash;
 pub use error::{EntityKind, LibraryError, Missing, Result};
@@ -191,30 +206,35 @@ pub use models::{
     plugin_scheduled_dedup_key, portal_prefs_key, push_queue_wisher, queue_entry_key,
     queue_name_or_bus, subscription_matches_event, user_prefs_key, wake_grants_from_subscriptions,
     AccountLinkRecord, AccountRecord, AcquireStatus, AcquireStatusCounts, BranchRequestTarget,
-    ClaimTicketRecord, DomainEventRecord, EmbeddingRecord, EnqueueJobSpec, EnqueueOutcome,
-    EventCatalogSubscription, EventDeliveryFence, EventDeliveryMetrics, EventDeliveryRecord,
-    EventFacts, EventStreamPage, EventStreamRead, EventStreamStart, EventSubscriber,
-    EventSubscriberCatalogRecord, EventSubscriberNodeRecord, EventWakeGrant, GlobalQueueEntry,
-    HeldAs, JobClaimCursor, JobClaimPage, JobFence, JobKind, JobPayload, JobRecord,
-    JobResourceClass, JobState, JobTempPath, JobTrigger, LibraryLayout, ListeningProgressRecord,
-    MatchPercent, OidcClientRecord, OperatorSessionRecord, PendingWakeProgress, PortalIdentity,
-    PortalSessionKind, PortalSessionRecord, PublishDomainEventOutcome, PublishDomainEventSpec,
-    QueueWisher, ReadingShelf, RequestStatus, SecurityAuditEvent, StoredPasskey,
-    StorefrontAllowance, TasteChart, TasteHolder, TasteTitle, TitleRequestRecord,
-    TitleRequestSourceRecord, UserIntegrationHint, UserInviteRecord, UserListeningHint,
-    UserPreferences, UserPreferencesEdit, UserPresenceExtras, UserRecord, UserRole, UserSsoPicture,
-    UserStatus, UserTitleState, WishlistPurchaseHint, WishlistStoreEdition, WorkRecord,
-    CORE_EVENTS_QUEUE, EVENT_DELIVERY_DEFAULT_RETENTION_SECS, EVENT_DELIVERY_MAX_ATTEMPTS,
-    EVENT_RESOURCE_CLASS_NETWORK, EVENT_SUBSCRIBER_HEARTBEAT_TTL_SECS, HOST_CONSUMER_PREFIX,
-    JOB_PAYLOAD_VERSION, MAX_QUEUE_NAME_LEN, MAX_QUEUE_WISHERS, NODE_QUEUE_PREFIX,
-    OPERATOR_PREFS_KEY, QUEUE_CONTENT_TYPE_BYTES, QUEUE_CONTENT_TYPE_JSON, QUEUE_CONTENT_TYPE_TEXT,
+    ClaimTicketRecord, DiscoverLayout, DomainEventRecord, EmbeddingRecord, EnqueueJobSpec,
+    EnqueueOutcome, EventCatalogSubscription, EventDeliveryFence, EventDeliveryMetrics,
+    EventDeliveryRecord, EventFacts, EventStreamPage, EventStreamRead, EventStreamStart,
+    EventSubscriber, EventSubscriberCatalogRecord, EventSubscriberNodeRecord, EventWakeGrant,
+    GlobalQueueEntry, HeldAs, JobClaimCursor, JobClaimPage, JobFence, JobKind, JobPayload,
+    JobRecord, JobResourceClass, JobState, JobTempPath, JobTrigger, LibraryLayout,
+    ListeningProgressRecord, MatchPercent, OidcClientRecord, OperatorSessionRecord,
+    PendingWakeProgress, PortalIdentity, PortalSessionKind, PortalSessionRecord,
+    PublishDomainEventOutcome, PublishDomainEventSpec, QueueWisher, ReadingShelf, RequestStatus,
+    SecurityAuditEvent, StoreSearchLayout, StoredPasskey, StorefrontAllowance, TasteChart,
+    TasteHolder, TasteTitle, TitleRequestRecord, TitleRequestSourceRecord, UserIntegrationHint,
+    UserInviteRecord, UserListeningHint, UserPreferences, UserPreferencesEdit, UserPresenceExtras,
+    UserRecord, UserRole, UserSsoPicture, UserStatus, UserTitleState, WishlistPurchaseHint,
+    WishlistStoreEdition, WorkRecord, CORE_EVENTS_QUEUE, EVENT_DELIVERY_DEFAULT_RETENTION_SECS,
+    EVENT_DELIVERY_MAX_ATTEMPTS, EVENT_RESOURCE_CLASS_NETWORK, EVENT_SUBSCRIBER_HEARTBEAT_TTL_SECS,
+    HOST_CONSUMER_PREFIX, JOB_PAYLOAD_VERSION, MAX_QUEUE_NAME_LEN, MAX_QUEUE_WISHERS,
+    NODE_QUEUE_PREFIX, OPERATOR_PREFS_KEY, QUEUE_CONTENT_TYPE_BYTES, QUEUE_CONTENT_TYPE_JSON,
+    QUEUE_CONTENT_TYPE_TEXT,
 };
 pub use named_atomic::{NamedAtomicBackend, NamedAtomicRunner};
 pub use operator_token::{
     read_or_create_operator_token, resolve_operator_token, rotate_operator_token,
     ResolveOperatorToken,
 };
-pub use password::{hash_password, verify_password};
+pub use password::{
+    check_new_password, hash_password, verify_password, NewPasswordProblem, MAX_PASSWORD_BYTES,
+    MIN_PASSWORD_CHARS,
+};
+pub use password_work::{check_password, check_recovery_code, hash_new_password};
 pub use proxy_txn::{
     consume_begin_injection, consume_commit_injection, current_exec_budget,
     inject_atomic_interrupt, inject_atomic_interrupt_after, inject_begin_failures,
@@ -227,8 +247,9 @@ pub use schema_walk::{plan_schema_walk, plan_schema_walk_from_state, SchemaWalk}
 pub use scope::{RefreshKeeping, SourceScope};
 pub use secrets::{
     b64_string_to_bytes, build_sealed_record, bytes_to_b64_string, delete_secret,
-    delete_secrets_for_account, get_secret, list_secrets, secret_account_type, secret_kind,
-    unseal_secret, upsert_secret, EncryptedSecretRecord, SecretStore, FORMAT_SEALED_V1,
+    delete_secrets_for_account, delete_secrets_for_instance, get_secret, insert_secret_if_absent,
+    list_secrets, secret_account_type, secret_kind, unseal_secret, upsert_secret,
+    EncryptedSecretRecord, SecretStore, FORMAT_SEALED_V2,
 };
 pub use session_client::{classify_session_client, SessionClientInfo};
 pub use sql_plan::{
@@ -266,6 +287,7 @@ pub use store::{
         CatalogListing, CatalogListingRecord, ListedProduct, ListingDetail, ListingOffer,
         OfferAudience, RecordedListings, CATALOG_LISTING_REFRESH,
     },
+    cdm_consent::{CdmAnswer, CdmConsent, CdmQuestionId, CdmService},
     chapters::{
         copy_source_id, resolve_chapters, Chapter, ChapterCheck, ChapterClaim, ChapterClaimWrite,
         ChapterDigest, ChapterInput, ChapterLanguage, ChapterList, ChapterListPrune, ChapterSource,
@@ -294,6 +316,11 @@ pub use store::{
         MAX_EVIDENCE_SOURCE_ID_BYTES, MAX_REVIEW_PAGE,
     },
     fallback_work_key,
+    file_fingerprints::{
+        FilePrint, FilePrintState, NewFilePrint, UnprintedFile, MAX_PRINT_SEGMENTS,
+        MAX_PRINT_SEGMENT_BYTES,
+    },
+    furthest_acquire,
     genre_listings::GenreListing,
     group_by_track, inject_dispatch_page_failures,
     library_model::{
@@ -301,7 +328,8 @@ pub use store::{
         WorkEnrichment,
     },
     library_stats::{
-        FurthestPlace, PatronRating, PlayingNow, SeriesShelf, ShelfWork, WorkFacetValue,
+        FurthestPlace, PatronRating, PlayingNow, ReviewedWork, SeriesShelf, ShelfWork,
+        WorkFacetValue,
     },
     listening::{ListeningIdentifiers, ListeningMatch, ListeningProgressWrite},
     listening_history::{HistoryPeople, HistoryRead},
@@ -311,9 +339,15 @@ pub use store::{
         ListeningSettingsEdit, OutsideSession, Run, Sitting, SlotListening, StatsZone,
         LISTENED_DAY_MS, MAX_GOAL_TARGET, MAX_OUTSIDE_SESSION_ID_BYTES, SLOT_SECS,
     },
+    oidc_grants::{NewOidcRefreshGrant, OidcAuthCode, OidcCodeClient, OidcRefreshGrant},
     other_language_files,
     overrides::{ConflictCursor, PinOutcome, ResolutionConflict, MAX_CONFLICT_PAGE},
     pacing::{AccountPaceState, DownloadId, DownloadStarter},
+    patron_activity::{FoundBook, PluginChange, PluginChangeKind, WishProduct, PLUGIN_CHANGE_DAYS},
+    patron_links::{
+        parse_patron_link_body, parse_patron_link_removal, NewPatronLink, PatronLink,
+        PatronLinkBody, PatronLinkRemoval, PatronLinkToken, PendingPatronLink, PATRON_LINK_TTL_MS,
+    },
     patron_places::{EditionPlace, PatronFace, PatronPlace, PatronShare, Telling, WorkPlaces},
     patron_reviews::PatronReview,
     personal_events::ChangeOrigin,
@@ -323,26 +357,28 @@ pub use store::{
         RefusedValues, Review, Scale, StoreTerms, TitlePlan, TitleSides,
     },
     personal_request::{
-        parse_personal_sync_request, parse_review_request, parse_work_state_ratings,
-        parse_work_state_reading, parse_work_state_review, CheckedRatings, CheckedReading,
-        CheckedReview, CheckedReviewEdit, RatingsRequest, ReadingRequest, ReviewEdit,
-        ReviewRequest, SettledReading,
+        parse_account_scan_request, parse_personal_sync_request, parse_review_request,
+        parse_widevine_device_request, parse_work_state_ratings, parse_work_state_reading,
+        parse_work_state_review, CheckedRatings, CheckedReading, CheckedReview, CheckedReviewEdit,
+        RatingsRequest, ReadingRequest, ReviewEdit, ReviewRequest, SettledReading,
     },
     playback::{
-        reaches_end, Bookmark, EditionProgress, EditionProgressEdit, FurthestHeard,
+        reaches_end, Bookmark, BookmarkPlace, EditionProgress, EditionProgressEdit, FurthestHeard,
         NewPlaybackSession, OfflineListening, PlaybackChange, PlaybackEdition, PlaybackMs,
         PlaybackSession, PlaybackSync, PlayedCopy, PlayerKind, PositionCopy, ProgressCursor,
         ProgressEvent, MAX_BOOKMARKS_PER_EDITION, MAX_BOOKMARK_TITLE_BYTES, MAX_PLAYBACK_MS,
         MAX_PLAYER_NAME_BYTES,
     },
+    playback_queue::MAX_QUEUED_WORKS,
     playback_request::{
         parse_bookmark_edit_request, parse_new_bookmark_request, parse_open_session_request,
-        parse_playback_sync_request, parse_progress_cursor, parse_progress_edit_request,
-        parse_track_path, progress_cursor_token, BookmarkEditBody, BookmarkEditRequest,
-        NewBookmarkBody, NewBookmarkRequest, OpenSessionBody, OpenSessionRequest, PlaybackSyncBody,
-        PlayerKindParam, ProgressEditBody, TrackPath, MAX_EDITION_ID_BYTES, MAX_LANGUAGE_TAG_BYTES,
-        MAX_PLAYBACK_BODY_BYTES, MAX_PLAYBACK_SYNC_BYTES, MAX_PLAYBACK_TRACKS,
-        MAX_PREFERRED_LANGUAGES, MAX_PROGRESS_CURSOR_BYTES,
+        parse_playback_queue_request, parse_playback_sync_request, parse_progress_cursor,
+        parse_progress_edit_request, parse_track_path, progress_cursor_token, BookmarkEditBody,
+        BookmarkEditRequest, NewBookmarkBody, NewBookmarkRequest, OpenSessionBody,
+        OpenSessionRequest, PlaybackQueueBody, PlaybackSyncBody, PlayerKindParam, ProgressEditBody,
+        TrackPath, MAX_EDITION_ID_BYTES, MAX_LANGUAGE_TAG_BYTES, MAX_PLAYBACK_BODY_BYTES,
+        MAX_PLAYBACK_SYNC_BYTES, MAX_PLAYBACK_TRACKS, MAX_PREFERRED_LANGUAGES,
+        MAX_PROGRESS_CURSOR_BYTES,
     },
     player_cards::{
         NewPlayerCard, PlayerCard, PlayerCardTokens, PlayerPassword, MAX_PLAYER_PASSWORDS,
@@ -351,7 +387,9 @@ pub use store::{
     },
     player_catalog::{PlayerCatalogTotals, PlayerFacet, PlayerItem},
     plugin_databases::PluginDatabaseRecord,
+    plugin_fingerprints::PrintSegments,
     plugin_kv::{KvEntry, KvListPage, KvPutOutcome, KvWriteSpec, KV_LIST_DEFAULT_LIMIT},
+    plugin_library::book_summary,
     retention::{
         RecordPruneStep, AUDIT_RETENTION_DAYS, CONFIGURATION_CHANGE_RETENTION_DAYS,
         STORAGE_SCAN_STALE_DAYS, TOKEN_HISTORY_DAYS, UPLOAD_HISTORY_DAYS,
@@ -381,8 +419,8 @@ pub use store::{
     EditionEnrichment, EditionFile, EditionLanguage, EditionLookup, EditionLookupOutcome,
     EnrichAttemptOutcome, EnrichCandidate, EnrichCandidatePage, FeedGuard, FeedState, FeedWork,
     FileOwner, FileProbe, FileRole, Follow, FollowChoice, FollowKind, FollowRow, FollowSet,
-    FollowedWorks, HeldIdentifiers, HeldTracks, HoldingSelection, JobBook, LibraryStore,
-    LinkedStreams, LostCopies, NewBook, NewListeningProgress, NewTitleRequest,
+    FollowedWorks, HeldEdition, HeldIdentifiers, HeldTracks, HoldingSelection, JobBook,
+    LibraryStore, LinkedStreams, LostCopies, NewBook, NewListeningProgress, NewTitleRequest,
     NewTitleRequestSource, NodeHoldingSelection, PersonLink, PersonOutboxPage, PersonReceipt,
     PlacedFeedWork, ProbedAudioFile, QueueRank, RecordedFile, RecordingKind, RecordingTrack,
     SavedFilterRecord, ScannedTitle, SeedScope, SeenObject, StoreCallHit, StoreCallKind, StoreFeed,

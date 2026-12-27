@@ -278,7 +278,7 @@ export function TasteChart({ taste, chart, onChart, busy = false }: TasteChartPr
       </div>
       <svg
         viewBox={`0 0 ${SIZE} ${SIZE}`}
-        className="mx-auto h-auto w-full max-w-[26rem]"
+        className="mx-auto h-auto w-full max-w-[clamp(16rem,70vh,42rem)]"
         role="group"
         aria-label={`Your taste as a ${CHART_LABEL[chart].toLowerCase()}`}
       >

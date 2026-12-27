@@ -20,7 +20,9 @@
   tags and attached cover, and the media worker decodes Matroska and
   WebM. Step 5 is built: branch offers and the copies a library grants
   carry a summary of every audio stream, and a branch names its
-  languages when it asks for a copy
+  languages when it asks for a copy. Since 2026-12-25 playback also offers
+  the languages of a copy written once per language, and a bookmark keeps
+  the language it was measured in, as a position does
 - **Date:** 2026-12-17
 - **Related:** [Library data model](library-data-model.md),
   [Edition chapters](edition-chapters.md),

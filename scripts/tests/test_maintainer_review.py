@@ -580,7 +580,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(self.last(gh)["conclusion"], "failure")
 
     def test_authors_with_write_access_and_trusted_bots_pass(self) -> None:
-        for author in (OWNER, OTHER_MAINTAINER, DEPENDABOT, account("bookclerk[bot]", 9, "Bot")):
+        for author in (OWNER, OTHER_MAINTAINER, DEPENDABOT, account("bookclerk[bot]", 333113714, "Bot")):
             gh = FakeGitHub()
             gh.add_pull(1, author, owner="bookclerk", repo_id=555)
             trigger(gh, owner="bookclerk", repo_id=555)
@@ -588,6 +588,16 @@ class EndToEndTests(unittest.TestCase):
             self.assertFalse(any("reviews" in p or "files" in p for _, p in gh.calls), author)
 
     def test_an_unknown_bot_is_an_outside_author(self) -> None:
+        # Another App under a trusted name (after a rename, say) is no better.
+        for login in ("dependabot[bot]", "bookclerk[bot]", "github-actions[bot]"):
+            gh = FakeGitHub()
+            gh.add_pull(1, account(login, 666, "Bot"))
+            trigger(gh)
+            self.assertEqual(self.last(gh)["conclusion"], "failure", login)
+        gh = FakeGitHub()
+        gh.add_pull(1, account("github-actions[bot]", 41898282, "Bot"))
+        trigger(gh)
+        self.assertEqual(self.last(gh)["conclusion"], "failure")
         gh = FakeGitHub()
         gh.add_pull(1, IMPOSTOR_BOT)
         trigger(gh)

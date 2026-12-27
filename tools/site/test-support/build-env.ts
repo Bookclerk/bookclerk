@@ -11,3 +11,6 @@ export const ENV: BuildEnv = {
   SITE_RELEASE_DATE: "2026-12-01",
   SITE_DOCS_VERSIONS: "v0.2.0 v0.1.0",
 };
+
+/** The docs repository's published commits in worker.test.ts: the release's, main's, and main's after another publish. */
+export const DOCS_HISTORY: readonly string[] = ["1", "2", "3"].map((digit) => digit.repeat(40));

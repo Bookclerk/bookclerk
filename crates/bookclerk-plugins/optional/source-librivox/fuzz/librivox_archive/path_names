@@ -1,0 +1,18 @@
+{
+ "files": [
+  {
+   "name": "../a.mp3"
+  },
+  {
+   "name": "a/b.mp3",
+   "size": "5"
+  },
+  {
+   "name": "ok.mp3",
+   "original": "x/y.mp3",
+   "size": "-3",
+   "length": "1:75:99",
+   "md5": "nope"
+  }
+ ]
+}

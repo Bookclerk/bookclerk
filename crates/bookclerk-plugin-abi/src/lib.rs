@@ -69,10 +69,12 @@
     clippy::unwrap_used
 )]
 
+pub mod activity;
 pub mod ai;
 pub mod backup_ops;
 pub mod bucket;
 pub mod db;
+pub mod library;
 pub use bookclerk_plugin_abi_sql::db_execute;
 pub use bookclerk_plugin_abi_sql::db_execute_many;
 pub use bookclerk_plugin_abi_sql::db_handles;
@@ -129,6 +131,7 @@ mod sdk_wire;
 pub mod settings_schema;
 pub mod sign_in;
 pub mod sockets;
+pub mod source_ids;
 pub mod tail;
 pub mod wanted_titles;
 pub use bookclerk_plugin_abi_sql::sql_desugar;
@@ -185,13 +188,19 @@ pub use db_handles::{
 pub use db_locks::TxnLockName;
 pub use db_notify::{DbCommitNotice, DbNotifications, DbSubscriptionId, SubscriptionChannel};
 pub use db_value::{db_type_from_declared, normalize_db_value_for_column, DbType, DbValue};
-pub use error::{LimitExceeded, PluginError, PluginErrorCode, Result, REFRESH_KEPT_ELSEWHERE};
+pub use error::{
+    LimitExceeded, PluginError, PluginErrorCode, Result, CDM_SERVICE_NOT_ALLOWED,
+    REFRESH_KEPT_ELSEWHERE,
+};
 pub use event_read::{
     is_cursor_event_id, parse_event_read_json, validate_event_read_request, EventCursor,
     EventReadPage, EventReadQuery, EventReadRequest, EventReadStart, MAX_CURSOR_CREATED_AT_BYTES,
     MAX_CURSOR_EVENT_ID_BYTES,
 };
-pub use fetch_format::{extension_for, sniff_extension, FETCHED_EXTENSIONS, SNIFF_HEAD_BYTES};
+pub use fetch_format::{
+    extension_for, looks_like_pdf, sniff_extension, FETCHED_EXTENSIONS, PDF_HEAD_BYTES,
+    SNIFF_HEAD_BYTES,
+};
 pub use fetch_resume::{
     check_resume_start, BodyLength, BodyStart, HeldFile, LengthBroken, StartRefused,
 };
@@ -307,40 +316,46 @@ pub use host_values::{
 };
 pub use jobs::{read_all, stream_copy_keys, StreamCopyHandler, StreamCopySpec};
 pub use limits::{
-    download_sink_slot, max_download_bytes, ScalarLimits, DELIVERABILITY_CHECK_DEADLINE_MS,
+    download_sink_slot, max_download_bytes, ScalarLimits, ACTIVITY_CALLS_PER_MINUTE,
+    AI_SPEECH_SAMPLE_RATE_HZ, DELIVERABILITY_CHECK_DEADLINE_MS, DISCOVER_CALLS_PER_MINUTE,
+    LIBRARY_CALLS_PER_MINUTE, MAX_ACTIVITY_CURSOR_BYTES, MAX_ACTIVITY_ID_BYTES, MAX_ACTIVITY_PAGE,
     MAX_AI_EMBED_DIMENSIONS, MAX_AI_EMBED_TEXTS, MAX_AI_EMBED_TEXT_BYTES, MAX_AI_LANGUAGES,
-    MAX_AI_MODELS, MAX_AI_MODEL_NAME_BYTES, MAX_AUDIO_BYTES, MAX_CRON_BYTES,
-    MAX_DELIVERABILITY_ADVICE, MAX_DELIVERABILITY_CHECKS, MAX_DOWNLOAD_HEADER_BYTES,
-    MAX_DOWNLOAD_URLS, MAX_EVENT_CURSOR_BYTES, MAX_EVENT_PAYLOAD_BYTES, MAX_FETCHED_FILES,
-    MAX_FETCH_KEY_BYTES, MAX_FETCH_VALIDATOR_BYTES, MAX_GENRE_LABELS, MAX_GENRE_LABEL_PIECES,
-    MAX_GENRE_LABEL_PIECE_BYTES, MAX_IMAGE_BYTES, MAX_INGRESS_ORIGIN_BYTES, MAX_KV_KEY_BYTES,
-    MAX_KV_METADATA_BYTES, MAX_KV_VALUE_BYTES, MAX_LIST_PAGE, MAX_METADATA_AUDIO_FILES,
-    MAX_METADATA_FILE_BYTES, MAX_METADATA_FILE_CHAPTERS, MAX_METADATA_FILE_DESCRIPTION_BYTES,
-    MAX_METADATA_FILE_LIST_ENTRIES, MAX_METADATA_FILE_TEXT_BYTES, MAX_NOTIFICATION_FIELDS,
-    MAX_NOTIFICATION_FIELD_BYTES, MAX_NOTIFICATION_HTML_BYTES, MAX_NOTIFICATION_TEXT_BYTES,
-    MAX_NOTIFICATION_TITLE_BYTES, MAX_NOTIFIER_ADDRESS_BYTES, MAX_OBSERVABILITY_BATCH_BYTES,
-    MAX_OBSERVABILITY_HOT_ROWS_BYTES, MAX_OBSERVABILITY_HOT_SKIP_KEYS,
-    MAX_OBSERVABILITY_MESSAGE_BYTES, MAX_OBSERVABILITY_QUERY_COLUMNS,
-    MAX_OBSERVABILITY_QUERY_EXTRA_TABLES, MAX_OBSERVABILITY_QUERY_PAGED_OUT_KEYS,
-    MAX_OBSERVABILITY_QUERY_REPLY_BYTES, MAX_OBSERVABILITY_QUERY_ROWS,
-    MAX_OBSERVABILITY_QUERY_SKIP_KEYS, MAX_OBSERVABILITY_QUERY_SQL_BYTES,
-    MAX_OBSERVABILITY_RETRY_AFTER_MS, MAX_ORIGIN_HEADERS, MAX_ORIGIN_HEADER_BYTES,
-    MAX_ORIGIN_REFUSAL_BODY_BYTES, MAX_ORIGIN_SOCKETS_PER_INSTANCE, MAX_ORIGIN_TARGET_BYTES,
+    MAX_AI_MODELS, MAX_AI_MODEL_NAME_BYTES, MAX_AI_SPEECH_AUDIO_BYTES, MAX_AI_SPEECH_HINTS,
+    MAX_AI_SPEECH_HINT_BYTES, MAX_AI_SPEECH_TEXT_BYTES, MAX_AI_SPEECH_WORDS,
+    MAX_AI_SPEECH_WORD_BYTES, MAX_AUDIO_BYTES, MAX_CRON_BYTES, MAX_DELIVERABILITY_ADVICE,
+    MAX_DELIVERABILITY_CHECKS, MAX_DOWNLOAD_HEADER_BYTES, MAX_DOWNLOAD_URLS,
+    MAX_EVENT_CURSOR_BYTES, MAX_EVENT_PAYLOAD_BYTES, MAX_FETCHED_FILES, MAX_FETCH_KEY_BYTES,
+    MAX_FETCH_VALIDATOR_BYTES, MAX_FINGERPRINT_FILES, MAX_FINGERPRINT_READ_BYTES, MAX_GENRE_LABELS,
+    MAX_GENRE_LABEL_PIECES, MAX_GENRE_LABEL_PIECE_BYTES, MAX_IMAGE_BYTES, MAX_INGRESS_ORIGIN_BYTES,
+    MAX_KV_KEY_BYTES, MAX_KV_METADATA_BYTES, MAX_KV_VALUE_BYTES, MAX_LIST_PAGE,
+    MAX_METADATA_AUDIO_FILES, MAX_METADATA_FILE_BYTES, MAX_METADATA_FILE_CHAPTERS,
+    MAX_METADATA_FILE_DESCRIPTION_BYTES, MAX_METADATA_FILE_LIST_ENTRIES,
+    MAX_METADATA_FILE_TEXT_BYTES, MAX_NOTIFICATION_FIELDS, MAX_NOTIFICATION_FIELD_BYTES,
+    MAX_NOTIFICATION_HTML_BYTES, MAX_NOTIFICATION_TEXT_BYTES, MAX_NOTIFICATION_TITLE_BYTES,
+    MAX_NOTIFIER_ADDRESS_BYTES, MAX_OBSERVABILITY_BATCH_BYTES, MAX_OBSERVABILITY_HOT_ROWS_BYTES,
+    MAX_OBSERVABILITY_HOT_SKIP_KEYS, MAX_OBSERVABILITY_MESSAGE_BYTES,
+    MAX_OBSERVABILITY_QUERY_COLUMNS, MAX_OBSERVABILITY_QUERY_EXTRA_TABLES,
+    MAX_OBSERVABILITY_QUERY_PAGED_OUT_KEYS, MAX_OBSERVABILITY_QUERY_REPLY_BYTES,
+    MAX_OBSERVABILITY_QUERY_ROWS, MAX_OBSERVABILITY_QUERY_SKIP_KEYS,
+    MAX_OBSERVABILITY_QUERY_SQL_BYTES, MAX_OBSERVABILITY_RETRY_AFTER_MS, MAX_ORIGIN_HEADERS,
+    MAX_ORIGIN_HEADER_BYTES, MAX_ORIGIN_REFUSAL_BODY_BYTES, MAX_ORIGIN_SOCKETS_PER_INSTANCE,
+    MAX_ORIGIN_TARGET_BYTES, MAX_PATRON_EXTERNAL_ID_BYTES, MAX_PATRON_LINK_LABEL_BYTES,
     MAX_PLUGIN_MIGRATION_OPS, MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES,
     MAX_PLUGIN_MIGRATION_TOTAL_OPS, MAX_PROVISION_SECRETS, MAX_PROVISION_SECRET_BYTES,
     MAX_PROVISION_SETTINGS_BYTES, MAX_PROVISION_SUMMARY_LINES, MAX_PROVISION_SUMMARY_LINE_BYTES,
     MAX_PROVISION_TOKEN_BYTES, MAX_REFRESHED_CREDENTIAL_BYTES, MAX_SCALAR_BYTES,
-    MAX_SCAN_CURSOR_BYTES, MAX_SCAN_PAGE_BOOKS, MAX_SIGN_IN_HEADERS, MAX_SIGN_IN_HEADER_BYTES,
-    MAX_SIGN_IN_PATH_BYTES, MAX_SIGN_IN_REQUEST_BODY_BYTES, MAX_SIGN_IN_RESPONSE_BODY_BYTES,
-    MAX_SIGN_IN_TARGET_BYTES, MAX_SOCKETS_PER_INSTANCE, MAX_SOCKET_ATTACHMENT_BYTES,
-    MAX_SOCKET_AUTO_RESPONSES, MAX_SOCKET_AUTO_RESPONSE_BYTES, MAX_SOCKET_FRAME_BYTES,
-    MAX_SOCKET_HEADERS, MAX_SOCKET_HEARTBEAT_MATCHES, MAX_SOCKET_HEARTBEAT_MS,
-    MAX_SOCKET_SERVER_NAME_BYTES, MAX_SOCKET_TRUST_ANCHORS, MAX_SOCKET_TRUST_ANCHOR_BYTES,
-    MAX_SOCKET_URL_BYTES, MAX_STREAM_WINDOW_BYTES, MAX_WEBHOOK_BODY_BYTES, MAX_WEBHOOK_HEADERS,
+    MAX_SCAN_CURSOR_BYTES, MAX_SCAN_PAGE_BOOKS, MAX_SEARCH_TEXT_BYTES, MAX_SIGN_IN_HEADERS,
+    MAX_SIGN_IN_HEADER_BYTES, MAX_SIGN_IN_PATH_BYTES, MAX_SIGN_IN_REQUEST_BODY_BYTES,
+    MAX_SIGN_IN_RESPONSE_BODY_BYTES, MAX_SIGN_IN_TARGET_BYTES, MAX_SOCKETS_PER_INSTANCE,
+    MAX_SOCKET_ATTACHMENT_BYTES, MAX_SOCKET_AUTO_RESPONSES, MAX_SOCKET_AUTO_RESPONSE_BYTES,
+    MAX_SOCKET_FRAME_BYTES, MAX_SOCKET_HEADERS, MAX_SOCKET_HEARTBEAT_MATCHES,
+    MAX_SOCKET_HEARTBEAT_MS, MAX_SOCKET_SERVER_NAME_BYTES, MAX_SOCKET_TRUST_ANCHORS,
+    MAX_SOCKET_TRUST_ANCHOR_BYTES, MAX_SOCKET_URL_BYTES, MAX_STORE_BOOK_PAGE,
+    MAX_STREAM_WINDOW_BYTES, MAX_WEBHOOK_BODY_BYTES, MAX_WEBHOOK_HEADERS,
     MAX_WEBHOOK_HEADER_VALUE_BYTES, MAX_WEBHOOK_LEASE_ID_BYTES, MAX_WEBHOOK_NAME_BYTES,
     MAX_WEBHOOK_PULL_BATCH, MAX_WEBHOOK_RESPONSE_BYTES, MAX_WEBHOOK_RESPONSE_MS,
-    MAX_WEBHOOK_VISIBILITY_MS, MIN_SOCKET_HEARTBEAT_MS, OBSERVABILITY_CALL_DEADLINE_MS,
-    PRODUCT_API_VERSION,
+    MAX_WEBHOOK_VISIBILITY_MS, MAX_WISH_TEXT_BYTES, MIN_SOCKET_HEARTBEAT_MS,
+    OBSERVABILITY_CALL_DEADLINE_MS, PATRON_CALLS_PER_MINUTE, PRODUCT_API_VERSION,
 };
 pub use listening_history::{
     decode_listening_sessions_bytes, encode_listening_sessions_bytes, read_listening_history,
@@ -391,14 +406,15 @@ pub use quality_offers::{
     QualityOffersError, MAX_OFFER_BITRATE_KBPS, MAX_OFFER_CHANNELS, MAX_OFFER_SAMPLE_RATE_HZ,
 };
 pub use roles::{
-    hint_result, purchase_hint_results_one_by_one, scope_granted, AdapterDatabaseSession, AiModels,
-    AiRunner, BindingValues, Bindings, ByteRange, Cancellation, ContentSource, Database,
-    Destination, Entrypoints, EventConsumer, EventPublisher, GuestDatabase, Ingress, JobController,
-    JobRunner, KvNamespace, MediaDownloader, MetadataFiles, MetadataProvider, MetricsDataset,
-    NamedBucketBinding, NamedKvBinding, NamedMetricsDatasetBinding, NamedQueueBinding, NeverCancel,
-    NotificationRaiser, Notifier, ObservabilityDestination, Oidc, Origin, OriginReply, PluginCli,
-    PluginWorker, ProgressSink, Provisioning, QueueConsumer, QueueProducer, ReadResult,
-    RemoteLibrary, ScheduledHandler, SocketHandler, Sockets, Source, WebhookHandler, Webhooks,
+    hint_result, purchase_hint_results_one_by_one, scope_granted, Activity, AdapterDatabaseSession,
+    AiModels, AiRunner, BindingValues, Bindings, ByteRange, Cancellation, ContentSource, Database,
+    Destination, Discover, Entrypoints, EventConsumer, EventPublisher, GuestDatabase, Ingress,
+    JobController, JobRunner, KvNamespace, Library, MediaDownloader, MetadataFiles,
+    MetadataProvider, MetricsDataset, NamedBucketBinding, NamedKvBinding,
+    NamedMetricsDatasetBinding, NamedQueueBinding, NeverCancel, NotificationRaiser, Notifier,
+    ObservabilityDestination, Oidc, Origin, OriginReply, Patrons, PluginCli, PluginWorker,
+    ProgressSink, Provisioning, QueueConsumer, QueueProducer, ReadResult, RemoteLibrary,
+    ScheduledHandler, SocketHandler, Sockets, Source, WebhookHandler, Webhooks,
     PURCHASE_HINTS_BUDGET, PURCHASE_HINTS_CONCURRENCY,
 };
 #[cfg(feature = "host")]
@@ -406,14 +422,15 @@ pub use rpc::AdapterSessionHandle;
 pub use rpc::{
     byte_source_from_async_read, connect_plugin, connect_socket_broker, decode_commit_reply_bytes,
     decode_empty_reply_bytes, decode_plugin_error_bytes, pull_byte_source_to_writer,
-    read_delete_if_match, roundtrip_event_read_message, roundtrip_socket_message,
-    roundtrip_webhook_message, serve_plugin, serve_plugin_stdio, serve_socket_broker,
-    AiModelsClient, AiRunnerClient, ContentSourceClient, DatabaseClient, DestinationClient,
-    DestinationServer, EventConsumerClient, EventPublisherClient, EventReadCodec, EventReadMessage,
-    HostBindings, IngressClient, JobRunnerClient, KvNamespaceClient, MediaDownloaderClient,
-    MetadataFilesClient, MetadataProviderClient, MetricsDatasetClient, NoOrigin,
-    NotificationRaiserClient, NotifierClient, ObservabilityDestinationClient, OidcClient,
-    OpenedEntrypoints, OriginClient, PluginCliClient, PluginClient, PluginServer,
+    read_delete_if_match, roundtrip_activity_message, roundtrip_event_read_message,
+    roundtrip_socket_message, roundtrip_webhook_message, serve_plugin, serve_plugin_stdio,
+    serve_socket_broker, ActivityClient, ActivityCodec, ActivityWireMessage, AiModelsClient,
+    AiRunnerClient, ContentSourceClient, DatabaseClient, DestinationClient, DestinationServer,
+    DiscoverClient, EventConsumerClient, EventPublisherClient, EventReadCodec, EventReadMessage,
+    HostBindings, IngressClient, JobRunnerClient, KvNamespaceClient, LibraryClient,
+    MediaDownloaderClient, MetadataFilesClient, MetadataProviderClient, MetricsDatasetClient,
+    NoOrigin, NotificationRaiserClient, NotifierClient, ObservabilityDestinationClient, OidcClient,
+    OpenedEntrypoints, OriginClient, PatronsClient, PluginCliClient, PluginClient, PluginServer,
     ProvisioningClient, QueueConsumerClient, QueueProducerClient, RemoteLibraryClient,
     ScheduledHandlerClient, SocketCodec, SocketHandlerClient, SocketWireMessage, SocketsClient,
     SourceClient, SourceServer, WebhookCodec, WebhookHandlerClient, WebhookWireMessage,
@@ -431,8 +448,8 @@ pub use scan_page::{
 };
 pub use settings_schema::{
     is_valid_setting_key, EffectiveConfig, SettingKind, SettingNetwork, SettingSpec,
-    SettingValueSpec, SettingsSchema, MAX_SETTINGS, MAX_SETTING_STRING_BYTES, MAX_TABLE_COLUMNS,
-    MAX_TABLE_ROWS, SETTINGS_SCHEMA_VERSION,
+    SettingValueSpec, SettingsSchema, GENERATED_SECRET_BYTES, MAX_SETTINGS,
+    MAX_SETTING_STRING_BYTES, MAX_TABLE_COLUMNS, MAX_TABLE_ROWS, SETTINGS_SCHEMA_VERSION,
 };
 pub use storage_ops::{
     decode_storage_reply_bytes, encode_storage_reply_bytes, require_batch_len,

@@ -62,18 +62,18 @@ use bookclerk_config::DatabasePluginKind;
 use bookclerk_config::NodeApiMode;
 use bookclerk_control_plane::{
     accounts_to_carry_where, authorized_enrollment_link, branch_title_counts, check_redeem_request,
-    enrollment_link_brings_accounts, library_ancestry, list_nodes, load_branch_enrollment,
-    load_library_row, load_node_credential, member_accounts, record_accounts_sent,
-    record_authorized_enrollment_link, redeem_enrollment_link_as, remove_detached_branch_titles,
-    set_branch_enrollment_enabled, set_branch_members_books, verify_library_owner, ConfigActor,
-    EnrolledNode, NodeKind, RedeemRequest,
+    enrollment_link_brings_accounts, library_ancestry, list_node_statuses, list_nodes,
+    load_branch_enrollment, load_library_row, load_node_credential, member_accounts,
+    record_accounts_sent, record_authorized_enrollment_link, redeem_enrollment_link_as,
+    remove_detached_branch_titles, set_branch_enrollment_enabled, set_branch_members_books,
+    verify_library_owner, ConfigActor, EnrolledNode, NodeKind, NodeStatus, RedeemRequest,
 };
 use bookclerk_library::{hash_token, LibraryError, UserStatus};
 use bookclerk_node_proto::{
     canonical_origin, is_branch_name, pkce_challenge, seal_account_bundle,
     seal_shared_branch_bootstrap, AccountBundle, ConnectionType, OAuthEnrollAnswer,
     OAuthEnrollRequest, OwnerInfo, SecretValue, SharedBranchBootstrap, SharedBranchDatabase,
-    ACCOUNT_BUNDLE_VERSION, BRANCH_CLIENT_ID, BRANCH_CODE_TTL_SECS,
+    StepUp, ACCOUNT_BUNDLE_VERSION, BRANCH_CLIENT_ID, BRANCH_CODE_TTL_SECS,
     SHARED_BRANCH_BOOTSTRAP_VERSION,
 };
 use bookclerk_plugin_host::CredentialSharing;
@@ -268,16 +268,20 @@ pub async fn post_enroll_oauth(State(state): State<Arc<AppState>>, request: Requ
     // exchange, and a retry after the code is spent redeems the link the
     // first attempt recorded.
     match library.peek_oidc_auth_code(&code_hash).await {
-        Ok(Some((client_id, user_id, redirect_uri, challenge, method, scope))) => {
+        Ok(Some(stored)) => {
+            let user_id = stored.user_id;
             // The scope holds the connection type and the branch name
             // chosen at consent: a code approved for a branch never redeems
             // as a shared branch (or the other way round).
-            let consented = consented_branch(&scope, connection);
-            let matches = client_id == BRANCH_CLIENT_ID
-                && redirect_uri == body.redirect_uri
-                && method == "S256"
+            let consented = consented_branch(&stored.scope, connection);
+            let matches = stored.client_id == BRANCH_CLIENT_ID
+                && stored.redirect_uri == body.redirect_uri
+                && stored.code_challenge_method == "S256"
                 && consented.is_some()
-                && constant_time_eq(pkce_challenge(verifier).as_bytes(), challenge.as_bytes());
+                && constant_time_eq(
+                    pkce_challenge(verifier).as_bytes(),
+                    stored.code_challenge.as_bytes(),
+                );
             let Some(Consented {
                 name: label,
                 bring_connections,
@@ -945,11 +949,23 @@ pub struct BranchConsentPage {
     /// Origin of the branch's redirect URI, for the page to name.
     #[schema(example = "http://127.0.0.1:8787")]
     pub redirect_origin: String,
+    /// True when that origin is the person's own computer (a loopback
+    /// address). Any other origin receives the approval over the network,
+    /// so the page asks the person to check it.
+    #[schema(example = true)]
+    pub redirect_loopback: bool,
     /// Whether this library lets new branches join right now.
     #[schema(example = true)]
     pub enrollment: bool,
     /// The signed-in user the branch would belong to.
     pub user: ConsentingUser,
+    /// What approving it as a branch must be confirmed with. `null` when
+    /// the branch may run only the user's own work, which needs no
+    /// confirmation. An Owner's or Administrator's branch is trusted with
+    /// every patron's work, so it lists the second factors the user can
+    /// confirm with. Empty when they have none and must set one up first.
+    #[schema(example = json!(["totp"]))]
+    pub branch_step_up: Option<Vec<StepUpMethod>>,
     /// The connection types the page may offer.
     pub connection: ConnectionChoice,
     /// The user's store connections here, and whether each would travel
@@ -1068,7 +1084,7 @@ pub struct OwnerChoice {
     pub shared_branch_reason: Option<String>,
     /// The second factors the Owner can step up with (`totp`, `passkey`).
     #[schema(example = json!(["passkey"]))]
-    pub step_up: Vec<&'static str>,
+    pub step_up: Vec<StepUpMethod>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -1119,6 +1135,12 @@ pub struct BranchView {
     /// Whether its credential is still valid (it has not left or been revoked).
     #[schema(example = true)]
     pub joined: bool,
+    /// Whether it is online: it reported within the last few heartbeats.
+    #[schema(example = false)]
+    pub live: bool,
+    /// RFC 3339 time it was last heard from; `null` when it never was.
+    #[schema(example = "2026-11-02T18:40:07Z")]
+    pub last_heard_at: Option<String>,
     /// "Share this branch's books" as it last reported it; `null` until its first catalog sync.
     #[schema(example = true)]
     pub share_books: Option<bool>,
@@ -1234,36 +1256,83 @@ pub async fn get_branch_consent(
         Err(response) => return response,
     };
     let connections = consent_connections(&state, user.id).await;
+    let library = state.library_snapshot().await;
+    let branch_step_up = match branch_step_up_methods(&library, &user).await {
+        Ok(methods) => methods,
+        Err(response) => return response,
+    };
     Json(BranchConsentPage {
         library_name: info.library_name,
         branch_name: params.branch_name.unwrap_or_default().trim().to_owned(),
         redirect_origin,
+        redirect_loopback: is_loopback_redirect(&params.redirect_uri),
         enrollment: info.enrollment,
         user: ConsentingUser {
             id: user.id,
             display_name: user.display_name,
         },
+        branch_step_up,
         connection,
         connections,
     })
     .into_response()
 }
 
+/// A way to confirm a branch consent is really the signed-in user's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum StepUpMethod {
+    /// A code from the user's authenticator app.
+    Totp,
+    /// One of the user's passkeys.
+    Passkey,
+}
+
+/// True when `uri` sends the browser back to the computer it runs on.
+fn is_loopback_redirect(uri: &str) -> bool {
+    url::Url::parse(uri).is_ok_and(|url| match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+        None => false,
+    })
+}
+
+/// What `user` must confirm approving a branch with: `None` when their
+/// branch may run only their own work
+/// ([`bookclerk_control_plane::NodeTrust::OwnedBy`]). An Owner's or
+/// Administrator's branch is trusted with every patron's work, store
+/// sign-ins included, so it needs a second factor; the list is empty when
+/// the user has none.
+///
+/// # Errors
+///
+/// Returns the 503 answer when the library cannot be read.
+pub(super) async fn branch_step_up_methods(
+    library: &bookclerk_library::LibraryStore,
+    user: &bookclerk_library::UserRecord,
+) -> Result<Option<Vec<StepUpMethod>>, Response> {
+    if !user.role.is_privileged() {
+        return Ok(None);
+    }
+    step_up_methods(library, user).await.map(Some)
+}
+
 /// The second factors `user` can step up with right now.
 async fn step_up_methods(
     library: &bookclerk_library::LibraryStore,
     user: &bookclerk_library::UserRecord,
-) -> Result<Vec<&'static str>, Response> {
+) -> Result<Vec<StepUpMethod>, Response> {
     let mut methods = Vec::new();
     if user.totp_enabled {
-        methods.push("totp");
+        methods.push(StepUpMethod::Totp);
     }
     let passkeys = library
         .count_webauthn_credentials(user.id)
         .await
         .map_err(|_| consent_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "try again"))?;
     if passkeys > 0 {
-        methods.push("passkey");
+        methods.push(StepUpMethod::Passkey);
     }
     Ok(methods)
 }
@@ -1312,40 +1381,6 @@ async fn connection_view(
     }))
 }
 
-/// A fresh second factor for a shared branch consent. `Debug` prints no code.
-#[derive(Deserialize, utoipa::ToSchema)]
-#[serde(tag = "method", rename_all = "lowercase")]
-pub enum StepUp {
-    /// A current authenticator code.
-    Totp {
-        /// Six digits.
-        #[schema(example = "492817")]
-        code: String,
-    },
-    /// A user-verified passkey assertion for a challenge from
-    /// `POST /api/auth/branch-consent/step-up`.
-    Passkey {
-        /// The challenge id.
-        #[schema(example = "6d2f0c1e-8a4b-4f3d-9e7c-5b1a2c3d4e5f")]
-        challenge_id: String,
-        /// The browser's `PublicKeyCredential` JSON.
-        #[schema(schema_with = crate::passkeys::credential_schema)]
-        credential: serde_json::Value,
-    },
-}
-
-impl std::fmt::Debug for StepUp {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Totp { .. } => f.write_str("StepUp::Totp"),
-            Self::Passkey { challenge_id, .. } => f
-                .debug_struct("StepUp::Passkey")
-                .field("challenge_id", challenge_id)
-                .finish_non_exhaustive(),
-        }
-    }
-}
-
 /// The store connections `user_id` has here, each marked with whether it
 /// would travel to a branch. A read failure lists none, so the page
 /// offers nothing to bring rather than refusing the consent.
@@ -1385,8 +1420,8 @@ async fn consent_connections(state: &Arc<AppState>, user_id: i64) -> Vec<Consent
         .collect()
 }
 
-/// WebAuthn challenge kind of a shared branch step-up.
-pub(crate) const SHARED_BRANCH_STEP_UP_KIND: &str = "shared_branch_step_up";
+/// WebAuthn challenge kind of a branch consent's step-up.
+pub(crate) const BRANCH_STEP_UP_KIND: &str = "branch_consent_step_up";
 
 /// `POST /api/auth/branch-consent` body.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -1401,7 +1436,8 @@ pub struct BranchConsentBody {
     #[serde(default)]
     #[schema(example = "branch")]
     pub connection: Option<String>,
-    /// The fresh second factor a shared branch needs.
+    /// The fresh confirmation that a shared branch, and any branch of an
+    /// Owner or Administrator, needs.
     #[serde(default)]
     pub step_up: Option<StepUp>,
     /// True to send the user's store connections that may travel to the
@@ -1414,7 +1450,8 @@ pub struct BranchConsentBody {
 /// `POST /api/auth/branch-consent`: approve or deny. Answers `{redirect}`,
 /// the URL to send the browser to: the branch's callback with a code (or
 /// `error=access_denied`). Approving needs an active signed-in user, host
-/// enrollment on, and a connection the transport policy allows.
+/// enrollment on, a connection the transport policy allows, and, for a shared
+/// branch or any branch of an Owner or Administrator, a fresh confirmation.
 #[utoipa::path(
     post,
     path = "/api/auth/branch-consent",
@@ -1430,13 +1467,13 @@ pub struct BranchConsentBody {
             ("unknown_client" = (summary = "The client id is not the branch client.", value = json!({"error": "invalid_request", "detail": "unknown client"}))),
         )),
         (status = 401, description = "The caller is not signed in."),
-        (status = 403, description = "The caller is not an active library user (`user_required`, `user_inactive`), this library is not accepting branches (`enrollment_disabled`), a shared branch join needs an Owner (`owner_required`) with a second factor (`step_up_unavailable`) that was confirmed (`step_up_required`) and passed (`step_up_failed`), the connection failed the transport policy (`transport_insecure`), the session has no user account (the standard error body), or the user must enroll a second factor first (`mfa_enrollment_required`).", body = crate::http_error::NodeRefusal, examples(
+        (status = 403, description = "The caller is not an active library user (`user_required`, `user_inactive`), this library is not accepting branches (`enrollment_disabled`), a shared branch join needs an Owner (`owner_required`), and that join or any branch of an Owner or Administrator needs a way to confirm (`step_up_unavailable`) that was sent (`step_up_required`) and passed (`step_up_failed`), the connection failed the transport policy (`transport_insecure`), the session has no user account (the standard error body), or the user must enroll a second factor first (`mfa_enrollment_required`).", body = crate::http_error::NodeRefusal, examples(
             ("user_required" = (summary = "The session is not a library user.", value = json!({"error": "user_required", "detail": "a branch belongs to a user: sign in with your account on this library"}))),
             ("user_inactive" = (summary = "The account is not active.", value = json!({"error": "user_inactive", "detail": "this account is not active"}))),
             ("enrollment_disabled" = (summary = "This library has branch enrollment switched off.", value = json!({"error": "enrollment_disabled", "detail": "this library isn't accepting new branches"}))),
             ("owner_required" = (summary = "Only an Owner can let a shared branch join.", value = json!({"error": "owner_required", "detail": "only an Owner of this library can let a shared branch join"}))),
             ("step_up_unavailable" = (summary = "The Owner has no second factor to confirm with.", value = json!({"error": "step_up_unavailable", "detail": "joining as a shared branch needs a fresh second factor: set up an authenticator app or a passkey on your account first"}))),
-            ("step_up_required" = (summary = "The shared branch join was not confirmed with a second factor.", value = json!({"error": "step_up_required", "detail": "confirm with your authenticator app or a passkey to let a shared branch join"}))),
+            ("step_up_required" = (summary = "The join was not confirmed.", value = json!({"error": "step_up_required", "detail": "confirm with your authenticator app or a passkey to let this branch join"}))),
             ("transport_insecure" = (summary = "Plain HTTP from another machine.", value = json!({"error": "transport_insecure", "reason": "plain_http"}))),
             ("no_user" = (summary = "The session has no user account.", value = json!({"error": "forbidden", "message": "You do not have access to this resource.", "status": 403}))),
             ("mfa_enrollment_required" = (summary = "The user must enroll a second factor first.", value = json!({"error": "mfa_enrollment_required", "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.", "status": 403}))),
@@ -1445,7 +1482,7 @@ pub struct BranchConsentBody {
         (status = 409, description = "This library's database cannot be shared with another server (`database_not_shareable`).", body = crate::http_error::ErrorDetail, example = json!({"error": "database_not_shareable", "detail": "This library keeps its database in a SQLite file that only this server can open. Sharing it needs a PostgreSQL or Cloudflare D1 database."})),
         (status = 413, description = "The body is larger than 8 KiB.", body = crate::http_error::ErrorMessage, example = json!({"error": "request too large"})),
         (status = 415, description = "The request is not `application/json`.", body = crate::http_error::ErrorMessage, example = json!({"error": "expected application/json"})),
-        (status = 429, description = "Too many wrong step-up codes; wait a few minutes (`step_up_locked`).", body = crate::http_error::ErrorDetail, example = json!({"error": "step_up_locked", "detail": "too many wrong codes; wait a few minutes"})),
+        (status = 429, description = "Too many wrong step-up tries; wait a few minutes (`step_up_locked`).", body = crate::http_error::ErrorDetail, example = json!({"error": "step_up_locked", "detail": "too many wrong tries; wait a few minutes"})),
         (status = 503, description = "The library could not be read; try again (`unavailable`), or this library's identity row or origin is not available yet (`library_unavailable`, `origin_unavailable`).", body = crate::http_error::ErrorAnswer, examples(
             ("unavailable" = (summary = "A read failed; try again.", value = json!({"error": "unavailable", "detail": "try again"}))),
             ("library_unavailable" = (summary = "This library's identity row is not available yet.", value = json!({"error": "library_unavailable"}))),
@@ -1520,13 +1557,19 @@ pub async fn post_branch_consent(
             return consent_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "try again");
         }
     }
-    if connection == ConnectionType::SharedBranch {
-        if let Err(refused) =
+    let confirmed = match connection {
+        ConnectionType::SharedBranch => {
             check_shared_branch_consent(&state, &parts.headers, &user, &params, body.step_up).await
-        {
-            return refused;
         }
-    }
+        ConnectionType::Branch => {
+            confirm_trusted_branch(&state, &parts.headers, &user, body.step_up).await
+        }
+    };
+    // The time step of the authenticator code this approval used up.
+    let code_step = match confirmed {
+        Ok(time_step) => time_step,
+        Err(refused) => return refused,
+    };
     let code = {
         use base64::Engine as _;
 
@@ -1540,24 +1583,40 @@ pub async fn post_branch_consent(
         )
     };
     let expires = chrono::Utc::now() + chrono::Duration::seconds(BRANCH_CODE_TTL_SECS);
-    if let Err(err) = library
+    let stored = library
         .insert_oidc_auth_code(
             &hash_token(&code),
-            BRANCH_CLIENT_ID,
-            user.id,
-            &params.redirect_uri,
-            &params.code_challenge,
-            "S256",
-            &consented_scope(
-                connection,
-                params.branch_name.as_deref().unwrap_or("").trim(),
-                body.bring_connections,
-            ),
+            bookclerk_library::OidcAuthCode {
+                client_id: BRANCH_CLIENT_ID.to_string(),
+                user_id: user.id,
+                redirect_uri: params.redirect_uri.clone(),
+                code_challenge: params.code_challenge.clone(),
+                code_challenge_method: String::from("S256"),
+                scope: consented_scope(
+                    connection,
+                    params.branch_name.as_deref().unwrap_or("").trim(),
+                    body.bring_connections,
+                ),
+                session_id: None,
+            },
+            bookclerk_library::OidcCodeClient::BuiltIn,
             expires,
         )
-        .await
-    {
-        tracing::warn!(error = %err, "branch consent could not store its code");
+        .await;
+    if !matches!(stored, Ok(true)) {
+        match stored {
+            Err(err) => {
+                tracing::warn!(error = %err, "branch consent could not store its code");
+            }
+            // The account was disabled while this request ran.
+            Ok(_) => tracing::info!("branch consent ended before its code was stored"),
+        }
+        // Nobody was given the code, so nothing was approved even if the
+        // write went through: the same second factor may try again.
+        if let Some(time_step) = code_step {
+            let auth = state.auth_snapshot().await;
+            auth.release_code_step(user.id, time_step).await;
+        }
         return consent_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "try again");
     }
     let detail = json!({
@@ -1596,29 +1655,28 @@ pub async fn post_branch_consent(
 /// shared, and a fresh second factor verifies now (TOTP, or a passkey
 /// assertion with user verification). An Owner with neither factor is
 /// refused with how to set one up.
+///
+/// # Returns
+///
+/// The time step of the authenticator code it used up, to release if the
+/// approval cannot be completed; `None` for a passkey.
 async fn check_shared_branch_consent(
     state: &Arc<AppState>,
     headers: &HeaderMap,
     user: &bookclerk_library::UserRecord,
     params: &BranchAuthorizeParams,
     step_up: Option<StepUp>,
-) -> Result<(), Response> {
+) -> Result<Option<u64>, Response> {
     let library = state.library_snapshot().await;
-    let refuse = |status: StatusCode, error: &str, detail: &str| {
-        let audit = json!({ "reason": error }).to_string();
-        let library = library.clone();
-        let user_id = user.id;
-        let response = consent_error(status, error, detail);
-        async move {
-            let _ = library
-                .insert_security_audit_event(
-                    &format!("user:{user_id}"),
-                    "shared_branch_authorize_refused",
-                    Some(&audit),
-                )
-                .await;
-            response
-        }
+    let refuse = |status, error, detail| {
+        refuse_consent(
+            &library,
+            user.id,
+            ConnectionType::SharedBranch,
+            status,
+            error,
+            detail,
+        )
     };
     if !params.shared_branch_offered() {
         return Err(refuse(
@@ -1648,13 +1706,97 @@ async fn check_shared_branch_consent(
         )
         .await);
     }
-    let throttle_key = format!("shared-branch-step-up:{}", user.id);
+    verify_step_up(state, headers, user, ConnectionType::SharedBranch, step_up).await
+}
+
+/// The check that approving a branch, or making an invite for one, adds for
+/// an Owner or Administrator, whose branch is trusted with every patron's
+/// work: a fresh second factor. A link someone else sent, or a browser left
+/// signed in, is then not enough to let a branch in. Any other user's
+/// branch runs only their own work and passes.
+///
+/// # Returns
+///
+/// The time step of the authenticator code it used up, to release if the
+/// request cannot be completed; `None` for a passkey or no confirmation.
+///
+/// # Errors
+///
+/// Returns 403 `step_up_unavailable` when the user has no second factor,
+/// and what [`verify_step_up`] refuses with.
+pub(super) async fn confirm_trusted_branch(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    user: &bookclerk_library::UserRecord,
+    step_up: Option<StepUp>,
+) -> Result<Option<u64>, Response> {
+    let library = state.library_snapshot().await;
+    let Some(methods) = branch_step_up_methods(&library, user).await? else {
+        return Ok(None);
+    };
+    if methods.is_empty() {
+        return Err(refuse_consent(
+            &library,
+            user.id,
+            ConnectionType::Branch,
+            StatusCode::FORBIDDEN,
+            "step_up_unavailable",
+            "a branch of an Owner or Administrator needs a fresh second factor: set up an authenticator app or a passkey on your account first",
+        )
+        .await);
+    }
+    verify_step_up(state, headers, user, ConnectionType::Branch, step_up).await
+}
+
+/// Records a refused approval in the security audit log and answers it.
+async fn refuse_consent(
+    library: &bookclerk_library::LibraryStore,
+    user_id: i64,
+    connection: ConnectionType,
+    status: StatusCode,
+    error: &str,
+    detail: &str,
+) -> Response {
+    let _ = library
+        .insert_security_audit_event(
+            &format!("user:{user_id}"),
+            match connection {
+                ConnectionType::Branch => "branch_authorize_refused",
+                ConnectionType::SharedBranch => "shared_branch_authorize_refused",
+            },
+            Some(&json!({ "reason": error }).to_string()),
+        )
+        .await;
+    consent_error(status, error, detail)
+}
+
+/// Verifies the fresh second factor of a consent to `connection`. Wrong
+/// ones count against one bucket per user, shared by both connection types.
+///
+/// # Returns
+///
+/// The time step of the authenticator code it used up; `None` for a passkey.
+///
+/// # Errors
+///
+/// Returns 403 `step_up_required` without one, 403 `step_up_failed` for a
+/// wrong one, 429 `step_up_locked` after too many, and 503 when the library
+/// cannot be read.
+async fn verify_step_up(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    user: &bookclerk_library::UserRecord,
+    connection: ConnectionType,
+    step_up: Option<StepUp>,
+) -> Result<Option<u64>, Response> {
+    let library = state.library_snapshot().await;
+    let throttle_key = format!("branch-step-up:{}", user.id);
     let auth = state.auth_snapshot().await;
     if auth.login_throttle_check(&throttle_key).await.is_some() {
         return Err(consent_error(
             StatusCode::TOO_MANY_REQUESTS,
             "step_up_locked",
-            "too many wrong codes; wait a few minutes",
+            "too many wrong tries; wait a few minutes",
         ));
     }
     let verified = match step_up {
@@ -1662,16 +1804,31 @@ async fn check_shared_branch_consent(
             return Err(consent_error(
                 StatusCode::FORBIDDEN,
                 "step_up_required",
-                "confirm with your authenticator app or a passkey to let a shared branch join",
+                "confirm with your authenticator app or a passkey to let this branch join",
             ))
         }
         Some(StepUp::Totp { code }) => {
             let code = Zeroizing::new(code);
-            crate::totp::verify_user_totp(&library, user, &code)
+            let time_step = crate::totp::verify_user_totp(&library, user, &code)
                 .await
                 .map_err(|_| {
                     consent_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "try again")
-                })?
+                })?;
+            match time_step {
+                // A code someone saw used elsewhere confirms nothing. Nothing
+                // may wait between using it up and the caller's action, or
+                // a dropped request would lose the code.
+                Some(time_step) => {
+                    if auth
+                        .use_confirming_code_step(&throttle_key, user.id, time_step)
+                        .await
+                    {
+                        return Ok(Some(time_step));
+                    }
+                    false
+                }
+                None => false,
+            }
         }
         Some(StepUp::Passkey {
             challenge_id,
@@ -1680,16 +1837,19 @@ async fn check_shared_branch_consent(
             state,
             headers,
             user.id,
-            SHARED_BRANCH_STEP_UP_KIND,
+            BRANCH_STEP_UP_KIND,
             &challenge_id,
-            credential,
+            credential.credential(),
         )
         .await
         .is_ok(),
     };
     if !verified {
         let _ = auth.record_login_failure(&throttle_key).await;
-        return Err(refuse(
+        return Err(refuse_consent(
+            &library,
+            user.id,
+            connection,
             StatusCode::FORBIDDEN,
             "step_up_failed",
             "that second factor did not verify; try again",
@@ -1697,12 +1857,13 @@ async fn check_shared_branch_consent(
         .await);
     }
     auth.clear_login_failures(&throttle_key).await;
-    Ok(())
+    Ok(None)
 }
 
 /// `POST /api/auth/branch-consent/step-up`: starts a passkey step-up for a
-/// shared branch consent (an Owner with a passkey). Answers the WebAuthn request
-/// options with a `challenge_id` to send back in the consent's `step_up`.
+/// branch or shared branch consent, or for making a branch invite (an Owner
+/// or Administrator with a passkey). Answers the WebAuthn request options
+/// with a `challenge_id` to send back in the request's `step_up`.
 #[utoipa::path(
     post,
     path = "/api/auth/branch-consent/step-up",
@@ -1711,10 +1872,10 @@ async fn check_shared_branch_consent(
         (status = 200, description = "Passkey request options.", body = crate::passkeys::PasskeyRequestOptions),
         (status = 400, description = "This server's public origin is not a URL WebAuthn can use, so the passkey check could not start (`unavailable`).", body = crate::http_error::ErrorDetail, example = json!({"error": "unavailable", "detail": "could not start the passkey check"})),
         (status = 401, description = "The caller is not signed in."),
-        (status = 403, description = "The caller is not an active library user (`user_required`, `user_inactive`), not an Owner (`owner_required`), the session has no user account (the standard error body), or the user must enroll a second factor first (`mfa_enrollment_required`).", body = crate::http_error::ErrorAnswer, examples(
+        (status = 403, description = "The caller is not an active library user (`user_required`, `user_inactive`), neither an Owner nor an Administrator, whose branch needs no confirmation (`step_up_not_needed`), the session has no user account (the standard error body), or the user must enroll a second factor first (`mfa_enrollment_required`).", body = crate::http_error::ErrorAnswer, examples(
             ("user_required" = (summary = "The session is not a library user.", value = json!({"error": "user_required", "detail": "a branch belongs to a user: sign in with your account on this library"}))),
             ("user_inactive" = (summary = "The account is not active.", value = json!({"error": "user_inactive", "detail": "this account is not active"}))),
-            ("owner_required" = (summary = "Only an Owner can let a shared branch join.", value = json!({"error": "owner_required", "detail": "only an Owner of this library can let a shared branch join"}))),
+            ("step_up_not_needed" = (summary = "The user's branch needs no confirmation.", value = json!({"error": "step_up_not_needed", "detail": "only an Owner's or Administrator's branch needs this confirmation"}))),
             ("no_user" = (summary = "The session has no user account.", value = json!({"error": "forbidden", "message": "You do not have access to this resource.", "status": 403}))),
             ("mfa_enrollment_required" = (summary = "The user must enroll a second factor first.", value = json!({"error": "mfa_enrollment_required", "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.", "status": 403}))),
         )),
@@ -1732,17 +1893,14 @@ pub async fn post_branch_consent_step_up(
         Ok(user) => user,
         Err(refused) => return refused,
     };
-    let library = state.library_snapshot().await;
-    if verify_library_owner(&library, user.id).await.is_err() {
+    if !user.role.is_privileged() {
         return consent_error(
             StatusCode::FORBIDDEN,
-            "owner_required",
-            "only an Owner of this library can let a shared branch join",
+            "step_up_not_needed",
+            "only an Owner's or Administrator's branch needs this confirmation",
         );
     }
-    match crate::passkeys::begin_step_up(&state, &headers, user.id, SHARED_BRANCH_STEP_UP_KIND)
-        .await
-    {
+    match crate::passkeys::begin_step_up(&state, &headers, user.id, BRANCH_STEP_UP_KIND).await {
         Ok(options) => no_store(options.into_response()),
         Err(StatusCode::NOT_FOUND) => consent_error(
             StatusCode::NOT_FOUND,
@@ -1836,9 +1994,9 @@ pub async fn get_branches(
 }
 
 /// Every branch (branch node) of this library, newest first: its owner,
-/// whether it is still joined, its two sharing settings as it last
-/// reported them (`null` until its first catalog sync), and counts of the
-/// titles it shared.
+/// whether it is still joined, whether it is online and when it was last
+/// heard from, its two sharing settings as it last reported them (`null`
+/// until its first catalog sync), and counts of the titles it shared.
 async fn branches_json(
     library: &bookclerk_library::LibraryStore,
 ) -> bookclerk_library::Result<Vec<BranchView>> {
@@ -1848,8 +2006,20 @@ async fn branches_json(
         .filter(|node| node.kind == NodeKind::Branch)
         .collect();
     nodes.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    let mut reports: std::collections::BTreeMap<String, NodeStatus> = list_node_statuses(library)
+        .await?
+        .into_iter()
+        .map(|status| (status.node_id.clone(), status))
+        .collect();
+    let now_ms = chrono::Utc::now().timestamp_millis();
     let mut out = Vec::with_capacity(nodes.len());
     for node in nodes {
+        // A branch that has not reported how it does was still heard from
+        // when it joined or last started.
+        let report = reports.remove(&node.node_id);
+        let live = report.as_ref().is_some_and(|status| status.is_live(now_ms));
+        let last_heard_at = Some(report.map_or(node.heartbeat_at, |status| status.heartbeat_at))
+            .filter(|at| !at.is_empty());
         let owner = match node.owner_user_id {
             Some(id) => library.get_user(id).await?,
             None => None,
@@ -1864,6 +2034,8 @@ async fn branches_json(
             owner_user_id: node.owner_user_id,
             owner_name: owner.and_then(|user| user.display_name.or(user.login_name)),
             joined,
+            live,
+            last_heard_at,
             share_books: node.share_books,
             include_branches: node.include_branches,
             acquire_members_books: node.acquire_members_books,

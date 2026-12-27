@@ -15,6 +15,7 @@ authors.workspace = true
 test-support = ["bookclerk-library/test-support", "dep:tempfile", "dep:bookclerk-plugin-database-sqlite"]
 
 [dependencies]
+http-body-util = "0.1"
 tempfile = { workspace = true, optional = true }
 bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"], optional = true }
 anyhow.workspace = true
@@ -63,7 +64,6 @@ futures.workspace = true
 [dev-dependencies]
 bookclerk-library = { workspace = true, features = ["test-support"] }
 bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"] }
-http-body-util = "0.1"
 # Moves a queued job's clock in the store sync tests.
 sea-orm.workspace = true
 # Builds a second test image for the cover cache's replace-on-change tests;

@@ -25,8 +25,9 @@ use crate::text::{Folder, NameTokenizer};
 use crate::{Result, SearchError, SearchText, WordMatch, WordRanking};
 
 /// Version of the works document layout; a rebuild marker of another
-/// version does not count.
-const WORKS_SCHEMA_VERSION: u32 = 4;
+/// version does not count. Bump it too when what a work's document says
+/// changes: 5 names the narrators of the held recordings only.
+const WORKS_SCHEMA_VERSION: u32 = 5;
 
 /// Tokenizer of the identifiers field: the whole value, lowercased, so a
 /// query's `B0DUNE` matches the stored `b0dune`.

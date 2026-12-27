@@ -2280,6 +2280,26 @@ fn read_bindings(b: bindings::Reader<'_>, window: u32) -> capnp::Result<Bindings
     } else {
         None
     };
+    let activity: Option<Box<dyn crate::Activity>> = if b.has_activity() {
+        Some(Box::new(ActivityClient::new(b.get_activity()?)))
+    } else {
+        None
+    };
+    let patrons: Option<Box<dyn crate::Patrons>> = if b.has_patrons() {
+        Some(Box::new(PatronsClient::new(b.get_patrons()?)))
+    } else {
+        None
+    };
+    let library: Option<Box<dyn crate::Library>> = if b.has_library() {
+        Some(Box::new(LibraryClient::new(b.get_library()?)))
+    } else {
+        None
+    };
+    let discover: Option<Box<dyn crate::Discover>> = if b.has_discover() {
+        Some(Box::new(DiscoverClient::new(b.get_discover()?)))
+    } else {
+        None
+    };
     Ok(Bindings {
         config,
         secrets,
@@ -2301,6 +2321,10 @@ fn read_bindings(b: bindings::Reader<'_>, window: u32) -> capnp::Result<Bindings
         notify,
         origin,
         ai,
+        activity,
+        patrons,
+        library,
+        discover,
     })
 }
 
@@ -4772,6 +4796,18 @@ pub struct HostBindings {
     /// `AI` model runner; `None` unless the manifest declares `[ai] calls`
     /// and the operator approved it.
     pub ai: Option<Arc<dyn AiRunner>>,
+    /// `ACTIVITY`; `None` unless a scope of `[bindings.activity.*]` was
+    /// approved.
+    pub activity: Option<Arc<dyn crate::Activity>>,
+    /// `PATRONS`; `None` unless a scope of `[bindings.patrons]` was
+    /// approved.
+    pub patrons: Option<Arc<dyn crate::Patrons>>,
+    /// `LIBRARY`; `None` unless a scope of `[bindings.library.*]` was
+    /// approved.
+    pub library: Option<Arc<dyn crate::Library>>,
+    /// `DISCOVER`; `None` unless a scope of `[bindings.discover.*]` was
+    /// approved.
+    pub discover: Option<Arc<dyn crate::Discover>>,
 }
 
 impl HostBindings {
@@ -4793,6 +4829,10 @@ impl HostBindings {
             notify: None,
             origin: None,
             ai: None,
+            activity: None,
+            patrons: None,
+            library: None,
+            discover: None,
         }
     }
 }
@@ -5053,6 +5093,30 @@ impl PluginClient {
             if let Some(ai) = bindings.ai {
                 b.reborrow()
                     .set_ai(capnp_rpc::new_client(AiRunnerServer { inner: ai }));
+            }
+            if let Some(activity) = bindings.activity {
+                b.reborrow()
+                    .set_activity(capnp_rpc::new_client(activity_glue::ActivityServer {
+                        inner: activity,
+                    }));
+            }
+            if let Some(patrons) = bindings.patrons {
+                b.reborrow()
+                    .set_patrons(capnp_rpc::new_client(activity_glue::PatronsServer {
+                        inner: patrons,
+                    }));
+            }
+            if let Some(library) = bindings.library {
+                b.reborrow()
+                    .set_library(capnp_rpc::new_client(library_glue::LibraryServer {
+                        inner: library,
+                    }));
+            }
+            if let Some(discover) = bindings.discover {
+                b.reborrow()
+                    .set_discover(capnp_rpc::new_client(library_glue::DiscoverServer {
+                        inner: discover,
+                    }));
             }
         }
         let reply = req.send().promise.await.map_err(from_capnp)?;
@@ -6430,15 +6494,16 @@ impl MediaDownloaderClient {
         let images = read_download_results_reply(reply_result!(reply))
             .map_err(from_capnp)?
             .map(|ok| ok.downloads)?;
-        check_download_reply(&params.urls, &images)?;
+        check_download_reply(&params, &images)?;
         Ok(images)
     }
 }
 
 /// Fails unless `params` is a request the ABI allows: 1 to `MAX_DOWNLOAD_URLS`
 /// URLs, a byte cap of 1 to the media's cap ([`crate::max_download_bytes`]),
-/// and at most one condition per
-/// URL with values of at most `MAX_DOWNLOAD_HEADER_BYTES`.
+/// at most one condition per
+/// URL with values of at most `MAX_DOWNLOAD_HEADER_BYTES`, and a range, when
+/// one is asked for, within the byte cap and without conditions.
 ///
 /// # Errors
 ///
@@ -6476,18 +6541,36 @@ fn check_download_request(params: &MediaDownloadParams) -> Result<()> {
             "downloadMedia condition values must be at most {cap} bytes"
         )));
     }
+    if params.range_length > 0 {
+        let end = params
+            .range_start
+            .checked_add(u64::from(params.range_length));
+        if params.range_length > params.max_bytes || end.is_none() {
+            return Err(PluginError::invalid_params(format!(
+                "downloadMedia range of {} bytes from {} is over maxBytes {}",
+                params.range_length, params.range_start, params.max_bytes
+            )));
+        }
+        if !params.conditions.is_empty() {
+            return Err(PluginError::invalid_params(
+                "downloadMedia takes a range or conditions, not both",
+            ));
+        }
+    }
     Ok(())
 }
 
-/// Fails unless `images` answers `urls` one for one, in order, no answer
-/// is both `stored` and `notModified`, and every passed-on header value is
-/// at most `MAX_DOWNLOAD_HEADER_BYTES`.
+/// Fails unless `images` answers the URLs of `params` one for one, in
+/// order, no answer is both `stored` and `notModified`, every passed-on
+/// header value is at most `MAX_DOWNLOAD_HEADER_BYTES`, and every stored
+/// range names a complete body that holds it.
 ///
 /// # Errors
 ///
 /// `internal` when the counts or any URL differ, or an answer breaks the
 /// other rules.
-fn check_download_reply(urls: &[String], images: &[DownloadResult]) -> Result<()> {
+fn check_download_reply(params: &MediaDownloadParams, images: &[DownloadResult]) -> Result<()> {
+    let urls = &params.urls;
     if images.len() != urls.len() {
         return Err(PluginError::internal(format!(
             "downloadMedia answered {} of {} urls",
@@ -6529,6 +6612,20 @@ fn check_download_reply(urls: &[String], images: &[DownloadResult]) -> Result<()
         return Err(PluginError::internal(format!(
             "downloadMedia reply {index} carries a header value over {cap} bytes"
         )));
+    }
+    let end = params
+        .range_start
+        .saturating_add(u64::from(params.range_length));
+    if params.range_length > 0 {
+        if let Some(index) = images
+            .iter()
+            .position(|image| image.stored && image.complete_length.is_none_or(|len| len < end))
+        {
+            return Err(PluginError::internal(format!(
+                "downloadMedia reply {index} stored a range without the length of a body that \
+                 holds it"
+            )));
+        }
     }
     Ok(())
 }
@@ -7952,6 +8049,16 @@ pub use sockets_glue::{
     SocketHandlerClient, SocketWireMessage, SocketsClient,
 };
 
+#[path = "rpc_library.rs"]
+mod library_glue;
+pub use library_glue::{DiscoverClient, LibraryClient};
+
+#[path = "rpc_activity.rs"]
+mod activity_glue;
+pub use activity_glue::{
+    roundtrip_activity_message, ActivityClient, ActivityCodec, ActivityWireMessage, PatronsClient,
+};
+
 #[path = "rpc_webhooks.rs"]
 mod webhooks_glue;
 pub use webhooks_glue::{
@@ -8020,6 +8127,7 @@ mod tests {
                     dimensions: true,
                 },
                 wanted_titles: true,
+                open_titles: true,
             },
             ..PluginDescribe::default()
         };
@@ -11918,6 +12026,7 @@ mod tests {
                         role: crate::AiTextRole::Document,
                     }],
                 },
+                speech_to_text: Default::default(),
             },
         }
     }
@@ -11932,6 +12041,7 @@ mod tests {
                     revision: "rev-1".into(),
                     fallbacks: vec![0],
                 },
+                speech_to_text: Default::default(),
             },
             model: model.map(str::to_owned),
         }
@@ -11952,6 +12062,8 @@ mod tests {
                     dimensions: Some(2),
                     max_tokens: Some(16),
                     languages: vec!["en".into()],
+                    max_audio_ms: None,
+                    word_times: false,
                 }],
             })
         }
@@ -12219,6 +12331,7 @@ mod tests {
                             max_bytes: 1024,
                             conditions: Vec::new(),
                             media: crate::RemoteMedia::Image,
+                            ..MediaDownloadParams::default()
                         },
                         Box::new(DestClone(Arc::clone(&sink))),
                     )
@@ -12309,6 +12422,7 @@ mod tests {
             max_bytes: 1024,
             conditions: Vec::new(),
             media: crate::RemoteMedia::Image,
+            ..MediaDownloadParams::default()
         };
 
         let wrong = client(Arc::new(Wrong));
@@ -12362,12 +12476,44 @@ mod tests {
                 }],
                 ..params(1)
             },
+            MediaDownloadParams {
+                range_length: 1025,
+                ..params(1)
+            },
+            MediaDownloadParams {
+                range_start: u64::MAX,
+                range_length: 1,
+                ..params(1)
+            },
+            MediaDownloadParams {
+                range_length: 1,
+                conditions: vec![crate::DownloadCondition::default()],
+                ..params(1)
+            },
         ] {
             let err = wrong
                 .download_media(bad, sink())
                 .await
                 .expect_err("out-of-bounds request");
             assert_eq!(err.code, crate::PluginErrorCode::InvalidParams);
+        }
+
+        // A stored range says how long the body it came from is.
+        let ranged = MediaDownloadParams {
+            range_start: 90,
+            range_length: 10,
+            ..params(1)
+        };
+        let answer = |complete_length| DownloadResult {
+            url: ranged.urls[0].clone(),
+            stored: true,
+            complete_length,
+            ..DownloadResult::default()
+        };
+        assert!(check_download_reply(&ranged, &[answer(Some(100))]).is_ok());
+        for held in [None, Some(99)] {
+            let err = check_download_reply(&ranged, &[answer(held)]).expect_err("no such range");
+            assert!(err.message.contains("a body that holds it"), "{err:?}");
         }
 
         let bare = client(Arc::new(Bare));
@@ -13147,6 +13293,10 @@ mod tests {
                             notify: None,
                             origin: None,
                             ai: None,
+                            activity: None,
+                            patrons: None,
+                            library: None,
+                            discover: None,
                         },
                     )
                     .await

@@ -243,10 +243,10 @@ pub(crate) async fn get_edition_sample(
         .edition_audio_files(&edition.edition_id)
         .await
         .map_err(failed)?;
-    // A copy with a stream per language is sampled in the language a
-    // player opens it in: the one the listener's position is in, else the
-    // edition's own, else the default stream's.
-    let languages = CopyLanguages::of(&files, &destination_id, &keys);
+    // A copy in several languages is sampled in the language a player
+    // opens it in: the one the listener's position is in, else the
+    // edition's own, else the default one's.
+    let languages = CopyLanguages::of_plan(&files, &plan, &destination_id);
     let progress = if languages.languages().is_empty() {
         None
     } else {
@@ -265,6 +265,14 @@ pub(crate) async fn get_edition_sample(
         &[],
         edition.language.as_deref(),
     );
+    // That language's own files, where the copy was written once per
+    // language.
+    let (tracks, digest) = plan
+        .playing_in(&destination_id, language.as_deref())
+        .ok_or_else(no_sample)?;
+    let digest = digest.to_owned();
+    let keys: Vec<String> = tracks.iter().map(|track| track.key.clone()).collect();
+    let track_key = keys.first().cloned().ok_or_else(no_sample)?;
     let copy = SampledCopy {
         library: &library,
         edition: &edition,
@@ -272,7 +280,6 @@ pub(crate) async fn get_edition_sample(
         keys: &keys,
         languages: &languages,
     };
-    let digest = plan.digest(&destination_id).unwrap_or_default().to_owned();
     // What the cut depends on names it in the cache.
     let cache_key = |start_ms: u64, track: Option<u32>| {
         format!(
@@ -332,7 +339,7 @@ pub(crate) async fn get_edition_sample(
         .iter()
         .find(|file| file.destination == destination_id && file.storage_key == track_key);
     let decoded = file.and_then(|file| worker_stream(&file.streams));
-    let playing = if languages.languages().is_empty() {
+    let playing = if languages.languages().is_empty() || languages.written_per_language() {
         language.as_deref()
     } else {
         decoded.and_then(|stream| stream.language.as_deref())
@@ -633,7 +640,7 @@ pub(crate) async fn post_title_sample(
         formats: Vec::new(),
     };
     // Every sample is cut by the confined worker: without one, none plays.
-    if !bookclerk_media::pool().is_isolated() {
+    if !bookclerk_media::pool().has_worker() {
         return Ok(Json(none));
     }
     if let Some(id) = body.edition_id.as_deref().map(str::trim) {
@@ -749,7 +756,9 @@ pub async fn download(
             max_bytes: bookclerk_plugin_abi::MAX_AUDIO_BYTES,
             conditions: Vec::new(),
             media: bookclerk_plugin_abi::RemoteMedia::Audio,
+            ..bookclerk_plugin_abi::MediaDownloadParams::default()
         };
+        let ahead = Arc::clone(&fetcher);
         let (sender, mut events) = tokio::sync::mpsc::channel(DOWNLOAD_CHUNKS_AHEAD);
         let call =
             bookclerk_config::task::spawn(
@@ -788,7 +797,10 @@ pub async fn download(
             call.abort();
             continue;
         }
-        let (body, feed) = Downloading::new(content_length.unwrap_or(cap));
+        let (mut body, feed) = Downloading::new(content_length.unwrap_or(cap));
+        if let Some(size) = content_length {
+            body = body.fetching_ahead(size, fetch_ahead(ahead, url.clone(), size));
+        }
         bookclerk_config::task::spawn(async move {
             let mut whole = true;
             while let Some(event) = events.recv().await {
@@ -819,6 +831,49 @@ pub async fn download(
         return Ok((body, size));
     }
     Err(failure)
+}
+
+/// Fetches ranges of the sample at `url` through `fetcher`, the plugin that
+/// is downloading it: the end of an MP4, whose index the worker reads before
+/// any audio.
+///
+/// A range counts only when it is of a body of `size` bytes, the one being
+/// downloaded. Like the download, its bytes are untrusted and only the
+/// worker decodes them.
+fn fetch_ahead(
+    fetcher: Arc<dyn bookclerk_integrations::Integration>,
+    url: String,
+    size: u64,
+) -> FetchAhead {
+    Arc::new(move |span| {
+        let fetcher = Arc::clone(&fetcher);
+        let url = url.clone();
+        Box::pin(async move {
+            let length = u32::try_from(span.len).ok()?;
+            let params = bookclerk_plugin_abi::MediaDownloadParams {
+                urls: vec![url],
+                max_bytes: length,
+                media: bookclerk_plugin_abi::RemoteMedia::Audio,
+                range_start: span.offset,
+                range_length: length,
+                ..bookclerk_plugin_abi::MediaDownloadParams::default()
+            };
+            match fetcher.download_media(params).await {
+                Ok(answers) => {
+                    let answer = answers.into_iter().next()?;
+                    if let Some(error) = answer.error {
+                        tracing::debug!(error, "no range of a store's sample; waiting for it");
+                        return None;
+                    }
+                    answer.body.filter(|_| answer.complete_length == Some(size))
+                }
+                Err(err) => {
+                    tracing::debug!(error = %err, "no range of a store's sample; waiting for it");
+                    None
+                }
+            }
+        })
+    })
 }
 
 /// Chunks of a store sample's download held between the plugin and the

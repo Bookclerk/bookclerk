@@ -161,7 +161,8 @@ fn failed(
             | IntegrationError::Library(_)
             | IntegrationError::Config(_)
             | IntegrationError::Other(_)
-            | IntegrationError::Message(_) => None,
+            | IntegrationError::Message(_)
+            | IntegrationError::Unavailable(_) => None,
         },
     });
 }
@@ -735,6 +736,7 @@ mod tests {
                 max_bytes: 1,
                 conditions: Vec::new(),
                 media: bookclerk_plugin_abi::RemoteMedia::Image,
+                ..bookclerk_plugin_abi::MediaDownloadParams::default()
             })
             .await
             .unwrap_err();

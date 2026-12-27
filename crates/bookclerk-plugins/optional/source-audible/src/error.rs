@@ -54,6 +54,14 @@ pub enum AudibleError {
     #[error("the Audible sign-in has expired and is kept fresh elsewhere: {0}")]
     RefreshKeptElsewhere(String),
 
+    /// The download needs a Widevine device file and the account's owner has
+    /// not allowed the service that hands them out; nothing was sent.
+    #[error(
+        "this account has no Widevine device file, and its owner has not allowed getting one \
+         from an outside service"
+    )]
+    CdmServiceNotAllowed,
+
     /// Local filesystem I/O while reading or writing cache files.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

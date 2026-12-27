@@ -10,6 +10,7 @@ use bookclerk_library::{
     parse_stats_query, FacetValue, FacetValuesOf, LibraryError, LibraryStore, ShelfWork, StatsZone,
     WorkFacet, WorkScope,
 };
+use bookclerkd_core::plugin_names::{store_id_of, store_ids};
 use chrono::{NaiveDate, Utc};
 use serde::Serialize;
 
@@ -397,6 +398,7 @@ pub(crate) async fn library_stats(
     let rows = visible_works(&library, named.ids.iter().cloned(), scope)
         .await
         .map_err(failed)?;
+    let stores = store_ids(&*state.sources.read().await);
     Ok(Json(LibraryHoldings {
         books: works.len(),
         minutes: shelf.minutes,
@@ -410,7 +412,13 @@ pub(crate) async fn library_stats(
         lengths: shelf.lengths,
         top_authors: top(authors, TOP_NAMES),
         top_narrators: top(narrators, TOP_NAMES),
-        sources: top(sources, usize::MAX),
+        sources: top(sources, usize::MAX)
+            .into_iter()
+            .map(|held| HeldName {
+                name: store_id_of(&stores, &held.name),
+                works: held.works,
+            })
+            .collect(),
         longest: shelf.longest,
         newest: shelf.newest,
         open_series: open_series
