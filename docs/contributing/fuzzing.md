@@ -4930,14 +4930,18 @@ inside it:
    `scripts/fuzz_shard.py` narrows the build's own copy of `fuzz/Cargo.toml`
    to every third target by name. Corpora are kept per target, so the shards
    never write to the same one, and a target's corpus survives a change of
-   the number of shards. `cflite-pr.yml` still builds every target, because
-   its run picks targets by the lines a pull request changes.
+   the number of shards. `cflite-pr.yml` builds every target in one job,
+   because its run picks targets by the files a pull request changes.
 4. The `coverage` job makes one report out of every target, so it is not
    split. Its binaries need no debug info: `llvm-cov` reads the coverage map
    inside them. The base image's wrapper built them with it, incrementally,
    and then copied the whole build tree, which ran out of disk. `build.sh`
    runs the same `cargo build` without all three, and the build tree then
    takes about 11 GB.
+5. The linker compresses the debug info in the address-sanitized binaries
+   (`--compress-debug-sections=zlib`), which makes them about 40% smaller.
+   Crash reports keep their file and line numbers. It has to be zlib: the
+   runner image's symbolizer cannot read zstd.
 
 To add a shard, extend the `shard` lists, the `/3` and the numbered outputs
 in `cflite-batch.yml`; `scripts/tests/test_fuzz_crash_triage.py` fails when
@@ -4952,6 +4956,24 @@ The scheduled **workerd pin bump** job
 (`.github/workflows/workerd-pin-bump.yml`) also compiles
 `bookclerk-workerd` and `bookclerk-plugin-abi-wire`, so it installs `capnproto`
 before `cargo build` when a pin bump is eligible.
+
+### Coverage tools
+
+The `coverage` job's report tells `cflite-pr.yml` which targets run the files
+a pull request changes, so an empty report makes every pull request fuzz every
+target for a few seconds each. The runner image's `llvm-profdata` and
+`llvm-cov` can be older than the fuzzers' compiler, and then read none of the
+profiles: with a compiler on LLVM 23 and an image on LLVM 22, the job passed
+and uploaded an empty report. So:
+
+- The build image installs the toolchain's own `llvm-tools`, and `build.sh`
+  packages the two tools with a coverage build.
+- `fuzz-crash-triage.py run` puts them first on the path. It fails the job,
+  and uploads nothing, when no target has coverage. The job log says how
+  many targets have coverage; a target without it is fuzzed on every pull
+  request.
+- Only the coverage data is uploaded, because every pull request's run
+  downloads it. The HTML pages and the targets' own output are dropped.
 
 ### Run-fuzzers image
 

@@ -1280,6 +1280,92 @@ def tolerate_slow_prunes(runner_cls: Any, fuzz_result: Any, log: Callable[[str],
     runner_cls.run_fuzz_target = run_fuzz_target
 
 
+def covered_regions(summary: bytes) -> int:
+    """Counts the code regions a coverage summary says were run.
+
+    Args:
+        summary: The bytes of the report's ``summary.json``, as
+            ``llvm-cov export -summary-only`` writes it.
+
+    Returns:
+        The number of covered regions; 0 when the summary is empty or not in
+        that shape.
+    """
+    try:
+        covered = json.loads(summary)["data"][0]["totals"]["regions"]["covered"]
+    except (ValueError, LookupError, TypeError, RecursionError):
+        return 0
+    return covered if type(covered) is int and covered > 0 else 0
+
+
+def keep_coverage_data(report: Path) -> tuple[int, int]:
+    """Deletes everything in a coverage report except the coverage data.
+
+    A pull request's run downloads the whole report and reads only the
+    per-target summaries, which are about a hundredth of it. The rest is
+    HTML and the targets' own output, which stays out of a public artifact.
+
+    Args:
+        report: The directory the image uploads as the coverage report.
+
+    Returns:
+        How many targets have coverage, and how many the report lists.
+    """
+    summary = report / "report" / "linux" / "summary.json"
+    stats = report / "fuzzer_stats"
+    for path in sorted(report.rglob("*"), reverse=True):
+        if path == summary or (path.parent == stats and path.suffix == ".json"):
+            continue
+        if path.is_dir() and not path.is_symlink():
+            if not any(path.iterdir()):
+                path.rmdir()
+        else:
+            path.unlink()
+    targets = [covered_regions(path.read_bytes()) for path in stats.glob("*.json")]
+    return sum(1 for covered in targets if covered), len(targets)
+
+
+def require_coverage(module: Any, log: Callable[[str], None]) -> None:
+    """Makes a coverage run use the build's LLVM tools and fail when its report is empty.
+
+    The image runs its ``coverage`` script without looking at the result and
+    uploads whatever is there. Its own LLVM tools can be older than the
+    compiler and then read no profile at all, which left a green job and an
+    empty report. The wrapper puts the tools ``build.sh`` packaged first on
+    the script's path, stops before the upload when nothing was covered, and
+    leaves only the coverage data to upload.
+
+    Args:
+        module: The image's ``generate_coverage_report`` module.
+        log: Sink for the private log.
+
+    Raises:
+        RuntimeError: ``run_coverage_command`` is missing, so the image
+            changed and the wrapper would be silently skipped.
+    """
+    original = getattr(module, "run_coverage_command", None)
+    if not callable(original):
+        raise RuntimeError("generate_coverage_report.run_coverage_command not found; refusing to report")
+
+    def run_coverage_command(config: Any, workspace: Any) -> Any:
+        """Makes the report and checks that it covers something."""
+        tools = Path(workspace.out) / "llvm-tools" / "bin"
+        if not (tools / "llvm-profdata").is_file():
+            raise RuntimeError(f"the build packaged no LLVM tools in {tools}")
+        os.environ["PATH"] = f"{tools}{os.pathsep}{os.environ.get('PATH', '')}"
+        result = original(config, workspace)
+        # Pull requests read the per-target summaries, so those decide, not the
+        # merged one, which the image writes last.
+        measured, listed = keep_coverage_data(Path(workspace.coverage_report))
+        if measured == 0:
+            log(f"coverage output: {result!r}")
+            raise RuntimeError(f"the coverage report is empty: none of {listed} targets have coverage")
+        log(f"{measured} of {listed} targets have coverage")
+        return result
+
+    module.run_coverage_command = run_coverage_command
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     """Runs ClusterFuzzLite (mode from ``MODE``) with private output.
 
@@ -1305,6 +1391,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     sys.stderr.flush()
     os.dup2(log_fd, 1)
     os.dup2(log_fd, 2)
+    notes: list[str] = []
     try:
         import clusterfuzz_deployment  # type: ignore[import-not-found]
         import run_fuzzers_entrypoint  # type: ignore[import-not-found]
@@ -1334,6 +1421,16 @@ def cmd_run(args: argparse.Namespace) -> int:
                 fuzz_target.FuzzResult,
                 lambda line: print(line, flush=True),
             )
+        if os.environ.get("MODE") == "coverage":
+            import generate_coverage_report  # type: ignore[import-not-found]  # noqa: PLC0415
+
+            def report_coverage(line: str) -> None:
+                """Keeps one line for the job log, and all of them in the private one."""
+                print(line, flush=True)
+                if "targets have coverage" in line:
+                    notes.append(line)
+
+            require_coverage(generate_coverage_report, report_coverage)
         code = run_fuzzers_entrypoint.main()
     except Exception as err:  # noqa: BLE001 - reported below without details
         print(f"private run wrapper error: {err!r}", flush=True)
@@ -1350,6 +1447,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     _make_readable(private)
     _make_readable(artifacts)
     print(f"fuzzing finished with code {code}; {count} crash file(s) kept private")
+    for note in notes:
+        print(note)
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
         with open(output, "a", encoding="utf-8") as handle:

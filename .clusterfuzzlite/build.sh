@@ -40,9 +40,22 @@ if [ "$SANITIZER" = coverage ]; then
   export RUSTFLAGS="$RUSTFLAGS -C debug-assertions=no -C debuginfo=0"
   CARGO_INCREMENTAL=0 cargo build --bins
   built="$CARGO_TARGET_DIR/debug"
+  # The report must be made with this toolchain's own LLVM tools: the runner
+  # image's can be older, and then read none of the profiles
+  # (docs/contributing/fuzzing.md#coverage-tools).
+  sysroot=$(rustc --print sysroot)
+  host=$(rustc -vV | sed -n 's/^host: //p')
+  mkdir -p "$OUT/llvm-tools/bin" "$OUT/llvm-tools/lib"
+  cp "$sysroot/lib/rustlib/$host/bin/llvm-profdata" \
+    "$sysroot/lib/rustlib/$host/bin/llvm-cov" "$OUT/llvm-tools/bin/"
+  cp "$sysroot"/lib/libLLVM.so.* "$OUT/llvm-tools/lib/"
 else
   # Keep overflow checks and debug assertions on: -O alone turns them off, and
   # integer overflow in the parsers is a bug class the targets must report.
+  # Debug info is most of each binary, so the linker compresses it: with zlib,
+  # because the runner image's symbolizer cannot read zstd
+  # (docs/contributing/fuzzing.md#build-disk-use).
+  export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,--compress-debug-sections=zlib"
   cargo fuzz build -O --debug-assertions
   built="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release"
 fi

@@ -12,6 +12,7 @@ import re
 import sys
 import tempfile
 import threading
+import types
 import contextlib
 import io
 import os
@@ -545,6 +546,21 @@ class WorkflowTest(unittest.TestCase):
         self.assertNotIn("cargo fuzz build", coverage)
         self.assertIn('fuzz_shard.py --manifest Cargo.toml --shard "$CFL_EXTRA_FUZZ_SHARD"', build)
 
+    def test_debug_info_is_compressed(self) -> None:
+        """Only zlib: the runner image's symbolizer cannot read zstd."""
+        build = (ROOT / ".clusterfuzzlite" / "build.sh").read_text(encoding="utf-8")
+        fuzzing = build.split('if [ "$SANITIZER" = coverage ]; then', 1)[1].split("\nelse\n", 1)[1].split("\nfi\n", 1)[0]
+        self.assertIn("--compress-debug-sections=zlib", fuzzing)
+
+    def test_coverage_uses_the_compilers_llvm_tools(self) -> None:
+        """The runner image's tools can be too old to read the profiles."""
+        image = (ROOT / ".clusterfuzzlite" / "Dockerfile").read_text(encoding="utf-8")
+        self.assertRegex(image, r"--component \S*\bllvm-tools\b")
+        build = (ROOT / ".clusterfuzzlite" / "build.sh").read_text(encoding="utf-8")
+        for name in ("bin/llvm-profdata", "bin/llvm-cov", "lib/libLLVM.so.*"):
+            self.assertIn(name, build)
+        self.assertIn('"$OUT/llvm-tools/bin/"', build)
+
     def test_timeout_inputs_are_kept(self) -> None:
         """ClusterFuzzLite drops timeout inputs unless told to keep them."""
         action = (CFLITE_ACTIONS / "private-run" / "action.yml").read_text(encoding="utf-8")
@@ -973,8 +989,81 @@ class CrashFilesTest(unittest.TestCase):
             self.assertEqual(triage.crash_files(Path(tmp) / "missing"), [])
 
 
-if __name__ == "__main__":
-    unittest.main()
+class RequireCoverageTest(unittest.TestCase):
+    """An empty coverage report fails the job instead of being uploaded."""
+
+    @staticmethod
+    def _summary(covered: Any) -> bytes:
+        """Returns a summary with `covered` as its covered region total."""
+        return json.dumps({"data": [{"files": [], "totals": {"regions": {"count": 9, "covered": covered}}}]}).encode()
+
+    def _run(self, summary: bytes | None, *, tools: bool = True) -> tuple[Any, list[str], str]:
+        """Runs the wrapped command; returns its result, the log and the path it ran with."""
+        seen: list[str] = []
+        lines: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            out, report = Path(tmp, "out"), Path(tmp, "report")
+            if tools:
+                (out / "llvm-tools" / "bin").mkdir(parents=True)
+                (out / "llvm-tools" / "bin" / "llvm-profdata").touch()
+
+            def command(config: Any, workspace: Any) -> tuple[str, str, int]:
+                del config
+                seen.append(os.environ["PATH"])
+                if summary is not None:
+                    path = Path(workspace.coverage_report, "fuzzer_stats", "abi_decode.json")
+                    path.parent.mkdir(parents=True)
+                    path.write_bytes(summary)
+                return ("", "", 0)
+
+            module = types.SimpleNamespace(run_coverage_command=command)
+            triage.require_coverage(module, lines.append)
+            workspace = types.SimpleNamespace(out=str(out), coverage_report=str(report))
+            with mock.patch.dict(os.environ, {"PATH": "/usr/bin"}):
+                result = module.run_coverage_command(None, workspace)
+            self.assertEqual(seen, [f"{out}/llvm-tools/bin:/usr/bin"])
+        return result, lines, seen[0]
+
+    def test_a_report_with_coverage_passes(self) -> None:
+        result, lines, _ = self._run(self._summary(5))
+        self.assertEqual(result, ("", "", 0))
+        self.assertEqual(lines, ["1 of 1 targets have coverage"])
+
+    def test_only_the_coverage_data_is_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp)
+            files = {
+                "report/linux/summary.json": self._summary(5),
+                "report/linux/index.html": b"<html>",
+                "report/coverage/a/b.html": b"<html>",
+                "fuzzer_stats/abi_decode.json": self._summary(3),
+                "fuzzer_stats/plan_authz.json": b"",
+                "fuzzer_stats/plan_authz_error.log": b"private",
+                "fuzzer_stats/coverage_targets.txt": b"abi_decode",
+                "logs/abi_decode.log": b"private",
+                "dumps/abi_decode.json": b"{}",
+            }
+            for name, data in files.items():
+                (report / name).parent.mkdir(parents=True, exist_ok=True)
+                (report / name).write_bytes(data)
+            self.assertEqual(triage.keep_coverage_data(report), (1, 2))
+            left = {str(path.relative_to(report)) for path in report.rglob("*") if path.is_file()}
+            self.assertEqual(
+                left, {"report/linux/summary.json", "fuzzer_stats/abi_decode.json", "fuzzer_stats/plan_authz.json"}
+            )
+
+    def test_an_empty_report_fails(self) -> None:
+        for summary in (None, b"", b"{}", b"[]", b"\xff", b"[" * 100_000, self._summary(0), self._summary("5"), self._summary(True)):
+            with self.subTest(summary=summary and summary[:40]), self.assertRaisesRegex(RuntimeError, "empty"):
+                self._run(summary)
+
+    def test_missing_tools_fail(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "no LLVM tools"):
+            self._run(self._summary(5), tools=False)
+
+    def test_refuses_an_image_without_the_command(self) -> None:
+        with self.assertRaises(RuntimeError):
+            triage.require_coverage(types.SimpleNamespace(), print)
 
 
 class TolerateSlowPrunesTest(unittest.TestCase):
@@ -1033,3 +1122,7 @@ class TolerateSlowPrunesTest(unittest.TestCase):
     def test_refuses_an_image_without_the_method(self) -> None:
         with self.assertRaises(RuntimeError):
             triage.tolerate_slow_prunes(type("Runner", (), {}), tuple, print)
+
+
+if __name__ == "__main__":
+    unittest.main()
