@@ -1155,6 +1155,7 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 seen.append((await library.holdings.list(patron_id="7"))["method"])
                 seen.append((await library.fingerprints.list(limit=3))["method"])
                 seen.append(await library.fingerprints.get("ab", 4))
+                seen.append((await library.listings.list(cursor="c"))["method"])
                 seen.append((await discover.search("wolf", cursor="c"))["method"])
                 seen.append(await discover.shelves.list("7"))
                 seen.append((await discover.shelves.get("7", "new"))["method"])
@@ -1166,6 +1167,7 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
             "library.downloads:write",
             "library.holdings:read",
             "library.fingerprints:read",
+            "library.listings:read",
             "discover.search:read",
             "discover.shelves:read",
         ]
@@ -1183,6 +1185,7 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 "holdings",
                 "fingerprints",
                 {"bytes": b"\x01\x00", "size": 9},
+                "listings",
                 "stores",
                 ["shelves"],
                 "shelf",
@@ -1201,6 +1204,7 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 ("holdings", {"patronId": "7"}),
                 ("fingerprints", {"limit": 3}),
                 ("fingerprint", {"digest": "ab", "offset": 4}),
+                ("listings", {"cursor": "c"}),
                 ("stores", {"query": "wolf", "cursor": "c"}),
                 ("shelves", "7"),
                 ("shelf", {"patronId": "7", "shelfId": "new"}),

@@ -8230,6 +8230,167 @@
         }
       ]
     },
+    "EditionListing": {
+      "name": "EditionListing",
+      "file": "plugin.capnp",
+      "dataWords": 2,
+      "pointerCount": 12,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "workId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "editionId",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "identifiers",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "Identifier"
+            }
+          },
+          "offset": 2
+        },
+        {
+          "name": "sourcePackage",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 3
+        },
+        {
+          "name": "mediaKind",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "MediaKind"
+          },
+          "offset": 0
+        },
+        {
+          "name": "title",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 4
+        },
+        {
+          "name": "subtitle",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 5
+        },
+        {
+          "name": "authors",
+          "codeOrder": 7,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "text"
+            }
+          },
+          "offset": 6
+        },
+        {
+          "name": "narrators",
+          "codeOrder": 8,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "text"
+            }
+          },
+          "offset": 7
+        },
+        {
+          "name": "series",
+          "codeOrder": 9,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "SeriesEntry"
+            }
+          },
+          "offset": 8
+        },
+        {
+          "name": "publisher",
+          "codeOrder": 10,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 9
+        },
+        {
+          "name": "publishedAt",
+          "codeOrder": 11,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 10
+        },
+        {
+          "name": "lengthMinutes",
+          "codeOrder": 12,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 1
+        },
+        {
+          "name": "language",
+          "codeOrder": 13,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 11
+        },
+        {
+          "name": "abridgement",
+          "codeOrder": 14,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "Abridgement"
+          },
+          "offset": 1
+        }
+      ]
+    },
     "EmptyReply": {
       "name": "EmptyReply",
       "file": "plugin.capnp",
@@ -13066,6 +13227,46 @@
         }
       ]
     },
+    "Library.listings$Params": {
+      "name": "Library.listings$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "params",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ListingQuery"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "Library.listings$Results": {
+      "name": "Library.listings$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ListingPageReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "Library.names$Params": {
       "name": "Library.names$Params",
       "file": "plugin.capnp",
@@ -14028,6 +14229,96 @@
           "discriminantValue": null,
           "type": {
             "kind": "bool"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ListingPage": {
+      "name": "ListingPage",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "listings",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "EditionListing"
+            }
+          },
+          "offset": 0
+        },
+        {
+          "name": "cursor",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "ListingPageReply": {
+      "name": "ListingPageReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "ListingPage"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ListingQuery": {
+      "name": "ListingQuery",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "cursor",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "limit",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
           },
           "offset": 0
         }
@@ -29503,6 +29794,12 @@
           "ordinal": 7,
           "params": "Library.fingerprint$Params",
           "results": "Library.fingerprint$Results"
+        },
+        {
+          "name": "listings",
+          "ordinal": 8,
+          "params": "Library.listings$Params",
+          "results": "Library.listings$Results"
         }
       ]
     },

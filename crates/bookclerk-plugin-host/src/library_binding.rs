@@ -23,17 +23,19 @@ use bookclerk_library::{FoundBook, LibraryStore, WorkScope};
 use bookclerk_plugin_abi::library::{
     check_book_lookup, check_book_page, check_book_search, check_download_ask, check_download_page,
     check_download_query, check_fingerprint_bytes, check_fingerprint_page, check_fingerprint_query,
-    check_fingerprint_read, check_holding_page, check_holding_query, check_name_page,
-    check_name_query, check_shelf_patron, check_shelf_query, check_store_book_page,
-    check_store_search, CheckedPage, LibraryArea, DOWNLOAD_WRITE_SCOPE, HOLDING_IDENTITY_SCOPE,
+    check_fingerprint_read, check_holding_page, check_holding_query, check_listing_page,
+    check_listing_query, check_name_page, check_name_query, check_shelf_patron, check_shelf_query,
+    check_store_book_page, check_store_search, CheckedPage, LibraryArea, DOWNLOAD_WRITE_SCOPE,
+    HOLDING_IDENTITY_SCOPE,
 };
 use bookclerk_plugin_abi::{
     BookLookup, BookPage, BookSearch, Discover, DownloadAsk, DownloadAskOutcome, DownloadAsked,
     DownloadPage, DownloadQuery, FingerprintBytes, FingerprintPage, FingerprintQuery,
-    FingerprintRead, HoldingPage, HoldingQuery, Library, LibraryBook, NamePage, NameQuery,
-    PluginError, ShelfList, ShelfQuery, StoreBookPage, StoreSearch, DISCOVER_CALLS_PER_MINUTE,
-    LIBRARY_CALLS_PER_MINUTE, MAX_FINGERPRINT_READ_BYTES,
+    FingerprintRead, HoldingPage, HoldingQuery, Library, LibraryBook, ListingPage, ListingQuery,
+    NamePage, NameQuery, PluginError, ShelfList, ShelfQuery, StoreBookPage, StoreSearch,
+    DISCOVER_CALLS_PER_MINUTE, LIBRARY_CALLS_PER_MINUTE, MAX_FINGERPRINT_READ_BYTES,
 };
+use bookclerk_plugin_catalog::PluginKey;
 
 use crate::call_window::{CallWindow, MeteredBinding};
 
@@ -168,6 +170,12 @@ fn installed_services() -> Option<Arc<dyn LibraryServices>> {
         Ok(slot) => slot.clone(),
         Err(poisoned) => poisoned.into_inner().clone(),
     }
+}
+
+/// The published package a stored plugin key names; `None` for a plugin from
+/// a folder or a private registry.
+fn public_package(plugin_key: &str) -> Option<String> {
+    PluginKey::parse(plugin_key).ok()?.public_package()
 }
 
 /// What one session's `LIBRARY` and `DISCOVER` bindings work with.
@@ -427,6 +435,14 @@ impl Library for HostLibrary {
         })?;
         let answer = FingerprintBytes { bytes, size };
         check_fingerprint_bytes(&answer, params.offset)?;
+        Ok(answer)
+    }
+
+    async fn listings(&self, params: ListingQuery) -> Result<ListingPage> {
+        self.admit_library(&LibraryArea::Listings.read_scope())?;
+        let page = check_listing_query(&params)?;
+        let answer = self.store.plugin_listings(page, public_package).await?;
+        check_listing_page(&answer, page.limit)?;
         Ok(answer)
     }
 }

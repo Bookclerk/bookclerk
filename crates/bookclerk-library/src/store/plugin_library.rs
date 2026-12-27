@@ -58,7 +58,7 @@ fn work_kind(kind: WorkKind) -> bookclerk_plugin_abi::WorkKind {
 }
 
 /// A kind of medium in the plugin ABI's terms.
-fn media_kind(kind: MediaKind) -> bookclerk_plugin_abi::MediaKind {
+pub(super) fn media_kind(kind: MediaKind) -> bookclerk_plugin_abi::MediaKind {
     match kind {
         MediaKind::Audio => bookclerk_plugin_abi::MediaKind::Audio,
         MediaKind::Ebook => bookclerk_plugin_abi::MediaKind::Ebook,

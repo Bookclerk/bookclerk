@@ -407,6 +407,8 @@ export type BindingsToml = {
     holdings?: IdentityBindingRowToml;
     /** What the stored audio sounds like; `read` only. */
     fingerprints?: BindingRowToml;
+    /** What the stores say about the editions held; `read` only. */
+    listings?: BindingRowToml;
   };
   /** What patrons do with books, through `env.ACTIVITY`. */
   activity?: {
@@ -451,6 +453,7 @@ export const BINDING_PARTS: readonly BindingPart[] = [
   { area: "library.downloads", writable: true, identity: false },
   { area: "library.holdings", writable: false, identity: true },
   { area: "library.fingerprints", writable: false, identity: false },
+  { area: "library.listings", writable: false, identity: false },
   { area: "activity.wishlist", writable: true, identity: true },
   { area: "activity.follows", writable: true, identity: true },
   { area: "activity.progress", writable: true, identity: true },

@@ -2538,10 +2538,11 @@ interface Patrons {
 }
 
 # `LIBRARY` binding: looks up the books the library knows, how far their
-# downloads are, who has them and what their stored audio sounds like, and asks
-# for a download. Each part belongs to one consent scope (`library.books`,
-# `library.downloads`, `library.holdings`, `library.fingerprints`); a call whose
-# scope the operator did not approve answers `forbidden`.
+# downloads are, who has them, what their stored audio sounds like and what the
+# stores say about them, and asks for a download. Each part belongs to one
+# consent scope (`library.books`, `library.downloads`, `library.holdings`,
+# `library.fingerprints`, `library.listings`); a call whose scope the operator
+# did not approve answers `forbidden`.
 interface Library {
   # Find books by words, or walk all of them. Needs `library.books:read`.
   search @0 (
@@ -2580,6 +2581,11 @@ interface Library {
   fingerprint @7 (
       params :FingerprintRead  # Which one, and from where.
   ) -> (result :FingerprintBytesReply);
+  # What the stores say about the editions the library's store accounts hold,
+  # store by store. Needs `library.listings:read`.
+  listings @8 (
+      params :ListingQuery  # The page.
+  ) -> (result :ListingPageReply);
 }
 
 # `DISCOVER` binding: books in the stores the library is connected to, and
@@ -7816,6 +7822,73 @@ struct FingerprintBytesReply {
   union {
     # The bytes asked for.
     ok @0 :FingerprintBytes;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Library.listings`.
+struct ListingQuery {
+  # The page's cursor of the call before; absent starts over.
+  cursor @0 :Text $optional;
+  # Most listings to return, at most `maxActivityPage`; 0 means that many.
+  limit @1 :UInt32 $optional;
+}
+
+# What one store says about an edition of a book. It says neither who holds
+# the edition nor when they got it.
+struct EditionListing {
+  # The book; absent only while the edition moves between works.
+  workId @0 :Text $optional;
+  # The edition. An edition several stores sell has a listing of each, and one
+  # of each marketplace of a store.
+  editionId @1 :Text;
+  # The edition's identifiers this store gives. One the library may have from
+  # another store or a lookup is left out.
+  identifiers @2 :List(Identifier);
+  # The published package the store's plugin comes from:
+  # `bookclerk/<package>` for one Bookclerk ships, else `npm/<package>`,
+  # `cargo/<package>` or `pypi/<package>`. Absent for a plugin installed from
+  # a folder or from another registry, whose name says something about this
+  # library.
+  sourcePackage @3 :Text $optional;
+  # Audio, ebook or print.
+  mediaKind @4 :MediaKind;
+  # Title as the store lists it.
+  title @5 :Text;
+  # Subtitle as the store lists it.
+  subtitle @6 :Text $optional;
+  # Authors as the store credits them, in its order.
+  authors @7 :List(Text);
+  # Narrators as the store credits them, in its order.
+  narrators @8 :List(Text);
+  # The series the store lists it in.
+  series @9 :List(SeriesEntry);
+  # Publisher or imprint.
+  publisher @10 :Text $optional;
+  # When it was published, as the store writes it.
+  publishedAt @11 :Text $optional;
+  # Length in minutes.
+  lengthMinutes @12 :UInt64 $optional;
+  # Language code as the store gives it.
+  language @13 :Text $optional;
+  # Whether the store marks it abridged.
+  abridgement @14 :Abridgement;
+}
+
+# Success payload of `Library.listings`.
+struct ListingPage {
+  # The listings, in an order that says nothing about them.
+  listings @0 :List(EditionListing);
+  # Pass it to read the next page; absent on the last one.
+  cursor @1 :Text $optional;
+}
+
+# Result union of `Library.listings`.
+struct ListingPageReply {
+  union {
+    # One page.
+    ok @0 :ListingPage;
     # Typed failure; `code` is a `PluginErrorCode` wire string.
     err @1 :PluginError;
   }

@@ -2683,6 +2683,7 @@ BINDING_PARTS = {
     "library.downloads": (True, False),
     "library.holdings": (False, True),
     "library.fingerprints": (False, False),
+    "library.listings": (False, False),
     "activity.wishlist": (True, True),
     "activity.follows": (True, True),
     "activity.progress": (True, True),
