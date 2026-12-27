@@ -16,21 +16,25 @@ plugin. The design is in the
 
 | File                         | What it does                                                                                              |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `worker.ts`                  | The Worker: health check, `robots.txt`, sign-in, the batched lookup, autocomplete, records, vectors, facts, MCP, fingerprint intake, the fingerprint lookup and match, the hourly fold and the merge of its layers |
+| `worker.ts`                  | The Worker: health check, `robots.txt`, sign-in, the batched lookup, autocomplete, records, vectors, facts, MCP, the intake of fingerprints and edition claims, the fingerprint lookup and match, the hourly folds and the merge of the fingerprint layers |
 | `access.ts`                  | Signed access tokens and their tiers                                                                      |
 | `session.ts`                 | Sign-in: sans-IO parser, proof of work and signature check behind the tokens the `catalog` plugin gets             |
 | `contributor.ts` | Contributor keys: registration with a minute of work, and the signing headers every contribution carries |
 | `fingerprint-offer.ts` | Sans-IO parser for fingerprint offers: which prints a plugin holds, by edition identifier and file |
 | `prints.ts` | Sans-IO parsers for uploaded prints and clips to match, and the comparisons that say two prints, or a clip and a stretch of one, are one recording |
 | `intake.ts` | The intake database: registered keys, asks, witnesses, comparison verdicts and the vesting rule |
-| `migrations/` | The intake database's schema (D1), and the fold's bookkeeping |
+| `migrations/` | The intake database's schema (D1), and the folds' bookkeeping |
+| `edition-claim.ts` | Sans-IO parser for edition claims: what a library's stores say about an edition |
+| `claim-intake.ts` | Records edition claims in the intake database and answers each |
+| `claim-fold.ts` | The claim fold: publishes each fact two libraries state, under a lease of its own |
+| `claim-files.ts` | The contributed set: its shard files' names, its manifest, and lookups that read it beside the base index |
 | `fingerprint-files.ts` | The published fingerprint set: prints files, postings files and the manifest that names their layers |
 | `snappy.ts` | Snappy decoding for pages of the fingerprint files, with every length checked |
 | `fingerprint-fold.ts` | The fold: publishes newly vested prints from the intake as one layer, under a lease |
 | `fingerprint-merge.ts` | The merge: rewrites small layers of the fingerprint set as larger ones, a few shards a run |
 | `fingerprint-match.ts` | Reads of the fingerprint set: prints by digest prefix, and the print a clip of audio is from |
 | `plugin-contract.test.ts`    | The `catalog` plugin's client against this Worker, and the answers its unit tests replay                           |
-| `plugin-contribution.test.ts` | The `catalog` plugin contributing fingerprints to this Worker |
+| `plugin-contribution.test.ts` | The `catalog` plugin contributing fingerprints and store facts to this Worker |
 | `lookup-request.ts`          | Sans-IO parser for lookup request bodies                                                                  |
 | `storage.ts`                 | The manifest and index files in the private bucket, read in cached blocks                                 |
 | `bucket.ts` | The private Backblaze B2 bucket over B2's native API (Backblaze's SDK): sign-in, reads, range reads, writes, listings, deletes |

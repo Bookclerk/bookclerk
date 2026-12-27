@@ -485,8 +485,9 @@ book it is:
   hour at most and ends when the idle plugin goes to sleep. There is no
   account and nothing to set up.
 
-Most store identifiers of audiobooks are not in Open Library, so for now
-expect the catalog to know few books by ASIN and more by their print or
+Most store identifiers of audiobooks are not in Open Library. The catalog
+learns them as [libraries contribute](#what-the-plugin-contributes), so at
+first expect it to know few books by ASIN and more by their print or
 ebook ISBN. A book without an ISBN is searched by its title and author
 instead, and what is found only fills in missing details: it never decides
 that two books are the same. A book found by one of its identifiers also
@@ -515,15 +516,27 @@ shown with the article they come from.
 
 ### What the plugin contributes
 
-Unless you turn it off, the plugin also sends the catalog the
-[audio fingerprints](media.md#audio-fingerprints) of your audiobooks, so
-that libraries can recognise the same recording under different stores and
-numbers. A fingerprint recognises a recording and can't be played.
+Unless you turn it off, the plugin also sends the catalog two things:
 
-- It sends only books your library downloaded from a store, with the
-  edition's ISBN, ASIN or Open Library id, the length of each file and its
-  fingerprint. It never sends uploads, titles, files, names, accounts or
-  the name of the store.
+- **What your stores say about their editions.** Public sources know little
+  about audiobooks, and your stores know who reads them and how long they
+  are. For each book that one of your store accounts holds, the plugin sends
+  the store's title, authors, narrators, series, publisher, date, length,
+  language and whether it is abridged, with the store's own number or ISBN
+  and the name of the store's plugin. It sends nothing for a store plugin
+  you installed from a folder or a registry of your own. The catalog shows a
+  fact only after two libraries have sent the same.
+- **The [audio fingerprints](media.md#audio-fingerprints) of your
+  audiobooks**, so that libraries can recognise the same recording under
+  different stores and numbers. A fingerprint recognises a recording and
+  can't be played. It is sent only for books your library downloaded from a
+  store, with the edition's ISBN, ASIN or Open Library id and the length of
+  each file.
+
+You approve the two apart, and either works without the other.
+
+- It never sends uploads, files, names of people here, accounts, prices or
+  what anyone has listened to.
 - It signs what it sends with a key your library makes for this alone. The
   catalog can tell that two contributions came from the same library, not
   whose it is, and lookups never use that key.
