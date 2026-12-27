@@ -469,7 +469,5 @@ pub use token_hash::{
 };
 pub use wishlist_merge::{apply_merged_sources, pick_better_description};
 
-// What a library uses to answer for itself: its own signing key, and who
-// reports a scan's titles.
-pub use secrets::insert_secret_if_absent;
+// Who reports a scan's titles, which decides what the library believes.
 pub use store::ScanReporter;
