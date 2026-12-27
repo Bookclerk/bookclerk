@@ -441,17 +441,17 @@ fn fuzz_corpus_abi_roundtrip_is_identity() {
 
 /// `read_any_message` selectors of the structured book records, whose seeds
 /// live in `fuzz/corpus/{abi_decode,abi_roundtrip}/structured_*.bin`.
-const SCAN_PAGE_SELECTOR: u16 = 39;
+const SCAN_PAGE_SELECTOR: u16 = 42;
 /// See [`SCAN_PAGE_SELECTOR`].
-const CATALOG_HITS_SELECTOR: u16 = 54;
+const CATALOG_HITS_SELECTOR: u16 = 57;
 /// See [`SCAN_PAGE_SELECTOR`].
-const METADATA_RECORDS_SELECTOR: u16 = 121;
+const METADATA_RECORDS_SELECTOR: u16 = 124;
 /// See [`SCAN_PAGE_SELECTOR`].
-const METADATA_CHAPTERS_SELECTOR: u16 = 124;
+const METADATA_CHAPTERS_SELECTOR: u16 = 127;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_FETCH_PARAMS_SELECTOR: u16 = 140;
+const COVER_FETCH_PARAMS_SELECTOR: u16 = 143;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_IMAGES_SELECTOR: u16 = 143;
+const COVER_IMAGES_SELECTOR: u16 = 146;
 
 /// A scan page with every structured book record and paging field filled.
 fn structured_scan_page() -> bookclerk_plugin_abi::ScanPage {
@@ -900,11 +900,11 @@ fn structured_book_record_seeds_are_current() {
 
 /// `read_any_message` selectors of `ContentSource.refreshCredentials`, whose
 /// seeds live in `fuzz/corpus/{abi_decode,abi_roundtrip}/refresh_credentials_*.bin`.
-const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u16 = 260;
+const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u16 = 263;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_RESULT_SELECTOR: u16 = 261;
+const REFRESH_CREDENTIALS_RESULT_SELECTOR: u16 = 264;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_REPLY_SELECTOR: u16 = 262;
+const REFRESH_CREDENTIALS_REPLY_SELECTOR: u16 = 265;
 
 /// The committed `refreshCredentials` seeds (the host's params, a guest's
 /// result with refreshed credentials and an expiry, an empty result, and the
