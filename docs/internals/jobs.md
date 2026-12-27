@@ -378,7 +378,8 @@ and store identifiers). It is kept current two ways:
   refreshes the document of the edition's work, and a holding event the
   document of its listing's work. A refresh deletes the work's document
   and adds it back while the work is held, so a work nobody holds any
-  more leaves the index. A holding event whose listing is already gone
+  more leaves the index. The document of a work joined into another goes
+  when the survivor is refreshed. A holding event whose listing is already gone
   removes the marker below, since its work can no longer be found, so the
   node rebuilds. The consumer handles the delivery it was given together
   with up to 63 more of its own that are ready, refreshing each work they

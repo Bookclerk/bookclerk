@@ -580,6 +580,11 @@ export interface CatalogRecord {
   readonly media?: "print" | "ebook" | "audio";
   /** An edition's work, as a catalog id. */
   readonly work?: string;
+  /**
+   * The work a translated work was translated from, as a catalog id. The
+   * catalog keeps the two as separate works; they are one book.
+   */
+  readonly original?: string;
   /** Authors, as catalog ids. */
   readonly authors: readonly string[];
   /** Series and places. */
@@ -781,6 +786,8 @@ export function parseRecord(value: unknown): CatalogRecord | undefined {
   const subtitle = label(data.subtitle);
   const published = label(resolvedValue(resolved.published) ?? data.published);
   const work = id("W")(data.work);
+  const translated = letter === "W" ? id("W")(object(r.translationOf)?.id) : undefined;
+  const original = translated === r.id ? undefined : translated;
   const description = text(object(r.description)?.text, MAX_TEXT);
   const plot = letter === "P" ? undefined : article(r.plot);
   const bio = letter === "P" ? article(r.bio) : undefined;
@@ -793,6 +800,7 @@ export function parseRecord(value: unknown): CatalogRecord | undefined {
     ...(published === undefined ? {} : { published }),
     ...(media === "print" || media === "ebook" || media === "audio" ? { media } : {}),
     ...(work === undefined ? {} : { work }),
+    ...(original === undefined ? {} : { original }),
     authors: list(data.authors, id("P")),
     series:
       series.length > 0
