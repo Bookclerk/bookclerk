@@ -37,6 +37,15 @@ pub enum AttemptOutcome {
     NotChecked,
 }
 
+/// Why [`SignInGate::is_library_login`] could not tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginCheckRefused {
+    /// This person sent too many passwords; how long to wait.
+    TooMany(Duration),
+    /// A fault kept the password from being checked.
+    Failed,
+}
+
 /// Holds back repeated attempts to sign in; the daemon's sign-in throttle.
 #[async_trait]
 pub trait SignInGate: Send + Sync {
@@ -61,6 +70,30 @@ pub trait SignInGate: Send + Sync {
         request: &Parts,
         attempt: PortalAttempt<'_>,
     ) -> Result<Box<dyn CountedAttempt>, Duration>;
+
+    /// Whether a password typed into a store's sign-in form is one of the
+    /// library's own: a browser may have filled in the login it saved for
+    /// the library's address, which no plugin may get.
+    ///
+    /// Every call is counted for the person, so the answer cannot be used to
+    /// guess someone's password.
+    ///
+    /// # Arguments
+    ///
+    /// * `identity_id` - The portal identity whose store sign-in it is.
+    /// * `username` - The username sent with it, if any.
+    /// * `password` - The password; never logged or stored.
+    ///
+    /// # Errors
+    ///
+    /// [`LoginCheckRefused`] when it was not checked; the password must not
+    /// be handed on then.
+    async fn is_library_login(
+        &self,
+        identity_id: i64,
+        username: Option<&str>,
+        password: &str,
+    ) -> Result<bool, LoginCheckRefused>;
 }
 
 /// An attempt [`SignInGate::begin`] let through. Dropped unsettled, it stays

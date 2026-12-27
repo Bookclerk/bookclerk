@@ -622,9 +622,27 @@ async fn start_session(
         )
     };
 
-    let _submitting = state.submitting.lock().await;
+    let (_submitting, waited) = match state.submitting.try_lock() {
+        Ok(held) => (held, false),
+        Err(_) => (state.submitting.lock().await, true),
+    };
     if state.captured.load(Ordering::Acquire) {
         return Ok(finish_response(state.defaults.embedded));
+    }
+    // The second click of a double click: the browser shows this answer and
+    // drops the first one, so it goes where that one led.
+    if waited
+        && let Some(pending) = state
+            .session
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|session| session.pending.as_ref())
+    {
+        return Ok(redirect_response(&format!(
+            "{}{}",
+            state.proxy_prefix, pending.path_and_query
+        )));
     }
 
     // A second submit while a sign-in runs used to replace the whole
@@ -1681,6 +1699,19 @@ mod tests {
                 html,
             }),
         });
+        // A second click that waited for the first goes on to the page too.
+        let body = "marketplace=us&email=a%40example.com&password=pw";
+        let held = state.submitting.lock().await;
+        let release = async {
+            tokio::task::yield_now().await;
+            drop(held);
+        };
+        let (second, ()) = tokio::join!(start_session(Bytes::from(body), &state), release);
+        let second = second.unwrap();
+        assert_eq!(
+            second.headers()[hyper::header::LOCATION],
+            "/tok/ap/password?a=1"
+        );
         assert!(take_pending(&state, "/ap/password", None).await.is_none());
         let request = || {
             let (parts, ()) = Request::builder()

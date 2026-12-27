@@ -284,13 +284,21 @@ pub async fn run_scan(
         import_plus_titles: cfg.library.import_plus_titles,
         cancel: ctx.map(|c| c.cancel.clone()),
     };
-    let summary = match plugin_instance_id {
-        Some(instance) => {
-            let source = registry.require_routed(instance, Some(instance))?;
-            registry.scan_one(&library, source, options).await?
-        }
-        None => registry.scan_all(&library, options).await?,
+    let pinned = plugin_instance_id
+        .map(|instance| registry.require_routed(instance, Some(instance)))
+        .transpose()?;
+    let accounts = registry
+        .accounts_scanned(&library, pinned.as_ref(), &options)
+        .await;
+    let scanned = match pinned {
+        Some(source) => registry.scan_one(&library, source, options).await,
+        None => registry.scan_all(&library, options).await,
     };
+    // Also after a scan that failed part way: a later one counts only the
+    // books it adds itself.
+    crate::scan_notices::notify_books_arrived(state, &library, &registry, &accounts, scan_started)
+        .await;
+    let summary = scanned?;
     info!(
         account = account.unwrap_or("*"),
         accounts = summary.accounts,
@@ -308,7 +316,6 @@ pub async fn run_scan(
             "scan skipped ambiguous plugin keys"
         );
     }
-    crate::scan_notices::notify_books_arrived(state, &library, &registry, scan_started).await;
     if cfg.library.enrich_from_audible {
         let providers = state.integrations.read().await.clone();
         if let Err(err) = bookclerk_enrich::enrich_editions_from_audible(

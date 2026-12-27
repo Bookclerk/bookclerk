@@ -2606,10 +2606,10 @@ fn new_scanned_titles(count: usize) -> Vec<crate::ScannedTitle> {
     (0..count)
         .map(|n| {
             let mut book = crate::NewBook::minimal(
-                &format!("B0NEW{n:05}"),
+                format!("B0NEW{n:05}"),
                 "acct",
                 "us",
-                &format!("New Title {n}"),
+                format!("New Title {n}"),
             );
             book.authors = Some(format!("Author {n}"));
             book.narrators = Some(format!("Narrator {n}"));

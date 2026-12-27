@@ -233,6 +233,75 @@ pub struct ServedSignIn {
 /// Name the second button of a [`SignInForm`] sends, which no field may use.
 pub const SIGN_IN_OTHER_FIELD: &str = "other";
 
+/// What the name of a username field starts with on the page the host writes for a
+/// [`SignInForm`]. A plugin's
+/// own names hold no `.`, so a submitted form tells which values are
+/// credentials whatever the plugin called them.
+pub const SIGN_IN_USERNAME_PREFIX: &str = "username.";
+
+/// As [`SIGN_IN_USERNAME_PREFIX`], for a password field.
+pub const SIGN_IN_PASSWORD_PREFIX: &str = "password.";
+
+/// A form of the host's page as the browser sent it.
+pub struct SubmittedForm {
+    /// The fields under the plugin's names, without those left out.
+    pub fields: Vec<(String, String)>,
+    /// The first username sent.
+    pub username: Option<String>,
+    /// The passwords sent, without empty ones.
+    pub passwords: Vec<String>,
+}
+
+impl SubmittedForm {
+    /// Reads `body` when it is a form of the host's page.
+    ///
+    /// The second button sends the browser on without signing in here, so
+    /// with it the credentials a browser filled in are left out.
+    #[must_use]
+    pub fn read(body: &[u8]) -> Option<Self> {
+        let pairs: Vec<_> = form_urlencoded::parse(body).collect();
+        let is_credential = |name: &str| {
+            name.starts_with(SIGN_IN_USERNAME_PREFIX) || name.starts_with(SIGN_IN_PASSWORD_PREFIX)
+        };
+        if !pairs.iter().any(|(name, _)| is_credential(name)) {
+            return None;
+        }
+        let other = pairs.iter().any(|(name, _)| name == SIGN_IN_OTHER_FIELD);
+        let mut form = Self {
+            fields: Vec::with_capacity(pairs.len()),
+            username: None,
+            passwords: Vec::new(),
+        };
+        for (name, value) in pairs {
+            if other && is_credential(&name) {
+                continue;
+            }
+            let name = if let Some(name) = name.strip_prefix(SIGN_IN_USERNAME_PREFIX) {
+                form.username.get_or_insert_with(|| value.trim().to_owned());
+                name.to_owned()
+            } else if let Some(name) = name.strip_prefix(SIGN_IN_PASSWORD_PREFIX) {
+                if !value.is_empty() {
+                    form.passwords.push(value.to_string());
+                }
+                name.to_owned()
+            } else {
+                name.into_owned()
+            };
+            form.fields.push((name, value.into_owned()));
+        }
+        Some(form)
+    }
+
+    /// The body the plugin gets, with its own field names.
+    #[must_use]
+    pub fn into_body(self) -> Vec<u8> {
+        form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(self.fields)
+            .finish()
+            .into_bytes()
+    }
+}
+
 /// Checks a form the guest asks the host to show (`SignInResponse.form`).
 ///
 /// # Arguments
@@ -593,6 +662,21 @@ mod tests {
         let served = check_sign_in_response(answer(vec![form()]), PATH).expect("served");
         assert_eq!(served.form, Some(form()));
         check_sign_in_response(answer(vec![form(), form()]), PATH).expect_err("two");
+    }
+
+    #[test]
+    fn a_submitted_form_tells_its_credentials() {
+        assert!(SubmittedForm::read(b"email=a&password=b").is_none());
+        let form =
+            SubmittedForm::read(b"again=1&username.email=a%40b+&password.pw=p%26w&password.empty=")
+                .expect("a form");
+        assert_eq!(form.username.as_deref(), Some("a@b"));
+        assert_eq!(form.passwords, ["p&w"]);
+        assert_eq!(form.into_body(), b"again=1&email=a%40b+&pw=p%26w&empty=");
+        let other =
+            SubmittedForm::read(b"again=1&username.email=a&password.pw=b&other=1").expect("a form");
+        assert!(other.passwords.is_empty() && other.username.is_none());
+        assert_eq!(other.into_body(), b"again=1&other=1");
     }
 
     #[test]

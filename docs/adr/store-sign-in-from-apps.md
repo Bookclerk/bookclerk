@@ -82,7 +82,13 @@ We considered three ways for an app to sign in to a store:
    login into any password field on the library's address, so a plugin's
    page could hold a field the person never sees and collect it with one
    click. On the library's page every field but plain values is shown and
-   labelled. The store's own pages stay in the sandbox and follow when the
+   labelled. That alone doesn't stop a click on a form the browser already
+   filled, so the library compares each password with its own before the
+   plugin gets it: the operator token, the password of the person signing
+   in, and that of the user the form names. A match is refused and never
+   leaves the library. The second button sends no user name or password at
+   all, and a plugin's redirect can't make the browser send the form
+   again. The store's own pages stay in the sandbox and follow when the
    store asks for more than a password.
 
 ## Consequences
@@ -94,6 +100,14 @@ We considered three ways for an app to sign in to a store:
 - The library's form stands on the library's address, so a password manager
   offers the Bookclerk login there first. The form says not to use it, and
   the person picks the store's login by searching for it.
+- Someone who uses one password for Bookclerk and the store has to sign in
+  on the store's own page.
+- A login that another system checks (an integration's user name and
+  password) can't be compared, so for those only the form's warning
+  stands.
+- Passwords sent to stores are counted for each person, so the comparison
+  can't be used to guess one. Too many in a row have to wait, as at the
+  library's own sign-in.
 - A clerk connects a store without opening a port and without its person
   finding the library's address.
 - The person keeps their browser's address bar, saved passwords and

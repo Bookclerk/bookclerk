@@ -289,6 +289,7 @@ zeroize = { version = "1", features = ["derive"] }
 base64 = "0.23"
 reqwest = { version = "0.13", default-features = true, features = ["json", "form"] }
 url = "2"
+form_urlencoded = "1"
 webauthn-rs = { version = "0.6.2", features = ["conditional-ui", "danger-allow-state-serialisation"] }
 # The wire types of webauthn-rs (same release).
 webauthn-rs-proto = "0.6.2"

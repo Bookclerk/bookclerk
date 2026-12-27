@@ -1334,7 +1334,11 @@ impl ContentSource for SignInStub {
             ]
         };
         Ok(bookclerk_source::SignInHttpResponse {
-            status: 200,
+            status: if target.ends_with("/repeat") {
+                307
+            } else {
+                200
+            },
             headers,
             body: b"<form method=post>".to_vec(),
             finished: target.ends_with("/done"),
@@ -1561,10 +1565,45 @@ async fn browser_sign_in_pages_are_served_by_token() {
         "autocomplete=\"current-password\"",
         "<input type=\"hidden\" name=\"again\" value=\"1\">",
         "name=\"other\" value=\"1\" formnovalidate",
+        "name=\"username.email\"",
+        "name=\"password.password\"",
     ] {
         assert!(body.contains(shown), "{shown} is not in {body}");
     }
     seen.lock().unwrap().pop();
+
+    // What the form sends reaches the store under its own names. The second
+    // button leaves the credentials out, and a login of the library itself,
+    // or one that could not be checked, never gets there.
+    let send = |body: &'static str| {
+        let (app, target) = (app.clone(), format!("{page}/repeat"));
+        async move { sign_in_page_with(&app, "POST", &target, None, Body::from(body), true).await }
+    };
+    let (status, _, _) =
+        send("region=uk&username.email=a%40example.com&password.password=p%26w").await;
+    // A redirect that would send the form again becomes one that does not.
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let sent = seen.lock().unwrap().pop().unwrap();
+    assert_eq!(sent.body, b"region=uk&email=a%40example.com&password=p%26w");
+    send("region=uk&username.email=me&password.password=ours&other=1").await;
+    let sent = seen.lock().unwrap().pop().unwrap();
+    assert_eq!(sent.body, b"region=uk&other=1");
+    let before = seen.lock().unwrap().len();
+    for (body, refused) in [
+        (
+            "username.email=me&password.password=ours",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "username.email=me&password.password=often",
+            StatusCode::TOO_MANY_REQUESTS,
+        ),
+        ("password.password=fault", StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        let (status, _, _) = send(body).await;
+        assert_eq!(status, refused, "{body}");
+    }
+    assert_eq!(seen.lock().unwrap().len(), before);
 
     // A store answer that redirects out of the path is not served.
     let (status, headers, _) = sign_in_page(&app, "GET", &format!("{page}/away"), None).await;
@@ -1898,6 +1937,23 @@ impl crate::portal::SignInGate for OpenGate {
         _attempt: crate::portal::PortalAttempt<'_>,
     ) -> std::result::Result<Box<dyn crate::portal::CountedAttempt>, std::time::Duration> {
         Ok(Box::new(Self))
+    }
+
+    async fn is_library_login(
+        &self,
+        _identity_id: i64,
+        username: Option<&str>,
+        password: &str,
+    ) -> std::result::Result<bool, crate::portal::LoginCheckRefused> {
+        use crate::portal::LoginCheckRefused;
+        match password {
+            "ours" => Ok(username == Some("me")),
+            "often" => Err(LoginCheckRefused::TooMany(std::time::Duration::from_secs(
+                9,
+            ))),
+            "fault" => Err(LoginCheckRefused::Failed),
+            _ => Ok(false),
+        }
     }
 }
 

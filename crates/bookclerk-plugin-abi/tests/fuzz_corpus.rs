@@ -3491,7 +3491,8 @@ fn fuzz_corpus_sign_in_answer_holds_invariants() {
 /// ones that try to leave it, guest answers that pass and ones that set a
 /// cookie, repeat a field or redirect away, and browser header lines with
 /// credentials and forwarding fields. Byte 0 is `0` for a target, `1` for
-/// a URL, `2` for an answer's JSON and `3` for header lines. Refresh with
+/// a URL, `2` for an answer's JSON, `3` for header lines and `4` for a
+/// submitted form. Refresh with
 /// `UPDATE_FUZZ_SEEDS=1`.
 // Test code: failed I/O or encoding is the test failing.
 #[allow(clippy::expect_used)]
@@ -3560,6 +3561,18 @@ fn sign_in_answer_seeds_are_current() {
         tagged(2, &serde_json::to_vec(&response).expect("json"))
     };
     let seeds: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "submitted_form.bin",
+            tagged(4, b"marketplace=us&username.email=a%40example.com&password.password=p%26w+x"),
+        ),
+        (
+            "submitted_other.bin",
+            tagged(4, b"marketplace=us&username.email=a&password.password=b&other=1"),
+        ),
+        (
+            "submitted_plain.bin",
+            tagged(4, b"email=a&password=b&username=%zz"),
+        ),
         ("form_ok.bin", form_with(&format!("{PATH}/__start"), "email")),
         ("form_away.bin", form_with("/api/auth/login", "email")),
         ("form_markup_name.bin", form_with(PATH, "a\"><script>")),

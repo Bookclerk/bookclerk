@@ -4,7 +4,7 @@
 //!
 //! The input is one thing that crosses the browser sign-in the host serves
 //! on the library's own origin (`bookclerk-plugin-abi::sign_in`). Byte 0
-//! modulo 4 selects the form, and the rest is the value (lossy UTF-8 where
+//! modulo 5 selects the form, and the rest is the value (lossy UTF-8 where
 //! it is text):
 //!
 //! - 0: a browser request target, checked against the fixed sign-in path
@@ -12,7 +12,8 @@
 //! - 1: a URL a guest sends the browser to (the `loginStart` URL or a
 //!   `location` header);
 //! - 2: a guest's `SignInResponse` as JSON;
-//! - 3: browser request header lines (`name:value`, split at `\n`).
+//! - 3: browser request header lines (`name:value`, split at `\n`);
+//! - 4: a browser's request body, which may be a form the host wrote.
 //!
 //! The invariants:
 //!
@@ -34,12 +35,18 @@
 //!   and holds only bounded plain text;
 //! - forwarded request headers are an in-order subset of the browser's,
 //!   lowercase tokens with visible values, within the count and size caps,
-//!   and never a credential, the authority, forwarding or connection field.
+//!   and never a credential, the authority, forwarding or connection field;
+//! - a body is read as the host's form exactly when a restated URL-encoded
+//!   reading finds a field with a credential prefix. The guest's copy holds
+//!   the same fields in order under the guest's names, without the
+//!   credentials when the second button was used, and every password it
+//!   holds is one the host was told to check first.
 
 use std::collections::BTreeSet;
 
 use bookclerk_plugin_abi::sign_in::{
     check_sign_in_response, check_sign_in_target, forwarded_request_headers, sign_in_url_ok,
+    SubmittedForm,
 };
 use bookclerk_plugin_abi::{
     OriginHeader, SignInFieldKind, SignInForm, SignInResponse, MAX_SIGN_IN_HEADERS,
@@ -148,11 +155,12 @@ pub fn check(data: &[u8]) {
         return;
     }
     let body = &data[1..];
-    match data[0] % 4 {
+    match data[0] % 5 {
         0 => check_target(&String::from_utf8_lossy(body)),
         1 => check_url(&String::from_utf8_lossy(body)),
         2 => check_response(body),
-        _ => check_request_headers(body),
+        3 => check_request_headers(body),
+        _ => check_submitted(body),
     }
 }
 
@@ -325,4 +333,71 @@ fn check_request_headers(bytes: &[u8]) {
         let at = at.unwrap_or_else(|| panic!("{:?} was not sent, or out of order", h.name));
         from = at + 1;
     }
+}
+
+/// The fields of an URL-encoded body, restated: `&` between fields, the
+/// first `=` between name and value, `+` for a space and `%XX` for a byte.
+fn url_encoded(bytes: &[u8]) -> Vec<(String, String)> {
+    let decode = |part: &[u8]| {
+        let mut out = Vec::with_capacity(part.len());
+        let mut at = 0;
+        while at < part.len() {
+            let hex = |i: usize| part.get(i).and_then(|b| char::from(*b).to_digit(16));
+            match (part[at], hex(at + 1), hex(at + 2)) {
+                (b'+', _, _) => out.push(b' '),
+                (b'%', Some(high), Some(low)) => {
+                    out.push(u8::try_from(high * 16 + low).unwrap_or(b'?'));
+                    at += 2;
+                }
+                (other, _, _) => out.push(other),
+            }
+            at += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    bytes
+        .split(|b| *b == b'&')
+        .filter(|field| !field.is_empty())
+        .map(|field| match field.iter().position(|b| *b == b'=') {
+            Some(at) => (decode(&field[..at]), decode(&field[at + 1..])),
+            None => (decode(field), String::new()),
+        })
+        .collect()
+}
+
+/// Form 4: a browser's request body.
+fn check_submitted(body: &[u8]) {
+    let sent = url_encoded(body);
+    let username = |name: &str| name.strip_prefix("username.").map(str::to_owned);
+    let password = |name: &str| name.strip_prefix("password.").map(str::to_owned);
+    let credential = |name: &str| username(name).is_some() || password(name).is_some();
+    let Some(form) = SubmittedForm::read(body) else {
+        assert!(!sent.iter().any(|(name, _)| credential(name)));
+        return;
+    };
+    assert!(sent.iter().any(|(name, _)| credential(name)));
+    let other = sent.iter().any(|(name, _)| name == "other");
+    let kept: Vec<&(String, String)> = sent
+        .iter()
+        .filter(|(name, _)| !(other && credential(name)))
+        .collect();
+    let passwords: Vec<&String> = kept
+        .iter()
+        .filter(|(name, value)| password(name).is_some() && !value.is_empty())
+        .map(|(_, value)| value)
+        .collect();
+    assert_eq!(form.passwords.iter().collect::<Vec<_>>(), passwords);
+    let first = kept.iter().find(|(name, _)| username(name).is_some());
+    assert_eq!(
+        form.username.as_deref(),
+        first.map(|(_, value)| value.trim())
+    );
+    let expected: Vec<(String, String)> = kept
+        .into_iter()
+        .map(|(name, value)| {
+            let own = username(name).or_else(|| password(name));
+            (own.unwrap_or_else(|| name.clone()), value.clone())
+        })
+        .collect();
+    assert_eq!(url_encoded(&form.into_body()), expected);
 }

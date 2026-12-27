@@ -1712,13 +1712,15 @@ one `SignInForm`:
 | `note`, `error` | What the form asks for, and what went wrong, in the store's own words when it said so |
 | `fields` | 1 to 16 fields, each `{ name, label, kind, value, options }`. `kind` is `username`, `password`, `choice` (with 1 to 64 `options`) or `hidden` |
 | `submitLabel` | The label of the button that sends the form |
-| `otherLabel` | A second button for another way to sign in. It sends the form unchecked, with `other=1` |
+| `otherLabel` | A second button for another way to sign in. It sends the form unchecked, with `other=1` and without the `username` and `password` fields |
 
 Every text is plain text of at most 1,024 bytes, and the library escapes
 it. A `password` field may not carry a value, so ask again rather than
 hand a password back. A form that breaks a rule is refused with `502`. The
 library adds a line that asks for the store's account and not the
-Bookclerk password.
+Bookclerk password, and refuses a password that is one of its own before
+your `loginRequest` sees it. A `307` or `308` answer to the form is served
+as `303`.
 
 Calls run concurrently: `loginRequest` arrives while `loginComplete` is
 still waiting. The default in every SDK fails `loginRequest` with

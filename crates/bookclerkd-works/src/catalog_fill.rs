@@ -21,7 +21,8 @@ use std::time::Duration;
 
 use bookclerk_library::{
     DomainEventRecord, EnqueueJobSpec, JobKind, JobPayload, JobResourceClass, JobTrigger,
-    LibraryStore, StoreEntityKindKey, HOLDING_ADDED, WISHLIST_ADDED, WISHLIST_UPDATED,
+    LibraryStore, StoreEntityKey, StoreEntityKindKey, HOLDING_ADDED, WISHLIST_ADDED,
+    WISHLIST_UPDATED,
 };
 use bookclerk_source::{ContentSource, EntityKind};
 use chrono::Utc;
@@ -40,6 +41,10 @@ const TARGETS_PER_READ: u64 = 20;
 
 /// Most store ids one job lists; the next trigger continues.
 const TARGETS_PER_RUN: usize = 200;
+
+/// Most store ids one run tries without a listing before it ends, which
+/// also keeps [`FillTurn`] within a checkpoint's size.
+const PASSED_PER_RUN: usize = 50;
 
 /// Pause between two listings of one store, so a fill never bursts.
 const FILL_PAUSE: Duration = Duration::from_secs(1);
@@ -71,12 +76,15 @@ const FILL_TURN_VERSION: u32 = 1;
 
 /// What a `catalog_fill` job that gave its worker up had done: its
 /// checkpoint while it is parked.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
 struct FillTurn {
     /// Store ids listed so far, of [`TARGETS_PER_RUN`].
     listed: usize,
     /// Books pooled so far.
     books: usize,
+    /// Ids tried without a listing: they stay due, and are not tried twice
+    /// in one run.
+    passed: Vec<StoreEntityKey>,
 }
 
 impl FillTurn {
@@ -100,14 +108,13 @@ impl FillTurn {
     /// Returns a store or encoding error, or an error when the claim lost
     /// its fence.
     async fn give_way(
-        self,
+        &self,
         library: &LibraryStore,
         ctx: Option<&JobExecCtx>,
-        priority: i64,
     ) -> anyhow::Result<Option<String>> {
         let Some(ctx) = ctx else { return Ok(None) };
         if !library
-            .job_waits_above(JobResourceClass::Network, priority)
+            .job_waits_above(JobResourceClass::Network, &ctx.fence.job_id)
             .await?
         {
             return Ok(None);
@@ -178,11 +185,12 @@ pub(crate) async fn enqueue_catalog_fill(
     delay: Duration,
 ) -> anyhow::Result<AdmitJob> {
     let (max_pending, max_attempts) = queue_limits(state).await;
+    let priority = fill_priority(trigger);
     let run_after = (!delay.is_zero())
         .then(|| chrono::Duration::from_std(delay).ok())
         .flatten()
         .map(|d| Utc::now() + d);
-    admit(
+    let admitted = admit(
         state,
         EnqueueJobSpec {
             kind: JobKind::CatalogFill,
@@ -192,13 +200,23 @@ pub(crate) async fn enqueue_catalog_fill(
                 plugin_id: Some(plugin_key.to_string()),
                 ..JobPayload::default()
             },
-            priority: fill_priority(trigger),
+            priority,
             max_attempts,
             max_pending,
             run_after,
         },
     )
-    .await
+    .await?;
+    // A page someone opened does not wait behind the rest of the queue
+    // because a fill nobody waits for was queued first.
+    if let (JobTrigger::Api, AdmitJob::Duplicate(id)) = (trigger, &admitted) {
+        state
+            .library_snapshot()
+            .await
+            .raise_job_priority(id, priority)
+            .await?;
+    }
+    Ok(admitted)
 }
 
 /// Makes the store-id rows of `works` and queues a fill for each local
@@ -501,8 +519,6 @@ pub async fn run_catalog_fill(
     let scheme = source.plugin_key().to_string();
     want_noted(state, &library).await;
     let mut turn = FillTurn::of(ctx);
-    let mut tried: BTreeSet<(String, String, String, String)> = BTreeSet::new();
-    let priority = fill_priority(payload.trigger);
     'run: while turn.listed < TARGETS_PER_RUN {
         let day = Utc::now().format("%Y-%m-%d").to_string();
         let used = library.catalog_fill_calls_on(&scheme, &day).await?;
@@ -513,18 +529,9 @@ pub async fn run_catalog_fill(
         let due = library
             .due_store_entities(&scheme, &kinds, Utc::now() - FILL_STALE, TARGETS_PER_READ)
             .await?;
-        // An id that failed earlier in this run stays due; it is not tried
-        // twice in one run.
         let due: Vec<_> = due
             .into_iter()
-            .filter(|t| {
-                !tried.contains(&(
-                    t.key.kind.as_str().to_string(),
-                    t.key.scheme.clone(),
-                    t.key.marketplace.clone(),
-                    t.key.value.clone(),
-                ))
-            })
+            .filter(|t| !turn.passed.contains(&t.key))
             .collect();
         if due.is_empty() {
             break;
@@ -537,15 +544,10 @@ pub async fn run_catalog_fill(
             // (or the whole cap, when that is less).
             if !can_start_target(cap, cap.saturating_sub(remaining))
                 || turn.listed >= TARGETS_PER_RUN
+                || turn.passed.len() >= PASSED_PER_RUN
             {
                 break 'run;
             }
-            tried.insert((
-                target.key.kind.as_str().to_string(),
-                target.key.scheme.clone(),
-                target.key.marketplace.clone(),
-                target.key.value.clone(),
-            ));
             let report =
                 bookclerk_discover::fill_target(source.as_ref(), &library, &target, remaining)
                     .await;
@@ -591,7 +593,11 @@ pub async fn run_catalog_fill(
                     break 'run;
                 }
                 bookclerk_discover::FillEnd::OutOfCalls => break 'run,
-                bookclerk_discover::FillEnd::Unsupported => {}
+                bookclerk_discover::FillEnd::Unsupported => {
+                    // As for a failure below.
+                    library.defer_store_entity(&target.key, Utc::now()).await?;
+                    turn.passed.push(target.key.clone());
+                }
                 bookclerk_discover::FillEnd::Retired => {
                     library.forget_store_entity(&target.key).await?;
                 }
@@ -600,9 +606,10 @@ pub async fn run_catalog_fill(
                     // To the back of the queue, so ids that keep failing do
                     // not hold the front of every later read.
                     library.defer_store_entity(&target.key, Utc::now()).await?;
+                    turn.passed.push(target.key.clone());
                 }
             }
-            if let Some(parked) = turn.give_way(&library, ctx, priority).await? {
+            if let Some(parked) = turn.give_way(&library, ctx).await? {
                 return Ok(parked);
             }
             tokio::time::sleep(FILL_PAUSE).await;
@@ -822,6 +829,9 @@ mod tests {
         want_works,
     };
 
+    /// A series id [`SeriesStore`] fails to list.
+    const UNLISTED: &str = "UNLISTED";
+
     /// A storefront that lists one series of two books.
     struct SeriesStore;
 
@@ -889,8 +899,11 @@ mod tests {
 
         async fn list_entity(
             &self,
-            _query: &EntityQuery,
+            query: &EntityQuery,
         ) -> bookclerk_source::Result<Option<EntityPage>> {
+            if query.store_id == UNLISTED {
+                return Err(bookclerk_source::SourceError::api("the listing failed"));
+            }
             let book = |n: u32| CatalogHit {
                 product_id: format!("B00000000{n}"),
                 title: format!("Book {n}"),
@@ -1082,6 +1095,98 @@ mod tests {
             .await
             .unwrap();
         assert!(done.contains("listed 2 series"), "{done}");
+    }
+
+    /// A page someone opened raises the fill it folds into, which then
+    /// keeps its worker; an id the store fails to list goes to the back and is
+    /// tried once a run, also when the run was parked in between.
+    #[tokio::test]
+    async fn a_page_raises_a_waiting_fill_and_an_unlisted_id_is_tried_once() {
+        let files = tempfile::tempdir().unwrap();
+        let (state, library) = crate::node_api::tests::test_state(&files).await;
+        state
+            .sources
+            .write()
+            .await
+            .register(std::sync::Arc::new(SeriesStore));
+        let key = |value: &str| bookclerk_library::StoreEntityKey {
+            kind: bookclerk_library::StoreEntityKindKey::Series,
+            scheme: "audible".into(),
+            marketplace: "us".into(),
+            value: value.into(),
+        };
+        let now = chrono::Utc::now();
+        for (value, minutes) in [(UNLISTED, 2), ("SERIES1", 1)] {
+            let wanted = now - chrono::Duration::minutes(minutes);
+            library
+                .refresh_store_entities(&[key(value)], wanted, wanted)
+                .await
+                .unwrap();
+        }
+        let queue = |trigger| {
+            super::enqueue_catalog_fill(
+                &state,
+                "audible",
+                "inst-audible",
+                trigger,
+                std::time::Duration::ZERO,
+            )
+        };
+        let super::AdmitJob::Created(id) = queue(JobTrigger::Scheduler).await.unwrap() else {
+            panic!("no fill was queued");
+        };
+        let other = bookclerk_library::EnqueueJobSpec {
+            kind: JobKind::DiscoverFeed,
+            payload: JobPayload {
+                subject: Some("operator".into()),
+                ..JobPayload::default()
+            },
+            priority: 0,
+            max_attempts: 3,
+            max_pending: 100,
+            run_after: None,
+        };
+        library.enqueue_job(other).await.unwrap();
+        let network = super::JobResourceClass::Network;
+        assert!(library.job_waits_above(network, &id).await.unwrap());
+
+        // A parked run remembers the ids that failed.
+        let turn = super::FillTurn {
+            passed: vec![key(UNLISTED)],
+            ..super::FillTurn::default()
+        };
+        let json = serde_json::to_string(&turn).unwrap();
+        assert_eq!(
+            serde_json::from_str::<super::FillTurn>(&json).unwrap(),
+            turn
+        );
+
+        queue(JobTrigger::Api).await.unwrap();
+        assert!(!library.job_waits_above(network, &id).await.unwrap());
+        assert_eq!(library.get_job(&id).await.unwrap().unwrap().priority, 0);
+
+        let payload = library.get_job(&id).await.unwrap().unwrap().payload;
+        let done = run_catalog_fill(&state, &payload, None).await.unwrap();
+        assert!(done.contains("listed 1 series"), "{done}");
+        let due = library
+            .due_store_entities(
+                "audible",
+                &[super::StoreEntityKindKey::Series],
+                now - super::FILL_STALE,
+                10,
+            )
+            .await
+            .unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].key, key(UNLISTED));
+        let day = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        assert_eq!(
+            library
+                .catalog_fill_calls_on("audible", &day)
+                .await
+                .unwrap(),
+            2
+        );
     }
 
     /// Drops what the waiting jobs require of their node, which only the

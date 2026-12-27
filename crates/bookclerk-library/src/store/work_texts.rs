@@ -320,8 +320,9 @@ impl LibraryStore {
     /// read together, and the works whose texts fit their row share write
     /// batches sized from the database plugin's limits.
     ///
-    /// A work whose texts are or would be in pieces, and one another write
-    /// changed since it was read, is rewritten on its own.
+    /// A work whose texts are or would be in pieces, one another write
+    /// changed since it was read, and one whose shared batch failed are
+    /// rewritten on their own.
     ///
     /// # Arguments
     ///
@@ -332,9 +333,10 @@ impl LibraryStore {
     ///
     /// # Errors
     ///
-    /// As [`Self::update_work_texts`]; works written before the failure
-    /// stay written.
-    pub(crate) async fn update_many_work_texts<C, F>(
+    /// As [`Self::update_work_texts`], for the first work that failed on its
+    /// own; the others are still written.
+    #[doc(hidden)]
+    pub async fn update_many_work_texts<C, F>(
         &self,
         changes: &BTreeMap<String, C>,
         merge: F,
@@ -367,7 +369,11 @@ impl LibraryStore {
                 continue;
             }
             let (statements, swap_at) = publish_statements(&row, &texts, &placed, 0);
-            shared.push_group(statements, swap_at)?;
+            // Texts that fit one request but not a shared batch.
+            if shared.push_group(statements, swap_at).is_err() {
+                alone.push(row.id);
+                continue;
+            }
             writing.push(row.id);
         }
         let mut works = writing.into_iter();
@@ -375,22 +381,33 @@ impl LibraryStore {
             let operation_id = format!("work-texts-{}", uuid::Uuid::new_v4());
             let reply = self
                 .execute_host_batch(batch::request(&operation_id, statements))
-                .await?;
+                .await;
+            // A batch the database refused may hold one work it cannot
+            // take: the others still get their texts, one by one.
             alone.extend(
                 swaps
                     .into_iter()
                     .zip(&mut works)
-                    .filter(|(swap, _)| batch::rows_affected(&reply, *swap) == 0)
+                    .filter(|(swap, _)| match &reply {
+                        Ok(reply) => batch::rows_affected(reply, *swap) == 0,
+                        Err(_) => true,
+                    })
                     .map(|(_, work_id)| work_id),
             );
         }
+        let mut failed = None;
         for work_id in alone {
-            if let Some(change) = changes.get(&work_id) {
-                self.update_work_texts(&work_id, |row| merge(row, change))
-                    .await?;
+            let Some(change) = changes.get(&work_id) else {
+                continue;
+            };
+            if let Err(err) = self
+                .update_work_texts(&work_id, |row| merge(row, change))
+                .await
+            {
+                failed.get_or_insert(err);
             }
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     /// Writes `texts` over `row`, as stored when read, if it is unchanged.

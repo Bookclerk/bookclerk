@@ -264,6 +264,35 @@ impl SourceRegistry {
         self.scan_sources(library, vec![source], opts).await
     }
 
+    /// The accounts a scan with `opts` reads: of `source`, or of every
+    /// plugin as [`Self::scan_all`] visits them.
+    ///
+    /// Best effort: a store whose accounts cannot be listed is left out,
+    /// which is logged.
+    ///
+    /// # Returns
+    ///
+    /// `(plugin_key, account_id)` of each account.
+    pub async fn accounts_scanned(
+        &self,
+        library: &LibraryStore,
+        source: Option<&Arc<dyn ContentSource>>,
+        opts: &ScanOptions,
+    ) -> Vec<(String, String)> {
+        let sources = source.map_or_else(|| self.routed(), |source| vec![Arc::clone(source)]);
+        let mut accounts = Vec::new();
+        for source in sources {
+            let scope = crate::traits::source_scope(library, source.as_ref());
+            accounts.extend(
+                scanned_accounts(source.as_ref(), &scope, opts)
+                    .await
+                    .into_iter()
+                    .map(|account| (source.plugin_key().to_owned(), account.account_id)),
+            );
+        }
+        accounts
+    }
+
     /// Scans `sources` in order, merging their summaries.
     async fn scan_sources(
         &self,
@@ -327,7 +356,7 @@ async fn scanned_accounts(
     let accounts = match source.list_accounts(scope).await {
         Ok(accounts) => accounts,
         Err(err) => {
-            tracing::warn!(source = %source.id(), error = %err, "personal-state sync could not list accounts");
+            tracing::warn!(source = %source.id(), error = %err, "the accounts a scan reads could not be listed");
             return Vec::new();
         }
     };

@@ -564,3 +564,42 @@ async fn a_work_missing_a_piece_is_read_again_then_refused() {
     let err = store.get_work(&work_id).await.unwrap_err();
     assert!(matches!(err, LibraryError::Unavailable(_)), "{err:?}");
 }
+
+/// Texts that fit a request of their own but not a shared batch are written
+/// alone, and never cost the other works of the page theirs.
+#[tokio::test]
+async fn a_text_too_long_for_a_shared_batch_is_written_alone() {
+    let (store, first) = one_work(Profile::ALL[0]).await;
+    let record = store
+        .upsert_book(&NewBook::minimal("B00Y", "a1", "US", "Emma"))
+        .await
+        .unwrap();
+    let second = store
+        .work_of_holding(&record.holding_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut caps = store.db_capabilities().clone();
+    caps.max_request_bytes = 16 * 1024;
+    let store = store.with_db_capabilities(caps);
+    // From well within a shared batch to over what one request carries.
+    for bytes in (12_000..17_000).step_by(250) {
+        let changes = std::collections::BTreeMap::from([
+            (first.clone(), "a".repeat(bytes)),
+            (second.clone(), format!("Short {bytes}")),
+        ]);
+        store
+            .update_many_work_texts(&changes, |_, description| {
+                Some(WorkTexts {
+                    description: Some(description.clone()),
+                    ..WorkTexts::default()
+                })
+            })
+            .await
+            .unwrap();
+        for (id, description) in &changes {
+            let work = store.get_work(id).await.unwrap().unwrap();
+            assert_eq!(work.description.as_ref(), Some(description), "{bytes}");
+        }
+    }
+}

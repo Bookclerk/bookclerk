@@ -15,7 +15,8 @@ use tracing::warn;
 
 use crate::api::AppState;
 
-/// Notifies the patrons of every account that gained books since `since`.
+/// Notifies the patrons of each account of `accounts` that gained books
+/// since `since`. Accounts another node scans meanwhile are left to it.
 /// Best effort: a failure is logged and the scan's own result stands.
 ///
 /// # Arguments
@@ -23,14 +24,16 @@ use crate::api::AppState;
 /// * `state` - Daemon state, for the send jobs' queue limits.
 /// * `library` - Open library store.
 /// * `registry` - The storefronts, which name the store in the message.
+/// * `accounts` - `(plugin_key, account_id)` of the accounts the scan read.
 /// * `since` - When the scan started.
 pub(crate) async fn notify_books_arrived(
     state: &AppState,
     library: &LibraryStore,
     registry: &SourceRegistry,
+    accounts: &[(String, String)],
     since: DateTime<Utc>,
 ) {
-    if let Err(err) = notify(state, library, registry, since).await {
+    if let Err(err) = notify(state, library, registry, accounts, since).await {
         warn!(error = %err, "a scan's new books were not announced");
     }
 }
@@ -44,19 +47,26 @@ async fn notify(
     state: &AppState,
     library: &LibraryStore,
     registry: &SourceRegistry,
+    accounts: &[(String, String)],
     since: DateTime<Utc>,
 ) -> anyhow::Result<()> {
     let limits = crate::jobs::notify_queue_limits(state).await;
-    for (plugin_key, account_id, added) in library.accounts_gaining_holdings(since).await? {
+    for (plugin_key, account_id) in accounts {
+        let added = library
+            .count_account_holdings_since(plugin_key, account_id, since)
+            .await?;
+        if added == 0 {
+            continue;
+        }
         let total = library
-            .count_account_holdings(&plugin_key, &account_id)
+            .count_account_holdings(plugin_key, account_id)
             .await?;
         let store = registry
-            .get(&plugin_key)
+            .get(plugin_key)
             .map_or_else(|| plugin_key.clone(), |s| s.display_name().to_owned());
         let (title, text) = message(&store, added, total);
         for patron in library
-            .users_linked_to_account(&plugin_key, &account_id)
+            .users_linked_to_account(plugin_key, account_id)
             .await?
         {
             let notification = NewNotification {
@@ -146,7 +156,8 @@ mod tests {
                     .unwrap()
                     .items
                     .into_iter()
-                    .map(|entry| (entry.title, entry.text))
+                    .map(|entry| entry.notification.notification)
+                    .map(|told| (told.title, told.text))
                     .collect::<Vec<_>>()
             }
         };
@@ -160,13 +171,17 @@ mod tests {
             }
         };
 
+        let accounts = [("audible".to_owned(), "acct".to_owned())];
         let started = Utc::now();
-        notify_books_arrived(&state, &library, &registry, started).await;
+        notify_books_arrived(&state, &library, &registry, &accounts, started).await;
         assert!(titles(riley.0).await.is_empty());
 
         add("B00ONE").await;
         add("B00TWO").await;
-        notify_books_arrived(&state, &library, &registry, started).await;
+        // A scan of other accounts leaves them to the scan that reads them.
+        notify_books_arrived(&state, &library, &registry, &[], started).await;
+        assert!(titles(riley.0).await.is_empty());
+        notify_books_arrived(&state, &library, &registry, &accounts, started).await;
         let first = titles(riley.0).await;
         assert_eq!(first.len(), 1, "{first:?}");
         assert_eq!(first[0].0, "Your audible library is here");
@@ -174,7 +189,7 @@ mod tests {
 
         let again = Utc::now();
         add("B00THREE").await;
-        notify_books_arrived(&state, &library, &registry, again).await;
+        notify_books_arrived(&state, &library, &registry, &accounts, again).await;
         let later = titles(riley.0).await;
         assert_eq!(later.len(), 2, "{later:?}");
         assert!(later

@@ -172,34 +172,25 @@ impl LibraryStore {
             .map_err(LibraryError::Orm)
     }
 
-    /// The store accounts that came to hold titles at or after `since`.
-    ///
-    /// # Returns
-    ///
-    /// `(plugin_key, account_id, titles)` for each account with any.
+    /// How many titles one account came to hold at or after `since`.
     ///
     /// # Errors
     ///
-    /// Returns an error when a read fails.
-    pub async fn accounts_gaining_holdings(
+    /// Returns an error when the read fails.
+    pub async fn count_account_holdings_since(
         &self,
+        plugin_key: &str,
+        account_id: &str,
         since: chrono::DateTime<chrono::Utc>,
-    ) -> Result<Vec<(String, String, u64)>> {
+    ) -> Result<u64> {
         use sea_orm::PaginatorTrait as _;
-        let mut gained = Vec::new();
-        for account in self.list_accounts().await? {
-            let added = holdings::Entity::find()
-                .filter(holdings::Column::PluginKey.eq(&account.plugin_key))
-                .filter(holdings::Column::AccountId.eq(&account.account_id))
-                .filter(holdings::Column::CreatedAt.gte(since.to_rfc3339()))
-                .count(&self.db)
-                .await
-                .map_err(LibraryError::Orm)?;
-            if added > 0 {
-                gained.push((account.plugin_key, account.account_id, added));
-            }
-        }
-        Ok(gained)
+        holdings::Entity::find()
+            .filter(holdings::Column::PluginKey.eq(plugin_key))
+            .filter(holdings::Column::AccountId.eq(account_id))
+            .filter(holdings::Column::CreatedAt.gte(since.to_rfc3339()))
+            .count(&self.db)
+            .await
+            .map_err(LibraryError::Orm)
     }
 }
 

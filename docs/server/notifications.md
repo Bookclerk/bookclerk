@@ -46,7 +46,7 @@ types are:
 | Type | Audience | Sent when |
 | --- | --- | --- |
 | `test` | `operational` | An administrator sends a channel the test notification |
-| `library_books_arrived` | `patron` | A scan of a patron's own store account brought the library books it did not hold for that account; one notification per scan, with how many |
+| `library_books_arrived` | `patron` | A scan of a patron's own store account brought the library books it did not hold for that account; one notification per scan, with how many, also when the scan stopped part way |
 | `follow_new_title` | `patron` | Bookclerk first learns of a title in a series or by a person the patron follows, after the follow's last check, with notifications on (see [Follows](../internals/discovery.md#follows)) |
 
 ## Channels and routes (administrators)

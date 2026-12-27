@@ -34,8 +34,9 @@ use axum::extract::{OriginalUri, Path, Request, State};
 use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use bookclerk_plugin_abi::sign_in::{
-    check_sign_in_response, check_sign_in_target, forwarded_request_headers, SIGN_IN_OTHER_FIELD,
-    SIGN_IN_SECURITY_HEADERS,
+    check_sign_in_response, check_sign_in_target, forwarded_request_headers, SubmittedForm,
+    SIGN_IN_OTHER_FIELD, SIGN_IN_PASSWORD_PREFIX, SIGN_IN_SECURITY_HEADERS,
+    SIGN_IN_USERNAME_PREFIX,
 };
 use bookclerk_plugin_abi::{
     SignInField, SignInFieldKind, SignInForm, SignInResponse, MAX_SIGN_IN_REQUEST_BODY_BYTES,
@@ -43,6 +44,7 @@ use bookclerk_plugin_abi::{
 use bookclerk_source::{ContentSource, SignInHttpRequest, SignInRoute};
 use tracing::warn;
 
+use super::gate::LoginCheckRefused;
 use super::routes::PortalState;
 
 /// Where browser sign-ins are served on the library's origin; each one is
@@ -142,6 +144,8 @@ pub(crate) struct LiveSignIn {
     path: String,
     /// Where it was started.
     from: StartedFrom,
+    /// The portal identity signing in.
+    identity_id: i64,
 }
 
 /// One sign-in the library serves.
@@ -319,6 +323,7 @@ impl SignInRoutes {
             session_id: entry.session_id.clone(),
             path: entry.path.clone(),
             from: entry.from,
+            identity_id: entry.identity_id,
         })
     }
 }
@@ -459,12 +464,12 @@ fn form_field(field: &SignInField) -> String {
             return format!("<input type=\"hidden\" name=\"{name}\" value=\"{value}\">");
         }
         SignInFieldKind::Username => format!(
-            "<input id=\"{name}\" name=\"{name}\" value=\"{value}\" type=\"text\" \
+            "<input id=\"{name}\" name=\"{SIGN_IN_USERNAME_PREFIX}{name}\" value=\"{value}\" type=\"text\" \
              inputmode=\"email\" autocomplete=\"username\" autocapitalize=\"none\" \
              spellcheck=\"false\" required style=\"{FIELD_STYLE}\">"
         ),
         SignInFieldKind::Password => format!(
-            "<input id=\"{name}\" name=\"{name}\" type=\"password\" \
+            "<input id=\"{name}\" name=\"{SIGN_IN_PASSWORD_PREFIX}{name}\" type=\"password\" \
              autocomplete=\"current-password\" required style=\"{FIELD_STYLE}\">"
         ),
         SignInFieldKind::Choice => {
@@ -493,6 +498,54 @@ fn form_field(field: &SignInField) -> String {
         "<p><label for=\"{name}\" style=\"font-weight:600\">{}</label>{input}</p>",
         escape_html(&field.label)
     )
+}
+
+/// Keeps a login of the library itself from a plugin: a browser fills in the
+/// one it saved for this address when it knows none of the store's.
+///
+/// # Returns
+///
+/// The page to answer with when `form` may not be handed on.
+async fn refuse_library_login(
+    state: &PortalState,
+    identity_id: i64,
+    form: Option<&SubmittedForm>,
+) -> Option<Response> {
+    let form = form?;
+    for password in &form.passwords {
+        let checked = state
+            .sign_in_gate
+            .is_library_login(identity_id, form.username.as_deref(), password)
+            .await;
+        return Some(match checked {
+            Ok(false) => continue,
+            Ok(true) => page(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "That is your Bookclerk password",
+                "It was not sent to the store. Your browser may have filled it in. Go back \
+                 and enter your store account, or use the button below the form if both have \
+                 the same password.",
+            ),
+            Err(LoginCheckRefused::TooMany(wait)) => {
+                let mut response = page(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Too many tries",
+                    "Wait a few minutes, then go back and try again.",
+                );
+                response.headers_mut().insert(
+                    header::RETRY_AFTER,
+                    HeaderValue::from(wait.as_secs().max(1)),
+                );
+                response
+            }
+            Err(LoginCheckRefused::Failed) => page(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Bookclerk is busy",
+                "Go back and try again in a moment.",
+            ),
+        });
+    }
+    None
 }
 
 /// Inline style of a field [`form_page`] shows; 16px keeps phones from
@@ -573,6 +626,7 @@ pub(crate) async fn forward(
         session_id,
         path,
         from,
+        identity_id,
     }) = state.sign_ins.lookup(token)
     else {
         return page(
@@ -613,6 +667,12 @@ pub(crate) async fn forward(
             "Go back and try again.",
         );
     };
+    let submitted = SubmittedForm::read(&body);
+    if let Some(refusal) = refuse_library_login(state, identity_id, submitted.as_ref()).await {
+        return refusal;
+    }
+    let from_form = submitted.is_some();
+    let body = submitted.map_or_else(|| body.to_vec(), SubmittedForm::into_body);
     let headers = forwarded_request_headers(
         parts
             .headers
@@ -626,7 +686,7 @@ pub(crate) async fn forward(
             .into_iter()
             .map(|header| (header.name, header.value))
             .collect(),
-        body: body.to_vec(),
+        body,
     };
     let answer = match source.sign_in_request(&session_id, forwarded).await {
         Ok(answer) => answer,
@@ -671,7 +731,18 @@ pub(crate) async fn forward(
         return form_page(source.display_name(), &form);
     }
     let mut response = Response::new(Body::from(served.body));
-    *response.status_mut() = StatusCode::from_u16(served.status).unwrap_or(StatusCode::OK);
+    let mut status = StatusCode::from_u16(served.status).unwrap_or(StatusCode::OK);
+    // These two make the browser send the form again, password and all, to
+    // wherever the plugin points.
+    if from_form
+        && matches!(
+            status,
+            StatusCode::TEMPORARY_REDIRECT | StatusCode::PERMANENT_REDIRECT
+        )
+    {
+        status = StatusCode::SEE_OTHER;
+    }
+    *response.status_mut() = status;
     for kept in served.headers {
         if let (Ok(name), Ok(value)) = (
             HeaderName::from_bytes(kept.name.as_bytes()),

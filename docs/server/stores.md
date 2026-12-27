@@ -267,8 +267,11 @@ Amazon email and password.
 
 - Your password manager can fill the form. It knows the login by Amazon's
   address and this page is on your library's, so search the manager for
-  *Amazon* and choose to fill from there. Check that it didn't fill in your
-  Bookclerk login.
+  *Amazon* and choose to fill from there. If your browser fills in your
+  Bookclerk password instead, Bookclerk stops it there and says so; it
+  never reaches the plugin or Amazon.
+- If you use the same password for Bookclerk and Amazon, sign in on
+  Amazon's page instead.
 - When Amazon refuses the email or the password, the form comes back with
   Amazon's own message.
 - When Amazon asks for more, such as a one-time code, a puzzle or an

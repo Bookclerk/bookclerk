@@ -486,7 +486,7 @@ artifacts = ["bookclerk"]
 
 [targets.sign_in_answer]
 crate = "bookclerk-plugin-abi"
-boundary = "The browser sign-in the host serves on the library's own origin: browser request targets and headers it forwards to a storefront guest, and the guest's SignInResponse, the form it asks for and the URLs it sends the browser to"
+boundary = "The browser sign-in the host serves on the library's own origin: browser request targets and headers it forwards to a storefront guest, and the guest's SignInResponse, the form it asks for, the form as the browser submits it and the URLs it sends the browser to"
 input_from = "guest; anyone who can reach the library (requests)"
 side = "host"
 artifacts = ["bookclerk"]

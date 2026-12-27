@@ -77,7 +77,7 @@ const LISTED_ROLES: [&str; 2] = ["author", "narrator"];
 
 /// One store id of a series or person, or (for [`StoreEntityKindKey::Related`])
 /// of a held or wished listing.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct StoreEntityKey {
     /// Series, contributor or a listing's related list.
     pub kind: StoreEntityKindKey,
@@ -92,7 +92,7 @@ pub struct StoreEntityKey {
 /// What a `store_entities` row lists: an [`EntityKind`] (`listSeries`,
 /// `listContributor`) or a listing's related list (`expandCandidates` with a
 /// bare product id), in a form that orders, for [`StoreEntityKey`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub enum StoreEntityKindKey {
     /// A series.
     Series,
