@@ -257,6 +257,45 @@ describe("suggestBooks", () => {
     });
   });
 
+  it("keeps the printed titles that arrived when another work takes too long", async () => {
+    const bare = store(
+      "names",
+      [
+        { ...title("Tide Clock", 1), name: "" },
+        { ...title("Tidewater", 2), name: "" },
+      ],
+      10,
+    );
+    const quick = store(
+      "records",
+      [record(1, RECORD_KINDS.work, { title: "Tide Clock", authors: [], subjects: [] })],
+      11,
+    );
+    const stalled = store(
+      "records",
+      [record(2, RECORD_KINDS.work, { title: "Tidewater", authors: [], subjects: [] })],
+      12,
+    );
+    const slow: BookFiles = {
+      ...live(),
+      manifest: {
+        ...manifest,
+        names: { names: bare, sounds: [] },
+        records: [...quick, ...stalled],
+      },
+      readBlock: (path, i, size) =>
+        stalled.some((file) => file.path === path)
+          ? new Promise(() => {})
+          : readBlock(path, i, size),
+    };
+    const got = await suggestBooks("tide", 10, slow, 50);
+    assert.ok(got.ok);
+    assert.deepEqual(
+      got.value.map((b) => b.title),
+      ["Tide Clock", "tidewater"],
+    );
+  });
+
   it("reports a failed read", async () => {
     const broken: BookFiles = {
       ...live(),

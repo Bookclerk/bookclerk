@@ -113,11 +113,13 @@ export interface BookFiles {
  *
  * @param ids - Catalog ids.
  * @param files - The live files.
+ * @param onRecord - Told each record as it is read, before the others are.
  * @returns The records found, by the id's text form.
  */
 async function recordsById(
   ids: readonly CatalogId[],
   files: BookFiles,
+  onRecord?: (id: string, record: RecordAnswer) => void,
 ): Promise<Map<string, RecordAnswer>> {
   const wanted = new Map(ids.map((id) => [formatId(id), id]));
   const found = new Map<string, RecordAnswer>();
@@ -126,7 +128,9 @@ async function recordsById(
       const { manifest, readBlock, footers, layers } = files;
       const record = await readRecord(recordKey(bytes), manifest, readBlock, footers, layers);
       // The key does not say what kind of record it is; the id does.
-      if (record?.id === text) found.set(text, record);
+      if (record?.id !== text) return;
+      found.set(text, record);
+      onRecord?.(text, record);
     }),
   );
   return found;
@@ -263,7 +267,7 @@ function inTime<T>(work: Promise<T>, patience: number): Promise<T | undefined> {
  * @param ids - The works' ids.
  * @param files - The live files.
  * @param onTitle - Told each title as its record is read, before the
- *   authors are.
+ *   other records and the authors are.
  * @returns A line for each work with a titled record, in order.
  */
 async function withAuthors(
@@ -271,12 +275,14 @@ async function withAuthors(
   files: BookFiles,
   onTitle: (id: string, title: string) => void,
 ): Promise<BookLine[]> {
-  const records = await recordsById(ids, files);
+  const records = await recordsById(ids, files, (id, record) => {
+    const data = workData(record);
+    if (data !== undefined) onTitle(id, data.title);
+  });
   const works = ids.map(formatId).flatMap((id) => {
     const data = workData(records.get(id));
     return data === undefined ? [] : [{ id, data }];
   });
-  for (const { id, data } of works) onTitle(id, data.title);
   const names = await authorNames(
     works.map((w) => w.data),
     files,
