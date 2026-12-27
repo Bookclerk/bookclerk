@@ -8,7 +8,10 @@
 //! translation whose record names the original's work. The join moves the
 //! second work's expressions, with their editions, listings and holdings,
 //! under the work that holds the identifier, in one atomic batch, and
-//! deletes the emptied work. `entity_merges` keeps the retired id, so an
+//! deletes the emptied work. The rows both works have for one author are
+//! merged with it; an anthology with more of them than a batch holds has the
+//! first ones merged before, under the same conditions, so a pass that stops
+//! between leaves nothing lost and the next goes on. `entity_merges` keeps the retired id, so an
 //! address handed out before still opens the book.
 //!
 //! Two stores' copies of one book of a series, titled differently, are
@@ -50,6 +53,11 @@ use crate::store_support::batch;
 /// The condition every write of a join carries: its `entity_merges` row was
 /// written, so the join was allowed. Binds the join's id.
 const JOINED: &str = "EXISTS (SELECT 1 FROM entity_merges WHERE id = ?)";
+
+/// How many people or series one batch of a join merges. Each takes six
+/// statements beside the join's own, and every database runs at least
+/// [`bookclerk_plugin_abi::HOST_MIN_STATEMENTS`] in a batch.
+pub const PAIRS_PER_BATCH: usize = 6;
 
 /// The person-record kinds whose local row is a work.
 const WORK_KINDS: [PersonKind; 6] = [
@@ -291,6 +299,14 @@ impl LibraryStore {
                 published = self.edition_to_publish(&own).await?;
             }
         }
+        // Series come last, so what goes ahead is people.
+        let (ahead, pairs) = pairs.split_at(pairs.len().saturating_sub(PAIRS_PER_BATCH));
+        for part in ahead.chunks(PAIRS_PER_BATCH) {
+            let statements = pairs_ahead_statements(survivor, loser, evidence, part, &now_str());
+            let operation_id = format!("join-works-people-{}", Uuid::new_v4());
+            self.execute_host_batch(batch::request(&operation_id, statements))
+                .await?;
+        }
         let join_id = Uuid::new_v4().to_string();
         let statements = join_statements(&JoinWrite {
             survivor,
@@ -299,7 +315,7 @@ impl LibraryStore {
             evidence,
             join_id: &join_id,
             now: &now_str(),
-            pairs: &pairs,
+            pairs,
             published,
         });
         let operation_id = format!("join-works-{join_id}");
@@ -531,14 +547,13 @@ fn join_row(p: &JoinWrite<'_>) -> TypedDbStatement {
     )
 }
 
-/// The statements of one join; see [`LibraryStore::add_work_identifier`].
-pub fn join_statements(p: &JoinWrite<'_>) -> Vec<TypedDbStatement> {
-    let mut locked = [p.survivor, p.loser];
+/// Takes both works' row locks, in one order, so on an engine whose batch
+/// runs at READ COMMITTED (native Postgres) a concurrent split or join of
+/// either waits here and is seen by the conditions after it.
+fn work_locks(survivor: &str, loser: &str) -> Vec<TypedDbStatement> {
+    let mut locked = [survivor, loser];
     locked.sort_unstable();
-    // Takes both works' row locks first, in one order, so on an engine
-    // whose batch runs at READ COMMITTED (native Postgres) a concurrent
-    // split or join of either waits here and is seen by the conditions.
-    let mut out: Vec<TypedDbStatement> = locked
+    locked
         .into_iter()
         .map(|id| {
             batch::exec(
@@ -546,29 +561,59 @@ pub fn join_statements(p: &JoinWrite<'_>) -> Vec<TypedDbStatement> {
                 vec![batch::text(id)],
             )
         })
-        .collect();
+        .collect()
+}
+
+/// Merges the rows of one pair while `condition`, which binds `binds`,
+/// holds and both rows exist.
+fn pair_merge(
+    pair: &EntityPair,
+    now: &str,
+    condition: &str,
+    binds: &[&str],
+) -> Vec<TypedDbStatement> {
+    let merge_id = Uuid::new_v4().to_string();
+    let table = pair.table.table();
+    let (loser, survivor) = (pair.loser_id.as_str(), pair.survivor_id.as_str());
+    let mut values = vec![merge_id.as_str(), pair.table.kind(), loser, survivor, now];
+    values.extend(binds);
+    values.extend([loser, survivor]);
+    let mut out = vec![batch::exec(
+        &format!(
+            "INSERT INTO entity_merges (id, kind, loser_id, survivor_id, merged_at) \
+             SELECT ?, ?, ?, ?, ? WHERE {condition} \
+             AND (SELECT COUNT(*) FROM {table} WHERE id IN (?, ?)) = 2"
+        ),
+        values.into_iter().map(batch::text).collect(),
+    )];
+    out.extend(entity_merge_statements(pair.table, &merge_id));
+    out
+}
+
+/// Merges `pairs` ahead of the join of the two works, under the join's own
+/// conditions, for a join with more pairs than its batch holds.
+fn pairs_ahead_statements(
+    survivor: &str,
+    loser: &str,
+    evidence: JoinEvidence<'_>,
+    pairs: &[EntityPair],
+    now: &str,
+) -> Vec<TypedDbStatement> {
+    let condition = format!("{} {JOIN_CONDITION}", evidence.condition());
+    let binds = join_condition_binds(survivor, loser, evidence);
+    let mut out = work_locks(survivor, loser);
+    for pair in pairs {
+        out.extend(pair_merge(pair, now, &condition, &binds));
+    }
+    out
+}
+
+/// The statements of one join; see [`LibraryStore::add_work_identifier`].
+pub fn join_statements(p: &JoinWrite<'_>) -> Vec<TypedDbStatement> {
+    let mut out = work_locks(p.survivor, p.loser);
     out.push(join_row(p));
     for pair in p.pairs {
-        let merge_id = Uuid::new_v4().to_string();
-        let table = pair.table.table();
-        out.push(batch::exec(
-            &format!(
-                "INSERT INTO entity_merges (id, kind, loser_id, survivor_id, merged_at) \
-                 SELECT ?, ?, ?, ?, ? WHERE {JOINED} \
-                 AND (SELECT COUNT(*) FROM {table} WHERE id IN (?, ?)) = 2"
-            ),
-            vec![
-                batch::text(&merge_id),
-                batch::text(pair.table.kind()),
-                batch::text(&pair.loser_id),
-                batch::text(&pair.survivor_id),
-                batch::text(p.now),
-                batch::text(p.join_id),
-                batch::text(&pair.loser_id),
-                batch::text(&pair.survivor_id),
-            ],
-        ));
-        out.extend(entity_merge_statements(pair.table, &merge_id));
+        out.extend(pair_merge(pair, p.now, JOINED, &[p.join_id]));
     }
     let moved = |sql: String| {
         batch::exec(

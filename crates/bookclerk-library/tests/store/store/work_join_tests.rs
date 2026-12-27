@@ -22,6 +22,11 @@ const TRANSLATION_ID: &str = "W01J9Z3NDEKTSV4RRFFQ69G5FA2";
 
 /// A catalog listing of an audiobook by `author` in series `series`.
 fn listing(product: &str, title: &str, language: &str, author: &str) -> resolve::Listing {
+    listing_by(product, title, language, &[author.to_string()])
+}
+
+/// [`listing`] of a book by several authors.
+fn listing_by(product: &str, title: &str, language: &str, authors: &[String]) -> resolve::Listing {
     resolve::Listing::from_draft(&resolve::ListingDraft {
         plugin_key: "plugin:audible".into(),
         marketplace: Some("us".into()),
@@ -33,7 +38,10 @@ fn listing(product: &str, title: &str, language: &str, author: &str) -> resolve:
         abridgement: Some(resolve::Abridgement::Unabridged),
         title: title.into(),
         identifiers: vec![(resolve::IdentifierScheme::Asin, product.into(), None)],
-        credits: vec![(author.into(), resolve::CreditRole::Author, None)],
+        credits: authors
+            .iter()
+            .map(|author| (author.clone(), resolve::CreditRole::Author, None))
+            .collect(),
         series: vec![("Dune".into(), Some("1".into()))],
         ..resolve::ListingDraft::default()
     })
@@ -326,6 +334,43 @@ async fn a_translation_joins_its_original_under_every_profile() {
             original,
             "{name}"
         );
+    }
+}
+
+/// An anthology has more authors in two rows than one batch can merge; the
+/// join takes them in several and leaves one row for each.
+#[tokio::test]
+async fn an_anthology_with_many_split_authors_joins_under_every_profile() {
+    for profile in Profile::ALL {
+        let kit = sqlite::memory(profile).await;
+        let (store, name) = (kit.store(), profile.name());
+        let authors: Vec<String> = (0..20).map(|n| format!("Writer {n}")).collect();
+        let original = stored(store, &listing_by("B0JOIN0001", "Tales", "en", &authors)).await;
+        let translation = stored(
+            store,
+            &listing_by("B0JOIN0002", "Geschichten", "de", &authors),
+        )
+        .await;
+        let people = || async {
+            contributors::Entity::find()
+                .all(store.db())
+                .await
+                .unwrap()
+                .len()
+        };
+        assert_eq!(people().await, 40, "{name}: two rows for each author");
+        for work in [&original, &translation] {
+            store
+                .add_work_identifier(work, WORK, ORIGINAL_ID)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            store.current_work_id(&translation).await.unwrap(),
+            Some(original),
+            "{name}"
+        );
+        assert_eq!(people().await, 20, "{name}: one row for each author");
     }
 }
 
@@ -761,4 +806,26 @@ async fn kept_taste_titles_drop_the_joined_work_under_every_profile() {
             assert_eq!(titles, store.read_taste_titles().await.unwrap(), "{name}");
         }
     }
+}
+
+/// The largest join fits the batch every database takes.
+#[test]
+fn a_full_join_fits_one_batch() {
+    let pair = EntityPair {
+        table: crate::sql_plan::EntityTable::Contributor,
+        loser_id: "a".into(),
+        survivor_id: "b".into(),
+    };
+    let statements = join_statements(&JoinWrite {
+        survivor: "s",
+        loser: "l",
+        loser_updated_at: "then",
+        evidence: JoinEvidence::SeriesPlace { series_id: "x" },
+        join_id: "j",
+        now: "now",
+        pairs: &vec![pair; PAIRS_PER_BATCH],
+        published: Some(("e".into(), "test".into())),
+    });
+    let most = usize::try_from(bookclerk_plugin_abi::HOST_MIN_STATEMENTS).unwrap();
+    assert!(statements.len() <= most, "{} statements", statements.len());
 }
