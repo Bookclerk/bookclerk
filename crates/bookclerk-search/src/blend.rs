@@ -129,10 +129,10 @@ impl About {
 /// parts those that hold them equally well (every one of their texts holds
 /// the words too, so those say nothing); works found only by their text or
 /// their meaning follow when they stand out clearly
-/// ([`TEXT_FLOOR_BESIDE_NAMES`], [`MEANING_FLOOR_BESIDE_NAMES`]). When none
+/// (`TEXT_FLOOR_BESIDE_NAMES`, `MEANING_FLOOR_BESIDE_NAMES`). When none
 /// does, what the works are about leads and their names add a little; works
-/// that say little of the query are left out ([`NAMES_FLOOR`],
-/// [`TEXT_FLOOR`]) unless no meaning stands out, when the words are all
+/// that say little of the query are left out (`NAMES_FLOOR`,
+/// `TEXT_FLOOR`) unless no meaning stands out, when the words are all
 /// there is to go by. A work
 /// found only by its text or its meaning has to pass the query's conditions
 /// too. Ties are in work id order, so two pages of one search agree.
