@@ -618,6 +618,7 @@ pub async fn run(command: LibraryCommand, config: &Config) -> anyhow::Result<()>
                     destination_keys: bookclerk_acquire::DestinationKeys::default(),
                     record_as: None,
                     filling: None,
+                    slow_down: bookclerk_acquire::StoreSlowDown::default(),
                     edition: None,
                 };
                 let key = bookclerk_acquire::planned_storage_key(&store, &req).await;

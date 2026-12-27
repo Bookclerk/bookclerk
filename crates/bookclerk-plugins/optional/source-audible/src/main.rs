@@ -17,6 +17,7 @@ use bookclerk_plugin_sdk::{
     WritePersonalStateResult, FEATURE_SCALAR_LIMITS, PRODUCT_API_VERSION,
 };
 use bookclerk_plugin_source_audible::catalog;
+use bookclerk_plugin_source_audible::OwnDevice;
 use bookclerk_storefront::abi::{credentials_from_bytes, expand_seed_from_params};
 use bookclerk_storefront::{CatalogSearchOpts, PurchaseHintOpts};
 use serde_json::Value;
@@ -79,16 +80,24 @@ impl PluginWorker for AudibleRoot {
     async fn open(
         &self,
         _invocation: Invocation,
-        _bindings: Bindings,
+        bindings: Bindings,
     ) -> Result<Entrypoints, PluginError> {
+        let secrets = bindings.secrets.json_value().unwrap_or(Value::Null);
         Ok(Entrypoints {
-            storefront: Some(Box::new(AudibleContentSource)),
+            storefront: Some(Box::new(AudibleContentSource {
+                own_device: OwnDevice::from_secrets(&secrets),
+            })),
             ..Entrypoints::default()
         })
     }
 }
 
-struct AudibleContentSource;
+/// The storefront of one plugin instance.
+struct AudibleContentSource {
+    /// The operator's own Widevine device file, from the instance's sealed
+    /// settings.
+    own_device: Option<OwnDevice>,
+}
 
 fn internal(err: impl std::fmt::Display) -> PluginError {
     PluginError::internal(err.to_string())
@@ -169,6 +178,7 @@ impl ContentSourceRole for AudibleContentSource {
             &scratch,
             &source_config,
             &params.fetch,
+            self.own_device.as_ref(),
             params.refresh_kept_elsewhere,
         )
         .await

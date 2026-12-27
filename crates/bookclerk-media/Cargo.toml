@@ -23,6 +23,8 @@ bookclerk-archive.workspace = true
 bookclerk-sandbox.workspace = true
 bookclerk-mp4.workspace = true
 serde.workspace = true
+# A private folder per job, which is all its worker may write to.
+tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "process", "sync", "time", "rt"] }
 tracing.workspace = true
@@ -32,7 +34,6 @@ serde_json.workspace = true
 # The real worker loop, behind in-memory pipes. Tests only: a host never links
 # the codecs (docs/contributing/licensing.md).
 bookclerk-codecs.workspace = true
-tempfile.workspace = true
 # The faststart layout is written by the remuxer, so the tests that cover
 # editing one build it from the same synthetic file the remuxer's own tests use.
 bookclerk-mp4 = { workspace = true, features = ["fixtures"] }

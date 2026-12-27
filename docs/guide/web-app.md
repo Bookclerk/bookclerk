@@ -1,8 +1,8 @@
 # The web app
 
 You use Bookclerk in your web browser. On the computer that runs it, open
-<http://localhost:8787>; from other devices, use the address your operator
-gives you.
+[your library](http://localhost:8787) at `http://localhost:8787`; from other
+devices, use the address your operator gives you.
 
 ## Screens
 
@@ -202,6 +202,11 @@ the 200 newest that stopped.
 
 **Details** on any row has what a report about it needs. **Scan stores** and
 **Acquire** are here as well as in the Library.
+
+**Fill destinations** copies stored books to every place that lacks them,
+such as a bucket added after the books were downloaded. It asks first,
+downloads nothing, and shows what it copies under **Running**. See
+[A place you add later](where-books-go.md#a-place-you-add-later).
 
 ## Settings
 

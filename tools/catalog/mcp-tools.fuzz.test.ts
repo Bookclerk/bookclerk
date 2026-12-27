@@ -27,6 +27,10 @@ const FRAGMENTS = [
   "}",
   ":",
   "null",
+  "-0",
+  "4294967296",
+  '"hashes"',
+  '"identify_audio"',
   "7",
   "1e3",
   '"isbn"',
@@ -134,6 +138,24 @@ function oracle(name: string, args: Record<string, unknown>): Expected {
       },
     };
   }
+  if (name === "identify_audio") {
+    if (!onlyKeys(["hashes"])) return { kind: "error" };
+    const { hashes } = args;
+    if (!Array.isArray(hashes) || hashes.length < 60 || hashes.length > 600)
+      return { kind: "error" };
+    // A hash is a JSON number that is its own unsigned 32-bit value.
+    if (!hashes.every((h) => typeof h === "number" && h >>> 0 === h)) return { kind: "error" };
+    return {
+      kind: "call",
+      check: (got) => {
+        assert.ok("tool" in got && got.tool === "identify_audio");
+        assert.deepEqual(
+          [...got.clip],
+          (hashes as number[]).map((h) => h >>> 0),
+        );
+      },
+    };
+  }
   return { kind: "unknown" };
 }
 
@@ -181,6 +203,25 @@ describe("checkToolCall fuzz", () => {
   it("refuses non-string ids without converting them", () => {
     const got = checkToolCall("get_records", { ids: [{ toString: null }] });
     assert.deepEqual(got, { error: "Every id must be a string." });
+  });
+
+  it("bounds a clip's length and every hash", () => {
+    const clip = (hashes: unknown[]): string =>
+      JSON.stringify({ name: "identify_audio", arguments: { hashes } });
+    for (const [label, hashes] of [
+      ["shortest", new Array<number>(60).fill(0)],
+      ["longest", new Array<number>(600).fill(4294967295)],
+      ["too short", new Array<number>(59).fill(1)],
+      ["too long", new Array<number>(601).fill(1)],
+      ["negative", new Array<number>(60).fill(-1)],
+      ["past 32 bits", new Array<number>(60).fill(4294967296)],
+      ["fraction", new Array<number>(60).fill(1.5)],
+      ["text", new Array<string>(60).fill("1")],
+    ] as const)
+      check(clip([...hashes]), label);
+    assert.deepEqual(checkToolCall("identify_audio", { hashes: "x", more: 1 }), {
+      error: "Only hashes is accepted.",
+    });
   });
 
   it("survives seeded mutations", () => {

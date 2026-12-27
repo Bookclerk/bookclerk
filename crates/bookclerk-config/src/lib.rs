@@ -119,7 +119,7 @@ pub use oidc_broker::{
 };
 pub use operator_auth::{
     generate_operator_token, read_operator_token_env, validate_operator_token,
-    ResolveOperatorTokenEnv,
+    ResolveOperatorTokenEnv, MIN_OPERATOR_TOKEN_BYTES,
 };
 pub use output::{
     normalize_storage_prefix, BadBookAction, DestinationId, DestinationNaming, MissingFileAction,

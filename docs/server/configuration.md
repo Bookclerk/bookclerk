@@ -449,7 +449,8 @@ The daemon's operator API mirrors this:
 - Writes are compare-and-swap on the document revision, and are checked
   against the pinned schema. A stale write or an unknown key is rejected.
 - Secrets (`type = "secret"`) are sealed into `encrypted_secrets` and
-  never shown again.
+  never shown again. One is at most 16 KiB, and any other text setting at
+  most 1 KiB.
 - A `table` setting takes a JSON array of row objects, or one row typed
   with its cells in column order and separated by `|`. An empty cell takes
   the column's default, and `\|` is a literal bar. Settings → Plugins
@@ -507,8 +508,10 @@ idle_ttl_hours = 24              # cancel an upload with no new bytes for this l
 ```
 
 Each node checks its own limits when an upload starts and before each
-file's bytes are written. A request that would pass one is refused before
-anything is stored. The floor is capped at 90% and the idle time is at
+file's bytes are written, and an archive expands only as far as they allow.
+A request that would pass one is refused before
+anything is stored. A node that cannot read its free disk refuses uploads
+unless the floor is 0. The floor is capped at 90% and the idle time is at
 least an hour. Changes apply to the next request after a reload. Who may
 upload is the **Upload** member control, not this table; see
 [Uploads](uploads.md).
@@ -654,10 +657,6 @@ lock while a save is in flight, then show the saved revision.
 - `in_progress`, the acquire scratch folder, isn't part of the document.
   It names a path on one host, is needed before the database opens, and
   stays in `config.toml`.
-- A relative `widevine_cdm` path resolves under each host's
-  `BOOKCLERK_FILES_DIR`. When the first host seeds the document, a CDM
-  path inside its files directory is stored as relative, so other hosts
-  find it under their own.
 - Each destination's root, prefix, naming overrides and credentials are
   settings of its storage plugin (`local`, `s3`, ...).
 
