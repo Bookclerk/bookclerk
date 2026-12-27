@@ -348,6 +348,10 @@ async fn a_filled_destination_gets_its_records_without_a_download() {
         if cover {
             assert_eq!(fetches.load(Ordering::SeqCst), at + 2);
             assert!(source.asked().is_empty(), "the download brought them");
+            assert!(sidecar(&second, ".jpg").is_some(), "the cover came");
+            assert!(sidecar(&second, ".clips.json").is_some());
+            assert_eq!(sidecar(&second, ".metadata.json"), None);
+            assert_eq!(sidecar(&first, ".clips.json"), None, "it keeps none");
             continue;
         }
         assert_eq!(fetches.load(Ordering::SeqCst), at + 1, "no new download");
