@@ -169,6 +169,9 @@ Platform guests (`local`, `sqlite`, `embedder`, `media_download`,
 development trees under `plugins/<fs-id>`.
 `embedder` ships without its model: each node downloads the chosen one
 on first start (see [Model downloads](configuration.md#model-downloads)).
+The optional `transcriber` plugin gets its speech model the same way
+once it is installed, and needs its memory raised before the model fits
+(see [Speech model packs](../internals/speech-model-packs.md#memory)).
 Those are staged on one machine, not installed into the library. Their
 provenance is `platform_bundled`, `verified_staged` or
 `local_development`, while an installed version is `installed`.

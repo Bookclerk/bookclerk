@@ -391,6 +391,23 @@ pub trait ContentSource: Send + Sync {
         false
     }
 
+    /// Whether every title the store lists is free to download with no
+    /// sign-in, so a patron adds one straight from its catalog record (the
+    /// guest's declared `CatalogCapabilities.openTitles`).
+    ///
+    /// Default: `false`.
+    fn offers_open_titles(&self) -> bool {
+        false
+    }
+
+    /// Whether the library can get books from this store: patrons connect
+    /// an account to it, or its titles are open
+    /// ([`Self::offers_open_titles`]). A store that does neither only
+    /// publishes lists.
+    fn sells_titles(&self) -> bool {
+        self.portal_auth_mode().connects_accounts() || self.offers_open_titles()
+    }
+
     /// One page of the books the store lists for a series or contributor,
     /// by the store's own id (`listSeries` / `listContributor`).
     ///

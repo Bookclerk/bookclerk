@@ -279,6 +279,34 @@ fn granted_paths_resolve_inside_the_container() {
     }
 }
 
+/// A write grant on a folder covers renaming and deleting in it, which is how
+/// a file is stored whole or replaced, but not the folder itself.
+#[test]
+fn a_granted_folder_can_be_rearranged_but_not_removed() {
+    let _serial = begin_appcontainer_test();
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let books = root.path().join("Audiobooks");
+    std::fs::create_dir_all(&books).expect("books");
+    std::fs::write(books.join("host.txt"), b"host").expect("host file");
+
+    let spec = base_spec("test:windows-ac-rearrange", vec![], vec![books.clone()]);
+    let path = books.display().to_string();
+    let report = assert_probe_ok(&run_jailed_probe(&spec, &["--rearrange", &path]));
+
+    assert_eq!(report["is_app_container"], true);
+    let steps = report["rearranged"].as_object().expect("steps");
+    for (step, answer) in steps {
+        if step == "remove_root" {
+            assert_ne!(answer, "ok", "the granted folder itself must stay");
+        } else {
+            assert_eq!(answer, "ok", "{step}");
+        }
+    }
+    assert!(books.is_dir());
+    assert_eq!(std::fs::read_dir(&books).expect("list").count(), 0);
+}
+
 #[test]
 fn os_managed_write_grant_is_rejected_before_acl_mutation() {
     let _serial = begin_appcontainer_test();

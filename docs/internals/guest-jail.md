@@ -47,10 +47,11 @@ through `ContentSource` /
 an alias) —
 DRM (Adrm/CENC) is decrypted inside the Audible plugin before the host sees
 media. Guest `fetchTitle` returns its files by role (`part`, `whole`,
-`cover`, `catalogRecord`, `annotations`, `archive`) as streamed bodies
-with stable keys, never paths, and carries an optional `pdfUrl`. The host
-drains each body into a folder only it names, so a guest cannot point the
-host at a host file, and expands an `archive` (a store's ZIP of parts) only
+`cover`, `catalogRecord`, `annotations`, `companionPdf`, `archive`) as
+streamed bodies with stable keys, never paths and never an address. The
+host drains each body into a folder only it names, so a guest cannot point
+the host at a host file, requests nothing on a guest's behalf, so a guest
+cannot reach past its network grant through the host, and expands an `archive` (a store's ZIP of parts) only
 in the confined media worker. Catalog methods are on the
 Workers RPC wire for external guests. When an account is removed (Accounts
 page or `bookclerk library revoke-account`), the host first calls the guest's
@@ -467,7 +468,9 @@ System32 / WinSxS / Program Files / ProgramData\Microsoft, resolved via
 `GetWindowsDirectoryW` / `GetSystemDirectoryW` / Known Folders). Ambient OS
 runtime access (loading system DLLs / `cmd.exe`) comes from existing OS ACLs
 such as ALL APPLICATION PACKAGES. Explicit policy paths are temporarily ACLed
-for the Package SID. Cross-process DACL read/modify/write is serialized with the
+for the Package SID. A write grant on a folder includes deleting and renaming
+what is in it, as on Linux and macOS, but not removing the folder itself.
+Cross-process DACL read/modify/write is serialized with the
 named mutex `Local\bookclerk-dacl-tx` (plus an in-process lock; 120s fail-closed
 wait). Ancestor traverse ACEs (`FILE_TRAVERSE`, no inheritance) are written
 with `SetKernelObjectSecurity` so Windows does not propagate inheritable ACEs

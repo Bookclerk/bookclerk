@@ -35,10 +35,10 @@ use bookclerk_source::abi::{
     DEFAULT_EXTERNAL_SORT_KEY, DEFAULT_LIST_DEALS_LIMIT,
 };
 use bookclerk_source::{
-    CatalogHit, CatalogSearchOpts, ContentSource, ExpandSeed, FetchOptions, LoginOptions,
-    OAuthProgress, PortalAuthMode, PriceLookup, PricedAnswer, PurchaseHintOpts, ScanOptions,
-    ScanSummary, SignInHttpRequest, SignInHttpResponse, SourceAccount, SourceBrand, SourceFetch,
-    SourcePurchaseHint,
+    CatalogHit, CatalogSearchOpts, ContentSource, ExpandSeed, FetchOptions, FetchedPdf,
+    LoginOptions, OAuthProgress, PortalAuthMode, PriceLookup, PricedAnswer, PurchaseHintOpts,
+    ScanOptions, ScanSummary, SignInHttpRequest, SignInHttpResponse, SourceAccount, SourceBrand,
+    SourceFetch, SourcePurchaseHint,
 };
 use serde_json::Value;
 use tracing::Instrument;
@@ -444,6 +444,9 @@ pub struct ExternalSource {
     contributor_listing: bool,
     /// Declared `CatalogCapabilities.relatedListing` from `describe()`.
     related_listing: bool,
+    /// Declared `CatalogCapabilities.openTitles` from `describe()`, when
+    /// the rest of the declaration allows it ([`open_titles`]).
+    open_titles: bool,
     /// Declared `CatalogCapabilities.feeds` from `describe()`.
     feeds: bool,
     /// Declared `CatalogCapabilities.personalReads` / `personalWrites`.
@@ -476,6 +479,29 @@ pub struct ExternalSource {
     fetching: Arc<tokio::sync::Mutex<()>>,
     /// When each account's sign-in is next due a refresh.
     sign_ins: Arc<SignIns>,
+}
+
+/// Whether the store's titles are open: `catalog.openTitles`, honoured only
+/// for a store with no sign-in (`portalAuthMode = none`) that answers
+/// `catalogDetail` by product id, as the ABI asks. A declaration without
+/// those is logged and ignored, so a store with accounts never has titles
+/// taken without one.
+fn open_titles(
+    plugin: &str,
+    auth_mode: PortalAuthMode,
+    catalog: &bookclerk_plugin_sdk::CatalogCapabilities,
+) -> bool {
+    if !catalog.open_titles {
+        return false;
+    }
+    let honoured = auth_mode == PortalAuthMode::None && catalog.detail_by_product_id;
+    if !honoured {
+        tracing::warn!(
+            plugin,
+            "ignoring catalog.openTitles: it needs portalAuthMode `none` and detailByProductId"
+        );
+    }
+    honoured
 }
 
 /// Receives the credentials a guest refreshed while it used credentials an
@@ -1095,6 +1121,7 @@ impl ExternalSource {
         let series_listing = describe.catalog.series_listing;
         let contributor_listing = describe.catalog.contributor_listing;
         let related_listing = describe.catalog.related_listing;
+        let open_titles = open_titles(&plugin.manifest.id, auth_mode, &describe.catalog);
         let feeds = describe.catalog.feeds;
         let personal_state = bookclerk_source::PersonalStateSupport {
             reads: describe.catalog.personal_reads.clone(),
@@ -1132,6 +1159,7 @@ impl ExternalSource {
             series_listing,
             contributor_listing,
             related_listing,
+            open_titles,
             feeds,
             personal_state,
             acquire_pace,
@@ -1778,6 +1806,10 @@ impl ContentSource for ExternalSource {
 
     fn answers_related_listing(&self) -> bool {
         self.related_listing
+    }
+
+    fn offers_open_titles(&self) -> bool {
+        self.open_titles
     }
 
     async fn list_entity(
@@ -3566,10 +3598,10 @@ async fn drain_reply(
         .drain(&mut plain.files, resume)
         .instrument(download.span())
         .await;
-    let paths = match drained {
+    let (paths, failed_pdf) = match drained {
         Ok(drained) => {
             download.finish(drained.received, drained.format);
-            Ok(drained.paths)
+            Ok((drained.paths, drained.pdf_failure.map(fetched_pdf_of)))
         }
         Err(err) => {
             download.fail(&err);
@@ -3605,17 +3637,33 @@ async fn drain_reply(
                 parts_before: pending.parts_before,
             })
             .collect();
-    let mut fetch = SourceFetch::from_drained(plain, |file| path_of(&file.key))
+    let pdf_key = plain
+        .files
+        .iter()
+        .find(|file| file.role == bookclerk_plugin_abi::FetchedFileRole::CompanionPdf)
+        .filter(|_| failed_pdf.is_none())
+        .map(|file| file.key.clone());
+    if plain.pdf_url.is_some() {
+        // The host fetches nothing on a guest's word: it holds no network
+        // grant to hold the address against.
+        tracing::warn!(
+            "a plugin sent the retired `pdfUrl`; it is ignored, the PDF must be a `companionPdf` file"
+        );
+    }
+    let mut fetch = SourceFetch::from_drained(plain, |file| path_of(&file.key), failed_pdf)
         .map_err(|err| DrainError::Source(bookclerk_source::SourceError::api(err.to_string())))?;
     if !archives.is_empty() {
         // Archives are expanded only by the confined media worker; with no
         // worker, the fetch fails rather than parse the store's bytes here.
+        let had_pdf = pdf_key.is_some();
+        let pdf_key = std::sync::Mutex::new(pdf_key);
+        let pdf = &pdf_key;
         super::fetch_archive::expand_archives(
             &mut fetch,
             archives,
-            |bytes| async move {
+            |bytes, spent| async move {
                 drain
-                    .room_beside(bytes)
+                    .room_before_pdf(bytes, spent, pdf)
                     .await
                     .map_err(|err| err.to_string())
             },
@@ -3627,9 +3675,46 @@ async fn drain_reply(
             |path| async move { bookclerk_media::pool().is_without_audio(&path).await },
         )
         .await
-        .map_err(|err| DrainError::Source(bookclerk_source::SourceError::api(err)))?;
+        .map_err(|err| DrainError::Source(expansion_failure(err, fetch.companion_pdf.as_ref())))?;
+        let kept = pdf_key
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if had_pdf && kept.is_none() {
+            fetch.companion_pdf = Some(FetchedPdf::Failed(
+                "it was dropped to make room for the audio".into(),
+            ));
+        }
     }
     Ok(fetch)
+}
+
+/// What a fetch whose archive could not be expanded fails with: `reason`,
+/// unless the store refused the companion PDF `pdf` for asking too often.
+/// The fetch that would carry that to the acquire is gone, so the failure
+/// itself says to slow down.
+fn expansion_failure(reason: String, pdf: Option<&FetchedPdf>) -> bookclerk_source::SourceError {
+    match pdf {
+        Some(FetchedPdf::RateLimited(wait)) => {
+            tracing::warn!(
+                reason,
+                "an archive could not be expanded, and the store asked to slow down"
+            );
+            bookclerk_source::SourceError::RateLimited(*wait)
+        }
+        Some(FetchedPdf::File(_) | FetchedPdf::Failed(_)) | None => {
+            bookclerk_source::SourceError::api(reason)
+        }
+    }
+}
+
+/// What a companion PDF whose drain failed with `err` is to the acquire: a
+/// store's "slow down" keeps its wait, everything else its message.
+fn fetched_pdf_of(err: bookclerk_plugin_abi::PluginError) -> FetchedPdf {
+    if err.code == bookclerk_plugin_abi::PluginErrorCode::RateLimited {
+        FetchedPdf::RateLimited(err.retry_after())
+    } else {
+        FetchedPdf::Failed(err.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -3647,6 +3732,24 @@ mod tests {
     use std::sync::OnceLock;
     use tempfile::TempDir;
 
+    /// Only a store with no sign-in that looks a title up by product id may
+    /// give its titles away.
+    #[test]
+    fn open_titles_need_a_store_with_no_sign_in() {
+        let declared = |open_titles, detail_by_product_id| {
+            let catalog = bookclerk_plugin_sdk::CatalogCapabilities {
+                open_titles,
+                detail_by_product_id,
+                ..Default::default()
+            };
+            move |mode| super::open_titles("free", mode, &catalog)
+        };
+        assert!(declared(true, true)(PortalAuthMode::None));
+        assert!(!declared(true, true)(PortalAuthMode::Password));
+        assert!(!declared(true, false)(PortalAuthMode::None));
+        assert!(!declared(false, true)(PortalAuthMode::None));
+    }
+
     fn shared_test_master_key() {
         static SHARED: OnceLock<TempDir> = OnceLock::new();
         let dir = SHARED.get_or_init(|| {
@@ -3655,6 +3758,22 @@ mod tests {
             dir
         });
         configure_master_key(dir.path()).unwrap();
+    }
+
+    /// A store's "slow down" at the PDF outlives the fetch an unreadable
+    /// archive ends; any other PDF failure does not replace the reason.
+    #[test]
+    fn an_expansion_failure_keeps_the_pdfs_slow_down() {
+        use bookclerk_source::SourceError;
+        let wait = Some(std::time::Duration::from_secs(60));
+        let failure = |pdf: Option<FetchedPdf>| expansion_failure("bad zip".into(), pdf.as_ref());
+        assert!(matches!(
+            failure(Some(FetchedPdf::RateLimited(wait))),
+            SourceError::RateLimited(got) if got == wait
+        ));
+        for pdf in [None, Some(FetchedPdf::Failed("gone".into()))] {
+            assert!(failure(pdf).to_string().contains("bad zip"));
+        }
     }
 
     /// A scanned audiobook of account `a1`.
@@ -3758,6 +3877,15 @@ mod tests {
         key: &str,
         body: bookclerk_plugin_abi::FetchBody,
     ) -> std::result::Result<SourceFetch, DrainError> {
+        drained_with(key, body, |_| {}).await
+    }
+
+    /// As [`drained_part`], with `more` added to the reply.
+    async fn drained_with(
+        key: &str,
+        body: bookclerk_plugin_abi::FetchBody,
+        more: impl FnOnce(&mut bookclerk_plugin_abi::PlainFetch),
+    ) -> std::result::Result<SourceFetch, DrainError> {
         let cache = tempfile::tempdir().unwrap();
         let drain = FetchDrain::new(&bookclerk_source::FetchOptions {
             download: bookclerk_source::DownloadOptions::default(),
@@ -3768,7 +3896,7 @@ mod tests {
             resume_dir: None,
         });
         drain.prepare().unwrap();
-        let plain = bookclerk_plugin_abi::PlainFetch {
+        let mut plain = bookclerk_plugin_abi::PlainFetch {
             media_kind: bookclerk_plugin_abi::MediaKind::Audio,
             files: vec![bookclerk_plugin_abi::FetchedStream {
                 key: key.into(),
@@ -3778,6 +3906,7 @@ mod tests {
             }],
             ..Default::default()
         };
+        more(&mut plain);
         let media = bookclerk_plugin_abi::MediaSupport {
             work_kinds: vec![bookclerk_plugin_abi::WorkKind::Book],
             lists: vec![bookclerk_plugin_abi::MediaKind::Audio],
@@ -3795,6 +3924,63 @@ mod tests {
         assert!(matches!(
             drained_part("../part", body()).await,
             Err(DrainError::Source(_))
+        ));
+    }
+
+    /// A plugin that names an address does not get the host to fetch it:
+    /// the host's network reaches what the plugin's grant may not.
+    #[tokio::test]
+    async fn an_address_a_plugin_names_is_never_requested() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let body = bookclerk_plugin_abi::FetchBody::bytes(b"ID3 audio".to_vec());
+        let Ok(fetch) = drained_with("part-0001", body, |plain| {
+            plain.pdf_url = Some(format!("http://{address}/admin"));
+        })
+        .await
+        else {
+            panic!("the audio is whole");
+        };
+        assert_eq!(fetch.companion_pdf, None);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    /// A PDF the plugin could not get leaves the audio and says why; a
+    /// store's "slow down" keeps its wait.
+    #[tokio::test]
+    async fn a_failed_companion_pdf_is_told_apart() {
+        use bookclerk_plugin_abi::PluginError;
+
+        let wait = std::time::Duration::from_secs(9);
+        let fetched = |err: PluginError| async move {
+            let body = bookclerk_plugin_abi::FetchBody::bytes(b"ID3 audio".to_vec());
+            let done = drained_with("part-0001", body, |plain| {
+                plain.files.push(bookclerk_plugin_abi::FetchedStream {
+                    key: "companion-pdf".into(),
+                    role: bookclerk_plugin_abi::FetchedFileRole::CompanionPdf,
+                    body: bookclerk_plugin_abi::FetchBody::reader(Box::pin(GuestFailure(Some(
+                        err,
+                    )))),
+                    ..Default::default()
+                });
+            })
+            .await;
+            match done {
+                Ok(fetch) => fetch.companion_pdf,
+                Err(_) => panic!("the audio is whole"),
+            }
+        };
+        assert_eq!(
+            fetched(PluginError::rate_limited("slow down", Some(wait))).await,
+            Some(FetchedPdf::RateLimited(Some(wait)))
+        );
+        assert!(matches!(
+            fetched(PluginError::unavailable("HTTP 403")).await,
+            Some(FetchedPdf::Failed(why)) if why.contains("HTTP 403")
         ));
     }
 

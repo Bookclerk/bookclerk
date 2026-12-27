@@ -513,12 +513,14 @@ const SOURCES = [
     id: "echo",
     name: "Echo Books",
     auth: "password",
+    open_titles: false,
     brand: { bg: "#2f5d50", fg: "#ffffff", accent: "#7fc8a9", logo: "" },
   },
   {
     id: "libro",
     name: "Libro.fm",
     auth: "password",
+    open_titles: false,
     brand: { bg: "#1f3a5f", fg: "#ffffff", accent: "#8fb3e0", logo: "" },
   },
 ];
@@ -2496,6 +2498,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         recovery_copy: "saved",
         recorded_at: ago(90 * DAY),
         needs_recovery_copy: false,
+        recovery_copy_needs: "nothing",
       },
     }),
     "GET /api/users": () => ({ json: { users: USERS } }),
@@ -3561,6 +3564,12 @@ export function answer(
         json: { plugin_instance_id: id, provisioning: id === "s3-default" ? S3_SETUP : null },
       };
     }
+    const storageRole = /^\/api\/config\/plugin-instances\/([^/]+)\/intake$/.exec(pathname);
+    if (method === "GET" && storageRole) {
+      // Every sample storage plugin is a destination, not a drop folder.
+      const id = decodeURIComponent(storageRole[1] ?? "");
+      return { json: { plugin_instance_id: id, revision: 0, intake: null } };
+    }
     if (method === "GET" && pathname === `/api/observability/traces/${SAMPLE_TRACE}`) {
       return observabilityTrace();
     }
@@ -3703,6 +3712,7 @@ export const SCENARIOS = {
         recovery_copy: "skipped",
         recorded_at: ago(2 * DAY),
         needs_recovery_copy: true,
+        recovery_copy_needs: "nothing",
       },
     }),
     "GET /api/diagnostics/reports": () => ({

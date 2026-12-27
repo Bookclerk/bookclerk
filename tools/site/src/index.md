@@ -59,7 +59,7 @@ Yes. The [live demo]({{demoUrl}}) gives you your own copy of Bookclerk in the br
 
 {{/demo}}### Which stores are supported?
 
-Audible, Libro.fm, Chirp and GraphicAudio. You can turn each one on or off, and plugins can add more.
+Audible, Libro.fm, Chirp and GraphicAudio, and LibriVox for free public domain books. You can turn each one on or off, and plugins can add more.
 
 ### Do I need a server?
 

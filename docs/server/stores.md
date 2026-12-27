@@ -24,6 +24,7 @@ library and fetch a title (the shared `ContentSource` interface).
 | `libro` | Email and password | DRM-free M4B or ZIP | Password entered in Accounts |
 | `chirp` | Email and password (GraphQL) | Plain MP3 after URL decryption | Password entered in Accounts |
 | `graphicaudio` | Email and password | Plain web, ZIP or device stream | Password entered in Accounts |
+| `librivox` | None: every book is free to add | DRM-free MP3, one file a section | Public domain recordings, downloaded from the Internet Archive |
 
 The first-party store plugins live in `crates/bookclerk-plugins/optional/`.
 Installed plugins are found on the plugin search path:
@@ -346,10 +347,38 @@ account forgets the answer.
   `output.widevine_cdm_provider` to its URL. The Audible plugin must be
   allowed to reach its host. An owner's answer covers one service, so each
   owner is asked again, and the question names the new host.
-- `output.widevine_cdm` names a file of your own. The service is then never
-  asked, and a download fails if the plugin can't read the file. The plugin
-  runs confined and can't read the files directory, so a path there does
-  not work yet ([#2125](https://github.com/Bookclerk/bookclerk/issues/2125)).
+- To use a device file of your own, save it as the Audible plugin's
+  `widevine_device` setting (see below).
+
+#### Your own device file
+
+The Audible plugin can't read files on the host, so the file is stored as
+one of its settings. Bookclerk seals it like a password and never shows it
+again.
+
+1. Save the file in base64, on one line:
+
+   ```bash
+   openssl base64 -A -in device.wvd | \
+     bookclerk plugins config set audible widevine_device --secret
+   ```
+
+   Or paste the base64 text into **Settings → Plugins → Audible → Your own
+   Widevine device file**.
+2. Download the book again.
+3. Delete the original file if you don't need it elsewhere. It holds a
+   private key.
+
+The text can be up to 16 KiB, which holds a file of about 12 KB. While the
+setting is there, every Audible account uses that file, and neither the
+service nor the owners are asked. A file that doesn't work fails the
+download instead of falling back. To go back, run
+`bookclerk plugins config unset audible widevine_device`.
+
+> [!NOTE]
+> A [branch](branches.md) gets the file only when the library trusts it with
+> every job's secrets. Any other branch follows the rules above for
+> accounts without your own file.
 
 A download that a [branch](branches.md) runs for the library follows the
 answer given in the library.
@@ -524,6 +553,40 @@ searches are sent once and kept as they come.
 
 Full Magento and device notes:
 [Store candidates](../contributing/research/source-candidates.md).
+
+## LibriVox
+
+The `librivox` plugin adds [LibriVox](https://librivox.org), whose
+volunteers record books that are in the public domain. It has no accounts:
+a patron finds a book in Discover or search and chooses **Add to
+library** on its page.
+
+```bash
+bookclerk plugins deploy librivox
+bookclerk plugins config set librivox quality 64
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `quality` | `128` | Which MP3 files to download: `128` (128 kbps) or `64` (64 kbps, about half the size). A recording that has only one of them is downloaded as it is |
+
+- **What a patron needs.** The **Link store accounts** control
+  (`link_accounts`), since either way they bring in books. A patron's scope
+  applies: a book it hides can't be added.
+- **How it is kept.** Each patron's free books are held through an account
+  Bookclerk makes at the store the first time (`librivox-…`). It has no
+  sign-in, is never scanned and is not shown on **Accounts**.
+  `bookclerk library accounts` lists it, and `library revoke-account` takes
+  the patron's hold on those books away. Books the operator adds are held
+  through `librivox-library`.
+- **Where it reads.** Titles come from LibriVox's public API and audio from
+  the Internet Archive, so approve `librivox.org`, `archive.org` and
+  `*.archive.org` when you turn the plugin on. It asks LibriVox one request at a time, with
+  a pause between them, as LibriVox asks of programs.
+- **Chapters.** Each section is a chapter with its own title and readers.
+- **Copyright.** LibriVox checks that a text is in the public domain in the
+  United States only. Where the law differs, check your own country's
+  before you add a book.
 
 ## Bestseller lists
 

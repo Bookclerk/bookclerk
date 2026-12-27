@@ -205,7 +205,7 @@ credentials = "shareable"   # or "single_keeper" (the default)
 
 - `shareable`: the store's token is not refreshed or rotated, or several
   copies may refresh it on their own. Libro.fm, Chirp and GraphicAudio
-  declare it.
+  declare it, and so does LibriVox, which has no sign-in.
 - `single_keeper` (the default, also when the key is left out): one place
   keeps and refreshes the sign-in, so a copy refreshing on its own would
   break it. Audible is a single keeper. A branch keeps such an account for
@@ -975,6 +975,8 @@ type = "secret"              # sealed in the database, delivered in SECRETS; no 
   `CONFIG`.
 - The guest sees the schema defaults, with the instance document on top,
   as `env.CONFIG`, and sealed values as `env.SECRETS`.
+- A `secret` value is text of at most 16 KiB, so a small key file fits in
+  base64. Any other string is at most 1 KiB.
 - `required = true` makes a spawn fail with an `error` observation when
   neither the document nor a default supplies the key.
 - An `account` entry holds the id of one of the plugin's own connected

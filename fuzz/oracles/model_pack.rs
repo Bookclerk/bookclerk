@@ -2,16 +2,19 @@
 //! `bookclerk-model-pack` corpus replay test
 //! (`docs/adr/untrusted-input-fuzzing.md`).
 //!
-//! The files of a model directory are downloaded, so the embedder plugin
-//! reads them as untrusted bytes. The first input byte picks what the rest
-//! is read as:
+//! The files of a model directory are downloaded, so the model plugins and
+//! the host's download read them as untrusted bytes. The first input byte
+//! picks what the rest is read as:
 //!
-//! - `0`: a model description (`model.json`). An accepted description
-//!   names only files that stay inside the model directory by a rule
-//!   written apart from the crate's, each once and none the description's
-//!   own name; its limits hold (rows of 1 to [`MAX_ROW_BYTES`] bytes, room
-//!   for text after the framing pieces); and it writes back to JSON that
-//!   reads as the same description.
+//! - `0`: a model description (`model.json`) of either kind. An accepted
+//!   description names only files that stay inside the model directory by
+//!   a rule written apart from the crate's, each once and none the
+//!   description's own name, and it writes back to JSON that reads as the
+//!   same description. An embedding model's limits hold (rows of 1 to
+//!   [`MAX_ROW_BYTES`] bytes, room for text after the framing pieces). A
+//!   speech model's limits hold by rules restated here (languages, audio
+//!   length, feature sizes, vocabulary pieces, durations, graph names),
+//!   and it is read as one exactly when the input has `"kind": "speech"`.
 //! - anything else: a row pack whose rows have that many bytes. The
 //!   verdict equals a layout check written apart from the crate's; an
 //!   accepted pack places every listed token's row in exactly the block and
@@ -22,8 +25,8 @@
 use std::collections::BTreeSet;
 
 use bookclerk_model_pack::{
-    encode_rows, PackError, PackFile, PackManifest, RowIndex, RowPlace, MANIFEST_FILE, MAX_ROWS,
-    MAX_ROW_BYTES,
+    encode_rows, ModelDescription, PackError, PackFile, PackManifest, RowIndex, RowPlace,
+    SpeechArchitecture, SpeechManifest, MANIFEST_FILE, MAX_ROWS, MAX_ROW_BYTES,
 };
 use sha2::Digest;
 
@@ -77,6 +80,115 @@ fn check_manifest(manifest: &PackManifest, source: &[u8]) {
     assert!(
         std::str::from_utf8(source).is_ok(),
         "accepted description is not UTF-8"
+    );
+}
+
+/// Whether every name is 1 to 1024 bytes without a NUL and none repeats.
+fn distinct(names: &[&String]) -> bool {
+    let mut seen = BTreeSet::new();
+    names.iter().all(|name| {
+        !name.is_empty() && name.len() <= 1024 && !name.contains('\0') && seen.insert(name.as_str())
+    })
+}
+
+/// Checks an accepted speech model description.
+fn check_speech(manifest: &SpeechManifest, source: &[u8]) {
+    let SpeechArchitecture::Tdt { encoder, decoder } = &manifest.architecture;
+    let mut names = BTreeSet::new();
+    for file in [&encoder.model, &decoder.model] {
+        let name = file.file.as_str();
+        assert!(
+            stays_inside(name),
+            "file name {name:?} leaves the directory"
+        );
+        assert_ne!(name, MANIFEST_FILE, "a file takes the description's name");
+        assert!(names.insert(name), "file {name:?} listed twice");
+    }
+    assert_eq!(manifest.files().count(), 2, "an unlisted file");
+
+    let languages: Vec<&str> = manifest.languages.iter().map(|tag| tag.as_str()).collect();
+    assert!((1..=128).contains(&languages.len()), "language count");
+    assert!(
+        languages.windows(2).all(|pair| pair[0] < pair[1]),
+        "languages out of order"
+    );
+    assert!(
+        (1..=60_000).contains(&manifest.max_audio_ms),
+        "audio length"
+    );
+
+    let features = &manifest.features;
+    assert!((1..=256).contains(&features.mel_bins), "mel bands");
+    assert!(
+        (2..=4096).contains(&features.fft_samples) && features.fft_samples.count_ones() == 1,
+        "FFT size"
+    );
+    assert!(
+        features.hop_samples >= 1
+            && features.hop_samples <= features.window_samples
+            && features.window_samples <= features.fft_samples,
+        "window and hop"
+    );
+    assert!(features.preemphasis_milli < 1000, "pre-emphasis");
+
+    assert!(
+        (1..=16_384).contains(&manifest.vocabulary.len()),
+        "vocabulary size"
+    );
+    for piece in &manifest.vocabulary {
+        assert!((1..=64).contains(&piece.len()), "piece length");
+        assert!(!piece.chars().any(char::is_control), "control character");
+    }
+    assert_eq!(manifest.blank_token(), manifest.vocabulary.len());
+
+    assert!(
+        distinct(&[&encoder.features_input, &encoder.length_input]),
+        "encoder inputs"
+    );
+    assert!(distinct(&[&encoder.output]), "encoder output");
+    assert!((1..=8192).contains(&encoder.width), "encoder width");
+    assert!((1..=64).contains(&encoder.stride), "encoder stride");
+    assert!(
+        distinct(&[
+            &decoder.frame_input,
+            &decoder.token_input,
+            &decoder.token_length_input,
+            &decoder.state_inputs[0],
+            &decoder.state_inputs[1],
+        ]),
+        "decoder inputs"
+    );
+    assert!(
+        distinct(&[
+            &decoder.output,
+            &decoder.state_outputs[0],
+            &decoder.state_outputs[1],
+        ]),
+        "decoder outputs"
+    );
+    assert!(
+        (1..=8).contains(&decoder.state_layers) && (1..=8192).contains(&decoder.state_width),
+        "decoder state"
+    );
+    assert!(
+        (1..=16).contains(&decoder.durations.len())
+            && decoder.durations.iter().all(|frames| *frames <= 64),
+        "durations"
+    );
+    assert!(
+        (1..=32).contains(&decoder.max_symbols_per_frame),
+        "symbols per frame"
+    );
+
+    let written = manifest.to_json().expect("accepted description writes");
+    let again = SpeechManifest::parse(&written).expect("written description reads");
+    assert_eq!(&again, manifest, "description changed in a round trip");
+    // Read as a speech model exactly when the input says it is one.
+    let value: serde_json::Value = serde_json::from_slice(source).expect("accepted JSON");
+    assert_eq!(
+        value.get("kind").and_then(serde_json::Value::as_str),
+        Some("speech"),
+        "a description without the kind was read as a speech model"
     );
 }
 
@@ -219,8 +331,34 @@ pub fn check(data: &[u8]) {
         return;
     };
     if *kind == 0 {
-        if let Ok(manifest) = PackManifest::parse(rest) {
-            check_manifest(&manifest, rest);
+        match ModelDescription::parse(rest) {
+            Ok(ModelDescription::Embedding(manifest)) => {
+                check_manifest(&manifest, rest);
+                assert_eq!(
+                    PackManifest::parse(rest).as_ref(),
+                    Ok(&*manifest),
+                    "the two readers disagree on an embedding model"
+                );
+            }
+            Ok(ModelDescription::Speech(manifest)) => {
+                check_speech(&manifest, rest);
+                assert_eq!(
+                    SpeechManifest::parse(rest).as_ref(),
+                    Ok(&*manifest),
+                    "the two readers disagree on a speech model"
+                );
+                assert!(
+                    PackManifest::parse(rest).is_err(),
+                    "a speech model read as an embedding model"
+                );
+            }
+            Err(_) => {
+                // Refused as either kind: the embedding reader alone must
+                // not take what the shared reader refused.
+                if let Ok(manifest) = PackManifest::parse(rest) {
+                    panic!("only the embedding reader accepted {}", manifest.model_id);
+                }
+            }
         }
     } else {
         check_rows(rest, usize::from(*kind));

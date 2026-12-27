@@ -185,7 +185,7 @@ on out of the box except **Upload**, which is off until you turn it on.
 
 | Control | Turning it off stops |
 | --- | --- |
-| Link store accounts | Connecting a store, signing in to one again, and bringing connections from another library. Connections already here keep working. |
+| Link store accounts | Connecting a store, signing in to one again, bringing connections from another library, and adding a free book from LibriVox. Connections already here keep working. |
 | Download | Taking copies of the library's files to a branch or a clerk app. Listening in the web app stays allowed |
 | Edit metadata | Changing a book's details |
 | Upload | Adding books by uploading files, folders or ZIP and tar archives |
@@ -230,7 +230,7 @@ all are on out of the box. Owners are never limited.
 | --- | --- |
 | Manage members | Inviting, adding, changing, resetting the password of, or removing Members. An Administrator can still change their own profile. |
 | Set patron limits | Changing a Member's scope or member controls, the library's defaults for them, and library tags |
-| Scan and acquire library-wide | Scanning or acquiring with every store account. They still reach the accounts linked to them. |
+| Scan and acquire library-wide | Scanning, acquiring or filling destinations with every store account. They still reach the accounts linked to them. |
 | Run the job queue | Cancelling jobs, retrying, cancelling or resuming event deliveries, and starting a listening sync |
 | Fix the catalog | Pinning a listing to an edition, removing a pin, splitting a work, editing or pinning an edition's chapters, and writing an author's or narrator's biography. The conflicts list and chapter claims stay readable. |
 | Invite branches | Creating invites that let a new branch join the library |

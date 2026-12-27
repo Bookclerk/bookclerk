@@ -208,6 +208,7 @@ impl Running {
         };
         tokio::join!(plain, tls.stop(state, DRAIN));
         *state.last_bound_listen.write().await = None;
+        state.bound_addrs.write().await.clear();
     }
 }
 
