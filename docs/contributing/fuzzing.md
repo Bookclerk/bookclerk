@@ -4191,8 +4191,12 @@ the records, plots and biographies the guest returns. `test/fuzz.test.ts`
 replays the corpora and runs seeded mutation fuzzing (on the parsed JSON
 tree and on the text) in `npm test` (the `workerd_guests` check).
 `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run. A malformed answer may
-only throw the guest's own `ProviderFailure`.
+only throw the guest's own `ProviderFailure` or `IntakeFailure`.
 
+- **Offer answers** (`parseOfferAnswers` in `src/intake.ts`). Corpus
+  `fuzz/offer_answer/`. Oracle: one answer per offer, each the word the
+  catalog sent when it is a known one and `refused` when it is not, so a
+  malformed answer never asks for an upload.
 - **Sign-in answers** (`parseSession` in
   `crates/bookclerk-plugins/optional/metadata-catalog/src/protocol.ts`).
   Corpus `fuzz/session_answer/`. Oracle: the token and life the answer
@@ -4209,7 +4213,8 @@ only throw the guest's own `ProviderFailure`.
 `tools/catalog/plugin-contract.test.ts` also drives the guest's client
 against the Worker's code, pins the answers these tests replay and checks
 the guest's title normalization against the Worker's on mutated seeds of
-`corpus/names/`.
+`corpus/names/`. `tools/catalog/plugin-contribution.test.ts` drives the
+guest's contributions against the Worker's intake.
 
 ### Audiobookshelf guest
 

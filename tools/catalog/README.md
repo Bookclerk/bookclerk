@@ -28,6 +28,7 @@ plugin. The design is in the
 | `fingerprint-fold.ts` | The fold: publishes newly vested prints from the intake as one layer, under a lease |
 | `fingerprint-match.ts` | Reads of the fingerprint set: prints by digest prefix, and the print a clip of audio is from |
 | `plugin-contract.test.ts`    | The `catalog` plugin's client against this Worker, and the answers its unit tests replay                           |
+| `plugin-contribution.test.ts` | The `catalog` plugin contributing fingerprints to this Worker |
 | `lookup-request.ts`          | Sans-IO parser for lookup request bodies                                                                  |
 | `storage.ts`                 | The manifest and index files in the private bucket, read in cached blocks                                 |
 | `bucket.ts` | The private Backblaze B2 bucket over B2's native API (Backblaze's SDK): sign-in, reads, range reads, writes, listings, deletes |

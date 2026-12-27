@@ -188,6 +188,7 @@ __all__ = [
     "LibraryBinding",
     "LibraryBooks",
     "LibraryDownloads",
+    "LibraryFingerprints",
     "LibraryHoldings",
     "PatronsBinding",
     "ProgressActivity",
@@ -2165,6 +2166,46 @@ class LibraryHoldings:
         return await _settle(self._stub, "holdings", query)
 
 
+class LibraryFingerprints:
+    """``env.LIBRARY.fingerprints``: what the stored audio sounds like.
+
+    A fingerprint identifies a recording and cannot be played.
+    """
+
+    def __init__(self, stub: Any) -> None:
+        self._stub = stub
+
+    async def list(
+        self, *, cursor: str | None = None, limit: int | None = None
+    ) -> abi.FingerprintPage:
+        """List the stored copies whose every audio file has a fingerprint.
+
+        Args:
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most copies to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            One page, by edition; it can hold fewer copies than asked for
+            while more follow.
+        """
+        return await _settle(self._stub, "fingerprints", _sent(cursor=cursor, limit=limit))
+
+    async def get(self, digest: str, offset: int = 0) -> abi.FingerprintBytes:
+        """Read one fingerprint's bytes, which together hash to its digest.
+
+        Args:
+            digest: ``digest`` of the fingerprint.
+            offset: First byte wanted.
+
+        Returns:
+            At most ``MAX_FINGERPRINT_READ_BYTES`` bytes, and the size of the
+            whole fingerprint.
+        """
+        read = {"digest": digest, "offset": offset}
+        answer = await _settle(self._stub, "fingerprint", read)
+        return {"bytes": bytes(answer["bytes"]), "size": answer["size"]}
+
+
 class LibraryBinding:
     """``LIBRARY`` binding, present when an Administrator approved any part of it.
 
@@ -2181,6 +2222,7 @@ class LibraryBinding:
         books: The books the library has.
         downloads: How far downloads are, and asking for one.
         holdings: Who bought or shared which editions.
+        fingerprints: What the stored audio sounds like.
     """
 
     def __init__(self, stub: Any, scopes: list[str]) -> None:
@@ -2188,10 +2230,12 @@ class LibraryBinding:
         self.books = LibraryBooks(stub) if "library.books:read" in scopes else None
         self.downloads = LibraryDownloads(stub) if downloads else None
         self.holdings = LibraryHoldings(stub) if "library.holdings:read" in scopes else None
+        prints = "library.fingerprints:read" in scopes
+        self.fingerprints = LibraryFingerprints(stub) if prints else None
 
     def __bool__(self) -> bool:
         """Whether any part is approved."""
-        return any((self.books, self.downloads, self.holdings))
+        return any((self.books, self.downloads, self.holdings, self.fingerprints))
 
 
 class DiscoverShelves:

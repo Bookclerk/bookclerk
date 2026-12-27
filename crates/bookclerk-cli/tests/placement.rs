@@ -19,7 +19,8 @@ fn fixture_package(dir: &Path) -> (PathBuf, PathBuf) {
         stage.join("plugin.toml"),
         "api_version = 3\nid = \"fxplace\"\nversion = \"0.1.0\"\nruntime = \"native\"\n\
          command = \"./guest\"\nentrypoints = [\"cli\"]\n\n[capabilities.network]\n\
-         mode = \"deny\"\n\n[vars]\n",
+         mode = \"deny\"\n\n[vars]\n\n[secrets]\n\n[[settings]]\nkey = \"signing_key\"\n\
+         type = \"secret\"\ngenerated = true\n",
     )
     .unwrap();
     std::fs::write(stage.join("guest"), "#!/bin/sh\necho ok\n").unwrap();
@@ -277,6 +278,28 @@ fn deploy_places_an_instance_and_manual_hands_it_back() {
         &[],
     ));
     assert_eq!(cleared["labels"], serde_json::json!(["zone=eu"]));
+
+    // The library makes this secret: it is never typed in, only forgotten.
+    let config = |args: &[&str]| {
+        let mut all = vec!["plugins", "config"];
+        all.extend_from_slice(args);
+        run_bookclerk(files, &all, &[])
+    };
+    let shown = config(&["get", "fxplace"]);
+    assert!(
+        stdout(&shown).contains("signing_key = <secret made by the library>"),
+        "{}",
+        stdout(&shown)
+    );
+    let typed = config(&["set", "fxplace", "signing_key", "--secret"]);
+    assert!(!typed.status.success(), "{}", stdout(&typed));
+    let forgotten = config(&["unset", "fxplace", "signing_key"]);
+    assert!(forgotten.status.success(), "{}", stderr(&forgotten));
+    assert!(
+        stdout(&forgotten).contains("makes a new one"),
+        "{}",
+        stdout(&forgotten)
+    );
 }
 
 /// `plugins instances create --node` makes a node-local instance (H-2):
