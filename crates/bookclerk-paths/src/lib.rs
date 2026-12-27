@@ -111,8 +111,8 @@ mod windows_final_path {
 }
 
 #[cfg(test)]
-// Test code: a failed step should panic.
-#[allow(clippy::expect_used)]
+// Test code: a failed step should panic, which needs no `# Panics` section.
+#[allow(clippy::expect_used, clippy::missing_panics_doc)]
 mod tests {
     use super::canonicalize;
 
