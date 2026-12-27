@@ -56,6 +56,9 @@ fn upload(status: &str, body: &str) -> (Output, Vec<String>) {
     let output = Command::new(env!("CARGO_BIN_EXE_bookclerk"))
         .env("BOOKCLERK_FILES_DIR", dir.path())
         .env("BOOKCLERK_CONFIG", &config)
+        // A missing media worker is an error of its own, which would send a
+        // report too. Any file stands in for it: this command never runs it.
+        .env("BOOKCLERK_MEDIA_WORKER", env!("CARGO_BIN_EXE_bookclerk"))
         .args(["--format", "json", "diagnostics", "upload"])
         .output()
         .unwrap();
