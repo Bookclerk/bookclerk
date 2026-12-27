@@ -857,7 +857,22 @@ fn library_route_seeds_are_current() {
             "shelf_unnamed.bin",
             route_seed(8, r#"{"patronId":"7","shelfId":""}"#),
         ),
-        ("unknown_path.bin", route_seed(9, r#"{}"#)),
+        ("fingerprints.bin", route_seed(9, r#"{"limit":3}"#)),
+        (
+            "fingerprint.bin",
+            route_seed(
+                10,
+                r#"{"digest":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","offset":131072}"#,
+            ),
+        ),
+        (
+            "fingerprint_upper_case.bin",
+            route_seed(
+                10,
+                r#"{"digest":"0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF","offset":0}"#,
+            ),
+        ),
+        ("unknown_path.bin", route_seed(255, r#"{}"#)),
     ];
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/library_route");
     if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {

@@ -67,6 +67,9 @@ a later change supersedes one, its **Status** says so.
   stream.
 - [Cover fingerprints](cover-fingerprints.md): a 64-bit perceptual hash
   of every processed cover, stored per image and found by band lookups.
+- [Contributing audio fingerprints](fingerprint-contribution.md): how the
+  `catalog` plugin sends the fingerprints of store audiobooks to the global
+  catalog, with a key the library makes
 - [Audio fingerprints](audio-fingerprints.md): an acoustic fingerprint of
   every stored audio file, computed in the background from the media
   worker's decoded samples.

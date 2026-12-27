@@ -51,6 +51,24 @@ fn an_unset_table_shows_its_default_rows_with_column_defaults() {
 }
 
 #[test]
+// The test's own literal value.
+#[allow(clippy::expect_used)]
+fn a_secret_the_library_makes_has_no_field() {
+    let mut view = view();
+    let secret = |key: &str, generated: bool| -> SettingSpec {
+        serde_json::from_value(serde_json::json!({
+            "key": key, "type": "secret", "generated": generated
+        }))
+        .expect("spec")
+    };
+    view.schema = vec![secret("api_key", false), secret("signing_key", true)];
+    let group = super::instance_settings_group(&view, None, "node-1", &[]);
+    let keys: Vec<&str> = group.settings.iter().map(|o| o.key.as_str()).collect();
+    assert!(keys.contains(&"api_key"), "{keys:?}");
+    assert!(!keys.contains(&"signing_key"), "{keys:?}");
+}
+
+#[test]
 // The test's own literal values.
 #[allow(clippy::expect_used)]
 fn an_account_setting_offers_the_plugins_active_accounts() {

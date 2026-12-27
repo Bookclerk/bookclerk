@@ -298,6 +298,23 @@ async find(patronId: string, words: string): Promise<string[]> {
 }
 ```
 
+`this.env.LIBRARY.fingerprints` lists what the stored audio sounds like and
+reads it in pieces:
+
+```ts
+async print(digest: string): Promise<Uint8Array> {
+  const parts: Uint8Array[] = [];
+  let offset = 0;
+  for (;;) {
+    const { bytes, size } = await this.env.LIBRARY!.fingerprints!.get({ digest, offset });
+    parts.push(bytes);
+    offset += bytes.length;
+    if (offset >= size || bytes.length === 0) break;
+  }
+  return new Uint8Array(await new Blob(parts as BlobPart[]).arrayBuffer());
+}
+```
+
 See [What the library has](../../abi.md#what-the-library-has-envlibrary) and
 [Stores and recommendations](../../abi.md#stores-and-recommendations-envdiscover).
 

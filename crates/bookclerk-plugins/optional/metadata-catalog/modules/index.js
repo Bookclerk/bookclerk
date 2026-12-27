@@ -3,11 +3,14 @@
  *
  * Exports the `metadata` entrypoint `plugin.toml` declares. The work happens
  * in `books.ts`, `client.ts` and `protocol.ts`; this module only keeps the
- * connection and adapts typed failures to `PluginError`.
+ * connection and adapts typed failures to `PluginError`. Its schedule runs
+ * `contribute.ts`, which shares neither connection nor key with the lookups.
  */
 import { BookclerkEntrypoint, MetadataEntrypoint, PluginError, } from "@bookclerk/plugin-sdk/workerd";
 import { editions, lookup, passages, person, search } from "./books.js";
 import { CatalogClient } from "./client.js";
+import { contribute } from "./contribute.js";
+import { Intake, signerOf } from "./intake.js";
 import { ProviderFailure } from "./protocol.js";
 /** The isolate's connection, so its calls share one sign-in. */
 const client = new CatalogClient({ fetch: (url, init) => fetch(url, init) });
@@ -97,5 +100,36 @@ export default class CatalogPlugin extends BookclerkEntrypoint {
      */
     async describe() {
         return { displayName: "Bookclerk catalog" };
+    }
+    /**
+     * Contributes audio fingerprints, unless the `contribute` setting is off.
+     *
+     * @param fire - The hourly fire; it stops the run when the host cancels it.
+     */
+    async scheduled(fire) {
+        const { CONFIG, KV, LIBRARY, SECRETS } = this.env;
+        const secret = SECRETS?.signing_key;
+        const prints = LIBRARY?.fingerprints;
+        if (CONFIG.contribute === false || !KV || !prints || !secret)
+            return;
+        const signer = await signerOf(secret);
+        const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+        const intake = new Intake({
+            fetch: (url, init) => fetch(url, init),
+            signer,
+            now: Date.now,
+            sleep,
+        });
+        const { end, offered, uploaded, skipped = 0, } = await contribute({
+            intake,
+            key: signer.key,
+            prints,
+            notes: KV,
+            now: Date.now,
+            sleep,
+            stopped: () => fire.signal.aborted,
+        });
+        if (end !== "resting")
+            console.info(`contributed fingerprints: ${end}, ${offered} offered, ${uploaded} uploaded, ${skipped} skipped`);
     }
 }

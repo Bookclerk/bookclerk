@@ -4,7 +4,7 @@
 //!
 //! The input is one `POST /library/<op>` or `POST /discover/<op>` call a
 //! workerd isolate sends on the granted reverse channel: the first byte
-//! picks the path (`0` to `8` index `LIBRARY_ROUTE_PATHS`; anything else is
+//! picks the path (`0` to `10` index `LIBRARY_ROUTE_PATHS`; anything else is
 //! a path the route does not serve) and the rest is the JSON body.
 //! [`parse_library_call`] must:
 //!
@@ -111,6 +111,11 @@ fn page_ok(fields: &Map<String, Value>, most: u32) -> bool {
     cursor && limit
 }
 
+/// The digest rule, restated: a SHA-256 in lowercase hex.
+fn digest_ok(digest: &str) -> bool {
+    digest.len() == 64 && digest.chars().all(|c| "0123456789abcdef".contains(c))
+}
+
 /// Writes an accepted call back out as its route JSON body.
 fn route_body(call: &LibraryCall) -> Vec<u8> {
     let encoded = match call {
@@ -125,6 +130,8 @@ fn route_body(call: &LibraryCall) -> Vec<u8> {
             patron_id: patron.clone(),
         }),
         LibraryCall::Shelf(params) => serde_json::to_vec(params),
+        LibraryCall::Fingerprints(params) => serde_json::to_vec(params),
+        LibraryCall::Fingerprint(params) => serde_json::to_vec(params),
     };
     match encoded {
         Ok(bytes) => bytes,
@@ -171,8 +178,8 @@ pub fn check(data: &[u8]) {
         _ => "forPatron",
     };
     let patron = match path {
-        // Downloads are nobody's.
-        "/library/downloads" => None,
+        // Downloads and fingerprints are nobody's.
+        "/library/downloads" | "/library/fingerprints" | "/library/fingerprint" => None,
         _ => sent(&fields, patrons),
     };
     assert!(patron.is_none_or(patron_ok), "{path}: patron {patron:?}");
@@ -197,6 +204,8 @@ pub fn check(data: &[u8]) {
         LibraryCall::Shelf(_) => {
             sent(&fields, "shelfId").is_some_and(id_ok) && page_ok(&fields, MAX_STORE_BOOK_PAGE)
         }
+        LibraryCall::Fingerprints(_) => page_ok(&fields, MAX_ACTIVITY_PAGE),
+        LibraryCall::Fingerprint(_) => sent(&fields, "digest").is_some_and(digest_ok),
     };
     assert!(ok, "{path}: accepted {call:?}");
     match parse_library_call(path, &route_body(&call)) {

@@ -1378,8 +1378,8 @@ later steps.
 ### Node side
 
 Nodes reach the catalog through a first-party `catalog` plugin: a
-metadata provider that looks identifiers up and subscribes to edition
-events to contribute what the node has resolved. Its ABI additions land
+metadata provider that looks identifiers up and contributes what the node
+knows about its store copies. Its ABI additions land
 in the plugin contract and all three SDKs together.
 
 The read side is built
@@ -1407,6 +1407,11 @@ itself, and returns records without identifiers or person ids, so a match fills
 gaps and never decides that two works, or two people, are one. The plugin ships its own copy of the
 normalization, id and sign-in rules, and
 `tools/catalog/plugin-contract.test.ts` holds the two sides together.
+
+The plugin also contributes the fingerprints of store copies
+([Contributing audio fingerprints](fingerprint-contribution.md)), which
+`tools/catalog/plugin-contribution.test.ts` checks against the intake
+routes. Contributing store editions comes later.
 
 ## Consequences
 
