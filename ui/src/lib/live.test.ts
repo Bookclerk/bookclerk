@@ -8,6 +8,7 @@ import {
   backoffDelay,
   liveUrl,
   paced,
+  parseLiveMarks,
   REFRESH_LOST_MS,
   REST_MAX_MS,
   watchLive,
@@ -127,6 +128,44 @@ describe("LiveClient", () => {
     last().send({ v: 2, type: "changed", topics: ["jobs"] });
     last().send({ v: 1, type: "rows", topics: ["jobs"] });
     expect(jobs).toHaveBeenCalledTimes(2);
+  });
+
+  it("refreshes only what changed since the marks the page started from", () => {
+    const { client, last } = harness();
+    client.knownBefore(parseLiveMarks("jobs=4.a, nodes=2.a,library=,bad"));
+    const heard = vi.fn();
+    client.subscribe(["jobs", "nodes", "library"], heard);
+    // Too late: this panel may have read before these.
+    client.knownBefore(parseLiveMarks("jobs=4.a,nodes=3.a,library=7.a"));
+    const hello = {
+      v: 1,
+      type: "hello",
+      topics: ["jobs", "nodes", "library"],
+      marks: { jobs: "4.a", nodes: "3.a", library: "7.a" },
+    };
+    last().send(hello);
+    expect(heard).toHaveBeenCalledTimes(1);
+    expect(heard).toHaveBeenLastCalledWith(["nodes", "library"]);
+
+    // A later hello follows a gap nobody watched: everything is read again.
+    last().send(hello);
+    expect(heard).toHaveBeenLastCalledWith(["jobs", "nodes", "library"]);
+  });
+
+  it("stays quiet at the first hello when nothing changed", () => {
+    const { client, last } = harness();
+    client.knownBefore(parseLiveMarks("jobs=4.a"));
+    const heard = vi.fn();
+    client.subscribe(["jobs"], heard);
+    last().send({ v: 1, type: "hello", topics: ["jobs"], marks: { jobs: "4.a" } });
+    expect(client.state).toBe("open");
+    expect(heard).not.toHaveBeenCalled();
+    last().changed(["jobs"]);
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads no marks from an answer without them", () => {
+    expect(parseLiveMarks(null).size).toBe(0);
   });
 
   it("reconnects with backoff and replays the hello topics after a drop", () => {

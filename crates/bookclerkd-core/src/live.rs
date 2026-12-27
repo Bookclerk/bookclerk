@@ -3,7 +3,7 @@
 //! The SPA used to poll its status, jobs, nodes and consent routes on
 //! timers. It now holds one WebSocket here and re-reads a route only when
 //! the daemon says its topic changed. The socket carries topic names and
-//! nothing else: no row data, no ids, no secrets. Everything the SPA shows
+//! how far each has come, and nothing else: no row data, no ids, no secrets. Everything the SPA shows
 //! still comes from the ordinary authorized routes.
 //!
 //! **Admission.** In this order, each failure answering before the
@@ -32,7 +32,7 @@
 //!
 //! | Frame | When |
 //! |---|---|
-//! | `{"v":1,"type":"hello","topics":[...]}` | once, after the upgrade |
+//! | `{"v":1,"type":"hello","topics":[...],"marks":{...}}` | once, after the upgrade |
 //! | `{"v":1,"type":"changed","topics":[...]}` | a topic's revision moved |
 //!
 //! Changes are found by reading [`live_revisions`] every
@@ -40,14 +40,18 @@
 //! so this sees changes made on any of them) and by in-process pokes
 //! ([`poke`]) for immediate updates. The first read, the baseline, is
 //! taken before `hello` is sent, so a write made once the client has
-//! `hello` is always reported. The client sends nothing; a binary
+//! `hello` is always reported. `marks` holds that baseline, one opaque text
+//! per topic; `GET /api/auth/me`, which the SPA asks before it shows a page,
+//! carries the same marks in its [`MARKS_HEADER`] header. A page whose panels
+//! all read after that answer re-reads at `hello` only the topics whose mark
+//! moved in between, not every panel a second time. The client sends nothing; a binary
 //! frame closes the socket (1003), and text is ignored. The session is
 //! re-checked every [`REAUTH_INTERVAL`]: a signed-out, revoked or demoted
 //! caller loses the socket (close 4401) or topics. The daemon pings every
 //! 20 s (browsers answer with a pong); 60 s without a frame from the
 //! client closes it.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::Duration;
 use tracing::Instrument as _;
@@ -123,9 +127,33 @@ pub fn session_check_unavailable(refusal: &UserCallerRefusal) -> bool {
 /// In-process pokes: topics that changed in this process just now.
 static POKES: LazyLock<broadcast::Sender<LiveTopic>> = LazyLock::new(|| broadcast::channel(64).0);
 
+/// How often each topic was poked in this process. Some changes are poked
+/// and move no revision, so a topic's mark counts both.
+static POKE_COUNTS: LazyLock<std::sync::Mutex<BTreeMap<LiveTopic, u64>>> =
+    LazyLock::new(Default::default);
+
+/// Tells this process from any other in a mark, whose poke counts start
+/// again at nought: a mark another process made never equals one of ours.
+static PROCESS_MARK: LazyLock<String> =
+    LazyLock::new(|| uuid::Uuid::new_v4().simple().to_string()[..8].to_string());
+
+/// Response header of `GET /api/auth/me` with the caller's live marks, as
+/// `topic=mark` pairs between commas.
+pub const MARKS_HEADER: &str = "bookclerk-live-marks";
+
+/// One topic's mark for each topic: another text after every change.
+type Marks = BTreeMap<LiveTopic, String>;
+
 /// Tells every open socket in this process that `topic` changed, without
 /// waiting for the next revision read.
 pub fn poke(topic: LiveTopic) {
+    {
+        let mut counts = POKE_COUNTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let count = counts.entry(topic).or_default();
+        *count = count.saturating_add(1);
+    }
     let _ = POKES.send(topic);
 }
 
@@ -274,6 +302,66 @@ pub async fn get_live(State(state): State<Arc<AppState>>, request: Request) -> R
         })
 }
 
+/// The marks of `topics` at `revisions` and the pokes so far.
+///
+/// # Arguments
+///
+/// * `revisions` - The revisions read, or `None` when the read failed.
+/// * `topics` - The topics the caller may hear about.
+///
+/// # Returns
+///
+/// A mark for each of the topics, or none at all without revisions, which
+/// the client takes as a change to every topic.
+fn marks_of(revisions: Option<&LiveRevisions>, topics: &BTreeSet<LiveTopic>) -> Marks {
+    let counts = POKE_COUNTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    revisions
+        .into_iter()
+        .flatten()
+        .filter(|(topic, _)| topics.contains(topic))
+        .map(|(topic, revision)| {
+            let pokes = counts.get(topic).copied().unwrap_or(0);
+            let mark = format!("{}.{}.{pokes}", revision.0, *PROCESS_MARK);
+            (*topic, mark)
+        })
+        .collect()
+}
+
+/// The [`MARKS_HEADER`] value for the caller behind `headers`: the marks of
+/// the topics its live socket would report.
+///
+/// # Arguments
+///
+/// * `state` - The host whose library is watched.
+/// * `headers` - The request's headers, with the caller's session.
+///
+/// # Returns
+///
+/// `None` when the caller is not signed in or the revisions could not be
+/// read; the page then refreshes everything at `hello`.
+pub async fn marks_header(state: &AppState, headers: &HeaderMap) -> Option<header::HeaderValue> {
+    let caller = resolve_user_caller(state, headers, LIVE_PATH).await.ok()?;
+    let topics = topics_for(state, caller).await?;
+    let revisions = read_revisions(state).await?;
+    let pairs: Vec<String> = marks_of(Some(&revisions), &topics)
+        .into_iter()
+        .map(|(topic, mark)| format!("{}={mark}", topic.as_str()))
+        .collect();
+    header::HeaderValue::from_str(&pairs.join(",")).ok()
+}
+
+/// The `hello` frame's text: the topics and where each stands.
+fn hello_text(topics: &BTreeSet<LiveTopic>, revisions: Option<&LiveRevisions>) -> String {
+    let names: Vec<&str> = topics.iter().map(|topic| topic.as_str()).collect();
+    let marks: BTreeMap<&str, String> = marks_of(revisions, topics)
+        .into_iter()
+        .map(|(topic, mark)| (topic.as_str(), mark))
+        .collect();
+    json!({ "v": 1, "type": "hello", "topics": names, "marks": marks }).to_string()
+}
+
 /// A frame naming `topics`.
 fn frame(kind: &str, topics: &BTreeSet<LiveTopic>) -> Message {
     Message::Text(frame_text(kind, topics).into())
@@ -304,7 +392,7 @@ pub async fn operator_feed(state: Arc<AppState>, mut send: impl FnMut(String) ->
     let topics: BTreeSet<LiveTopic> = LiveTopic::ALL.into_iter().collect();
     let mut pokes = POKES.subscribe();
     let mut seen = read_revisions(&state).await;
-    if !send(frame_text("hello", &topics)) {
+    if !send(hello_text(&topics, seen.as_ref())) {
         return;
     }
     let mut poll = tokio::time::interval(POLL_INTERVAL);
@@ -423,7 +511,8 @@ async fn run(
     // reported, never absorbed into the baseline.
     let mut pokes = POKES.subscribe();
     let mut seen = read_revisions(&state).await;
-    if tx.send(frame("hello", &topics)).await.is_err() {
+    let hello = Message::Text(hello_text(&topics, seen.as_ref()).into());
+    if tx.send(hello).await.is_err() {
         return;
     }
     let mut poll = tokio::time::interval(POLL_INTERVAL);

@@ -46,6 +46,32 @@ export type LiveTopic =
   | "notifications"
   | "accounts";
 
+/**
+ * How far each topic had come when the daemon answered: an opaque text per
+ * topic that is another one after every change.
+ */
+export type LiveMarks = ReadonlyMap<string, string>;
+
+/** Response header `GET /api/auth/me` carries its {@link LiveMarks} in. */
+export const LIVE_MARKS_HEADER = "bookclerk-live-marks";
+
+/**
+ * Reads the {@link LIVE_MARKS_HEADER} header, `topic=mark` pairs between
+ * commas.
+ *
+ * @param header - The header's value, or `null` when the answer has none.
+ * @returns The marks; a pair that does not parse is left out, so its topic
+ *   counts as changed.
+ */
+export function parseLiveMarks(header: string | null): LiveMarks {
+  const marks = new Map<string, string>();
+  for (const pair of (header ?? "").split(",")) {
+    const [topic, mark] = pair.trim().split("=");
+    if (topic && mark) marks.set(topic, mark);
+  }
+  return marks;
+}
+
 /** Connection state of a {@link LiveClient}. */
 export type LiveState = "idle" | "connecting" | "open" | "closed";
 
@@ -99,14 +125,20 @@ export function backoffDelay(attempt: number, random: number): number {
  * @param data - The message payload.
  * @returns The frame, or `null` for anything unexpected.
  */
-function parseFrame(data: unknown): { type: "hello" | "changed"; topics: LiveTopic[] } | null {
+function parseFrame(
+  data: unknown,
+): { type: "hello" | "changed"; topics: LiveTopic[]; marks: LiveMarks } | null {
   if (typeof data !== "string") return null;
   try {
-    const body = JSON.parse(data) as { v?: unknown; type?: unknown; topics?: unknown };
+    const body = JSON.parse(data) as { v?: unknown; type?: unknown; topics?: unknown; marks?: unknown };
     if (body.v !== 1 || (body.type !== "hello" && body.type !== "changed")) return null;
     if (!Array.isArray(body.topics)) return null;
     const topics = body.topics.filter((topic): topic is LiveTopic => typeof topic === "string");
-    return { type: body.type, topics };
+    const marks = new Map<string, string>();
+    for (const [topic, mark] of Object.entries(body.marks ?? {})) {
+      if (typeof mark === "string") marks.set(topic, mark);
+    }
+    return { type: body.type, topics, marks };
   } catch {
     return null;
   }
@@ -127,6 +159,10 @@ export class LiveClient {
   private retry: ReturnType<typeof setTimeout> | null = null;
   private failures = 0;
   private current: LiveState = "idle";
+  /** What the page knew before its panels read; spent on the first hello. */
+  private known: LiveMarks | null = null;
+  /** Whether a panel has ever listened here. */
+  private listened = false;
 
   /**
    * @param env - Location, socket factory, and jitter source.
@@ -145,6 +181,19 @@ export class LiveClient {
   }
 
   /**
+   * Takes the marks the daemon sent with an answer the page waited for
+   * before it showed any panel. Every panel then reads later than the marks,
+   * so the first hello needs to refresh only topics whose mark differs. Marks
+   * that come once a panel has listened say nothing about when that panel
+   * read, and are ignored.
+   *
+   * @param marks - The daemon's marks, from {@link parseLiveMarks}.
+   */
+  knownBefore(marks: LiveMarks) {
+    if (!this.listened) this.known = marks;
+  }
+
+  /**
    * Calls `onChange` with the changed topics among `topics` until the
    * returned function is called.
    *
@@ -155,6 +204,7 @@ export class LiveClient {
   subscribe(topics: readonly LiveTopic[], onChange: (topics: LiveTopic[]) => void): () => void {
     const subscriber: Subscriber = { topics: new Set(topics), onChange };
     this.subscribers.add(subscriber);
+    this.listened = true;
     if (!this.socket && !this.retry) this.open();
     return () => {
       this.subscribers.delete(subscriber);
@@ -206,9 +256,17 @@ export class LiveClient {
         this.setState("open");
         // The daemon's baseline is read just before `hello`: a change that
         // landed after a panel's own read but before the baseline (or while
-        // the socket was down) is never announced, so every hello counts as
-        // a change to the topics it advertises.
-        this.dispatch(frame.topics);
+        // the socket was down) is never announced, so a hello counts as a
+        // change to the topics it advertises. Only the page's first one can
+        // tell what did not change since before the panels read.
+        const known = this.known;
+        this.known = null;
+        this.dispatch(
+          frame.topics.filter((topic) => {
+            const before = known?.get(topic);
+            return before === undefined || before !== frame.marks.get(topic);
+          }),
+        );
         return;
       }
       this.dispatch(frame.topics);
