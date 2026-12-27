@@ -11,11 +11,11 @@
 //!
 //! The invariant, checked against an untyped reading of the JSON: a body is
 //! accepted exactly when it is one object in which no key is written twice
-//! at any depth, with only its own keys, each of its own type. The parsed
-//! values are the ones written, and no `Debug` text shows a code or a
-//! credential.
+//! at any depth, with only its own keys, each of its own type (a passkey's
+//! `credential` is an object WebAuthn's own type reads). The parsed values
+//! are the ones written, and no `Debug` text shows a code or a credential.
 
-use bookclerk_node_proto::{parse_node_invite, parse_step_up, StepUp};
+use bookclerk_node_proto::{parse_node_invite, parse_step_up, PasskeyAssertion, StepUp};
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 
@@ -107,10 +107,19 @@ fn step_up(fields: &Map<String, Value>) -> Option<StepUp> {
         }),
         ("passkey", 3) => Some(StepUp::Passkey {
             challenge_id: text("challenge_id")?,
-            credential: fields.get("credential")?.clone(),
+            credential: assertion(fields.get("credential")?)?,
         }),
         _ => None,
     }
+}
+
+/// The assertion an untyped `credential` object holds, or `None` when
+/// WebAuthn's own type does not read it.
+fn assertion(credential: &Value) -> Option<PasskeyAssertion> {
+    if !credential.is_object() {
+        return None;
+    }
+    serde_json::from_value(credential.clone()).ok()
 }
 
 /// `body` as one JSON object that writes no key twice at any depth: an

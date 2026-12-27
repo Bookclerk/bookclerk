@@ -105,6 +105,7 @@ boundary extends it.
 | `event_consent`              | What an approved plugin receives of an event: the approved scope names against the event and its publisher, and the payload another plugin wrote, without who it is about                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `bookclerk-plugin-manifest::event_access`, `bookclerk-library::payload_without_identity`                                                                                                                                                                                                                                                                                                                    |
 | `event_read`                 | A plugin's request to read past events (`EVENTS.read`): the `/events/read` JSON body, its cursor, the Cap'n Proto request and page codecs, and the consent, page and time bounds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `bookclerk-plugin-abi::validate_event_read_request`                                                                                                                                                                                                                                                                                                                                                         |
 | `delete_if_match`            | The object key and provider identity in a `Destination.deleteIfMatch` RPC request                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-plugin-abi::read_delete_if_match`                                                                                                                                                                                                                                                                                                                                                                |
+| `sized_body`                 | An object body a storage plugin streams, such as a stored cover, against the size the plugin gave for it and the reader's limit                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `bookclerk-storage::read_sized_body`                                                                                                                                                                                                                                                                                                                                                                        |
 | `storage_reply`              | A storage plugin's replies to intent operations: `moveMany`, `deleteMany`, `headMany`, `translateKeys` and `changes` replies, the hinted `list` page and the streamed `put` result, checked against the request that asked for them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `bookclerk-plugin-abi::validate_move_many_page` and siblings                                                                                                                                                                                                                                                                                                                                                |
 | `socket_request`             | A plugin's host-brokered socket request (`Sockets.connect`): its URL (`ws://`, `wss://` or `tls://host:port`), headers, subprotocols or ALPN ids, heartbeat pairs, attachment, trust anchors' DER shape and `tls://` server name, a timed heartbeat and its matchers (`Sockets.setHeartbeat`), and the `SocketMessage` the host delivers to a socket handler                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `bookclerk-plugin-abi::sockets`                                                                                                                                                                                                                                                                                                                                                                             |
 | `origin_request`             | What a relay ingress plugin hands the host: the framed `POST /origin/fetch` body on the isolate bridge, request heads (method, target, headers, client address), response heads, and the public origin `Ingress.start` reports                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `bookclerk-plugin-abi::origin`                                                                                                                                                                                                                                                                                                                                                                              |
@@ -1254,6 +1255,16 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   for nonempty UTF-8 and compares their exact values after a round trip.
   The ABI crate replays the seeds through a local RPC server and counts
   delegate calls. Empty or invalid UTF-8 fields must cause zero calls.
+- **`sized_body`**: byte 0 sets whether the read fails at the end of the
+  body (bit 0), whether the body stalls before each piece (bit 1) and
+  whether the limit counts down from `u64::MAX` (bit 2); then the piece
+  length less one, a `u16` limit and a `u64` size, both
+  little-endian; the rest is the body. The body comes back whole exactly
+  when it is as long as the size says and within the limit; otherwise the
+  error is the one an independent statement of the rules gives. A size over
+  the limit reads nothing, and no read takes more than one byte past the
+  limit. The shared oracle is `fuzz/oracles/sized_body.rs`, replayed from
+  `bookclerk-storage`.
 - **`storage_reply`**: byte 0 modulo 7 picks a Cap'n Proto `moveMany`
   page (0), `deleteMany` result (1), `headMany` result (2), `changes` page
   (3), hinted `list` page (4), `translateKeys` result (5) or streamed `put`
@@ -1575,9 +1586,9 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   `ttl_secs` (whole numbers or `null`), `label` (a string) and `step_up` (a
   second factor or `null`). A second factor is `method` `totp` with exactly
   `code`, a string, or `method` `passkey` with exactly `challenge_id`, a
-  string, and `credential`. The parsed values equal the ones written, and
-  the second factor's `Debug` text shows no code or credential. The shared
-  oracle is `fuzz/oracles/branch_confirm_request.rs`, replayed from
+  string, and `credential`, an object WebAuthn's own type reads. The parsed
+  values equal the ones written, and the second factor's `Debug` text shows
+  no code or credential. The shared oracle is `fuzz/oracles/branch_confirm_request.rs`, replayed from
   `bookclerk-node-proto`.
 - **`patron_link_request`**: the first byte picks the body (`l` for
   start or unlink, `c` for the callback), checked against the body read
@@ -2008,7 +2019,7 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   body or an id. The oracle reads a body key by key as untyped JSON
   values. A follow body takes only `notify` (`null` or a boolean, on
   unless false) and `wish_track`, a series wish body (which may also be
-  empty) only `track`, with no key written twice. A track is `null`, or a
+  empty or `null`) only `track`, with no key written twice. A track is `null`, or a
   string whose trimmed text is blank (no track) or 1 to 64 bytes of ASCII
   letters, digits, `:`, `-`, `_` and `*`. The id is checked byte by byte:
   1 to 128 ASCII letters, digits, hyphens or underscores. A refused body
@@ -2152,8 +2163,9 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   address is never refused. A link is `token`, exactly 64 lowercase hex
   characters. A finish body carries `token` and `password` (1 to 1024
   bytes once trimmed), and at most one of `totp_code` (six digits) and
-  `passkey` (exactly `challenge_id`, 1 to 64 printable ASCII bytes, and an
-  object `credential`), `null` counting as absent; the parsed values equal
+  `passkey` (exactly `challenge_id`, 1 to 64 printable ASCII bytes, and
+  `credential`, an object WebAuthn's own type reads, with no key written
+  twice at any depth), `null` counting as absent; the parsed values equal
   the ones written. A recovery body is exactly `token` and `password`,
   read as in a finish body, and a cancel body is one `token`, as for a
   link. A policy body is exactly `member_delay_days` and
@@ -3376,9 +3388,11 @@ In `dashboard/github.ts`:
   other failed status.
 - **Pull request decoder** (`decodePullRequests`) decides, from GitHub's
   GraphQL answer, whether the sync drops an issue or replaces its pull
-  request links. Corpus `corpus/pull_requests/`. Oracle: decoded to exactly
+  request links, and which issue takes the reports of one closed as a
+  duplicate. Corpus `corpus/pull_requests/`. Oracle: decoded to exactly
   the well-formed pull requests in this repository; the label check fails
-  only on a complete label list without `diagnostics`; an error for GraphQL
+  only on a complete label list without `diagnostics`; the duplicated issue
+  only from GitHub's link or the closer's own comment; an error for GraphQL
   errors or a missing repository.
 - **Issue listing decoder** (`decodeIssuePage`) moves the sync cursor and
   feeds `storeIssue`. Corpus `corpus/issue_page/`. Oracle: decoded to the
@@ -3571,6 +3585,50 @@ The tests and corpora live in `tools/link/` (see the
     exactly when no key repeats, the state is a session id, and it is
     either a success with exactly `code`, `state` and `iss` or an error
     with only the error fields, every value printable ASCII.
+
+### Discord bot Worker
+
+The tests and corpora live in `tools/discord/` (see the
+[Discord bot ADR](../adr/discord-bot.md)). They all run in
+`parsers.fuzz.test.ts`.
+
+- **Registration** (`parseRegistration` in `library-key.ts`). It reads a
+  library's `POST /v1/libraries` body.
+  - Corpus: `corpus/registration/`.
+  - Oracle: an independent reading of the JSON. A body is accepted exactly
+    when it holds only a printable one-line name and a canonical 32-byte
+    hash.
+- **Library sign-in** (`parseCredential` in `library-key.ts`). It reads the
+  `Authorization` header.
+  - Corpus: `corpus/credential/`.
+  - Oracle: fixed offsets into the text, with base64url checked by counting
+    bits.
+- **Discord's signature** (`isFromDiscord` in `signature.ts`). It decides
+  from two headers and the raw body whether Discord sent a request.
+  - Corpus: `corpus/signature/`. A seed's name says whether it is accepted.
+  - Oracle: signing the same timestamp and body again. A request is accepted
+    exactly when the timestamp is 1 to 12 digits within five minutes of now
+    and the signature is the one that signing gives.
+- **Interaction** (`parseInteraction` in `interactions.ts`). It reads a
+  body Discord signed.
+  - Corpus: `corpus/interaction/`.
+  - Oracle: an independent reading that says who did what and where, with
+    the permission bits taken by division. The result matches it exactly.
+- **Library message** (`parseFrame` in `frames.ts`). It reads what a
+  library sends over its WebSocket.
+  - Corpus: `corpus/frame/`.
+  - Oracle: an independent reading of each message kind. Nothing the
+    protocol doesn't name is kept.
+- **Shown text** (`plain` in `render.ts`). It makes outside text safe in a
+  Discord message.
+  - Corpus: `corpus/text/`.
+  - Oracle: a scan of the output that skips escaped characters. It finds no
+    ASCII punctuation, line break, control or direction character.
+- **Discord's replies** (`readOutcome` in `discord.ts`). It decides whether
+  a channel is gone.
+  - Corpus: `corpus/reply/`.
+  - Oracle: the reply's `code`, read on its own. Only a 404 that names an
+    unknown channel or server ends a pairing.
 
 ### Website Worker
 

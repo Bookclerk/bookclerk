@@ -151,18 +151,19 @@ pub fn parse_follow_request(body: &[u8]) -> Result<FollowRequest> {
 }
 
 /// Reads the body of `POST /api/series/{id}/wish`, as the route does; an
-/// empty body is the default.
+/// empty body or `null` is the default.
 ///
 /// # Errors
 ///
-/// Returns [`LibraryError::Invalid`] for bytes that are neither empty nor
-/// one JSON object with only `track` (`null` or a track key), written at
+/// Returns [`LibraryError::Invalid`] for bytes that are neither empty,
+/// `null` nor one JSON object with only `track` (`null` or a track key), written at
 /// most once.
 pub fn parse_series_wish_request(body: &[u8]) -> Result<SeriesWishRequest> {
     if body.is_empty() {
         return Ok(SeriesWishRequest::default());
     }
-    serde_json::from_slice(body)
+    serde_json::from_slice::<Option<SeriesWishRequest>>(body)
+        .map(Option::unwrap_or_default)
         .map_err(|err| LibraryError::Invalid(format!("series wish body: {err}")))
 }
 
@@ -238,11 +239,15 @@ mod tests {
     }
 
     #[test]
-    fn a_series_wish_body_may_be_empty() {
-        assert_eq!(
-            parse_series_wish_request(b"").unwrap(),
-            SeriesWishRequest::default()
-        );
+    fn a_series_wish_body_may_be_empty_or_null() {
+        for none in [&b""[..], b"null", b" null\n", b"{}"] {
+            assert_eq!(
+                parse_series_wish_request(none).unwrap(),
+                SeriesWishRequest::default()
+            );
+        }
+        assert!(parse_series_wish_request(b"null null").is_err());
+        assert!(parse_follow_request(b"null").is_err());
         assert_eq!(
             parse_series_wish_request(br#"{"track":"narration:full:*"}"#)
                 .unwrap()
