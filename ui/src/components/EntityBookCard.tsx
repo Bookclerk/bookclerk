@@ -3,7 +3,7 @@ import { Bookmark, Headphones, Loader2, Pause, Play } from "lucide-react";
 import { CoverThumb } from "@/components/CoverThumb";
 import { TasteMatch } from "@/components/TasteMatch";
 import type { TitleMetaQuery, WorkListening } from "@/lib/api";
-import type { BookRoute } from "@/lib/bookRoute";
+import type { BookRoute, BookSeed } from "@/lib/bookRoute";
 import { findSample, sampleSourceKey, storeSampleFallback } from "@/lib/sample";
 import { useSampleState, webSamplePlayer } from "@/lib/webPlayer";
 import { cn } from "@/lib/utils";
@@ -121,19 +121,21 @@ export function WishIconButton({
  * Plays a store's sample of a book in the player bar. A store is asked for
  * it only when this is pressed, as a page lists many books.
  *
- * @param props - The book as title-meta sees it, who reads it, its page,
- *   its cover, and `onNote`, told why nothing plays.
+ * @param props - The book as title-meta sees it, who reads it, its page
+ *   and what that page starts from, its cover, and `onNote`, told why nothing plays.
  */
 export function SampleIconButton({
   query,
   narrators,
   book,
+  seed,
   coverPath,
   onNote,
 }: {
   query: TitleMetaQuery;
   narrators?: string | null;
   book: BookRoute | null;
+  seed?: BookSeed;
   coverPath?: string | null;
   onNote: (note: string) => void;
 }) {
@@ -166,6 +168,7 @@ export function SampleIconButton({
         authors: query.authors?.trim() || null,
         narrators: narrators?.trim() || null,
         book,
+        seed,
         coverPath: coverPath ?? null,
         sample,
         fallback: () => storeSampleFallback(query),

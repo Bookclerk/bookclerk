@@ -25,7 +25,7 @@ import { PlayerPopover } from "@/components/player/PlayerPopover";
 import { PlayerTimeline } from "@/components/player/PlayerTimeline";
 import { BookmarkTool, MoreMenu, SleepTool, SpeedTool } from "@/components/player/PlayerTools";
 import { coverSrc, userFacingApiError } from "@/lib/api";
-import type { BookRoute } from "@/lib/bookRoute";
+import type { BookRoute, BookSeed } from "@/lib/bookRoute";
 import { heardTo, safeLine } from "@/lib/patronPlaces";
 import type { Player, PlayerState } from "@/lib/player";
 import type { PlayerList, PlayerView } from "@/lib/playerAddress";
@@ -648,7 +648,7 @@ export function FullSample({
   state: SampleState;
   skipSeconds: number;
   layout: PlayerLayout;
-  onBook: (book: BookRoute) => void;
+  onBook: (book: BookRoute, seed?: BookSeed) => void;
   onClose: () => void;
 }) {
   const target = state.target;
@@ -747,7 +747,7 @@ export function FullSample({
           <button
             type="button"
             className={cn(playerButton, "col-start-2")}
-            onClick={() => onBook(book)}
+            onClick={() => onBook(book, target.seed)}
           >
             <BookOpen aria-hidden="true" className="h-5 w-5" />
             Book details

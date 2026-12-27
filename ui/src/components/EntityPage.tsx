@@ -563,6 +563,7 @@ export function EntityPage({
           }}
           narrators={card.narrators}
           book={book}
+          seed={{ title }}
           coverPath={card.cover_path}
           onNote={setNote}
         />

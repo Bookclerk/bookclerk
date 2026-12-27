@@ -31,7 +31,7 @@ import {
   type ToolName,
 } from "@/components/player/PlayerTools";
 import { userFacingApiError } from "@/lib/api";
-import type { BookRoute } from "@/lib/bookRoute";
+import type { BookRoute, BookSeed } from "@/lib/bookRoute";
 import type { Player, PlayerState } from "@/lib/player";
 import type { PlayerList } from "@/lib/playerAddress";
 import type { PlayerActions, PlayerExtras } from "@/lib/playerExtras";
@@ -472,7 +472,7 @@ export function MiniSample({
   skipSeconds: number;
   layout: PlayerLayout;
   onOpen: () => void;
-  onBook: (book: BookRoute) => void;
+  onBook: (book: BookRoute, seed?: BookSeed) => void;
 }) {
   const target = state.target;
   if (!target) return null;
@@ -515,7 +515,7 @@ export function MiniSample({
               aria-label="Book details"
               title="Book details"
               className={cn(toolButton, "inline-flex gap-2 min-[60rem]:px-3")}
-              onClick={() => onBook(book)}
+              onClick={() => onBook(book, target.seed)}
             >
               <BookOpen aria-hidden="true" className="h-5.5 w-5.5" />
               <span className="hidden min-[60rem]:inline">Book details</span>

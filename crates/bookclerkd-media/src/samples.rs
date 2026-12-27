@@ -541,7 +541,9 @@ pub struct SampleFormatJson {
     /// The `format` to add to the sample path.
     #[schema(example = "opus")]
     format: &'static str,
-    /// The `Content-Type` it is served with, to test with `canPlayType`.
+    /// The `Content-Type` it is served with, to test with `canPlayType`. A
+    /// sample whose source states no duration is served as `audio/mpeg`
+    /// instead, whichever format was asked for.
     #[schema(example = "audio/mp4; codecs=opus")]
     content_type: &'static str,
 }

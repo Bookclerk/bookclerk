@@ -29,6 +29,11 @@ const AAC_RATE_INDEX: [(u32, u16); 9] = [
 /// The unity matrix of `mvhd` and `tkhd`.
 const MATRIX: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
 
+/// Packets of Opus a player decodes and drops before the one it seeks to,
+/// as a negative count: 80 ms, the least the Opus in ISOBMFF specification
+/// asks for.
+const OPUS_ROLL_PACKETS: i16 = -4;
+
 /// How a layout's track counts time.
 struct Timing {
     /// Ticks per second.
@@ -145,11 +150,35 @@ fn moov(layout: &SampleLayout, audio: u32) -> Vec<u8> {
     let stsc = full_box(b"stsc", 0, &words(&[1, 1, units, 1]));
     let stsz = full_box(b"stsz", 0, &words(&[narrow(layout.unit_bytes), units]));
     let stco = full_box(b"stco", 0, &words(&[1, audio]));
-    let stbl = boxed(b"stbl", &[&stsd, &stts, &stsc, &stsz, &stco]);
+    let roll = roll_group(layout, units);
+    let stbl = boxed(b"stbl", &[&stsd, &stts, &stsc, &stsz, &stco, &roll]);
     let minf = boxed(b"minf", &[&smhd, &dinf, &stbl]);
     let mdia = boxed(b"mdia", &[&mdhd, &hdlr, &minf]);
     let trak = boxed(b"trak", &[&tkhd, &edts, &mdia]);
     boxed(b"moov", &[&mvhd, &trak])
+}
+
+/// The boxes that put all `units` packets of an Opus track in one `roll`
+/// group ([`OPUS_ROLL_PACKETS`]), as every Opus track must; nothing for AAC.
+fn roll_group(layout: &SampleLayout, units: u32) -> Vec<u8> {
+    match layout.encoding.codec {
+        SampleCodec::Opus => {
+            // Version 1: one description, 2 bytes long.
+            let description = full_box(
+                b"sgpd",
+                0x0100_0000,
+                &[
+                    &b"roll"[..],
+                    &words(&[2, 1]),
+                    &OPUS_ROLL_PACKETS.to_be_bytes(),
+                ]
+                .concat(),
+            );
+            let members = full_box(b"sbgp", 0, &[&b"roll"[..], &words(&[1, units, 1])].concat());
+            [description, members].concat()
+        }
+        SampleCodec::Aac | SampleCodec::Mp3 => Vec::new(),
+    }
 }
 
 /// The `stsd` entry of `layout`'s encoding: `Opus` with its `dOps`, or
@@ -234,7 +263,8 @@ fn boxed(kind: &[u8; 4], parts: &[&[u8]]) -> Vec<u8> {
     out
 }
 
-/// A version 0 full box of type `kind` with `flags`, holding `body`.
+/// A full box of type `kind` holding `body`; `flags` has the version in its
+/// top byte.
 fn full_box(kind: &[u8; 4], flags: u32, body: &[u8]) -> Vec<u8> {
     boxed(kind, &[&flags.to_be_bytes(), body])
 }
@@ -271,6 +301,10 @@ mod tests {
                         assert_eq!(u64::from(sample.size), layout.unit_bytes, "{what}");
                         assert_eq!(sample.duration, timing.unit, "{what}");
                     }
+                    let rolls = file
+                        .windows(18)
+                        .any(|at| at == b"sgpd\x01\0\0\0roll\0\0\0\x02\0\0");
+                    assert_eq!(rolls, codec == SampleCodec::Opus, "{what}");
                     assert_eq!(timing.heard, 3 * timing.scale, "{what}");
                     assert!(
                         u64::from(timing.skip) + u64::from(timing.heard)

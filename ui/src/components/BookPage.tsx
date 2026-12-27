@@ -136,6 +136,7 @@ function LibrarianTools({ work, onChanged }: { work: WorkDetail; onChanged: () =
 /** Everything on the page once the book is known. */
 function BookBody({
   route,
+  seed,
   data,
   detail,
   role,
@@ -146,7 +147,7 @@ function BookBody({
   data: BookPageData;
   detail: TitleDetail;
   back: ReactNode;
-} & Pick<BookPageProps, "route" | "role" | "library" | "onSearch">) {
+} & Pick<BookPageProps, "route" | "seed" | "role" | "library" | "onSearch">) {
   const openBook = useOpenBook();
   const serverCan = useServerCan();
   const { work, names } = data;
@@ -179,6 +180,7 @@ function BookBody({
     <>
       <BookHero
         route={route}
+        seed={seed}
         detail={detail}
         work={work}
         {...link}

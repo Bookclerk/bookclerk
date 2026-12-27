@@ -14,7 +14,7 @@
  *
  * @module
  */
-import type { BookRoute } from "@/lib/bookRoute";
+import type { BookRoute, BookSeed } from "@/lib/bookRoute";
 import type { FoundSample } from "@/lib/sample";
 
 /** What the sample engine needs of an audio element (an `HTMLAudioElement` has it). */
@@ -82,6 +82,8 @@ export interface SampleTarget {
   narrators: string | null;
   /** The page of the book; `null` for a title nothing identifies. */
   book: BookRoute | null;
+  /** What is known of the book already, for a page its store cannot fill. */
+  seed?: BookSeed;
   /** Same-origin cover path (`cover_path`), when known. */
   coverPath: string | null;
   /** What the full player offers beside the sample. */

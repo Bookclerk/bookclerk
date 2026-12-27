@@ -100,6 +100,7 @@ function useSampleButton(title: CatalogTitle): SampleButton {
           authors: title.authors?.trim() || null,
           narrators: title.narrators?.trim() || null,
           book: bookRouteFor(title),
+          seed: { title, commerce: true },
           coverPath: title.cover_path,
           sample,
           fallback: () => storeSampleFallback(query),

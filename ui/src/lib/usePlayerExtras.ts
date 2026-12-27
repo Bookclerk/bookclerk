@@ -11,7 +11,7 @@ import {
   type WorkEntities,
 } from "@/lib/api";
 import { useOpenBook } from "@/lib/bookNav";
-import { pathForBook } from "@/lib/bookRoute";
+import { bookFromPath, sameBook } from "@/lib/bookRoute";
 import { useOpenEntity } from "@/lib/entityNav";
 import { useLiveRefresh } from "@/lib/live";
 import {
@@ -223,14 +223,15 @@ export function usePlayerExtras(
         leavePlayer();
         openEntity({ kind, id });
       },
-      openBook: (book) => {
+      openBook: (book, seed) => {
         // Its page may be the one under the player.
-        if (window.location.pathname === pathForBook(book)) {
+        const shown = bookFromPath(window.location.pathname);
+        if (shown && sameBook(shown, book)) {
           closePlayer();
           return;
         }
         leavePlayer();
-        openBook(book);
+        openBook(book, seed);
       },
     };
   }, [openBook, openEntity, read]);

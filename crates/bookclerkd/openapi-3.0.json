@@ -101033,7 +101033,7 @@
           },
           "content_type": {
             "type": "string",
-            "description": "The `Content-Type` it is served with, to test with `canPlayType`.",
+            "description": "The `Content-Type` it is served with, to test with `canPlayType`. A\nsample whose source states no duration is served as `audio/mpeg`\ninstead, whichever format was asked for.",
             "example": "audio/mp4; codecs=opus"
           }
         }
