@@ -31,7 +31,7 @@ export const FOOTER_FETCH = 16_384;
 export interface IndexRow {
   /** 16-byte index key (identifiers.ts indexKey). */
   readonly key: Uint8Array;
-  /** Scheme code (identifiers.ts SCHEMES). */
+  /** Scheme code (identifiers.ts rowCode). */
   readonly scheme: number;
   /** 16 bytes of the catalog id the identifier belongs to. */
   readonly cid: Uint8Array;

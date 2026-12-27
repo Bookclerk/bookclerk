@@ -6,25 +6,108 @@
 // become ISBN-13s, OCLC numbers lose their prefixes and leading zeros,
 // LCCNs follow the Library of Congress normalization.
 
-/** Identifier schemes the index holds. The number is the stored scheme code. */
+/**
+ * Identifier schemes every source shares, with the code an index row
+ * stores for each. Their names are reserved: no source may use one as its
+ * label.
+ */
 export const SCHEMES = {
   isbn: 1,
   oclc: 2,
   lccn: 3,
   olid: 4,
   asin: 5,
-  librivox: 6,
 } as const;
 
-/** One identifier scheme. */
-export type Scheme = keyof typeof SCHEMES;
+/** One shared scheme. */
+export type SharedScheme = keyof typeof SCHEMES;
+
+/** What an identifier names. */
+export type Level = "edition" | "work";
+
+/**
+ * The row codes of a source's own ids, by what the id names. The source's
+ * label is not stored: it is in the row's key, which hashes `label:value`.
+ * One source may number editions and works apart, so a reader matches the
+ * code as well as the key.
+ */
+export const SOURCE_CODES: Readonly<Record<Level, number>> = { edition: 6, work: 9 };
+
+/**
+ * The sources whose ids are known to be plain numbers. Any other label is
+ * accepted too (LABEL_PATTERN), its ids compared exactly.
+ */
+export const KNOWN_LABELS = [
+  "librivox",
+  "gutenberg",
+  "goodreads",
+  "librarything",
+  "hardcover",
+] as const;
+
+/** A source whose ids are known to be numbers. */
+export type KnownLabel = (typeof KNOWN_LABELS)[number];
+
+/**
+ * A source's label: lowercase letters, digits, dashes and underscores, so
+ * it never holds the colon that parts it from the value.
+ */
+export const LABEL_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+/**
+ * Labels no source may use beside the shared schemes' names: Open Library's
+ * ids are the scheme `olid`, and the catalog's own ids are not looked up.
+ */
+export const RESERVED_LABELS: ReadonlySet<string> = new Set(["openlibrary", "catalog"]);
+
+/** Longest id of a source not in KNOWN_LABELS, in UTF-8 bytes. */
+export const MAX_SOURCE_ID = 128;
+
+/** A shared scheme's name, or a source's label. */
+export type Scheme = SharedScheme | KnownLabel | (string & {});
 
 /** A normalized identifier. */
 export interface Identifier {
-  /** Its scheme. */
+  /** Its shared scheme, or the label of the source whose id it is. */
   readonly scheme: Scheme;
   /** Its one normalized spelling. */
   readonly value: string;
+  /** What it names, when that is not its scheme's usual level (levelOf). */
+  readonly level?: Level;
+}
+
+/**
+ * Whether a scheme is one every source shares.
+ *
+ * @param scheme - A scheme or label.
+ * @returns True for a shared scheme.
+ */
+export function isSharedScheme(scheme: string): scheme is SharedScheme {
+  return Object.hasOwn(SCHEMES, scheme);
+}
+
+/**
+ * What an identifier names. LibraryThing gives all editions of a book one
+ * number, so its ids name works; every other scheme's name editions unless
+ * the identifier says otherwise. (An Open Library id names whichever its
+ * letter says, and the index holds only editions' own.)
+ *
+ * @param id - The identifier.
+ * @returns The level its index rows' catalog ids have.
+ */
+export function levelOf(id: Identifier): Level {
+  if (isSharedScheme(id.scheme)) return "edition";
+  return id.level ?? (id.scheme === "librarything" ? "work" : "edition");
+}
+
+/**
+ * The code an identifier's index rows store.
+ *
+ * @param id - The identifier.
+ * @returns Its shared scheme's code, or the source code of its level.
+ */
+export function rowCode(id: Identifier): number {
+  return isSharedScheme(id.scheme) ? SCHEMES[id.scheme] : SOURCE_CODES[levelOf(id)];
 }
 
 /** Index key length in bytes: a SHA-256 prefix. */
@@ -133,23 +216,45 @@ export function normalizeAsin(raw: string): string | undefined {
 }
 
 /**
- * Normalizes a LibriVox book id: the number in a recording's catalog
- * page, up to nine digits without leading zeros.
+ * Normalizes an id that is a plain number, up to 12 digits without
+ * leading zeros: a LibriVox recording, a Project Gutenberg ebook, a
+ * Goodreads book (an edition) or a LibraryThing work.
  *
  * @param raw - Untrusted text.
  * @returns The digits, or undefined.
  */
-export function normalizeLibrivox(raw: string): string | undefined {
+export function normalizeNumber(raw: string): string | undefined {
   const s = raw.trim();
-  return /^[1-9]\d{0,8}$/.test(s) ? s : undefined;
+  return /^[1-9]\d{0,11}$/.test(s) ? s : undefined;
+}
+
+/** Longest text read as a source's id, in UTF-16 units: more than any valid one takes. */
+export const MAX_RAW_SOURCE_ID = 4 * MAX_SOURCE_ID;
+
+/**
+ * Normalizes an id of a source not in KNOWN_LABELS: trimmed, in Unicode's
+ * composed form (NFC), and otherwise kept as it is.
+ *
+ * @param raw - Untrusted text.
+ * @returns The id, or undefined when it is empty, longer than
+ *   MAX_SOURCE_ID, or holds characters that do not print or half a
+ *   surrogate pair.
+ */
+function normalizeSourceId(raw: string): string | undefined {
+  // No text this long fits, so none is worth composing.
+  if (raw.length > MAX_RAW_SOURCE_ID) return undefined;
+  const s = raw.trim().normalize("NFC");
+  if (s === "" || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(s)) return undefined;
+  return new TextEncoder().encode(s).length > MAX_SOURCE_ID ? undefined : s;
 }
 
 /**
- * Normalizes an identifier of a scheme.
+ * Normalizes an identifier.
  *
- * @param scheme - Its scheme.
+ * @param scheme - Its shared scheme, or its source's label.
  * @param raw - Untrusted text.
- * @returns The identifier, or undefined when the text is not valid for the scheme.
+ * @returns The identifier, or undefined when the text is not valid for the
+ *   scheme or the scheme is neither shared nor a label a source may use.
  */
 export function normalize(scheme: Scheme, raw: string): Identifier | undefined {
   let value: string | undefined;
@@ -170,7 +275,15 @@ export function normalize(scheme: Scheme, raw: string): Identifier | undefined {
       value = normalizeAsin(raw);
       break;
     case "librivox":
-      value = normalizeLibrivox(raw);
+    case "gutenberg":
+    case "goodreads":
+    case "librarything":
+    case "hardcover":
+      value = normalizeNumber(raw);
+      break;
+    default:
+      if (LABEL_PATTERN.test(scheme) && !RESERVED_LABELS.has(scheme))
+        value = normalizeSourceId(raw);
       break;
   }
   return value === undefined ? undefined : { scheme, value };
