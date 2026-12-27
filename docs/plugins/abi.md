@@ -2937,10 +2937,12 @@ hold secrets and is never logged).
 `send` returns once the service took the message:
 
 - `providerId` is the service's id for it, and `messageId` the id the
-  plugin itself gave it, the same on every attempt (an email's
-  `Message-ID`). [Delivery reports](#delivery-reports) name a message by
-  either. A service may give each attempt its own `providerId`; the host
-  keeps them all, so a report may name any of them.
+  plugin itself gave it (an email's `Message-ID`).
+  [Delivery reports](#delivery-reports) name a message by either. Derive
+  `messageId` from `message.notificationId` and the destination's
+  `destinationId`: a repeat of the same message then has the same id. Account
+  mail with a link gets a new link, and so new ids, on each attempt. The host keeps the ids of every
+  attempt, so a report may name any of them.
 - `state` says how far it got, `accepted` when left out. Answer `delivered`
   only when the recipient's own service confirmed it (a chat API that
   posted the message; never an SMTP server's `250`). Answer `ambiguous`

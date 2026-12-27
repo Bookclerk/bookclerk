@@ -151,6 +151,30 @@ pub(super) fn provider_id_write(
     )
 }
 
+/// The write that keeps `stored`, the message id an earlier attempt had,
+/// as an id of the message once `sent` replaces it: a notifier may name each
+/// attempt anew, and a report about the earlier one may still come.
+///
+/// # Arguments
+///
+/// * `owner` - The `notify_deliveries` or `account_mail` id.
+/// * `fence` - The send job's claim.
+///
+/// # Returns
+///
+/// `None` when the id stays, or there was none.
+pub(super) fn replaced_message_id_write(
+    instance: &str,
+    stored: Option<&str>,
+    sent: Option<&str>,
+    owner: &str,
+    now: &str,
+    fence: Option<&JobFence>,
+) -> Option<TypedDbStatement> {
+    let (stored, sent) = (stored?, sent?);
+    (stored != sent).then(|| provider_id_write(instance, stored, owner, now, fence))
+}
+
 /// Keys of the recipients the next attempt is for.
 ///
 /// # Errors
@@ -645,10 +669,20 @@ impl LibraryStore {
                 .await?
                 .map(SentEffect::Failed));
         }
-        if matches!(
-            ends,
-            Some(DeliveryState::Accepted | DeliveryState::Delivered)
-        ) {
+        // One recipient reached is a destination that works, whoever else is
+        // still tried again.
+        let reached_someone = results.iter().any(|result| {
+            matches!(
+                result.state,
+                NotifySendState::Accepted | NotifySendState::Delivered
+            )
+        });
+        if reached_someone
+            || matches!(
+                ends,
+                Some(DeliveryState::Accepted | DeliveryState::Delivered)
+            )
+        {
             statements.push(fenced(
                 "UPDATE notify_destinations SET failure_count = 0, updated_at = ? \
                  WHERE id IN (SELECT destination_id FROM notify_deliveries \
@@ -668,6 +702,14 @@ impl LibraryStore {
                 fence,
             ));
         }
+        statements.extend(replaced_message_id_write(
+            &row.plugin_instance_id,
+            row.message_id.as_deref(),
+            message_id,
+            delivery_id,
+            &now,
+            fence,
+        ));
         let settle = statements.len();
         // Nobody known to be reached may be out of date by now, like the
         // recipients' own standing ([`recipient_write`]).

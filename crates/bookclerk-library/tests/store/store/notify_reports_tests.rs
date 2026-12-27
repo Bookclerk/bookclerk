@@ -12,8 +12,8 @@ use super::notifications::{NotifyCursor, NotifyQueueLimits};
 use super::LibraryStore;
 use crate::models::UserRole;
 use crate::notifications::{
-    AccountMailKind, DeliveryRecord, DeliveryState, DestinationKind, FailureEffect, NewDestination,
-    NewNotification, PatronOffer, Remaining, ReportEffect, Route, SentEffect,
+    AccountMailKind, DeliveryRecord, DeliveryState, DestinationKind, FailedAttempt, FailureEffect,
+    NewDestination, NewNotification, PatronOffer, Remaining, ReportEffect, Route, SentEffect,
 };
 use crate::test_support::{sqlite::memory, Profile};
 
@@ -476,6 +476,107 @@ async fn a_report_about_an_earlier_attempt_finds_its_message_under_every_profile
             ReportEffect::Recorded,
             "{name}"
         );
+
+        // A new link gives the next attempt a message id of its own; the
+        // earlier one is still this message's, in both kinds of log.
+        let linked = fx
+            .store
+            .queue_account_mail(
+                AccountMailKind::Test,
+                user,
+                "kim@example.com",
+                INSTANCE,
+                LIMITS,
+            )
+            .await
+            .unwrap();
+        for sent in [
+            whole(WholeState::Ambiguous, "l-1"),
+            whole(WholeState::Accepted, "l-2"),
+        ] {
+            fx.store
+                .record_account_mail_sent(&linked, &sent, None)
+                .await
+                .unwrap();
+        }
+        let id = fx.deliver().await;
+        for sent in [
+            whole(WholeState::Ambiguous, "d-1"),
+            whole(WholeState::Accepted, "d-2"),
+        ] {
+            fx.sent(&id, &sent).await;
+        }
+        for (n, message) in ["l-1", "l-2", "d-1", "d-2"].into_iter().enumerate() {
+            assert_eq!(
+                fx.report(
+                    INSTANCE,
+                    &report(
+                        &format!("m-{n}"),
+                        &format!("<{message}@example.com>"),
+                        if n % 2 == 0 {
+                            NotifyReportKind::Delivered
+                        } else {
+                            NotifyReportKind::Bounced
+                        },
+                    ),
+                )
+                .await,
+                ReportEffect::Recorded,
+                "{name}: {message}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn reaching_one_recipient_starts_the_failure_count_over_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let fx = Fixture::channel(profile).await;
+        let failures = || async {
+            fx.store
+                .notify_destination(&fx.destination)
+                .await
+                .unwrap()
+                .unwrap()
+                .failure_count
+        };
+        let refused = fx.deliver().await;
+        fx.store
+            .record_notify_failed(&refused, "refused", FailedAttempt::New, None)
+            .await
+            .unwrap();
+        assert_eq!(failures().await, 1, "{name}");
+
+        // Nobody reached yet: the count stands.
+        let id = fx.deliver().await;
+        fx.sent(
+            &id,
+            &split(&[
+                ("a", NotifySendState::Deferred),
+                ("b", NotifySendState::Deferred),
+            ]),
+        )
+        .await;
+        assert_eq!(failures().await, 1, "{name}");
+        fx.sent(
+            &id,
+            &split(&[
+                ("a", NotifySendState::Accepted),
+                ("b", NotifySendState::Deferred),
+            ]),
+        )
+        .await;
+        assert_eq!(failures().await, 0, "{name}");
+        assert_eq!(
+            fx.store
+                .record_notify_failed(&id, "gave up", FailedAttempt::New, None)
+                .await
+                .unwrap(),
+            Some(FailureEffect::Kept(DeliveryState::Accepted)),
+            "{name}"
+        );
+        assert_eq!(failures().await, 0, "{name}");
     }
 }
 

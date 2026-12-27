@@ -3342,8 +3342,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_notify_report_events_created ON notify_report_events(created_at)",
     ),
-    // Every id a service gave a message: each attempt may get its own, and
-    // a report may be about any of them. `owner_id` is a `notify_deliveries`
+    // Every id a service gave a message, and every one of the notifier's own
+    // that a later attempt replaced: a report may be about any attempt. `owner_id` is a `notify_deliveries`
     // or `account_mail` id; a row left behind by a deleted owner matches
     // nothing until it is pruned.
     MigrationOp::Schema(

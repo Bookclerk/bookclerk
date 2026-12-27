@@ -604,7 +604,8 @@ The web API (no sign-in needed; the link is the proof):
   to it until it is resumed: a channel by an administrator
   (`POST /api/notifications/channels/{id}/resume`), a patron's address by
   that patron (`POST /api/me/notifications/destinations/{id}/resume`). A
-  message the service takes clears the count.
+  message the service takes for anyone clears the count, even while other
+  recipients of it are still tried again.
 - A patron's own address is also paused as soon as its service reports
   that a message **bounced** for good or was marked as **spam**, so nothing
   more is sent there until the patron resumes it. A report about a message
