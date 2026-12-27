@@ -1,1 +1,1 @@
-i{"step_up":{"method":"passkey","challenge_id":"6d2f0c1e","credential":{"id":"pQEC","type":"public-key","response":{"userHandle":"AA"}}}}
+i{"step_up":{"method":"passkey","challenge_id":"6d2f0c1e","credential":{"id":"pQEC","rawId":"pQEC","type":"public-key","response":{"authenticatorData":"AQ","clientDataJSON":"Ag","signature":"Aw","userHandle":"AA"},"extensions":{}}}}
