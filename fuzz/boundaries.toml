@@ -456,6 +456,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk", "rust-sdk"]
 
+[targets.sized_body]
+crate = "bookclerk-storage"
+boundary = "An object body a storage guest streams, such as a stored cover, with the size the guest gave for it"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.storage_reply]
 crate = "bookclerk-plugin-abi"
 boundary = "A storage guest's replies to intent operations: moveMany, deleteMany, headMany and changes pages and the hinted list page, checked against the request that asked for them"
@@ -593,6 +600,13 @@ artifacts = ["bookclerk"]
 crate = "bookclerk-codecs"
 boundary = "Audio parts the media worker copies into an M4B without re-encoding (output.keep_codec_in_m4b): MP4 sample entries and tables, Ogg and FLAC headers and packets"
 input_from = "store"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.media_job_reply]
+crate = "bookclerk-media"
+boundary = "A media worker's reply to one job: the kind of result, chapters, stream ranges and an archive expansion's report"
+input_from = "media worker"
 side = "host"
 artifacts = ["bookclerk"]
 
@@ -1130,7 +1144,7 @@ artifacts = ["bookclerk"]
 
 [targets.widevine_device]
 crate = "bookclerk-plugin-source-audible"
-boundary = "A Widevine device file (.wvd) as the provisioning service answers it, which is sealed with the account and used for its later Widevine downloads"
+boundary = "A Widevine device file (.wvd) as the provisioning service answers it, which is sealed with the account and used for its later Widevine downloads; and the base64 text of an operator's own file in the plugin's widevine_device setting"
 input_from = "third-party service"
 side = "guest"
 artifacts = ["bookclerk"]

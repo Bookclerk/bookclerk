@@ -616,8 +616,8 @@ pub enum ResetSecondFactor {
     Passkey {
         /// The challenge from `POST /api/auth/password-reset/passkey`.
         challenge_id: String,
-        /// The browser's credential, a JSON object WebAuthn reads.
-        credential: serde_json::Value,
+        /// The browser's credential, read into WebAuthn's own type.
+        credential: bookclerk_node_proto::PasskeyAssertion,
     },
     /// One of the account's recovery codes, in place of its authenticator
     /// or passkey.
@@ -687,7 +687,7 @@ struct PasskeyAnswer {
     /// The challenge the reset began.
     challenge_id: String,
     /// The browser's credential.
-    credential: serde_json::Value,
+    credential: bookclerk_node_proto::PasskeyAssertion,
 }
 
 /// Longest passkey challenge id a reset body takes.
@@ -717,9 +717,9 @@ impl PasswordResetFinish {
     /// [`crate::LibraryError::Invalid`] naming the first rule the body
     /// breaks: the token is not a link token; the password breaks
     /// [`check_new_password`](crate::check_new_password); more than one
-    /// second factor is sent; `totp_code` is not six digits; the passkey's challenge id is
-    /// not 1 to 64 printable characters or its credential is not an
-    /// object; or `recovery_code` is not a recovery code
+    /// second factor is sent; `totp_code` is not six digits; the passkey's
+    /// challenge id is not 1 to 64 printable characters; or `recovery_code`
+    /// is not a recovery code
     /// ([`crate::recovery_code::RecoveryCode::parse`]).
     pub fn validate(self) -> crate::Result<ResetFinish> {
         let body = self.0;
@@ -750,9 +750,6 @@ impl PasswordResetFinish {
                 return Err(invalid(
                     "passkey.challenge_id must be 1 to 64 printable characters",
                 ));
-            }
-            if !answer.credential.is_object() {
-                return Err(invalid("passkey.credential must be an object"));
             }
             ResetSecondFactor::Passkey {
                 challenge_id: answer.challenge_id,

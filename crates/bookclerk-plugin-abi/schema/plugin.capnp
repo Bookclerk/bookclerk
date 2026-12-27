@@ -3617,7 +3617,9 @@ struct FetchOptions {
   widevine @0 :Bool;
   # Prefer xHE-AAC on the Widevine path when offered.
   xheAac @1 :Bool;
-  # Local Widevine `.wvd` path granted to the guest.
+  # Retired: hosts never send it and guests ignore it. A guest cannot read a
+  # path its jail does not hold; a plugin that takes a device file of the
+  # operator's declares a `secret` setting.
   widevineCdmPath @2 :Text $optional;
   # The outside service that may hand out a Widevine device file for this
   # account: `default` for the one the plugin knows, or the service's URL.
@@ -3628,7 +3630,8 @@ struct FetchOptions {
   widevineCdmProvider @3 :Text $optional;
   # When true, download a cover image alongside audio.
   downloadCover @4 :Bool;
-  # When true, download a companion PDF when the store exposes one.
+  # When true, hand back the title's companion PDF as a `companionPdf` file
+  # when the store has one.
   downloadPdf @5 :Bool;
   # Cover image size request (`500`, `1215`, or `native`).
   coverSize @6 :Text;
@@ -3711,6 +3714,13 @@ enum FetchedFileRole {
   # extension). Other entries are dropped; an archive with no audio entry
   # fails the fetch. Counts as a part: a reply may not also carry `whole`.
   archive @6;
+  # The PDF the store sells with the title (maps, figures), when the host
+  # asked for it (`FetchOptions.downloadPdf`), at most one. The guest
+  # downloads it under its own network grant; the host never opens an
+  # address a guest names. Not the edition itself: a reply still needs a
+  # `part` or a `whole`. A body that fails, or that is no PDF, costs the
+  # title its PDF and nothing else, so list it last.
+  companionPdf @7;
 }
 
 # What a storefront's chapter markers mark (`PlainFetch.chapterKind`).
@@ -7844,12 +7854,13 @@ struct PlainFetch {
   # `MediaSupport.fetches`; `unspecified` is refused.
   mediaKind @0 :MediaKind;
   # The title's files, streamed: the edition's ordered `part`s or one
-  # `whole` file, plus an optional `cover`, at most `maxFetchedFiles`.
+  # `whole` file, plus an optional `cover` and the other single files of
+  # `FetchedFileRole`, at most `maxFetchedFiles`.
   files @1 :List(FetchedStream);
   # Chapter markers; empty when unknown.
   chapters @2 :List(ChapterMarker);
-  # Companion PDF download URL when the store exposes one; the host
-  # downloads it itself.
+  # Retired: hosts ignore it and never fetch an address a guest names. Hand
+  # the PDF back as a `companionPdf` file.
   pdfUrl @3 :Text $optional;
   # The account's credentials as the guest holds them after refreshing them
   # during the fetch, as in `ScanPage.refreshedCredentials`. Empty when

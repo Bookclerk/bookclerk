@@ -813,7 +813,8 @@ Store credentials and other runtime secrets are stored in the
 
 - store credentials for Audible, Libro.fm, Chirp and GraphicAudio;
 - the Widevine device file of an Audible account, inside its store
-  credentials;
+  credentials, or [your own](stores.md#your-own-device-file) as the Audible
+  plugin's `widevine_device` setting;
 - S3 destination keys, which are `secret` settings of the `s3` plugin
   instance. With none set, the guest uses the AWS credentials the operator
   shares with it (see
@@ -1505,8 +1506,11 @@ library holds as works, expressions and editions:
 - `contributors` and `credits`, `series` and `series_entries`, with
   `contributor_identifiers` and `series_identifiers` (the store ids that
   join records into one person or series) and `entity_merges` (rows a
-  store id merged into another). A name alone never joins two records:
-  see [Series and contributor identity](../adr/entity-identity.md);
+  store id merged into another, and works an identifier joined into
+  another: an address that names the retired id opens the survivor). A
+  name alone never joins two records: see
+  [Series and contributor identity](../adr/entity-identity.md), and
+  [Library data model](../adr/library-data-model.md) for works;
 - `resolution_overrides` (an Administrator's pins and splits; a pin is
   made with `PUT /api/library/listings/{id}/pin`, which moves the listing
   to the edition in the same batch, and a split with

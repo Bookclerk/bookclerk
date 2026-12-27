@@ -1,5 +1,5 @@
 import { useId, useMemo, useState, type ReactNode } from "react";
-import { Download, RefreshCw } from "lucide-react";
+import { Copy, Download, RefreshCw } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import { PageHeading } from "@/components/PageHeading";
@@ -37,6 +37,7 @@ import {
   type StatusResponse,
 } from "@/lib/api";
 import { storeLabel } from "@/lib/catalogTitle";
+import { askForFill } from "@/lib/fill";
 import { useLatest, useLoad } from "@/lib/hooks";
 import { coalesced } from "@/lib/latestRead";
 import { inAppClick } from "@/lib/links";
@@ -293,14 +294,21 @@ export function ActivityPage({ onLogout, nav }: { onLogout: () => void; nav: App
     openPollMs: OPEN_POLL_MS,
   });
 
-  /** Sends one button's request, says what came of it, and reads again. */
-  async function act(key: string, done: string, send: () => Promise<unknown>) {
+  /**
+   * Sends one button's request, says what came of it, and reads again.
+   * `done` is said once it worked, or made from what `send` answers.
+   */
+  async function act<T>(
+    key: string,
+    done: string | ((answer: T) => string),
+    send: () => Promise<T>,
+  ) {
     setBusy(key);
     setActionError(null);
     setSaid("");
     try {
-      await send();
-      setSaid(done);
+      const answer = await send();
+      setSaid(typeof done === "string" ? done : done(answer));
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "That did not work");
     } finally {
@@ -429,6 +437,21 @@ export function ActivityPage({ onLogout, nav }: { onLogout: () => void; nav: App
                 >
                   <Download className="h-4 w-4" aria-hidden />
                   {status && status.pending > 0 ? `Acquire ${status.pending}` : "Acquire"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={busy !== null}
+                  onClick={() =>
+                    void act(
+                      "fill",
+                      (said) => said ?? "",
+                      () => askForFill(),
+                    )
+                  }
+                >
+                  <Copy className="h-4 w-4" aria-hidden />
+                  Fill destinations
                 </Button>
               </>
             }

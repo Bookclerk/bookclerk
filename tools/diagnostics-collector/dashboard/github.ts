@@ -1414,12 +1414,112 @@ export async function tagContains(
 /** GraphQL fields read for a referencing pull request. */
 const PR_FIELDS = "number title state mergedAt mergeCommit { oid } repository { nameWithOwner }";
 
+/** Longest comment read for the issue a closed one duplicates, in UTF-16 units. */
+const MAX_DUPLICATE_COMMENT_CHARS = 65_536;
+
+/** The words before the issue a comment names as the duplicated one. */
+const DUPLICATE_OF = /\bduplicate of /gi;
+
+/**
+ * An issue at the start of a text: `#n`, `owner/name#n` or the issue's
+ * address on github.com. Groups: the address's repository, the short form's
+ * repository, the number.
+ */
+const ISSUE_REFERENCE =
+  /^(?:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/|([\w.-]+\/[\w.-]+)?#)([1-9]\d{0,8})(?!\w)/i;
+
+/** What joins one issue of a list to the next: a comma, slash, `&`, "or" or "and". */
+const LIST_SEPARATOR = /^\s*(?:(?:,|\/|&|or\b|and\b)\s*)+/i;
+
+/**
+ * The issue a comment names as the one its own issue duplicates. Quoted
+ * lines (`>`) are someone else's words and are not read.
+ *
+ * @param body - Comment text.
+ * @param repository - `owner/name`; issues elsewhere are ignored.
+ * @returns The issue number, or null when the comment names none or more
+ *   than one.
+ */
+function duplicateNamedIn(body: string, repository: string): number | null {
+  const own = body
+    .slice(0, MAX_DUPLICATE_COMMENT_CHARS)
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith(">"))
+    .join("\n");
+  const named = new Set<number>();
+  for (const words of own.matchAll(DUPLICATE_OF)) {
+    let rest = own.slice(words.index + words[0].length);
+    // "#1 or #2" names both, so a list is read to its end.
+    for (let ref = ISSUE_REFERENCE.exec(rest); ref; ref = ISSUE_REFERENCE.exec(rest)) {
+      const where = ref[1] ?? ref[2] ?? repository;
+      if (where.toLowerCase() === repository.toLowerCase()) named.add(Number(ref[3]));
+      rest = rest.slice(ref[0].length);
+      const separator = LIST_SEPARATOR.exec(rest);
+      if (!separator) break;
+      rest = rest.slice(separator[0].length);
+    }
+  }
+  const [only] = named;
+  return named.size === 1 && only !== undefined ? only : null;
+}
+
+/**
+ * The issue in this repository that an issue closed as a duplicate
+ * duplicates. GitHub's own link decides when there is one. An issue closed
+ * as a duplicate through the API, or without picking the other issue,
+ * carries none, so the newest comment by whoever closed it that names one
+ * issue ({@link duplicateNamedIn}) decides instead; nobody else's comment
+ * is read, since anyone can comment.
+ *
+ * @param issue - The issue as `pullRequestsFor` asks for it.
+ * @param number - Its number.
+ * @param repository - `owner/name`.
+ * @returns The other issue's number, or null when the issue is not closed as
+ *   a duplicate or the other issue is unknown, elsewhere or the issue itself.
+ */
+function duplicateTarget(
+  issue: Record<string, unknown>,
+  number: number,
+  repository: string,
+): number | null {
+  if (issue.stateReason !== "DUPLICATE") return null;
+  const nodes = (v: unknown): unknown[] => {
+    const list = prop(v, "nodes");
+    return Array.isArray(list) ? list : [];
+  };
+  const link = issue.duplicateOf;
+  let target: number | null = null;
+  if (isRecordLike(link)) {
+    const where = prop(link.repository, "nameWithOwner");
+    if (
+      typeof where === "string" &&
+      where.toLowerCase() === repository.toLowerCase() &&
+      isSafeInteger(link.number) &&
+      link.number > 0
+    )
+      target = link.number;
+  } else {
+    const closer = prop(prop(nodes(issue.closings).at(-1), "actor"), "login");
+    if (typeof closer !== "string" || closer === "") return null;
+    for (const comment of nodes(issue.comments)) {
+      const body = prop(comment, "body");
+      if (prop(prop(comment, "author"), "login") !== closer || typeof body !== "string") continue;
+      target = duplicateNamedIn(body, repository) ?? target;
+    }
+  }
+  return target === number ? null : target;
+}
+
 /**
  * Pull requests that close or cross-reference each issue, in this
  * repository, and whether each issue still carries the `diagnostics` label
  * (the label-filtered issue listing cannot report a removal). An issue
  * counts as unlabeled only when GitHub returns its complete label list
  * without `diagnostics`.
+ *
+ * For an issue closed as a duplicate, the issue it duplicates is read too
+ * (`duplicateTarget`), from GitHub's link or the closer's comment among the
+ * last 20.
  *
  * Cross-references are read newest first (the last 50 timeline events), so
  * a long-lived issue still shows the pull requests that mention it lately.
@@ -1428,7 +1528,8 @@ const PR_FIELDS = "number title state mergedAt mergeCommit { oid } repository { 
  * @param token - Installation token.
  * @param numbers - Issue numbers (at most 10 per call).
  * @returns Issue number →
- *   label check and distinct pull requests. An issue GitHub returned no data
+ *   label check, duplicated issue (null for none) and distinct pull
+ *   requests. An issue GitHub returned no data
  *   for is left out, so the caller keeps what it stored before.
  * @throws {Error} When the call fails or the response carries GraphQL
  *   errors, so a failed refresh never reads as "no pull requests".
@@ -1442,6 +1543,7 @@ export async function pullRequestsFor(
     number,
     {
       labeled: boolean;
+      duplicateOf: number | null;
       prs: {
         number: number;
         title: string;
@@ -1455,6 +1557,10 @@ export async function pullRequestsFor(
   const fields = numbers
     .map(
       (n, i) => `i${i}: issue(number: ${Number(n)}) {
+        stateReason
+        duplicateOf { number repository { nameWithOwner } }
+        closings: timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) { nodes { ... on ClosedEvent { actor { login } } } }
+        comments(last: 20) { nodes { author { login } body } }
         labels(first: 50) { nodes { name } pageInfo { hasNextPage } }
         closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { ${PR_FIELDS} } }
         timelineItems(last: 50, itemTypes: [CROSS_REFERENCED_EVENT, CONNECTED_EVENT]) { nodes {
@@ -1497,6 +1603,7 @@ export function decodePullRequests(
   number,
   {
     labeled: boolean;
+    duplicateOf: number | null;
     prs: {
       number: number;
       title: string;
@@ -1519,7 +1626,7 @@ export function decodePullRequests(
     mergedAt: number | null;
     mergeSha: string | null;
   };
-  const out = new Map<number, { labeled: boolean; prs: Pr[] }>();
+  const out = new Map<number, { labeled: boolean; duplicateOf: number | null; prs: Pr[] }>();
   numbers.forEach((n, i) => {
     const issue = repoData[`i${i}`];
     if (!isRecordLike(issue)) return;
@@ -1558,7 +1665,11 @@ export function decodePullRequests(
     const labeled =
       !complete ||
       (labels ?? []).some((l) => text(prop(l, "name")).toLowerCase() === DIAGNOSTICS_LABEL);
-    out.set(n, { labeled, prs: [...found.values()] });
+    out.set(n, {
+      labeled,
+      duplicateOf: duplicateTarget(issue, n, repository),
+      prs: [...found.values()],
+    });
   });
   return out;
 }

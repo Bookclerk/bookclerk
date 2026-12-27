@@ -268,6 +268,20 @@ class ScenarioTests(unittest.TestCase):
             ["npm ci (tools/link)", "tsc (tools/link)", "oxlint (tools/link)", "npm test (tools/link)"],
         )
 
+    def test_discord_only_runs_its_tests(self) -> None:
+        p = plan("tools/discord/frames.ts", "tools/discord/corpus/frame/hello.json")
+        self.assertFalse(p.full_suite, p.reasons)
+        self.assertEqual(sorted(p.checks), ["discord_test", "lint"])
+        self.assertEqual({j for j, on in p.jobs.items() if on}, {"check", "site"})
+
+    def test_discord_test_type_checks_before_testing(self) -> None:
+        art = artifact(plan("tools/discord/worker.ts"))
+        labels = [c.label for _, c in planned_commands(art, "discord_test", CTX)]
+        self.assertEqual(
+            labels,
+            ["npm ci (tools/discord)", "tsc (tools/discord)", "oxlint (tools/discord)", "npm test (tools/discord)"],
+        )
+
     def test_openapi_change_runs_the_demo_tests(self) -> None:
         p = plan("crates/bookclerkd/openapi.json")
         self.assertIn("demo_test", p.checks)
@@ -1115,6 +1129,7 @@ class CoverageCommandTests(unittest.TestCase):
             ("tools/diagnostics-collector/index.ts", "collector_test", "collector"),
             ("tools/catalog/worker.ts", "catalog_test", "catalog"),
             ("tools/link/worker.ts", "link_test", "link"),
+            ("tools/discord/worker.ts", "discord_test", "discord"),
         ):
             with self.subTest(check=check), self.env():
                 cmds = commands(plan(path), check)
@@ -1309,6 +1324,7 @@ class BundleCommandTests(unittest.TestCase):
                 ("tools/diagnostics-collector/index.ts", "collector_test", "collector"),
                 ("tools/catalog/worker.ts", "catalog_test", "catalog"),
                 ("tools/link/worker.ts", "link_test", "link"),
+                ("tools/discord/worker.ts", "discord_test", "discord"),
             ):
                 with self.subTest(check=check):
                     cmds = commands(plan(path), check)

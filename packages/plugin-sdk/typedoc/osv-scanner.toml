@@ -9,10 +9,11 @@ id = "GHSA-g3hv-75wg-m249"
 reason = """
 minimatch 10.2.6: a hostile glob *pattern* can use excessive CPU and memory.
 Fixed in 11.0.1, but typedoc 0.28.20 (the latest release) requires
-minimatch ^10.2.5 and no fixed 10.x exists. Dev dependency only: TypeDoc matches
-the patterns this repository commits in its typedoc.json, never outside input,
-when CI or a developer builds the API reference. Remove when TypeDoc moves to
-minimatch 11.
+minimatch ^10.2.5 and no fixed 10.x exists. An npm override to 11 breaks it:
+TypeDoc calls `Minimatch.matchOne`, which 11 removed (tried 2026-12-26 with
+11.0.18). Dev dependency only: TypeDoc matches the patterns this repository
+commits in its typedoc.json, never outside input, when CI or a developer builds
+the API reference. Remove when TypeDoc moves to minimatch 11.
 """
 
 [[IgnoredVulns]]

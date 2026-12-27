@@ -129,7 +129,7 @@ impl Drop for StoreDownload {
 /// # Arguments
 ///
 /// * `files` - Each file's role and the extension the host named it with.
-///   Covers and store records are ignored.
+///   Covers, store records and companion PDFs are ignored.
 ///
 /// # Returns
 ///
@@ -147,7 +147,8 @@ pub(crate) fn download_format(
             FetchedFileRole::Unspecified
             | FetchedFileRole::Cover
             | FetchedFileRole::CatalogRecord
-            | FetchedFileRole::Annotations => continue,
+            | FetchedFileRole::Annotations
+            | FetchedFileRole::CompanionPdf => continue,
         };
         match found {
             None => found = Some(format),
