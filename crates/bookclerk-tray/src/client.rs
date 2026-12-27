@@ -1,221 +1,160 @@
-//! Talk to the local `bookclerkd` HTTP API from the tray thread.
+//! What the tray's menu does: open the web UI signed in, start a scan, and
+//! copy a sign-in link.
+//!
+//! The tray runs inside `bookclerkd`, so it asks the daemon through
+//! [`DaemonActions`] and never sends or holds the operator token.
 
-use bookclerk_tls::ureq;
+use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// What the tray asks of the daemon it runs in. Each call may block for as
+/// long as the daemon's own work takes.
+pub trait DaemonActions: Send + Sync {
+    /// Makes a one-time sign-in ticket for this computer's browser.
+    ///
+    /// # Returns
+    ///
+    /// The ticket, or `None` when operator authentication is off and no
+    /// sign-in is needed.
+    ///
+    /// # Errors
+    ///
+    /// When the daemon is stopping.
+    fn sign_in_ticket(&self) -> anyhow::Result<Option<SignInTicket>>;
+
+    /// Starts a scan of the library's accounts.
+    ///
+    /// # Errors
+    ///
+    /// When the scan could not be queued.
+    fn scan(&self) -> anyhow::Result<()>;
+}
+
+/// A one-time code a browser on this computer signs in with.
+///
+/// Not `Debug`, so the code reaches no log.
+pub struct SignInTicket {
+    /// The code `GET /api/auth/tray-handoff?code=` takes, once.
+    pub code: String,
+    /// How long the code works.
+    pub expires_in: Duration,
+    /// `http://host:port` the link goes on, where only the daemon answers.
+    pub origin: String,
+}
+
 /// Configuration for the in-process tray (no child `bookclerkd` process).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TrayConfig {
-    /// Daemon HTTP base URL (e.g. `http://127.0.0.1:8787`).
+    /// The daemon's address in a browser (e.g. `http://localhost:8787`).
     pub base_url: String,
-    /// When true, operator-token auth is required for tray actions.
-    pub auth_enabled: bool,
-    /// Operator bearer token used for authenticated daemon calls.
-    pub operator_token: Option<String>,
+    /// The daemon the tray runs in.
+    pub daemon: Arc<dyn DaemonActions>,
 }
 
-/// JSON body from `POST /api/auth/tray-handoff/prepare`.
-#[derive(serde::Deserialize)]
-struct TrayHandoffPrepareBody {
-    /// Single-use loopback handoff code to place on the GET URL.
-    code: String,
-    /// Seconds until the ticket expires; omitted by older daemons.
-    #[serde(default)]
-    expires_in_secs: u64,
+impl fmt::Debug for TrayConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TrayConfig")
+            .field("base_url", &self.base_url)
+            .finish_non_exhaustive()
+    }
 }
 
-/// Loopback sign-in URL plus the server-advertised clipboard/ticket TTL.
-struct PreparedHandoff {
-    /// `GET /api/auth/tray-handoff?code=` URL (never includes the durable token).
+/// Where the browser goes, and for how long the link signs in.
+struct SignInLink {
+    /// `GET /api/auth/tray-handoff?code=` URL (never the operator token).
     url: String,
-    /// Seconds to keep the URL on the clipboard (and until the ticket dies).
-    expires_in_secs: u64,
+    /// How long to keep the URL on the clipboard.
+    expires_in: Duration,
 }
 
 /// Shared tray config so the daemon can refresh `base_url` after listen rebinds.
 pub type SharedTrayConfig = Arc<Mutex<TrayConfig>>;
 
-/// Fallback clipboard TTL when prepare omits `expires_in_secs` (matches daemon default).
-const SIGN_IN_LINK_CLIPBOARD_TTL_SECS: u64 = 180;
+/// Opens `url` in the user's default browser.
+///
+/// On macOS through `NSWorkspace` in this process: the `open` command would
+/// show the link, with its code, to every user of the computer in the list
+/// of running programs. On Linux the link does pass through such a command
+/// line, and the daemon takes the code only from this user's programs.
+///
+/// # Errors
+///
+/// When no browser could be started.
+fn open_in_browser(url: &str) -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::NSWorkspace;
+        use objc2_foundation::{NSString, NSURL};
 
-/// How long the tray waits for the daemon to answer one call.
-const DAEMON_CALL_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// The agent the tray's daemon calls go through: the hosts' TLS settings,
-/// no proxy and no redirects, so a Bearer header goes straight to the
-/// loopback socket whatever `HTTP_PROXY` says.
-fn daemon_agent() -> ureq::Agent {
-    /// The agent, built on first use.
-    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
-    AGENT
-        .get_or_init(|| {
-            ureq::Agent::config_builder()
-                .tls_config(bookclerk_tls::ureq_tls_config())
-                .proxy(None)
-                .max_redirects(0)
-                .timeout_global(Some(DAEMON_CALL_TIMEOUT))
-                .build()
-                .new_agent()
-        })
-        .clone()
-}
-
-/// Whether `base` (an `http://host:port` URL) names `localhost`,
-/// `127.0.0.1` or `::1`: the only hosts the tray sends the operator token to.
-fn is_loopback_base(base: &str) -> bool {
-    let Some(rest) = base.strip_prefix("http://") else {
-        return false;
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = if let Some(v6) = authority.strip_prefix('[') {
-        v6.split(']').next().unwrap_or_default()
-    } else {
-        authority
-            .rsplit_once(':')
-            .map_or(authority, |(host, _)| host)
-    };
-    matches!(host, "localhost" | "127.0.0.1" | "::1")
+        let address = NSURL::URLWithString(&NSString::from_str(url))
+            .ok_or_else(|| anyhow::anyhow!("the daemon's address is not a URL"))?;
+        anyhow::ensure!(
+            NSWorkspace::sharedWorkspace().openURL(&address),
+            "no browser opened the page"
+        );
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // The error names the command it ran, link and all: keep its kind.
+        open::that(url).map_err(|err| anyhow::anyhow!("no browser opened the page: {}", err.kind()))
+    }
 }
 
 impl TrayConfig {
-    /// Builds an HTTP base URL from a daemon listen address.
-    ///
-    /// # Arguments
-    ///
-    /// * `listen` - `host:port` or an absolute `http(s)://` URL (trailing `/` stripped).
+    /// The page the browser opens: a one-time sign-in link, or the plain
+    /// address when operator authentication is off.
     ///
     /// # Returns
     ///
-    /// Absolute base URL with an `http://` scheme when `listen` was host-only.
-    #[must_use]
-    pub fn base_url(listen: &str) -> String {
-        let listen = listen.trim().trim_end_matches('/');
-        if listen.starts_with("http://") || listen.starts_with("https://") {
-            listen.to_string()
-        } else {
-            format!("http://{listen}")
-        }
-    }
-
-    /// Open the UI via a loopback handoff URL that sets the session cookie.
-    ///
-    /// The durable operator token is never placed in the URL. [`Self::open_ui`]
-    /// POSTs `/api/auth/tray-handoff/prepare` with Bearer first, then opens the
-    /// returned one-time `?code=` GET (Linux `xdg-open` does not need a fragment).
-    #[must_use]
-    pub fn ui_url(&self) -> String {
-        let base = self.base_url.trim_end_matches('/');
-        if self.auth_enabled
-            && self
-                .operator_token
-                .as_deref()
-                .is_some_and(|t| !t.is_empty())
-        {
-            format!("{base}/api/auth/tray-handoff")
-        } else {
-            format!("{base}/")
-        }
-    }
-
-    /// The operator token to send, when operator auth is on and the daemon
-    /// is on loopback.
+    /// The link, and `None` when no sign-in is needed.
     ///
     /// # Errors
     ///
-    /// Fails when auth is on but [`Self::base_url`] is not a loopback
-    /// address, so the token is never sent over plain HTTP to the network.
-    fn loopback_bearer(&self) -> anyhow::Result<Option<&str>> {
-        let token = self.operator_token.as_deref().filter(|t| !t.is_empty());
-        if self.auth_enabled && token.is_some() && !is_loopback_base(&self.base_url) {
-            anyhow::bail!(
-                "bookclerkd listens on no loopback address ({}); the tray sends the \
-                 operator token only to 127.0.0.1 or ::1",
-                self.base_url
-            );
-        }
-        Ok(token.filter(|_| self.auth_enabled))
+    /// Fails when the daemon listens on no loopback address, where a
+    /// sign-in link would be refused, or is stopping.
+    fn sign_in_link(&self) -> anyhow::Result<Option<SignInLink>> {
+        let Some(ticket) = self.daemon.sign_in_ticket()? else {
+            return Ok(None);
+        };
+        let base = ticket.origin.trim_end_matches('/');
+        Ok(Some(SignInLink {
+            url: format!("{base}/api/auth/tray-handoff?code={}", ticket.code),
+            expires_in: ticket.expires_in,
+        }))
     }
 
-    /// Opens the daemon web UI in the default browser.
+    /// Opens the daemon web UI in the default browser, signed in.
     ///
     /// # Errors
     ///
-    /// Returns an error when prepare fails or the OS cannot launch a browser.
+    /// Returns an error when no sign-in link could be made or no browser
+    /// started.
     pub fn open_ui(&self) -> anyhow::Result<()> {
-        let url = if self.auth_enabled {
-            self.prepare_tray_handoff()?.url
-        } else {
-            self.ui_url()
-        };
-        open::that(url)?;
-        Ok(())
+        match self.sign_in_link()? {
+            Some(link) => open_in_browser(&link.url),
+            None => open_in_browser(&format!("{}/", self.base_url.trim_end_matches('/'))),
+        }
     }
 
-    /// Mint a short-lived loopback handoff code (Bearer) and return the GET URL.
-    fn prepare_tray_handoff(&self) -> anyhow::Result<PreparedHandoff> {
-        let base = self.base_url.trim_end_matches('/');
-        let url = format!("{base}/api/auth/tray-handoff/prepare");
-        let bearer = self.loopback_bearer()?;
-        let mut req = daemon_agent().post(&url);
-        if let Some(token) = bearer {
-            req = req.header("Authorization", format!("Bearer {token}"));
-        }
-        let mut response = req.send_empty()?;
-        if response.status().as_u16() == 204 {
-            return Ok(PreparedHandoff {
-                url: format!("{base}/"),
-                expires_in_secs: SIGN_IN_LINK_CLIPBOARD_TTL_SECS,
-            });
-        }
-        let body: TrayHandoffPrepareBody = response.body_mut().read_json()?;
-        let code = body.code.trim();
-        anyhow::ensure!(!code.is_empty(), "daemon returned an empty handoff code");
-        let expires_in_secs = if body.expires_in_secs == 0 {
-            SIGN_IN_LINK_CLIPBOARD_TTL_SECS
-        } else {
-            body.expires_in_secs.clamp(30, 900)
-        };
-        Ok(PreparedHandoff {
-            url: format!("{base}/api/auth/tray-handoff?code={code}"),
-            expires_in_secs,
-        })
-    }
-
-    /// POSTs an authenticated library scan request to the daemon.
+    /// Starts a scan of the library's accounts.
     ///
     /// # Errors
     ///
-    /// Returns an error when the HTTP request fails or the daemon rejects it.
+    /// Returns an error when the daemon could not queue it.
     pub fn trigger_scan(&self) -> anyhow::Result<()> {
-        let url = format!("{}/api/library/scan", self.base_url.trim_end_matches('/'));
-        let bearer = self.loopback_bearer()?;
-        let mut req = daemon_agent()
-            .post(&url)
-            .header("Content-Type", "application/json");
-        if let Some(token) = bearer {
-            req = req.header("Authorization", format!("Bearer {token}"));
-        }
-        req.send("{}")?;
-        Ok(())
+        self.daemon.scan()
     }
 
     /// Copy a loopback sign-in link to the clipboard (never the durable token).
     pub fn copy_sign_in_link(&self) {
-        if !self.auth_enabled {
-            tracing::info!("operator auth is disabled");
-            return;
-        }
-        match self.prepare_tray_handoff() {
-            Ok(PreparedHandoff {
-                url,
-                expires_in_secs,
-            }) => {
+        match self.sign_in_link() {
+            Ok(None) => tracing::info!("operator auth is disabled"),
+            Ok(Some(SignInLink { url, expires_in })) => {
                 if std::thread::Builder::new()
                     .name("bookclerk-clipboard".into())
-                    .spawn(move || {
-                        persist_clipboard_secret(url, Duration::from_secs(expires_in_secs))
-                    })
+                    .spawn(move || persist_clipboard_secret(url, expires_in))
                     .is_err()
                 {
                     tracing::warn!("clipboard unavailable — run `bookclerk login`");
@@ -223,25 +162,16 @@ impl TrayConfig {
             }
             Err(err) => tracing::warn!(
                 %err,
-                "could not mint sign-in link — start bookclerkd, then run `bookclerk login`"
+                "could not make a sign-in link; run `bookclerk login`"
             ),
         }
     }
 
-    /// Updates the configured daemon listen address used to derive [`Self::base_url`].
+    /// Changes the daemon's address after it moved to another port.
     ///
     /// # Arguments
     ///
-    /// * `listen` - Daemon listen address (`host:port` or URL).
-    pub fn set_listen(&mut self, listen: &str) {
-        self.base_url = Self::base_url(listen);
-    }
-
-    /// Overrides the daemon HTTP base URL used for subsequent calls.
-    ///
-    /// # Arguments
-    ///
-    /// * `base_url` - Absolute HTTP base URL for the daemon.
+    /// * `base_url` - The daemon's absolute URL in a browser.
     pub fn set_base_url(&mut self, base_url: impl Into<String>) {
         self.base_url = base_url.into();
     }
@@ -341,180 +271,68 @@ fn clipboard_text_is_secret(current: &str, secret: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{clipboard_text_is_secret, is_loopback_base, TrayConfig};
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
+pub(crate) mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// Answers one request on `127.0.0.1` with `status` and `body`; the
-    /// handle yields the request (head and body) it received.
-    ///
-    /// The whole request is read before the reply goes out: closing a
-    /// socket with unread bytes makes Windows reset the connection, and the
-    /// client then fails with os error 10053 instead of reading the reply.
-    fn serve_once(
-        status: &'static str,
-        body: &'static str,
-    ) -> (String, std::thread::JoinHandle<String>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let handle = std::thread::Builder::new()
-            .spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
-                let request = read_request(&mut stream);
-                let reply = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
-                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                stream.write_all(reply.as_bytes()).unwrap();
-                request
-            })
-            .unwrap();
-        (base, handle)
+    /// A daemon that hands out one code and counts scans.
+    pub(crate) struct FakeDaemon {
+        /// Whether operator authentication is on.
+        pub(crate) auth_enabled: bool,
+        /// Scans asked for so far.
+        pub(crate) scans: AtomicUsize,
     }
 
-    /// Reads one HTTP/1.1 request: the head up to the blank line, then as
-    /// many body bytes as its `Content-Length` header names.
-    fn read_request(stream: &mut impl Read) -> String {
-        let mut data = Vec::new();
-        let mut chunk = [0u8; 4096];
-        let head_end = loop {
-            if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
-                break pos + 4;
-            }
-            let n = stream.read(&mut chunk).unwrap();
-            assert!(n > 0, "connection closed before the request head ended");
-            data.extend_from_slice(&chunk[..n]);
-        };
-        let head = String::from_utf8_lossy(&data[..head_end]).to_string();
-        let body_len = head
-            .lines()
-            .find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                name.eq_ignore_ascii_case("content-length")
-                    .then(|| value.trim().parse::<usize>().unwrap())
-            })
-            .unwrap_or(0);
-        while data.len() < head_end + body_len {
-            let n = stream.read(&mut chunk).unwrap();
-            assert!(n > 0, "connection closed before the request body ended");
-            data.extend_from_slice(&chunk[..n]);
+    impl DaemonActions for FakeDaemon {
+        fn sign_in_ticket(&self) -> anyhow::Result<Option<SignInTicket>> {
+            Ok(self.auth_enabled.then(|| SignInTicket {
+                code: "abc".to_owned(),
+                expires_in: Duration::from_secs(60),
+                origin: "http://127.0.0.1:8787".to_owned(),
+            }))
         }
-        String::from_utf8_lossy(&data).to_string()
+
+        fn scan(&self) -> anyhow::Result<()> {
+            self.scans.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    /// A tray of a [`FakeDaemon`] at `base_url`.
+    pub(crate) fn config(base_url: &str, auth_enabled: bool) -> (TrayConfig, Arc<FakeDaemon>) {
+        let daemon = Arc::new(FakeDaemon {
+            auth_enabled,
+            scans: AtomicUsize::new(0),
+        });
+        let config = TrayConfig {
+            base_url: base_url.to_owned(),
+            daemon: Arc::clone(&daemon) as Arc<dyn DaemonActions>,
+        };
+        (config, daemon)
     }
 
     #[test]
-    fn the_tray_sends_the_token_to_a_loopback_daemon() {
-        let (base, server) = serve_once("202 Accepted", "{}");
-        let cfg = TrayConfig {
-            base_url: base,
-            auth_enabled: true,
-            operator_token: Some("secret-operator-token".into()),
-        };
-        cfg.trigger_scan().unwrap();
-        let request = server.join().unwrap();
-        assert!(request.starts_with("POST /api/library/scan "), "{request}");
-        assert!(
-            request.contains("Bearer secret-operator-token"),
-            "{request}"
-        );
-
-        let (base, server) = serve_once("200 OK", r#"{"code":"abc","expires_in_secs":60}"#);
-        let cfg = TrayConfig {
-            base_url: base.clone(),
-            ..cfg
-        };
-        let prepared = cfg.prepare_tray_handoff().unwrap();
+    fn a_sign_in_link_carries_the_one_time_code() {
+        let (config, _) = config("http://localhost:8787/", true);
+        let link = config.sign_in_link().unwrap().unwrap();
         assert_eq!(
-            prepared.url,
-            format!("{base}/api/auth/tray-handoff?code=abc")
+            link.url,
+            "http://127.0.0.1:8787/api/auth/tray-handoff?code=abc"
         );
-        assert_eq!(prepared.expires_in_secs, 60);
-        assert!(server
-            .join()
-            .unwrap()
-            .contains("Bearer secret-operator-token"));
+        assert_eq!(link.expires_in, Duration::from_secs(60));
     }
 
     #[test]
-    fn only_loopback_bases_get_the_token() {
-        assert!(is_loopback_base("http://localhost:8787"));
-        assert!(is_loopback_base("http://127.0.0.1:8787/"));
-        assert!(is_loopback_base("http://[::1]:8787"));
-        assert!(!is_loopback_base("http://192.168.1.5:9000"));
-        assert!(!is_loopback_base("http://127.0.0.2:8787"));
-        assert!(!is_loopback_base("http://localhost.example:8787"));
-        assert!(!is_loopback_base("http://[2001:db8::1]:8787"));
-        assert!(!is_loopback_base("https://localhost:8787"));
+    fn no_sign_in_link_without_operator_auth() {
+        let (open, _) = config("http://192.168.1.5:9000", false);
+        assert!(open.sign_in_link().unwrap().is_none());
     }
 
     #[test]
-    fn the_tray_refuses_to_send_the_token_off_loopback() {
-        let remote = TrayConfig {
-            base_url: "http://192.168.1.5:9000".into(),
-            auth_enabled: true,
-            operator_token: Some("secret-operator-token".into()),
-        };
-        assert!(remote.loopback_bearer().is_err());
-        assert!(remote.trigger_scan().is_err());
-        let local = TrayConfig {
-            base_url: "http://localhost:8787".into(),
-            ..remote.clone()
-        };
-        assert_eq!(
-            local.loopback_bearer().unwrap(),
-            Some("secret-operator-token")
-        );
-        let open = TrayConfig {
-            auth_enabled: false,
-            ..remote
-        };
-        assert_eq!(open.loopback_bearer().unwrap(), None);
-    }
-
-    #[test]
-    fn base_url_normalizes() {
-        assert_eq!(
-            TrayConfig::base_url("127.0.0.1:8787"),
-            "http://127.0.0.1:8787"
-        );
-        assert_eq!(
-            TrayConfig::base_url("http://127.0.0.1:8787/"),
-            "http://127.0.0.1:8787"
-        );
-    }
-
-    #[test]
-    fn ui_url_has_no_query_token() {
-        let cfg = TrayConfig {
-            base_url: "http://127.0.0.1:8787".into(),
-            auth_enabled: true,
-            operator_token: Some("abc".into()),
-        };
-        assert_eq!(cfg.ui_url(), "http://127.0.0.1:8787/api/auth/tray-handoff");
-        assert!(!cfg.ui_url().contains("token="));
-    }
-
-    #[test]
-    fn ui_url_without_auth_is_root() {
-        let cfg = TrayConfig {
-            base_url: "http://127.0.0.1:8787".into(),
-            auth_enabled: false,
-            operator_token: Some("abc".into()),
-        };
-        assert_eq!(cfg.ui_url(), "http://127.0.0.1:8787/");
-    }
-
-    #[test]
-    fn set_listen_updates_base_url() {
-        let mut cfg = TrayConfig {
-            base_url: "http://127.0.0.1:8787".into(),
-            auth_enabled: false,
-            operator_token: None,
-        };
-        cfg.set_listen("127.0.0.1:9999");
-        assert_eq!(cfg.base_url, "http://127.0.0.1:9999");
+    fn a_scan_is_asked_of_the_daemon() {
+        let (config, daemon) = config("http://localhost:8787", true);
+        config.trigger_scan().unwrap();
+        assert_eq!(daemon.scans.load(Ordering::SeqCst), 1);
     }
 
     #[test]

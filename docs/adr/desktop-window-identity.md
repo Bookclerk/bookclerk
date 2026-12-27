@@ -2,7 +2,9 @@
 
 - **Status:** Accepted; the window still uses its own scheme, but a branch's
   desktop app also serves `daemon.listen` since
-  [Install setup](install-setup.md)
+  [Install setup](install-setup.md). How the host tells the app's requests
+  from another page's is refined by
+  [Local operator access](local-operator-access.md)
 - **Date:** 2026-11-20
 
 ## Context

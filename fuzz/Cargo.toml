@@ -67,6 +67,8 @@ bookclerk-audible-catalog = { path = "../crates/bookclerk-audible-catalog" }
 # widevine_device its check of provisioned Widevine device files.
 bookclerk-plugin-source-audible = { path = "../crates/bookclerk-plugins/optional/source-audible" }
 bookclerk-library = { path = "../crates/bookclerk-library" }
+# local_identity makes a library key from known bytes.
+bookclerk-secrets = { path = "../crates/bookclerk-secrets", features = ["test-support"] }
 bookclerk-search = { path = "../crates/bookclerk-search" }
 bookclerk-library-schema = { path = "../crates/bookclerk-library-schema" }
 # plan_authz drives the scan, acquire and fill planners over an in-memory library.
@@ -90,7 +92,7 @@ capnp = "0.28"
 base64 = "0.23"
 hmac = "0.13"
 sha2 = "0.11"
-# Independent Ed25519 verifier for webhook_request.
+# Independent Ed25519 verifier for webhook_request; access_token signs with it.
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 # Destination ids in unsubscribe_token scopes.
 uuid = "1"
@@ -644,6 +646,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "media_job_reply"
+path = "fuzz_targets/media_job_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "media_pcm_wire"
 path = "fuzz_targets/media_pcm_wire.rs"
 test = false
@@ -842,6 +851,13 @@ bench = false
 [[bin]]
 name = "biography_request"
 path = "fuzz_targets/biography_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "access_token"
+path = "fuzz_targets/access_token.rs"
 test = false
 doc = false
 bench = false
@@ -1206,6 +1222,20 @@ bench = false
 [[bin]]
 name = "local_wake_request"
 path = "fuzz_targets/local_wake_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "local_access"
+path = "fuzz_targets/local_access.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "local_identity"
+path = "fuzz_targets/local_identity.rs"
 test = false
 doc = false
 bench = false

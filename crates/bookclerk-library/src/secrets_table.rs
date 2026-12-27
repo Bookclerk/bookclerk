@@ -144,9 +144,9 @@ pub async fn upsert_secret_on<C: ConnectionTrait>(
     db: &C,
     record: &EncryptedSecretRecord,
 ) -> Result<()> {
-    encrypted_secrets::Entity::insert(new_row(record))
+    encrypted_secrets::Entity::insert(row_for(record))
         .on_conflict(
-            unique_key()
+            identity_conflict()
                 .update_columns([
                     encrypted_secrets::Column::Format,
                     encrypted_secrets::Column::Ciphertext,
@@ -168,27 +168,31 @@ pub async fn upsert_secret_on<C: ConnectionTrait>(
     Ok(())
 }
 
-/// Inserts a secret unless its composite key already has one, which then
-/// stays as it is. A caller that must know which secret won reads it back
-/// with [`get_secret`].
+/// Stores a secret unless its row already exists, which is left as it is.
+///
+/// For a secret made on first use: read the row back afterwards, since
+/// another node may have stored its own first.
 ///
 /// # Errors
 ///
-/// Returns the write error.
+/// Returns an error when the database write fails.
 pub async fn insert_secret_if_absent(
     db: &DatabaseConnection,
     record: &EncryptedSecretRecord,
 ) -> Result<()> {
-    encrypted_secrets::Entity::insert(new_row(record))
-        .on_conflict(unique_key().do_nothing().to_owned())
+    let written = encrypted_secrets::Entity::insert(row_for(record))
+        .on_conflict(identity_conflict().do_nothing().to_owned())
         .exec_without_returning(db)
-        .await
-        .map_err(LibraryError::Orm)?;
-    Ok(())
+        .await;
+    match written {
+        // The row was there already.
+        Ok(_) | Err(sea_orm::DbErr::RecordNotInserted) => Ok(()),
+        Err(err) => Err(LibraryError::Orm(err)),
+    }
 }
 
-/// The conflict target of a secret: its composite unique key.
-fn unique_key() -> OnConflict {
+/// The conflict on a row's identity columns.
+fn identity_conflict() -> OnConflict {
     OnConflict::columns([
         encrypted_secrets::Column::Kind,
         encrypted_secrets::Column::Provider,
@@ -198,8 +202,8 @@ fn unique_key() -> OnConflict {
     ])
 }
 
-/// The row that stores `record`, updated now.
-fn new_row(record: &EncryptedSecretRecord) -> encrypted_secrets::ActiveModel {
+/// The row `record` is written as, last changed now.
+fn row_for(record: &EncryptedSecretRecord) -> encrypted_secrets::ActiveModel {
     let now = now_str();
     encrypted_secrets::ActiveModel {
         id: sea_orm::NotSet,

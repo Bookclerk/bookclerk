@@ -766,6 +766,7 @@ async fn assemble_host(
         reload_lock: Mutex::new(()),
         listen_reload: listen_reload.clone(),
         last_bound_listen: RwLock::new(None),
+        bound_addrs: RwLock::default(),
         tray: RwLock::new(None),
         tray_handoff: Mutex::new(None),
         deployment_runtime: std::sync::OnceLock::new(),

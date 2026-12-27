@@ -162,8 +162,13 @@ See the [install setup ADR](../../adr/install-setup.md). In the window:
   replaces the earlier feed, so a reloaded page doesn't leave one running.
 - A request a page from anywhere else sends to the scheme (its `Origin`, or
   for a write its `Referer`, is not the app's) is refused with `403`, since
-  the host would otherwise add its own credential to it. Because of that
-  check, the window's cookie requests skip the web app's CSRF origin check.
+  the host would otherwise add its own credential to it. A webview does not
+  always say which page a request came from, so the host keeps track too:
+  while the window shows a library's own sign-in page, no page may read or
+  write anything but the app's files, and a write whose page the webview
+  didn't name needs the `x-bookclerk-app` header, which
+  `ui/src/lib/windowRequests.ts` adds and another site's page cannot. Because of these checks, the window's cookie
+  requests skip the web app's CSRF origin check.
 - The window only shows pages from the scheme, with one exception: joining a
   library, or signing in to one with a library card, opens the library's own
   sign-in pages in the window until the library sends it back, and that
@@ -514,12 +519,15 @@ Left-clicking opens
 `http://localhost:<port>/api/auth/tray-handoff?code=…`, with no durable
 token in the URL:
 
-1. The tray first `POST`s `/api/auth/tray-handoff/prepare` with the
-   durable Bearer token, to mint a hashed one-time code. Its lifetime is
+1. The tray runs in `bookclerkd` and asks it directly for a one-time code
+   (`TrayDaemon` in `crates/bookclerkd/src/tray_companion.rs`), so it never
+   reads the token or calls the port. The code's lifetime is
    `[daemon.auth] tray_handoff_ttl_secs`: 180 by default, clamped to
    30–900.
 2. The GET consumes that exact code and sets `bookclerk_operator_session`
-   on localhost (`Referrer-Policy: no-referrer`).
+   on localhost (`Referrer-Policy: no-referrer`). On Linux it refuses a
+   connection from another user's program, since the browser's command line
+   shows the code to every user.
 
 - Wildcard `0.0.0.0` and `::` binds still use `localhost`.
 - **Copy sign-in link** and **Open Bookclerk** each replace any unused

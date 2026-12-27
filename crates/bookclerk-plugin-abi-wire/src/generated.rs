@@ -1130,6 +1130,13 @@ pub enum FetchedFileRole {
     /// extension). Other entries are dropped; an archive with no audio entry
     /// fails the fetch. Counts as a part: a reply may not also carry `whole`.
     Archive,
+    /// The PDF the store sells with the title (maps, figures), when the host
+    /// asked for it (`FetchOptions.downloadPdf`), at most one. The guest
+    /// downloads it under its own network grant; the host never opens an
+    /// address a guest names. Not the edition itself: a reply still needs a
+    /// `part` or a `whole`. A body that fails, or that is no PDF, costs the
+    /// title its PDF and nothing else, so list it last.
+    CompanionPdf,
 }
 
 impl FetchedFileRole {
@@ -1144,6 +1151,7 @@ impl FetchedFileRole {
             Self::CatalogRecord => "catalogRecord",
             Self::Annotations => "annotations",
             Self::Archive => "archive",
+            Self::CompanionPdf => "companionPdf",
         }
     }
 
@@ -1158,6 +1166,7 @@ impl FetchedFileRole {
             "catalogRecord" => Some(Self::CatalogRecord),
             "annotations" => Some(Self::Annotations),
             "archive" => Some(Self::Archive),
+            "companionPdf" => Some(Self::CompanionPdf),
             _ => None,
         }
     }
@@ -1173,6 +1182,7 @@ impl From<FetchedFileRole> for plugin_capnp::FetchedFileRole {
             FetchedFileRole::CatalogRecord => Self::CatalogRecord,
             FetchedFileRole::Annotations => Self::Annotations,
             FetchedFileRole::Archive => Self::Archive,
+            FetchedFileRole::CompanionPdf => Self::CompanionPdf,
         }
     }
 }
@@ -1187,6 +1197,7 @@ impl From<plugin_capnp::FetchedFileRole> for FetchedFileRole {
             plugin_capnp::FetchedFileRole::CatalogRecord => Self::CatalogRecord,
             plugin_capnp::FetchedFileRole::Annotations => Self::Annotations,
             plugin_capnp::FetchedFileRole::Archive => Self::Archive,
+            plugin_capnp::FetchedFileRole::CompanionPdf => Self::CompanionPdf,
         }
     }
 }
@@ -4120,7 +4131,9 @@ pub struct FetchOptions {
     /// Prefer xHE-AAC on the Widevine path when offered.
     #[serde(default)]
     pub xhe_aac: bool,
-    /// Local Widevine `.wvd` path granted to the guest.
+    /// Retired: hosts never send it and guests ignore it. A guest cannot read a
+    /// path its jail does not hold; a plugin that takes a device file of the
+    /// operator's declares a `secret` setting.
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub widevine_cdm_path: Option<String>,
@@ -4136,7 +4149,8 @@ pub struct FetchOptions {
     /// When true, download a cover image alongside audio.
     #[serde(default)]
     pub download_cover: bool,
-    /// When true, download a companion PDF when the store exposes one.
+    /// When true, hand back the title's companion PDF as a `companionPdf` file
+    /// when the store has one.
     #[serde(default)]
     pub download_pdf: bool,
     /// Cover image size request (`500`, `1215`, or `native`).

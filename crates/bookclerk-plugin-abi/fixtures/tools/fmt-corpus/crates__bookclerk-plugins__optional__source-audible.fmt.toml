@@ -25,6 +25,12 @@ label = "High"
 id = "normal"
 label = "Normal"
 
+[[settings]]
+key = "widevine_device"
+label = "Your own Widevine device file"
+type = "secret"
+description = "The .wvd file in base64. When set, it is the only device used, and no outside service is asked for one."
+
 [secrets]
 
 [work_fs]

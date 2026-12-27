@@ -48,7 +48,12 @@ describe("recoveryPasswordProblem", () => {
 
 describe("master key routes", () => {
   it("reads the status", async () => {
-    const status = { store: "keychain", recovery_copy: "unrecorded", needs_recovery_copy: true };
+    const status = {
+      store: "keychain",
+      recovery_copy: "unrecorded",
+      needs_recovery_copy: true,
+      recovery_copy_needs: "nothing",
+    };
     const mock = answer(JSON.stringify(status), { status: 200 });
     await expect(fetchMasterKeyStatus()).resolves.toEqual(status);
     expect(mock).toHaveBeenCalledWith(
@@ -69,7 +74,12 @@ describe("master key routes", () => {
   });
 
   it("records the answer", async () => {
-    const status = { store: "keychain", recovery_copy: "saved", needs_recovery_copy: false };
+    const status = {
+      store: "keychain",
+      recovery_copy: "saved",
+      needs_recovery_copy: false,
+      recovery_copy_needs: "nothing",
+    };
     const mock = answer(JSON.stringify(status), { status: 200 });
     await expect(recordRecoveryCopy("saved")).resolves.toEqual(status);
     const [url, init] = mock.mock.calls[0] as unknown as [string, RequestInit];

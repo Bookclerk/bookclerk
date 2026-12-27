@@ -11,9 +11,9 @@
 //!   fetches audio: the carrier is audio, at most 512 files, every file has
 //!   a role, a key of 1 to 64 bytes of `[a-z0-9-]` that no other file
 //!   repeats, and a validator of at most 256 bytes; there is at most one
-//!   `whole`, `cover`, `catalogRecord` and `annotations` file, and the reply
-//!   has `part`s or `archive`s (which the host expands into parts) or a
-//!   `whole` file but not both;
+//!   `whole`, `cover`, `catalogRecord`, `annotations` and `companionPdf` file,
+//!   and the reply has `part`s or `archive`s (which the host expands into
+//!   parts) or a `whole` file but not both;
 //! - an accepted reply re-encodes, decodes back to the same fields, and is
 //!   accepted again. (A standalone message carries no capability table, so
 //!   file bodies are not part of the comparison.)
@@ -74,6 +74,7 @@ fn keeps_every_rule(fetch: &PlainFetch) -> bool {
         && count(FetchedFileRole::Cover) <= 1
         && count(FetchedFileRole::CatalogRecord) <= 1
         && count(FetchedFileRole::Annotations) <= 1
+        && count(FetchedFileRole::CompanionPdf) <= 1
         && ((parts > 0) != (wholes > 0))
 }
 

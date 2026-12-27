@@ -19,9 +19,9 @@ use bookclerk_archive::{ArchiveFormat, EntryPath, Limits, RefusalReason, StopRea
 use bookclerk_config::Config;
 use bookclerk_control_plane::{
     add_expanded_members, batch_members, finish_batch, load_batch, load_or_create_node_identity,
-    patron_holding_id, record_ingest_acquired, set_member_outcomes, start_batch, ExpandedEntry,
-    IngestBatch, IngestBatchId, IngestMember, IngestSource, IngestState, MemberOutcome,
-    OutcomeUpdate,
+    patron_holding_id, record_ingest_acquired, set_member_outcomes, settle_expansion, staged_bytes,
+    start_batch, ExpandedEntry, IngestBatch, IngestBatchId, IngestMember, IngestSource,
+    IngestState, MemberOutcome, OutcomeUpdate, StagingQuota,
 };
 use bookclerk_library::{
     call_number, copy_source_id, AcquireStatus, AcquireWriter, AudioStream, FileOwner, FileProbe,
@@ -89,6 +89,26 @@ fn outcome(member_no: u32, outcome: MemberOutcome, reason: &str) -> OutcomeUpdat
         reason: Some(reason.to_string()),
         edition_id: None,
     }
+}
+
+/// The outcomes [`settle_expansion`] records when `archive` does not fit:
+/// the archive and its entries waiting to be stored, numbered from `first`,
+/// fail together.
+fn unsettled(archive: u32, first: u32, entries: &[ExpandedEntry]) -> Vec<OutcomeUpdate> {
+    let waiting = (first..)
+        .zip(entries)
+        .filter(|(_, entry)| entry.outcome == MemberOutcome::Pending)
+        .map(|(member_no, _)| member_no);
+    std::iter::once(archive)
+        .chain(waiting)
+        .map(|member_no| {
+            outcome(
+                member_no,
+                MemberOutcome::Failed,
+                stop_code(StopReason::TotalExceeded),
+            )
+        })
+        .collect()
 }
 
 /// Runs the `ingest_batch` job named by `payload`.
@@ -380,7 +400,7 @@ impl Run<'_> {
                     summary.expanded += 1;
                     candidates.extend(children);
                 }
-                Err(failed) => self.record(summary, &[failed]).await?,
+                Err(failed) => self.record(summary, &failed).await?,
             }
         }
         Ok(candidates)
@@ -424,25 +444,40 @@ impl Run<'_> {
     ///
     /// # Returns
     ///
-    /// The written entries to group, or the archive's failure.
+    /// The written entries to group, or the failure of the archive and of
+    /// any entry already recorded.
     async fn expand(
         &self,
         member: &IngestMember,
         path: &Path,
-    ) -> anyhow::Result<Result<Vec<Candidate>, OutcomeUpdate>> {
+    ) -> anyhow::Result<Result<Vec<Candidate>, Vec<OutcomeUpdate>>> {
         let uploads = &self.cfg.uploads;
-        if staging::below_floor(self.files_dir, member.size, uploads.free_disk_floor()) {
-            return Ok(Err(outcome(
+        // One archive at a time, so two never spend the same room.
+        let _turn = turn_of(&EXPANDING, || self.check_cancelled()).await?;
+        self.check_cancelled()?;
+        let disk_full = || {
+            vec![outcome(
                 member.member_no,
                 MemberOutcome::Failed,
                 "disk_full",
-            )));
-        }
+            )]
+        };
+        let floor = uploads.free_disk_floor();
+        let room = staging::above_floor(self.files_dir, floor);
+        let Some(disk) = staging::room_for(room, member.size, floor) else {
+            return Ok(Err(disk_full()));
+        };
+        // What the drop folder holds is the operator's, not a person's quota.
+        let staged = match self.batch.source {
+            IngestSource::Upload => staged_bytes(self.library, self.batch.user_id).await?,
+            IngestSource::Intake => 0,
+        };
+        let quota = quota_for_expansion(uploads.max_staged_bytes, staged, member.size);
         let limits = Limits {
             max_entry_bytes: Limits::UPLOAD_DEFAULTS
                 .max_entry_bytes
                 .min(uploads.max_file_bytes),
-            ..Limits::UPLOAD_DEFAULTS.with_total_at_most(uploads.max_staged_bytes)
+            ..Limits::UPLOAD_DEFAULTS.with_total_at_most(quota.min(disk))
         };
         let out = staging::extract_dir(self.files_dir, &self.batch.id, member.member_no);
         let report = match bookclerk_media::extract_archive(path, &out, limits).await {
@@ -455,20 +490,23 @@ impl Run<'_> {
                 } else {
                     "archive_unreadable"
                 };
-                return Ok(Err(outcome(
+                return Ok(Err(vec![outcome(
                     member.member_no,
                     MemberOutcome::Failed,
                     reason,
-                )));
+                )]));
             }
         };
         if let Some(stop) = report.stopped {
             let _ = tokio::fs::remove_dir_all(&out).await;
-            return Ok(Err(outcome(
+            if stop == StopReason::TotalExceeded && limits.max_total_bytes == disk {
+                return Ok(Err(disk_full()));
+            }
+            return Ok(Err(vec![outcome(
                 member.member_no,
                 MemberOutcome::Failed,
                 stop_code(stop),
-            )));
+            )]));
         }
         let stem = archive_stem(&member.path);
         let mut entries = Vec::with_capacity(report.written.len() + report.refused.len());
@@ -504,14 +542,28 @@ impl Run<'_> {
             });
             sources.push(None);
         }
-        let first = add_expanded_members(
+        let first =
+            add_expanded_members(self.library, &self.batch.id, member.member_no, &entries).await?;
+        // Another upload may have taken the room since it was read.
+        let quota = match self.batch.source {
+            IngestSource::Upload => Some(StagingQuota {
+                user_id: self.batch.user_id,
+                max_staged_bytes: uploads.max_staged_bytes,
+            }),
+            IngestSource::Intake => None,
+        };
+        let fits = settle_expansion(
             self.library,
             &self.batch.id,
             member.member_no,
-            &entries,
-            None,
+            quota,
+            stop_code(StopReason::TotalExceeded),
         )
         .await?;
+        if !fits {
+            let _ = tokio::fs::remove_dir_all(&out).await;
+            return Ok(Err(unsettled(member.member_no, first, &entries)));
+        }
         let mut children = Vec::new();
         for (offset, (entry, source)) in entries.iter().zip(sources).enumerate() {
             let Some(source) = source else { continue };
@@ -1185,6 +1237,47 @@ fn refusal_code(reason: RefusalReason) -> &'static str {
     }
 }
 
+/// Held while an archive is expanded and its entries are recorded, so the
+/// free disk and the quota read before one expansion still hold for it.
+static EXPANDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// How often a job waiting for [`EXPANDING`] looks whether it is cancelled.
+const CANCEL_POLL: Duration = Duration::from_millis(500);
+
+/// Waits for `lock`, asking `check` meanwhile whether to go on: the archive
+/// that holds [`EXPANDING`] may take the media worker's whole deadline.
+///
+/// # Errors
+///
+/// Returns the failure of `check`, such as a cancelled job's.
+async fn turn_of(
+    lock: &tokio::sync::Mutex<()>,
+    check: impl Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<tokio::sync::MutexGuard<'_, ()>> {
+    // One waiting future throughout, so the job keeps its place in line.
+    let turn = lock.lock();
+    tokio::pin!(turn);
+    loop {
+        tokio::select! {
+            turn = &mut turn => return Ok(turn),
+            () = tokio::time::sleep(CANCEL_POLL) => check()?,
+        }
+    }
+}
+
+/// Most bytes an archive may expand to under its uploader's quota: what the
+/// rest of their live uploads leave. The archive's own bytes do not count
+/// against its contents, which replace it.
+///
+/// # Arguments
+///
+/// * `max_staged` - The `uploads.max_staged_bytes` setting.
+/// * `staged` - What the person has staged, the archive included.
+/// * `archive` - The archive's size.
+fn quota_for_expansion(max_staged: u64, staged: u64, archive: u64) -> u64 {
+    max_staged.saturating_sub(staged.saturating_sub(archive))
+}
+
 /// The stable reason of an archive whose walk stopped.
 fn stop_code(stop: StopReason) -> &'static str {
     match stop {
@@ -1233,6 +1326,45 @@ async fn intake_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_cancelled_job_stops_waiting_for_its_turn_to_expand() {
+        let lock = tokio::sync::Mutex::new(());
+        let held = lock.lock().await;
+        let waited = turn_of(&lock, || bail!("cancelled")).await;
+        assert!(waited.is_err());
+        drop(held);
+        assert!(turn_of(&lock, || bail!("cancelled")).await.is_ok());
+    }
+
+    #[test]
+    fn an_expansion_gets_what_the_other_uploads_leave() {
+        assert_eq!(quota_for_expansion(100, 60, 60), 100);
+        assert_eq!(quota_for_expansion(100, 90, 60), 70);
+        assert_eq!(quota_for_expansion(100, 170, 60), 0);
+    }
+
+    #[test]
+    fn an_archive_that_does_not_fit_fails_with_its_waiting_entries() {
+        let entry = |outcome| ExpandedEntry {
+            path: "Book/one.mp3".into(),
+            size: 1,
+            outcome,
+            reason: None,
+        };
+        let entries = [
+            entry(MemberOutcome::Pending),
+            entry(MemberOutcome::Refused),
+            entry(MemberOutcome::Pending),
+        ];
+        let failed = unsettled(2, 7, &entries);
+        let members: Vec<_> = failed.iter().map(|update| update.member_no).collect();
+        assert_eq!(members, [2, 7, 9]);
+        let mut summary = IngestSummary::default();
+        summary.count(&failed);
+        assert_eq!(summary.failed, 3);
+        assert_eq!(summary.refused, 0);
+    }
 
     #[test]
     fn archive_entries_go_under_the_archive_name() {
