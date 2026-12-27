@@ -470,6 +470,9 @@ enum Subject {
         recipient: Option<String>,
         /// Whom the reported attempt was for; `None` is everyone.
         covers: Option<BTreeSet<String>>,
+        /// RFC 3339 time that attempt was recorded: the last one with the
+        /// reported id.
+        sent_at: String,
     },
     /// An account-mail message.
     AccountMail {
@@ -912,6 +915,7 @@ impl LibraryStore {
                 row,
                 recipient,
                 covers,
+                sent_at,
             } => {
                 match recipient {
                     Some(key) => {
@@ -987,7 +991,7 @@ impl LibraryStore {
                             batch::text(&reason),
                             batch::text(&written),
                             batch::text(&row.destination_id),
-                            batch::text(&row.created_at),
+                            batch::text(sent_at),
                         ],
                     ));
                 }
@@ -1007,6 +1011,21 @@ impl LibraryStore {
                          (state = 'pending' AND ambiguous_attempts > 0))"
                     }
                 };
+                // A test that turns out delivered is as good as one the
+                // service answered for.
+                if report.kind == NotifyReportKind::Delivered {
+                    let mut tested = vec![batch::text(&written)];
+                    tested.extend(parameters.iter().cloned());
+                    statements.push(gated(
+                        &format!(
+                            "UPDATE account_mail_settings SET tested_at = ?, updated_at = ? \
+                             WHERE id = 1 AND plugin_instance_id IN \
+                             (SELECT plugin_instance_id FROM account_mail \
+                             WHERE id = ? AND kind = 'test' AND {ended})"
+                        ),
+                        tested,
+                    ));
+                }
                 statements.push(gated(
                     &format!(
                         "UPDATE account_mail SET state = 'accepted', reason = NULL, \
@@ -1090,11 +1109,20 @@ impl LibraryStore {
             let Some((row, recipient)) = only else {
                 return Ok(None);
             };
-            let covers = covered(named.iter().filter(|id| id.owner_id == row.id))?;
+            let attempts = || named.iter().filter(|id| id.owner_id == row.id);
+            let covers = covered(attempts())?;
+            // A message queued before the patron resumed their address may
+            // have gone out after it, and then counts against it.
+            let sent_at = attempts()
+                .map(|id| id.created_at.as_str())
+                .max()
+                .unwrap_or(&row.created_at)
+                .to_string();
             return Ok(Some(Subject::Delivery {
                 row: Box::new(row),
                 recipient,
                 covers,
+                sent_at,
             }));
         }
         let mut mails = account_mail::Entity::find()

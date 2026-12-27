@@ -903,6 +903,63 @@ async fn an_address_resumed_after_the_message_stays_on_under_every_profile() {
         fx.report(INSTANCE, &report("e-3", "m-2", NotifyReportKind::Complaint))
             .await;
         assert!(fx.paused().await, "{name}");
+
+        // One queued before they resumed but sent after counts as new.
+        fx.store
+            .resume_notify_destination(&fx.destination)
+            .await
+            .unwrap();
+        let late = fx.deliver().await;
+        fx.store
+            .resume_notify_destination(&fx.destination)
+            .await
+            .unwrap();
+        fx.sent(&late, &whole(WholeState::Accepted, "m-3")).await;
+        fx.report(INSTANCE, &report("e-4", "m-3", NotifyReportKind::Bounced))
+            .await;
+        assert!(fx.paused().await, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_test_message_reported_delivered_counts_as_tested_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let fx = Fixture::channel(profile).await;
+        let user = fx
+            .store
+            .create_user(UserRole::Member, Some("Kim"), None)
+            .await
+            .unwrap()
+            .id;
+        fx.store
+            .set_account_mail_instance(Some(INSTANCE))
+            .await
+            .unwrap();
+        for (kind, tested) in [
+            (NotifyReportKind::Bounced, false),
+            (NotifyReportKind::Delivered, true),
+        ] {
+            let mail = fx
+                .store
+                .queue_account_mail(
+                    AccountMailKind::Test,
+                    user,
+                    "kim@example.com",
+                    INSTANCE,
+                    LIMITS,
+                )
+                .await
+                .unwrap();
+            let id = kind.wire_name();
+            fx.store
+                .record_account_mail_sent(&mail, &whole(WholeState::Ambiguous, id), None)
+                .await
+                .unwrap();
+            fx.report(INSTANCE, &report(id, id, kind)).await;
+            let settings = fx.store.account_mail_settings().await.unwrap().unwrap();
+            assert_eq!(settings.tested_at.is_some(), tested, "{name} {id}");
+        }
     }
 }
 
