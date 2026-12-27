@@ -154,6 +154,7 @@ test("describe names the plugin", async () => {
         ratingScale: { kind: "halfStars", steps: 0, dimensions: false },
         wantedTitles: true,
         openTitles: false,
+        storeRecords: false,
       },
     },
   );
