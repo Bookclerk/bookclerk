@@ -56,6 +56,23 @@ pub fn event_inflight_lock(plugin_id: &str, resource_class: &str) -> TxnLockName
     TxnLockName::parse(&name).expect("digest lock name")
 }
 
+/// The lock that serializes the batches that remove or publish the
+/// transcript rows of one edition.
+///
+/// Two writes of one edition each hold their own rows and then touch the
+/// other's (publishing one removes the rest), so without a common lock
+/// PostgreSQL may find them deadlocked. Edition ids are free text, so the
+/// name carries a digest.
+#[must_use]
+pub fn transcript_lock(edition_id: &str) -> TxnLockName {
+    let digest = Sha256::digest(edition_id.as_bytes());
+    let name = format!("transcript:{}", hex::encode(&digest[..16]));
+    // 11 bytes of prefix plus 32 lowercase hex digits: always inside the
+    // grammar and under the length cap.
+    #[allow(clippy::expect_used)]
+    TxnLockName::parse(&name).expect("digest lock name")
+}
+
 /// Takes `locks` on the caller's open transaction, for the in-process
 /// fallbacks local tools and tests run without a database plugin.
 ///
@@ -105,6 +122,10 @@ mod tests {
         assert_eq!(a, event_inflight_lock("Some Plugin/ID", "network"));
         assert_ne!(a, event_inflight_lock("Some Plugin/ID", "cpu"));
         assert_ne!(a, event_inflight_lock("other", "network"));
+        let heard = transcript_lock("Edition 1/of free text");
+        assert!(heard.as_str().starts_with("transcript:"));
+        assert_eq!(heard, transcript_lock("Edition 1/of free text"));
+        assert_ne!(heard, transcript_lock("edition-2"));
         // A plugin/class split at another place is another lock.
         assert_ne!(
             event_inflight_lock("ab", "c"),

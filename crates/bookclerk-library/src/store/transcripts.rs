@@ -442,6 +442,31 @@ impl LibraryStore {
             .is_some())
     }
 
+    /// Runs `req`, a batch that removes or publishes transcript rows of
+    /// `edition_id`, under the edition's transcript lock.
+    ///
+    /// Such a batch touches the rows of every write of the edition, and
+    /// two of them at once would each hold rows the other waits for.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the batch fails.
+    async fn transcript_batch(
+        &self,
+        edition_id: &str,
+        req: bookclerk_plugin_abi::ExecuteRequest,
+    ) -> Result<bookclerk_plugin_abi::ExecuteReply> {
+        self.execute_host_batch_with(
+            req,
+            crate::sql_plan::TxnConcurrency {
+                locks: vec![crate::sql_plan::transcript_lock(edition_id)],
+                skip_locked_statements: Vec::new(),
+            },
+            8,
+        )
+        .await
+    }
+
     /// Forgets the transcript of `edition_id`, so the next walk makes one.
     ///
     /// For a job that began to write new transcript files over the old
@@ -451,13 +476,16 @@ impl LibraryStore {
     ///
     /// Returns an error when the write fails.
     pub async fn forget_copy_transcript(&self, edition_id: &str) -> Result<()> {
-        self.execute_host_batch(batch::request(
-            &format!("transcript-forget-{}", uuid::Uuid::new_v4()),
-            vec![batch::exec(
-                "DELETE FROM edition_file_transcripts WHERE edition_id = ?",
-                vec![batch::text(edition_id)],
-            )],
-        ))
+        self.transcript_batch(
+            edition_id,
+            batch::request(
+                &format!("transcript-forget-{}", uuid::Uuid::new_v4()),
+                vec![batch::exec(
+                    "DELETE FROM edition_file_transcripts WHERE edition_id = ?",
+                    vec![batch::text(edition_id)],
+                )],
+            ),
+        )
         .await?;
         Ok(())
     }
@@ -489,13 +517,16 @@ impl LibraryStore {
             ));
         }
         let write = uuid::Uuid::new_v4().to_string();
-        self.execute_host_batch(batch::request(
-            &format!("transcript-{write}-clear"),
-            vec![batch::exec(
-                "DELETE FROM edition_file_transcripts WHERE edition_id = ?",
-                vec![batch::text(transcript.edition_id)],
-            )],
-        ))
+        self.transcript_batch(
+            transcript.edition_id,
+            batch::request(
+                &format!("transcript-{write}-clear"),
+                vec![batch::exec(
+                    "DELETE FROM edition_file_transcripts WHERE edition_id = ?",
+                    vec![batch::text(transcript.edition_id)],
+                )],
+            ),
+        )
         .await?;
         let status = if transcript.readable { "ok" } else { "unreadable" };
         let computed_at = now_str();
@@ -548,12 +579,15 @@ impl LibraryStore {
         // counts only the rows whose file still belongs to the edition
         // and carries the stamp the job read: a row that did not land,
         // one that left with its file, or a file taken over or written
-        // again since its row landed, leaves none of them complete. The same batch removes the rows of any
-        // other write of the edition, so two nodes that describe two
-        // copies at once leave one transcript, the one published last.
+        // again since its row landed, leaves none of them complete. The
+        // same batch removes the rows of any other write of the edition,
+        // so two nodes that describe two copies at once leave one
+        // transcript, the one published last. Both hold the edition's
+        // transcript lock meanwhile: each would otherwise hold its own
+        // rows and wait for the other's.
         let wanted = i64::try_from(transcript.files.len()).unwrap_or(i64::MAX);
         let reply = self
-            .execute_host_batch(batch::request(
+            .transcript_batch(transcript.edition_id, batch::request(
                 &format!("transcript-{write}-complete"),
                 vec![
                     batch::exec(
