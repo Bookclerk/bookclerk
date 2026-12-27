@@ -20,6 +20,7 @@ the [Discord bot ADR](../../docs/adr/discord-bot.md).
 | `bot.ts` | What each command and button does |
 | `answers.ts` | The first answer to an interaction, shared by the commands |
 | `club.ts`, `clubs.ts` | The commands for book clubs, and their tables |
+| `recommend.ts` | `/recommend` with a theme |
 | `catalog.ts` | Questions to the global catalog, and the limits on them |
 | `commands.ts` | The slash commands as Discord takes them |
 | `frames.ts` | The protocol with libraries, and the sans-IO parser for their messages |
@@ -76,6 +77,7 @@ library, and the server needs no pairing.
 | --- | --- | --- |
 | `/nominate` | Everyone | Puts a book on the server's list. Suggests books of the global catalog while typing; an ISBN or ASIN works too, and so does a title with its author |
 | `/nominations` | Everyone | Shows the list |
+| `/recommend` with a theme | Everyone | Shows five books about it from the global catalog, each with a button to nominate it. What the server nominated and picked moves books with the same genres up. Without a theme it shows picks from the person's own library |
 | `/withdraw` | Everyone | Takes back one's own book. Someone who manages the server can take off any |
 | `/picks` | Everyone | Shows what the server picked before |
 | `/vote` | Manage Server | Closes nominations and posts a Discord poll for 1 to 32 days, 3 by default |
@@ -88,7 +90,8 @@ round.
 
 The catalog is reached through the `CATALOG` binding, which is commented out
 in `wrangler.toml` until the catalog is deployed. Without it nothing is
-suggested and books are nominated by title and author.
+suggested, `/recommend` finds no themes, and books are nominated by title and
+author.
 
 ## Develop
 

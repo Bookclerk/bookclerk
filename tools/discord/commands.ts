@@ -145,7 +145,11 @@ export const COMMANDS: readonly CommandDefinition[] = [
     text("library", "Its name, or its number in /libraries", true),
   ),
   command("search", "Find books in your library", text("query", "A title, author or series", true)),
-  command("recommend", "Show books picked for you"),
+  command(
+    "recommend",
+    "Show books picked for you, or books for a theme",
+    text("theme", "Such as cozy mystery. Leave it out for your own library's picks", false),
+  ),
   command("forget", "Delete everything the bot keeps about you"),
   command("help", "What the bot can do"),
   managers(

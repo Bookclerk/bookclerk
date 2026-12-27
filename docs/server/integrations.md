@@ -311,7 +311,8 @@ no Bookclerk library. Nothing has to be linked or paired for it.
 1. Members type `/nominate` and choose a book from the suggestions. For a book
    that is not suggested they give its title and author. `/nominations` shows
    the list, and `/withdraw` takes a book back. One person can have up to 3
-   books on it.
+   books on it. `/recommend` with a theme, such as `cozy mystery`, shows
+   five books to nominate with a button.
 2. Someone with **Manage Server** types `/vote`. Nominations close and the bot
    posts a Discord poll. It needs **Create Polls** in that channel.
 3. The same person types `/pick` to see how the poll stands and to announce

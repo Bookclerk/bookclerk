@@ -112,7 +112,9 @@ learn it, and posting it in a server must be the patron's own choice.
     their books from the [global catalog](global-catalog.md). Members
     nominate, a manager starts the vote and settles it, and Discord's own
     poll holds the votes. A book the catalog lacks is nominated by title and
-    author.
+    author. `/recommend` with a theme shows books from the catalog's search.
+    Genres they share with what the server nominated and picked move them up.
+    That is the club's shared list, not a record of anyone's taste.
 17. **A club's list is the one exception to decision 9.** The database keeps
     a server's current nominations and its last 200 picks. Who nominated a
     book is needed for the limit per person and for taking it back, so it is
@@ -125,11 +127,11 @@ learn it, and posting it in a server must be the patron's own choice.
     Worker over a private binding, past the public sign-in and its limits.
     The bot counts instead: 120 suggestions a minute per person, 300
     questions a minute per server, and 50,000 a day in all, of which
-    suggestions may use 40,000. Past a limit nothing is suggested, and
+    suggestions may use 40,000. A search by theme counts as five. Past a limit nothing is suggested, and
     nominating by title and author still works.
-19. **Linking is the choice to help a club choose.** Once recommendations
-    for a club are built, a linked member's taste may count toward them in a
-    server where they use the bot. That is the one use decision 10 does not
+19. **Linking is the choice to help a club choose.** Once libraries can
+    answer for it, a linked member's taste may count toward a theme's
+    recommendations in a server where they use the bot. That is the one use decision 10 does not
     ask about again, so the page that links an account has to say it first.
     The library compares the books itself and answers only likely, neutral
     or unlikely. The bot never says whose taste counted, how many people's
@@ -138,8 +140,8 @@ learn it, and posting it in a server must be the patron's own choice.
 
 Built so far: the Worker, linking by code in the plugin ABI, the plugin,
 with linking, pairing, `/search`, `/recommend` and posts of recently added
-books, and club rounds (decisions 16 to 18). Recommendations for a club wait
-for the catalog's search by theme. Joining from Discord and achievements follow in that order.
+books, and the club commands (decisions 16 to 18). Linked members' taste
+(decision 19) waits for a way to ask a library about a list of books. Joining from Discord and achievements follow in that order.
 
 ## Consequences
 

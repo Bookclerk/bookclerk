@@ -1,0 +1,33 @@
+{
+ "ok": true,
+ "value": [
+  {
+   "id": "W0123456789ABCDEFGHJKMNPQRS",
+   "title": "Dune",
+   "authors": [
+    "Frank Herbert"
+   ],
+   "description": "A desert planet.\nA boy.",
+   "genres": [
+    "Science fiction",
+    "Deserts"
+   ],
+   "series": [
+    {
+     "name": "Dune",
+     "place": "1"
+    }
+   ],
+   "published": "1965",
+   "audio": true
+  },
+  {
+   "id": "W00000000000000000000000001",
+   "title": "Emma",
+   "authors": [],
+   "genres": [],
+   "series": [],
+   "audio": false
+  }
+ ]
+}

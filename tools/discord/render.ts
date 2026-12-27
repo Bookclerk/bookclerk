@@ -2,6 +2,7 @@
 // through `plain`, so it can only ever show up as plain text: no links, no
 // mentions, no formatting, no second line.
 
+import { MAX_DESCRIPTION, type BookDetails } from "./catalog.ts";
 import { MAX_NOMINATIONS, MAX_PER_PERSON, MAX_POLL, MIN_POLL } from "./clubs.ts";
 import type { ClubBook, Nomination, PastPick, Round } from "./clubs.ts";
 import type { Tally } from "./discord.ts";
@@ -376,7 +377,7 @@ export const TEXT = {
     "Bookclerk brings your audiobook library to Discord.",
     "`/link` links your account with a code from Bookclerk",
     "`/search` finds books in your library",
-    "`/recommend` shows books picked for you",
+    "`/recommend` shows books picked for you, or books for a theme such as `cozy mystery`",
     "`/libraries` and `/default` list your libraries and choose one",
     "`/unlink` ends a link, `/forget` deletes everything the bot keeps about you",
     "`/pair` and `/unpair` choose where a server's new books are posted",
@@ -670,6 +671,62 @@ export function clearMessage(): Message {
   };
 }
 
+/** A recommended book. */
+export interface Recommended {
+  /** The book. */
+  readonly book: ClubBook & { /** Its catalog id. */ readonly work: string };
+  /** What is known about it. */
+  readonly details: BookDetails | undefined;
+}
+
+/** Most genres named on a card. */
+const GENRES_SHOWN = 3;
+
+/** Longest genre worth naming; longer ones are library subject headings. */
+const MAX_GENRE = 30;
+
+/**
+ * Books for a theme: a card for each, and in a server a button to nominate
+ * it.
+ *
+ * @param theme - What was asked for.
+ * @param books - The books, 1 to 5.
+ * @param club - Whether they can be nominated.
+ * @returns The message.
+ */
+export function themeMessage(theme: string, books: readonly Recommended[], club: boolean): Message {
+  const cards = books.map(({ book, details }, at): Embed => {
+    const genres = (details?.genres ?? [])
+      .filter((genre) => genre.length <= MAX_GENRE)
+      .slice(0, GENRES_SHOWN);
+    const facts = [
+      book.authors === "" ? "" : `by ${plain(book.authors, 60)}`,
+      genres.map((genre) => plain(genre, MAX_GENRE)).join(", "),
+      details?.audio === true ? "audiobook" : "",
+    ].filter((part) => part !== "");
+    const about = plain(details?.description ?? "", MAX_DESCRIPTION);
+    const description = [facts.join(" · "), about].filter((line) => line !== "").join("\n");
+    return {
+      title: `${String(at + 1)}. ${plain(book.title, 90)}`,
+      ...(description === "" ? {} : { description }),
+      color: COLOR,
+    };
+  });
+  const buttons = books.map(({ book }, at): ButtonComponent => ({
+    type: 2,
+    style: 2,
+    label: `Nominate ${String(at + 1)}`,
+    custom_id: `nominate:${book.work}`,
+  }));
+  return {
+    ...message(`Books for **${plain(theme, 100)}**`),
+    // As for new books: hiding link previews would hide the cards.
+    flags: 0,
+    embeds: cards,
+    components: club ? [{ type: 1, components: buttons }] : [],
+  };
+}
+
 /** The fixed sentences of the club commands. */
 export const CLUB_TEXT = {
   serverOnly: "Use this in a server.",
@@ -690,6 +747,8 @@ export const CLUB_TEXT = {
   cannotPoll: "I can't post a poll in this channel. Give me Create Polls here, then try again.",
   changed: "The list has changed since. Use the command again.",
   noTally: "I have no votes to count, so the choice is yours.",
+  noTheme: "I can't look for books by theme right now. Try again later.",
+  nothingFound: "I found no book for that. Try other words, or fewer.",
   noPicks: "This server has picked nothing yet.",
   clear: "Delete this server's nominations, its running vote and its past picks?",
   cleared: "Done. Everything the bot kept for this server's club is deleted.",

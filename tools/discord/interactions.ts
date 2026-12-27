@@ -41,6 +41,16 @@ const MAX_CHOSEN = 10;
 /** A Discord id: a 64-bit number as decimal text. */
 const SNOWFLAKE = /^[1-9][0-9]{14,19}$/;
 
+/**
+ * Whether a value is a work id of the global catalog.
+ *
+ * @param value - Candidate.
+ * @returns True for `W` and 26 characters of Crockford's base 32.
+ */
+export function isWorkId(value: unknown): value is string {
+  return typeof value === "string" && /^W[0-9A-HJKMNP-TV-Z]{26}$/.test(value);
+}
+
 /** Who used the command. */
 export interface DiscordUser {
   /** Their Discord id. */
@@ -67,7 +77,7 @@ export interface ServerChannel {
 }
 
 /** Commands without options. */
-const BARE = ["libraries", "recommend", "unpair", "forget", "help"] as const;
+const BARE = ["libraries", "unpair", "forget", "help"] as const;
 
 /** Commands for a server's book club without options. */
 const BARE_CLUB = ["nominations", "picks", "pick", "clearclub"] as const;
@@ -91,6 +101,12 @@ export type Command =
       readonly name: "search";
       /** What to look for. */
       readonly query: string;
+    }
+  | {
+      /** Show books for the person, or books for a theme. */
+      readonly name: "recommend";
+      /** What they should be about. */
+      readonly theme: string | undefined;
     }
   | {
       /** Put a book on the server's list. */
@@ -152,6 +168,12 @@ export type Button =
       readonly days: number;
       /** The nominations chosen, each once. */
       readonly books: readonly number[];
+    }
+  | {
+      /** Nominate a recommended book. */
+      readonly name: "nominate";
+      /** Its work id in the global catalog. */
+      readonly work: string;
     }
   | {
       /** Pick a book. */
@@ -339,6 +361,8 @@ function parseCommand(data: Record<string, unknown>): Command | undefined {
       const query = option(data, "query");
       return query === undefined ? undefined : { name, query: query.slice(0, MAX_QUERY) };
     }
+    case "recommend":
+      return { name, theme: option(data, "theme")?.slice(0, MAX_QUERY) };
     case "nominate":
     case "withdraw": {
       const book = option(data, "book")?.slice(0, MAX_QUERY);
@@ -408,6 +432,7 @@ function parseButton(data: Record<string, unknown>): Button | undefined {
   }
   const [name, rest, extra] = id.split(":");
   if (rest === undefined || extra !== undefined) return undefined;
+  if (name === "nominate") return isWorkId(rest) ? { name, work: rest } : undefined;
   if (name === "vote") {
     const days = /^[1-9][0-9]?$/.test(rest) ? Number(rest) : 0;
     const books = parseChosen(data);

@@ -5,6 +5,7 @@
 import { replace, RESPONSE, say, type Context, type FirstAnswer } from "./answers.ts";
 import { onClubButton, onClubCommand } from "./club.ts";
 import { editAnswer } from "./discord.ts";
+import { recommendTheme } from "./recommend.ts";
 import { allowed, type Env } from "./env.ts";
 import type { CodeKind, Question } from "./frames.ts";
 import type { Button, Command, Origin } from "./interactions.ts";
@@ -263,6 +264,8 @@ export async function onCommand(
       return onClubCommand(context, origin, command);
     case "search":
     case "recommend": {
+      if (command.name === "recommend" && command.theme !== undefined)
+        return recommendTheme(context, origin, command.theme);
       const library = await route(routing, origin);
       if (library === undefined) return say(TEXT.noLink);
       const question: Question =
@@ -294,6 +297,7 @@ export async function onButton(
     case "link":
     case "pair":
       return confirm(context, origin, button);
+    case "nominate":
     case "vote":
     case "pick":
     case "clearclub":

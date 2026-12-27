@@ -406,20 +406,41 @@ export class Clubs {
   }
 
   /**
-   * Counts one question to the global catalog against the day's limit.
+   * The catalog books a server nominated or picked, the newest first.
+   *
+   * @param guild - Server id.
+   * @param limit - Most returned.
+   * @returns Their work ids, each once.
+   */
+  async works(guild: string, limit: number): Promise<string[]> {
+    const { results } = await this.#db
+      .prepare(
+        `SELECT work_id, MAX(at) AS at FROM
+           (SELECT work_id, nominated_at AS at FROM nominations WHERE guild_id = ?1
+            UNION ALL SELECT work_id, picked_at AS at FROM picks WHERE guild_id = ?1)
+         WHERE work_id IS NOT NULL GROUP BY work_id ORDER BY at DESC, work_id LIMIT ?2`,
+      )
+      .bind(guild, limit)
+      .all<{ work_id: string }>();
+    return results.map((row) => row.work_id);
+  }
+
+  /**
+   * Counts questions to the global catalog against the day's limit.
    *
    * @param limit - Most questions a day.
+   * @param calls - How many this one counts as.
    * @returns True when it may be asked.
    */
-  async countCall(limit: number): Promise<boolean> {
+  async countCall(limit: number, calls = 1): Promise<boolean> {
     // At the limit nothing is written, so a flood costs one read each.
     const counted = await this.#db
       .prepare(
-        `INSERT INTO catalog_calls (day, calls) VALUES (?1, 1)
-         ON CONFLICT (day) DO UPDATE SET calls = calls + 1 WHERE calls < ?2
+        `INSERT INTO catalog_calls (day, calls) VALUES (?1, ?3)
+         ON CONFLICT (day) DO UPDATE SET calls = calls + ?3 WHERE calls < ?2
          RETURNING calls`,
       )
-      .bind(Math.floor(this.#now() / DAY_MS), limit)
+      .bind(Math.floor(this.#now() / DAY_MS), limit, calls)
       .first<number>("calls");
     return counted !== null;
   }

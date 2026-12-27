@@ -4183,6 +4183,13 @@ The tests and corpora live in `tools/discord/` (see the
   - Corpus: `corpus/catalog/`.
   - Oracle: an independent choice of the entries with a work id and a title.
     Every kept text is one line without control characters.
+- **Catalog themes** (`readFound` and `readDetails` in `catalog.ts`). They
+  read what the catalog answers to a search by theme and what it knows about
+  books.
+  - Corpus: `corpus/found/` and `corpus/details/`.
+  - Oracle: an independent choice of the entries with a work id, a title and
+    a score from 0 to 1, in the same order. Every kept text is one bounded
+    line.
 - **Library message** (`parseFrame` in `frames.ts`). It reads what a
   library sends over its WebSocket.
   - Corpus: `corpus/frame/`.

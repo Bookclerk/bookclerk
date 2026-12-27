@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import { DAILY_CALLS, DAILY_SUGGESTIONS, type CatalogBooks } from "./catalog.ts";
 import { Clubs, MAX_NOMINATIONS, MAX_PER_PERSON, MAX_PICKS, MAX_POLL, STALE_MS } from "./clubs.ts";
 import type { Env } from "./env.ts";
+import { rank } from "./recommend.ts";
 import {
   bookLabel,
   CLUB_TEXT,
@@ -18,6 +19,7 @@ import {
   pickMessage,
   pollMessage,
   TEXT,
+  themeMessage,
 } from "./render.ts";
 import {
   emptyRouting,
@@ -51,6 +53,34 @@ const POLL_MESSAGE = "700000000000000001";
 /** The catalog id of the one book the stand-in knows. */
 const DUNE = "W0123456789ABCDEFGHJKMNPQRS";
 
+/**
+ * A work id of the stand-in's shelf.
+ *
+ * @param at - Which book, below 10.
+ * @returns The id.
+ */
+function work(at: number): string {
+  return `W${"0".repeat(25)}${String(at)}`;
+}
+
+/** What the stand-in finds for every theme, the best first. */
+const SHELF = [
+  ["Lamp", 0.9, ["Fiction", "Lighthouses"]],
+  ["Keeper", 0.8, ["Fiction", "Secrets"]],
+  ["Storm", 0.7, ["Fiction", "Weather"]],
+  ["Tide", 0.65, ["Fiction", "SEA STORIES"]],
+  ["Rock", 0.6, []],
+  ["Wreck", 0.5, ["Fiction"]],
+].map(([title, score, genres], at) => ({
+  id: work(at),
+  title: String(title),
+  authors: ["A. Writer"],
+  score,
+  genres,
+  description: "About a *lighthouse*.\nAnd more.",
+  audio: at === 0,
+}));
+
 /** The clock of the store the tests use directly. */
 let now = 0;
 
@@ -77,6 +107,14 @@ const CATALOG: CatalogBooks = {
     if (text === DUNE || text === "9780441172719")
       return { ok: true, value: [{ id: DUNE, title: "Dune", authors: ["Frank Herbert"] }] };
     return text.startsWith("W") ? { ok: true, value: [] } : { ok: false, reason: "invalid" };
+  },
+  search: async (text, limit) => {
+    asked.push(`search ${text} ${String(limit)}`);
+    return { ok: true, value: { books: SHELF, meaning: true } };
+  },
+  books: async (ids) => {
+    asked.push(`books ${String(ids.length)}`);
+    return { ok: true, value: SHELF.filter((book) => ids.includes(book.id)) };
   },
 };
 
@@ -303,6 +341,110 @@ describe("suggestions", () => {
   it("does not wait for a slow catalog", async () => {
     const slow: CatalogBooks = { ...CATALOG, suggest: () => new Promise(() => undefined) };
     assert.deepEqual(await typing("dune", withCatalog({ CATALOG: slow })), []);
+  });
+});
+
+describe("recommending for a theme", () => {
+  /**
+   * Asks for a theme.
+   *
+   * @param from - Who asks.
+   * @param env - Bindings.
+   * @returns What the bot shows in the end.
+   */
+  async function shown(
+    from: From = MEMBER,
+    env: Env = withCatalog(),
+  ): Promise<{ content: string; titles: string[]; buttons: string[] }> {
+    discord.length = 0;
+    const first = await type("recommend", { theme: "light@houses" }, from, env);
+    // In a server the answer is for everyone.
+    const flags = from.permissions === undefined ? 64 : 0;
+    assert.deepEqual(first, { type: 5, data: { flags } });
+    const [edit] = discord;
+    assert.ok(edit);
+    const embeds = (edit.body["embeds"] ?? []) as { title: string }[];
+    const rows = edit.body["components"] as { components: { custom_id: string }[] }[];
+    return {
+      content: edit.body.content,
+      titles: embeds.map((card) => card.title),
+      buttons: rows.flatMap((row) => row.components.map((button) => button.custom_id)),
+    };
+  }
+
+  it("shows five books to someone with no linked library, each to nominate", async () => {
+    const { content, titles: found, buttons } = await shown();
+    assert.equal(content, String.raw`Books for **light\@houses**`);
+    assert.deepEqual(found, ["1. Lamp", "2. Keeper", "3. Storm", "4. Tide", "5. Rock"]);
+    assert.equal(buttons[1], `nominate:${work(1)}`);
+    assert.deepEqual(asked, ["search light@houses 25", "books 6"]);
+    const [card] = (discord[0]?.body["embeds"] ?? []) as { description: string }[];
+    assert.equal(
+      card?.description,
+      String.raw`by A\. Writer · Fiction, Lighthouses · audiobook` +
+        "\n" +
+        String.raw`About a \*lighthouse\*\. And more\.`,
+    );
+    const dune = await interact(3, { custom_id: `nominate:${DUNE}` }, MEMBER, withCatalog());
+    // A message of its own: the list stays for the others.
+    assert.equal(dune.type, 4);
+    assert.match(textOf(dune) ?? "", /^Nominated \*\*Dune/);
+    const slow = withCatalog({ LIMIT_COMMANDS: SHUT });
+    const fast = await interact(3, { custom_id: `nominate:${DUNE}` }, MEMBER, slow);
+    assert.equal(textOf(fast), TEXT.tooManyTries);
+  });
+
+  it("lifts what resembles the club's books, and leaves those out", async () => {
+    const book = { work: work(3), title: "Tide", authors: "A. Writer" };
+    await clubs.nominate(ID.guild, ID.user, book);
+    const details = new Map(
+      [0, 1, 2, 3, 4].map((at) => [
+        work(at),
+        {
+          description: "",
+          genres: at >= 2 ? ["Fiction", "Sea"] : at === 0 ? ["Fiction", "Law"] : ["fiction"],
+          audio: false,
+        },
+      ]),
+    );
+    const found = [0, 1, 2, 3, 4].map((at) => ({
+      work: work(at),
+      title: "T",
+      authors: "",
+      score: 0.9 - at / 25,
+    }));
+    const order = (club: string[]): string[] =>
+      rank(found, details, club).map((one) => one.work.slice(-1));
+    assert.deepEqual(order([]), ["0", "1", "2", "3", "4"]);
+    assert.deepEqual(order([work(3)]), ["2", "4", "0", "1"]);
+    // A genre of half the club's books lifts half as far.
+    assert.deepEqual(order([work(3), work(0)]), ["2", "1", "4"]);
+    assert.equal((await shown()).titles.includes("4. Tide"), false);
+    assert.deepEqual(await clubs.works(ELSEWHERE, 5), []);
+  });
+
+  it("answers privately in a direct message, with nothing to nominate", async () => {
+    const { titles: found, buttons } = await shown({});
+    assert.equal(found.length, 5);
+    assert.deepEqual(buttons, []);
+  });
+
+  it("says when it cannot look or finds nothing", async () => {
+    assert.equal((await shown(MEMBER, testEnv())).content, CLUB_TEXT.noTheme);
+    const shut = withCatalog({ LIMIT_CLUB: SHUT });
+    assert.equal((await shown(MEMBER, shut)).content, CLUB_TEXT.noTheme);
+    const with_ = (reply_: unknown): Env =>
+      withCatalog({ CATALOG: { ...CATALOG, search: () => Promise.resolve(reply_) } });
+    const unloaded = with_({ ok: false, reason: "not_loaded" });
+    assert.equal((await shown(MEMBER, unloaded)).content, CLUB_TEXT.noTheme);
+    const empty = with_({ ok: true, value: { books: [], meaning: false } });
+    assert.equal((await shown(MEMBER, empty)).content, CLUB_TEXT.nothingFound);
+    // Without the details the books are still worth showing.
+    const books = (): Promise<unknown> => Promise.reject(new Error("cut short"));
+    const bare = await shown(MEMBER, withCatalog({ CATALOG: { ...CATALOG, books } }));
+    assert.equal(bare.titles.length, 5);
+    await clubs.countCall(DAILY_CALLS, DAILY_CALLS);
+    assert.equal((await shown()).content, CLUB_TEXT.noTheme);
   });
 });
 
@@ -578,6 +720,20 @@ describe("club messages", () => {
       assert.ok(answer.poll_media.text.length <= MAX_ANSWER);
       assert.doesNotMatch(answer.poll_media.text, /\p{Cs}/u);
     }
+  });
+
+  it("fit five recommended books in one message", () => {
+    const book = { work: work(1), title: "*".repeat(200), authors: "_".repeat(200) };
+    const genres = Array.from({ length: 5 }, () => "[".repeat(30));
+    const details = { description: "*".repeat(220), genres, audio: true };
+    const five = Array.from({ length: 5 }, () => ({ book, details }));
+    const { embeds = [] } = themeMessage("*".repeat(100), five, true);
+    const size = embeds.reduce(
+      (sum, card) => sum + card.title.length + (card.description ?? "").length,
+      0,
+    );
+    assert.ok(size <= 6000, String(size));
+    assert.ok(embeds.every((card) => card.title.length <= 256));
   });
 
   it("name the author only where there is room for it", () => {

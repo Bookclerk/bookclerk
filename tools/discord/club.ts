@@ -11,9 +11,11 @@ import {
   type Context,
   type FirstAnswer,
 } from "./answers.ts";
+import { allowed } from "./env.ts";
 import { findBook, MAX_BOOK_TEXT, suggestBooks } from "./catalog.ts";
 import { MAX_POLL, MIN_POLL, type ClubBook, type Nomination } from "./clubs.ts";
 import { answeredMessage, editAnswer, readTally } from "./discord.ts";
+import { isWorkId } from "./interactions.ts";
 import type { Button, Command, Origin, ServerChannel, Suggest } from "./interactions.ts";
 import {
   bookLabel,
@@ -51,7 +53,7 @@ export type ClubCommand = Extract<
 >;
 
 /** The buttons and menus of this module. */
-export type ClubButton = Extract<Button, { name: "vote" | "pick" | "clearclub" }>;
+export type ClubButton = Extract<Button, { name: "nominate" | "vote" | "pick" | "clearclub" }>;
 
 /**
  * Whether an interaction came from a server.
@@ -87,7 +89,7 @@ async function readBook(
   origin: ServerOrigin,
   command: Extract<Command, { name: "nominate" }>,
 ): Promise<ClubBook | string> {
-  const chosen = /^W[0-9A-Z]{26}$/.test(command.book);
+  const chosen = isWorkId(command.book);
   if (chosen || command.author === undefined) {
     const { guild } = origin.server;
     const found = await findBook(context.env, context.clubs, guild, command.book);
@@ -235,8 +237,9 @@ export async function onClubCommand(
 }
 
 /**
- * Answers a button or a menu of the club messages. The permission may have
- * changed since the command, so it counts again.
+ * Answers a button or a menu of the club messages. Everyone may nominate. For
+ * the rest, the permission may have changed since the command, so it counts
+ * again.
  *
  * @param context - Bindings and database.
  * @param origin - Who used it, and where.
@@ -249,6 +252,11 @@ export async function onClubButton(
   button: ClubButton,
 ): Promise<FirstAnswer> {
   if (!inServer(origin)) return replace(CLUB_TEXT.serverOnly);
+  // On a message for everyone, which stays as it is.
+  if (button.name === "nominate") {
+    if (!(await allowed(context.env.LIMIT_COMMANDS, origin.user.id))) return say(TEXT.tooManyTries);
+    return nominate(context, origin, { name: "nominate", book: button.work, author: undefined });
+  }
   if (!origin.server.canManage) return replace(TEXT.managersOnly);
   const { guild } = origin.server;
   switch (button.name) {
