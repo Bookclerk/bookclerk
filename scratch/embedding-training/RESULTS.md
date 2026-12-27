@@ -830,3 +830,64 @@ books, from `final-q4h06-phrases-1m`. "Copy" is the tuned teacher's similarities
 Copying adds nothing to the own books' text: the student is already near the tuned
 teacher. Old books alone, through the tuned teacher, give about half of the gain
 with nothing private in it; plain contrast on them gave +1.9 earlier, in another run.
+
+## Judged on the right series; words pick the volume
+
+The owner's decision of 2026-12-27: a description must find the right **series**;
+title, book number and word matching pick the volume, and no more training is aimed
+at telling volumes apart. `bar.py` now judges "right series first" on the 109
+held-out books (no more than 2 points below stock, as before) and shows the exact
+volume beside it without judging it. A book with no series mate in the library must
+itself be first. The checkpoint passes.
+
+| first result | stock | checkpoint, 8 bits |
+| --- | --- | --- |
+| right series, 109 held out | 79.8 (72.5 to 87.2) | 87.2 (80.7 to 92.7) |
+| right series, all 545 (436 trained on) | 77.2 (73.6 to 80.7) | 93.9 (91.7 to 96.0) |
+| exact volume when the series is right, 109 | 59.8 | 58.9 |
+| exact volume when the series is right, all 545 | 63.7 | 66.6 |
+
+### The volume step
+
+`volume.py`, no training. Vectors find the first book; every book that shares a
+series with it is a candidate. The score is BM25 (k1 1.2, b 0.75, word rarity over
+the library) of the description's body over a candidate's sampled passages, divided
+by the best candidate's; plus 0.3 if the candidate's title stands in the body; plus
+0.5 if the body names its number ("book three", "the second novel"). The
+description's own title line is left out, since it would give the volume away. Both
+weights were chosen on the 436 books with the right series given: words 51.9, with
+title 59.0, with number 59.4, with both 65.8.
+
+| | 109 held out | all 545 |
+| --- | --- | --- |
+| stock: vectors alone | 47.7 | 49.2 |
+| stock: vectors, then words | 54.1, +6.4 (−2.8 to 14.7) | 56.3, +7.2 (3.8 to 10.5) |
+| checkpoint: vectors alone | 51.4 | 62.6 |
+| checkpoint: vectors, then words | 54.1, +2.8 (−7.3 to 12.8) | 68.6, +6.1 (2.2 to 9.7) |
+| stock, series found by vectors and words together | series 88.1, volume 56.0 | series 87.9, volume 64.4 |
+| checkpoint, the same | series 90.8, volume 56.9 | series 92.3, volume 67.2 |
+| 80 and 390 books with a mate, series given: chance | 20.0 | 18.5 |
+| the same: words, title and number | 51.2 (40.0 to 62.5) | 62.8 (58.2 to 67.7) |
+
+The checkpoint's figures on all 545 include its training books, and so do the two
+weights' on all 545. On the 109 the gain is not settled. Two variations
+(`volume_try.py`, `volume_mix.py`), judged on the 436 only, did not help: word rarity
+inside the series (65.2) and the vectors' score added (64.8 at best).
+
+### Another language
+
+Every book here is English, so the local chat model translated the descriptions'
+bodies into German, names kept (`own_translate.py`, 542 of 545; text stays on
+Astraeus). Machine translation, so a rough guide. The checkpoint is its unrounded
+form here. All 542:
+
+| | right series | vectors alone | vectors, then words |
+| --- | --- | --- | --- |
+| stock, English | 77.3 | 48.3 | 56.6 |
+| stock, German | 74.4 | 46.1 | 51.3, +5.2 (1.5 to 8.9) |
+| checkpoint, English | 95.9 | 64.0 | 69.9 |
+| checkpoint, German | 90.4 | 58.7 | 61.4, +2.8 (−1.1 to 6.8) |
+
+On the 109, German: stock 78.9, 45.9, 50.5; checkpoint 85.3, 54.1, 54.1. Names
+carry the words across, but words alone fall from 50.6 to 46.8 with the series given.
+Languages in another script were not tested, and would leave only the number.
