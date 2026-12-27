@@ -73,8 +73,7 @@ impl Book {
             && (self.authors.is_empty()
                 || other.authors.is_empty()
                 || !self.authors.is_disjoint(&other.authors))
-            && self.pairs(other).any(|(a, b)| a.same_book(b))
-            && !self.pairs(other).any(|(a, b)| a.contradicts(b))
+            && BookTitle::all_name_one_book(self.pairs(other))
     }
 
     /// Each of its titles with each of `other`'s.

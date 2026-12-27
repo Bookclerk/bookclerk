@@ -159,7 +159,8 @@ impl Cluster {
 /// for those a store tells apart when `apart` says so.
 ///
 /// Every cluster is found through what it shares, so the work grows with
-/// the facts and not with the square of the rows.
+/// the facts and not with the square of the rows. What that takes is added
+/// to `merges`, each after those it rests on.
 ///
 /// # Returns
 ///
@@ -168,7 +169,15 @@ fn join_sharing(
     clusters: &mut Vec<Cluster>,
     facts: impl Fn(&Cluster) -> BTreeSet<String>,
     apart: bool,
+    merges: &mut Vec<Merge>,
 ) -> bool {
+    // The row that stays of each is the first found, so every other one is
+    // merged straight into it.
+    clusters.sort_by_cached_key(|cluster| {
+        let row = cluster.survivor()?;
+        let named = !row.store_ids.is_empty();
+        Some((!named, row.created_at.clone(), row.id.clone()))
+    });
     let facts: Vec<BTreeSet<String>> = clusters.iter().map(facts).collect();
     let mut sharing: HashMap<&str, Vec<usize>> = HashMap::new();
     for (at, own) in facts.iter().enumerate() {
@@ -182,6 +191,7 @@ fn join_sharing(
         let Some(mut cluster) = left.get_mut(at).and_then(Option::take) else {
             continue;
         };
+        let kept = cluster.survivor().map(|row| row.id.clone());
         let mut seen: BTreeSet<&str> = BTreeSet::new();
         let mut open: Vec<&str> = facts.get(at).into_iter().flatten().map(|f| &**f).collect();
         while let Some(fact) = open.pop() {
@@ -199,6 +209,12 @@ fn join_sharing(
                 let Some(taken) = taken else {
                     continue;
                 };
+                let gone = taken.survivor().map(|row| row.id.clone());
+                merges.extend(gone.zip(kept.clone()).map(|(loser, survivor)| Merge {
+                    loser,
+                    survivor,
+                    unless_told_apart: !told_apart(&cluster.store_ids, &taken.store_ids),
+                }));
                 cluster.take(taken);
                 open.extend(facts.get(other).into_iter().flatten().map(|f| &**f));
                 joined = true;
@@ -226,7 +242,13 @@ struct Merge {
 /// Rows joined by one name can be the proof for another (two rows of a
 /// narrator who read for one author held in two rows), so the names are
 /// gone over until nothing more is found.
+///
+/// # Returns
+///
+/// The merges in the order they were found. Each may rest on any before
+/// it, also on one of another name, and on none after it.
 fn plan_merges(names: Vec<Vec<Candidate>>) -> Vec<Merge> {
+    let mut merges = Vec::new();
     let mut names: Vec<Vec<Cluster>> = names
         .into_iter()
         .map(|rows| {
@@ -236,7 +258,7 @@ fn plan_merges(names: Vec<Vec<Candidate>>) -> Vec<Merge> {
                 let rows = cluster.rows.iter();
                 rows.flat_map(|row| row.proof.iter().cloned()).collect()
             };
-            join_sharing(&mut clusters, proof, false);
+            join_sharing(&mut clusters, proof, false, &mut merges);
             clusters
         })
         .collect();
@@ -253,29 +275,13 @@ fn plan_merges(names: Vec<Vec<Candidate>>) -> Vec<Merge> {
         }
         let mut joined = false;
         for clusters in &mut names {
-            joined |= join_sharing(clusters, |cluster| cluster.partners(&now), true);
+            let partners = |cluster: &Cluster| cluster.partners(&now);
+            joined |= join_sharing(clusters, partners, true, &mut merges);
         }
         if !joined {
             break;
         }
     }
-    let mut merges = Vec::new();
-    for cluster in names.iter().flatten() {
-        let Some(survivor) = cluster.survivor() else {
-            continue;
-        };
-        for row in cluster.rows.iter().filter(|row| row.id != survivor.id) {
-            merges.push(Merge {
-                loser: row.id.clone(),
-                survivor: survivor.id.clone(),
-                unless_told_apart: !cluster
-                    .rows
-                    .iter()
-                    .any(|other| told_apart(&row.store_ids, &other.store_ids)),
-            });
-        }
-    }
-    merges.sort();
     merges
 }
 
@@ -314,6 +320,7 @@ impl Pass<'_, '_> {
 }
 
 /// One work that may be the same book as another at its place in a series.
+#[derive(Clone)]
 struct PlacedWork<'a> {
     /// The work.
     id: &'a str,
@@ -366,7 +373,7 @@ fn same_book(a: &PlacedWork<'_>, b: &PlacedWork<'_>, series: &str) -> bool {
         work.recordings.iter().map(of).collect()
     };
     let (titles_a, titles_b) = (read(a), read(b));
-    let mut one = false;
+    let mut compared = Vec::new();
     for (x, titles_x) in a.recordings.iter().zip(&titles_a) {
         for (y, titles_y) in b.recordings.iter().zip(&titles_b) {
             let alike = match (&x.track, &y.track) {
@@ -387,17 +394,14 @@ fn same_book(a: &PlacedWork<'_>, b: &PlacedWork<'_>, series: &str) -> bool {
             if !alike || !a.shares_place(b, language) {
                 continue;
             }
-            for title_x in titles_x {
-                for title_y in titles_y {
-                    if title_x.contradicts(title_y) {
-                        return false;
-                    }
-                    one |= title_x.same_book(title_y);
-                }
-            }
+            compared.extend(
+                titles_x
+                    .iter()
+                    .flat_map(|x| titles_y.iter().map(move |y| (x, y))),
+            );
         }
     }
-    one
+    BookTitle::all_name_one_book(compared)
 }
 
 impl LibraryStore {
@@ -908,9 +912,12 @@ impl LibraryStore {
     }
 
     /// Makes each of `merges` in a batch of its own, which also publishes
-    /// `edition_updated` for the works that name the row merged away. One
-    /// with a row gone since it was read is left out, and so is one whose
-    /// rows a store told apart since.
+    /// `edition_updated` for the works that name the row merged away.
+    ///
+    /// One with a row gone since it was read is not made, and neither is
+    /// one whose rows a store told apart since. Those after it may rest on
+    /// it ([`plan_merges`]), so they are left to the next pass, which reads
+    /// everything again.
     ///
     /// # Returns
     ///
@@ -983,7 +990,11 @@ impl LibraryStore {
                 .await
                 .map_err(LibraryError::from_db_err)?
                 .is_some();
-            done += usize::from(written);
+            if !written {
+                tracing::debug!(name, "rows changed while they were joined; stopping there");
+                break;
+            }
+            done += 1;
         }
         Ok(done)
     }
@@ -1160,10 +1171,29 @@ impl LibraryStore {
                 let Some(kept) = book.first() else {
                     continue;
                 };
-                let read_to = book
-                    .iter()
-                    .chain([&work])
-                    .flat_map(|work| work.recordings)
+                // The titles of this many works were read in pages, and a row
+                // can change between two of them. These few fit one
+                // page, so their latest change tells what was compared.
+                let pair = [kept.id.to_string(), work.id.to_string()];
+                let read = self.work_recordings(&pair).await?;
+                let now = |id: &str| read.get(id).map(Vec::as_slice).unwrap_or_default();
+                let languages = book.iter().flat_map(|work| work.languages).cloned();
+                let languages: BTreeSet<String> = languages.collect();
+                let kept_now = PlacedWork {
+                    recordings: now(kept.id),
+                    languages: &languages,
+                    ..kept.clone()
+                };
+                let work_now = PlacedWork {
+                    recordings: now(work.id),
+                    ..work.clone()
+                };
+                if !same_book(&kept_now, &work_now, series_name) {
+                    continue;
+                }
+                let read_to = read
+                    .values()
+                    .flatten()
                     .map(|recording| recording.revised.clone())
                     .fold(Revision::default(), Revision::latest);
                 let evidence = JoinEvidence::SeriesPlace {
@@ -1243,6 +1273,14 @@ mod tests {
             assert_eq!(merge.loser[..5], merge.survivor[..5]);
             assert!(merge.unless_told_apart);
         }
+        // The last merge of a narrator's rows rests on the author's.
+        for author in ["0000", "0999"] {
+            let last_of = |kind| {
+                let name = format!("{kind}{author}");
+                merges.iter().rposition(|merge| merge.loser[..5] == name)
+            };
+            assert!(last_of("a") < last_of("n"), "{author}");
+        }
     }
 
     #[test]
@@ -1304,13 +1342,14 @@ mod tests {
         assert!(!one_book(&unknown, &unknown));
     }
 
-    /// A scan can give two rows different ids after a pass read them.
+    /// A scan can give two rows different ids after a pass read them. What
+    /// comes after them may rest on their merge, so it is not made either.
     #[tokio::test]
     async fn rows_told_apart_since_they_were_read_stay_two() {
         for profile in Profile::ALL {
             let name = profile.name();
             let store = memory(profile).await.into_store();
-            for id in ["a", "b"] {
+            for id in ["a", "b", "c", "d"] {
                 contributors::ActiveModel {
                     id: Set(id.into()),
                     name: Set("Ann Lee".into()),
@@ -1321,6 +1360,9 @@ mod tests {
                 .insert(store.db())
                 .await
                 .unwrap();
+                if id > "b" {
+                    continue;
+                }
                 contributor_identifiers::ActiveModel {
                     contributor_id: Set(id.into()),
                     scheme: Set("audible_person".into()),
@@ -1332,12 +1374,13 @@ mod tests {
                 .await
                 .unwrap();
             }
-            for (unless_told_apart, merged) in [(true, 0), (false, 1)] {
-                let merges = vec![Merge {
-                    loser: "b".into(),
-                    survivor: "a".into(),
+            for (unless_told_apart, merged) in [(true, 0), (false, 2)] {
+                let merge = |loser: &str, survivor: &str, unless_told_apart| Merge {
+                    loser: loser.into(),
+                    survivor: survivor.into(),
                     unless_told_apart,
-                }];
+                };
+                let merges = vec![merge("b", "a", unless_told_apart), merge("d", "c", true)];
                 let mut pass = Pass {
                     fence: None,
                     checked: None,

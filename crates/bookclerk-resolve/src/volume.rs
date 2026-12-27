@@ -673,6 +673,47 @@ impl BookTitle {
         self.same_name(other) && !self.details_agree(other)
     }
 
+    /// Whether the titles of two books, at one place in one series, name one
+    /// book: some two of them do ([`Self::same_book`]) and no two
+    /// contradict each other ([`Self::contradicts`]).
+    ///
+    /// Each may have several titles, as when stores title it differently.
+    /// Titles for different parts of a longer recording say that they are
+    /// two, unless both books have a title for the same part: then each is
+    /// the whole, sold in parts.
+    ///
+    /// # Arguments
+    ///
+    /// * `pairs` - Each title of the one with each of the other.
+    #[must_use]
+    pub fn all_name_one_book<'a>(pairs: impl IntoIterator<Item = (&'a Self, &'a Self)>) -> bool {
+        let (mut one, mut shared_part, mut other_part) = (false, false, false);
+        for (a, b) in pairs {
+            if a.contradicts(b) {
+                return false;
+            }
+            let same = a.same_book(b);
+            one |= same;
+            shared_part |= same && !a.parts.is_empty();
+            other_part |= a.names_other_part(b);
+        }
+        one && (shared_part || !other_part)
+    }
+
+    /// Whether both have one name and each says it is a part of it that the
+    /// other is not.
+    fn names_other_part(&self, other: &Self) -> bool {
+        let numbers = |title: &Self| -> BTreeSet<String> {
+            title.parts.iter().map(|(n, _)| n.clone()).collect()
+        };
+        self.dramatised == other.dramatised
+            && !self.name.is_empty()
+            && self.name == other.name
+            && !self.parts.is_empty()
+            && !other.parts.is_empty()
+            && numbers(self).is_disjoint(&numbers(other))
+    }
+
     /// Whether both have one name, for one part of one kind of recording.
     fn same_name(&self, other: &Self) -> bool {
         self.dramatised == other.dramatised
@@ -683,16 +724,20 @@ impl BookTitle {
 
     /// Whether what both say beside the name is alike.
     fn details_agree(&self, other: &Self) -> bool {
-        // One store's subtitle is another's note in parentheses.
-        let texts = |title: &Self| -> BTreeSet<String> {
-            [&title.subtitle, &title.note]
+        // One store's subtitle is another's note in parentheses. Each text
+        // answers for one: `Disc A (Disc A)` is not `Disc A (Disc B)`.
+        let within = |few: &Self, many: &Self| {
+            let mut left: Vec<&String> =
+                [&many.subtitle, &many.note].into_iter().flatten().collect();
+            [&few.subtitle, &few.note]
                 .into_iter()
                 .flatten()
-                .cloned()
-                .collect()
+                .all(|text| {
+                    let at = left.iter().position(|other| *other == text);
+                    at.map(|at| left.remove(at)).is_some()
+                })
         };
-        let (mine, theirs) = (texts(self), texts(other));
-        (mine.is_subset(&theirs) || theirs.is_subset(&mine))
+        (within(self, other) || within(other, self))
             && (self.places.is_subset(&other.places) || other.places.is_subset(&self.places))
     }
 }
@@ -997,8 +1042,36 @@ mod tests {
         assert!(same("Saga", "Journey: Dawn (Dusk)", "Journey (Dusk)"));
         assert!(same("Saga", "Journey: Dawn (Unabridged)", "Journey: Dawn"));
         assert!(!same("Saga", "Journey (Dawn)", "Journey: Dusk"));
+        assert!(same("Saga", "Journey: Disc A (Disc A)", "Journey (Disc A)"));
         let read = |title| BookTitle::read(title, "Saga");
-        assert!(read("Journey (Dawn)").contradicts(&read("Journey: Dusk")));
+        for (a, b) in [
+            ("Journey (Dawn)", "Journey: Dusk"),
+            ("Journey: Disc A (Disc A)", "Journey: Disc A (Disc B)"),
+        ] {
+            assert!(!same("Saga", a, b), "{a} and {b}");
+            assert!(read(a).contradicts(&read(b)), "{a} and {b}");
+        }
+    }
+
+    #[test]
+    fn books_of_several_titles_are_compared_by_all_of_them() {
+        let one_book = |a: &[&str], b: &[&str]| {
+            let read = |titles: &[&str]| -> Vec<BookTitle> {
+                let titles = titles.iter();
+                titles.map(|title| BookTitle::read(title, "Saga")).collect()
+            };
+            let (a, b) = (read(a), read(b));
+            BookTitle::all_name_one_book(a.iter().flat_map(|a| b.iter().map(move |b| (a, b))))
+        };
+        let (bare, first, second) = ("Journey", "Journey (Part 1)", "Journey (Part 2)");
+        assert!(one_book(&[bare, first], &[bare]));
+        assert!(!one_book(&[bare, first], &[bare, second]));
+        assert!(one_book(&[first, second], &[second, first]));
+        assert!(!one_book(
+            &[bare, "Journey: Dawn"],
+            &[bare, "Journey: Dusk"]
+        ));
+        assert!(!one_book(&[], &[bare]));
     }
 
     #[test]

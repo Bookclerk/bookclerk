@@ -671,7 +671,10 @@ async fn a_place_is_shared_only_within_one_language() {
 /// titles compared before a copy changed join nothing.
 #[tokio::test]
 async fn a_join_by_place_holds_only_for_what_was_read() {
-    for profile in Profile::ALL {
+    for (profile, by_hand) in Profile::ALL
+        .into_iter()
+        .flat_map(|p| [(p, true), (p, false)])
+    {
         let name = profile.name();
         let store = memory(profile).await.into_store();
         let mut found = Vec::new();
@@ -688,6 +691,7 @@ async fn a_join_by_place_holds_only_for_what_was_read() {
                 title,
                 authors,
                 series: Some(("Saga", "1")),
+                series_id: Some("S1"),
                 ..Sold::default()
             };
             found.push(sold(&store, book).await);
@@ -719,6 +723,21 @@ async fn a_join_by_place_holds_only_for_what_was_read() {
             };
             let joined = store.join_works(&found[0], &found[1], evidence);
             assert!(!joined.await.unwrap(), "{name}: {stale} changed since");
+        }
+        if by_hand {
+            // Nothing but that kept the two apart.
+            let read_to = Revision {
+                expressions: late.into(),
+                editions: late.into(),
+                listings: late.into(),
+            };
+            let evidence = JoinEvidence::SeriesPlace {
+                series_id: &series_id,
+                read_to: &read_to,
+            };
+            let joined = store.join_works(&found[0], &found[1], evidence);
+            assert!(joined.await.unwrap(), "{name}: nothing changed since");
+            continue;
         }
         expressions::Entity::update_many()
             .col_expr(
