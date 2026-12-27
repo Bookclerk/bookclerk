@@ -49,7 +49,7 @@ test_results = "rust/junit.xml"
 root = "."
 paths = ["crates/", "fuzz/", "examples/"]
 suffixes = [".rs"]
-floor = 87
+floor = 88
 workspace_check = "rust_test"
 
 [areas.site]
@@ -81,6 +81,14 @@ report = "link/lcov.info"
 test_results = "link/junit.xml"
 root = "tools/link"
 paths = ["tools/link/"]
+suffixes = [".ts"]
+floor = 98
+
+[areas.discord]
+report = "discord/lcov.info"
+test_results = "discord/junit.xml"
+root = "tools/discord"
+paths = ["tools/discord/"]
 suffixes = [".ts"]
 floor = 98
 

@@ -3393,9 +3393,11 @@ In `dashboard/github.ts`:
   other failed status.
 - **Pull request decoder** (`decodePullRequests`) decides, from GitHub's
   GraphQL answer, whether the sync drops an issue or replaces its pull
-  request links. Corpus `corpus/pull_requests/`. Oracle: decoded to exactly
+  request links, and which issue takes the reports of one closed as a
+  duplicate. Corpus `corpus/pull_requests/`. Oracle: decoded to exactly
   the well-formed pull requests in this repository; the label check fails
-  only on a complete label list without `diagnostics`; an error for GraphQL
+  only on a complete label list without `diagnostics`; the duplicated issue
+  only from GitHub's link or the closer's own comment; an error for GraphQL
   errors or a missing repository.
 - **Issue listing decoder** (`decodeIssuePage`) moves the sync cursor and
   feeds `storeIssue`. Corpus `corpus/issue_page/`. Oracle: decoded to the
@@ -3586,6 +3588,50 @@ The tests and corpora live in `tools/link/` (see the
     exactly when no key repeats, the state is a session id, and it is
     either a success with exactly `code`, `state` and `iss` or an error
     with only the error fields, every value printable ASCII.
+
+### Discord bot Worker
+
+The tests and corpora live in `tools/discord/` (see the
+[Discord bot ADR](../adr/discord-bot.md)). They all run in
+`parsers.fuzz.test.ts`.
+
+- **Registration** (`parseRegistration` in `library-key.ts`). It reads a
+  library's `POST /v1/libraries` body.
+  - Corpus: `corpus/registration/`.
+  - Oracle: an independent reading of the JSON. A body is accepted exactly
+    when it holds only a printable one-line name and a canonical 32-byte
+    hash.
+- **Library sign-in** (`parseCredential` in `library-key.ts`). It reads the
+  `Authorization` header.
+  - Corpus: `corpus/credential/`.
+  - Oracle: fixed offsets into the text, with base64url checked by counting
+    bits.
+- **Discord's signature** (`isFromDiscord` in `signature.ts`). It decides
+  from two headers and the raw body whether Discord sent a request.
+  - Corpus: `corpus/signature/`. A seed's name says whether it is accepted.
+  - Oracle: signing the same timestamp and body again. A request is accepted
+    exactly when the timestamp is 1 to 12 digits within five minutes of now
+    and the signature is the one that signing gives.
+- **Interaction** (`parseInteraction` in `interactions.ts`). It reads a
+  body Discord signed.
+  - Corpus: `corpus/interaction/`.
+  - Oracle: an independent reading that says who did what and where, with
+    the permission bits taken by division. The result matches it exactly.
+- **Library message** (`parseFrame` in `frames.ts`). It reads what a
+  library sends over its WebSocket.
+  - Corpus: `corpus/frame/`.
+  - Oracle: an independent reading of each message kind. Nothing the
+    protocol doesn't name is kept.
+- **Shown text** (`plain` in `render.ts`). It makes outside text safe in a
+  Discord message.
+  - Corpus: `corpus/text/`.
+  - Oracle: a scan of the output that skips escaped characters. It finds no
+    ASCII punctuation, line break, control or direction character.
+- **Discord's replies** (`readOutcome` in `discord.ts`). It decides whether
+  a channel is gone.
+  - Corpus: `corpus/reply/`.
+  - Oracle: the reply's `code`, read on its own. Only a 404 that names an
+    unknown channel or server ends a pairing.
 
 ### Website Worker
 

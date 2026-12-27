@@ -169,4 +169,5 @@ Build and agent conventions for this repository live in
 - [Global catalog](adr/global-catalog.md): a shared catalog of book facts, Open Library's dumps as Parquet files in a private Backblaze B2 bucket plus D1 for ratings, reviews and pending contributions, read by identifier in batches through one Worker
 - [Sign-in relay](adr/sign-in-relay.md): one registered OAuth redirect at `link.<DOMAIN>` relays a provider's callback, sealed, to the library that started the sign-in, and never holds a secret or a verifier
 - [Sign-ins finish where they started](adr/sign-ins-finish-where-they-started.md): a finish code typed into the person's own library ends every relay sign-in, and a store's sign-in pages open only for the person who started them
+- [Discord bot](adr/discord-bot.md): one hosted bot on a Worker passes Discord commands to the library a person linked, over a WebSocket the library opened, and keeps only who linked what
 - [State that follows the person](adr/person-state.md): a person's progress, bookmarks, reading status, ratings, reviews, follows and taste choices travel to every library their account is linked to; events stay in their library

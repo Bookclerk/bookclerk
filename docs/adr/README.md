@@ -186,6 +186,9 @@ a later change supersedes one, its **Status** says so.
   a finish code typed into the person's own library ends every relay
   sign-in, and a store's sign-in pages open only for the person who started
   them.
+- [Discord bot](discord-bot.md): one hosted bot on a Worker passes Discord
+  commands to the library a person linked, over a WebSocket the library
+  opened, and keeps only who linked what.
 - [What the Linux jail needs from the kernel](linux-jail-kernels.md): an
   allow-list of socket families, the minimum kernel, and why there is no
   network namespace.

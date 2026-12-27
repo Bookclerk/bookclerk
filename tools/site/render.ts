@@ -293,6 +293,7 @@ export const NAV: NavSpec[] = [
       "adr/person-state",
       "adr/sign-in-relay",
       "adr/sign-ins-finish-where-they-started",
+      "adr/discord-bot",
     ],
   },
 ];
