@@ -666,22 +666,28 @@ give it books in a folder of their own:
    ReadWritePaths=/srv/audiobooks
    ```
 
-3. If the library already has books, copy them there with the service
-   stopped. Changing the root does not move them:
+3. Set it as the books root while the service runs, so that the command can
+   use the service's credentials, then stop the service:
 
    ```sh
+   sudo bookclerk plugins config set local root /srv/audiobooks
    sudo systemctl stop bookclerkd
+   ```
+
+4. If the library already has books, copy them there. Changing the root does
+   not move them:
+
+   ```sh
    sudo cp -a /var/lib/bookclerk/Audiobooks/. /srv/audiobooks/
    sudo chmod -R go+rX /srv/audiobooks
    ```
 
    Delete the old folder once the books open from the new one.
 
-4. Set it as the books root, then restart the service:
+5. Start the service:
 
    ```sh
-   bookclerk plugins config set local root /srv/audiobooks
-   sudo systemctl restart bookclerkd
+   sudo systemctl start bookclerkd
    ```
 
 ## Docker
