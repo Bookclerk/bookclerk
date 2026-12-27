@@ -356,6 +356,15 @@ const PAGES: AppPage[] = [
   },
   { name: "settings-plugin-brand", viewer: "operator", path: "/settings/plugins/libro" },
   {
+    name: "settings-plugin-notifier",
+    viewer: "operator",
+    path: "/settings/plugins/email",
+    prepare: async (page) => {
+      await settingsRow("Sent messages")(page);
+      await expect(page.getByText("1 of 2 recipients did not get it")).toBeVisible();
+    },
+  },
+  {
     name: "plugin-consent",
     viewer: "operator",
     path: "/settings/plugins",

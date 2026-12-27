@@ -2549,6 +2549,10 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         deliveries: [
           {
             id: "delivery-1",
+            notification_id: "note-1",
+            notification_type: "scan_failed",
+            destination_id: "destination-1",
+            plugin_instance_id: "email-1",
             title: "A scan failed",
             state: "accepted",
             attempts: 1,
@@ -2559,6 +2563,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
               { label: "b***@example.org", state: "rejected", code: "550 5.1.1", report: null },
             ],
             created_at: ago(DAY),
+            updated_at: ago(DAY),
           },
         ],
         next_cursor: null,
