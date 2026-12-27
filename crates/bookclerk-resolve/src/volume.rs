@@ -212,6 +212,25 @@ fn read_part(all: &[&str]) -> Option<(String, Option<u32>)> {
         })
 }
 
+/// Whether a title's lower-cased words number several books, as `Books 1-3`,
+/// `Books I to III` and `Volumes I & II` do.
+///
+/// One Roman numeral is not enough: `The Books I Love` is a title.
+fn names_several_places(all: &[&str]) -> bool {
+    all.iter().enumerate().any(|(at, word)| {
+        if !["books", "volumes", "vols"].contains(word) {
+            return false;
+        }
+        let mut after = all[at + 1..].iter().copied();
+        let Some(first) = after.next() else {
+            return false;
+        };
+        let joined = |word: &&str| !["to", "through", "thru", "and"].contains(word);
+        number(first).is_some()
+            || numeral(first).is_some() && after.find(joined).and_then(numeral).is_some()
+    })
+}
+
 /// The texts in parentheses, which [`clean_title`] leaves out. One that is
 /// not closed runs to the end.
 fn parenthesised(text: &str) -> Vec<&str> {
@@ -295,9 +314,7 @@ impl BookTitle {
         let box_set = BOX_SET_WORDS
             .iter()
             .any(|phrase| all.windows(phrase.len()).any(|w| w == *phrase))
-            || all
-                .windows(2)
-                .any(|w| matches!(w, ["books", n] if number(n).is_some()));
+            || names_several_places(&all);
 
         let bare = strip_dramatisation_note(title).unwrap_or(title);
         let bare = strip_edition_marker(bare);
@@ -519,6 +536,25 @@ mod tests {
             "Fourth Wing: A Novel of the Empyrean",
             "Fourth Wing: A Novel"
         ));
+    }
+
+    #[test]
+    fn a_title_that_numbers_several_books_is_a_box_set() {
+        for title in [
+            "Journey: Books 1-3",
+            "Journey: Books One to Three",
+            "Journey: Books I\u{2013}III",
+            "Journey: Books I to III",
+            "Journey (Books IV, V & VI)",
+            "Journey: Volumes I and II",
+            "Journey, Vols. 1-2",
+        ] {
+            assert!(BookTitle::read(title, "Saga").is_box_set(), "{title}");
+            assert!(!same("Saga", title, "Journey"), "{title}");
+        }
+        for title in ["The Books I Love", "Journey, Book I", "Books"] {
+            assert!(!BookTitle::read(title, "Saga").is_box_set(), "{title}");
+        }
     }
 
     #[test]

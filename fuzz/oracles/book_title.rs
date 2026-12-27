@@ -14,7 +14,7 @@
 //! - a dramatisation and a title that says nothing of one are two books;
 //! - two titles of plain ASCII that are one book share a word;
 //! - a title and the same title marked as a part, another part, a box set
-//!   or a dramatisation are two books, also when the part has a Roman
+//!   (by a phrase or by the numbers of its books) or a dramatisation are two books, also when the part has a Roman
 //!   number or none that can be read;
 //! - a title with one note in parentheses and with another are two books;
 //! - a plain title with one more subtitle and with another are two books;
@@ -113,6 +113,9 @@ fn check_variants(title: &str, series: &str) {
     };
     differs(format!("{title} Box Set"));
     differs(format!("{title} Omnibus"));
+    for books in ["Books 1-3", "Books I\u{2013}III", "Volumes I & II"] {
+        differs(format!("{title}: {books}"));
+    }
     if !names_dramatisation(title) {
         differs(format!("{title} [Dramatized Adaptation]"));
     }
