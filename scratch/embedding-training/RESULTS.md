@@ -786,3 +786,31 @@ series mate in the library and 41.0 with one.
 vectors 35.2, 42.8, 46.0, 49.2; words 37.8, 46.1, 50.6, 53.4; both 43.3, 51.7, 54.9,
 58.0. More of the text still helps words. For the checkpoint on the held-out books
 vectors are level from 8 passages on (51.9, 52.8, 50.5).
+
+## Tuning the smaller teacher on catalog links
+
+`tune_teacher.py link 1500 1`: low-rank changes to Harrier 0.6b, 1,500 steps, 96
+minutes on the 12 GB card, merged into one set of weights. It learned from second
+descriptions, search phrases, translations and old books' own text (test authors
+left out), and was held to both untuned teachers' similarities so as to keep genre.
+
+| | before | after |
+| --- | --- | --- |
+| second description of the same work | 75.3 | 83.7 |
+| description in another language | 51.2 | 64.9 |
+| phrase to book, among 1,000 | 46.3 | 55.5 |
+| same genre, development books | 61.4 | 64.8 |
+| old books by authors not trained on, own book (3,571) | 45.9 | 68.8 (66.5 to 71.2) |
+| **the library's 545 books, none trained on: own book** | 51.6 | **57.1, +5.5 (2.0 to 8.6)** |
+| the same, first five | 76.0 | 85.0, +9.0 (6.2 to 11.9) |
+| the same, right series first | 81.7 | 91.0, +9.4 (6.2 to 12.5) |
+| the same, genre | 37.3 | 39.1 |
+
+Most of the gain was there after 500 steps.
+
+**It does not reach a student that learns as before.** `p-tuned` is `p-wq03`
+(100,000 books) with the tuned Harrier in place of the untuned one. Library: own book
+46.8 to 46.4, −0.4 (−1.8 to 0.9); first five −0.2 (−1.3 to 0.9); right series 0.0
+(−1.1 to 1.1). Phrases 27.2 to 26.4, five-book 56.0 to 55.95. The student only sees how
+a teacher compares catalog descriptions with each other, never a description with a
+book's text. `kd_cv.py` tests giving it that.
