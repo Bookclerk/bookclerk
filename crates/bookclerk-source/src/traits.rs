@@ -208,12 +208,14 @@ pub trait ContentSource: Send + Sync {
     ///
     /// # Returns
     ///
-    /// The records' files; one the store does not have is `None`.
+    /// The records' files; one the store does not have is `None`, and so is
+    /// one that failed while the other arrived.
     ///
     /// # Errors
     ///
-    /// Returns the source's error when the store did not answer
-    /// ([`SourceError::RateLimited`] when it asked to slow down). The
+    /// Returns the source's error when no record arrived because the store
+    /// did not answer, and [`SourceError::RateLimited`] whenever it asked
+    /// to slow down. The
     /// default answers that the source has no such fetch.
     async fn fetch_store_records(
         &self,

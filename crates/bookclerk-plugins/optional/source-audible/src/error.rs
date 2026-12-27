@@ -161,6 +161,9 @@ impl From<audible_rs::api::client::ApiError> for AudibleError {
             ApiError::Http(err) if err.status().is_some_and(|status| status.as_u16() == 429) => {
                 Self::Throttled(err.to_string())
             }
+            ApiError::TokenRefresh(status) if status.as_u16() == 429 => {
+                Self::Throttled(ApiError::TokenRefresh(status).to_string())
+            }
             other => Self::Sync(other.to_string()),
         }
     }
@@ -208,7 +211,12 @@ mod throttle_tests {
                 .await
                 .unwrap();
             let err = answer.error_for_status().err().unwrap();
-            assert_eq!(err.status().unwrap().as_u16(), status);
+            let code = err.status().unwrap();
+            assert_eq!(code.as_u16(), status);
+            assert_eq!(
+                AudibleError::from(ApiError::TokenRefresh(code)).is_throttled(),
+                throttled
+            );
             assert_eq!(
                 AudibleError::from(ApiError::Http(err)).is_throttled(),
                 throttled

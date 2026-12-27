@@ -1122,8 +1122,8 @@ commit runs the library's own acquire on them.
    crash can lose the end of a file), it drops them and asks for the file
    from byte 0. A file small enough to send whole starts again.
 
-   The host waits about 5 minutes for an owner that doesn't answer before
-   it gives the file up, unless its job's lease runs out first. An owner
+   Once a request fails, the host waits up to 5 minutes for the owner to
+   answer again before it gives the file up, unless its job's lease runs out first. An owner
    that is away for longer than the lease (`jobs.lease_seconds`, 60
    seconds by default) loses the offer, and the title is offered again from its start.
 2. **Commit.** The host sends `POST /api/node/v1/uploads/{upload_id}/commit`,
@@ -1229,7 +1229,8 @@ library it joined, in turn, for the copy of that listing.
   the store plugin can hand back the records alone, as Audible's can, and
   the call counts as one download toward the account's daily pace. With a
   plugin that can't, a missing record makes the branch download the title,
-  and clips are left out. The files then go through the branch's own
+  and that download brings the clips too; when only the clips are missing,
+  they are left out. The files then go through the branch's own
   acquire like a store download: converted to the branch's output
   format, named by its templates, tagged, probed and recorded. A single
   MP3 or Opus file bound for the same format keeps its audio even when a

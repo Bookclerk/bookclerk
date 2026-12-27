@@ -91,7 +91,7 @@ use tokio_tungstenite::tungstenite::Message;
 use zeroize::Zeroizing;
 
 use crate::endpoint::{
-    DialError, OwnerEndpoint, OwnerSocket, Patience, UploadSource, OUTAGE_WAITS,
+    DialError, OwnerEndpoint, OwnerSocket, Patience, UploadSource, OUTAGE_LIMIT, OUTAGE_WAITS,
 };
 use crate::jobs::{
     HandedSecrets, HostJob, HostJobCtx, HostJobError, HostJobRunner, HostUpload, OfferCommit,
@@ -910,7 +910,11 @@ impl Shared {
                 length,
                 UPLOAD_PART_BYTES,
                 source,
-                Patience { waits: &OUTAGE_WAITS, wanted: &|| self.holds(job_id, fence) },
+                Patience {
+                    waits: &OUTAGE_WAITS,
+                    limit: OUTAGE_LIMIT,
+                    wanted: &|| self.holds(job_id, fence),
+                },
             )
             .await
             .map_err(|err| {
@@ -1868,7 +1872,11 @@ impl HostClientHandle {
                 length,
                 UPLOAD_PART_BYTES,
                 source,
-                Patience { waits: &OUTAGE_WAITS, wanted: &|| true },
+                Patience {
+                    waits: &OUTAGE_WAITS,
+                    limit: OUTAGE_LIMIT,
+                    wanted: &|| true,
+                },
             )
             .await
             .map_err(|err| {

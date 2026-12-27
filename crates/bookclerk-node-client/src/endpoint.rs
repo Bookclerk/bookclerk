@@ -539,6 +539,9 @@ pub(crate) struct Patience<'a> {
     /// How long to wait before each further try; the last failure stands
     /// once they run out.
     pub(crate) waits: &'a [Duration],
+    /// The longest one outage is waited out, questions the owner leaves
+    /// unanswered included. It starts anew once more of the file arrived.
+    pub(crate) limit: Duration,
     /// Asked before each further try: false ends the waiting (the job's
     /// fence is lost, say).
     pub(crate) wanted: &'a (dyn Fn() -> bool + Send + Sync),
@@ -554,6 +557,26 @@ pub(crate) static OUTAGE_WAITS: std::sync::LazyLock<Vec<Duration>> =
             .map(Duration::from_secs)
             .collect()
     });
+
+/// [`Patience::limit`] of an upload: what [`OUTAGE_WAITS`] add up to.
+pub(crate) const OUTAGE_LIMIT: Duration = Duration::from_secs(5 * 60);
+
+/// A failure to read the file being sent, as the source of an I/O error, so
+/// it is not taken for the owner's connection failing.
+#[derive(Debug, thiserror::Error)]
+#[error("the file to upload could not be read: {0}")]
+struct SourceUnreadable(std::io::Error);
+
+/// `err`, from reading the file being sent, marked as such.
+fn source_unreadable(err: std::io::Error) -> std::io::Error {
+    std::io::Error::new(err.kind(), SourceUnreadable(err))
+}
+
+/// Whether `err` says the file being sent could not be read.
+fn is_source_unreadable(err: &DialError) -> bool {
+    matches!(err, DialError::Io(err)
+        if err.get_ref().is_some_and(|inner| inner.is::<SourceUnreadable>()))
+}
 
 /// Where an uploaded file's bytes come from: readable from any offset, so
 /// an interrupted file resends only what the owner lacks.
@@ -598,7 +621,8 @@ fn resume_offset(status: u16, body: &[u8]) -> Option<u64> {
 /// Whether the owner itself did not answer an upload request: the
 /// connection failed, or something in front of it (a relay whose owner is
 /// away) answered a server error of its own. An owner that is up and
-/// cannot take the file says so in an [`UploadAnswer`].
+/// cannot take the file says so in an [`UploadAnswer`], and a file that
+/// cannot be read here says nothing about the owner.
 fn owner_away(sent: &Result<(u16, Vec<u8>), DialError>) -> bool {
     match sent {
         Ok((status, answer)) => {
@@ -608,6 +632,7 @@ fn owner_away(sent: &Result<(u16, Vec<u8>), DialError>) -> bool {
         }
         // The owner answered, but not as one does, or has it start over.
         Err(DialError::Http | DialError::Insecure(_) | DialError::Invalid(_)) => false,
+        Err(err) if is_source_unreadable(err) => false,
         Err(
             DialError::Io(_)
             | DialError::Tls(_)
@@ -641,24 +666,60 @@ impl OwnerEndpoint {
         patience: Patience<'_>,
     ) -> Result<(u16, Vec<u8>), DialError> {
         let mut waits = patience.waits.iter();
+        let mut give_up_at = None;
+        // How far the file had got when the owner was last found back.
+        let mut reached = 0u64;
+        let mut from = None;
         loop {
             let sent = self
-                .put_file(path, authorization, size, part_bytes, source)
+                .put_file_from(path, authorization, size, part_bytes, source, from)
                 .await;
-            if !owner_away(&sent) || source.open_at(0).await.is_err() {
+            if !owner_away(&sent) {
                 return sent;
             }
-            let Some(&wait) = waits.next() else {
-                return sent;
-            };
-            tracing::debug!(
-                path,
-                wait_ms = wait.as_millis(),
-                "the owner did not answer an upload; waiting for it"
-            );
-            tokio::time::sleep(wait).await;
-            if !(patience.wanted)() {
-                return sent;
+            let deadline =
+                *give_up_at.get_or_insert_with(|| tokio::time::Instant::now() + patience.limit);
+            // Ask where the file stands until the owner answers: a short
+            // question, so one that hangs is given up on in time.
+            loop {
+                let Some(&wait) = waits.next() else {
+                    return sent;
+                };
+                tracing::debug!(
+                    path,
+                    wait_ms = wait.as_millis(),
+                    "the owner did not answer an upload; waiting for it"
+                );
+                tokio::time::sleep(wait).await;
+                if !(patience.wanted)() || tokio::time::Instant::now() >= deadline {
+                    return sent;
+                }
+                let asked = self.upload_status(path, authorization, size);
+                match tokio::time::timeout_at(deadline, asked).await {
+                    Ok(Ok(Ok(offset))) => {
+                        from = Some(offset);
+                        break;
+                    }
+                    Ok(Ok(Err(settled))) => {
+                        let settled = Ok(settled);
+                        if !owner_away(&settled) {
+                            return settled;
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        let failed = Err(err);
+                        if !owner_away(&failed) {
+                            return failed;
+                        }
+                    }
+                    Err(_) => return sent,
+                }
+            }
+            // An outage after more of the file arrived is a new one.
+            if let Some(offset) = from.filter(|offset| *offset > reached) {
+                reached = offset;
+                give_up_at = None;
+                waits = patience.waits.iter();
             }
         }
     }
@@ -717,21 +778,50 @@ impl OwnerEndpoint {
         part_bytes: u64,
         source: &S,
     ) -> Result<(u16, Vec<u8>), DialError> {
+        self.put_file_from(path, authorization, size, part_bytes, source, None)
+            .await
+    }
+
+    /// [`Self::put_file`], from the offset the owner just said it needs
+    /// when `from` is known. A file sent whole starts at its first byte
+    /// either way.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::put_file`].
+    async fn put_file_from<S: UploadSource + ?Sized>(
+        &self,
+        path: &str,
+        authorization: &str,
+        size: u64,
+        part_bytes: u64,
+        source: &S,
+        from: Option<u64>,
+    ) -> Result<(u16, Vec<u8>), DialError> {
+        let open_at = |offset| async move {
+            source
+                .open_at(offset)
+                .await
+                .map_err(|err| DialError::Io(source_unreadable(err)))
+        };
         let part_bytes = part_bytes.max(1);
         if size <= part_bytes {
-            let body = source.open_at(0).await.map_err(DialError::Io)?;
+            let body = open_at(0).await?;
             return self.put_stream(path, authorization, size, body).await;
         }
         let mut resumes = 0u32;
-        let mut offset = match self.upload_status(path, authorization, size).await? {
-            Ok(offset) => offset,
-            Err(settled) => return Ok(settled),
+        let mut offset = match from {
+            Some(offset) => offset,
+            None => match self.upload_status(path, authorization, size).await? {
+                Ok(offset) => offset,
+                Err(settled) => return Ok(settled),
+            },
         };
         'file: loop {
             if offset >= size {
                 return Err(DialError::Http);
             }
-            let mut body = source.open_at(offset).await.map_err(DialError::Io)?;
+            let mut body = open_at(offset).await?;
             while offset < size {
                 let part = UploadPart {
                     offset,
@@ -751,7 +841,7 @@ impl OwnerEndpoint {
                         None => return Ok((status, answer)),
                     },
                     Err(err) => {
-                        if resumes >= MAX_UPLOAD_RESUMES {
+                        if resumes >= MAX_UPLOAD_RESUMES || is_source_unreadable(&err) {
                             return Err(err);
                         }
                         match self.upload_status(path, authorization, size).await? {
@@ -828,7 +918,9 @@ impl OwnerEndpoint {
             let mut chunk = vec![0u8; UPLOAD_COPY_CHUNK];
             let mut copied = 0u64;
             loop {
-                let n = idle_step(body.read(&mut chunk)).await?;
+                let n = idle_step(body.read(&mut chunk))
+                    .await
+                    .map_err(source_unreadable)?;
                 if n == 0 {
                     break;
                 }
@@ -836,10 +928,10 @@ impl OwnerEndpoint {
                 copied += n as u64;
             }
             if copied != length {
-                return Err(std::io::Error::new(
+                return Err(source_unreadable(std::io::Error::new(
                     std::io::ErrorKind::UnexpectedEof,
                     "the upload body ended early",
-                ));
+                )));
             }
             idle_step(io.flush()).await
         }
@@ -2139,6 +2231,7 @@ mod tests {
                         &Memory(file),
                         Patience {
                             waits: &vec![Duration::from_millis(1); waits],
+                            limit: Duration::from_secs(30),
                             wanted: &|| wanted,
                         },
                     )
@@ -2194,12 +2287,70 @@ mod tests {
         assert_eq!(send(endpoint, 3, true).await.unwrap().0, 503);
         assert_eq!(served.await.unwrap().len(), 1);
 
+        // Nor does a file cut short here say anything about the owner: the
+        // one connection taken is the only one tried.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let endpoint = OwnerEndpoint::new(&format!("http://127.0.0.1:{port}"), None).unwrap();
+        let patience = Patience {
+            waits: &[Duration::from_millis(1); 3],
+            limit: Duration::from_secs(30),
+            wanted: &|| true,
+        };
+        let short = Memory(vec![1; 5]);
+        let sent =
+            endpoint.put_file_waiting("/upload", "Bookclerk-Upload t", 9, 10, &short, patience);
+        let (sent, ()) = tokio::join!(sent, async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(&[1; 5]) {
+                request.push(socket.read_u8().await.unwrap());
+            }
+        });
+        assert!(is_source_unreadable(&sent.unwrap_err()));
+
         // Nobody waits for an upload that is no longer wanted, or for ever.
         for (waits, wanted) in [(3, false), (0, true)] {
             let (endpoint, served) = recording_owner(vec![relay()]).await;
             assert_eq!(send(endpoint, waits, wanted).await.unwrap().0, 502);
             assert_eq!(served.await.unwrap().len(), 1);
         }
+    }
+
+    /// An owner that takes requests and never answers them is given up on
+    /// once the outage limit passes, not once per wait.
+    #[tokio::test]
+    async fn an_owner_that_never_answers_is_given_up_on_in_time() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let endpoint = OwnerEndpoint::new(&format!("http://127.0.0.1:{port}"), None).unwrap();
+        // The first connection drops; every later one is held open.
+        let held = bookclerk_config::task::spawn(async move {
+            drop(listener.accept().await.unwrap());
+            let mut open = Vec::new();
+            loop {
+                open.push(listener.accept().await.unwrap());
+            }
+        });
+        let started = std::time::Instant::now();
+        let sent = endpoint
+            .put_file_waiting(
+                "/upload",
+                "Bookclerk-Upload t",
+                3,
+                10,
+                &Memory(vec![1; 3]),
+                Patience {
+                    waits: &[Duration::from_millis(1); 3],
+                    limit: Duration::from_millis(200),
+                    wanted: &|| true,
+                },
+            )
+            .await;
+        assert!(matches!(sent, Err(DialError::Io(_))), "{sent:?}");
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert_eq!(OUTAGE_WAITS.iter().sum::<Duration>(), OUTAGE_LIMIT);
+        held.abort();
     }
 
     /// An upload resumes where the owner stands: from the status query's

@@ -863,7 +863,10 @@ async fn sync_missing(
     let main_only = survey.copies.iter().zip(&writes).all(|(target, writes)| {
         survey.main.as_ref() == Some(&target.copy) || writes.iter().all(|w| w.owed.is_empty())
     });
-    if main_only && !wants_record && survey.single_file(&source.destination) {
+    // Such a copy brings no cover. A destination that also keeps clips
+    // always got both from the store.
+    let wants_cover_too = wants_cover && keeps(|options| options.download_clips_bookmarks);
+    if main_only && !wants_record && !wants_cover_too && survey.single_file(&source.destination) {
         let ext = source.key.rsplit_once('.').map_or("m4b", |(_, ext)| ext);
         let mut missing: Vec<(DestinationId, String)> = Vec::new();
         for id in owed {

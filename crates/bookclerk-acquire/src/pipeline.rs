@@ -1001,14 +1001,16 @@ async fn acquire_book_recorded(
                 .await?;
                 let records = records_after_copies(library, &copies, &req, source, &owed).await;
                 let asked = records.is_some();
-                for key in records.unwrap_or_default() {
+                let records = records.unwrap_or_default();
+                let slowed = records.slowed;
+                for key in records.written {
                     if let Some(idx) = index.as_mut() {
                         idx.insert_key(key.clone());
                     }
                     written.push(key);
                 }
                 let fetched_pdf =
-                    resume_missing_companion_pdf(library, destinations, &req, source).await?;
+                    companion_pdf_after_copies(library, destinations, &req, source, slowed).await?;
                 return Ok(AcquireResult {
                     asin: req.asin,
                     storage_key: primary_key,
@@ -1158,9 +1160,12 @@ async fn acquire_book_recorded(
             )
             .await?;
             // The title is recorded: what follows can no longer cost it.
-            if let Some(keys) = records_after_copies(library, copies, &req, source, &owed).await {
+            let mut slowed = false;
+            if let Some(records) = records_after_copies(library, copies, &req, source, &owed).await
+            {
                 result.store_fetches = result.store_fetches.saturating_add(1);
-                for key in keys {
+                slowed = records.slowed;
+                for key in records.written {
                     if let Some(idx) = index.as_mut() {
                         idx.insert_key(key.clone());
                     }
@@ -1177,7 +1182,7 @@ async fn acquire_book_recorded(
                 .flatten();
             if let Some(pdf) = pdf_destinations.as_ref() {
                 let pdf_req = request_for_destination(&req, pdf.primary_destination());
-                if resume_missing_companion_pdf(library, pdf, &pdf_req, source).await? {
+                if companion_pdf_after_copies(library, pdf, &pdf_req, source, slowed).await? {
                     result.store_fetches = result.store_fetches.saturating_add(1);
                 }
             }
@@ -2801,6 +2806,17 @@ const RECORDS_DEADLINE: Duration = Duration::from_secs(10 * 60);
 /// few hundred KiB and the longest list of notes a few MiB.
 const MAX_STORE_RECORDS_BYTES: u64 = 32 * 1024 * 1024;
 
+/// What came of asking the store for its records of a title.
+#[derive(Debug, Default)]
+struct RecordsAsked {
+    /// The storage keys written.
+    written: Vec<String>,
+    /// Whether the store asked to slow down, so this acquire asks it for
+    /// nothing more. [`AcquireRequest::slow_down`] does not say so: a run
+    /// shares it between titles, and it stays raised after the wait.
+    slowed: bool,
+}
+
 /// Asks the store for its records of a title whose copies were made without
 /// it (from a library's copy or this node's own), and stores them beside
 /// those copies wherever a destination keeps them.
@@ -2816,7 +2832,7 @@ const MAX_STORE_RECORDS_BYTES: u64 = 32 * 1024 * 1024;
 ///
 /// # Returns
 ///
-/// The keys written, or `None` when the store was not asked. A store that
+/// What was written, or `None` when the store was not asked. A store that
 /// was asked counts against the account's pace, whatever it answered.
 async fn records_after_copies(
     library: &LibraryStore,
@@ -2824,7 +2840,7 @@ async fn records_after_copies(
     req: &AcquireRequest,
     source: &dyn ContentSource,
     owed: &OwedRecords,
-) -> Option<Vec<String>> {
+) -> Option<RecordsAsked> {
     let kept = |option: fn(&DownloadOptions) -> bool| {
         copies
             .iter()
@@ -2843,6 +2859,7 @@ async fn records_after_copies(
     }
     let work_dir = acquire_work_dir(&req.cache_dir, status_key(req));
     let asked = ask_store_records(library, req, source, &work_dir, record, clips).await;
+    let mut slowed = false;
     let written = match asked {
         Ok(records) => store_records_beside(library, copies, req, &owed.copies, &records).await,
         Err(err) => {
@@ -2853,12 +2870,13 @@ async fn records_after_copies(
             );
             if let AcquireError::Source(bookclerk_source::SourceError::RateLimited(wait)) = err {
                 pause_account(library, req, source, wait).await;
+                slowed = true;
             }
             Vec::new()
         }
     };
     cleanup_work_dir(library, req.job_id.as_deref(), &work_dir).await;
-    Some(written)
+    Some(RecordsAsked { written, slowed })
 }
 
 /// Fetches the store's records of the request's title into `work_dir`: the
@@ -5677,8 +5695,7 @@ async fn record_companion_pdf_failure(
 ///
 /// Dedicated [`acquire_pdf_only`] still fails hard when PDF is the primary job.
 /// This path swallows PDF errors so an existing-media acquire cannot flip the
-/// book back to [`AcquireStatus::Error`]. A store that already asked this
-/// acquire to slow down is not asked; a later acquire fetches the PDF.
+/// book back to [`AcquireStatus::Error`].
 ///
 /// # Returns
 ///
@@ -5711,13 +5728,6 @@ async fn resume_missing_companion_pdf(
             }
         }
     }
-    if req.slow_down.is_raised() {
-        tracing::info!(
-            id = %status_key(req),
-            "not asking for the companion PDF: the store asked to slow down"
-        );
-        return Ok(false);
-    }
     match acquire_pdf_only_recorded(library, destinations, req, source).await {
         Ok(result) => Ok(result.store_fetches > 0),
         Err(err) => {
@@ -5732,6 +5742,43 @@ async fn resume_missing_companion_pdf(
             }
             Ok(true)
         }
+    }
+}
+
+/// [`resume_missing_companion_pdf`] once copies were made and recorded: a
+/// store that asks to slow down pauses the account, and what the acquire
+/// did, the store requests it made included, is still answered. A store
+/// that already did so at the title's records (`slowed`) is not asked; a
+/// later acquire fetches the PDF.
+///
+/// # Returns
+///
+/// As [`resume_missing_companion_pdf`]; `false` when the store refused or
+/// was not asked.
+///
+/// # Errors
+///
+/// As [`resume_missing_companion_pdf`], but for the refusal.
+async fn companion_pdf_after_copies(
+    library: &LibraryStore,
+    destinations: &AcquireDestinations,
+    req: &AcquireRequest,
+    source: &dyn ContentSource,
+    slowed: bool,
+) -> Result<bool> {
+    if slowed {
+        tracing::info!(
+            id = %status_key(req),
+            "not asking for the companion PDF: the store asked to slow down"
+        );
+        return Ok(false);
+    }
+    match resume_missing_companion_pdf(library, destinations, req, source).await {
+        Err(AcquireError::Source(bookclerk_source::SourceError::RateLimited(wait))) => {
+            pause_account(library, req, source, wait).await;
+            Ok(false)
+        }
+        fetched => fetched,
     }
 }
 

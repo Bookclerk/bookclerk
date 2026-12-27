@@ -2046,8 +2046,10 @@ and enrichment by declaring it:
   `annotations` file (when `fetch.downloadClipsBookmarks` asks), and
   download no audio, cover or PDF. List no files when the store has
   neither. `mediaKind`, the chapters and the cuts are ignored, and any
-  other file refuses the reply. Fail the call when the store didn't
-  answer. The host asks this after it took the audio from a copy, such as
+  other file refuses the reply. When one record arrived and the other
+  failed, log the failure and hand back the one you have. Fail the call
+  when none arrived because the store didn't answer, and with
+  `rate_limited` whenever it asked to slow down. The host asks this after it took the audio from a copy, such as
   another library's or another destination's. It never sends
   `recordsOnly` to a store that leaves the flag off, and downloads the
   title again when a destination needs its records.

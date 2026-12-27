@@ -311,7 +311,12 @@ async fn a_filled_destination_gets_its_records_without_a_download() {
     let job = job_id(&store).await;
     // `(source, title, keeps the record)`: one file goes straight from one
     // destination to the other; with a record wanted, through the pipeline.
-    for (at, record) in [false, true].into_iter().enumerate() {
+    // With a cover wanted that no stored copy has, the store sends the title
+    // again and the clips with it, as before.
+    for (at, (record, cover)) in [(false, false), (true, false), (false, true)]
+        .into_iter()
+        .enumerate()
+    {
         destinations.items[1].options.save_metadata_json = record;
         let source = RecordsStore::new(
             RealAudioSource {
@@ -335,10 +340,16 @@ async fn a_filled_destination_gets_its_records_without_a_download() {
         assert!(source.asked().is_empty(), "the download brought them");
         std::fs::remove_file(&second).unwrap();
         std::fs::create_dir_all(&second).unwrap();
+        destinations.items[1].options.download_cover = cover;
         let req = edition_req(&cache, job.clone(), &product, "user-1");
         let filled = Box::pin(acquire_book(&store, &destinations, req, &source))
             .await
             .unwrap();
+        if cover {
+            assert_eq!(fetches.load(Ordering::SeqCst), at + 2);
+            assert!(source.asked().is_empty(), "the download brought them");
+            continue;
+        }
         assert_eq!(fetches.load(Ordering::SeqCst), at + 1, "no new download");
         assert_eq!(source.asked(), [(record, true)]);
         assert_eq!(filled.store_fetches, 1);
@@ -355,7 +366,8 @@ async fn a_filled_destination_gets_its_records_without_a_download() {
 }
 
 /// A store that asks to slow down at the records is not asked for the
-/// companion PDF next, and the filled copy still counts as made.
+/// companion PDF next. One that does so at the PDF pauses the account, and
+/// either way the filled copy and the records request still count.
 #[tokio::test]
 async fn a_slow_down_at_the_records_leaves_the_pdf_for_later() {
     media_in_process();
@@ -378,11 +390,13 @@ async fn a_slow_down_at_the_records_leaves_the_pdf_for_later() {
     let job = job_id(&store).await;
     // With a record wanted the fill goes through the pipeline, without one
     // straight from one destination to the other.
-    for (at, (answer, record)) in [
-        (Records::Sent, false),
-        (Records::Throttled, false),
-        (Records::Sent, true),
-        (Records::Throttled, true),
+    for (at, (answer, pdf_refused, record)) in [
+        (Records::Sent, false, false),
+        (Records::Sent, true, false),
+        (Records::Throttled, false, false),
+        (Records::Sent, false, true),
+        (Records::Sent, true, true),
+        (Records::Throttled, false, true),
     ]
     .into_iter()
     .enumerate()
@@ -392,7 +406,8 @@ async fn a_slow_down_at_the_records_leaves_the_pdf_for_later() {
         let source = RecordsStore::new(
             RealAudioSource {
                 fetches: fetches.clone(),
-                companion_pdf: None,
+                companion_pdf: pdf_refused
+                    .then_some(StorePdf::Fails(FetchedPdf::RateLimited(None))),
                 mp3: false,
                 chapters: Vec::new(),
             },
@@ -415,6 +430,9 @@ async fn a_slow_down_at_the_records_leaves_the_pdf_for_later() {
         }
         let mut req = edition_req(&cache, job.clone(), &product, "user-1");
         req.options.download_pdf = true;
+        // An earlier title of the run was slowed down, and the run waited:
+        // that does not cost this one its PDF.
+        req.slow_down.raise();
         let filled = Box::pin(acquire_book(&store, &destinations, req, &source))
             .await
             .unwrap();
@@ -423,6 +441,14 @@ async fn a_slow_down_at_the_records_leaves_the_pdf_for_later() {
         }
         assert_eq!(source.asked(), [(record, true)]);
         assert!(!filled.written_keys.is_empty(), "the copy was made");
+        let slowed = pdf_refused || answer == Records::Throttled;
+        let pdf_counts = u32::from(!slowed);
+        assert_eq!(filled.store_fetches, 1 + pdf_counts, "{at}");
+        let pace = store
+            .account_pace_state(source.plugin_key(), "user-1", chrono::Utc::now())
+            .await
+            .unwrap();
+        assert!(pace.cooldown_until.is_some() || !slowed);
         let asked_for_pdf = fetches.load(Ordering::SeqCst) - 1;
         assert_eq!(
             asked_for_pdf,
