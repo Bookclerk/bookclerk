@@ -30,7 +30,11 @@ const { CLASSIC_THEME } = await import("../dist/tools/theme-classic.js");
 const ITERATIONS = Number(process.env.FUZZ_ITERATIONS ?? 6000);
 let state = Number(process.env.FUZZ_SEED ?? 0x7e3e) | 1;
 
-/** The next number of the xorshift32 sequence, from 0 up to 1. */
+/**
+ * The next number of the xorshift32 sequence, from 0 up to 1.
+ *
+ * @returns {number} The number.
+ */
 function rand() {
   state ^= state << 13;
   state ^= state >>> 17;
@@ -46,7 +50,13 @@ const schema = JSON.parse(
   fs.readFileSync(path.join(root, "crates/bookclerk-theme/schema/theme.json"), "utf8"),
 );
 
-/** Whether `value` fits `rule`, for the JSON schema keywords the theme schema uses. */
+/**
+ * Whether `value` fits `rule`, for the JSON schema keywords the theme schema uses.
+ *
+ * @param {unknown} value - A JSON value.
+ * @param {Record<string, any>} rule - A rule of the schema.
+ * @returns {boolean} True when it fits.
+ */
 function fits(value, rule) {
   if (rule.$ref) return fits(value, schema.$defs[rule.$ref.split("/").pop()]);
   if ("const" in rule) return value === rule.const;
@@ -86,7 +96,12 @@ function fits(value, rule) {
 const GENERIC = ["serif", "sans-serif", "monospace"];
 const LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
-/** Whether a font list holds nothing CSS could read as more than names. */
+/**
+ * Whether a font list holds nothing CSS could read as more than names.
+ *
+ * @param {string[]} names - The list.
+ * @returns {boolean} True when every name is plain and the last is generic.
+ */
 function plainFonts(names) {
   const reserved = "inherit initial unset revert revert-layer default none".split(" ");
   return (
@@ -103,7 +118,12 @@ function plainFonts(names) {
   );
 }
 
-/** Whether a description is one line that reads as it is written. */
+/**
+ * Whether a description is one line that reads as it is written.
+ *
+ * @param {string} label - The description.
+ * @returns {boolean} True when it does.
+ */
 function plainLabel(label) {
   return (
     label.trim() !== "" &&
@@ -120,7 +140,12 @@ function plainLabel(label) {
   );
 }
 
-/** Whether a logo path stays in the package. */
+/**
+ * Whether a logo path stays in the package.
+ *
+ * @param {string} file - The path.
+ * @returns {boolean} True when it does.
+ */
 function insidePackage(file) {
   return file
     .split("/")
@@ -132,7 +157,12 @@ function insidePackage(file) {
     );
 }
 
-/** Whether a parsed document has the right shape, colours aside. */
+/**
+ * Whether a parsed document has the right shape, colours aside.
+ *
+ * @param {any} document - The parsed document.
+ * @returns {boolean} True when it fits the format.
+ */
 function wellShaped(document) {
   if (!fits(document, schema)) return false;
   const { typography = {}, email = {}, logos } = document;
@@ -155,7 +185,13 @@ const FOLLOWS = {
   buttonText: "page",
 };
 
-/** The colour a document gives a role, written like `light.page`. */
+/**
+ * The colour a document gives a role, written like `light.page`.
+ *
+ * @param {any} document - A document of the right shape.
+ * @param {string} at - The role.
+ * @returns {string} A lower-case `#rrggbb`.
+ */
 function colorOf(document, at) {
   const [section, role] = at.split(".");
   const own = document[section]?.[role];
@@ -168,7 +204,14 @@ function colorOf(document, at) {
   return CLASSIC_THEME[section][role];
 }
 
-/** WCAG contrast of `top`, at `share` opacity, on `under`. */
+/**
+ * WCAG contrast of `top`, at `share` opacity, on `under`.
+ *
+ * @param {string} top - The colour on top.
+ * @param {string} under - The colour behind it.
+ * @param {number} share - The opacity of `top`, 0 to 1.
+ * @returns {number} The ratio, 1 to 21.
+ */
 function contrastOf(top, under, share = 1) {
   const bytes = (color) => [...Buffer.from(color.slice(1), "hex")];
   const light = (color) => {
@@ -202,7 +245,12 @@ const READABLE = [
   ["email.buttonText", "email.buttonBackground"],
 ];
 
-/** Holds the check to the oracle for one file; returns how it went. */
+/**
+ * Holds the check to the oracle for one file; returns how it went.
+ *
+ * @param {Buffer} bytes - The file.
+ * @returns {string} `accepted`, or what it was refused for.
+ */
 function checkDocument(bytes) {
   let refusal = null;
   let files = [];
@@ -292,7 +340,12 @@ const HOSTILE = [
   Array(9).fill("serif"),
 ];
 
-/** A colour near `classic`, which usually stays readable, or now and then any. */
+/**
+ * A colour near `classic`, which usually stays readable, or now and then any.
+ *
+ * @param {string} classic - The colour to stay near.
+ * @returns {string} A `#rrggbb`, sometimes in capitals.
+ */
 function color(classic) {
   if (rand() < 0.05) return `#${int(0, 0xffffff).toString(16).padStart(6, "0")}`;
   const bytes = [...Buffer.from(classic.slice(1), "hex")].map((c) =>
@@ -302,7 +355,11 @@ function color(classic) {
   return `#${rand() < 0.2 ? text.toUpperCase() : text}`;
 }
 
-/** A document that mostly fits the format, with now and then one bad value. */
+/**
+ * A document that mostly fits the format, with now and then one bad value.
+ *
+ * @returns {Buffer} The file.
+ */
 function generated() {
   const document = { schemaVersion: 1 };
   const sections = Object.entries(schema.properties);
@@ -330,7 +387,12 @@ function generated() {
   return Buffer.from(JSON.stringify(document));
 }
 
-/** A few random edits of a file's bytes. */
+/**
+ * A few random edits of a file's bytes.
+ *
+ * @param {Buffer} bytes - The file.
+ * @returns {Buffer} The edited file.
+ */
 function mutated(bytes) {
   let out = Buffer.from(bytes);
   for (let n = int(1, 3); n > 0; n -= 1) {
@@ -372,7 +434,13 @@ const CHUNKS = [
   ["IHDR", MALFORMED],
 ];
 
-/** One PNG chunk. */
+/**
+ * One PNG chunk.
+ *
+ * @param {string} kind - Its type.
+ * @param {Buffer} data - Its data.
+ * @returns {Buffer} The chunk with its length and checksum.
+ */
 function chunk(kind, data) {
   const body = Buffer.concat([Buffer.from(kind, "latin1"), data]);
   const out = Buffer.alloc(body.length + 8);
@@ -382,7 +450,11 @@ function chunk(kind, data) {
   return out;
 }
 
-/** A logo from random parts, and the start of the answer they call for. */
+/**
+ * A logo from random parts, and the start of the answer they call for.
+ *
+ * @returns {{ bytes: Buffer, answer: string | null }} The file and the answer; `null` for a good logo.
+ */
 function assembled() {
   const usual = rand() < 0.6;
   const width = usual ? int(1, 180) : pick([0, 1, 180, 181, 1024, 1025, 2 ** 31]);
@@ -412,7 +484,11 @@ function assembled() {
   return { bytes, answer };
 }
 
-/** Holds the logo check to one put-together logo; returns how it went. */
+/**
+ * Holds the logo check to one put-together logo; returns how it went.
+ *
+ * @returns {string} `accepted logo` or `refused logo`.
+ */
 function checkLogo() {
   const { bytes, answer } = assembled();
   const said = logoProblem(bytes);
@@ -431,7 +507,11 @@ function checkLogo() {
   return "accepted logo";
 }
 
-/** What every accepted logo is, by its raw header. */
+/**
+ * What every accepted logo is, by its raw header.
+ *
+ * @param {Buffer} bytes - The file.
+ */
 function replayLogo(bytes) {
   if (logoProblem(bytes) !== undefined) return;
   const [width, height] = [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
