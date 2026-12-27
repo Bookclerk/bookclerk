@@ -2,35 +2,6 @@
   "source": "https://github.com/Bookclerk/bookclerk",
   "registry": "ghcr.io/bookclerk/models",
   "models": {
-    "bekko-a8m": {
-      "license": "MIT",
-      "graph": {
-        "repository": "hotchpotch/bekko-embedding-v1-a8m",
-        "revision": "c721113d59a1d91b447450324f51c4b3332c924a",
-        "path": "onnx/model.onnx",
-        "bytes": 130099079,
-        "sha256": "96d8cc6199e96357b21b2fb12f6d7ffd2d4abc7b182fe94b5468fbd6dc819af7"
-      },
-      "tokenizer": {
-        "repository": "hotchpotch/bekko-embedding-v1-a8m",
-        "revision": "c721113d59a1d91b447450324f51c4b3332c924a",
-        "path": "tokenizer.json",
-        "bytes": 34363442,
-        "sha256": "8bd47075711f75a143d1b78e01a41cc65c1c591b00d3cfeffc23db07adce1392"
-      },
-      "dimensions": 384,
-      "max_tokens": 512,
-      "pooling": "mean",
-      "output": "last_hidden_state",
-      "query_prefix": "",
-      "document_prefix": "",
-      "literal_pieces": "added",
-      "full_precision": ["/layers.3/mlp/Wo/MatMul"],
-      "pack": {
-        "model_json_sha256": "4fe507f857f23f564702cb87f264884c32f1125239de708c32ce10c0fe25f0cd",
-        "manifest_sha256": "1a6e80f7b46ef32e59d87b2e00171e6250f9f70287e488477b50448d6ecc15ca"
-      }
-    },
     "bookclerk-a8m-1": {
       "license": "MIT",
       "graph": {

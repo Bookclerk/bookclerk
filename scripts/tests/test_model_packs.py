@@ -180,9 +180,9 @@ def tokenizer_json(pre_tokenizer: dict[str, Any] | None = None) -> dict[str, Any
 class PinsTest(unittest.TestCase):
     def test_the_committed_pins_parse(self) -> None:
         pins = mp.parse_pins(mp.MODELS_FILE.read_text(encoding="utf-8"))
-        self.assertEqual(sorted(pins.models), ["bekko-a8m", "bookclerk-a8m-1", "parakeet-tdt-v3"])
+        self.assertEqual(sorted(pins.models), ["bookclerk-a8m-1", "parakeet-tdt-v3"])
         self.assertEqual(pins.registry, pins.registry.lower())
-        self.assertEqual({spec.model_id: (spec.kind, spec.license) for spec in pins.models.values()}, {"bekko-a8m": ("embedding", "MIT"), "bookclerk-a8m-1": ("embedding", "MIT"), "parakeet-tdt-v3": ("speech", "CC-BY-4.0")})
+        self.assertEqual({spec.model_id: (spec.kind, spec.license) for spec in pins.models.values()}, {"bookclerk-a8m-1": ("embedding", "MIT"), "parakeet-tdt-v3": ("speech", "CC-BY-4.0")})
         for spec in pins.models.values():
             for pin in spec.sources():
                 if pin.registry:
@@ -190,7 +190,7 @@ class PinsTest(unittest.TestCase):
                     self.assertEqual(pin.url, f"https://ghcr.io/v2/bookclerk/models/bookclerk-a8m-1-weights/blobs/sha256:{pin.pin.sha256}")
                 else:
                     self.assertTrue(pin.url.startswith(f"https://huggingface.co/{pin.repository}/resolve/{pin.revision}/"))
-        self.assertEqual(len(pins.models["bekko-a8m"].sources()), 2)
+        self.assertEqual(len(pins.models["bookclerk-a8m-1"].sources()), 2)
 
     def test_rewriting_the_committed_pins_with_their_own_digests_changes_nothing(self) -> None:
         text = mp.MODELS_FILE.read_text(encoding="utf-8")

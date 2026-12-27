@@ -6,6 +6,12 @@ was checked against the published models. The decision behind it is in
 [Models run in plugins](../adr/ai-models.md) and
 [The embedder in Rust](../adr/rust-embedder.md).
 
+The model shipped is `bookclerk-a8m-1`, trained by the project from
+bekko-a8m ([Bookclerk's own embedding model](../adr/own-embedding-model.md)).
+It has bekko-a8m's shape, tokenizer and token rows, so the layout, the
+runtime and the measurements of bekko-a8m on this page hold for it except
+where a number for it is given.
+
 > [!NOTE]
 > The `embedder` plugin ships with Bookclerk and is on by default, and
 > the packs are built and published, but the host does not download them
@@ -62,6 +68,11 @@ channel). That takes a quarter of the memory and about 60% of the time.
 - `full_precision` in `scripts/model-packs/models.json` names the products
   left in floats. bekko-a8m has one, the last product of layer 3: with it
   rounded, the similarity to the published model's vectors fell to 0.974.
+  bookclerk-a8m-1 has three (the last product of layers 0, 1 and 3): its
+  trained layers lose more to rounding, and with only one in floats the
+  least similarity to its 32-bit vectors was under the 0.99 the check
+  asks. They add 2.6 MB to the download and about a tenth to the time
+  (20 descriptions in 218 ms against 198 ms on one core).
 
 ## A model directory
 
@@ -198,7 +209,7 @@ SHA-256 of each file, and by where the file comes from:
 
 | Model id | Published model | License |
 | --- | --- | --- |
-| `bekko-a8m` | `hotchpotch/bekko-embedding-v1-a8m`, `onnx/model.onnx` | MIT |
+| `bookclerk-a8m-1` | Bookclerk's own model, trained from `hotchpotch/bekko-embedding-v1-a8m` ([ADR](../adr/own-embedding-model.md)): its graph is a blob of `ghcr.io/bookclerk/models/bookclerk-a8m-1-weights`, its tokenizer the published `tokenizer.json` | MIT |
 
 The same script builds the [speech packs](speech-model-packs.md#how-packs-are-built)
 of the `transcriber` plugin, from entries with `"kind": "speech"`.
@@ -305,7 +316,7 @@ ghcr.io/bookclerk/models/<model id>@sha256:<manifest digest>
   Sigstore with the workflow's identity:
 
   ```bash
-  gh attestation verify oci://ghcr.io/bookclerk/models/bekko-a8m@sha256:<digest> --owner bookclerk
+  gh attestation verify oci://ghcr.io/bookclerk/models/bookclerk-a8m-1@sha256:<digest> --owner bookclerk
   ```
 
 The digests a node will trust are the ones in `models.json`, in the
@@ -409,13 +420,15 @@ to an hour. The picker in Settings shows the state and the last error.
 
 ### Which model a library uses
 
-The plugin's `model` setting names the model (`bekko-a8m` by default).
-Bekko is the only model offered today. The setting is an instance setting
+The plugin's `model` setting names the model (`bookclerk-a8m-1` by default),
+the only model offered today. A library that chose `bekko-a8m`, which
+earlier builds offered, gets the default installed instead and embeds
+its books again. The setting is an instance setting
 like any other, so it is stored in the
 database and every node that runs the plugin follows it:
 
 ```bash
-bookclerk plugins config set embedder model bekko-a8m
+bookclerk plugins config set embedder model bookclerk-a8m-1
 ```
 
 **Settings → Plugins → Text embeddings** lists the models with their
@@ -450,7 +463,7 @@ container's limits (a quarter of a CPU), a first page of 25 store results,
 model load included, takes about 0.3 to 0.4 s, and a page with the model
 loaded about 0.2 s.
 
-The model takes 120 MB of the plugin's data directory, whose budget is
+The model takes 123 MB of the plugin's data directory, whose budget is
 512 MiB by default. While a library changes from one model to
 the other, both are on disk.
 

@@ -528,7 +528,8 @@ dimension) and a 32-bit scale that turns the bytes back into floats.
   characters, with the genre line again as the book's kind; authors and
   series stand in only when a work has neither genres nor a description.
   A work with no description takes its Wikipedia plot in that place. The
-  vectors are computed with a model nodes run (Bekko by default) from
+  vectors are computed with the model nodes run (`bookclerk-a8m-1`, see
+  [Bookclerk's own embedding model](own-embedding-model.md)) from
   these texts, so a catalog vector sits where a library's own vector of
   the same book would and a library can use it instead of computing one.
   The embedding job embeds each piece and the genre line, combines them

@@ -791,6 +791,50 @@ kinds against 0.12). A taste of eight books of one kind gains most: 0.79
 / 0.96 of its kind read as similar, against 0.28 / 0.29. The scale's own
 band alone reads too much of other kinds as similar on harrier-270m-q4.
 
+## With bookclerk-a8m-1
+
+The tables above were measured with bekko-a8m, the model the embedder
+ran until [Bookclerk's own model](../adr/own-embedding-model.md) replaced
+it. The committed fixtures still hold bekko-a8m's vectors: they test the
+grouping and ranking code, which does not depend on the model, and they
+hold no descriptions to embed again.
+
+To compare the models, the fixtures were rebuilt outside the repository
+for both, from the same books (a description was found for 405 of the 969
+rows), and the Open Library sets were embedded again. Every text went
+through the plugin's code from each model's 8-bit pack, and no setting
+was changed:
+
+| | bekko-a8m | bookclerk-a8m-1 |
+| --- | --- | --- |
+| Rebuilt fixture, 71 tastes: NDCG@10 | 0.972 | 0.987 |
+| Its own kinds / other kinds read as similar | 0.51 / 0.03 | 0.46 / 0.01 |
+| Open Library, 129 tastes: NDCG@10 | 0.992 | 0.999 |
+| Other kinds with any fit | 0.15 | 0.03 |
+| A new interest found, 7 kinds / close kinds | 0.90 / 0.98 | 0.95 / 0.95 |
+| Within one kind, 15 tastes: NDCG@10 | 0.904 | 0.854 |
+| One author's kind and not their others, 9 tastes | 0.947 | 0.902 |
+| 40 judged queries: NDCG@10 by meaning | 0.796 | 0.861 |
+| The same, blended with words as the Library does | 0.792 | 0.845 |
+| A described book in the first ten, 9 queries | 0.67 | 0.89 |
+| Queries in another language, 7: NDCG@10 | 0.761 | 0.807 |
+
+- The new model separates kinds more sharply: books of one kind stand as
+  close as before (median cosine 0.47 against 0.46), books of other kinds
+  further apart (0.15 against 0.29). Ranking across kinds and search gain
+  from that; ranking inside one narrow kind loses a little.
+- The fit floor, the grouping, the variety share and the standings search
+  uses behave as before. Grouping makes fewer, steadier groups (12.9
+  against 20.6 after 140 works).
+- "Similar authors and series" (`LEAST_ALIKE`, 0.2) is looser: 6.4% of
+  pairs of authors of different kinds pass, against 4.2%, and 82% of the
+  same kind, against 64%. About 0.27 would give the old share of unrelated
+  pairs; that value has not been tested and the setting is unchanged.
+- On the rebuilt fixture one guard rail misses for the new model (own
+  kinds read as similar, 0.46 where 0.53 is asked) and three for
+  bekko-a8m, so the rebuilt fixture is not a drop-in replacement for the
+  committed one.
+
 ## Cost
 
 On one core of a cloud machine, in a test build:
