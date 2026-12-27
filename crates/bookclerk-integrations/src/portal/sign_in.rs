@@ -49,7 +49,7 @@ use axum::extract::{OriginalUri, Path, Request, State};
 use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
-use bookclerk_config::cookie_secure_suffix;
+use bookclerk_config::{cookie_secure_suffix, hold_secret, HeldSecret};
 use bookclerk_plugin_abi::sign_in::{
     check_sign_in_response, check_sign_in_target, forwarded_request_headers, ServedSignIn,
     SIGN_IN_SECURITY_HEADERS,
@@ -91,24 +91,39 @@ const SIGN_IN_GRACE: Duration = Duration::from_secs(60);
 const PAGE_COOKIE: &str = "bookclerk_sign_in_page";
 
 /// The value of a sign-in's [`PAGE_COOKIE`]: 128 random bits, hexadecimal.
+/// It is scrubbed from logs and diagnostics until its last copy is dropped.
 #[derive(Clone)]
-pub(crate) struct PageProof(String);
+pub(crate) struct PageProof {
+    /// The cookie's value.
+    value: String,
+    /// Keeps the value scrubbed while any copy of the proof lives.
+    _scrubbed: Arc<HeldSecret>,
+}
 
 impl PageProof {
     /// A fresh proof.
     fn fresh() -> Self {
-        Self(fresh_token())
+        let value = fresh_token();
+        Self {
+            _scrubbed: Arc::new(hold_secret(&value)),
+            value,
+        }
     }
 
     /// Whether the browser that sent `headers` carries this proof.
     fn is_in(&self, headers: &HeaderMap) -> bool {
-        carries_page_cookie(&raw_fields(headers), PAGE_COOKIE, &self.0)
+        carries_page_cookie(&raw_fields(headers), PAGE_COOKIE, &self.value)
     }
 
     /// What the request with `method` and `headers` needs before a page of
     /// the sign-in is shown.
     fn visit(&self, method: &Method, headers: &HeaderMap) -> SignInVisit {
-        sign_in_visit(method.as_str(), &raw_fields(headers), PAGE_COOKIE, &self.0)
+        sign_in_visit(
+            method.as_str(),
+            &raw_fields(headers),
+            PAGE_COOKIE,
+            &self.value,
+        )
     }
 
     /// The `Set-Cookie` line that gives this proof to a browser.
@@ -123,7 +138,7 @@ impl PageProof {
         let max_age = (SIGN_IN_TTL + SIGN_IN_GRACE).as_secs();
         HeaderValue::from_str(&format!(
             "{PAGE_COOKIE}={}; Path={path}; HttpOnly; SameSite=Lax; Max-Age={max_age}{}",
-            self.0,
+            self.value,
             cookie_secure_suffix(origin)
         ))
         .ok()
@@ -445,7 +460,7 @@ impl SignInRoutes {
             &kept.target,
             &raw_fields(&parts.headers),
             PAGE_COOKIE,
-            &kept.proof.0,
+            &kept.proof.value,
         ) {
             return None;
         }
@@ -970,5 +985,29 @@ pub(crate) fn document_tail_parameters(doc: &mut utoipa::openapi::OpenApi) {
         if let Some(item) = doc.paths.paths.shift_remove(&path) {
             doc.paths.paths.insert(path.replace("{*", "{"), item);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bookclerk_config::redact_str;
+
+    use super::*;
+
+    /// The proof admits a browser to a live sign-in, so no log line may show
+    /// it for as long as the sign-in, or an answer kept for it, holds a copy.
+    #[test]
+    fn a_page_proof_is_scrubbed_while_any_copy_lives() {
+        let proof = PageProof::fresh();
+        let value = proof.value.clone();
+        let line = format!("cookie {PAGE_COOKIE}={value}; Path=/");
+        assert!(!redact_str(&line).contains(&value));
+
+        let kept = proof.clone();
+        drop(proof);
+        assert!(!redact_str(&line).contains(&value));
+
+        drop(kept);
+        assert!(!bookclerk_config::contains_registered_secret(&line));
     }
 }
