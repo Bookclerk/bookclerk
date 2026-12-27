@@ -559,6 +559,8 @@ paths = [
     "fuzz/oracles/destination_filter.rs",
     "fuzz/corpus/intake_settings/**",
     "fuzz/oracles/intake_settings.rs",
+    "fuzz/corpus/folder_rules/**",
+    "fuzz/oracles/folder_rules.rs",
     "fuzz/corpus/destination_id/**",
     "fuzz/oracles/destination_id.rs",
     "fuzz/corpus/output_copies/**",

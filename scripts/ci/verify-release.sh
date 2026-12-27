@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # Checks the files attached to a published release:
 #
-#   scripts/ci/verify-release.sh <tag> <commit>
+#   scripts/ci/verify-release.sh <tag> <commit> [<file for the image digests>]
 #
 # `SHA256SUMS` must carry an attestation that release-prepare.yml, in this
 # repository and on a GitHub-hosted runner, made it from that commit. Every
 # file it lists must be attached with that content, and nothing else may be.
+# With a third argument, the list of images that were tested for the release
+# (`bookclerk-<version>-images.json`) is copied there.
 # Needs gh with GH_TOKEN, and GITHUB_REPOSITORY.
 set -euo pipefail
 
 tag=${1:?usage: verify-release.sh <tag> <commit>}
 sha=${2:?usage: verify-release.sh <tag> <commit>}
+images=${3:-}
 repo=${GITHUB_REPOSITORY:?}
 
 cd "$(dirname "$0")/../.."
@@ -36,5 +39,9 @@ unlisted=$(comm -13 <(awk '{print $2}' SHA256SUMS | LC_ALL=C sort) \
 if [[ -n "$unlisted" ]]; then
   echo "::error::$tag has files its SHA256SUMS does not list: $unlisted" >&2
   exit 1
+fi
+if [[ -n "$images" ]]; then
+  cp "bookclerk-${tag#v}-images.json" "$images" \
+    || { echo "::error::$tag does not say which images were tested" >&2; exit 1; }
 fi
 echo "$tag ships what was tested on $sha"

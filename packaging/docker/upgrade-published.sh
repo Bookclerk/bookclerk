@@ -5,8 +5,10 @@
 #
 # That is the repository's `latest`. Before the first release it is `edge`,
 # whose database layout may still differ from the newer image's, so a refusal
-# to open it is accepted (see upgrade.sh). A repository with neither, such as
-# a new fork's, has nobody to upgrade.
+# to open it is accepted (see upgrade.sh). A repository with neither has
+# nobody to upgrade. The registry answers "denied" for a package that doesn't
+# exist as well as for one this caller may not read, so that answer fails,
+# unless UPGRADE_FORK=1 says that this is a fork, which may have none.
 set -euo pipefail
 
 repository=${1:?usage: upgrade-published.sh <repository> <newer image>}
@@ -20,7 +22,8 @@ for tag in latest edge; do
     if answer=$(docker manifest inspect "$repository:$tag" 2>&1 >/dev/null); then
       found=yes
       break
-    elif grep -qiE 'manifest unknown|not found|denied|unauthorized' <<<"$answer"; then
+    elif grep -qiE 'no such manifest|manifest unknown|not found' <<<"$answer" \
+      || { [ "${UPGRADE_FORK:-}" = 1 ] && grep -qiE 'denied|unauthorized' <<<"$answer"; }; then
       found=no
       break
     fi

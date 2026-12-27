@@ -106,4 +106,5 @@ jobs:
       - name: Start on the published image's library
         env:
           OWNER: ${{ github.repository_owner }}
+          UPGRADE_FORK: ${{ github.event.repository.fork && '1' || '' }}
         run: bash packaging/docker/upgrade-published.sh "ghcr.io/${OWNER,,}/bookclerk" bookclerkd:ci

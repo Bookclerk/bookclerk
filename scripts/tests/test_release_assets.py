@@ -39,6 +39,8 @@ NAMES = [
     "bookclerk-platform-1.2.3-macos-arm64.tar.gz",
     "bookclerk-platform-1.2.3-windows-x64.zip",
 ]
+DIGEST = "sha256:" + "b" * 64
+IMAGES = json.dumps({f"ghcr.io/o/{name}": DIGEST for name in ("bookclerk", "bookclerk-dev", "bookclerk-demo")})
 SBOM = json.dumps({"bomFormat": "CycloneDX", "components": [{"name": "serde"}]}).encode()
 
 
@@ -115,6 +117,24 @@ class AssembleTests(unittest.TestCase):
                 packages(self.source, sbom)
                 self.refused("SBOM.cdx.json")
 
+    def test_the_tested_images_are_listed(self) -> None:
+        packages(self.source)
+        lines = release_assets.assemble(self.source, self.target, VERSION, IMAGES)
+        self.assertTrue(any(line.endswith("  bookclerk-1.2.3-images.json") for line in lines))
+        self.assertEqual(json.loads((self.target / "bookclerk-1.2.3-images.json").read_text()), json.loads(IMAGES))
+
+    def test_an_incomplete_or_malformed_image_list_stops_it(self) -> None:
+        good = json.loads(IMAGES)
+        other_owner = {**good, "ghcr.io/p/bookclerk": DIGEST}
+        del other_owner["ghcr.io/o/bookclerk"]
+        for images in ({}, {"ghcr.io/o/bookclerk": DIGEST}, other_owner, {**good, "ghcr.io/o/more": DIGEST},
+                       {**good, "ghcr.io/o/bookclerk": "latest"}, {**good, "ghcr.io/o/bookclerk": DIGEST + "\n"},
+                       {**good, "docker.io/o/bookclerk": DIGEST}, []):
+            with self.subTest(images=images), self.assertRaises(release_assets.ReleaseAssetsError):
+                release_assets.image_list(json.dumps(images))
+        with self.assertRaises(release_assets.ReleaseAssetsError):
+            release_assets.image_list("")
+
     def test_only_a_plain_version_is_released(self) -> None:
         for version in ("1.2", "1.2.3-rc.1", "01.2.3", "v1.2.3", "1.2.3\n", ""):
             with self.subTest(version=version), self.assertRaises(release_assets.ReleaseAssetsError):
@@ -130,7 +150,7 @@ class VerifyReleaseTests(unittest.TestCase):
         self.work = Path(folder.name)
         packages(self.work / "packages")
         self.release = self.work / "release"
-        release_assets.assemble(self.work / "packages", self.release, VERSION)
+        release_assets.assemble(self.work / "packages", self.release, VERSION, IMAGES)
         # `gh` answers a download with the folder, and an attestation check
         # with success only for the signer and commit a release must have.
         stub = self.work / "bin" / "gh"
@@ -144,16 +164,27 @@ class VerifyReleaseTests(unittest.TestCase):
         )
         stub.chmod(0o755)
 
-    def verify(self, tag: str = "v1.2.3", built: str = "a" * 40) -> subprocess.CompletedProcess[str]:
+    def verify(self, tag: str = "v1.2.3", built: str = "a" * 40, *more: str) -> subprocess.CompletedProcess[str]:
         """Runs the script on the prepared folder, built from commit ``built``."""
         env = dict(os.environ, PATH=f"{self.work / 'bin'}:{os.environ['PATH']}", RELEASE=str(self.release),
                    BUILT=built, GITHUB_REPOSITORY="o/r")
-        return subprocess.run(["bash", str(ROOT / "scripts/ci/verify-release.sh"), tag, "a" * 40],
+        return subprocess.run(["bash", str(ROOT / "scripts/ci/verify-release.sh"), tag, "a" * 40, *more],
                               env=env, text=True, capture_output=True)
 
     def test_the_prepared_files_pass(self) -> None:
         result = self.verify()
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_tested_images_are_handed_on(self) -> None:
+        images = self.work / "images.json"
+        result = self.verify("v1.2.3", "a" * 40, str(images))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(images.read_text()), json.loads(IMAGES))
+        for path in self.release.iterdir():
+            path.unlink()
+        self.release.rmdir()
+        release_assets.assemble(self.work / "packages", self.release, VERSION)
+        self.assertIn("which images were tested", self.verify("v1.2.3", "a" * 40, str(images)).stderr)
 
     def test_anything_else_is_refused(self) -> None:
         self.assertIn("was not made by", self.verify(built="b" * 40).stderr)
@@ -212,6 +243,12 @@ class PrepareWorkflowTests(unittest.TestCase):
             self.assertIn(f"needs.{job}.result == 'success'", condition)
         self.assertIn("needs.images.result == 'skipped' && !inputs.draft", condition)
         self.assertEqual(self.jobs["draft"]["needs"], "assemble")
+
+    def test_the_tested_digests_reach_the_release(self) -> None:
+        gather = next(step for step in self.jobs["assemble"]["steps"] if "release_assets.py" in step.get("run", ""))
+        self.assertEqual(gather["env"]["IMAGES"], "${{ needs.plan.outputs.images }}")
+        self.assertIn('--images "$IMAGES"', gather["run"])
+        self.assertIn("steps.plan.outputs.images", self.jobs["plan"]["outputs"]["images"])
 
     def test_inputs_reach_scripts_only_through_the_environment(self) -> None:
         for name, job in self.jobs.items():

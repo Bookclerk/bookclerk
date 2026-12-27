@@ -650,6 +650,7 @@ class ImagePublishWorkflowTests(unittest.TestCase):
         self.assertEqual(steps[check]["if"], "github.event_name == 'release'")
         self.assertNotIn("${{", steps[check]["run"])
         self.assertNotIn("continue-on-error", steps[check])
+        self.assertEqual(steps[check]["env"]["IMAGES"], steps[plan]["env"]["RELEASE_IMAGES"])
 
     def test_unavailable_installer_metadata_preserves_the_image_plan(self) -> None:
         """A failed lookup selects every installer and the image build still has outputs."""
@@ -736,11 +737,11 @@ class ImagePublishWorkflowTests(unittest.TestCase):
             # Reads the tag it is piped, or `printf` could die of SIGPIPE.
             'elif [[ "$1" == */image_release_tags.py ]]; then cat >/dev/null; echo "[]"; else echo "[]"; fi; }\n'
         )
-        for verified, event in (("0", "schedule"), ("1", "schedule"), ("0", "release"), ("1", "release")):
-            with self.subTest(verified=verified, event=event), tempfile.TemporaryDirectory() as directory:
+        for verified in ("0", "1"):
+            with self.subTest(verified=verified), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory) / "outputs"
-                env = dict(os.environ, EVENT=event, OWNER="Bookclerk", SHA="a" * 40, REF="refs/heads/main",
-                           RELEASE_TAG="v1.2.3", PRERELEASE="false", GH_TOKEN="fixture", ACTOR="fixture",
+                env = dict(os.environ, EVENT="schedule", OWNER="Bookclerk", SHA="a" * 40, REF="refs/heads/main",
+                           GH_TOKEN="fixture", ACTOR="fixture",
                            GITHUB_REPOSITORY="Bookclerk/bookclerk", GITHUB_OUTPUT=str(output), VERIFIED=verified)
                 result = subprocess.run(["bash", "-c", stub + step["run"]], env=env, cwd=ROOT,
                                         text=True, capture_output=True)
@@ -751,8 +752,39 @@ class ImagePublishWorkflowTests(unittest.TestCase):
                     self.assertEqual(json.loads(values["retag"]), {})
                 else:
                     self.assertEqual(json.loads(values["build"]), [])
-                    retagged = json.loads(values["retag"])
-                    self.assertEqual(set(retagged.values()), {digest} if event == "release" else set())
+                    self.assertEqual(json.loads(values["retag"]), {})
+
+    def test_a_release_tags_only_the_images_that_were_tested(self) -> None:
+        """The digests come from the release's own list; nothing is looked up by tag or built."""
+        step = next(step for step in self.jobs["plan"]["steps"] if step.get("id") == "plan")
+        names = ("bookclerk", "bookclerk-dev", "bookclerk-demo")
+        tested = {name: "sha256:" + str(n) * 64 for n, name in enumerate(names)}
+        stub = (
+            'docker() { [[ "$1" == login ]] || exit 9; cat >/dev/null; }\n'
+            'gh() { [[ "$*" == *"--source-digest $SHA"* && "$*" == *images-publish.yml* && "$3" != *"$GONE"* ]]; }\n'
+        )
+        listed = {f"ghcr.io/bookclerk/{name}": digest for name, digest in tested.items()}
+        partial = {f"ghcr.io/bookclerk/{name}": tested[name] for name in names[:2]}
+        for case, images, gone in (("tested", listed, "nothing"), ("gone", listed, tested["bookclerk-dev"]),
+                                   ("unlisted", partial, "nothing"), ("no list", None, "nothing")):
+            with self.subTest(case), tempfile.TemporaryDirectory() as directory:
+                output, listing = Path(directory) / "outputs", Path(directory) / "images.json"
+                if images is not None:
+                    listing.write_text(json.dumps(images))
+                env = dict(os.environ, EVENT="release", OWNER="Bookclerk", SHA="a" * 40, REF="refs/tags/v1.2.3",
+                           RELEASE_TAG="v1.2.3", RELEASE_IMAGES=str(listing), GH_TOKEN="fixture", ACTOR="fixture",
+                           GITHUB_REPOSITORY="Bookclerk/bookclerk", GITHUB_OUTPUT=str(output), GONE=gone)
+                result = subprocess.run(["bash", "-c", stub + step["run"]], env=env, cwd=ROOT,
+                                        text=True, capture_output=True)
+                if case != "tested":
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(output.exists())
+                    continue
+                self.assertEqual(result.returncode, 0, result.stderr)
+                values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(json.loads(values["build"]), [])
+                self.assertEqual(json.loads(values["retag"]), tested)
+                self.assertEqual(values["tags"].split(), ["1.2.3", "1.2", "1", "latest"])
 
     def test_architectures(self) -> None:
         """Production and the Dev Container ship arm64 as well as amd64, each built natively."""

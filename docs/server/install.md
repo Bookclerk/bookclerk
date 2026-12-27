@@ -76,12 +76,24 @@ happens to the library depends on what the newer version did to it:
 
 - **The database layout did not change.** The earlier version opens the
   library as the newer one left it.
-- **It changed.** The earlier version refuses to open the library. Restore the
-  recovery point you made before the update, with the earlier version:
+- **It changed.** The earlier version refuses to open the library. It also
+  refuses to restore over it, because it can't tell what the newer version
+  added. Give it an empty place first:
 
-  ```sh
-  bookclerk db restore --from ./before-update.tar.gz
-  ```
+  1. Stop Bookclerk.
+  2. Move the changed database out of the
+     [files folder](#install-the-desktop-app): `library.db` and every file
+     whose name starts with `library.db-`. Leave the rest, above all
+     `master.key`. With PostgreSQL, create a new empty database instead and
+     [point Bookclerk at it](database.md).
+  3. Restore the recovery point you made before the update, with the earlier
+     version:
+
+     ```sh
+     bookclerk db restore --from ./before-update.tar.gz
+     ```
+
+  4. Start Bookclerk. Once your books are there, delete the files you moved.
 
 A restore replaces the database, so what happened since the update is gone from
 it. Your book files stay. An earlier version leaves out a plugin that only the
@@ -176,7 +188,7 @@ steps on a server you reach over SSH.
 | To | Run |
 | --- | --- |
 | See whether it runs | `systemctl status bookclerkd` |
-| Ask whether the library answers | `bookclerk daemon health` |
+| Ask whether it answers | `sudo bookclerk daemon health` |
 | Read its log | `sudo journalctl -u bookclerkd` |
 | Restart it | `sudo systemctl restart bookclerkd` |
 | Stop it, also after a restart of the computer | `sudo systemctl disable --now bookclerkd` |
@@ -190,7 +202,7 @@ steps on a server you reach over SSH.
    sudo apt install ./bookclerk-server_<version>_amd64.deb
    ```
 
-3. Check that it answers with `bookclerk daemon health`.
+3. Check that it answers with `sudo bookclerk daemon health`.
 
 ### Put an earlier server package back
 
@@ -200,14 +212,19 @@ steps on a server you reach over SSH.
    sudo apt install --allow-downgrades ./bookclerk-server_<version>_amd64.deb
    ```
 
-2. If the service does not come up, stop it, restore the recovery point, and
-   start it:
+2. If the service does not come up and its log says that the database is newer,
+   set the database aside, restore the recovery point, and start the service:
 
    ```sh
    sudo systemctl stop bookclerkd
+   sudo install -d -o bookclerk -g bookclerk -m 0700 /var/lib/bookclerk/newer-database
+   sudo sh -c 'mv /var/lib/bookclerk/library.db* /var/lib/bookclerk/newer-database/'
    sudo bookclerk db restore --from /var/lib/bookclerk/before-update.tar.gz
    sudo systemctl start bookclerkd
    ```
+
+   See [Going back to an earlier version](#going-back-to-an-earlier-version)
+   for PostgreSQL and for what a restore changes.
 
 ### Remove the server package
 
@@ -235,9 +252,14 @@ The second command prints the token that unlocks the new library at
 <http://localhost:8787>. Give the library's key a password as well: see
 [Run it](operations.md#run-it).
 
+> [!IMPORTANT]
+> Keep the whole `docker run` command you use, with every `-v` and `-e`. Each
+> update needs it again. A container without the password file, for example,
+> can't open the library.
+
 ### Health check
 
-The image checks itself: `docker ps` says `healthy` once the library answers,
+The image checks itself: `docker ps` says `healthy` once `bookclerkd` answers,
 and `unhealthy` when it stops answering. Docker only reports it; use it from
 Compose to start another service after Bookclerk:
 
@@ -262,8 +284,10 @@ readinessProbe:
 1. [Prepare](#before-you-update), and note the image you run now:
 
    ```sh
-   docker inspect --format '{{index .RepoDigests 0}}' ghcr.io/bookclerk/bookclerk:edge
+   docker inspect --format '{{.Image}}' bookclerk
    ```
+
+   This is the image of the running container, whatever its tag names by now.
 
 2. Pull the newer image and replace the container. The volumes stay:
 
@@ -272,19 +296,40 @@ readinessProbe:
    docker stop bookclerk && docker rm bookclerk
    ```
 
-3. Run the `docker run` command from [Install the container](#install-the-container) again, with the same
-   volumes.
+3. Run your own `docker run` command again, with the same volumes, password file
+   and settings.
 
 ### Put an earlier image back
 
-Replace the container the same way, with the digest you noted in place of the
-tag. If the earlier image stops at once, restore the recovery point with it
-first:
+Replace the container the same way, with the image you noted
+(`sha256:…`) in place of `ghcr.io/bookclerk/bookclerk:edge`.
 
-```sh
-docker run --rm -v bookclerk-config:/config --entrypoint bookclerk \
-  <earlier image> db restore --from /config/before-update.tar.gz
-```
+If it stops at once and `docker logs bookclerk` says that the database is newer,
+set the database aside and restore the recovery point:
+
+1. Remove the stopped container, and move the database:
+
+   ```sh
+   docker rm --force bookclerk
+   docker run --rm -v bookclerk-config:/config --entrypoint sh <earlier image> \
+     -c 'mkdir -p /config/newer-database && mv /config/library.db* /config/newer-database/'
+   ```
+
+2. Restore with the earlier image. Add the password file and its variable if
+   your own command has them (leave both lines out if it does not):
+
+   ```sh
+   docker run --rm -v bookclerk-config:/config \
+     -v ~/.config/bookclerk-secrets/auth-password:/run/secrets/bookclerk-auth-password:ro \
+     -e BOOKCLERK_AUTH_PASSWORD_FILE=/run/secrets/bookclerk-auth-password \
+     --entrypoint bookclerk \
+     <earlier image> db restore --from /config/before-update.tar.gz
+   ```
+
+3. Run your own `docker run` command with the earlier image.
+
+See [Going back to an earlier version](#going-back-to-an-earlier-version) for
+PostgreSQL and for what a restore changes.
 
 ### Remove the container
 

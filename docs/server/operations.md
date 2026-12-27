@@ -820,8 +820,9 @@ The second command prints the sealed operator token.
 ### Health check
 
 The image's health check runs `bookclerk daemon health`, which asks the daemon
-at its own listen address whether the library answers. It sends no token and
-opens no database.
+at its own listen address whether it still answers. It sends no token and opens
+no database, so it says that the process serves requests, not that the database
+behind it works.
 
 - Docker runs it every 5 seconds while the container starts, for up to three
   minutes, then every 30 seconds. Three failures in a row make the container
@@ -849,8 +850,9 @@ holds a trusted, byte-identical copy, and records each install in
   `media_download`, `metadata_files`) owned by another install, in
   `/config/plugins` or in a `BOOKCLERK_PLUGIN_DIRS` folder, is left alone,
   with a warning.
-- A plugin whose `plugin.toml` this build can't read, such as one that only a
-  newer build ships, is left out with a warning. The rest start.
+- A plugin whose `plugin.toml` this build can't make sense of, such as one that
+  only a newer build ships, is left out with a warning. The rest start. A
+  `plugin.toml` that can't be read from the disk at all still stops the start.
 
 The same applies to an unpacked platform archive run from its own folder.
 

@@ -281,7 +281,7 @@ an older commit. The amd64 runners keep their own 4 GiB of swap.
 - **`<version>`, `<major>.<minor>`, `<major>`, `latest`**: added when a
   `v<major>.<minor>.<patch>` release is published and its files
   [check out](#preparing-a-release), by retagging that
-  commit's images (built then if missing). Leading zeros and suffixes are
+  commit's images, by the digests that were tested. Leading zeros and suffixes are
   refused by `scripts/image_release_tags.py`.
 
 ### When it runs
@@ -434,7 +434,8 @@ on its runner and checks what it gives a person:
   `PATH` as it was. No window opens, since the runners have no screen.
 - `packaging/platform/smoke.py` unpacks the platform archive on each system,
   starts `bookclerkd` from it and [uses a new library](#using-a-new-library),
-  twice. The desktop app holds the same programs.
+  twice, then updates one and goes back. The desktop app holds the same
+  programs.
 - `packaging/server/smoke.sh` installs the server package and checks the
   service, as described [below](#server-package).
 - Each script also looks for the
@@ -492,7 +493,10 @@ To get one for a 64-bit Arm server, run `cargo package-server` on it.
 ### Using a new library
 
 `packaging/smoke/library.py` does what a library's first owner does, through
-the web API, and every package's check runs it:
+the web API. The checks of the image, the platform archives and the server
+package run it. Those of the desktop installers only start the installed
+command (`version`, `library accounts`), since they install the same programs as
+the archive:
 
 1. **`first`**, on a new install: the web app is served, a wrong operator token
    is refused, the right one signs in, an Owner is created and signs in, and an
@@ -513,6 +517,16 @@ layout, which no build reshapes
 ([schema versioning](../adr/schema-versioning.md)). Then the script expects the
 newer image to refuse, and the older one to still open the library. From the
 first release on, a refusal fails the check.
+
+`packaging/platform/smoke.py <archive> [<older archive>]` does the same with
+the platform archive on each system, from the latest release's archive. Before
+the first release a second copy of the new archive stands in for it.
+
+Both then **go back**: the older version starts on the updated library and must
+find the book. It may refuse only when the newer version changed the released
+layout, which the check reports as a notice, since a
+[recovery point](../server/install.md#going-back-to-an-earlier-version) is the
+way back then.
 
 ### No build cache
 
@@ -587,7 +601,8 @@ The run:
   `Cargo.toml`'s, and a version already tagged;
 - pulls the commit's `bookclerk` image by digest on amd64 and arm64, after
   checking its provenance, uses a new library with it and updates one from the
-  published image;
+  published image. A rehearsal on a commit without published images warns and
+  skips this; a draft is refused;
 - builds and checks the [packages](#desktop-packages) on all three systems;
 - runs the tests a release waits for by name
   (`scripts/ci/release-blockers.sh`): a refused settings change keeps what
@@ -605,12 +620,16 @@ and creates the draft. Only that job can write to a release.
 | `bookclerk-server_<version>_amd64.deb` | The server package |
 | `bookclerk-platform-<version>-<target>` | The platform archive for each system |
 | `bookclerk-<version>-<target>.cdx.json` | The bill of materials of the packages for that system |
+| `bookclerk-<version>-images.json` | The digest of each container image that was tested. A rehearsal without images leaves it out |
 | `SHA256SUMS` | The digest of every other file |
 
 Publishing starts the image workflow. Before the images get the version's tags,
 `scripts/ci/verify-release.sh` downloads the release's files and checks that
 `release-prepare.yml` made them from that commit and that none was changed,
-added or left out. A release put together any other way gets no image tags.
+added or left out. A release put together any other way gets no image tags. The
+tags then go on the images `bookclerk-<version>-images.json` names, after
+another check of their provenance. If one is gone, the workflow fails: it never
+builds another in its place.
 
 ### Signing
 
@@ -637,7 +656,9 @@ for certificates later:
 
 `packaging/sign/verify.sh` (macOS) and `packaging/sign/verify.ps1` (Windows)
 check every program of the archive and of the installed app, and fail when one
-is unsigned, changed or signed by someone else. Still to come with the
+is unsigned or changed. The Windows check always compares the signer with the
+certificate it is given. The macOS one does so only with
+`APPLE_SIGNING_IDENTITY` set, since an ad hoc signature names nobody. Still to come with the
 certificates: their secrets in the release workflow, and notarizing the
 platform archive for macOS (the Tauri CLI notarizes the app).
 

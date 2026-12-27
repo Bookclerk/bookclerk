@@ -7,7 +7,10 @@
 # The older image starts on a fresh volume; its Owner signs in, adds an
 # audiobook and finds it stored (packaging/smoke/library.py). The newer image
 # then starts on the same volume: the same Owner signs in with the same
-# password and finds the same book, byte for byte.
+# password and finds the same book, byte for byte. Then the older image starts
+# on it again and must find it too, as someone who undoes an update expects.
+# Only a newer released layout may keep it out: then a recovery point is the
+# way back (docs/server/install.md#going-back-to-an-earlier-version).
 #
 # Until a schema is released, a build refuses a library whose layout differs
 # from its own (docs/server/backups.md#updating-bookclerk). With
@@ -82,7 +85,15 @@ stop
 
 if start "$newer"; then
   again "upgrade"
-  echo "the newer image keeps the older one's library"
+  stop
+  if start "$older"; then
+    again "return to the older image after the update"
+    echo "the newer image keeps the older one's library, and the older one opens it again"
+  elif grep -q 'newer than this binary' <<<"$(docker logs "$name" 2>&1)"; then
+    echo "::notice::The newer image changed the database layout, so going back to the older one takes the recovery point made before the update."
+  else
+    fail "the older image no longer starts after the update"
+  fi
   exit 0
 fi
 if [ "${UPGRADE_UNRELEASED:-}" != 1 ] \

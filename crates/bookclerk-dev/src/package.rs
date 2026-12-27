@@ -462,6 +462,22 @@ fn desktop_configs() -> &'static [&'static str] {
 ///
 /// The command, not yet run.
 pub fn tauri_build_command(root: &Path) -> std::process::Command {
+    let signing = if cfg!(target_os = "windows") {
+        windows_bundle_config()
+    } else {
+        None
+    };
+    tauri_build_command_with(root, signing)
+}
+
+/// The [`tauri_build_command`] with the signing configuration given.
+///
+/// # Arguments
+///
+/// * `root` - Cargo workspace root directory.
+/// * `signing` - Tauri configuration, as JSON, that signs the app and its
+///   installer; `None` leaves them unsigned.
+fn tauri_build_command_with(root: &Path, signing: Option<String>) -> std::process::Command {
     let mut cmd =
         std::process::Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cmd.current_dir(root.join("crates").join("bookclerk-desktop"))
@@ -469,10 +485,8 @@ pub fn tauri_build_command(root: &Path) -> std::process::Command {
     for config in desktop_configs() {
         cmd.args(["--config", config]);
     }
-    if cfg!(target_os = "windows") {
-        if let Some(signing) = windows_bundle_config() {
-            cmd.args(["--config", &signing]);
-        }
+    if let Some(signing) = signing {
+        cmd.args(["--config", &signing]);
     }
     cmd.args(["--bundles", desktop_bundles()]);
     cmd
@@ -897,23 +911,27 @@ mod tests {
     #[test]
     fn tauri_bundles_the_desktop_crate_with_the_packaging_config() {
         let root = Path::new("/workspace");
-        let cmd = tauri_build_command(root);
-        assert_eq!(
-            cmd.get_current_dir(),
-            Some(root.join("crates").join("bookclerk-desktop").as_path())
-        );
-        let args: Vec<String> = cmd
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        let mut want: Vec<String> = ["tauri", "build", "--features", "window"]
-            .map(String::from)
-            .to_vec();
-        for config in desktop_configs() {
-            want.extend(["--config".to_owned(), (*config).to_owned()]);
+        for signing in [None, Some("{\"bundle\":{}}".to_owned())] {
+            let cmd = tauri_build_command_with(root, signing.clone());
+            assert_eq!(
+                cmd.get_current_dir(),
+                Some(root.join("crates").join("bookclerk-desktop").as_path())
+            );
+            let args: Vec<String> = cmd
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let mut want: Vec<String> = ["tauri", "build", "--features", "window"]
+                .map(String::from)
+                .to_vec();
+            for config in desktop_configs() {
+                want.extend(["--config".to_owned(), (*config).to_owned()]);
+            }
+            // After the packaging configs, so that it wins.
+            want.extend(signing.into_iter().flat_map(|s| ["--config".to_owned(), s]));
+            want.extend(["--bundles".to_owned(), desktop_bundles().to_owned()]);
+            assert_eq!(args, want);
         }
-        want.extend(["--bundles".to_owned(), desktop_bundles().to_owned()]);
-        assert_eq!(args, want);
         assert_eq!(desktop_configs()[0], "tauri.packaging.json");
     }
 }

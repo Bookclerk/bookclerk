@@ -53,6 +53,7 @@ jobs:
       attestations: read
     outputs:
       image: ${{ steps.plan.outputs.image }}
+      images: ${{ steps.plan.outputs.images }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,13 +91,16 @@ jobs:
             exit 1
           fi
           # The release retags the commit's images, so they must exist and be
-          # ours before anyone can publish it.
+          # ours before anyone can publish it. It carries their digests:
+          # publishing tags what was tested here, wherever the tags point then.
           source scripts/ci/published-image.sh
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin >/dev/null
           registry="ghcr.io/${OWNER,,}"
           missing=()
+          images='{}'
           for name in bookclerk bookclerk-dev bookclerk-demo; do
             if digest=$(published_digest "$registry/$name" "sha-${SHA:0:12}" "$SHA"); then
+              images=$(jq -c --arg i "$registry/$name" --arg d "$digest" '.[$i] = $d' <<<"$images")
               [[ "$name" != bookclerk ]] || echo "image=$registry/$name@$digest" >> "$GITHUB_OUTPUT"
             else
               missing+=("$name")
@@ -109,6 +113,8 @@ jobs:
               exit 1
             fi
             echo "::warning::$message"
+          else
+            echo "images=$images" >> "$GITHUB_OUTPUT"
           fi
 
   # The images the release will tag, not another build of them.
@@ -237,11 +243,13 @@ jobs:
       - name: Gather the release's files
         env:
           VERSION: ${{ inputs.version }}
+          IMAGES: ${{ needs.plan.outputs.images }}
           FROM: ${{ runner.temp }}/packages
           TO: ${{ runner.temp }}/release
         run: |
           set -euo pipefail
-          python3 scripts/release_assets.py --version "$VERSION" --from "$FROM" --to "$TO"
+          python3 scripts/release_assets.py --version "$VERSION" --from "$FROM" --to "$TO" \
+            ${IMAGES:+--images "$IMAGES"}
           { echo '```'; cat "$TO/SHA256SUMS"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

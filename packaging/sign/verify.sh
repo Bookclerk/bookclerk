@@ -18,9 +18,24 @@ fail() {
   exit 1
 }
 
+# Read before the loop: a failed search or an unreadable file must not pass
+# as "nothing to check".
+files=$(mktemp)
+trap 'rm -f "$files"' EXIT
+find "$target" -type f -print0 > "$files" || fail "could not list $target"
+
+# Whether a program's entitlements, as an XML property list on standard input,
+# let it compile code (exactly true), or 1.
+may_compile() {
+  python3 -c 'import plistlib, sys
+sys.exit(plistlib.loads(sys.stdin.buffer.read()).get("com.apple.security.cs.allow-jit") is not True)' 2>/dev/null
+}
+
 count=0
 while IFS= read -r -d '' file; do
-  case "$(file -b "$file")" in Mach-O*) ;; *) continue ;; esac
+  [[ -r "$file" ]] || fail "$file can't be read"
+  kind=$(file -E -b "$file") || fail "$file: its type can't be told"
+  [[ "$kind" == Mach-O* ]] || continue
   count=$((count + 1))
   codesign --verify --strict "$file" || fail "$file: the signature is broken or missing"
   details=$(codesign --display --verbose=4 "$file" 2>&1)
@@ -31,11 +46,11 @@ while IFS= read -r -d '' file; do
   fi
   entitlements=$(codesign --display --entitlements - --xml "$file" 2>/dev/null)
   if [[ "$(basename "$file")" == workerd ]]; then
-    [[ "$entitlements" == *com.apple.security.cs.allow-jit* ]] || fail "$file may not compile code"
+    may_compile <<<"$entitlements" || fail "$file may not compile code"
   elif [[ "$entitlements" == *com.apple.security.cs.* ]]; then
     fail "$file weakens the hardened runtime: $entitlements"
   fi
-done < <(find "$target" -type f -print0)
+done < "$files"
 [[ "$count" -gt 0 ]] || fail "no program in $target"
 
 if [[ "$target" == *.app ]]; then

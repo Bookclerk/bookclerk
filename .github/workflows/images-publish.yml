@@ -25,7 +25,7 @@
 #
 # When it runs: nightly when main has moved since the last publish (an image
 # already published from the commit is not rebuilt), when a release is
-# published (retagging the commit's published images when present), when the
+# published (tagging the images that were tested for it), when the
 # Dev Container's inputs change on main, and by hand (from main; a run on any
 # other branch is a dry run). A pull request that
 # touches this workflow builds and checks every image in the dry-run job,
@@ -166,7 +166,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
           SHA: ${{ github.sha }}
-        run: bash scripts/ci/verify-release.sh "$TAG" "$SHA"
+          IMAGES: ${{ runner.temp }}/release-images.json
+        run: bash scripts/ci/verify-release.sh "$TAG" "$SHA" "$IMAGES"
 
       - name: Decide images and tags
         id: plan
@@ -176,6 +177,8 @@ jobs:
           SHA: ${{ github.sha }}
           REF: ${{ github.ref }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
+          # The images release-prepare.yml tested, from the step above.
+          RELEASE_IMAGES: ${{ runner.temp }}/release-images.json
           GH_TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
         run: |
@@ -194,7 +197,7 @@ jobs:
                 echo "::error::release tag must be v<major>.<minor>.<patch>"
                 exit 1
               fi
-              tags="$sha_tag $version_tags"
+              tags="$version_tags"
               ;;
             *) images="bookclerk bookclerk-dev bookclerk-demo"; tags="$sha_tag edge" ;;
           esac
@@ -213,15 +216,20 @@ jobs:
             printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin >/dev/null
           fi
           for image in $images; do
-            if [[ "$push" == true ]] && digest=$(published_digest "$registry/$image" "$sha_tag" "$SHA"); then
-              # Already published from this commit: a release only adds its
-              # version tags; anything else has nothing to do.
-              if [[ "$EVENT" == release ]]; then
-                echo "$image: $digest is published, adding the release tags"
-                retag=$(jq -c --arg i "$image" --arg d "$digest" '.[$i] = $d' <<<"$retag")
-              else
-                echo "$image: $digest is published, skipped"
+            if [[ "$EVENT" == release ]]; then
+              # Only the image that was tested gets a release's tags. One that
+              # is gone or not ours stops the release: another build of the
+              # commit would be one nobody tried.
+              tested=$(jq -er --arg i "$registry/$image" '.[$i]' "$RELEASE_IMAGES")
+              if ! digest=$(verified_digest "$registry/$image" "$tested" "$SHA"); then
+                echo "::error::$image: the tested image $tested is missing or not from this workflow"
+                exit 1
               fi
+              echo "$image: adding the release tags to $digest"
+              retag=$(jq -c --arg i "$image" --arg d "$digest" '.[$i] = $d' <<<"$retag")
+            elif [[ "$push" == true ]] && digest=$(published_digest "$registry/$image" "$sha_tag" "$SHA"); then
+              # Already published from this commit: nothing to do.
+              echo "$image: $digest is published, skipped"
             else
               build+=("$image")
             fi

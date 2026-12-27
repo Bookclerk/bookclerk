@@ -28,6 +28,7 @@ mod diagnostics;
 mod error;
 mod events;
 mod extras;
+mod folder_rules;
 mod install_id;
 mod intake;
 pub mod invocation;
@@ -90,6 +91,7 @@ pub use extras::{
     windows_replacement_characters, FileTimestampMode, LameConfig, PathSanitizationMode,
     ReplacementRule, RECONCILE_WILDCARD,
 };
+pub use folder_rules::{FolderRefusal, FolderRules};
 pub use install_id::{
     checkin_due, record_checkin, send_checkin, CheckIn, InstallId, CHECKIN_INTERVAL_MS,
 };

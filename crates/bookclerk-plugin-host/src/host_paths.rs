@@ -29,6 +29,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use bookclerk_config::{FolderRefusal, FolderRules};
 use bookclerk_plugin_manifest::{
     protected_in, HostPath, HostPathRoot, PROTECTED_HOME_PATHS, PROTECTED_UNIX_PATHS,
     PROTECTED_WINDOWS_PATHS, UNPROTECTED_UNIX_HOLES,
@@ -127,21 +128,12 @@ pub enum PathRefusal {
 /// The folders no plugin may reach on this host, resolved once.
 #[derive(Debug, Clone)]
 pub struct ProtectedPaths {
-    /// Protected system folders, in comparison form (see [`comparable`]).
-    system: Vec<PathBuf>,
-    /// Folders inside a protected system folder that stay reachable.
-    holes: Vec<PathBuf>,
-    /// Folders protected wherever they are, holes or not: other programs'
-    /// keys and Bookclerk's own state.
-    always: Vec<PathBuf>,
+    /// The protected folders and their exceptions, in comparison form (see
+    /// [`comparable`]).
+    rules: FolderRules,
     /// Bookclerk's scratch, out of reach of a host file read only (see
     /// [`scratch_folders`]).
     scratch: Vec<PathBuf>,
-    /// The files directory, in comparison form. A folder handed over whole
-    /// may be inside it even where it is under a system folder. Empty when
-    /// the files directory is or holds a system folder itself, which is then
-    /// no folder of Bookclerk's own.
-    own: Vec<PathBuf>,
 }
 
 impl ProtectedPaths {
@@ -209,21 +201,13 @@ impl ProtectedPaths {
         // The user's own temporary folder stays reachable: on macOS it is
         // under `/private/var/folders`.
         holes.push(std::env::temp_dir());
-        let system = resolved_list(&system);
-        let own = resolved_list(std::slice::from_ref(&files_dir));
-        let own = if own
-            .iter()
-            .any(|dir| system.iter().any(|folder| folder.starts_with(dir)))
-        {
-            Vec::new()
-        } else {
-            own
-        };
         Self {
-            system,
-            own,
-            holes: resolved_list(&holes),
-            always: resolved_list(&always),
+            rules: FolderRules::new(
+                resolved_list(&system),
+                resolved_list(&holes),
+                resolved_list(&always),
+                resolved_list(std::slice::from_ref(&files_dir)),
+            ),
             scratch: resolved_list(&[files_dir.join("cache")]),
         }
     }
@@ -250,7 +234,7 @@ impl ProtectedPaths {
     /// * `files` - The files, resolved through symlinks where they exist.
     #[must_use]
     pub fn with_state_files(mut self, files: &[PathBuf]) -> Self {
-        self.always.extend(resolved_list(&absolute_list(files)));
+        self.rules.protect(resolved_list(&absolute_list(files)));
         self
     }
 
@@ -316,13 +300,8 @@ impl ProtectedPaths {
             return Err(PathRefusal::Relative(path.to_path_buf()));
         }
         let real = resolve_existing(path);
-        match self.protected_holding(&comparable(&real)) {
-            Some(protected) => Err(PathRefusal::Inside {
-                protected: protected.clone(),
-                path: real,
-            }),
-            None => Ok(real),
-        }
+        let refusal = self.rules.refuse_read(&comparable(&real));
+        verdict(real, refusal)
     }
 
     /// Checks a folder the host is about to hand a plugin whole, such as an
@@ -346,52 +325,23 @@ impl ProtectedPaths {
             return Err(PathRefusal::Relative(path.to_path_buf()));
         }
         let real = resolve_existing(path);
-        let key = comparable(&real);
-        let own = self.own.iter().any(|dir| key.starts_with(dir));
-        let inside = if own {
-            self.always.iter().find(|p| key.starts_with(p))
-        } else {
-            self.protected_holding(&key)
-        };
-        if let Some(protected) = inside {
-            return Err(PathRefusal::Inside {
-                protected: protected.clone(),
-                path: real,
-            });
-        }
-        let held = self
-            .always
-            .iter()
-            .find(|p| p.starts_with(&key))
-            .or_else(|| {
-                self.system
-                    .iter()
-                    .find(|p| p.starts_with(&key) && !self.in_hole(p))
-            });
-        if let Some(protected) = held {
-            return Err(PathRefusal::Holds {
-                path: real,
-                protected: protected.clone(),
-            });
-        }
-        Ok(real)
+        let refusal = self.rules.refuse_tree(&comparable(&real));
+        verdict(real, refusal)
     }
+}
 
-    /// The protected folder `key` is inside: one of the always-protected
-    /// folders, or a system folder unless a hole lets it through.
-    fn protected_holding(&self, key: &Path) -> Option<&PathBuf> {
-        if let Some(found) = self.always.iter().find(|p| key.starts_with(p)) {
-            return Some(found);
-        }
-        if self.in_hole(key) {
-            return None;
-        }
-        self.system.iter().find(|p| key.starts_with(p))
-    }
-
-    /// Whether `key` is inside one of the holes.
-    fn in_hole(&self, key: &Path) -> bool {
-        self.holes.iter().any(|hole| key.starts_with(hole))
+/// The resolved path, or why the rules refuse it.
+fn verdict(path: PathBuf, refusal: Option<FolderRefusal<'_>>) -> Result<PathBuf, PathRefusal> {
+    match refusal {
+        None => Ok(path),
+        Some(FolderRefusal::Inside(protected)) => Err(PathRefusal::Inside {
+            path,
+            protected: protected.to_path_buf(),
+        }),
+        Some(FolderRefusal::Holds(protected)) => Err(PathRefusal::Holds {
+            path,
+            protected: protected.to_path_buf(),
+        }),
     }
 }
 
@@ -567,9 +517,11 @@ mod tests {
             let path = HostPath::parse(path).expect("path");
             // Where this host has those folders, not under the test's home.
             let real = resolve_host_path(&path, None).expect("user folder");
-            // Not `check_read`: root's home is a system folder of its own.
-            let key = comparable(&real);
-            let found = p.always.iter().any(|entry| key.starts_with(entry));
+            // Root's home is a system folder of its own, which doesn't count.
+            let found = matches!(
+                p.rules.refuse_read(&comparable(&real)),
+                Some(FolderRefusal::Inside(folder)) if folder != Path::new("/root")
+            );
             assert_eq!(found, held, "{}", real.display());
         }
     }
@@ -662,6 +614,21 @@ mod tests {
         for (files, tree) in [("/var", "/var/lib/docker"), ("/", "/etc/ssh")] {
             let p = ProtectedPaths::for_host(Path::new(files), None);
             assert!(p.check_tree(Path::new(tree)).is_err(), "{files}: {tree}");
+        }
+    }
+
+    /// A link in the files directory is judged by where it leads.
+    #[test]
+    fn a_link_out_of_the_files_directory_is_not_bookclerks_own() {
+        let files = tempfile::tempdir().expect("files");
+        let link = files.path().join("Audiobooks");
+        std::os::unix::fs::symlink("/etc", &link).expect("link");
+        let state = files.path().join("books");
+        std::fs::create_dir(files.path().join("plugins")).expect("plugins");
+        std::os::unix::fs::symlink(files.path().join("plugins"), &state).expect("link");
+        let p = ProtectedPaths::for_host(files.path(), None);
+        for tree in [link.join("ssh"), link, state] {
+            assert!(p.check_tree(&tree).is_err(), "{}", tree.display());
         }
     }
 

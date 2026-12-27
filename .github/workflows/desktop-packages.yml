@@ -241,10 +241,28 @@ jobs:
           Expand-Archive -Path $archive -DestinationPath "$env:RUNNER_TEMP/platform"
           & packaging/sign/verify.ps1 -Path "$env:RUNNER_TEMP/platform" -Thumbprint $env:BOOKCLERK_WINDOWS_SIGN_THUMBPRINT
 
-      # Sign in, add an audiobook, find it stored, restart, find it again.
-      - name: Use a new library from the platform archive
+      # Sign in, add an audiobook, find it stored, restart, find it again; then
+      # update a library of the latest release's archive, and go back to it.
+      # Before the first release the archive just built stands in for that one.
+      - name: Use, update and go back with the platform archive
         shell: bash
-        run: python packaging/platform/smoke.py target/release/bundle/platform/bookclerk-platform-*
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archive=$(echo target/release/bundle/platform/bookclerk-platform-*)
+          older=$archive
+          tag=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
+            --limit 1 --json tagName --jq '.[0].tagName // empty')
+          if [[ -n "$tag" ]]; then
+            # The same system's: all of the name after the version.
+            [[ "$archive" =~ -((linux|macos|windows)-.+)$ ]]
+            mkdir "$RUNNER_TEMP/older"
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/older" \
+              --pattern "bookclerk-platform-*-${BASH_REMATCH[1]}"
+            older=$(echo "$RUNNER_TEMP"/older/*)
+          fi
+          python packaging/platform/smoke.py "$archive" "$older"
 
       # The server's package replaces the desktop app's, so it comes last.
       - name: Install each package and run it (Linux)
