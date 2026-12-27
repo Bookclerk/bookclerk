@@ -12,8 +12,8 @@ needs their models from the hub at the pinned revisions. Exit code: 0 passes the
 3 stopped before scoring. Prints scores and names only, never text."""
 import argparse, hashlib, json, os, shutil, subprocess, sys, time, urllib.request, base64, urllib.error
 ALL = ["fetch", "env", "train", "tune", "pack", "score"]; A = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-A.add_argument("snapshot"); A.add_argument("--work", required=True); A.add_argument("--stages", default=",".join(ALL)); A.add_argument("--regenerate", default=""); A.add_argument("--ckpt", action="store_true"); A.add_argument("--seed", type=int); a = A.parse_args()
-ST = a.stages.split(","); RE = [x for x in a.regenerate.split(",") if x]; assert set(ST) <= set(ALL) and set(RE) <= {"phrases", "teachers"}; W = os.path.abspath(os.path.expanduser(a.work)); D = W + "/embed"; os.umask(0o077); [os.makedirs(f"{D}/{x}", exist_ok=True) for x in ("data", "vec", "models", "onnx", "logs")]; os.makedirs(W + "/logs", exist_ok=True)
+A.add_argument("snapshot"); A.add_argument("--work", required=True); A.add_argument("--stages", default=",".join(ALL)); A.add_argument("--regenerate", default=""); A.add_argument("--stop-after", choices=ALL, help="fetch or prepare for all chosen stages, then stop here"); A.add_argument("--ckpt", action="store_true"); A.add_argument("--seed", type=int); a = A.parse_args()
+ST = a.stages.split(","); RE = [x for x in a.regenerate.split(",") if x]; assert ST != ["fetch"], "fetch takes what the other chosen stages need: name them, and use --stop-after fetch"; assert set(ST) <= set(ALL) and set(RE) <= {"phrases", "teachers"}; W = os.path.abspath(os.path.expanduser(a.work)); D = W + "/embed"; os.umask(0o077); [os.makedirs(f"{D}/{x}", exist_ok=True) for x in ("data", "vec", "models", "onnx", "logs")]; os.makedirs(W + "/logs", exist_ok=True)
 T = json.load(open(W + "/times.json")) if os.path.exists(W + "/times.json") else {}
 def fail(m): print("FAILED", m, flush=True); sys.exit(2)
 def sha(p):
@@ -22,6 +22,7 @@ def sha(p):
         while b := f.read(1 << 24): h.update(b)
     return h.hexdigest()
 def note(k, t0): T[k] = {"seconds": round(time.time() - t0), "host_gpu": subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True).stdout.strip()}; json.dump(T, open(W + "/times.json", "w"), indent=1); print("stage", k, T[k], flush=True)
+    if k == a.stop_after: print("STOPPED after", k, flush=True); sys.exit(3)
 if "fetch" in ST:
     t0 = time.time(); K = json.load(sys.stdin); H = {"User-Agent": "bookclerk-training/0.1"}
     def get(url, head, data=None): return urllib.request.urlopen(urllib.request.Request(url, headers={**H, **head}, data=data), timeout=600)
