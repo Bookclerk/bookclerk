@@ -41,12 +41,13 @@ async fn the_walk_probes_files_stored_without_a_probe() {
     )
     .expect("write");
     std::fs::write(storage.path().join("Old Copy/part 2.mp3"), b"not audio").expect("write");
+    let copy = bookclerk_config::OutputCopy::parse("m4b:original").expect("copy");
     for (key, role) in [
         ("Old Copy/Old Copy.m4b", FileRole::Audio),
         ("Old Copy/part 2.mp3", FileRole::Part),
     ] {
         assert!(library
-            .record_edition_file("local", key, &owner, role)
+            .record_edition_copy_file("local", key, &owner, role, Some(&copy))
             .await
             .expect("record"));
     }
@@ -127,6 +128,17 @@ async fn the_walk_probes_files_stored_without_a_probe() {
         .set_backfilled_file_probe(&left[0], &probe, &[])
         .await
         .expect("write"));
+
+    // A file of no copy may be an upload, so the edition's store says
+    // nothing about where its audio came from.
+    let store = library.sole_store_of_edition(&edition).await.expect("read");
+    assert_eq!(store.as_deref(), Some("audible"));
+    assert!(library
+        .record_edition_file("local", "upload.m4b", &owner, FileRole::Audio)
+        .await
+        .expect("record"));
+    let store = library.sole_store_of_edition(&edition).await.expect("read");
+    assert_eq!(store, None);
 }
 
 /// A walk that was cancelled still counts toward the daily interval: the

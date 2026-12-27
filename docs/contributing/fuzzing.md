@@ -3195,7 +3195,9 @@ The tests and corpora live in `tools/catalog/` (see the
   - Test and corpus: `identifiers.fuzz.test.ts`, `corpus/identifiers/`.
   - Oracle: an accepted value is a fixed point of normalization and passes
     an independent check of its scheme (ISBN-13s recompute their check
-    digit by the weighted sum; the rest match their published patterns).
+    digit by the weighted sum; the others match their published patterns,
+    and an id under a label the catalog does not know is the trimmed
+    input in composed form, at most 128 bytes of well-formed text).
 - **Name normalization** (`normalizeName`, `kindName` and `seriesPart` in
   `names.ts`). It turns a title, person or series name from the dump or a
   node's search into the spelling the name index hashes, and splits a
@@ -3287,11 +3289,33 @@ The tests and corpora live in `tools/catalog/` (see the
   - Test and corpus: `wikidata-line.fuzz.test.ts`, `corpus/wikidata_line/`.
   - Oracle: a separate walk of the same JSON re-derives the id, the
     authors, the normalized identifiers, the format (only when every
-    known one agrees) and the page count (only when there is one); every
-    string and list stays
+    known one agrees), the page count (only when there is one), the
+    languages, translators and original work, and the other sites' ids;
+    every string and list stays
     within its cap and every other value has its one spelling; the text
     checks never name another id than the parser or keep a line that is
     not a book.
+- **LibriVox feed pages** (`parseLibrivoxPage` in `librivox-feed.ts`). It
+  reads each page of LibriVox's catalog feed, which
+  `scripts/pack-librivox.ts` turns into records.
+  - Test and corpus: `librivox-page.fuzz.test.ts`, `corpus/librivox_page/`.
+  - Oracle: a separate reading of the JSON accepts exactly the same pages
+    and finds the same finished books in them; each book's number, length
+    and section lengths are the feed's, its title is the feed's without
+    the marks at its end (and perhaps with the article its page's address
+    shows), every person kept carries a number the feed gives there and
+    appears once, and a Gutenberg number or archive item is part of the
+    address it was read from.
+- **LibriVox manifests** (`parseLibrivoxManifest` in
+  `librivox-records.ts`). It reads `librivox/manifest.json`, which an
+  operator publishes from `scripts/pack-librivox.ts`.
+  - Test and corpus: `librivox-manifest.fuzz.test.ts`,
+    `corpus/librivox_manifest/`.
+  - Oracle: an independent validator (version 1, a generation of
+    lowercase letters, digits and dashes, and files named
+    `ppp-fff.parquet` under the generation's folder with non-falling
+    first keys and positive sizes) accepts exactly the same documents and
+    yields the same files.
 - **Wikipedia article replies** (`parseArticleReply`, `plotSection` and
   `parsePlotFact` in `wikipedia-plot.ts`). They read the action API
   replies `scripts/fetch-plots.ts` gets for each book's English
@@ -3589,8 +3613,8 @@ and redirect URI checks belong to `@cloudflare/workers-oauth-provider`.
 ### Sign-in relay Worker
 
 The tests and corpora live in `tools/link/` (see the
-[sign-in relay ADR](../adr/sign-in-relay.md)). All three run in
-`requests.fuzz.test.ts`.
+[sign-in relay ADR](../adr/sign-in-relay.md)). The client address runs in
+`client-network.fuzz.test.ts`, the others in `requests.fuzz.test.ts`.
 
 - **Registration** (`parseRegistration` in `requests.ts`). It reads a
   library's `POST /v1/sessions` body.
@@ -3614,6 +3638,13 @@ The tests and corpora live in `tools/link/` (see the
     exactly when no key repeats, the state is a session id, and it is
     either a success with exactly `code`, `state` and `iss` or an error
     with only the error fields, every value printable ASCII.
+- **Client address** (`clientNetwork` in `client-network.ts`). It turns
+  `CF-Connecting-IP` into the network the rate limits count.
+  - Corpus: `corpus/client_address/`.
+  - Oracle: an address reader that expands IPv6 to one 128-bit number. The
+    key is the IPv4 address, the first 64 bits of an IPv6 address, or
+    `unknown`; random hosts of one `/64` share a key and a neighboring
+    `/64` never does.
 
 ### Discord bot Worker
 
@@ -3760,6 +3791,10 @@ fuzzing in `npm test`.
 inputs live in `tools/demo/src/routes.ts`, `src/inputs.ts`,
 `src/sign-in-pages.ts`, `src/live.ts` and `src/alerts.ts`.
 
+- **Client address** (`clientNetwork` in `src/client-network.ts`) picks the
+  network the visitor limits count. Corpus `client_address/`, run by
+  `test/client-network.fuzz.test.ts`. Oracle: the same as the
+  [sign-in relay](#sign-in-relay-worker)'s.
 - **Route check** (`classify`) decides whether a visitor's request may
   reach their container. Corpus `route/`. Oracle: a forwarded path decodes
   to clean segments and matches no refused operation, a write matches a
@@ -4295,8 +4330,12 @@ the records, plots and biographies the guest returns. `test/fuzz.test.ts`
 replays the corpora and runs seeded mutation fuzzing (on the parsed JSON
 tree and on the text) in `npm test` (the `workerd_guests` check).
 `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run. A malformed answer may
-only throw the guest's own `ProviderFailure`.
+only throw the guest's own `ProviderFailure` or `IntakeFailure`.
 
+- **Offer answers** (`parseOfferAnswers` in `src/intake.ts`). Corpus
+  `fuzz/offer_answer/`. Oracle: one answer per offer, each the word the
+  catalog sent when it is a known one and `refused` when it is not, so a
+  malformed answer never asks for an upload.
 - **Sign-in answers** (`parseSession` in
   `crates/bookclerk-plugins/optional/metadata-catalog/src/protocol.ts`).
   Corpus `fuzz/session_answer/`. Oracle: the token and life the answer
@@ -4313,7 +4352,8 @@ only throw the guest's own `ProviderFailure`.
 `tools/catalog/plugin-contract.test.ts` also drives the guest's client
 against the Worker's code, pins the answers these tests replay and checks
 the guest's title normalization against the Worker's on mutated seeds of
-`corpus/names/`.
+`corpus/names/`. `tools/catalog/plugin-contribution.test.ts` drives the
+guest's contributions against the Worker's intake.
 
 ### Audiobookshelf guest
 

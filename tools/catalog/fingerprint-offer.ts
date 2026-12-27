@@ -13,7 +13,7 @@
 // fingerprint-offer.fuzz.test.ts replays and mutates its seed corpus
 // against an independent reading.
 
-import { normalize, SCHEMES, type Identifier, type Scheme } from "./identifiers.ts";
+import { isSharedScheme, normalize, type Identifier } from "./identifiers.ts";
 import { HASH_MICROS, MAX_PRINT_HASHES, PRINT_ALGORITHM } from "./prints.ts";
 import { fixedBytes, isCount } from "./session.ts";
 
@@ -92,7 +92,7 @@ function fieldsOf(value: unknown, names: readonly string[]): Record<string, unkn
  * @param value - Untrusted JSON value: a list of [scheme, value] pairs.
  * @returns The identifiers, normalized, deduplicated and sorted, or
  *   undefined when the list is empty, too long, or holds anything that is
- *   not a known scheme with a value valid for it.
+ *   not a shared scheme or `librivox` with a value valid for it.
  */
 function readIds(value: unknown): Identifier[] | undefined {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_OFFER_IDS) return undefined;
@@ -100,9 +100,11 @@ function readIds(value: unknown): Identifier[] | undefined {
   for (const pair of value as unknown[]) {
     if (!Array.isArray(pair) || pair.length !== 2) return undefined;
     const [scheme, raw] = pair as unknown[];
-    if (typeof scheme !== "string" || !Object.hasOwn(SCHEMES, scheme)) return undefined;
+    if (typeof scheme !== "string") return undefined;
+    // Other sources' ids can name works, and a print belongs to an edition.
+    if (!isSharedScheme(scheme) && scheme !== "librivox") return undefined;
     if (typeof raw !== "string" || raw.length > MAX_ID_TEXT) return undefined;
-    const id = normalize(scheme as Scheme, raw);
+    const id = normalize(scheme, raw);
     if (id === undefined) return undefined;
     seen.set(`${id.scheme}:${id.value}`, id);
   }

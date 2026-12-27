@@ -342,6 +342,15 @@ export const MAX_STORE_BOOK_PAGE = 48 as const;
 export const MAX_SEARCH_TEXT_BYTES = 256 as const;
 
 /**
+ * Most audio files in one `FingerprintedCopy`. A copy in more files is left
+ * out of the listing.
+ */
+export const MAX_FINGERPRINT_FILES = 2000 as const;
+
+/** Most bytes one `Library.fingerprint` call answers. */
+export const MAX_FINGERPRINT_READ_BYTES = 131072 as const;
+
+/**
  * Most data points one invocation may write across all its
  * `MetricsDataset` bindings; later writes answer `limit_exceeded`.
  */

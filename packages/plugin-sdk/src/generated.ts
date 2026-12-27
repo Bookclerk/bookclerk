@@ -2709,10 +2709,10 @@ export interface Patrons {
 
 /**
  * `LIBRARY` binding: looks up the books the library knows, how far their
- * downloads are and who has them, and asks for a download. Each part belongs to
- * one consent scope (`library.books`, `library.downloads`,
- * `library.holdings`); a call whose scope the operator did not approve answers
- * `forbidden`.
+ * downloads are, who has them and what their stored audio sounds like, and asks
+ * for a download. Each part belongs to one consent scope (`library.books`,
+ * `library.downloads`, `library.holdings`, `library.fingerprints`); a call whose
+ * scope the operator did not approve answers `forbidden`.
  */
 export interface Library {
   /**
@@ -2760,6 +2760,22 @@ export interface Library {
    * @returns {@link HoldingPageReply}
    */
   holdings(params: HoldingQuery): Promise<HoldingPageReply>;
+  /**
+   * The audio fingerprints of the copies the library stores, copy by copy.
+   * Needs `library.fingerprints:read`.
+   *
+   * @param params - The page.
+   * @returns {@link FingerprintPageReply}
+   */
+  fingerprints(params: FingerprintQuery): Promise<FingerprintPageReply>;
+  /**
+   * One fingerprint's bytes, a stretch at a time. Needs
+   * `library.fingerprints:read`.
+   *
+   * @param params - Which one, and from where.
+   * @returns {@link FingerprintBytesReply}
+   */
+  fingerprint(params: FingerprintRead): Promise<FingerprintBytesReply>;
 }
 
 /**
@@ -8184,6 +8200,110 @@ export interface HoldingPage {
 /** Result union of `Library.holdings`. */
 export type HoldingPageReply =
   | { kind: "ok"; value: HoldingPage } // One page.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Library.fingerprints`. */
+export interface FingerprintQuery {
+  /**
+   * The page's cursor of the call before; absent starts over.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+  /**
+   * Most copies to return, at most `maxActivityPage`; 0 means that many. A
+   * page can hold fewer while more follow.
+   * Omitted when absent (wire zero value).
+   */
+  limit?: number;
+}
+
+/**
+ * The fingerprint of one audio file: what it sounds like, not its bytes. Two
+ * files of the same recording have nearly the same one.
+ */
+export interface AudioFingerprint {
+  /**
+   * How it was made (`chromaprint-1`); fingerprints of different algorithms
+   * cannot be compared.
+   */
+  algorithm: string;
+  /** Lowercase hex SHA-256 of its bytes, which names it. */
+  digest: string;
+  /** Number of 32-bit hashes in it. */
+  hashes: number;
+  /** Length of the audio it covers. */
+  durationMs: number;
+}
+
+/**
+ * One stored copy of an edition's audio, every file of which has a
+ * fingerprint.
+ */
+export interface FingerprintedCopy {
+  /**
+   * The book; absent only while the edition moves between works.
+   * Omitted when absent (wire zero value).
+   */
+  workId?: string;
+  /** The edition. */
+  editionId: string;
+  /** The edition's own identifiers, without those of its work. */
+  identifiers: Identifier[];
+  /**
+   * The store the copy was downloaded from, as its plugin's plain id
+   * (`libro`); absent for an upload or when the library does not know.
+   * Omitted when absent (wire zero value).
+   */
+  store?: string;
+  /** Its audio files in playing order, at most `maxFingerprintFiles`. */
+  files: AudioFingerprint[];
+}
+
+/** Success payload of `Library.fingerprints`. */
+export interface FingerprintPage {
+  /**
+   * The copies, by edition id. Copies of one edition with the same
+   * fingerprints are listed once.
+   */
+  copies: FingerprintedCopy[];
+  /**
+   * Pass it to read the next page; absent on the last one.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+}
+
+/** Result union of `Library.fingerprints`. */
+export type FingerprintPageReply =
+  | { kind: "ok"; value: FingerprintPage } // One page.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Library.fingerprint`. */
+export interface FingerprintRead {
+  /** `AudioFingerprint.digest`. */
+  digest: string;
+  /** First byte to answer; one past the end answers none. */
+  offset: number;
+}
+
+/** Success payload of `Library.fingerprint`. */
+export interface FingerprintBytes {
+  /**
+   * At most `maxFingerprintReadBytes` of the fingerprint: a byte with the
+   * algorithm's number, then every hash in time order, big-endian. All of
+   * them hash to its digest.
+   */
+  bytes: Uint8Array;
+  /** How long the whole fingerprint is. */
+  size: number;
+}
+
+/**
+ * Result union of `Library.fingerprint`. One the library no longer stores is
+ * `not_found`.
+ */
+export type FingerprintBytesReply =
+  | { kind: "ok"; value: FingerprintBytes } // The bytes asked for.
   | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /** Params of `Discover.search`. */

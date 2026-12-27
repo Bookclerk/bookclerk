@@ -8,6 +8,7 @@ import {
   entityIdHint,
   linkedIds,
   mayBeBook,
+  mayBeLibrivoxPerson,
   parseBookLine,
   parseEntityLine,
 } from "./wikidata-dump.ts";
@@ -123,6 +124,40 @@ describe("Wikidata dump lines", () => {
     assert.deepEqual(book?.identifiers, [
       { scheme: "olid", value: "OL1A" },
       { scheme: "olid", value: "OL2W" },
+    ]);
+  });
+
+  it("reads a translation's languages, translators, work and other sites' ids", () => {
+    const line = seed("wikidata_line", "translation.txt");
+    // Only a Gutenberg number marks it as a book.
+    const book = parseBookLine(line);
+    assert.ok(book);
+    assert.deepEqual(book.identifiers, []);
+    assert.deepEqual(book.languages, ["Q1860"]);
+    assert.deepEqual(book.translators, ["Q900002"]);
+    assert.equal(book.editionOf, "Q191838");
+    assert.deepEqual(book.external, [
+      ["gutenberg", "1184"],
+      ["goodreads", "7126"],
+      ["goodreadsWork", "391568"],
+      ["librarything", "2414"],
+    ]);
+    assert.deepEqual(linkedIds(book), ["Q1860", "Q900002", "Q191838"]);
+  });
+
+  it("keeps the people LibriVox numbers", () => {
+    const line = seed("wikidata_line", "librivox-author.txt");
+    assert.equal(mayBeLibrivoxPerson(line), true);
+    assert.equal(mayBeLibrivoxPerson(seed("wikidata_line", "person.txt")), false);
+    assert.equal(parseBookLine(line), undefined);
+    const person = parseEntityLine(line);
+    assert.ok(person.ok);
+    assert.deepEqual(person.entity.external, [
+      ["gutenbergAuthor", "492"],
+      ["goodreadsAuthor", "4785"],
+      ["librarythingAuthor", "dumasalexandre-1"],
+      ["librivoxAuthor", "66"],
+      ["librivoxReader", "12"],
     ]);
   });
 
