@@ -4,7 +4,9 @@
 - **Date:** 2026-12-09 (revised the same day: access through one
   batching Worker, a private bucket, D1 only for fast-changing data, terms
   of service instead of CC0, and vector files; 2026-12-13: published
-  files in Backblaze B2 instead of R2)
+  files in Backblaze B2 instead of R2; 2026-12-27: contributed taste
+  trains a taste layer instead of publishing neighbour lists, and rating
+  counts come from Open Library)
 - **Related:** [Library data model](library-data-model.md),
   [Library catalog network](library-catalog-network.md),
   [Metadata claims and file sync](metadata-claims-and-file-sync.md),
@@ -74,8 +76,9 @@ as immutable generations plus hourly delta files:
   (works, expressions, editions, people, series and their relations);
 - the identifier and name indexes, vectors and descriptions;
 - contributed facts once they vest (vesting takes days of corroboration);
-- taste-signal neighbours, recomputed in batch from an inbox prefix in
-  the same bucket.
+- the [taste layer](#taste-layer), trained in batch from the liked-book
+  sets in an inbox prefix of the same bucket, and Open Library's
+  [rating counts](#rating-counts).
 
 Each set of files has a top-level prefix and a manifest of its own, so
 one source's rebuild never rewrites another's. Beside the sets described
@@ -1184,6 +1187,91 @@ microphone, and copies of one title from two stores. Source ids beyond
 the identifier index's schemes, and the route for edition claims, are
 later steps.
 
+### Contributed taste
+
+None of this is built. It is designed for about 2,000 users, of whom only
+some opt in, and its cost must not climb if there are many more.
+
+Each opted-in patron's library sends a set of up to 50 works the patron
+liked (finished, or rated four stars or more), by catalog id. The library
+drops some at random and adds some decoys before it sends. It never sends
+a taste vector: with 10,080 candidate books, a simple search recovered 98
+percent of the books behind a five-book interest from its vector, and
+noise strong enough to hide them made the vector useless.
+
+These rules keep a set from pointing back to a person:
+
+1. **One period counts at a time.** Sets are sent again each month under a
+   new token, so tokens from different months are not different people. A
+   new period's sets replace the last period's.
+2. **One library sends for a person.** A person's likes follow them to
+   every [linked library](library-catalog-network.md), so only one of
+   those libraries sends the set.
+3. **Tokens are blind-signed.** The issuer checks the account and its
+   allowance, and cannot tell later which set used the token
+   ([RFC 9578](https://www.rfc-editor.org/rfc/rfc9578)).
+4. **Ratings are never joined into taste.** A rating row carries an id that
+   stays the same for a patron, so a patron's rows together are a liked
+   list with no noise.
+5. **Noise is kept, not drawn again.** The library remembers what it
+   dropped and which decoys it added, because the average of several fresh
+   copies shows the real list.
+
+#### Taste layer
+
+The sets train one 384 by 384 matrix, the size of the book vectors.
+Multiplying a vector by it moves books closer that the same people liked.
+Only Discover's ranking uses it, beside the plain vectors. Search, similar
+books and stored vectors do not change, so a new layer rebuilds nothing.
+A layer belongs to one embedding model and revision, and is trained again
+from the same sets when the model changes.
+
+Measured on public reader ratings of 7,755 popular books, as the share of
+a reader's hidden liked books found in the top 20 (average of three
+splits):
+
+| Ranking | All books | Authors new to the reader |
+| --- | --- | --- |
+| Vectors alone | 0.18 | 0.03 |
+| With a layer from 200 patrons | 0.21 | 0.09 |
+| With a layer from 500 patrons | 0.22 | 0.10 |
+| With a layer from 2,000 patrons | 0.23 | 0.12 |
+| 500 patrons, with Open Library rating counts | 0.23 | 0.13 |
+
+Real libraries hold less popular books and shorter lists, so expect less:
+with 15 likes per patron, 200 patrons added almost nothing.
+
+- **No layer is published from fewer than 500 sets.** A small layer lets
+  someone who already knows a reader's likes test whether that reader took
+  part. That test scored 0.94 at 100 patrons, 0.71 at 500 and 0.56 at
+  2,000, where 0.5 is a guess.
+- **Each layer is checked before it is published.** It must beat no layer
+  on held-out sets, and pass the same test for who took part.
+- **It trains on a schedule in a Container,** as the Wikidata import does.
+  Training took about 40 seconds on one CPU core. A plain JavaScript
+  version took 504 CPU seconds, gave a weaker layer and used about as much
+  memory as a Worker may have. Training takes a fixed number of steps over
+  a sample of the sets, so its cost stays nearly flat as they grow.
+
+Neighbour lists ("readers who liked this also liked") are not built for
+now. A pair may be published only when at least 20 patrons share it, and
+at 10,000 patrons only 9 percent of books had ten such neighbours. The
+same sets can feed them later.
+
+#### Rating counts
+
+How many people rated a book helped the ranking above; the average rating
+did not. The two are kept apart: counts are a small popularity signal in
+Discover's ranking, and averages show quality.
+
+- **Open Library's counts are published.** Its monthly ratings dump is
+  about 10 MB, and held 1.08 million ratings of 714,327 works in November
+  2026, 19,658 of them with five or more. Only the count and the average
+  per work are kept.
+- **Store counts stay on the node.** A library may rank with the ratings
+  its own plugins fetched. They are not a contributed claim: some sources'
+  terms restrict collecting or sharing them.
+
 ### Data and licensing
 
 - The catalog's own dataset (merged, corrected and contributed facts) is
@@ -1195,7 +1283,8 @@ later steps.
   CC BY 4.0. They land on the edition and roll up to the expression and
   work; aggregates show only with at least five raters.
 - Taste signals are opt-in per patron, asked in Discover, and leave the
-  node only noised and under one-time tokens.
+  node only noised and under one-time tokens. The question says that they
+  also train the project's models. See [Contributed taste](#contributed-taste).
 - Store descriptions are chosen by fixed rules: language, level,
   corroborated publisher copy, untruncated, then store rank. Open
   Library's description is the fallback where no store description is
