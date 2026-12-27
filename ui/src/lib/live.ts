@@ -309,8 +309,9 @@ export const REFRESH_LOST_MS = 30_000;
  * {@link REST_MAX_MS}; whatever changed meanwhile is read by one refresh
  * when the rest ends. A fast server is asked at once, as before.
  *
- * @param refresh - Re-reads the panel's routes. One that returns nothing is
- *   over at once and never waits.
+ * @param refresh - Re-reads the panel's routes. Its promise covers those
+ *   reads only: a lookup at a store that it starts would delay the next
+ *   refresh. One that returns nothing is over at once and never waits.
  * @returns `ask` to refresh now or as soon as the pace allows, and `stop` to
  *   drop a waiting refresh.
  */
