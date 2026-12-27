@@ -13,14 +13,13 @@ anyhow.workspace = true
 arboard = "3"
 open = "5"
 png = "0.18"
-serde = { workspace = true }
 tracing.workspace = true
-bookclerk-tls.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The StatusNotifierItem and its menu are served over zbus directly.
 bookclerk-config.workspace = true
 futures.workspace = true
+serde.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 zbus = { version = "6", default-features = false, features = ["proxy", "service", "tokio"] }
 
@@ -36,6 +35,9 @@ tray-icon = { version = "0.28", default-features = false }
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Opens the browser in-process, so a sign-in link is on no command line.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL"] }
 objc2-core-foundation = { version = "0.3", features = ["CFRunLoop"] }
 
 [lints]

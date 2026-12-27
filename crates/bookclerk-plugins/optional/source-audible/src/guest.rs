@@ -39,10 +39,10 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::artifacts::{
-    download_cover_jpeg, fetch_chapter_info, save_annotations, save_catalog_record,
+    companion_pdf, download_cover_jpeg, fetch_chapter_info, save_annotations, save_catalog_record,
 };
 use crate::auth::{export_authfile_plain_bytes, login_defaults, session_from_authenticator};
-use crate::cdm::{AccountCdm, Wvd, WIDEVINE_FIELD};
+use crate::cdm::{AccountCdm, OwnDevice, Wvd, WIDEVINE_FIELD};
 use crate::download::{fetch_and_download_with_client, AccountClient, DrmKind};
 use crate::error::{AudibleError, Result};
 use crate::options::DownloadOptions;
@@ -658,6 +658,9 @@ fn refresh_error(err: audible_rs::api::client::ApiError) -> AudibleError {
 /// field, and the instance's `bitrate` setting in `source_config` picks the
 /// license tier. Packaging stays with the host.
 ///
+/// `own_device` is the operator's own Widevine device file; with one, no
+/// service is asked for another.
+///
 /// # Errors
 ///
 /// Returns an error when the operation fails.
@@ -667,6 +670,7 @@ pub async fn guest_fetch_title(
     scratch: &FetchScratch,
     source_config: &Value,
     fetch: &FetchOptions,
+    own_device: Option<&OwnDevice>,
     refresh_kept_elsewhere: bool,
 ) -> Result<PlainFetch> {
     let cache_dir = scratch.dir();
@@ -684,7 +688,10 @@ pub async fn guest_fetch_title(
     };
 
     let account_cdm = AccountCdm::new(credentials);
-    let options = DownloadOptions::from_host(fetch, source_config);
+    let options = DownloadOptions {
+        own_device: own_device.cloned(),
+        ..DownloadOptions::from_host(fetch, source_config)
+    };
     let (account, downloaded, _summary) =
         fetch_and_download_with_client(account_client, &account_cdm, title_id, &options, cache_dir)
             .await?;
@@ -797,6 +804,10 @@ pub async fn guest_fetch_title(
         files.push(stream(scratch, "cover", FetchedFileRole::Cover, &cover)?);
     }
     files.extend(fetch_store_records(&account, title_id, &options, &work_dir, scratch).await?);
+    if let Some(url) = downloaded.pdf_url.filter(|_| options.download_pdf) {
+        // Last in the list: the host opens it once it has the audio.
+        files.push(companion_pdf(url));
+    }
     Ok(PlainFetch {
         media_kind: bookclerk_plugin_sdk::MediaKind::Audio,
         files,
@@ -805,7 +816,7 @@ pub async fn guest_fetch_title(
             .map(|(title, start_ms)| bookclerk_plugin_sdk::ChapterMarker { title, start_ms })
             .collect(),
         chapter_kind: bookclerk_plugin_sdk::ChapterKind::Chapters,
-        pdf_url: downloaded.pdf_url,
+        pdf_url: None,
         refreshed_credentials: hand_back_with_cdm(
             &refreshed,
             credentials,
@@ -1599,6 +1610,7 @@ mod tests {
     async fn fetch_over_widevine(
         creds: &Value,
         provider: &str,
+        own_device: Option<&OwnDevice>,
         refresh_kept_elsewhere: bool,
     ) -> PlainFetch {
         let store = MockServer::start().await;
@@ -1640,6 +1652,7 @@ mod tests {
                     &scratch,
                     &Value::Null,
                     &options,
+                    own_device,
                     refresh_kept_elsewhere,
                 ),
             )
@@ -1648,12 +1661,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_fetch_uses_the_operators_own_cdm_and_hands_none_back() {
+        use crate::cdm::tests::{credentials, DEVICE_FILE};
+        let own = OwnDevice::from_secrets(&json!({
+            crate::OWN_DEVICE_SETTING: STANDARD.encode(DEVICE_FILE)
+        }));
+        // The account has no device and no service may be asked.
+        let creds = credentials("SERIAL-OWN-FETCH");
+        let fetched = fetch_over_widevine(&creds, "off", own.as_ref(), false).await;
+        assert!(fetched.refreshed_credentials.is_none());
+    }
+
+    #[tokio::test]
     async fn a_fetch_hands_back_the_cdm_it_provisioned_and_then_uses_it() {
         use crate::cdm::tests::{credentials, provider_answering, DEVICE_FILE};
         let answer = ResponseTemplate::new(200).set_body_bytes(DEVICE_FILE);
         let provider = provider_answering(answer, 1).await;
         let creds = credentials("SERIAL-FETCH");
-        let first = fetch_over_widevine(&creds, &provider.uri(), false).await;
+        let first = fetch_over_widevine(&creds, &provider.uri(), None, false).await;
         let handed: Value =
             serde_json::from_slice(&first.refreshed_credentials.expect("the CDM is handed back"))
                 .unwrap();
@@ -1661,10 +1686,10 @@ mod tests {
         assert_eq!(handed["authfile_b64"], creds["authfile_b64"]);
 
         // With the CDM kept, nothing is provisioned and nothing changes.
-        let second = fetch_over_widevine(&handed, "off", false).await;
+        let second = fetch_over_widevine(&handed, "off", None, false).await;
         assert!(second.refreshed_credentials.is_none());
         // An account another install keeps is not handed back to this one.
-        let elsewhere = fetch_over_widevine(&creds, &provider.uri(), true).await;
+        let elsewhere = fetch_over_widevine(&creds, &provider.uri(), None, true).await;
         assert!(elsewhere.refreshed_credentials.is_none());
     }
 

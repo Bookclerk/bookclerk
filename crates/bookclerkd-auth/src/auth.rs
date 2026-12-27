@@ -1,14 +1,12 @@
 //! Operator and portal session authentication for the daemon HTTP API.
 
 use std::net::{IpAddr, SocketAddr};
-use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::{FromRequestParts, Query, State};
 use axum::http::request::Parts;
-use axum::http::uri::Authority;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::{Extension, Json};
@@ -24,11 +22,13 @@ use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use crate::api::{AppState, TrayHandoffTicket};
+use crate::api::{AppState, TrayHandoffHolder, TrayHandoffTicket};
 
 use bookclerkd_core::account_throttle::{AccountAttempt, SignInAccount, SignInStep};
 pub use bookclerkd_core::auth::*;
 use bookclerkd_core::embedded::WindowRequest;
+use bookclerkd_core::node_transport::LocalAddr;
+use bookclerkd_core::origin::sign_in_origin;
 
 /// Elevated Administrator→Operator session lifetime.
 pub const ELEVATION_TTL: Duration = Duration::from_secs(15 * 60);
@@ -102,63 +102,12 @@ fn client_network(ip: IpAddr) -> String {
 /// not to bless operator tray handoff.
 #[doc(hidden)]
 pub fn is_direct_loopback_handoff(addr: SocketAddr, headers: &HeaderMap) -> bool {
-    addr.ip().is_loopback() && !has_forwarded_headers(headers) && host_is_loopback(headers)
-}
-
-/// True when a reverse-proxy forwarding header name is present, regardless of value.
-///
-/// Rejects `Forwarded`, `Via`, `X-Real-IP`, and every `X-Forwarded-*` spelling.
-fn has_forwarded_headers(headers: &HeaderMap) -> bool {
-    headers.keys().any(|name| {
-        let n = name.as_str();
-        n == "forwarded" || n == "via" || n == "x-real-ip" || n.starts_with("x-forwarded-")
-    })
-}
-
-/// Hostname from a single well-formed `Host` authority is localhost / 127.0.0.1 / ::1.
-fn host_is_loopback(headers: &HeaderMap) -> bool {
-    let mut hosts = headers.get_all(header::HOST).iter();
-    let Some(host) = hosts.next() else {
-        return false;
-    };
-    if hosts.next().is_some() {
-        return false;
-    }
-    let Ok(raw) = host.to_str() else {
-        return false;
-    };
-    exact_host_is_loopback(raw.trim())
-}
-
-/// Parse `Host` as a complete HTTP authority (no leftover suffix) and check loopback.
-fn exact_host_is_loopback(raw: &str) -> bool {
-    if let Some(rest) = raw.strip_prefix('[') {
-        let Some((inside, after)) = rest.split_once(']') else {
-            return false;
-        };
-        if !after.is_empty() {
-            let Some(port) = after.strip_prefix(':') else {
-                return false;
-            };
-            if port.parse::<u16>().is_err() {
-                return false;
-            }
-        }
-        return inside.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
-    }
-    let Ok(authority) = Authority::from_str(raw) else {
-        return false;
-    };
-    if authority.as_str() != raw {
-        return false;
-    }
-    if raw.rsplit_once(':').is_some_and(|(_, p)| !p.is_empty()) && authority.port_u16().is_none() {
-        return false;
-    }
-    let hostname = authority.host();
-    hostname.eq_ignore_ascii_case("localhost")
-        || hostname == "127.0.0.1"
-        || hostname.eq_ignore_ascii_case("::1")
+    bookclerk_library::local_access::is_direct_loopback(
+        addr,
+        headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_bytes())),
+    )
 }
 
 /// Refuse tray handoff that is not a direct loopback browser/tray call.
@@ -783,11 +732,12 @@ pub async fn tray_handoff_prepare(
         return Err(StatusCode::UNAUTHORIZED);
     }
     auth.clear_login_failures(&client_key).await;
-    let (code, expires_in_secs) = mint_tray_handoff(&state).await;
+    let (code, expires_in_secs) = mint_tray_handoff(&state, TrayHandoffHolder::AnyoneHere).await;
     tracing::debug!(expires_in_secs, "tray handoff ticket minted");
     Ok(Json(TrayHandoffPrepareResponse {
         code,
         expires_in_secs,
+        origin: sign_in_origin(&state.bound_addrs.read().await),
     })
     .into_response())
 }
@@ -796,7 +746,10 @@ pub async fn tray_handoff_prepare(
 ///
 /// Direct loopback only (TCP peer, localhost `Host`, no forwarded headers).
 /// Requires the one-time `code` from prepare; `?token=` is ignored and cannot
-/// mint a session. Wrong or missing codes do not consume the slot.
+/// mint a session. Wrong or missing codes do not consume the slot. On Linux
+/// a code the tray opened a browser with works only for programs of the user
+/// the daemon runs as; another user who read it from the list of running
+/// programs is refused.
 ///
 /// # Errors
 ///
@@ -808,12 +761,13 @@ pub async fn tray_handoff_prepare(
     params(TrayHandoffQuery),
     responses(
         (status = 307, description = "Redirects into the app with a localhost operator session."),
-        (status = 403, description = "The ticket is missing, used or not from loopback."),
+        (status = 403, description = "The ticket is missing, used, another user's, or not from loopback."),
     ),
 )]
 pub async fn tray_handoff(
     State(state): State<Arc<AppState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    local: Option<Extension<LocalAddr>>,
     Query(query): Query<TrayHandoffQuery>,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
@@ -833,7 +787,11 @@ pub async fn tray_handoff(
     }
 
     let presented = query.code.as_deref().unwrap_or("");
-    if !consume_tray_handoff(&state, presented).await {
+    let connection = Connection {
+        peer: addr,
+        local: local.map(|Extension(LocalAddr(local))| local),
+    };
+    if !consume_tray_handoff(&state, presented, connection).await {
         tracing::warn!("tray handoff refused: no matching ticket");
         return Err(StatusCode::FORBIDDEN);
     }
@@ -868,10 +826,49 @@ struct TrayHandoffPrepareResponse {
     /// Seconds until this ticket expires (matches the in-process deadline).
     #[schema(example = 180)]
     expires_in_secs: u64,
+    /// Origin the link goes on, an address only this daemon answers at.
+    /// Absent when the daemon listens on no loopback address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "http://localhost:8787")]
+    origin: Option<String>,
+}
+
+/// A one-time sign-in for the browser of the daemon's own user.
+#[derive(Debug)]
+#[doc(hidden)]
+pub struct OwnBrowserSignIn {
+    /// The one-time code.
+    pub code: String,
+    /// How many seconds it works.
+    pub expires_in_secs: u64,
+    /// Origin the link goes on; see [`sign_in_origin`].
+    pub origin: Option<String>,
+}
+
+/// Makes the code the daemon's own tray opens a browser with.
+///
+/// # Arguments
+///
+/// * `state` - The daemon.
+///
+/// # Returns
+///
+/// The code and where to open it, or `None` when operator
+/// authentication is off and no sign-in is needed.
+pub async fn own_browser_sign_in(state: &AppState) -> Option<OwnBrowserSignIn> {
+    if !state.auth_snapshot().await.enabled {
+        return None;
+    }
+    let (code, expires_in_secs) = mint_tray_handoff(state, TrayHandoffHolder::DaemonUser).await;
+    Some(OwnBrowserSignIn {
+        code,
+        expires_in_secs,
+        origin: sign_in_origin(&state.bound_addrs.read().await),
+    })
 }
 
 /// Replace the in-process tray ticket with a fresh hashed code and deadline.
-async fn mint_tray_handoff(state: &AppState) -> (String, u64) {
+async fn mint_tray_handoff(state: &AppState, holder: TrayHandoffHolder) -> (String, u64) {
     let ttl_secs = state
         .config
         .read()
@@ -884,6 +881,7 @@ async fn mint_tray_handoff(state: &AppState) -> (String, u64) {
     let ticket = TrayHandoffTicket {
         code_hash: hash_token(&code),
         deadline: Instant::now() + Duration::from_secs(ttl_secs),
+        holder,
     };
     *state.tray_handoff.lock().await = Some(ticket);
     (code, ttl_secs)
@@ -905,11 +903,42 @@ fn generate_tray_handoff_code() -> String {
     out
 }
 
+/// Both ends of the connection a sign-in code came in on.
+#[derive(Debug, Clone, Copy)]
+struct Connection {
+    /// The browser's end.
+    peer: SocketAddr,
+    /// The daemon's end, when the listener recorded it.
+    local: Option<SocketAddr>,
+}
+
+impl Connection {
+    /// Whether a program of the user the daemon runs as made it.
+    ///
+    /// Asked of the kernel's list of connections on Linux, and refused
+    /// when that does not say. Other systems offer no such list to an
+    /// ordinary program; there the tray keeps the code off command lines
+    /// other users can read, so every connection passes.
+    fn is_from_daemon_user(self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.local
+                .is_some_and(|local| crate::peer_user::is_own_user(self.peer, local))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (self.peer, self.local);
+            true
+        }
+    }
+}
+
 /// Take a still-valid tray ticket whose hash matches `presented` (single use).
 ///
 /// Missing, expired, or mismatched codes fail closed. A mismatch does not
-/// consume the slot so a racing GET without the code cannot steal it.
-async fn consume_tray_handoff(state: &AppState, presented: &str) -> bool {
+/// consume the slot so a racing GET without the code cannot steal it, and
+/// neither does another user's program that has the code.
+async fn consume_tray_handoff(state: &AppState, presented: &str, from: Connection) -> bool {
     if presented.is_empty() {
         return false;
     }
@@ -918,6 +947,10 @@ async fn consume_tray_handoff(state: &AppState, presented: &str) -> bool {
     match slot.as_ref() {
         Some(ticket) if Instant::now() < ticket.deadline => {
             if !constant_time_eq(presented_hash.as_bytes(), ticket.code_hash.as_bytes()) {
+                return false;
+            }
+            if ticket.holder == TrayHandoffHolder::DaemonUser && !from.is_from_daemon_user() {
+                tracing::warn!(peer = %from.peer, "tray sign-in code presented by another user's program");
                 return false;
             }
             *slot = None;
@@ -3750,40 +3783,6 @@ pub(crate) mod tests {
             res.headers().get(header::CONTENT_TYPE).unwrap(),
             "application/json"
         );
-    }
-
-    #[test]
-    fn host_is_loopback_accepts_localhost_authorities() {
-        for host in [
-            "localhost",
-            "localhost:8787",
-            "127.0.0.1",
-            "127.0.0.1:8787",
-            "[::1]",
-            "[::1]:8787",
-        ] {
-            let mut headers = HeaderMap::new();
-            headers.insert(header::HOST, HeaderValue::from_str(host).unwrap());
-            assert!(host_is_loopback(&headers), "expected loopback Host {host}");
-        }
-    }
-
-    #[test]
-    fn host_is_loopback_rejects_malformed_suffix_and_duplicate() {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::HOST, HeaderValue::from_static("[::1]evil"));
-        assert!(!host_is_loopback(&headers));
-
-        headers.insert(header::HOST, HeaderValue::from_static("[::1]:8787evil"));
-        assert!(!host_is_loopback(&headers));
-
-        headers.insert(header::HOST, HeaderValue::from_static("::1"));
-        assert!(!host_is_loopback(&headers));
-
-        headers.insert(header::HOST, HeaderValue::from_static("localhost:8787"));
-        assert!(host_is_loopback(&headers));
-        headers.append(header::HOST, HeaderValue::from_static("evil.example"));
-        assert!(!host_is_loopback(&headers));
     }
 
     #[test]

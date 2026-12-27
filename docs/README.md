@@ -145,6 +145,7 @@ Build and agent conventions for this repository live in
 - [Book samples](adr/book-samples.md): a book's details play a short sample, from a held edition or a storefront, that never counts as listening
 - [Storage destinations](adr/storage-destinations.md): every storage plugin instance is a destination with its own template and filter, opportunistic change feeds and host-held webhooks
 - [Master key store](adr/master-key-store.md): the library key can live in the OS keychain, with `master.key` as a pointer and recovery copies
+- [Local operator access](adr/local-operator-access.md): one key per purpose, and what a program on the same computer must prove before it gets or uses operator access
 - [Uploads and ingest batches](adr/uploads-and-ingest.md): one batch per upload, patron holdings for uploaded books, strong identifiers only, archives expanded under caps
 - [What needs the operator](adr/owner-and-operator.md): the rule for which actions need elevation, and the switches an Owner sets on each Administrator
 - [Ingress plugins](adr/ingress-plugins.md): one action gives an install a stable public address, through relay or dynamic DNS plugins
@@ -167,4 +168,5 @@ Build and agent conventions for this repository live in
 - [Storefront feeds](adr/storefront-feeds.md): storefronts publish ranked lists as feeds, a catalog-only storefront has no sign-in, and each feed with audiobook entries is a Discover shelf in list order (print and ebook lists make no shelf yet)
 - [Global catalog](adr/global-catalog.md): a shared catalog of book facts, Open Library's dumps as Parquet files in a private Backblaze B2 bucket plus D1 for ratings, reviews and pending contributions, read by identifier in batches through one Worker
 - [Sign-in relay](adr/sign-in-relay.md): one registered OAuth redirect at `link.<DOMAIN>` relays a provider's callback to the library that started the sign-in, by redirect or sealed for an unreachable library to fetch, and never holds a secret or a verifier
+- [Discord bot](adr/discord-bot.md): one hosted bot on a Worker passes Discord commands to the library a person linked, over a WebSocket the library opened, and keeps only who linked what
 - [State that follows the person](adr/person-state.md): a person's progress, bookmarks, reading status, ratings, reviews, follows and taste choices travel to every library their account is linked to; events stay in their library

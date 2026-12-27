@@ -1,0 +1,555 @@
+// Everything the Worker reads from outside: seed corpus replay and seeded
+// mutation fuzzing (untrusted-input fuzzing ADR, decision 6).
+//
+// Each parser is checked against an independent reading of the same input,
+// written here without the parser's helpers. The oracle says what must be
+// accepted and exactly what must come out; anything else must be refused.
+
+import assert from "node:assert/strict";
+import { describe, it } from "vitest";
+
+import { readOutcome } from "./discord.ts";
+import { MAX_AUTHORS, MAX_BOOKS, MAX_FRAME, MAX_TEXT, parseFrame } from "./frames.ts";
+import { CODE_LENGTH, normalizeCode, parseInteraction } from "./interactions.ts";
+import { MAX_LIBRARY_NAME, parseCredential, parseRegistration } from "./library-key.ts";
+import { addedMessage, booksMessage, MAX_CONTENT, plain } from "./render.ts";
+import { isFromDiscord, MAX_SKEW_SECONDS } from "./signature.ts";
+import { PUBLIC_KEY, sign } from "./test-support/bot.ts";
+import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
+
+/** Mutated inputs per target. */
+const ROUNDS = 20_000;
+
+/** Base64url alphabet. */
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/** A JSON value. */
+type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+
+/**
+ * Runs a check on every seed of a target, then on mutations of them.
+ *
+ * @param target - Corpus directory.
+ * @param fragments - Text to splice in.
+ * @param check - Throws when the parser and the oracle disagree; returns
+ *   whether the input was accepted.
+ */
+function fuzz(target: string, fragments: string[], check: (text: string) => boolean): void {
+  const corpus = seeds(target);
+  for (const [, text] of corpus) check(text);
+  const rand = rng(0x5eed);
+  let accepted = 0;
+  for (let i = 0; i < ROUNDS; i++) {
+    const text = mutate(rand, corpus[i % corpus.length]?.[1] ?? "", fragments);
+    try {
+      if (check(text)) accepted += 1;
+    } catch (error) {
+      throw new Error(`${target}: ${JSON.stringify(text)}`, { cause: error });
+    }
+  }
+  assert.ok(accepted > 0, "no mutation was accepted, so only refusals were tested");
+}
+
+/**
+ * Parses JSON.
+ *
+ * @param text - Input.
+ * @returns The value, or undefined.
+ */
+function read(text: string): Json | undefined {
+  try {
+    return JSON.parse(text) as Json;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A member of a JSON object.
+ *
+ * @param value - Any JSON value.
+ * @param key - Member name.
+ * @returns The member, or undefined when value is no object or lacks it.
+ */
+function at(value: Json | undefined, key: string): Json | undefined {
+  if (Object.prototype.toString.call(value) !== "[object Object]") return undefined;
+  return new Map(Object.entries(value as Record<string, Json>)).get(key);
+}
+
+/**
+ * Whether a value is canonical base64url of some bytes, by counting bits.
+ *
+ * @param value - Candidate.
+ * @param bytes - Length.
+ * @returns True when canonical.
+ */
+function b64(value: Json | undefined, bytes: number): value is string {
+  if (typeof value !== "string" || value.length !== Math.ceil((bytes * 8) / 6)) return false;
+  for (const ch of value) if (!B64.includes(ch)) return false;
+  const spare = value.length * 6 - bytes * 8;
+  return B64.indexOf(value.slice(-1)) % 2 ** spare === 0;
+}
+
+/**
+ * Whether a value is a Discord id: 15 to 20 digits, no leading zero.
+ *
+ * @param value - Candidate.
+ * @returns True for one.
+ */
+function discordId(value: Json | undefined): value is string {
+  if (typeof value !== "string" || value.length < 15 || value.length > 20) return false;
+  return !value.startsWith("0") && [...value].every((ch) => ch >= "0" && ch <= "9");
+}
+
+/**
+ * Whether a value is a library name.
+ *
+ * @param value - Candidate.
+ * @returns True for one.
+ */
+function libraryName(value: Json | undefined): value is string {
+  if (typeof value !== "string" || value.length === 0 || value.length > MAX_LIBRARY_NAME)
+    return false;
+  if (/^\s|\s$/.test(value)) return false;
+  return [...value].every((ch) => !/^(?:\p{Cc}|\p{Cf}|\p{Cs}|\u2028|\u2029)$/u.test(ch));
+}
+
+/**
+ * Whether text is 1 to 32 base64url characters.
+ *
+ * @param value - Candidate.
+ * @returns True when it is.
+ */
+function requestId(value: Json | undefined): value is string {
+  if (typeof value !== "string" || value.length < 1 || value.length > 32) return false;
+  return [...value].every((ch) => B64.includes(ch));
+}
+
+/** JSON-shaped fragments for every JSON target. */
+const JSON_PARTS = ['"', ",", "{", "}", "[", "]", ":", "null", "0", "-1", "1.5", "[]", "{}", " "];
+
+describe("registration", () => {
+  it("accepts exactly a printable name and a 32-byte hash", () => {
+    fuzz("registration", [...JSON_PARTS, "\\u0000", "\\u202e", '"extra":1,', "é"], (text) => {
+      const parsed = parseRegistration(text);
+      const json = read(text);
+      const name = at(json, "name");
+      const secretHash = at(json, "secretHash");
+      const keys = new Set(Object.keys((json ?? {}) as object));
+      const good = keys.size === 2 && libraryName(name) && b64(secretHash, 32);
+      assert.equal(parsed.ok, good);
+      if (parsed.ok) assert.deepEqual(parsed.value, { name, secretHash });
+      return parsed.ok;
+    });
+  });
+});
+
+describe("credential", () => {
+  it("accepts exactly Bearer, an id and a secret", () => {
+    assert.equal(parseCredential(null), undefined);
+    fuzz("credential", [".", "Bearer ", "=", "A", "AAAA", " "], (text) => {
+      const parsed = parseCredential(text);
+      const id = text.slice(7, 29);
+      const secret = text.slice(30);
+      const good =
+        text.slice(0, 7) === "Bearer " && text.charAt(29) === "." && b64(id, 16) && b64(secret, 32);
+      assert.deepEqual(parsed, good ? { id, secret } : undefined);
+      return good;
+    });
+  });
+});
+
+describe("interaction", () => {
+  /** Commands that take no option. */
+  const BARE = ["libraries", "recommend", "unpair", "forget", "help"];
+
+  /**
+   * The trimmed value of the first option with a name.
+   *
+   * @param data - The interaction's data.
+   * @param name - Option name.
+   * @returns The text, or undefined.
+   */
+  function optionOracle(data: Json | undefined, name: string): string | undefined {
+    const options = at(data, "options");
+    if (!Array.isArray(options)) return undefined;
+    const value = at(
+      options.find((entry) => at(entry, "name") === name),
+      "value",
+    );
+    return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+  }
+
+  /**
+   * What the Worker should make of the `data` of an interaction.
+   *
+   * @param kind - The interaction's type.
+   * @param data - Its data.
+   * @returns The command or button, or undefined.
+   */
+  function dataOracle(kind: Json | undefined, data: Json | undefined): object | undefined {
+    if (kind === 3) {
+      const id = at(data, "custom_id");
+      if (id === "cancel") return { button: { name: "cancel" } };
+      if (typeof id !== "string") return undefined;
+      const name = id.slice(0, 4);
+      const codeHash = id.slice(5);
+      if ((name !== "link" && name !== "pair") || id.charAt(4) !== ":") return undefined;
+      return b64(codeHash, 32) ? { button: { name, codeHash } } : undefined;
+    }
+    const name = at(data, "name");
+    if (kind !== 2 || typeof name !== "string") return undefined;
+    if (BARE.includes(name)) return { command: { name } };
+    if (name === "link" || name === "pair") {
+      const typed = optionOracle(data, "code");
+      return { command: { name, code: typed === undefined ? undefined : normalizeCode(typed) } };
+    }
+    if (name === "unlink" || name === "default")
+      return { command: { name, library: optionOracle(data, "library")?.substring(0, 100) } };
+    const query = optionOracle(data, "query");
+    if (name !== "search" || query === undefined) return undefined;
+    return { command: { name, query: query.substring(0, 100) } };
+  }
+
+  /**
+   * Who sent an interaction and from where.
+   *
+   * @param json - The interaction.
+   * @returns The origin, or undefined.
+   */
+  function originOracle(json: Json): object | undefined {
+    const application = at(json, "application_id");
+    const token = at(json, "token");
+    const guild = at(json, "guild_id") ?? undefined;
+    const user = at(guild === undefined ? json : at(json, "member"), "user");
+    const names = [at(user, "global_name"), at(user, "username")];
+    const name = names.find((one) => typeof one === "string" && one.length > 0) as
+      string | undefined;
+    const id = at(user, "id");
+    if (!discordId(application) || !discordId(id) || name === undefined) return undefined;
+    if (typeof token !== "string" || token.length === 0 || token.length > 1024) return undefined;
+    if (![...token].every((ch) => `${B64}.=`.includes(ch))) return undefined;
+    const from = { application, token, user: { id, name: name.substring(0, 64) } };
+    if (guild === undefined) return from;
+    const channel = at(json, "channel_id");
+    const permissions = at(at(json, "member"), "permissions");
+    if (!discordId(guild) || !discordId(channel) || typeof permissions !== "string")
+      return undefined;
+    if (permissions.length < 1 || permissions.length > 30 || /[^0-9]/.test(permissions))
+      return undefined;
+    // Bits 3 and 5, by division instead of a mask.
+    const bits = BigInt(permissions);
+    const canManage = (bits / 8n) % 2n === 1n || (bits / 32n) % 2n === 1n;
+    return { ...from, server: { guild, channel, canManage } };
+  }
+
+  it("reads exactly who did what and where", () => {
+    const parts = [
+      ...JSON_PARTS,
+      '"type":3,',
+      '"guild_id":null,',
+      '"global_name":"",',
+      '"permissions":"8",',
+      '"name":"search",',
+      "cancel",
+      "pair:",
+      "0",
+      "7",
+    ];
+    fuzz("interaction", parts, (text) => {
+      const parsed = parseInteraction(text);
+      const json = read(text);
+      if (at(json, "type") === 1) {
+        assert.deepEqual(parsed, { kind: "ping" });
+        return true;
+      }
+      const origin = json === undefined ? undefined : originOracle(json);
+      const what = dataOracle(at(json, "type"), at(json, "data"));
+      if (origin === undefined || what === undefined) {
+        assert.equal(parsed, undefined);
+        return false;
+      }
+      const kind = "button" in what ? "button" : "command";
+      assert.deepEqual(parsed, { kind, origin, ...what });
+      return true;
+    });
+  });
+
+  it("normalizes a code to the same characters however it is typed", () => {
+    assert.equal(normalizeCode(" abcd-2345 "), "ABCD2345");
+    assert.equal(normalizeCode("oOiI lL00"), "00111100");
+    assert.equal(normalizeCode("ABCDU345"), undefined);
+    assert.equal(normalizeCode("A".repeat(65)), undefined);
+    const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    const rand = rng(7);
+    for (let i = 0; i < ROUNDS; i++) {
+      const code = normalizeCode(mutate(rand, "ABCD-2345", ["o", "l", "u", "-", " ", "z", "9"]));
+      if (code === undefined) continue;
+      assert.equal(code.length, CODE_LENGTH);
+      assert.ok([...code].every((ch) => alphabet.includes(ch)));
+      assert.equal(normalizeCode(code), code);
+    }
+  });
+});
+
+describe("frame", () => {
+  /**
+   * Whether a value is text the bot may show.
+   *
+   * @param value - Candidate.
+   * @returns True when it is.
+   */
+  function shown(value: Json | undefined): value is string {
+    return typeof value === "string" && value.length <= MAX_TEXT && plain(value, MAX_TEXT) !== "";
+  }
+
+  /**
+   * The books of a message, with nothing but what the bot uses.
+   *
+   * @param json - The object that holds them.
+   * @returns The list, or undefined.
+   */
+  function booksOracle(json: Json | undefined): { books: object[]; more: number } | undefined {
+    const books = at(json, "books");
+    const more = at(json, "more");
+    if (!Array.isArray(books) || books.length > MAX_BOOKS) return undefined;
+    if (typeof more !== "number" || more < 0 || more > 2 ** 53 - 1 || more % 1 !== 0)
+      return undefined;
+    const out: object[] = [];
+    for (const book of books) {
+      const title = at(book, "title");
+      const authors = at(book, "authors");
+      if (!shown(title) || !Array.isArray(authors) || authors.length > MAX_AUTHORS)
+        return undefined;
+      if (authors.some((author) => !shown(author))) return undefined;
+      out.push({ title, authors });
+    }
+    return { books: out, more };
+  }
+
+  /**
+   * What the Worker should make of a message.
+   *
+   * @param text - The message.
+   * @returns The message, or undefined.
+   */
+  function frameOracle(text: string): object | undefined {
+    const json = text.length > MAX_FRAME ? undefined : read(text);
+    const type = at(json, "type");
+    const name = at(json, "name");
+    if (type === "hello") return libraryName(name) ? { type, name } : undefined;
+    if (type === "answer") {
+      const nonce = at(json, "nonce");
+      const answer = at(json, "answer");
+      const kind = at(answer, "kind");
+      const reason = at(answer, "reason");
+      if (!requestId(nonce)) return undefined;
+      if (kind === "done") return { type, nonce, answer: { kind } };
+      if (kind === "refused" && /^(not_linked|not_allowed|expired|failed)$/.test(String(reason)))
+        return typeof reason === "string" ? { type, nonce, answer: { kind, reason } } : undefined;
+      const list = kind === "books" ? booksOracle(answer) : undefined;
+      return list === undefined ? undefined : { type, nonce, answer: { kind, ...list } };
+    }
+    const id = at(json, "id");
+    const guild = at(json, "guild");
+    const user = at(json, "user");
+    const hash = at(json, "hash");
+    const kind = at(json, "kind");
+    if (!requestId(id)) return undefined;
+    if (type === "code" && (kind === "patron" || kind === "server") && b64(hash, 32))
+      return { type, id, kind, hash };
+    if (type === "unlink" && discordId(user)) return { type, id, user };
+    if (type === "unpair" && discordId(guild)) return { type, id, guild };
+    const list = type === "added" ? booksOracle(json) : undefined;
+    if (list === undefined || list.books.length === 0 || !discordId(guild)) return undefined;
+    return { type, id, guild, ...list };
+  }
+
+  it("accepts exactly the messages of the protocol, and keeps nothing else of them", () => {
+    assert.equal(parseFrame(" ".repeat(MAX_FRAME) + "{}"), undefined);
+    const parts = [
+      ...JSON_PARTS,
+      '"type":"added",',
+      '"kind":"server",',
+      '"extra":"x",',
+      '{"title":"T","authors":[]},',
+      "1e400",
+      "9007199254740993",
+      " ".repeat(MAX_TEXT),
+      "x".repeat(MAX_TEXT),
+      '{"title":"\\u200b \\u202e","authors":[]},',
+    ];
+    fuzz("frame", parts, (text) => {
+      const expected = frameOracle(text);
+      assert.deepEqual(parseFrame(text), expected);
+      return expected !== undefined;
+    });
+  });
+});
+
+describe("shown text", () => {
+  /**
+   * Checks that Discord reads text as plain: a scan that skips escaped
+   * characters finds no punctuation left, and there is one line.
+   *
+   * @param text - Rendered text.
+   */
+  function assertPlain(text: string): void {
+    for (let i = 0; i < text.length; i++) {
+      const ch = text.charAt(i);
+      if (ch === "\\") {
+        i += 1;
+        assert.match(text.charAt(i), /^[^A-Za-z0-9\s]$/);
+        continue;
+      }
+      const code = ch.charCodeAt(0);
+      const alphanumeric = /^[A-Za-z0-9 ]$/.test(ch);
+      assert.ok(alphanumeric || code > 0xa0, `unescaped ${JSON.stringify(ch)}`);
+    }
+    assert.ok(!/[\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/.test(text));
+    assert.ok(!/\p{Cs}/u.test(text));
+  }
+
+  it("never leaves a link, a mention, formatting or a second line in outside text", () => {
+    const parts = ["@", "<@1>", "https://", "](", "\\", "\n", "`", "||", "\ud800", "\u202e", "*"];
+    fuzz("text", parts, (text) => {
+      const out = plain(text, 60);
+      assertPlain(out);
+      assert.ok([...out.replaceAll(/\\(.)/g, "$1")].length <= 60);
+      return true;
+    });
+  });
+
+  it("keeps the words", () => {
+    assert.equal(plain("Dune  Messiah\n", 60), "Dune Messiah");
+    assert.equal(plain("abcdef", 4), "abc…");
+    assert.equal(plain("📚📚", 2), "📚📚");
+  });
+
+  it("fits any list in one message, and counts what it left out", () => {
+    const long = { title: "*".repeat(MAX_TEXT), authors: ["_".repeat(MAX_TEXT)] };
+    const list = { books: Array.from({ length: MAX_BOOKS }, () => long), more: 2 ** 53 - 1 - 10 };
+    const name = "[".repeat(MAX_LIBRARY_NAME);
+    for (const { content } of [
+      addedMessage(name, list),
+      booksMessage("search", name, list),
+      booksMessage("recommend", name, list),
+    ]) {
+      assert.ok(content.length <= MAX_CONTENT, String(content.length));
+      const shown = content.split("\n").filter((line) => line.startsWith("- ")).length;
+      assert.ok(shown > 0 && shown < MAX_BOOKS);
+      assert.ok(content.endsWith(`and ${String(list.more + MAX_BOOKS - shown)} more`));
+    }
+  });
+});
+
+describe("Discord's replies", () => {
+  it("calls a place gone only when Discord names it so", () => {
+    fuzz("reply", [...JSON_PARTS, "10004", "10003", '"code":10004,'], (text) => {
+      const code = at(read(text), "code");
+      const gone = code === 10003 || code === 10004;
+      assert.equal(readOutcome(404, text), gone ? "gone" : "missing");
+      assert.equal(readOutcome(200, text), "ok");
+      assert.equal(readOutcome(204, text), "ok");
+      assert.equal(readOutcome(403, text), "forbidden");
+      assert.equal(readOutcome(429, text), "later");
+      assert.equal(readOutcome(502, text), "later");
+      assert.equal(readOutcome(400, text), "failed");
+      return gone;
+    });
+  });
+});
+
+describe("Discord's signature", () => {
+  /** The clock, which the corpus was signed for. */
+  const NOW = 1_798_300_000;
+
+  /** Mutated requests; each one is signed and checked. */
+  const SIGNED_ROUNDS = 4_000;
+
+  /**
+   * The verdict of the code under test.
+   *
+   * @param key - Public key.
+   * @param timestamp - The timestamp header.
+   * @param signature - The signature header.
+   * @param body - The body.
+   * @returns Whether it was accepted.
+   */
+  function verdict(
+    key: string,
+    timestamp: string,
+    signature: string,
+    body: string,
+  ): Promise<boolean> {
+    const bytes = new TextEncoder().encode(body);
+    return isFromDiscord(key, { signature, timestamp }, bytes, NOW * 1000);
+  }
+
+  /**
+   * What the verdict must be. An Ed25519 signature is a function of the key
+   * and the message, so signing again tells the one that is right without
+   * verifying any.
+   *
+   * @param timestamp - The timestamp header.
+   * @param signature - The signature header.
+   * @param body - The body.
+   * @returns Whether to accept it.
+   */
+  async function oracle(timestamp: string, signature: string, body: string): Promise<boolean> {
+    if (timestamp.length < 1 || timestamp.length > 12) return false;
+    let seconds = 0;
+    for (const ch of timestamp) {
+      const digit = "0123456789".indexOf(ch);
+      if (digit < 0) return false;
+      seconds = seconds * 10 + digit;
+    }
+    if (seconds < NOW - MAX_SKEW_SECONDS || seconds > NOW + MAX_SKEW_SECONDS) return false;
+    const right = (await sign(body, timestamp))["X-Signature-Ed25519"] ?? "";
+    // ASCII only: other characters also become a hex digit in lower case.
+    const digits = signature.replaceAll(/[A-F]/g, (ch) => ch.toLowerCase());
+    return digits === right;
+  }
+
+  it("judges every seed as its name says", async () => {
+    for (const [name, text] of seeds("signature")) {
+      const { key, timestamp, signature, body } = JSON.parse(text) as Record<string, string>;
+      const accepted = await verdict(key ?? "", timestamp ?? "", signature ?? "", body ?? "");
+      assert.equal(accepted, name.startsWith("accept_"), name);
+    }
+  });
+
+  it("accepts exactly a recent timestamp with the one right signature", async () => {
+    const corpus = seeds("signature").map(
+      ([, text]) => JSON.parse(text) as Record<"timestamp" | "body", string>,
+    );
+    const rand = rng(0x516e);
+    const parts = ["0", "1", "9", "a", "F", "+", "-", ".", " ", "e3", "00"];
+    const seen = { accepted: 0, late: 0, forged: 0 };
+    for (let i = 0; i < SIGNED_ROUNDS; i++) {
+      let { timestamp, body } = choose(rand, corpus);
+      // Signed after these changes, so only the timestamp can be wrong.
+      if (rand() < 0.5) timestamp = String(NOW + Math.floor((rand() - 0.5) * 3 * MAX_SKEW_SECONDS));
+      if (rand() < 0.2) timestamp = mutate(rand, timestamp, parts);
+      if (rand() < 0.5) body = mutate(rand, body, parts);
+      let signature = (await sign(body, timestamp))["X-Signature-Ed25519"] ?? "";
+      const honest = signature;
+      // Changed after it was signed.
+      const change = rand();
+      if (change < 0.15) signature = mutate(rand, signature, parts);
+      else if (change < 0.3) timestamp = mutate(rand, timestamp, parts);
+      else if (change < 0.45) body = mutate(rand, body, parts);
+      else if (change < 0.55) signature = signature.toUpperCase();
+      // A digit moved between the timestamp and the body signs the same.
+      else if (change < 0.6)
+        [timestamp, body] = [timestamp.slice(0, -1), timestamp.slice(-1) + body];
+      const expected = await oracle(timestamp, signature, body);
+      const input = JSON.stringify({ timestamp, signature, body });
+      assert.equal(await verdict(PUBLIC_KEY, timestamp, signature, body), expected, input);
+      if (expected) seen.accepted += 1;
+      else if (signature === honest) seen.late += 1;
+      else seen.forged += 1;
+    }
+    assert.ok(seen.accepted > 0 && seen.late > 0 && seen.forged > 0, JSON.stringify(seen));
+  });
+});

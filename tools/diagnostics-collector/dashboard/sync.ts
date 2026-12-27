@@ -249,13 +249,15 @@ async function storeIssuePage(
 }
 
 /**
- * The statements that replace the pull requests recorded for an issue and
- * mark it refreshed. Unchanged pull requests are left alone, so a refresh
- * that finds nothing new writes only the refresh time.
+ * The statements that replace the pull requests recorded for an issue, and
+ * the issue it duplicates, and mark it refreshed. Unchanged pull requests
+ * are left alone, so a refresh that finds nothing new writes only the
+ * issue's own row.
  *
  * @param db - Database.
  * @param number - Issue number.
  * @param prs - Pull requests from `pullRequestsFor`.
+ * @param duplicateOf - The issue it duplicates, from the same call, or null.
  * @param now - Unix time in milliseconds.
  * @returns Statements.
  */
@@ -269,6 +271,7 @@ function pullRequestStatements(
     mergedAt: number | null;
     mergeSha: string | null;
   }[],
+  duplicateOf: number | null,
   now: number,
 ): D1PreparedStatement[] {
   const stmts: D1PreparedStatement[] = [];
@@ -283,7 +286,11 @@ function pullRequestStatements(
         .bind(number, ...prs.map((pr) => pr.number)),
     );
   }
-  stmts.push(db.prepare("UPDATE issues SET prs_synced_at = ? WHERE number = ?").bind(now, number));
+  stmts.push(
+    db
+      .prepare("UPDATE issues SET prs_synced_at = ?, duplicate_of = ? WHERE number = ?")
+      .bind(now, duplicateOf, number),
+  );
   for (const pr of prs) {
     stmts.push(
       db
@@ -578,7 +585,9 @@ export async function syncIssues(
           continue;
         }
         stmts.push(
-          ...(got.labeled ? pullRequestStatements(db, n, got.prs, now) : dropStatements(db, n)),
+          ...(got.labeled
+            ? pullRequestStatements(db, n, got.prs, got.duplicateOf, now)
+            : dropStatements(db, n)),
         );
         refreshed += 1;
       }
@@ -630,7 +639,8 @@ export async function syncIssueNow(
   const prs = await pullRequestsFor(cfg, token, [number]);
   const stmts = issueStatements(db, got.issue);
   const refreshed = prs.get(number);
-  if (refreshed?.labeled) stmts.push(...pullRequestStatements(db, number, refreshed.prs, now));
+  if (refreshed?.labeled)
+    stmts.push(...pullRequestStatements(db, number, refreshed.prs, refreshed.duplicateOf, now));
   await db.batch(stmts);
   return "linked";
 }

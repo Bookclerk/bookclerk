@@ -773,6 +773,7 @@ pub async fn take_offered_copy_within(
             TakeFor::Catalog(writer) => Some(writer),
         },
         filling: None,
+        slow_down: bookclerk_acquire::StoreSlowDown::default(),
         // The offer was made for the edition the title sells now.
         edition: Some(title.edition_id.clone()),
     };
@@ -1101,6 +1102,12 @@ pub async fn run_acquire(
     // title.
     let mut unrecorded: std::collections::BTreeMap<(String, String), Vec<UnrecordedDownload>> =
         std::collections::BTreeMap::new();
+    // One signal per account: a person's run goes through a cool-down that
+    // was there before it, but ends once the store asks it to slow down.
+    let mut slow_downs: std::collections::BTreeMap<
+        (String, String),
+        bookclerk_acquire::StoreSlowDown,
+    > = std::collections::BTreeMap::new();
     let job_id = ctx.map(|c| c.fence.job_id.clone());
     let mut set_aside = 0u32;
     let starter = if mode.paced {
@@ -1267,6 +1274,7 @@ pub async fn run_acquire(
                 None
             },
             filling: None,
+            slow_down: slow_downs.entry(account_key.clone()).or_default().clone(),
             // The one the title sells when its turn comes: the list was read
             // before the run's first download.
             edition: None,
@@ -1275,6 +1283,19 @@ pub async fn run_acquire(
         loop {
             attempts += 1;
             let started_at = Utc::now();
+            // A title that was kept can still have paused the account: the
+            // store sent its audio and refused its companion PDF. A paced
+            // run waits for that as for any cool-down; this one ends.
+            if !mode.paced && !stored_only && req.slow_down.is_raised() {
+                let until = library
+                    .account_pace_state(&book.plugin_key, &book.account_id, started_at)
+                    .await?
+                    .cooldown_until
+                    .unwrap_or(started_at);
+                // The run ends here, so this is the ledger's last chance too.
+                record_pending(&library, &unrecorded, job_id.as_deref(), starter).await;
+                return Err(slowed_down(&book, until, ok, matched, failed).into());
+            }
             let result = if mode.pdf_only {
                 bookclerk_acquire::acquire_pdf_only(
                     &library,
@@ -1344,12 +1365,9 @@ pub async fn run_acquire(
                     // Final: a retry of this unpaced job would ask the
                     // store again through the cool-down; only a new request
                     // from a person may.
-                    return Err(JobFailedForGood(format!(
-                        "{} asked to slow down downloads on account {} until {until}; \
-                         acquired={ok} matched={matched} failed={failed}",
-                        book.source, book.account_id
-                    ))
-                    .into());
+                    // The run ends here, so this is the ledger's last chance too.
+                    record_pending(&library, &unrecorded, job_id.as_deref(), starter).await;
+                    return Err(slowed_down(&book, until, ok, matched, failed).into());
                 }
                 held.insert(
                     account_key.clone(),
@@ -1441,23 +1459,7 @@ pub async fn run_acquire(
     // Last chance for ledger rows that could not be written during the run:
     // a download the ledger does not know would let the next run exceed
     // the budget, so the run fails rather than end quietly short.
-    let mut lost = 0usize;
-    for (key, starts) in &unrecorded {
-        for (download_id, started_at) in starts {
-            if !record_download(
-                &library,
-                key,
-                download_id,
-                *started_at,
-                job_id.as_deref(),
-                starter,
-            )
-            .await
-            {
-                lost += 1;
-            }
-        }
-    }
+    let lost = record_pending(&library, &unrecorded, job_id.as_deref(), starter).await;
     if lost > 0 {
         anyhow::bail!("could not record {lost} download(s) against their account's pace; {detail}");
     }
@@ -1610,6 +1612,7 @@ async fn stored_title_request(
         destination_keys: bookclerk_acquire::DestinationKeys::default(),
         record_as: None,
         filling: None,
+        slow_down: bookclerk_acquire::StoreSlowDown::default(),
         edition: None,
     })
 }
@@ -1698,6 +1701,29 @@ async fn convert_titles(
 /// A store download whose ledger row is not written yet: its identity,
 /// kept for every later try, and when it started.
 type UnrecordedDownload = (DownloadId, DateTime<Utc>);
+
+/// Writes the downloads a run could not record when they happened, before
+/// the run ends.
+///
+/// # Returns
+///
+/// How many are still not written; each failure is logged.
+async fn record_pending(
+    library: &bookclerk_library::LibraryStore,
+    pending: &std::collections::BTreeMap<(String, String), Vec<UnrecordedDownload>>,
+    job_id: Option<&str>,
+    starter: DownloadStarter,
+) -> usize {
+    let mut lost = 0usize;
+    for (key, starts) in pending {
+        for (download_id, started_at) in starts {
+            if !record_download(library, key, download_id, *started_at, job_id, starter).await {
+                lost += 1;
+            }
+        }
+    }
+    lost
+}
 
 /// Writes one download to the account's ledger, trying three times.
 ///
@@ -1836,6 +1862,21 @@ async fn wait_for_pace(
             }
         }
     }
+}
+
+/// The final failure of an unpaced run whose store asked it to slow down.
+fn slowed_down(
+    book: &AcquireTitle,
+    until: DateTime<Utc>,
+    ok: u32,
+    matched: u32,
+    failed: u32,
+) -> JobFailedForGood {
+    JobFailedForGood(format!(
+        "{} asked to slow down downloads on account {} until {until}; \
+         acquired={ok} matched={matched} failed={failed}",
+        book.source, book.account_id
+    ))
 }
 
 /// How many store downloads an acquire attempt's outcome stands for, each
@@ -3000,6 +3041,7 @@ mod tests {
             destination_keys: bookclerk_acquire::DestinationKeys::default(),
             record_as: None,
             filling: None,
+            slow_down: bookclerk_acquire::StoreSlowDown::default(),
             edition: None,
         };
         let no_store = NoStoreFetch {

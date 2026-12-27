@@ -335,7 +335,7 @@ fn reading_order(a: &SeriesEntryRow, b: &SeriesEntryRow) -> std::cmp::Ordering {
 impl LibraryStore {
     /// The `entity_merges` survivor of a retired id of `kind`, when one
     /// merged away.
-    async fn merge_survivor(&self, kind: &str, id: &str) -> Result<Option<String>> {
+    pub(super) async fn merge_survivor(&self, kind: &str, id: &str) -> Result<Option<String>> {
         Ok(entity_merges::Entity::find()
             .filter(entity_merges::Column::Kind.eq(kind))
             .filter(entity_merges::Column::LoserId.eq(id))

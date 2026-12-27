@@ -158,7 +158,7 @@ async fn pool_runs_a_real_encode_in_a_confined_worker() {
         .await
         .expect("encode through the pool");
 
-    assert_eq!(result.output(), Some(output.as_path()));
+    assert_eq!(result, bookclerk_media::MediaJobOutput::File);
     let encoded = std::fs::metadata(&output).expect("encoded file");
     assert!(
         encoded.len() > 1_000,
@@ -265,7 +265,10 @@ async fn pool_packages_m4b_in_a_confined_worker() {
         })
         .await
         .expect("remux AAC parts through the pool");
-    assert_eq!(result.output(), Some(remuxed.as_path()));
+    let bookclerk_media::MediaJobOutput::FileWithChapters { chapters, .. } = result else {
+        panic!("packaging answers with its chapters: {result:?}");
+    };
+    assert_eq!(chapters.len(), 2);
     assert!(
         std::fs::metadata(&remuxed).expect("remuxed file").len() > 1_000,
         "remuxed M4B is implausibly small"
@@ -517,7 +520,14 @@ async fn pool_reads_back_the_tags_fixup_wrote() {
     })
     .await
     .expect("encode");
-    for (source, output) in [(input.clone(), m4b), (mp3, out.path().join("tagged.mp3"))] {
+    // Audio too long for a second copy is tagged where it lies.
+    let in_place = out.path().join("in_place.m4b");
+    std::fs::copy(&input, &in_place).expect("copy");
+    for (source, output) in [
+        (input.clone(), m4b),
+        (mp3, out.path().join("tagged.mp3")),
+        (in_place.clone(), in_place),
+    ] {
         pool.run(MediaJob::Fixup {
             request: Box::new(bookclerk_media::FixupRequest {
                 input: source,

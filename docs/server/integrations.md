@@ -261,6 +261,9 @@ Bookclerk asks every deployed metadata provider, in turn, when it:
   during acquire;
 - fills gaps (subjects, description, cover, language) on owned books with
   `bookclerk discover enrich-metadata`, or during `discover recommend`;
+  the record's ids for the work are kept too, and when another book in the
+  library already has one of them, the two become one book with both
+  recordings (see [One book, several recordings](#one-book-several-recordings));
 - reads the biographies and pictures on author and narrator pages
   (`audnexus`, [`wikipedia`](#wikipedia) and [`catalog`](#bookclerk-catalog)).
 
@@ -340,6 +343,27 @@ later.
 > [!NOTE]
 > Hardcover's API terms forbid using its data to train large language
 > models that are published or used commercially.
+
+### One book, several recordings
+
+A translation is a book of its own in the store that sells it, and two
+stores may give one book different titles. When a provider's record for one
+of your books names a work your library already has under another title, the
+two become one book: its page lists both recordings, and the address of the
+one that went away opens it.
+
+The global catalog knows which work a translation was made from when
+Wikidata states it. The catalog plugin passes that on, so the two become one
+book here. Only a few translations are linked that way so far.
+
+Only an id decides this, never a title. Two books stay separate when:
+
+- no author is on both;
+- an Administrator has split them;
+- one person has a shelf, a rating, a review or an open wish on both.
+
+A split puts them back: it moves the recordings you choose to a book of
+their own, and the two are not joined again.
 
 ### Hardcover shelves
 
@@ -804,7 +828,12 @@ Discovery document: `GET /.well-known/openid-configuration`.
 | `/oidc/authorize` | Authorization code with PKCE (`S256`). Needs a user's session; the operator Bearer is refused |
 | `/oidc/token` | `authorization_code` and `refresh_token`. Errors are RFC 6749 JSON (`{"error": "invalid_grant", "error_description": "…"}`) |
 | `/oidc/userinfo` | Takes a Bearer access token |
+| `/oidc/jwks` | The public key that checks the tokens' signatures, as a JSON Web Key Set |
 | `/oidc/revoke` | Revokes a refresh token |
+
+With operator auth off (`[daemon.auth] enabled = false`) the provider is off
+too: everyone who can reach Bookclerk is the operator then, so it cannot vouch
+for anyone to another app.
 
 ### Register an app
 
@@ -858,8 +887,16 @@ Set Audiobookshelf's OpenID issuer to:
 
 ### Tokens
 
-Access and ID tokens are HS256 JWTs, keyed from the operator token's
-material. Rotating the operator token makes existing JWTs stop verifying.
+Access and ID tokens are JWTs signed with RS256. The library has one
+signing key of its own, made the first time it is needed and sealed in
+`encrypted_secrets`. Apps check a signature with the public key from
+`/oidc/jwks`; the token's `kid` header names it. The operator token plays no
+part, so rotating it leaves the tokens valid.
+
+> [!NOTE]
+> An app set up by hand needs `RS256` as its signing algorithm and the
+> `jwks_uri` from the discovery document. In Audiobookshelf, press
+> **Auto-populate** beside the issuer to read both again.
 
 Decision record:
 [Plugin-provided OIDC clients](../adr/plugin-oidc-clients.md). Plugin
@@ -928,7 +965,9 @@ Apple's callback is a `POST` (`form_post`).
 The redirect URI is `{effective origin}/api/auth/oidc/callback`. The
 effective origin is `integrations.public_origin` when set, and otherwise
 the bound loopback address (`localhost` under the tray or `cargo dev`).
-Off loopback, set `public_origin`.
+A browser that opened Bookclerk at a loopback IP address, such as
+`http://127.0.0.1:8787`, is sent back to that address, so register it with
+the provider too. **Settings → Signing in** shows the one in use. Off loopback, set `public_origin`.
 
 ### Who gets in
 

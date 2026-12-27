@@ -2925,14 +2925,13 @@ pub fn validate_daemon_listen_against_auth(
     Ok(())
 }
 
-/// Pushes the reloaded listen set and auth flags into the optional tray companion.
+/// Pushes the reloaded listen set into the optional tray companion.
 async fn refresh_tray_after_reload(state: &AppState, config: &Config) {
     let tray = state.tray.read().await.clone();
     let Some(tray) = tray else {
         return;
     };
-    let auth = state.auth_snapshot().await;
-    crate::tray_companion::update_tray_after_reload(&tray, config, &auth);
+    crate::tray_companion::update_tray_after_reload(&tray, config);
 }
 
 /// Parse `daemon.listen` and reject unsafe auth/listen combinations.
@@ -5238,14 +5237,14 @@ pub async fn get_settings(
         .unwrap_or_default();
     let auth = state.auth_snapshot().await;
     let mut settings = current_settings_snapshot(&cfg);
-    // `output.*` comes from the `core.output` document itself, so a relative
-    // `widevine_cdm` reads back as stored rather than resolved for this host.
+    // `output.*` comes from the `core.output` document itself, not
+    // from this host's overlaid configuration.
     let (output_revision, output_example) =
         match bookclerk_control_plane::load_output(&library).await {
             Ok(doc) => {
                 insert_output_settings(&mut settings, &doc.body);
                 let mut output = cfg.output.clone();
-                doc.body.apply_to(&mut output, None);
+                doc.body.apply_to(&mut output);
                 (Some(doc.revision), Some(output_example(&output)))
             }
             Err(err) => {
