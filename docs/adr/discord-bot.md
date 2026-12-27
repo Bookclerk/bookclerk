@@ -125,9 +125,10 @@ learn it, and posting it in a server must be the patron's own choice.
     180 days.
 18. **The bot limits what it asks the catalog.** It calls the catalog's
     Worker over a private binding, past the public sign-in and its limits.
-    The bot counts instead: 120 suggestions a minute per person, 300
-    questions a minute per server, and 50,000 a day in all, of which
-    suggestions may use 40,000. A search by theme counts as five. Past a limit nothing is suggested, and
+    The bot counts instead: 120 suggestions and 6 themes a minute per
+    person, 300 questions a minute per server, and 50,000 a day in all.
+    Suggestions and themes may use 40,000 of them, and a search by theme
+    counts as five, so a chosen book can still be nominated. Past a limit nothing is suggested, and
     nominating by title and author still works.
 19. **Linking is the choice to help a club choose.** Once libraries can
     answer for it, a linked member's taste may count toward a theme's

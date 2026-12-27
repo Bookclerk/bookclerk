@@ -691,10 +691,17 @@ const MAX_GENRE = 30;
  *
  * @param theme - What was asked for.
  * @param books - The books, 1 to 5.
- * @param club - Whether they can be nominated.
+ * @param show - What the message can have.
+ * @param show.cards - Cards. Discord drops them without a word where the bot
+ *   may not embed links, so the books are then named in the text.
+ * @param show.buttons - Buttons to nominate the books.
  * @returns The message.
  */
-export function themeMessage(theme: string, books: readonly Recommended[], club: boolean): Message {
+export function themeMessage(
+  theme: string,
+  books: readonly Recommended[],
+  show: { readonly cards: boolean; readonly buttons: boolean },
+): Message {
   const cards = books.map(({ book, details }, at): Embed => {
     const genres = (details?.genres ?? [])
       .filter((genre) => genre.length <= MAX_GENRE)
@@ -718,18 +725,19 @@ export function themeMessage(theme: string, books: readonly Recommended[], club:
     label: `Nominate ${String(at + 1)}`,
     custom_id: `nominate:${book.work}`,
   }));
+  const heading = `Books for **${plain(theme, 100)}**`;
+  const lines = books.map(({ book }, at) => `${String(at + 1)}. ${named(book)}`);
   return {
-    ...message(`Books for **${plain(theme, 100)}**`),
+    ...message(show.cards ? heading : listText(heading, lines)),
     // As for new books: hiding link previews would hide the cards.
-    flags: 0,
-    embeds: cards,
-    components: club ? [{ type: 1, components: buttons }] : [],
+    ...(show.cards ? { flags: 0, embeds: cards } : {}),
+    components: show.buttons ? [{ type: 1, components: buttons }] : [],
   };
 }
 
 /** The fixed sentences of the club commands. */
 export const CLUB_TEXT = {
-  serverOnly: "Use this in a server.",
+  serverOnly: "Use this in a server that has added the bot.",
   needsAuthor:
     "I don't know that book. Choose one of the suggestions while you type, or give its title and its author.",
   unknownBook: "The catalog no longer has that book. Give its title and its author instead.",

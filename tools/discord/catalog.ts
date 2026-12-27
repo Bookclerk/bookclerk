@@ -11,8 +11,11 @@ import { oneLine } from "./render.ts";
 /** Most questions to the catalog a day, over all servers. */
 export const DAILY_CALLS = 50_000;
 
-/** How many of them suggestions may use, so commands still work after. */
-export const DAILY_SUGGESTIONS = 40_000;
+/**
+ * How many of them suggestions and themes may use, so that a book someone
+ * chose can still be nominated after.
+ */
+export const DAILY_BROWSING = 40_000;
 
 /** Books asked for as someone types. */
 export const SUGGESTIONS = 10;
@@ -169,7 +172,7 @@ export function readBooks(reply: unknown): CatalogBook[] | undefined {
 
 /**
  * Reads an answer of a search by theme. A book without a usable id, title
- * or score is left out.
+ * or score is left out, and so is one that is there already.
  *
  * @param reply - `{ ok: true, value: { books: [...] } }`, or a refusal.
  * @returns The books, or undefined for a refusal or anything else.
@@ -177,14 +180,15 @@ export function readBooks(reply: unknown): CatalogBook[] | undefined {
 export function readFound(reply: unknown): FoundBook[] | undefined {
   const value = valueOf(reply);
   if (!isObject(value) || !Array.isArray(value["books"])) return undefined;
-  const found: FoundBook[] = [];
+  const found = new Map<string, FoundBook>();
   for (const entry of (value["books"] as unknown[]).slice(0, MAX_BOOKS)) {
     const book = readBook(entry);
     const score = isObject(entry) ? entry["score"] : undefined;
     if (book === undefined || typeof score !== "number" || !(score >= 0 && score <= 1)) continue;
-    found.push({ ...book, score });
+    // The first is the best. Discord refuses two buttons for one book.
+    if (!found.has(book.work)) found.set(book.work, { ...book, score });
   }
-  return found;
+  return [...found.values()];
 }
 
 /**
@@ -254,7 +258,7 @@ export async function suggestBooks(
   if (env.CATALOG === undefined || text.length < MIN_TEXT) return [];
   if (!(await allowed(env.LIMIT_SUGGEST, user))) return [];
   if (!(await allowed(env.LIMIT_CLUB, guild))) return [];
-  if (!(await clubs.countCall(DAILY_SUGGESTIONS))) return [];
+  if (!(await clubs.countCall(DAILY_BROWSING))) return [];
   return (await within(env.CATALOG.suggest(text, SUGGESTIONS), readBooks)) ?? [];
 }
 
@@ -293,7 +297,8 @@ export async function findBook(
  *
  * @param env - Bindings.
  * @param clubs - Counts the day's questions.
- * @param asker - The server that asks, or the person in a direct message.
+ * @param user - Who asks.
+ * @param guild - The server that asks, if one does.
  * @param text - What about.
  * @returns The books, the best first, or undefined when the catalog could not
  *   be asked.
@@ -301,12 +306,14 @@ export async function findBook(
 export async function searchTheme(
   env: Env,
   clubs: Clubs,
-  asker: string,
+  user: string,
+  guild: string | undefined,
   text: string,
 ): Promise<readonly FoundBook[] | undefined> {
   if (env.CATALOG === undefined) return undefined;
-  if (!(await allowed(env.LIMIT_CLUB, asker))) return undefined;
-  if (!(await clubs.countCall(DAILY_CALLS, SEARCH_COST))) return undefined;
+  if (!(await allowed(env.LIMIT_THEMES, user))) return undefined;
+  if (guild !== undefined && !(await allowed(env.LIMIT_CLUB, guild))) return undefined;
+  if (!(await clubs.countCall(DAILY_BROWSING, SEARCH_COST))) return undefined;
   return within(env.CATALOG.search(text, MAX_BOOKS), readFound, SEARCH_WAIT_MS);
 }
 
@@ -324,6 +331,6 @@ export async function bookDetails(
   works: readonly string[],
 ): Promise<ReadonlyMap<string, BookDetails>> {
   if (env.CATALOG === undefined || works.length === 0) return new Map();
-  if (!(await clubs.countCall(DAILY_CALLS))) return new Map();
+  if (!(await clubs.countCall(DAILY_BROWSING))) return new Map();
   return (await within(env.CATALOG.books(works), readDetails, SEARCH_WAIT_MS)) ?? new Map();
 }

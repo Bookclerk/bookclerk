@@ -333,7 +333,8 @@ describe("interaction", () => {
       canPost = has(8n) || (has(1024n) && has(2048n) && has(16384n));
       canPoll = has(8n) || has(2n ** 49n);
     }
-    return { ...from, server: { guild, channel, canManage, canPost, canPoll } };
+    const installed = at(at(json, "authorizing_integration_owners"), "0") === guild;
+    return { ...from, server: { guild, channel, canManage, canPost, canPoll, installed } };
   }
 
   it("reads exactly who did what and where", () => {
@@ -348,6 +349,7 @@ describe("interaction", () => {
       '"custom_id":"pick",',
       "vote:",
       "nominate:",
+      '"authorizing_integration_owners":{"0":"300000000000000001"},',
       '"name":"recommend",',
       '"7",',
       '"app_permissions":"562949953421312",',
@@ -735,7 +737,7 @@ describe("the catalog's themes", () => {
         assert.equal(found, undefined);
         return false;
       }
-      const known = books.slice(0, 25).filter((one) => {
+      const usable = books.slice(0, 25).filter((one) => {
         const title = at(one, "title");
         const score = at(one, "score");
         return (
@@ -746,6 +748,8 @@ describe("the catalog's themes", () => {
           Math.min(Math.max(score, 0), 1) === score
         );
       });
+      const ids = usable.map((one) => at(one, "id"));
+      const known = usable.filter((_, i) => ids.indexOf(ids[i]) === i);
       assert.deepEqual(
         found?.map((book) => [book.work, book.score]),
         known.map((one) => [at(one, "id"), at(one, "score")]),

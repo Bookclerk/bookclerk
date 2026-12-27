@@ -40,7 +40,7 @@ const MAX_CHOICE = 100;
 /** Starts the value of a suggestion that names a nomination. */
 const NOMINATION = "nomination:";
 
-/** An interaction in a server. */
+/** An interaction in a server that added the bot. */
 type ServerOrigin = Origin & {
   /** The server channel. */
   readonly server: ServerChannel;
@@ -56,13 +56,13 @@ export type ClubCommand = Extract<
 export type ClubButton = Extract<Button, { name: "nominate" | "vote" | "pick" | "clearclub" }>;
 
 /**
- * Whether an interaction came from a server.
+ * Whether an interaction came from a server that added the bot.
  *
  * @param origin - Who and where.
  * @returns True when it did.
  */
 function inServer(origin: Origin): origin is ServerOrigin {
-  return origin.server !== undefined;
+  return origin.server?.installed === true;
 }
 
 /**

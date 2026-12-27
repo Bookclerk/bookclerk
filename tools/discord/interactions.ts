@@ -38,6 +38,9 @@ export const DEFAULT_POLL_DAYS = 3;
 /** Most books one menu may choose. */
 const MAX_CHOSEN = 10;
 
+/** Discord's key for the server the bot was added to, among those who did. */
+const SERVER_INSTALLED = "0";
+
 /** A Discord id: a 64-bit number as decimal text. */
 const SNOWFLAKE = /^[1-9][0-9]{14,19}$/;
 
@@ -74,6 +77,11 @@ export interface ServerChannel {
   readonly canPost: boolean;
   /** Whether the bot may post a poll in the channel. */
   readonly canPoll: boolean;
+  /**
+   * Whether the bot was added to the server. Someone who added it to their
+   * own account can use some commands in a server without it.
+   */
+  readonly installed: boolean;
 }
 
 /** Commands without options. */
@@ -301,7 +309,10 @@ function parseOrigin(json: Record<string, unknown>): Origin | undefined {
     ours !== undefined && ((ours & ADMINISTRATOR) !== 0n || (ours & bits) === bits);
   const canPost = may(POSTING);
   const canPoll = may(POLLS);
-  return { application, token, user, server: { guild, channel, canManage, canPost, canPoll } };
+  const owners = json["authorizing_integration_owners"];
+  const installed = isObject(owners) && owners[SERVER_INSTALLED] === guild;
+  const server = { guild, channel, canManage, canPost, canPoll, installed };
+  return { application, token, user, server };
 }
 
 /**

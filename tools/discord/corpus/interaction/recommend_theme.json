@@ -28,5 +28,8 @@
   },
   "permissions": "2248473465835073",
   "roles": []
+ },
+ "authorizing_integration_owners": {
+  "1": "200000000000000001"
  }
 }

@@ -409,18 +409,17 @@ export class Clubs {
    * The catalog books a server nominated or picked, the newest first.
    *
    * @param guild - Server id.
-   * @param limit - Most returned.
    * @returns Their work ids, each once.
    */
-  async works(guild: string, limit: number): Promise<string[]> {
+  async works(guild: string): Promise<string[]> {
     const { results } = await this.#db
       .prepare(
         `SELECT work_id, MAX(at) AS at FROM
            (SELECT work_id, nominated_at AS at FROM nominations WHERE guild_id = ?1
             UNION ALL SELECT work_id, picked_at AS at FROM picks WHERE guild_id = ?1)
-         WHERE work_id IS NOT NULL GROUP BY work_id ORDER BY at DESC, work_id LIMIT ?2`,
+         WHERE work_id IS NOT NULL GROUP BY work_id ORDER BY at DESC, work_id`,
       )
-      .bind(guild, limit)
+      .bind(guild)
       .all<{ work_id: string }>();
     return results.map((row) => row.work_id);
   }

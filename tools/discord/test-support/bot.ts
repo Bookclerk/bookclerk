@@ -58,6 +58,7 @@ export function testEnv(extra: Partial<Env> = {}): Env {
     LIMIT_CODES: OPEN,
     LIMIT_COMMANDS: OPEN,
     LIMIT_SUGGEST: OPEN,
+    LIMIT_THEMES: OPEN,
     LIMIT_CLUB: OPEN,
     ...extra,
   };
@@ -143,6 +144,8 @@ export interface From {
   readonly bot?: string;
   /** Server id; the test server by default. */
   readonly guild?: string;
+  /** Whether only this person added the bot, and not the server. */
+  readonly personal?: boolean;
 }
 
 /** The first answer to an interaction, as the tests read it. */
@@ -184,6 +187,7 @@ export async function interact(
   from: From = {},
   env: Env = testEnv(),
 ): Promise<Answered> {
+  const guild = from.guild ?? ID.guild;
   const user = { id: from.user ?? ID.user, username: "reader", global_name: "A Reader" };
   const body = JSON.stringify({
     type,
@@ -193,11 +197,12 @@ export async function interact(
     ...(from.permissions === undefined
       ? { user }
       : {
-          guild_id: from.guild ?? ID.guild,
+          guild_id: guild,
           channel_id: ID.channel,
           member: { user, permissions: from.permissions },
           // View Channel, Send Messages, Embed Links, Create Polls.
           app_permissions: from.bot ?? "562949953440768",
+          authorizing_integration_owners: from.personal === true ? { 1: user.id } : { 0: guild },
         }),
   });
   const response = await call(

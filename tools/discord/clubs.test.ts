@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { env as bindings } from "cloudflare:test";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 
-import { DAILY_CALLS, DAILY_SUGGESTIONS, type CatalogBooks } from "./catalog.ts";
+import { DAILY_CALLS, DAILY_BROWSING, type CatalogBooks } from "./catalog.ts";
 import { Clubs, MAX_NOMINATIONS, MAX_PER_PERSON, MAX_PICKS, MAX_POLL, STALE_MS } from "./clubs.ts";
 import type { Env } from "./env.ts";
 import { rank } from "./recommend.ts";
@@ -326,7 +326,7 @@ describe("suggestions", () => {
     await clubs.countCall(1);
     const set = (calls: number): Promise<unknown> =>
       bindings.ROUTING.prepare("UPDATE catalog_calls SET calls = ?").bind(calls).run();
-    await set(DAILY_SUGGESTIONS - 1);
+    await set(DAILY_BROWSING - 1);
     assert.equal((await typing("dune"))?.length, 1);
     assert.deepEqual(await typing("dune"), []);
     assert.match(
@@ -359,7 +359,7 @@ describe("recommending for a theme", () => {
     discord.length = 0;
     const first = await type("recommend", { theme: "light@houses" }, from, env);
     // In a server the answer is for everyone.
-    const flags = from.permissions === undefined ? 64 : 0;
+    const flags = from.permissions === undefined || from.personal === true ? 64 : 0;
     assert.deepEqual(first, { type: 5, data: { flags } });
     const [edit] = discord;
     assert.ok(edit);
@@ -420,7 +420,7 @@ describe("recommending for a theme", () => {
     // A genre of half the club's books lifts half as far.
     assert.deepEqual(order([work(3), work(0)]), ["2", "1", "4"]);
     assert.equal((await shown()).titles.includes("4. Tide"), false);
-    assert.deepEqual(await clubs.works(ELSEWHERE, 5), []);
+    assert.deepEqual(await clubs.works(ELSEWHERE), []);
   });
 
   it("answers privately in a direct message, with nothing to nominate", async () => {
@@ -443,8 +443,39 @@ describe("recommending for a theme", () => {
     const books = (): Promise<unknown> => Promise.reject(new Error("cut short"));
     const bare = await shown(MEMBER, withCatalog({ CATALOG: { ...CATALOG, books } }));
     assert.equal(bare.titles.length, 5);
-    await clubs.countCall(DAILY_CALLS, DAILY_CALLS);
+    const often = withCatalog({ LIMIT_THEMES: SHUT });
+    assert.equal((await shown(MEMBER, often)).content, CLUB_TEXT.noTheme);
+    await clubs.countCall(DAILY_CALLS, DAILY_BROWSING);
     assert.equal((await shown()).content, CLUB_TEXT.noTheme);
+    // Nominating a book by its id still works.
+    const picked = await type("nominate", { book: DUNE }, MEMBER, withCatalog());
+    assert.match(textOf(picked) ?? "", /^Nominated/);
+    // Nor does the note stay when the database fails.
+    await bindings.ROUTING.prepare("DROP TABLE catalog_calls").run();
+    try {
+      assert.equal((await shown()).content, CLUB_TEXT.noTheme);
+    } finally {
+      await bindings.ROUTING.prepare(
+        "CREATE TABLE catalog_calls (day INTEGER PRIMARY KEY, calls INTEGER NOT NULL) STRICT",
+      ).run();
+    }
+  });
+
+  it("does not start a list in a server that never added the bot", async () => {
+    const personal = { ...MEMBER, personal: true };
+    const { titles: found, buttons } = await shown(personal);
+    assert.equal(found.length, 5);
+    assert.deepEqual(buttons, []);
+    const id = `nominate:${DUNE}`;
+    const pressed = await interact(3, { custom_id: id }, personal, withCatalog());
+    assert.equal(textOf(pressed), CLUB_TEXT.serverOnly);
+  });
+
+  it("names the books in the text where the bot may not post cards", async () => {
+    const { content, titles: found, buttons } = await shown({ ...MEMBER, bot: "3072" });
+    assert.deepEqual(found, []);
+    assert.match(content, /\n5\. \*\*Rock\*\* by A\\\. Writer$/);
+    assert.equal(buttons.length, 5);
   });
 });
 
@@ -727,7 +758,7 @@ describe("club messages", () => {
     const genres = Array.from({ length: 5 }, () => "[".repeat(30));
     const details = { description: "*".repeat(220), genres, audio: true };
     const five = Array.from({ length: 5 }, () => ({ book, details }));
-    const { embeds = [] } = themeMessage("*".repeat(100), five, true);
+    const { embeds = [] } = themeMessage("*".repeat(100), five, { cards: true, buttons: true });
     const size = embeds.reduce(
       (sum, card) => sum + card.title.length + (card.description ?? "").length,
       0,

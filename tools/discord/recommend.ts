@@ -47,7 +47,7 @@ function telling(details: BookDetails | undefined): ReadonlySet<string> {
  *
  * @param found - The books.
  * @param details - What is known about them and about the club's books.
- * @param club - Work ids of the club's books. They are left out.
+ * @param club - Work ids of all the club's books. They are left out.
  * @returns The books, the best first.
  */
 export function rank(
@@ -71,6 +71,17 @@ export function rank(
 }
 
 /**
+ * The server whose club an answer is for.
+ *
+ * @param origin - Who asks, and where.
+ * @returns The server's id. Undefined in a direct message, and in a server
+ *   that never added the bot, where the other club commands do not exist.
+ */
+function clubOf(origin: Origin): string | undefined {
+  return origin.server?.installed === true ? origin.server.guild : undefined;
+}
+
+/**
  * Finds the books for a theme.
  *
  * @param context - Bindings and database.
@@ -80,22 +91,26 @@ export function rank(
  */
 async function answer(context: Context, origin: Origin, theme: string): Promise<Message> {
   const { env, clubs } = context;
-  const guild = origin.server?.guild;
-  const found = await searchTheme(env, clubs, guild ?? origin.user.id, theme);
+  const { user, server } = origin;
+  const guild = clubOf(origin);
+  const found = await searchTheme(env, clubs, user.id, guild, theme);
   if (found === undefined) return message(CLUB_TEXT.noTheme);
-  const club = guild === undefined ? [] : await clubs.works(guild, MAX_BOOKS);
-  const asked = [found.map((book) => book.work), club];
+  const club = guild === undefined ? [] : await clubs.works(guild);
+  const asked = [found.map((book) => book.work), club.slice(0, MAX_BOOKS)];
   const [theirs, ours] = await Promise.all(asked.map((works) => bookDetails(env, clubs, works)));
   const details = new Map([...(theirs ?? []), ...(ours ?? [])]);
   const books = rank(found, details, club)
     .slice(0, RECOMMENDED)
     .map((book): Recommended => ({ book, details: details.get(book.work) }));
   if (books.length === 0) return message(CLUB_TEXT.nothingFound);
-  return themeMessage(theme, books, guild !== undefined);
+  return themeMessage(theme, books, {
+    cards: server?.canPost !== false,
+    buttons: guild !== undefined,
+  });
 }
 
 /**
- * `/recommend` with a theme. In a server everyone sees the answer.
+ * `/recommend` with a theme. Everyone in a club's server sees the answer.
  *
  * @param context - Bindings and database.
  * @param origin - Who asks, and where.
@@ -104,9 +119,11 @@ async function answer(context: Context, origin: Origin, theme: string): Promise<
  */
 export function recommendTheme(context: Context, origin: Origin, theme: string): FirstAnswer {
   const work = async (): Promise<void> => {
-    await editAnswer(origin.application, origin.token, await answer(context, origin, theme));
+    // Whatever goes wrong, the note must not stay.
+    const shown = await answer(context, origin, theme).catch(() => message(CLUB_TEXT.noTheme));
+    await editAnswer(origin.application, origin.token, shown);
   };
   context.later(work());
-  const flags = origin.server === undefined ? EPHEMERAL : 0;
+  const flags = clubOf(origin) === undefined ? EPHEMERAL : 0;
   return { type: RESPONSE.deferred, data: { flags } };
 }
