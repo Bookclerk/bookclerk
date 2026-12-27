@@ -873,6 +873,7 @@ fn is_retryable(err: &StorageError) -> bool {
         | StorageError::InvalidCursor(_)
         | StorageError::Integrity(_)
         | StorageError::Conflict(_)
+        | StorageError::Unsupported(_)
         | StorageError::Other(_) => false,
     }
 }

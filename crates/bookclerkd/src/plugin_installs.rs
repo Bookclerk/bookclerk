@@ -663,14 +663,14 @@ pub struct PluginVersionApproval {
 pub async fn approve_plugin_version(
     State(state): State<Arc<AppState>>,
     Path((key, version)): Path<(String, String)>,
-    body: Option<Json<PluginVersionApproval>>,
+    body: Option<Json<Option<PluginVersionApproval>>>,
 ) -> Result<Json<PluginVersionApproved>, Response> {
     let library = state.library_snapshot().await;
     let row = load_version(&library, &key, &version)
         .await
         .map_err(library_error)?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, format!("version {key} {version}")))?;
-    let approval = body.map(|Json(body)| body).unwrap_or_default();
+    let approval = body.and_then(|Json(body)| body).unwrap_or_default();
     let earlier = if approval.reset {
         None
     } else {

@@ -1163,6 +1163,47 @@ mod tests {
         [&bytes[..=field], &varint, &bytes[end + 1..]].concat()
     }
 
+    /// A small file of `groups` row groups of `rows` equal log rows each,
+    /// with no statistics to skip a group by.
+    fn repeated_rows(groups: usize, rows: usize) -> Bytes {
+        let one = logs(&[1_000]);
+        let picks = UInt32Array::from(vec![0; rows]);
+        let batch = take_record_batch(&one, &picks).expect("take");
+        let properties = WriterProperties::builder()
+            .set_compression(Compression::ZSTD(ZstdLevel::try_new(3).expect("level")))
+            .set_statistics_enabled(parquet::file::properties::EnabledStatistics::None)
+            .build();
+        let mut out = Vec::new();
+        let mut writer =
+            ArrowWriter::try_new(&mut out, batch.schema(), Some(properties)).expect("writer");
+        for _ in 0..groups {
+            writer.write(&batch).expect("write");
+            writer.flush().expect("flush");
+        }
+        writer.close().expect("close");
+        Bytes::from(out)
+    }
+
+    #[test]
+    fn a_file_of_more_rows_than_the_store_writes_is_refused_even_when_none_are_kept() {
+        const ROWS: usize = 1 << 20;
+        let nothing = Some((0, 1));
+        let read = |file: &Bytes| {
+            let mut budget = 1 << 20;
+            read_parquet_in(Table::Logs, "k", file.clone(), &mut budget, nothing)
+        };
+        let groups = crate::pages::MAX_FILE_ROWS / ROWS;
+        let long = repeated_rows(groups + 1, ROWS);
+        assert!(long.len() < 1 << 20, "{} bytes", long.len());
+        assert!(matches!(
+            read(&long),
+            Err(FileError::Pages(crate::pages::PageError::FileTooLong))
+        ));
+        assert_eq!(read(&repeated_rows(1, ROWS)).expect("read").len(), 0);
+        let most = declared_pages(&repeated_rows(groups, ROWS), usize::MAX).expect("pages");
+        assert_eq!(most.rows, crate::pages::MAX_FILE_ROWS);
+    }
+
     #[test]
     fn a_page_that_declares_gigabytes_is_refused_before_it_is_read() {
         let file = with_huge_page(i32::MAX);

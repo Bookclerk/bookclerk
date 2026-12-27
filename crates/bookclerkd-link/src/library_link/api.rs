@@ -641,9 +641,9 @@ fn owner_refusal(answer: Option<bookclerk_node_proto::Frame>) -> Response {
 pub async fn post_library_scan(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(library_id): axum::extract::Path<String>,
-    body: Option<Json<LibraryScanBody>>,
+    body: Option<Json<Option<LibraryScanBody>>>,
 ) -> Result<Json<LibraryScanPlanned>, Response> {
-    let body = body.map(|Json(body)| body).unwrap_or_default();
+    let body = body.and_then(|Json(body)| body).unwrap_or_default();
     // A blank account names nothing; dropping it would widen the scan to
     // every account of this node's owner.
     if body.account.as_deref().is_some_and(|a| a.trim().is_empty()) {

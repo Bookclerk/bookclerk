@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import { indexKey, SCHEMES, INDEX_SHARDS } from "./identifiers.ts";
+import { indexKey, INDEX_SHARDS } from "./identifiers.ts";
 import {
   openLibraryEditionId,
   openLibraryPersonId,
@@ -52,6 +52,17 @@ import { parquetReadObjects } from "hyparquet";
 import { indexPath, MANIFEST_KEY, parseManifest } from "./storage.ts";
 import { rng } from "./test-support/fuzz.ts";
 import { lookalikeStep, nameMergeStep, namePlanStep, nameScratchPath } from "./name-import.ts";
+
+/** Row codes by scheme, written out separately from the import's table. */
+const CODES: Readonly<Record<string, number>> = {
+  isbn: 1,
+  oclc: 2,
+  lccn: 3,
+  olid: 4,
+  asin: 5,
+  goodreads: 6,
+  librarything: 9,
+};
 
 /** Step sizes small enough to spread the test dump over many steps. */
 const SMALL: DecodeLimits = { inputFetch: 65_536, maxOutput: 8_192, maxCarry: 4_096 };
@@ -196,7 +207,9 @@ function dumpText(count: number, seed: number): string {
         rand() < 0.1 ? "" : `"works":[{"key":"/works/OL${1 + Math.floor(rand() * 50)}W"}],`;
       const authors =
         rand() < 0.3 ? `"authors":[{"key":"/authors/OL${1 + Math.floor(rand() * 40)}A"}],` : "";
-      const body = `{"title":"${title}"${subtitle}${series},${works}${authors}"lccn":["${n}"]${isbn}${format}}`;
+      const sites =
+        n % 4 === 0 ? `,"identifiers":{"librarything":["${n}"],"goodreads":["${n}"]}` : "";
+      const body = `{"title":"${title}"${subtitle}${series},${works}${authors}"lccn":["${n}"]${isbn}${format}${sites}}`;
       lines.push(`/type/edition\t/books/OL${n}M\t2\t2020-01-01\t${body}`);
     }
   }
@@ -357,11 +370,15 @@ async function expectedRows(text: string): Promise<Uint8Array> {
     if (!parsed.ok || parsed.record.type !== "edition") continue;
     const record = parsed.record;
     const cid = (await openLibraryEditionId(record.olid)).bytes;
-    for (const id of record.identifiers)
-      rows.push({ key: await indexKey(id), scheme: SCHEMES[id.scheme], cid });
     const work = record.works[0];
-    if (work === undefined) continue;
-    const workCid = (await openLibraryWorkId(work)).bytes;
+    const workCid = work === undefined ? undefined : (await openLibraryWorkId(work)).bytes;
+    for (const id of record.identifiers) {
+      // LibraryThing numbers works, so its rows name the work, if there is one.
+      const names = id.scheme === "librarything" ? workCid : cid;
+      if (names !== undefined)
+        rows.push({ key: await indexKey(id), scheme: CODES[id.scheme] ?? 0, cid: names });
+    }
+    if (workCid === undefined) continue;
     for (const title of new Set([
       record.title,
       ...(record.subtitle === undefined ? [] : [`${record.title} ${record.subtitle}`]),

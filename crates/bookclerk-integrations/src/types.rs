@@ -39,6 +39,9 @@ pub struct FetchedMedia {
     /// `error`; a caller can treat it as an expected miss rather than a
     /// failed download.
     pub missing: bool,
+    /// Length of the complete body in bytes, when the call asked for a range
+    /// of it and the server sent just that; untrusted.
+    pub complete_length: Option<u64>,
     /// Upstream's caching headers, verbatim and untrusted: the caller parses
     /// and bounds them.
     pub headers: CoverHeaders,

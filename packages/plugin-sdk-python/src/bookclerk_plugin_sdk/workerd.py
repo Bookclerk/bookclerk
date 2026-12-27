@@ -315,14 +315,19 @@ def _plain_bytes(value: Any) -> Any:
         value: A value ``to_py()`` returned.
 
     Returns:
-        The same value with every ``memoryview`` copied into ``bytes``.
+        The same value with every ``memoryview`` copied into ``bytes``; the
+        very same object when it holds none.
     """
     if isinstance(value, memoryview):
         return bytes(value)
     if isinstance(value, dict):
-        return {key: _plain_bytes(item) for key, item in value.items()}
+        plain = {key: _plain_bytes(item) for key, item in value.items()}
+        return plain if any(plain[key] is not item for key, item in value.items()) else value
     if isinstance(value, list):
-        return [_plain_bytes(item) for item in value]
+        items = [_plain_bytes(item) for item in value]
+        return (
+            items if any(new is not old for new, old in zip(items, value, strict=True)) else value
+        )
     return value
 
 
@@ -330,7 +335,10 @@ def py(value: Any) -> Any:
     """Convert a JS value delivered over Workers RPC into plain Python.
 
     ``JsProxy`` objects are converted with ``to_py()`` (``Uint8Array`` →
-    ``bytes`` at any depth); Python values pass through unchanged.
+    ``bytes`` at any depth). The Workers runtime converts the arguments of a
+    call before the handler sees them, so a ``dict`` or ``list`` may hold
+    ``memoryview`` values too, and those become ``bytes`` the same way. Other
+    Python values pass through unchanged.
 
     Args:
         value: A JsProxy or Python value.
@@ -338,8 +346,10 @@ def py(value: Any) -> Any:
     Returns:
         A plain Python value (``dict`` / ``list`` / ``bytes`` / scalars).
     """
-    if value is None or isinstance(value, (str, int, float, bool, bytes, dict, list)):
+    if value is None or isinstance(value, (str, int, float, bool, bytes)):
         return value
+    if isinstance(value, (dict, list)):
+        return _plain_bytes(value)
     to_py = getattr(value, "to_py", None)
     if callable(to_py):
         return _plain_bytes(to_py())

@@ -1,0 +1,20 @@
+{
+ "type": "answer",
+ "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+ "answer": {
+  "kind": "books",
+  "books": [
+   {
+    "title": "Dune",
+    "authors": [
+     "Frank Herbert"
+    ]
+   },
+   {
+    "title": "<@1> [x](https://e.example)",
+    "authors": []
+   }
+  ],
+  "more": 4
+ }
+}

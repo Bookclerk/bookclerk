@@ -57,6 +57,7 @@ others go deeper.
 - [plugin.toml](plugins/manifest.md): package layout, identity, entrypoints and settings
 - [Capabilities and consent](plugins/capabilities.md): what a plugin may ask for and how it is approved
 - [Entrypoints, events and the ABI](plugins/abi.md): the Workers RPC surface, events, KV and queues
+- [Workers compatibility](plugins/compatibility.md): which Workers features work, are clamped or are refused on the pinned `workerd`
 - [Plugin registry](plugins/registry.md): crate naming, archives and installing without Rust
 - [SQL contract](plugins/sql-contract/README.md): the canonical SQL that database adapters implement ([v1](plugins/sql-contract/v1.md), [v2](plugins/sql-contract/v2.md))
 - [Working within database limits](plugins/database-limits.md): what the caps are, how `all()` streams, `iterate()` and `chunk()`
@@ -150,6 +151,8 @@ Build and agent conventions for this repository live in
 - [Uploads and ingest batches](adr/uploads-and-ingest.md): one batch per upload, patron holdings for uploaded books, strong identifiers only, archives expanded under caps
 - [What needs the operator](adr/owner-and-operator.md): the rule for which actions need elevation, and the switches an Owner sets on each Administrator
 - [Ingress plugins](adr/ingress-plugins.md): one action gives an install a stable public address, through relay or dynamic DNS plugins
+- [Hosted dashboard](adr/hosted-dashboard.md) (accepted, not built): a hosted relay gives each library an address on a separate domain, a clerk answers while the library is away, and an account site holds the subscription
+- [Direct connections](adr/direct-connections.md) (accepted, not built): a signed-in page talks to the install over WebRTC, with TURN as the fallback for audio
 - [Notifications](adr/notifications.md): the host routes events into send jobs, notifier plugins send them, and account mail carries reset and recovery
 - [One-click unsubscribe](adr/one-click-unsubscribe.md): a signed link in each patron notification turns that type off at that address, with no sign-in
 - [Drop folders](adr/drop-folders.md): a storage instance can be a watched drop folder instead of a destination, settled by the host and added by the ingest job
@@ -169,4 +172,5 @@ Build and agent conventions for this repository live in
 - [Storefront feeds](adr/storefront-feeds.md): storefronts publish ranked lists as feeds, a catalog-only storefront has no sign-in, and each feed with audiobook entries is a Discover shelf in list order (print and ebook lists make no shelf yet)
 - [Global catalog](adr/global-catalog.md): a shared catalog of book facts, Open Library's dumps as Parquet files in a private Backblaze B2 bucket plus D1 for ratings, reviews and pending contributions, read by identifier in batches through one Worker
 - [Sign-in relay](adr/sign-in-relay.md): one registered OAuth redirect at `link.<DOMAIN>` relays a provider's callback to the library that started the sign-in, by redirect or sealed for an unreachable library to fetch, and never holds a secret or a verifier
+- [Discord bot](adr/discord-bot.md): one hosted bot on a Worker passes Discord commands to the library a person linked, over a WebSocket the library opened, and keeps only who linked what
 - [State that follows the person](adr/person-state.md): a person's progress, bookmarks, reading status, ratings, reviews, follows and taste choices travel to every library their account is linked to; events stay in their library

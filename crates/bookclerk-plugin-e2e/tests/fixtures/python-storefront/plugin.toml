@@ -1,0 +1,41 @@
+api_version = 3
+id = "python_store"
+name = "Python storefront fixture"
+version = "1.0.0"
+runtime = "workerd"
+entrypoints = ["storefront"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+compatibility_flags = ["python_workers", "disable_python_external_sdk"]
+main_module = "plugin.py"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 30000
+subrequests = 50
+
+[[modules]]
+name = "plugin.py"
+path = "plugin.py"
+type = "python"
+
+[media]
+works = ["book"]
+lists = ["audio"]
+fetches = ["audio"]
+
+[vars]
+
+[secrets]
+
+[[settings]]
+key = "shelf"
+label = "Shelf"
+type = "string"
+default = "unset"
+description = "Named in every title, so a scan shows that the settings arrived."
+
+[capabilities.network]
+mode = "deny"
