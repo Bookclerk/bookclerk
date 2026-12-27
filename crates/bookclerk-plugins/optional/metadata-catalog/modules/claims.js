@@ -10,7 +10,7 @@
  */
 import { MAX_CLAIMS } from "./intake.js";
 import { normalizeAsin, normalizeIsbn, normalizeSource } from "./protocol.js";
-import { goOn, Run, SETTLED_SECONDS, settledKey, SKIPPED_SECONDS, } from "./walk.js";
+import { goOn, hashOf, Run, SETTLED_SECONDS, settledKey, SKIPPED_SECONDS, } from "./walk.js";
 /** What the service takes (`tools/catalog/edition-claim.ts`). */
 export const CLAIM_LIMITS = {
     ids: 8,
@@ -202,11 +202,34 @@ export function claimOf(listing, language) {
             delete data[longest];
     return { kind: "edition", source, ids, data };
 }
+/** Most things said of an edition that its note keeps. */
+const MAX_SAID = 8;
+/**
+ * Reads what was said of an edition.
+ *
+ * @param text - The stored note, or null.
+ * @returns What was said, the latest first; nothing when the note cannot be
+ *   read.
+ */
+export function parseSaid(text) {
+    let value;
+    try {
+        value = JSON.parse(text ?? "[]");
+    }
+    catch {
+        return [];
+    }
+    return (Array.isArray(value) ? value : []).filter((said) => Array.isArray(said) && typeof said[0] === "string" && typeof said[1] === "number");
+}
 /** One run's claims. */
 class ClaimRun extends Run {
     /** The note of a claim. */
     noteOf({ note }) {
         return note;
+    }
+    /** Notes what was not understood, so that a change to it is sent at once. */
+    skippedNote({ said }) {
+        return said;
     }
     /** States some claims. */
     send(items) {
@@ -214,14 +237,31 @@ class ClaimRun extends Run {
     }
     /** Settles a claim; one the catalog has no room for is stated again in a week. */
     async settle(item, answer) {
-        if (answer === "later")
-            await this.note(item, "later", SKIPPED_SECONDS);
-        else
-            await this.note(item, "1", SETTLED_SECONDS);
+        await this.note(item, item.said, answer === "later" ? SKIPPED_SECONDS : SETTLED_SECONDS);
         return true;
     }
     /**
-     * States every listing of a page that is not settled.
+     * What an edition's note holds once a claim is answered.
+     *
+     * @param text - The note, or null.
+     * @param hash - The claim's hash.
+     * @returns The note's new text; `undefined` when the claim is not to be
+     *   sent. The catalog keeps the last claim a library makes, so one is sent
+     *   when it differs from the last. Two listings of one edition that
+     *   disagree would then replace each other every day, so what was said in
+     *   the last week is not said again.
+     */
+    saying(text, hash) {
+        const now = this.options.now();
+        const said = parseSaid(text);
+        const recent = said.filter(([, at]) => Math.abs(now - at) < SKIPPED_SECONDS * 1000);
+        if (said[0]?.[0] === hash || recent.some(([was]) => was === hash))
+            return undefined;
+        return JSON.stringify([[hash, now], ...recent].slice(0, MAX_SAID));
+    }
+    /**
+     * States every listing of a page that is not settled. Of two listings
+     * that one source has for one edition, the first speaks.
      *
      * @param listings - The page.
      * @param language - Reads the languages stores write.
@@ -229,16 +269,22 @@ class ClaimRun extends Run {
      */
     async page(listings, language) {
         const { key, notes } = this.options;
-        const queue = new Map();
+        const seen = new Set();
+        const queue = [];
         for (const listing of listings) {
             const claim = claimOf(listing, language);
             if (claim === undefined)
                 continue;
-            const note = await settledKey(key, claim);
-            if (!queue.has(note) && (await notes.get(note)) === null)
-                queue.set(note, { note, claim });
+            // What the catalog files a claim under: its first identifier and its source.
+            const note = await settledKey(key, "edition", claim.source, claim.ids[0]);
+            if (seen.has(note))
+                continue;
+            seen.add(note);
+            const said = this.saying(await notes.get(note), await hashOf(claim));
+            if (said !== undefined)
+                queue.push({ note, said, claim });
         }
-        return this.batches([...queue.values()], MAX_CLAIMS);
+        return this.batches(queue, MAX_CLAIMS);
     }
 }
 /**

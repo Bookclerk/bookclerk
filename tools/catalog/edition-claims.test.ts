@@ -35,6 +35,7 @@ import { derivedId, formatId, type CatalogId } from "./ids.ts";
 import { RAMP_DAYS, registerKey } from "./intake.ts";
 import { formatPrefix } from "./lookup-request.ts";
 import { answerMcp } from "./mcp-server.ts";
+import { librivoxEditionId } from "./librivox-records.ts";
 import { nameFiles, RECORD_LAYOUT } from "./name-files.ts";
 import { nameFilePath } from "./name-import.ts";
 import { buildNameRun, type NameEntry } from "./name-runs.ts";
@@ -133,11 +134,22 @@ const readBlock: BlockReader = async (path, index) => {
 /**
  * Publishes a base with two editions.
  *
+ * @param generation - Its name.
+ * @param more - Identifiers PRINT has beside PRINT_ISBN.
  * @returns Its manifest.
  */
-async function publishBase(): Promise<Manifest> {
-  const generation = "ol-2026-12-01";
+async function publishBase(
+  generation = "ol-2026-12-01",
+  more: readonly Identifier[] = [],
+): Promise<Manifest> {
   const rows: IndexRow[] = [
+    ...(await Promise.all(
+      more.map(async (id) => ({
+        key: await indexKey(id),
+        scheme: rowCode(id),
+        cid: PRINT.bytes,
+      })),
+    )),
     { key: await indexKey(PRINT_ISBN), scheme: rowCode(PRINT_ISBN), cid: PRINT.bytes },
     { key: await indexKey(OTHER_ISBN), scheme: rowCode(OTHER_ISBN), cid: OTHER.bytes },
   ];
@@ -645,6 +657,83 @@ describe("claim fold", () => {
     const { records, index } = await readClaimManifest(bucket);
     assert.equal(records.length + index.length, MAX_CLAIM_FILES + left.length);
     assert.equal((await lookUp({ scheme: "libro", value: "77" })).length, 1);
+  });
+
+  it("lets no shard that changes every hour keep another waiting", async () => {
+    // Every index shard changes in each run, more than a run can write.
+    await db.batch(
+      Array.from({ length: 256 }, (_, shard) =>
+        db
+          .prepare("INSERT INTO claim_shards VALUES ('i', ?, 1, 0, ?)")
+          .bind(shard, shard < 200 ? NOW - 60 : NOW + 60),
+      ),
+    );
+    for (const key of ["a", "b"]) await state(key, [claimOf()]);
+    assert.equal((await fold()).published, 1);
+    assert.equal(await recordOf(await own()), undefined, "older shards go first");
+    // Those written fall behind again at once.
+    await db
+      .prepare(
+        `UPDATE claim_shards SET version = version + 1, behind_at = ?
+          WHERE part = 'i' AND version = written`,
+      )
+      .bind(NOW + 60)
+      .run();
+    await fold();
+    assert.equal((await recordOf(await own()))?.contributed?.facts.title, "The Hobbit");
+  });
+
+  it("places its editions again when the base is replaced", async () => {
+    const isbn: Identifier = { scheme: "isbn", value: "9781603935470" };
+    for (const key of ["a", "b"])
+      await state(key, [
+        claimOf({ media: "audio" }, [ASIN, isbn]),
+        claimOf({ title: "Dune" }, [{ scheme: "libro", value: "7" }]),
+      ]);
+    assert.equal((await fold()).published, 2);
+    const id = formatId(await own());
+    assert.deepEqual(await lookUp(isbn), [id]);
+    assert.equal((await recordOf(await own()))?.contributed?.work, undefined);
+
+    // The next import knows the ISBN, and the claims are long gone.
+    base = await publishBase("ol-2027-01-01", [isbn]);
+    await db.prepare("DELETE FROM edition_claims").run();
+    const done = await fold();
+    assert.deepEqual([done.weighed, done.published], [2, 1], "one of the two moved");
+    assert.deepEqual(await lookUp(isbn), [formatId(PRINT)], "the base leads there now");
+    assert.deepEqual(await lookUp(ASIN), [id]);
+    assert.equal((await recordOf(await own()))?.contributed?.work, formatId(HOBBIT));
+    assert.deepEqual(
+      (await recordOf(HOBBIT))?.audio?.map((edition) => edition.id),
+      [id],
+    );
+    assert.deepEqual(await fold(), { weighed: 0, published: 0, files: 0 });
+
+    // One that knows the leading identifier too: the facts join its edition,
+    // and the id libraries already hold still answers.
+    base = await publishBase("ol-2027-02-01", [isbn, ASIN]);
+    assert.equal((await fold()).published, 1);
+    assert.deepEqual(await lookUp(ASIN), [formatId(PRINT)]);
+    assert.equal((await recordOf(PRINT))?.contributed?.facts.media, "audio");
+    assert.equal((await recordOf(await own()))?.contributed?.facts.media, "audio");
+    assert.deepEqual((await recordOf(HOBBIT))?.editions, [formatId(PRINT)]);
+    // A place in the queue is not lost by being placed again.
+    await state("new1", [claimOf({ minutes: 1 }, [ASIN])]);
+    await state("new2", [claimOf({ minutes: 1 }, [ASIN])]);
+    await fold();
+    assert.equal((await rows("SELECT * FROM claim_queue")).length, 1);
+    base = await publishBase("ol-2027-03-01", [isbn, ASIN]);
+    await fold();
+    assert.equal((await rows("SELECT * FROM claim_queue")).length, 1);
+  });
+
+  it("states a LibriVox recording's facts under the id its import gives it", async () => {
+    const recording: Identifier = { scheme: "librivox", value: "47" };
+    for (const key of ["a", "b"]) await state(key, [claimOf({ minutes: 9 }, [recording])]);
+    await fold();
+    const id = await librivoxEditionId("47");
+    assert.deepEqual(await lookUp(recording), [formatId(id)]);
+    assert.equal((await recordOf(id))?.contributed?.facts.minutes, 9);
   });
 
   it("deletes a replaced file only after readers have moved on", async () => {

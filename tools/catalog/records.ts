@@ -1113,11 +1113,13 @@ export function recordAnswers(
     if (d.wikidata === undefined && d.viaEdition !== undefined) d.wikidata = d.viaEdition;
     const resolved = resolveRecord(d);
     // Wikidata's carrier leads here as it does on the edition's own record.
+    const recorded = ({ id }: AudioEditionAnswer): boolean =>
+      !d.corrected.has(id) || d.corrected.get(id) !== undefined;
     const listed = new Map<string, AudioEditionAnswer>();
     for (const edition of [
-      ...d.audio.filter(({ id }) => !d.corrected.has(id) || d.corrected.get(id) !== undefined),
+      ...d.audio.filter(recorded),
       ...[...d.corrected.values()].filter((c) => c !== undefined),
-      ...d.sold,
+      ...d.sold.filter(recorded),
       // Last, so a cut keeps the editions that shops sell.
       ...d.recordings,
     ])

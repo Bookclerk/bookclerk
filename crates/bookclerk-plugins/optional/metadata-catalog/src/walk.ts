@@ -125,18 +125,26 @@ export function parseWalk(text: string | null): Place {
 }
 
 /**
- * Key of the note that an entry is settled. It covers what is sent and by
- * whom, so an entry is sent again when it changes or the library gets
- * another contributor key.
+ * A short name for some data.
+ *
+ * @param parts - The data.
+ * @returns The SHA-256 of its JSON.
+ */
+export async function hashOf(...parts: readonly unknown[]): Promise<string> {
+  const text = new TextEncoder().encode(JSON.stringify(parts));
+  return base64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", text)));
+}
+
+/**
+ * Key of the note that an entry is settled. It names the contributor too, so
+ * everything is sent again when the library gets another key.
  *
  * @param key - The contributor's public key.
- * @param parts - What is sent.
+ * @param parts - What the entry is known by.
  * @returns The key.
  */
 export async function settledKey(key: string, ...parts: readonly unknown[]): Promise<string> {
-  const text = JSON.stringify([key, ...parts]);
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return `settled:${base64Url(new Uint8Array(digest))}`;
+  return `settled:${await hashOf(key, ...parts)}`;
 }
 
 /**
@@ -183,6 +191,16 @@ export abstract class Run<Item, Answer> {
    * @returns Its {@link settledKey}.
    */
   protected abstract noteOf(item: Item): string;
+
+  /**
+   * What the note of an item that was not understood holds.
+   *
+   * @param _item - The item.
+   * @returns The text.
+   */
+  protected skippedNote(_item: Item): string {
+    return "skipped";
+  }
 
   /**
    * Acts on the answer to an item.
@@ -233,7 +251,7 @@ export abstract class Run<Item, Answer> {
     if (!(err instanceof IntakeFailure) || err.reason !== "rejected") throw err;
     this.skipped += 1;
     this.inRow += 1;
-    await this.note(item, "skipped", SKIPPED_SECONDS);
+    await this.note(item, this.skippedNote(item), SKIPPED_SECONDS);
     if (this.inRow >= MAX_SKIPS) throw err;
   }
 
@@ -241,7 +259,7 @@ export abstract class Run<Item, Answer> {
    * Notes that an item is not to be sent for a while.
    *
    * @param item - The item.
-   * @param value - Why, for a reader of the store.
+   * @param value - What the note holds.
    * @param seconds - For how long.
    */
   protected note(item: Item, value: string, seconds: number): Promise<void> {

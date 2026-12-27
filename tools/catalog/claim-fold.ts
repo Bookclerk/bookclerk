@@ -3,7 +3,8 @@
 // A run weighs the editions the intake queued, one page at a time: a value
 // two libraries state is a fact, and an edition with a title becomes a
 // record under a catalog id of its own, or under the base's id when the
-// base has its leading identifier. What changed goes into D1 as the rows of
+// base has its leading identifier. Editions placed in an older base are
+// placed again. What changed goes into D1 as the rows of
 // the published files together with the shards that hold them, and then
 // every shard that is behind its rows is written whole and the manifest
 // replaced. A run that dies anywhere leaves rows and shard versions the
@@ -36,7 +37,7 @@ import { QUEUE_DAYS } from "./fingerprint-fold.ts";
 import { compareBytes, indexKey, normalize, rowCode, type Identifier } from "./identifiers.ts";
 import { derivedId, formatId, parseId } from "./ids.ts";
 import { dayOf, keyWeight, marks, runs, standing } from "./intake.ts";
-import { workTitleKey } from "./librivox-records.ts";
+import { librivoxEditionId, workTitleKey } from "./librivox-records.ts";
 import { RECORD_LAYOUT, writeNameFile, type NameFile } from "./name-files.ts";
 import type { NameEntry } from "./name-runs.ts";
 import { keyPrefix, writeIndexFile } from "./parquet-index.ts";
@@ -78,6 +79,9 @@ export const CLAIM_LEASE = "leases/claim-fold";
  * everything again within a hundred, so this drops what nobody holds.
  */
 export const CLAIM_DAYS = 400;
+
+/** Version of an edition weighed without a place in the queue, where they rise from 0. */
+const NOT_QUEUED = -1;
 
 /** Statements one database batch carries. */
 const BATCH = 50;
@@ -248,12 +252,24 @@ interface FileRow {
   readonly name: string;
 }
 
+/** What was published of an edition. */
+interface Held {
+  /** Its catalog id, 32 hex digits. */
+  readonly cid: string;
+  /** What was published, as JSON. */
+  readonly text: string;
+  /** The same, read. */
+  readonly data: ContributedData;
+  /** The base's generation it was placed in. */
+  readonly base: string;
+}
+
 /** An edition to publish. */
 interface Edition {
   /** What it is filed under. */
   readonly subject: string;
-  /** Its catalog id, when it was published before. */
-  readonly cid: string | undefined;
+  /** What was published of it before. */
+  readonly held: Held | undefined;
   /** What to publish, as far as the claims say. */
   readonly data: ContributedData;
   /** The identifiers of data, normalized. */
@@ -343,6 +359,9 @@ async function worksOf(
  * The rows an edition is published as.
  *
  * @param cid - Its catalog id's bytes.
+ * @param own - The base's edition with its leading identifier, if any. One
+ *   the base got only after the edition was published has another id: the
+ *   facts are then under both, since libraries may hold either.
  * @param data - What is published.
  * @param ids - Its identifiers, normalized.
  * @param known - What the base says about them.
@@ -352,20 +371,19 @@ async function worksOf(
  */
 function rowsOf(
   cid: Uint8Array,
+  own: Uint8Array | undefined,
   data: ContributedData,
   ids: readonly Identifier[],
   known: ReadonlyMap<string, BaseEditions>,
 ): FileRow[] {
-  const edition = recordKey(cid);
-  const rows: FileRow[] = [
-    {
-      part: "r",
-      key: edition,
-      kind: RECORD_KINDS.contributedEdition,
-      cid: edition,
-      name: JSON.stringify(data),
-    },
-  ];
+  const edition = recordKey(own ?? cid);
+  const rows = [...new Set([edition, recordKey(cid)])].map((key): FileRow => ({
+    part: "r",
+    key,
+    kind: RECORD_KINDS.contributedEdition,
+    cid: key,
+    name: JSON.stringify(data),
+  }));
   const work = data.work === undefined ? undefined : parseId(data.work);
   if (work !== undefined)
     rows.push({
@@ -405,6 +423,8 @@ function shardOf(row: Pick<FileRow, "key">): number {
  * @param cid - Its catalog id, 32 hex digits.
  * @param data - What is published.
  * @param rows - Its rows.
+ * @param base - The base's generation it was placed in.
+ * @param now - Current time, whole seconds since the Unix epoch.
  * @returns The bound statements.
  */
 function publishStatements(
@@ -413,12 +433,15 @@ function publishStatements(
   cid: string,
   data: ContributedData,
   rows: readonly FileRow[],
+  base: string,
+  now: number,
 ): D1PreparedStatement[] {
-  const behind = `INSERT INTO claim_shards (part, shard, version, written)
-       SELECT DISTINCT part, shard, 1, 0 FROM claim_rows WHERE subject = ?
-       ON CONFLICT (part, shard) DO UPDATE SET version = version + 1`;
+  const behind = `INSERT INTO claim_shards (part, shard, version, written, behind_at)
+       SELECT DISTINCT part, shard, 1, 0, ? FROM claim_rows WHERE subject = ?
+       ON CONFLICT (part, shard) DO UPDATE SET version = version + 1,
+         behind_at = CASE WHEN version > written THEN behind_at ELSE excluded.behind_at END`;
   return [
-    db.prepare(behind).bind(subject),
+    db.prepare(behind).bind(now, subject),
     db.prepare("DELETE FROM claim_rows WHERE subject = ?").bind(subject),
     ...rows.map((row) =>
       db
@@ -428,10 +451,12 @@ function publishStatements(
         )
         .bind(row.part, shardOf(row), row.key, row.kind, row.cid, subject, row.name),
     ),
-    db.prepare(behind).bind(subject),
+    db.prepare(behind).bind(now, subject),
     db
-      .prepare("INSERT OR REPLACE INTO claimed_editions (subject, cid, data) VALUES (?, ?, ?)")
-      .bind(subject, cid, JSON.stringify(data)),
+      .prepare(
+        "INSERT OR REPLACE INTO claimed_editions (subject, cid, data, base) VALUES (?, ?, ?, ?)",
+      )
+      .bind(subject, cid, JSON.stringify(data), base),
   ];
 }
 
@@ -462,12 +487,68 @@ async function weightsOf(
 }
 
 /**
- * Weighs one page of queued editions, publishes what changed into D1 and
- * settles their places in the queue.
+ * Reads the rows some editions are published as.
+ *
+ * @param db - The intake database.
+ * @param subjects - The editions' subjects.
+ * @returns Each subject's rows as one text (rowsText).
+ */
+async function rowsBefore(
+  db: D1Database,
+  subjects: readonly string[],
+): Promise<Map<string, string>> {
+  const rows = new Map<string, FileRow[]>();
+  for (const run of runs(subjects)) {
+    const { results } = await db
+      .prepare(
+        `SELECT part, key, kind, cid, subject, name FROM claim_rows
+          WHERE subject IN (${marks(run.length)})`,
+      )
+      .bind(...run)
+      .all<FileRow & { subject: string }>();
+    for (const row of results) rows.set(row.subject, [...(rows.get(row.subject) ?? []), row]);
+  }
+  return new Map([...rows].map(([subject, own]) => [subject, rowsText(own)]));
+}
+
+/**
+ * An edition's rows as one text, so equal rows are equal text.
+ *
+ * @param rows - The rows, in any order.
+ * @returns Their JSON.
+ */
+function rowsText(rows: readonly FileRow[]): string {
+  return JSON.stringify(
+    rows.map(({ part, key, kind, cid, name }) => [part, key, kind, cid, name].join("\n")).sort(),
+  );
+}
+
+/**
+ * The catalog id of an edition only claims describe.
+ *
+ * @param subject - What it is filed under.
+ * @returns A LibriVox recording's own id, which its import derives from the
+ *   number too; for any other, an id derived from its subject.
+ */
+async function editionId(subject: string): Promise<Uint8Array> {
+  const [scheme, value] = [
+    subject.slice(0, subject.indexOf(":")),
+    subject.slice(subject.indexOf(":") + 1),
+  ];
+  const { bytes } = await (scheme === "librivox"
+    ? librivoxEditionId(value)
+    : derivedId("edition", `claim:${subject}`));
+  return bytes;
+}
+
+/**
+ * Weighs one page of editions, publishes what changed into D1 and settles
+ * their places in the queue.
  *
  * @param deps - What the run works with.
  * @param base - The base manifest.
- * @param page - The queued subjects.
+ * @param page - The editions: queued ones, or ones placed in another
+ *   generation of the base, which have no place in the queue.
  * @returns How many editions changed.
  */
 async function weighPage(
@@ -478,7 +559,7 @@ async function weighPage(
   const { db, now } = deps;
   const today = dayOf(now);
   const subjects = page.map((row) => row.subject);
-  const [stated, before] = await db.batch<Record<string, string | number>>([
+  const [stated, printed] = await db.batch<Record<string, string | number>>([
     db
       .prepare(
         `SELECT subject, key_id, source, statement, stated_day FROM edition_claims
@@ -487,7 +568,7 @@ async function weighPage(
       .bind(...subjects),
     db
       .prepare(
-        `SELECT subject, cid, data FROM claimed_editions WHERE subject IN (${marks(subjects.length)})`,
+        `SELECT subject, cid, data, base FROM claimed_editions WHERE subject IN (${marks(subjects.length)})`,
       )
       .bind(...subjects),
   ]);
@@ -504,9 +585,14 @@ async function weighPage(
     claims.set(subject, list);
   }
   const published = new Map(
-    (before?.results ?? []).map((row) => [
+    (printed?.results ?? []).map((row) => [
       String(row["subject"]),
-      { cid: String(row["cid"]), data: JSON.parse(String(row["data"])) as ContributedData },
+      {
+        cid: String(row["cid"]),
+        text: String(row["data"]),
+        data: JSON.parse(String(row["data"])) as ContributedData,
+        base: String(row["base"]),
+      } satisfies Held,
     ]),
   );
   const weights = await weightsOf(
@@ -533,7 +619,9 @@ async function weighPage(
     // replaced once two libraries agree on another value.
     const facts = { ...held?.data.facts, ...weighed.facts };
     const { title } = facts;
-    if (title === undefined || (weighed.sources.length === 0 && weighed.ids.length === 0)) continue;
+    const placed = held === undefined || held.base === base.generation;
+    const silent = weighed.sources.length === 0 && weighed.ids.length === 0;
+    if (title === undefined || (placed && silent)) continue;
     const ids = new Map<string, Identifier>();
     for (const [scheme, value] of [...weighed.ids, ...(held?.data.identifiers ?? [])]) {
       const id = normalize(scheme, value);
@@ -547,8 +635,8 @@ async function weighPage(
       sources: [...new Set([...weighed.sources, ...(held?.data.sources ?? [])])].sort(),
       ...(held?.data.work === undefined ? {} : { work: held.data.work }),
     };
-    if (held !== undefined && JSON.stringify(held.data) === JSON.stringify(data)) continue;
-    changed.push({ subject, cid: held?.cid, data, ids: [...ids.values()] });
+    if (placed && held?.text === JSON.stringify(data)) continue;
+    changed.push({ subject, held, data, ids: [...ids.values()] });
   }
 
   const known = await baseEditions(
@@ -557,24 +645,33 @@ async function weighPage(
     changed.flatMap((edition) => edition.ids),
   );
   const works = await worksOf(deps, base, changed, known);
+  const before = await rowsBefore(
+    db,
+    changed.flatMap(({ subject, held }) => (held === undefined ? [] : [subject])),
+  );
+  let moved = 0;
   const statements: D1PreparedStatement[][] = [];
-  for (const { subject, cid, data, ids } of changed) {
+  for (const { subject, held, data, ids } of changed) {
     const [own] = known.get(subject)?.editions ?? [];
-    const bytes =
-      cid !== undefined
-        ? keyBytes(cid)
-        : (own ?? (await derivedId("edition", `claim:${subject}`)).bytes);
+    const bytes = held === undefined ? (own ?? (await editionId(subject))) : keyBytes(held.cid);
     const work = works.get(subject) ?? data.work;
     const full: ContributedData = { ...data, ...(work === undefined ? {} : { work }) };
+    const rows = rowsOf(bytes, own, full, ids, known);
+    if (before.get(subject) === rowsText(rows)) {
+      const place = db.prepare("UPDATE claimed_editions SET base = ? WHERE subject = ?");
+      statements.push([place.bind(base.generation, subject)]);
+      continue;
+    }
+    moved += 1;
     statements.push(
-      publishStatements(db, subject, recordKey(bytes), full, rowsOf(bytes, full, ids, known)),
+      publishStatements(db, subject, recordKey(bytes), full, rows, base.generation, now),
     );
   }
   // Each edition's statements are one batch; the queue is settled last, so
   // a run that dies before that weighs the page again.
   for (const batch of statements) await db.batch(batch);
   for (const batch of runs(settle, BATCH)) await db.batch(batch);
-  return changed.length;
+  return moved;
 }
 
 /**
@@ -675,7 +772,10 @@ async function writeFiles({ db, bucket, now, lease }: ClaimFoldDeps): Promise<nu
   let retired: RetiredFile[] = before.retired.filter((file) => now - file.at < RETIRE_SECONDS);
   const { results: behind } = await db
     .prepare(
-      "SELECT part, shard, version FROM claim_shards WHERE version > written ORDER BY part, shard LIMIT ?",
+      // The longest behind first, and records before the index rows that
+      // lead to them.
+      `SELECT part, shard, version FROM claim_shards WHERE version > written
+        ORDER BY behind_at, part DESC, shard LIMIT ?`,
     )
     .bind(Math.min(MAX_CLAIM_FILES, MAX_RETIRED_FILES - retired.length))
     .all<Behind>();
@@ -741,7 +841,8 @@ export async function foldClaims(deps: ClaimFoldDeps): Promise<ClaimFoldResult> 
     .run();
   let weighed = 0;
   let published = 0;
-  for (let pages = 0; pages < MAX_CLAIM_PAGES; pages++) {
+  let pages = 0;
+  for (; pages < MAX_CLAIM_PAGES; pages++) {
     // Each page leaves the queue or goes to tomorrow before the next is
     // read; one a claim changed meanwhile is simply weighed again.
     const { results } = await db
@@ -754,7 +855,21 @@ export async function foldClaims(deps: ClaimFoldDeps): Promise<ClaimFoldResult> 
     if (results.length === 0) break;
     published += await weighPage(deps, base, results);
     weighed += results.length;
-    if (results.length < CLAIM_PAGE) break;
+  }
+  // What time is left goes to the editions placed in an older base.
+  const { generation } = base;
+  for (; pages < MAX_CLAIM_PAGES; pages++) {
+    const { results } = await db
+      .prepare("SELECT subject FROM claimed_editions WHERE base < ? OR base > ? LIMIT ?")
+      .bind(generation, generation, CLAIM_PAGE)
+      .all<Pick<Queued, "subject">>();
+    if (results.length === 0) break;
+    published += await weighPage(
+      deps,
+      base,
+      results.map(({ subject }) => ({ subject, version: NOT_QUEUED, queued_day: 0, due_day: 0 })),
+    );
+    weighed += results.length;
   }
   const files = await writeFiles(deps);
   return files === undefined

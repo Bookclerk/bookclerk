@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { formatId } from "./ids.ts";
-import { MAX_ENTRY_TEXT } from "./name-runs.ts";
+import { MAX_ENTRY_TEXT, type NameEntry } from "./name-runs.ts";
 import type { AuthorRecord, EditionRecord, WorkRecord } from "./ol-dump.ts";
 import {
   capLinks,
@@ -509,6 +509,22 @@ describe("records", () => {
     const data = joined?.data;
     assert.ok(data !== undefined && "languages" in data);
     assert.deepEqual(data.languages, ["nor"]);
+  });
+
+  it("lists an edition stores call audio, unless Wikidata says it is not", () => {
+    const [work, edition] = [new Uint8Array(16).fill(7), new Uint8Array(16).fill(8)];
+    const says = (kind: NameEntry["kind"], data: object): NameEntry => ({
+      key: recordKey(work),
+      kind,
+      name: JSON.stringify(data),
+      cid: edition,
+    });
+    const identifiers = [["asin", "B0036I54I6"]];
+    const sold = says(RECORD_KINDS.contributedEditionOf, { identifiers, media: "audio" });
+    const printed = says(RECORD_KINDS.workEditionMedia, { identifiers, media: "print" });
+    const id = formatId({ kind: "edition", bytes: edition });
+    assert.deepEqual(recordAnswers([sold])[0]?.audio, [{ id, identifiers }]);
+    assert.equal(recordAnswers([sold, printed])[0]?.audio, undefined);
   });
 
   it("lets Wikidata's carrier correct a work's audio editions, in any order", () => {

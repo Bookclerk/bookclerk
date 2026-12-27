@@ -71,9 +71,13 @@ How they send it:
   offer or a claim is answered `unregistered`. The search yields every second or so,
   so lookups go on.
 - `KV` holds each walk's place (`walk`, `walk:listings`) and one
-  `settled:<hash>` entry per copy or listing the catalog has answered for,
-  which lasts 90 days. The hash covers what was sent, so a change is sent at
-  once.
+  `settled:<hash>` entry per copy or edition the catalog has answered for,
+  which lasts 90 days. A copy's hash covers what was sent. An edition's
+  covers its source and first identifier, and the entry holds hashes of what
+  was said. Either way a change is sent at the next walk.
+- The catalog keeps the last thing a library says of an edition. Two listings
+  of one edition that disagree would replace each other every day, so
+  nothing said in the last week is said again.
 - A run ends after five minutes, both walks together, or 64 MiB of uploads. A closed or
   unreachable catalog is left alone for six hours.
 - A batch the catalog does not understand is offered again in halves, and

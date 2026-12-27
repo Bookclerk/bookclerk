@@ -1173,7 +1173,9 @@ ASIN, else its first ISBN, else its first store id, and never under several:
 an abridged and an unabridged edition can share an ISBN, and their facts must
 not mix. The database keeps one claim for each edition, key and package, and a
 later one replaces it, so there is no time in the body: the day it arrived is
-kept.
+kept. The plugin sends a claim when it differs from the last one it sent for
+the edition and store, but nothing it said in the last week: two listings of
+one edition that disagree would otherwise replace each other every day.
 
 **Vesting, fact by fact.** Each fact, and each identifier, vests by itself
 under the fingerprints' rule: at least two keys state the same value and their
@@ -1186,16 +1188,25 @@ said is in no file. Claims do not change the weight of a key yet.
 **The fold.** The hourly cron weighs the editions whose claims changed, under
 a lease of its own (`leases/claim-fold`). An edition whose leading identifier
 Open Library already has keeps that id, and the facts join its record. Any
-other gets an id derived from its leading identifier (`claim:asin:…`). It is
+other gets an id derived from its leading identifier: a LibriVox recording
+the one its import gives it, the rest one of their own (`claim:asin:…`). It is
 linked to a work when an edition with one of its identifiers *and* the same
 title belongs to exactly one, so an ISBN printed on two books links nothing.
 An identifier the base has goes on leading to the base's edition.
+
+When a new Open Library base goes live, the fold places the published
+editions again with what time is left after the changed ones: the base may
+now have an identifier or the work. An edition keeps its id. If the base got
+its leading identifier meanwhile, the facts are published under both ids,
+because libraries may already hold the first.
 
 The rows of the published files are kept in D1 with the version of the file
 each belongs to. The set has 256 shards of records and 256 of identifiers
 under `contributed/`. A shard whose rows changed is written whole under a new
 name, at most 128 a run, and `contributed/manifest.json` is replaced last, so
-a run that stops anywhere is finished by the next. A replaced file is deleted
+a run that stops anywhere is finished by the next. The shards that have waited
+longest are written first, records before identifiers, so shards that change
+every hour hold up no other. A replaced file is deleted
 once no reader can still hold the old manifest.
 
 Lookups read the contributed index after the base's, and a record's answer

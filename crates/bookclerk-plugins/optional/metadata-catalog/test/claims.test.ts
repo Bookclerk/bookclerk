@@ -9,6 +9,7 @@ import {
   claimListings,
   claimOf,
   CLAIM_LIMITS,
+  parseSaid,
   type ClaimResult,
   type StoredListing,
 } from "../src/claims.ts";
@@ -222,6 +223,49 @@ test("a first run registers and states every listing once, and the next only wha
   assert.deepEqual(service.taken.at(-1)?.claims[0]?.data.narrators, ["Andy Serkis"]);
   service.pass(SETTLED_SECONDS * 1000);
   assert.deepEqual(await run(service, shelf), { end: "walked", stated: MAX_CLAIMS + 1 });
+});
+
+test("a listing that changes back is stated again after a week", async () => {
+  const service = await standin();
+  service.keys.add(KEY);
+  const shelf = new Shelf(service.now);
+  shelf.add(1);
+  const [first] = shelf.listings as [StoredListing];
+  const other = { ...first, narrators: ["Andy Serkis"] };
+  const next = async (...listings: StoredListing[]): Promise<number> => {
+    shelf.listings.splice(0, shelf.listings.length, ...listings);
+    const { stated: count } = await run(service, shelf);
+    service.pass(WALK_MS);
+    return count;
+  };
+  assert.equal(await next(first), 1);
+  assert.equal(await next(other), 1);
+  assert.equal(await next(first), 0, "said a day ago");
+  service.pass(SKIPPED_SECONDS * 1000);
+  assert.equal(await next(first), 1);
+  assert.deepEqual(service.taken.at(-1)?.claims[0]?.data.narrators, HOBBIT.narrators);
+  assert.equal(await next(first, other), 0, "the first of two on a page speaks");
+  assert.equal(await next(other, first), 1);
+});
+
+test("two listings of one edition that disagree do not replace each other every day", async () => {
+  const service = await standin();
+  service.keys.add(KEY);
+  const shelf = new Shelf(service.now, 1);
+  shelf.add(1);
+  shelf.listings.push({ ...(shelf.listings[0] as StoredListing), narrators: ["Andy Serkis"] });
+  const counts: number[] = [];
+  for (let day = 0; day < 7; day++) {
+    counts.push((await run(service, shelf)).stated);
+    service.pass(WALK_MS);
+  }
+  assert.deepEqual(counts, [2, 0, 0, 0, 0, 0, 0]);
+});
+
+test("what was said of an edition is read with care", () => {
+  for (const text of [null, "1", "{", "{}", "null", '[1,["a"],["a","b"],[1,2]]'])
+    assert.deepEqual(parseSaid(text), [], String(text));
+  assert.deepEqual(parseSaid('[["a",1],["b"]]'), [["a", 1]]);
 });
 
 test("a page of more than one request goes out in batches", async () => {

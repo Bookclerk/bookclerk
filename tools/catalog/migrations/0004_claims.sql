@@ -36,13 +36,19 @@ CREATE TABLE claim_queue (
 CREATE INDEX claim_queue_due ON claim_queue (due_day, subject);
 
 -- Editions published from claims: the edition's catalog id as 32 hex
--- digits, which never changes, and the facts published (claim-files.ts
--- ContributedData). They stay when the claims behind them are gone.
+-- digits, which never changes, and the facts published (records.ts
+-- ContributedData). They stay when the claims behind them are gone. `base`
+-- is the generation of the Open Library import the edition was last placed
+-- in: a newer one may have its identifiers or its work.
 CREATE TABLE claimed_editions (
   subject TEXT PRIMARY KEY,
   cid TEXT NOT NULL,
-  data TEXT NOT NULL
+  data TEXT NOT NULL,
+  base TEXT NOT NULL
 ) WITHOUT ROWID;
+
+-- Finds the editions placed in another generation than the live one.
+CREATE INDEX claimed_editions_base ON claimed_editions (base);
 
 -- The rows of the published files, by the file they are in: `part` is `r`
 -- for record entries and `i` for identifier index rows, `shard` the first
@@ -63,10 +69,14 @@ CREATE INDEX claim_rows_subject ON claim_rows (subject);
 
 -- Which files are behind their rows: `version` rises with every change to
 -- a shard's rows, and `written` is the version its file was written from.
+-- `behind_at` is the run (seconds since the Unix epoch) that first put the
+-- file behind: files are written in that order, so a shard that changes
+-- every hour never keeps another waiting.
 CREATE TABLE claim_shards (
   part TEXT NOT NULL,
   shard INTEGER NOT NULL,
   version INTEGER NOT NULL,
   written INTEGER NOT NULL,
+  behind_at INTEGER NOT NULL,
   PRIMARY KEY (part, shard)
 ) WITHOUT ROWID;
