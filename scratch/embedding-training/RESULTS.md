@@ -975,3 +975,39 @@ The best arm gains about 1 point alone and about half a point beside word matchi
 In round 1 its interval was -0.4 to 3.0 alone. It also trained twice as long, so the
 gain may not come from the words. A third round was started and stopped. No arm was
 taken to the 109 or the full bar, and public books alone were not tried.
+
+### The checkpoint as a pack, built and run by the repository's code
+
+Owner's decision, 2026-12-27: the checkpoint replaces Bekko. Working id
+`bookclerk-a8m-1`; nothing is published. `scripts/model_packs.py` of main
+(fe6f923f4) built it from `cand3`'s float ONNX file (130,099,079 bytes, SHA-256
+`b702035d1b0f0190effd2c0e73ff34d6872078dca3f9e8f3d845c8469dc78003`). Graph,
+tokenizer and token table are byte-identical to Bekko's; 25 of 27 tensors differ.
+`full_precision`: `/layers.0/mlp/Wo/MatMul`, `/layers.1/mlp/Wo/MatMul`,
+`/layers.3/mlp/Wo/MatMul`. The same run gave Bekko's pinned digests exactly.
+
+| | Bekko | checkpoint |
+| --- | --- | --- |
+| cut graph, bytes | 9,226,759 | 11,875,201 |
+| pack and download, bytes | 119,884,217 | 122,532,666 |
+| `check`: largest difference (0.02 allowed) | 0.0063 | 0.0060 |
+| `check`: least cosine (0.99 needed) | 0.9922 | 0.9927 |
+| load and 25 titles, median of 9 | 30 ms | 33 ms |
+| load and 20 descriptions, median of 9 | 198 ms | 218 ms |
+| load and 220 descriptions, median of 3 | 2,045 ms | 2,266 ms |
+| peak memory, 220 descriptions | 60 MiB | 64 MiB |
+
+Times are of the `embed` example, one text a run, on a Ryzen 7 9800X3D
+(`pack_time.py`), so not the ADR's table: about a tenth slower.
+
+Every text of the bar embedded by the plugin's code (`rust_score.py`): it passes.
+
+| | bar | Python, 8 bits | plugin |
+| --- | --- | --- | --- |
+| same genre, five-book | 55.0 | 55.8 | 55.8 |
+| next in series | 77.7 | 81.2 | 80.6 |
+| right series first, 109 | 77.8 | 87.2 | 88.1 |
+| description, other language | 61.5 | 66.5 | 65.7 |
+| titles en-de / en-es / en-fr | 75.6 / 80.6 / 76.5 | 76.7 / 84.4 / 78.7 | 77.0 / 84.0 / 78.3 |
+| same work en-es | 96.4 | 97.6 | 97.6 |
+| exact volume, 109 (shown only) | | 51.4 | 49.5 |
