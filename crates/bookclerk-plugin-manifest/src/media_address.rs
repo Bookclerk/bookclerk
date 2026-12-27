@@ -94,7 +94,7 @@ impl MediaAddresses {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::missing_panics_doc)]
 
     use super::*;
     use crate::egress::TcpGrant;
