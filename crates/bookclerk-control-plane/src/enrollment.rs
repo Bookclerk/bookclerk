@@ -490,9 +490,10 @@ pub struct EnrollmentToken {
 pub fn parse_enrollment_token(raw: &str) -> Result<EnrollmentToken> {
     let token = parse_invite_token(raw)
         .ok_or_else(|| LibraryError::Invalid("not a bcn1 enrollment link".into()))?;
+    let secret = token.secret.as_str();
     // A joining host learns the secret only here, so make it known to the
     // log and diagnostics scrubber before any caller can print it.
-    bookclerk_config::register_secret(&token.secret);
+    bookclerk_config::register_secret(secret);
     Ok(EnrollmentToken {
         link_id: token.link_id,
         secret: EnrollmentSecret(token.secret),
