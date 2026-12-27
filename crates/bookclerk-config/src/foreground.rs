@@ -14,9 +14,10 @@
 //!   embed) such a job calls [`give_way`], which waits until no request is
 //!   being answered.
 //!
-//! The wait is bounded and paid back: work that waited its whole turn then
-//! runs for at least as long without waiting again. A server that is never
-//! quiet therefore slows its background work to about half speed and no
+//! The wait is bounded and paid back: work that waited then
+//! runs for as long as it waited without waiting again, whether the host
+//! became quiet or not. A server that is never quiet, or only for moments,
+//! therefore slows its background work to about half speed and no
 //! further, so a job can never starve.
 //!
 //! Computers with more than [`SMALL_HOST_CORES`] cores have room for both and
@@ -102,12 +103,12 @@ impl Foreground {
     /// Waits until no request is being answered, for `longest` at most.
     ///
     /// Returns at once when the host has room for both, is quiet already, or
-    /// the last wait ran its full time less than that long ago.
+    /// the last wait ended more recently than it was long.
     ///
     /// # Arguments
     ///
-    /// * `longest` - The longest wait, and the time the work may then run
-    ///   without waiting again.
+    /// * `longest` - The longest wait. The work may then run for as long as
+    ///   it waited without waiting again.
     pub async fn wait_for_quiet(&self, longest: Duration) {
         if !self.enabled || self.active.load(Ordering::Acquire) == 0 {
             return;
@@ -116,9 +117,11 @@ impl Foreground {
         if self.paid().is_some_and(|until| started < until) {
             return;
         }
-        if tokio::time::timeout(longest, self.settled()).await.is_err() {
-            *self.paid() = Some(Instant::now() + longest);
-        }
+        // Paid back also when the host became quiet: requests that come in
+        // bursts would otherwise cost every small unit most of a wait.
+        let _ = tokio::time::timeout(longest, self.settled()).await;
+        let ended = Instant::now();
+        *self.paid() = Some(ended + ended.duration_since(started));
     }
 
     /// Resolves once no request has been running for [`SETTLE`].
@@ -264,6 +267,37 @@ mod tests {
         }
         // Two seconds of work in turns of half a second.
         assert_eq!(started.elapsed(), Duration::from_secs(4));
+    }
+
+    /// Quiet moments between bursts end each wait early; the work still gets
+    /// half of the time.
+    #[tokio::test(start_paused = true)]
+    async fn bursts_of_requests_slow_work_to_half_speed_and_no_further() {
+        let host = Foreground::new(true);
+        let unit = Duration::from_millis(1);
+        let started = Instant::now();
+        let work = async {
+            for _ in 0..1_000 {
+                host.wait_for_quiet(TURN).await;
+                tokio::time::sleep(unit).await;
+            }
+        };
+        let bursts = async {
+            loop {
+                let request = host.enter();
+                tokio::time::sleep(Duration::from_millis(90)).await;
+                drop(request);
+                tokio::time::sleep(SETTLE + unit).await;
+            }
+        };
+        tokio::select! {
+            () = work => {}
+            () = bursts => {}
+        }
+        let took = started.elapsed();
+        // One second of work, as much waiting, and the last wait's length.
+        assert!(took <= Duration::from_millis(2_000) + TURN, "{took:?}");
+        assert!(took > Duration::from_millis(1_000), "{took:?}");
     }
 
     #[tokio::test(start_paused = true)]

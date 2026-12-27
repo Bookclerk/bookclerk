@@ -1192,9 +1192,9 @@ library would otherwise compete with every request for the only one.
 - Background work waits before each unit until no request is being answered.
   A unit is one database request (at most 100 ms of waiting) or one batch of
   texts for the embedding model (at most 1 second).
-- Work that waited its full turn then runs for as long without waiting. So a
-  server that is never quiet slows these jobs to about half speed and never
-  stops them.
+- Work that waited then runs for as long as it waited without waiting again,
+  also when the server became quiet first. So a server that is never quiet, or
+  only for moments, slows these jobs to about half speed and never stops them.
 - Tasks a job starts through `bookclerk_config::task` give way too. Work
   whose result requests also wait for, such as rebuilding the index of work
   vectors, is marked `foreground::shared` and does not.
