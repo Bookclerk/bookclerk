@@ -1932,8 +1932,6 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
         }),
     };
 
-    // The document is built from the same route groups the router serves.
-    let openapi_doc = crate::openapi::shared_document();
     let mut app: Router = Router::new();
     let mut signed_in = SignedInRoutes::default();
     for group in route_groups() {
@@ -1955,14 +1953,12 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
     app = app.merge(
         OpenApiRouter::new()
             .routes(routes!(crate::openapi::get_openapi))
-            .with_state(openapi_doc)
             .split_for_parts()
             .0,
     );
     app = app.merge(
         OpenApiRouter::new()
             .routes(routes!(crate::openapi::get_openapi_v30))
-            .with_state(crate::openapi::shared_v30_document())
             .split_for_parts()
             .0,
     );

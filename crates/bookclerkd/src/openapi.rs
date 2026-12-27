@@ -1564,7 +1564,8 @@ fn fill_untyped_content(doc: &mut OpenApi) {
     }
 }
 
-/// The document, built once per process and shared by every router.
+/// The document, built from the route groups the router serves on its first
+/// use and kept for the process.
 ///
 /// # Returns
 ///
@@ -1610,10 +1611,10 @@ impl utoipa::ToSchema for OpenApiDocument {
     path = "/api/openapi.json",
     responses((status = 200, description = "The OpenAPI 3.1 document for this daemon's version.", body = OpenApiDocument)),
 )]
-pub async fn get_openapi(
-    axum::extract::State(doc): axum::extract::State<Arc<OpenApi>>,
-) -> Json<Arc<OpenApi>> {
-    Json(doc)
+pub async fn get_openapi() -> Json<Arc<OpenApi>> {
+    // The first request builds the document: off the async workers.
+    let built = bookclerk_config::task::spawn_blocking(shared_document).await;
+    Json(built.unwrap_or_else(|_| shared_document()))
 }
 
 /// The document restated as OpenAPI 3.0.3, or why it could not be built.
@@ -1656,8 +1657,8 @@ fn document_v30(doc: &OpenApi) -> anyhow::Result<v30::Json> {
     Ok(restated)
 }
 
-/// The 3.0.3 document, built once per process (when the router is built)
-/// from [`shared_document`].
+/// The 3.0.3 document, built from [`shared_document`] on its first use and
+/// kept for the process.
 ///
 /// # Returns
 ///
@@ -1689,11 +1690,24 @@ pub fn shared_v30_document() -> V30Document {
         (status = 500, description = "The document could not be restated; this is a bug.", body = OpenApiV30Unavailable, example = json!({"error": "openapi_v30_unavailable", "message": "The OpenAPI 3.0 document could not be built; see the daemon log."})),
     ),
 )]
-pub async fn get_openapi_v30(
-    axum::extract::State(doc): axum::extract::State<V30Document>,
-) -> axum::response::Response {
+pub async fn get_openapi_v30() -> axum::response::Response {
+    // The first request builds the document: off the async workers.
+    let built = bookclerk_config::task::spawn_blocking(shared_v30_document).await;
+    v30_response(&built.unwrap_or_else(|_| shared_v30_document()))
+}
+
+/// The answer of `GET /api/openapi-3.0.json` for a built document.
+///
+/// # Arguments
+///
+/// * `doc` - The 3.0.3 document, or why it could not be built.
+///
+/// # Returns
+///
+/// The document, or a `500` with [`OpenApiV30Unavailable`].
+fn v30_response(doc: &Result<v30::Json, String>) -> axum::response::Response {
     use axum::response::IntoResponse;
-    match doc.as_ref() {
+    match doc {
         Ok(value) => Json(value).into_response(),
         Err(_) => (
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -1763,7 +1777,7 @@ mod tests {
     async fn v30_route_reports_a_document_that_could_not_be_built() {
         use http_body_util::BodyExt;
         let doc: V30Document = Arc::new(Err("boom".to_string()));
-        let response = get_openapi_v30(axum::extract::State(doc)).await;
+        let response = v30_response(&doc);
         assert_eq!(
             response.status(),
             axum::http::StatusCode::INTERNAL_SERVER_ERROR

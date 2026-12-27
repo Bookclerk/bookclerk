@@ -835,6 +835,10 @@ async fn assemble_host(
     if let Err(err) = crate::oidc::sync_plugin_oidc_clients(&state).await {
         tracing::warn!(error = %err, "failed to sync plugin OIDC clients");
     }
+    // Built before the background work below starts: on a small server the
+    // first passes of those loops would otherwise take the CPU from it, and
+    // the listeners bind only once it exists.
+    let app = router(state.clone(), resolve_ui_dist());
     start_job_runtime(state.clone()).await;
     start_event_runtime(state.clone());
     // Other nodes' commits wake this node's workers when the library
@@ -863,8 +867,6 @@ async fn assemble_host(
     spawn_scheduler(state.clone());
     spawn_config_reload_signals(state.clone());
 
-    let ui_dist = resolve_ui_dist();
-    let app = router(state.clone(), ui_dist);
     Ok(HostParts {
         state,
         app,

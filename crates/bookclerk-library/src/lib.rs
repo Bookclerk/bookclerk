@@ -171,7 +171,7 @@ pub use host_schema::{
 };
 pub use in_process_atomic::{InProcessSqlite, InProcessSqliteAtomic};
 pub use master_key::{
-    configure_master_key, configure_master_key_with, discard_minted_master_key,
+    cache_master_key, configure_master_key, configure_master_key_with, discard_minted_master_key,
     encode_master_key_file, export_master_key, import_master_key, inspect_master_key,
     install_master_key, key_store_preference, master_key_envelope, master_key_fingerprint,
     master_key_is_wrapped, master_key_path, move_master_key, prepare_master_key_dir,

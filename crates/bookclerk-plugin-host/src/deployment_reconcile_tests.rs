@@ -2390,6 +2390,15 @@ async fn live_event_only_integration_sleeps_when_idle_and_wakes_on_delivery() {
         format!("{:?}", asleep.event_subscriptions()),
         format!("{:?}", registered.event_subscriptions())
     );
+    assert!(asleep
+        .provided_oidc_clients()
+        .await
+        .expect("sign-in clients")
+        .is_empty());
+    assert!(
+        !proxy.is_awake(),
+        "a guest without `oidc` is not woken to be asked for its clients"
+    );
     let result = asleep
         .deliver_domain_event(bookclerk_plugin_abi::DomainEvent {
             event_id: "evt-2".into(),

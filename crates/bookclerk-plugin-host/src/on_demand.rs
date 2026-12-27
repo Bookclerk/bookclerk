@@ -137,6 +137,10 @@ pub(crate) trait ExternalUserPoll: Send + Sync {
     ///
     /// Returns the guest's `oidcClients` failure.
     async fn fetch_oidc_clients(&self) -> bookclerk_integrations::Result<Vec<ProvidedOidcClient>>;
+
+    /// Whether the guest exports `oidc`; one that does not has no
+    /// relying-party templates to ask for.
+    fn exports_oidc(&self) -> bool;
 }
 
 #[async_trait]
@@ -154,6 +158,10 @@ impl ExternalUserPoll for crate::ExternalIntegration {
 
     async fn fetch_oidc_clients(&self) -> bookclerk_integrations::Result<Vec<ProvidedOidcClient>> {
         crate::ExternalIntegration::fetch_oidc_clients(self).await
+    }
+
+    fn exports_oidc(&self) -> bool {
+        self.session().has_entrypoint(crate::Entrypoint::Oidc)
     }
 }
 
@@ -238,6 +246,8 @@ struct Identity {
     supports_notifier: bool,
     /// The granted `[observability]` table of a destination.
     observability: Option<bookclerk_plugin_manifest::ObservabilityManifest>,
+    /// Whether the guest exports `oidc`.
+    exports_oidc: bool,
     /// Whether the guest offers credential login.
     supports_credential_login: bool,
     /// Whether the guest scans a remote library.
@@ -264,6 +274,7 @@ impl Identity {
             supports_ai: guest.supports_ai(),
             supports_notifier: guest.supports_notifier(),
             observability: guest.observability_destination(),
+            exports_oidc: guest.exports_oidc(),
             supports_credential_login: guest.supports_credential_login(),
             supports_library_scan: guest.supports_library_scan(),
             supports_listening_sync: guest.supports_listening_sync(),
@@ -283,6 +294,7 @@ impl Identity {
     ) -> Self {
         let facts =
             crate::host::integration::IntegrationFacts::derive(&plugin.manifest, describe, grant);
+        let exports_oidc = describe.has_entrypoint(crate::Entrypoint::Oidc);
         let remote_library = describe.has_entrypoint(crate::Entrypoint::RemoteLibrary);
         Self {
             id: plugin.alias().to_string(),
@@ -297,8 +309,8 @@ impl Identity {
             supports_ai: describe.has_entrypoint(crate::Entrypoint::Ai),
             supports_notifier: describe.has_entrypoint(crate::Entrypoint::Notifier),
             observability: facts.observability,
-            supports_credential_login: allow_credential_login
-                && describe.has_entrypoint(crate::Entrypoint::Oidc),
+            exports_oidc,
+            supports_credential_login: allow_credential_login && exports_oidc,
             supports_library_scan: remote_library,
             supports_listening_sync: remote_library,
             portal_brand: facts.brand,
@@ -890,14 +902,17 @@ impl Integration for OnDemandIntegration {
 
     /// The guest's relying-party templates, read from the guest once.
     ///
-    /// The daemon asks every integration on each config sync; only the
-    /// first successful ask wakes the guest (at deploy time it is still
-    /// running). A failed wake or RPC is not kept: like a resident
+    /// The daemon asks every integration at launch and on each config sync. A
+    /// guest that exports no `oidc` is never woken for it, and any other only
+    /// by the first successful ask. A failed wake or RPC is not kept: like a resident
     /// integration, the proxy answers it with no clients (the daemon then
     /// relies on `plugin.toml`), and the next sync asks the guest again.
     async fn provided_oidc_clients(
         &self,
     ) -> bookclerk_integrations::Result<Vec<ProvidedOidcClient>> {
+        if !self.identity.exports_oidc {
+            return Ok(Vec::new());
+        }
         let read = self
             .oidc_clients
             .get_or_try_init(|| async {
