@@ -477,7 +477,8 @@ fn root(bytes: &[u8], extra: &[&str]) -> Result<Map<String, Value>, ThemeError> 
         return Err(ThemeError::at("", ThemeProblem::Type("an object")));
     };
     // The version first: a newer format may well have keys this one lacks.
-    if required(&document, "schemaVersion", "schemaVersion")?.as_u64() != Some(SCHEMA_VERSION) {
+    let version = whole(required(&document, "schemaVersion", "schemaVersion")?);
+    if version.map(u64::from) != Some(SCHEMA_VERSION) {
         return Err(ThemeError::at("schemaVersion", ThemeProblem::SchemaVersion));
     }
     known_keys(
@@ -519,6 +520,13 @@ fn known_keys<'a>(
         Some(key) => Err(ThemeError::at(join(section, key), ThemeProblem::UnknownKey)),
         None => Ok(()),
     }
+}
+
+/// A small whole number, also when it is written like `1.0`: JSON has one
+/// kind of number, and JavaScript can't tell the two spellings apart.
+fn whole(value: &Value) -> Option<u8> {
+    let number = value.as_f64()?;
+    (0..=u8::MAX).find(|whole| f64::from(*whole) == number)
 }
 
 /// A key that must be present.
@@ -672,9 +680,7 @@ impl Palette {
         })?;
         let path = join(name, "scrimOpacity");
         let scrim_opacity = match (object.get("scrimOpacity"), base) {
-            (Some(value), _) => value
-                .as_u64()
-                .and_then(|percent| u8::try_from(percent).ok())
+            (Some(value), _) => whole(value)
                 .filter(|percent| SCRIM_OPACITY.contains(percent))
                 .ok_or_else(|| {
                     ThemeError::at(path, ThemeProblem::Value("a whole number from 30 to 85"))

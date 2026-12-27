@@ -197,8 +197,19 @@ function swapSheet(revision: string): void {
   (old ?? document.head.lastElementChild)?.after(next);
 }
 
-/** The look the page's style sheet belongs to; `null` for the one it opened with. */
+/** The look last asked for as a style sheet; `null` for the one the page opened with. */
 let sheetRevision: string | null = null;
+
+/**
+ * The look of the style sheet the page opened with, which the sheet names
+ * itself: the library's choice can change before the page asks for the rest.
+ *
+ * @returns Its revision; empty when the sheet did not load.
+ */
+function openedWith(): string {
+  const value = getComputedStyle(document.documentElement).getPropertyValue("--library-theme");
+  return value.trim().replace(/^"|"$/g, "");
+}
 
 /** Reads of the look started so far. */
 let reads = 0;
@@ -220,7 +231,7 @@ export async function refreshLibraryTheme(): Promise<void> {
   }
   if (read < applied) return;
   applied = read;
-  if (sheetRevision !== null && sheetRevision !== theme.revision) swapSheet(theme.revision);
+  if ((sheetRevision ?? openedWith()) !== theme.revision) swapSheet(theme.revision);
   sheetRevision = theme.revision;
   if (theme.revision === current?.revision) return;
   const { name, revision, classic, logos } = theme;

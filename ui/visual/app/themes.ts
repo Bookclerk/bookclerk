@@ -89,11 +89,12 @@ function lookAnswers(name: SampleName): ThemeAnswers {
         dark: logo(revision, "dark"),
       }
     : null;
+  const sheet = `:root {\n  --library-theme: "${revision}";\n}\n${css}`;
   const answers: ThemeAnswers = {
     "GET /api/theme": () => ({
       json: { name: document.name, revision, classic: name === "classic", logos, document },
     }),
-    "GET /api/theme.css": () => ({ body: { contentType: "text/css; charset=utf-8", text: css } }),
+    "GET /api/theme.css": () => ({ body: { contentType: "text/css; charset=utf-8", text: sheet } }),
   };
   if (logos) {
     for (const slot of ["light", "dark"] as const) {

@@ -164,13 +164,14 @@ pub(crate) async fn get_theme(State(state): State<Arc<AppState>>) -> Json<ThemeJ
 }
 
 /// Serves the library's look as a style sheet: the web app's theme variables
-/// for the light and the dark mode. It is empty but for a comment while the
-/// library uses the classic look, which is built into the web app.
+/// for the light and the dark mode, and the look's `revision` as
+/// `--library-theme`. It holds only the revision while the library uses the
+/// classic look, which is built into the web app.
 #[utoipa::path(
     get,
     path = "/api/theme.css",
     responses(
-        (status = 200, description = "The style sheet.", body = String, content_type = "text/css; charset=utf-8", example = json!(":root:root {\n  --color-paper: #fbf7ee;\n}\n")),
+        (status = 200, description = "The style sheet.", body = String, content_type = "text/css; charset=utf-8", example = json!(":root {\n  --library-theme: \"ab12\";\n}\n:root:root {\n  --color-paper: #fbf7ee;\n}\n")),
         (status = 304, description = "The caller's copy is current (`If-None-Match`)."),
     ),
 )]
@@ -180,11 +181,15 @@ pub(crate) async fn get_theme_css(
 ) -> Response {
     let library = state.library_snapshot().await;
     let theme = current_theme(&library).await;
-    let css = if *theme == Theme::classic() {
-        "/* The classic look is built into the web app. */\n".to_string()
-    } else {
-        theme.web_css()
-    };
+    // The page compares this with `GET /api/theme`, to notice a look that
+    // changed between the two.
+    let mut css = format!(
+        ":root {{\n  --library-theme: \"{}\";\n}}\n",
+        theme.revision()
+    );
+    if *theme != Theme::classic() {
+        css.push_str(&theme.web_css());
+    }
     image_response(
         &headers,
         css.into_bytes(),

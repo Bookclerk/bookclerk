@@ -86,6 +86,31 @@
       "error": "email: must be an object"
     },
     {
+      "name": "version written 1.0",
+      "document": "{\"schemaVersion\": 1.0}",
+      "error": null
+    },
+    {
+      "name": "scrim opacity written 40.0",
+      "document": "{\"schemaVersion\": 1, \"dark\": {\"scrimOpacity\": 40.0}}",
+      "error": null
+    },
+    {
+      "name": "half of a surrogate pair",
+      "document": "{\"schemaVersion\": 1, \"$schema\": \"\\ud800\"}",
+      "error": "not valid JSON"
+    },
+    {
+      "name": "half of a surrogate pair in a key",
+      "document": "{\"schemaVersion\": 1, \"\\udc00\": 1}",
+      "error": "not valid JSON"
+    },
+    {
+      "name": "a whole surrogate pair",
+      "document": "{\"schemaVersion\": 1, \"$schema\": \"\\ud83d\\udcda\"}",
+      "error": null
+    },
+    {
       "name": "short hex",
       "document": "{\"schemaVersion\": 1, \"light\": {\"page\": \"#fff\"}}",
       "error": "light.page: must be a color written #rrggbb"

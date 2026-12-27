@@ -55,12 +55,14 @@ describe("refreshLibraryTheme", () => {
   let sheet: FakeLink;
   let made: FakeLink[];
   let answer: () => Response;
+  let opened: string;
 
   beforeEach(() => {
     vi.resetModules();
     sheet = new FakeLink();
     sheet.id = "library-theme";
     made = [];
+    opened = ' "ab"';
     vi.stubGlobal("document", {
       getElementById: () => sheet,
       createElement: () => {
@@ -71,7 +73,9 @@ describe("refreshLibraryTheme", () => {
       querySelector: () => null,
       documentElement: { classList: { contains: () => false } },
     });
-    vi.stubGlobal("getComputedStyle", () => ({ getPropertyValue: () => " #0b3553" }));
+    vi.stubGlobal("getComputedStyle", () => ({
+      getPropertyValue: (name: string) => (name === "--library-theme" ? opened : " #0b3553"),
+    }));
     vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn() });
     vi.stubGlobal(
       "fetch",
@@ -96,6 +100,18 @@ describe("refreshLibraryTheme", () => {
     made[0]!.fire("load");
     expect(sheet.removed).toBe(true);
     expect(made[0]!.id).toBe("library-theme");
+  });
+
+  it.each([
+    ["a look the library no longer uses", ' "99"'],
+    ["no style sheet, because it failed to load", ""],
+  ])("loads the sheet when the page opened with %s", async (_, value) => {
+    const { refreshLibraryTheme } = await import("@/lib/libraryTheme");
+    opened = value;
+    answer = () => Response.json(look);
+    await refreshLibraryTheme();
+    await refreshLibraryTheme();
+    expect(made.map((link) => link.href)).toEqual(["/api/theme.css?revision=ab"]);
   });
 
   it("shows the newest of two quick changes", async () => {

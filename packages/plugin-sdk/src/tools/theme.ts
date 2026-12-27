@@ -111,6 +111,23 @@ function isObject(value: unknown): value is Json {
 }
 
 /**
+ * Refuses half of a surrogate pair while `JSON.parse` reads a file. It is no
+ * character, and the host refuses the file.
+ *
+ * @param key - A value's key.
+ * @param value - The value.
+ * @returns The value as it is.
+ * @throws {Error} When the key or the text holds one.
+ */
+function wholeText(key: string, value: unknown): unknown {
+  const half = /[\ud800-\udfff]/u;
+  if (half.test(key) || (typeof value === "string" && half.test(value))) {
+    throw new Error("half of a surrogate pair");
+  }
+  return value;
+}
+
+/**
  * Reads an optional section.
  *
  * @param document - The object holding it.
@@ -378,7 +395,10 @@ export function checkThemeDocument(bytes: Uint8Array): string[] {
   }
   let document: unknown;
   try {
-    document = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
+    document = JSON.parse(
+      new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes),
+      wholeText,
+    );
   } catch {
     throw refuse("", "not valid JSON");
   }

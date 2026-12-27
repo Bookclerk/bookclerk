@@ -219,6 +219,9 @@ run(["fmt", "--check", path.join(fixtures, "fmt-full/plugin.toml")], false);
   console.log(`ok ${doc.cases.length} shared theme cases`);
 }
 
+// Seeded mutations of theme documents and logos, held to its own oracle.
+await import("./fuzz-theme.mjs");
+
 // `check` warns when an Administrator could not turn anything down.
 {
   const { requiresEveryScope } = await import("../dist/tools/validate.js");

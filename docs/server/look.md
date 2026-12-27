@@ -61,7 +61,7 @@ rules. Nothing changes until you choose a theme that passes.
 | Method | Path | Who | Result |
 | --- | --- | --- | --- |
 | `GET` | `/api/theme` | Everyone, signed in or not | The look's name, `revision`, values and logo addresses |
-| `GET` | `/api/theme.css` | Everyone | The web app's style sheet for it; only a comment for the classic look |
+| `GET` | `/api/theme.css` | Everyone | The web app's style sheet for it, with its revision; only the revision for the classic look |
 | `GET` | `/api/theme/logos/{revision}/{slot}` | Everyone | A logo; `slot` is `light` or `dark` |
 | `GET` | `/api/config/themes` | Administrators, Owners, the operator | The installed themes and the choice |
 | `PUT` | `/api/config/themes` | The same | Choose: `{"theme": {"key", "version"}}`, or `{"theme": null}` for the classic look |

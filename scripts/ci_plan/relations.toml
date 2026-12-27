@@ -638,6 +638,11 @@ paths = [
 ]
 
 [[test_input]]
+package = "bookclerk-cli"
+# The install test packs an example theme and uses it.
+paths = ["examples/plugins-theme-reading-room/**"]
+
+[[test_input]]
 package = "bookclerk-dev"
 # Staging a theme copies its document and logos.
 paths = ["examples/plugins-theme-*/**"]
@@ -1007,6 +1012,16 @@ checks = ["plugin_sdk_abi", "python_sdk"]
 # SDK's `test:html` and the Python SDK's `test_html.py`; the plugin SDK
 # crate replays them too (its `test_input` above).
 paths = ["fuzz/corpus/html_parse/**"]
+checks = ["plugin_sdk_abi", "python_sdk"]
+
+[[check_input]]
+# Both SDKs' theme fuzz tests take their seeds from here and hold the theme
+# check to the published schema.
+paths = [
+    "fuzz/corpus/theme_package/**",
+    "crates/bookclerk-theme/schema/theme.json",
+    "examples/plugins-theme-reading-room/assets/logo.png",
+]
 checks = ["plugin_sdk_abi", "python_sdk"]
 
 [[check_input]]

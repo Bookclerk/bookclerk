@@ -2334,6 +2334,27 @@ value holds (signed 64-bit in `[vars]`, up to unsigned 64-bit in an event
   integer outside the signed 64-bit range, and (TypeScript) the
   date refusal when JavaScript `Date` rolls the refused date forward.
 
+### Plugin SDK theme checks (TypeScript and Python)
+
+Both SDKs' author tools check a theme package's `theme.json` and logos
+themselves, with the host's rules and messages. The host checks the package
+again with `bookclerk-theme`, which `theme_package` fuzzes.
+
+- Readers: `packages/plugin-sdk/src/tools/theme.ts` and
+  `packages/plugin-sdk-python/src/bookclerk_plugin_sdk/_theme.py`.
+- Tests and corpus: `packages/plugin-sdk/scripts/fuzz-theme.mjs` (part of
+  `test:tools`) and `packages/plugin-sdk-python/tests/test_theme_fuzz.py`.
+  Each replays the shared `theme-cases.json` and `fuzz/corpus/theme_package/`,
+  then checks seeded mutations of them, generated documents, and logos put
+  together from random chunks.
+- Oracle: the published JSON schema, `crates/bookclerk-theme/schema/theme.json`,
+  with a small grammar for fonts, descriptions and paths. A document is
+  accepted only when it fits, and refused for its shape only when it does
+  not. Accepted text has WCAG AA contrast by the test's own formula, and a
+  contrast refusal names the number the formula finds. A logo gives the
+  answer its parts call for, and an accepted logo with any byte changed,
+  added or cut is refused.
+
 ### Docs publishing (Python)
 
 - **Previous dates reader** (`previous_dates` in

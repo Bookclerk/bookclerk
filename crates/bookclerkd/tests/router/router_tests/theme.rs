@@ -111,10 +111,6 @@ async fn a_chosen_theme_reaches_every_page_and_can_be_undone() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::CONTENT_TYPE], "text/css; charset=utf-8");
     assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
-    assert!(
-        css.starts_with(b"/*") && !css.contains(&b'{'),
-        "classic is built in"
-    );
     let classic_tag = headers[header::ETAG].to_str().unwrap().to_string();
     let (status, _, body) = open(&app, "/api/theme.css", Some(&classic_tag)).await;
     assert_eq!((status, body.len()), (StatusCode::NOT_MODIFIED, 0));
@@ -123,6 +119,15 @@ async fn a_chosen_theme_reaches_every_page_and_can_be_undone() {
     assert_eq!(
         (&look["classic"], &look["logos"]),
         (&json!(true), &Value::Null)
+    );
+    let marker = |look: &Value| {
+        let revision = look["revision"].as_str().unwrap();
+        format!(":root {{\n  --library-theme: \"{revision}\";\n}}\n")
+    };
+    assert_eq!(
+        String::from_utf8(css).unwrap(),
+        marker(&look),
+        "classic is built in"
     );
 
     let listed = list(&app).await;
@@ -143,6 +148,7 @@ async fn a_chosen_theme_reaches_every_page_and_can_be_undone() {
     let (_, _, body) = open(&app, "/api/theme", None).await;
     let look: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(look["name"], "Reading Room");
+    assert!(css.starts_with(&marker(&look)), "{css}");
     assert_eq!(look["document"]["light"]["page"], "#f4f1e6");
     for slot in ["light", "dark"] {
         let url = look["logos"][slot]["url"].as_str().unwrap();

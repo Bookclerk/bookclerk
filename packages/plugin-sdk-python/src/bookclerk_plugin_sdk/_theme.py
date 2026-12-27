@@ -394,7 +394,12 @@ def _mode(document: Mapping[str, Any], at: str) -> dict[str, str]:
     section = _section(document, at, (*_COLOR_ROLES, "scrimOpacity"))
     palette = _colors(section, at, _COLOR_ROLES, lambda role: _CLASSIC[at][role])
     opacity = section.get("scrimOpacity", 40)
-    if not isinstance(opacity, int) or isinstance(opacity, bool) or not 30 <= opacity <= 85:
+    if (
+        not isinstance(opacity, (int, float))
+        or isinstance(opacity, bool)
+        or not 30 <= opacity <= 85
+        or opacity != int(opacity)
+    ):
         raise _error(f"{at}.scrimOpacity", "must be a whole number from 30 to 85")
     return palette
 
@@ -482,6 +487,9 @@ def check_theme_document(document: bytes) -> list[str]:
         raise _error("", f"the file is larger than {_MAX_THEME_BYTES} bytes")
     try:
         parsed = json.loads(document.decode("utf-8"), parse_constant=_refuse_constant)
+        # Half of a surrogate pair is no character: the host refuses the
+        # file, and this fails to encode it.
+        json.dumps(parsed, ensure_ascii=False).encode("utf-8")
     except (ValueError, RecursionError):
         raise _error("", "not valid JSON") from None
     if not isinstance(parsed, dict):
@@ -489,7 +497,7 @@ def check_theme_document(document: bytes) -> list[str]:
     if "schemaVersion" not in parsed:
         raise _error("schemaVersion", "missing")
     version = parsed["schemaVersion"]
-    if not isinstance(version, int) or isinstance(version, bool) or version != 1:
+    if not isinstance(version, (int, float)) or isinstance(version, bool) or version != 1:
         raise _error("schemaVersion", "must be 1, the theme format this version of Bookclerk reads")
     _refuse_unknown(
         parsed,

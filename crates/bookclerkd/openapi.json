@@ -71,7 +71,7 @@
         "tags": [
           "Settings"
         ],
-        "summary": "Serves the library's look as a style sheet: the web app's theme variables\nfor the light and the dark mode. It is empty but for a comment while the\nlibrary uses the classic look, which is built into the web app.",
+        "summary": "Serves the library's look as a style sheet: the web app's theme variables\nfor the light and the dark mode, and the look's `revision` as\n`--library-theme`. It holds only the revision while the library uses the\nclassic look, which is built into the web app.",
         "operationId": "get_theme_css",
         "responses": {
           "200": {
@@ -81,7 +81,7 @@
                 "schema": {
                   "type": "string"
                 },
-                "example": ":root:root {\n  --color-paper: #fbf7ee;\n}\n"
+                "example": ":root {\n  --library-theme: \"ab12\";\n}\n:root:root {\n  --color-paper: #fbf7ee;\n}\n"
               }
             }
           },
