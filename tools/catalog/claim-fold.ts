@@ -36,7 +36,7 @@ import { RETIRE_SECONDS } from "./fingerprint-merge.ts";
 import { QUEUE_DAYS } from "./fingerprint-fold.ts";
 import { compareBytes, indexKey, normalize, rowCode, type Identifier } from "./identifiers.ts";
 import { derivedId, formatId, parseId } from "./ids.ts";
-import { dayOf, keyWeight, marks, runs, standing } from "./intake.ts";
+import { dayOf, keyWeights, marks, runs, standing } from "./intake.ts";
 import { librivoxEditionId, workTitleKey } from "./librivox-records.ts";
 import { RECORD_LAYOUT, writeNameFile, type NameFile } from "./name-files.ts";
 import type { NameEntry } from "./name-runs.ts";
@@ -468,32 +468,6 @@ function publishStatements(
 }
 
 /**
- * Reads the weight of every key behind some claims.
- *
- * @param db - The intake database.
- * @param keys - The keys.
- * @param today - The current day.
- * @returns The weights, by key.
- */
-async function weightsOf(
-  db: D1Database,
-  keys: ReadonlySet<string>,
-  today: number,
-): Promise<Map<string, number>> {
-  const weights = new Map<string, number>();
-  for (const run of runs([...keys])) {
-    const { results } = await db
-      .prepare(
-        `SELECT key_id, registered_day FROM contributor_keys WHERE key_id IN (${marks(run.length)})`,
-      )
-      .bind(...run)
-      .all<{ key_id: string; registered_day: number }>();
-    for (const row of results) weights.set(row.key_id, keyWeight(row.registered_day, today));
-  }
-  return weights;
-}
-
-/**
  * Reads the rows some editions are published as.
  *
  * @param db - The intake database.
@@ -631,16 +605,21 @@ async function weighPage(
       } satisfies Held,
     ]),
   );
-  const weights = await weightsOf(
+  const trust = new Map<string, number>();
+  const weights = await keyWeights(
     db,
     new Set([...claims.values()].flat().map((claim) => claim.keyId)),
     today,
+    trust,
   );
+  // A key whose prints lost it all its weight is not one of a fact's two.
+  const heard = (subject: string): Claimed[] =>
+    (claims.get(subject) ?? []).filter(({ keyId }) => trust.get(keyId) !== 0);
 
   const settle: D1PreparedStatement[] = [];
   const changed: Edition[] = [];
   for (const { subject, version, queued_day } of page) {
-    const weighed = weighClaims(claims.get(subject) ?? [], (key) => weights.get(key) ?? 0);
+    const weighed = weighClaims(heard(subject), (key) => weights.get(key) ?? 0);
     settle.push(
       weighed.waiting && today - queued_day <= QUEUE_DAYS
         ? db

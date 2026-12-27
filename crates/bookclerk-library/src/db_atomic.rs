@@ -116,7 +116,7 @@ pub(crate) async fn take_oidc_rp_state(
     db: &DatabaseConnection,
     state_hash: &str,
     call: &ConsumeCallId,
-) -> Result<Option<(String, String, String, String, Option<i64>)>> {
+) -> Result<Option<OidcRpState>> {
     in_process(db).take_oidc_rp_state(state_hash, call).await
 }
 
@@ -323,20 +323,34 @@ pub(crate) fn decode_payload<T: serde::de::DeserializeOwned>(
     })
 }
 
-#[derive(serde::Deserialize)]
-/// Payload of a consumed OIDC RP state row (one-time; hashed `state` is the key).
-pub(crate) struct AtomicOidcRpState {
+/// A consumed sign-in through another identity provider: what was recorded
+/// when it started (one-time; the hashed `state` is the key).
+#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct OidcRpState {
     /// IdP id that started this authorize.
-    pub(crate) provider_id: String,
+    pub provider_id: String,
     /// PKCE verifier needed for the token exchange (never logged).
-    pub(crate) pkce_verifier: String,
+    pub pkce_verifier: String,
     /// Nonce expected in the id_token.
-    pub(crate) nonce: String,
+    pub nonce: String,
     /// `login` or `elevate`.
-    pub(crate) purpose: String,
-    #[serde(default)]
+    pub purpose: String,
     /// Owner user id when purpose is elevate; absent for login.
-    pub(crate) user_id: Option<i64>,
+    #[serde(default)]
+    pub user_id: Option<i64>,
+    /// When it started (RFC 3339).
+    pub created_at: String,
+}
+
+impl std::fmt::Debug for OidcRpState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OidcRpState")
+            .field("provider_id", &self.provider_id)
+            .field("purpose", &self.purpose)
+            .field("user_id", &self.user_id)
+            .field("created_at", &self.created_at)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(serde::Deserialize)]

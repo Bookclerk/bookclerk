@@ -42,7 +42,7 @@ import {
   RAMP_DAYS,
   dayOf,
   inboxKey,
-  keyWeight,
+  keyWeights,
   marks,
   runs,
   standing,
@@ -85,8 +85,14 @@ export const QUEUE_DAYS = 2 * RAMP_DAYS;
 /** Queue places one statement settles, two values each. */
 const QUEUE_PER_STATEMENT = 40;
 
+/** Marks one DELETE of stale marks names, two values each. */
+const STALE_PER_DELETE = 40;
+
 /** Rows one INSERT of folded pairs carries, three values each. */
 const FOLDED_PER_INSERT = 30;
+
+/** Marks one INSERT carries, four values each. */
+const MARKS_PER_INSERT = 20;
 
 /** Statements one database batch carries. */
 const BATCH = 50;
@@ -209,6 +215,13 @@ interface Found {
   readonly index: Set<string>;
   /** What to do with each examined subject's place in the queue. */
   readonly outcomes: Map<string, { readonly version: number; outcome: Outcome }>;
+  /**
+   * For each subject weighed, the keys it upheld (false) and contradicted
+   * (true), which replace the subject's marks.
+   */
+  readonly marks: Map<string, Map<string, boolean>>;
+  /** The share of its weight each key keeps, read once a run. */
+  readonly trust: Map<string, number>;
   /** Pairs found so far. */
   pairs: number;
   /** Hashes of the prints in `index`. */
@@ -266,16 +279,7 @@ async function examine(
   const keys = new Set<string>();
   for (const { subject } of contested)
     for (const { keyId } of witnesses.get(subject) ?? []) keys.add(keyId);
-  const weights = new Map<string, number>();
-  for (const run of runs([...keys])) {
-    const { results } = await db
-      .prepare(
-        `SELECT key_id, registered_day FROM contributor_keys WHERE key_id IN (${marks(run.length)})`,
-      )
-      .bind(...run)
-      .all<{ key_id: string; registered_day: number }>();
-    for (const row of results) weights.set(row.key_id, keyWeight(row.registered_day, today));
-  }
+  const weights = await keyWeights(db, keys, today, found.trust);
 
   // Verdicts between the prints of subjects that hold more than one.
   const compared = new Set<string>();
@@ -299,9 +303,21 @@ async function examine(
   const vested = new Map<string, Set<string>>();
   const fresh = new Set<string>();
   for (const { subject } of contested) {
-    const groups = standing(witnesses.get(subject) ?? [], isSame, (k) => weights.get(k) ?? 0);
+    const groups = standing(
+      witnesses.get(subject) ?? [],
+      isSame,
+      (k) => weights.get(k) ?? 0,
+      (k) => found.trust.get(k) === 0,
+    );
     const digests = new Set(groups.vested.flat());
     vested.set(subject, digests);
+    found.marks.set(
+      subject,
+      new Map([
+        ...groups.upheld.map((key): [string, boolean] => [key, false]),
+        ...groups.contradicted.map((key): [string, boolean] => [key, true]),
+      ]),
+    );
     for (const digest of digests) if (!folded.has(`${subject}\n${digest}`)) fresh.add(digest);
   }
 
@@ -384,6 +400,8 @@ async function walk(db: D1Database, today: number): Promise<Found> {
     sizes: new Map(),
     index: new Set(),
     outcomes: new Map(),
+    marks: new Map(),
+    trust: new Map(),
     pairs: 0,
     hashes: 0,
   };
@@ -507,6 +525,48 @@ async function record(
       );
     }
   }
+  // Each weighed subject's marks become what this run found, before its
+  // place in the queue is settled: a run that dies between the two weighs
+  // the subject again. The new marks are written over the old ones first
+  // and only then are the marks of keys the run no longer marks removed,
+  // so whichever batch a run dies after, no subject is left without the
+  // marks it had: a key's contradictions are never forgotten halfway.
+  const stale: string[][] = [];
+  for (const run of runs([...found.marks.keys()])) {
+    const { results } = await db
+      .prepare(
+        `SELECT subject, key_id FROM fingerprint_key_marks WHERE subject IN (${marks(run.length)})`,
+      )
+      .bind(...run)
+      .all<{ subject: string; key_id: string }>();
+    for (const row of results)
+      if (found.marks.get(row.subject)?.has(row.key_id) !== true)
+        stale.push([row.subject, row.key_id]);
+  }
+  const marked = [...found.marks].flatMap(([subject, keys]) =>
+    [...keys].map(([key, contradicted]) => [
+      subject,
+      key,
+      subject.slice(0, subject.lastIndexOf("#")),
+      contradicted ? 1 : 0,
+    ]),
+  );
+  for (const run of runs(marked, MARKS_PER_INSERT))
+    statements.push(
+      db
+        .prepare(
+          `INSERT OR REPLACE INTO fingerprint_key_marks (subject, key_id, edition, contradicted) VALUES ${run.map(() => "(?, ?, ?, ?)").join(", ")}`,
+        )
+        .bind(...run.flat()),
+    );
+  for (const run of runs(stale, STALE_PER_DELETE))
+    statements.push(
+      db
+        .prepare(
+          `DELETE FROM fingerprint_key_marks WHERE (subject, key_id) IN (VALUES ${run.map(() => "(?, ?)").join(", ")})`,
+        )
+        .bind(...run.flat()),
+    );
   const places = (outcome: Outcome): (string | number)[][] =>
     [...found.outcomes]
       .filter(([, entry]) => entry.outcome === outcome)

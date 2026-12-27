@@ -670,6 +670,20 @@ describe("claim fold", () => {
     assert.equal((await lookUp({ scheme: "libro", value: "77" })).length, 1);
   });
 
+  it("does not count a key whose prints were contradicted too often", async () => {
+    await db
+      .prepare(
+        `INSERT INTO fingerprint_key_marks (subject, key_id, edition, contradicted)
+         VALUES ('isbn:1#0/1', 'b', 'isbn:1', 1)`,
+      )
+      .run();
+    for (const key of ["a", "b"]) await state(key, [claimOf()]);
+    assert.deepEqual(await fold(), { weighed: 1, published: 0, files: 0 });
+    assert.deepEqual(await rows("SELECT * FROM claim_queue"), [], "waiting would not help");
+    await state("c", [claimOf()]);
+    assert.equal((await fold()).published, 1);
+  });
+
   it("reads no more claims at once than fit in memory", async () => {
     const long = { narrators: Array.from({ length: 38 }, (_, i) => `${i}`.padEnd(200, "x")) };
     const subject = (i: number): Identifier => ({ scheme: "libro", value: String(i) });

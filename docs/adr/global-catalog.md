@@ -1096,13 +1096,50 @@ weights add up to one. A key's weight grows evenly from nothing on the day
 it registers to one after 30 days, so two keys minted today vest nothing,
 and a new library's print vests beside an established one's. A subject
 whose prints are not all one recording is in conflict; each group of its
-prints vests or not by itself, and cutting the weight of a key that was
-wrong is a later step. Until a print is vested it
+prints vests or not by itself. Until a print is vested it
 is in no published file.
 
+**Cutting weights.** A key that is often contradicted counts for less.
+When the fold weighs a subject it marks each of its keys
+(`fingerprint_key_marks`, `tools/catalog/migrations/0003_marks.sql`):
+
+- **upheld**, when a print the key witnessed for the subject vested;
+- **contradicted**, when no print it witnessed vested, while a recording
+  did vest that at least three keys witnessed and more keys than any
+  recording of its own. Two keys can vest a print, but two keys are not
+  enough to mark a third as wrong, and two recordings that both vest are
+  two editions under one number, which contradicts nobody.
+
+A key's marks follow the subject: they are replaced each time the fold
+weighs it, so a key is upheld again once a verdict or more witnesses
+settle the conflict its way. The fold writes the new marks over the old
+ones and only then removes those of keys it no longer marks, so a run
+that dies halfway never leaves a subject without the marks it had.
+
+A key keeps a share of its weight: one, less four times the share of its
+editions it is contradicted on, counted among the editions it is marked
+for. An edition counts once however many files it has, and as
+contradicted when the key is contradicted on any of them. A library with
+one wrong edition in a hundred keeps 96 percent; a key
+contradicted on a quarter of its editions keeps nothing. The share, not
+the count, because honest libraries are contradicted now and then: a
+file tagged as the wrong book, an edition sold under another's number.
+
+A key that keeps nothing is no longer one of the two a recording needs.
+That is where the cut bites hardest, because any key beside an
+established one otherwise adds up to one: a cut short of that only
+matters between two keys that are both new or both cut. What such a key
+witnessed can still vest through others, which marks it upheld and gives
+it weight back.
+
+A cut changes what vests from then on. Prints already published stay
+published; withdrawing them is not built. The numbers (three keys, four
+times the share) are a first setting, not measured against real
+contributions, of which there are none yet.
+
 **What the database keeps.** Keys, asks, which key witnessed which print
-for which subject, and the comparison verdicts
-(`tools/catalog/migrations/0001_intake.sql`). Times are kept as whole
+for which subject, the comparison verdicts
+(`tools/catalog/migrations/0001_intake.sql`) and each key's marks. Times are kept as whole
 days, with one exception: an ask's expiry is kept in seconds, because it
 bounds an hour, and so says when its key last offered that print. The
 upload removes the ask. An ask that lapses instead stays until its key
@@ -1188,7 +1225,9 @@ weights add up to one. The two may have read different stores. A key counts
 once however many stores it read. Of two values that vest, the one most keys
 state is published. An edition is published once its title has vested. A fact
 stays published until two libraries say otherwise, and what one library alone
-said is in no file. Claims do not change the weight of a key yet.
+said is in no file. A key whose prints were contradicted keeps as much of its
+weight here as there, and one that lost all of it is not heard. Claims do not
+change the weight of a key themselves yet.
 
 **The fold.** An hourly cron of its own, at 47 past, weighs the editions whose
 claims changed, under a lease of its own (`leases/claim-fold`). It reads at
@@ -1282,7 +1321,8 @@ books and says nothing about which book a clip is from.
 5. Writes the layer's postings and its prints file, takes the lease
    again, and then adds the layer to the manifest.
 6. Records each published pair of print and subject in the database
-   (`fingerprint_folded`, `tools/catalog/migrations/0002_fold.sql`) and
+   (`fingerprint_folded`, `tools/catalog/migrations/0002_fold.sql`),
+   replaces the marks of the keys of each subject it weighed and
    settles the queue: a subject where nothing more can vest leaves it, one
    whose print waits on its keys' weights or on a verdict, or could not
    be read, is due again the next day, and one whose print did not fit the run stays due.

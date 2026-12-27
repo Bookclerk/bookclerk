@@ -634,15 +634,92 @@ async function compare(
 }
 
 /**
+ * Keys a vested recording needs before the keys that witnessed only other
+ * recordings of the subject count as contradicted. Two keys can vest a
+ * print, but two keys must not be enough to mark a third as wrong.
+ */
+export const CUT_QUORUM = 3;
+
+/**
+ * How many times its share of contradicted editions a key loses of its
+ * weight: a key contradicted on a quarter of its editions counts for
+ * nothing, and one contradicted on one in a hundred keeps 96 percent.
+ */
+export const CUT_FACTOR = 4;
+
+/**
+ * How much of its weight a key keeps, by how often it was contradicted.
+ * Honest libraries are contradicted now and then (a file tagged with the
+ * wrong book, an edition a store sells under another's number), so the
+ * cut follows the share of a key's editions, not their count.
+ *
+ * @param upheld - Editions for which a print the key witnessed vested.
+ * @param contradicted - Editions for which the key was contradicted.
+ * @returns A share from 0 to 1: 1 when it was never contradicted, and
+ *   CUT_FACTOR times the contradicted share less otherwise.
+ */
+export function keyTrust(upheld: number, contradicted: number): number {
+  if (contradicted <= 0) return 1;
+  return Math.max(0, 1 - (CUT_FACTOR * contradicted) / (Math.max(0, upheld) + contradicted));
+}
+
+/**
  * How much a key's word counts: nothing on the day it registers, growing
- * evenly to full weight after RAMP_DAYS.
+ * evenly to full weight after RAMP_DAYS, times what it keeps of that.
  *
  * @param registered - The day the key registered, in whole days since the Unix epoch.
  * @param today - The current day, likewise.
+ * @param trust - The share of its weight the key keeps (keyTrust); all of it unless given.
  * @returns A weight from 0 to 1.
  */
-export function keyWeight(registered: number, today: number): number {
-  return Math.min(1, Math.max(0, today - registered) / RAMP_DAYS);
+export function keyWeight(registered: number, today: number, trust: number = 1): number {
+  return Math.min(1, Math.max(0, today - registered) / RAMP_DAYS) * trust;
+}
+
+/**
+ * Reads what the word of each key behind some prints or claims counts for.
+ *
+ * @param db - The intake database.
+ * @param keys - The keys.
+ * @param today - The current day, in whole days since the Unix epoch.
+ * @param trust - What each key keeps of its weight (keyTrust), by key. Keys
+ *   it lacks are read and added; 0 is a key that lost all of it.
+ * @returns The weights, by key; none for a key that is not registered.
+ */
+export async function keyWeights(
+  db: D1Database,
+  keys: ReadonlySet<string>,
+  today: number,
+  trust: Map<string, number>,
+): Promise<Map<string, number>> {
+  for (const run of runs([...keys].filter((key) => !trust.has(key)))) {
+    const { results } = await db
+      .prepare(
+        // An edition with one part upheld and another contradicted is one
+        // edition, and a contradicted one.
+        `SELECT key_id, COUNT(DISTINCT edition) AS editions,
+                COUNT(DISTINCT CASE WHEN contradicted = 1 THEN edition END) AS against
+           FROM fingerprint_key_marks WHERE key_id IN (${marks(run.length)})
+          GROUP BY key_id`,
+      )
+      .bind(...run)
+      .all<{ key_id: string; editions: number; against: number }>();
+    for (const key of run) trust.set(key, 1);
+    for (const row of results)
+      trust.set(row.key_id, keyTrust(row.editions - row.against, row.against));
+  }
+  const weights = new Map<string, number>();
+  for (const run of runs([...keys])) {
+    const { results } = await db
+      .prepare(
+        `SELECT key_id, registered_day FROM contributor_keys WHERE key_id IN (${marks(run.length)})`,
+      )
+      .bind(...run)
+      .all<{ key_id: string; registered_day: number }>();
+    for (const row of results)
+      weights.set(row.key_id, keyWeight(row.registered_day, today, trust.get(row.key_id)));
+  }
+  return weights;
 }
 
 /** One key's witness of one print, for one subject. */
@@ -662,6 +739,14 @@ export interface Standing {
   readonly vested: readonly (readonly string[])[];
   /** True when the subject's prints are not all one recording. */
   readonly conflict: boolean;
+  /** Keys that witnessed a print of a vested group, sorted. */
+  readonly upheld: readonly string[];
+  /**
+   * Keys that witnessed only recordings that did not vest, while a
+   * recording did vest that at least CUT_QUORUM keys witnessed and more
+   * keys than any recording of theirs; sorted.
+   */
+  readonly contradicted: readonly string[];
 }
 
 /**
@@ -672,12 +757,17 @@ export interface Standing {
  * @param witnesses - The subject's witnesses.
  * @param same - Whether two different digests were found to be one recording.
  * @param weight - A key's weight, from 0 to 1.
- * @returns The vested groups, and whether the subject holds a conflict.
+ * @param barred - Whether a key has lost all its weight to contradictions.
+ *   Such a key is not one of the two a recording needs, where a key that
+ *   is only new is; what it witnessed can still be upheld by others.
+ * @returns The vested groups, whether the subject holds a conflict, and
+ *   the keys it upheld and contradicted.
  */
 export function standing(
   witnesses: readonly Witness[],
   same: (a: string, b: string) => boolean,
   weight: (keyId: string) => number,
+  barred: (keyId: string) => boolean = () => false,
 ): Standing {
   const groups: { digests: string[]; keys: Set<string> }[] = [];
   for (const { digest, keyId } of witnesses) {
@@ -693,13 +783,27 @@ export function standing(
     }
     groups.push(group);
   }
-  const vested = groups
-    .filter(
-      // Weights are fractions of a ramp, and their sum in floating point
-      // can fall a hair short of the whole they make: thirtieths do.
-      ({ keys }) =>
-        keys.size >= 2 && [...keys].reduce((sum, key) => sum + weight(key), 0) >= 1 - 1e-9,
-    )
-    .map(({ digests }) => digests);
-  return { vested, conflict: groups.length > 1 };
+  const won = groups.filter(({ keys }) => {
+    const counted = [...keys].filter((key) => !barred(key));
+    // Weights are fractions of a ramp, and their sum in floating point
+    // can fall a hair short of the whole they make: thirtieths do.
+    return counted.length >= 2 && counted.reduce((sum, key) => sum + weight(key), 0) >= 1 - 1e-9;
+  });
+  const upheld = new Set(won.flatMap(({ keys }) => [...keys]));
+  // The largest following a vested recording has, if it is a quorum.
+  const most = Math.max(0, ...won.map(({ keys }) => keys.size));
+  const contradicted = new Set<string>();
+  if (most >= CUT_QUORUM)
+    for (const { keys } of groups)
+      if (keys.size < most) for (const key of keys) if (!upheld.has(key)) contradicted.add(key);
+  // A key with a recording as widely witnessed as the vested one is not
+  // contradicted, whatever else it witnessed.
+  for (const { keys } of groups)
+    if (keys.size >= most) for (const key of keys) contradicted.delete(key);
+  return {
+    vested: won.map(({ digests }) => digests),
+    conflict: groups.length > 1,
+    upheld: [...upheld].sort(),
+    contradicted: [...contradicted].sort(),
+  };
 }
