@@ -23,6 +23,8 @@ struct Sold {
     narrators: &'static [&'static str],
     /// Its series and its place there.
     series: Option<(&'static str, &'static str)>,
+    /// Another series it is in, and its place there.
+    also_in: Option<(&'static str, &'static str)>,
     /// How it is performed.
     kind: resolve::ExpressionKind,
 }
@@ -36,6 +38,7 @@ impl Default for Sold {
             authors: &[],
             narrators: &[],
             series: None,
+            also_in: None,
             kind: resolve::ExpressionKind::Narration,
         }
     }
@@ -66,8 +69,9 @@ async fn sold(store: &LibraryStore, book: Sold) -> String {
         credits,
         series: book
             .series
-            .map(|(name, place)| (name.to_string(), Some(place.to_string())))
             .into_iter()
+            .chain(book.also_in)
+            .map(|(name, place)| (name.to_string(), Some(place.to_string())))
             .collect(),
         store_ids: book
             .authors
@@ -122,6 +126,7 @@ async fn one_series_at_one_store_has_one_author_and_one_cast() {
                     narrators: &["Danny Gavigan", "A Full Cast"],
                     series: Some(("The Stormlight Archive", place)),
                     kind: resolve::ExpressionKind::Dramatisation,
+                    ..Sold::default()
                 },
             )
             .await;
@@ -392,6 +397,61 @@ async fn a_later_book_is_compared_with_every_title_of_a_joined_one() {
         .await;
         store.reconcile_entities().await.unwrap();
         assert_eq!(works().await, 3, "{name}: a third copy of the first");
+    }
+}
+
+/// A book in two series that one pass joins with a copy in the first is
+/// compared by both titles in the second.
+#[tokio::test]
+async fn a_book_joined_in_one_series_keeps_its_titles_for_the_next() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let copy = |shop, product, title, series, place| Sold {
+            store: shop,
+            product,
+            title,
+            authors: &[("Ann First", "")],
+            series: Some((series, place)),
+            ..Sold::default()
+        };
+        // The books both stores title alike make the author one.
+        for series in ["Early Tales", "Late Tales"] {
+            for shop in ["audible", "chirp"] {
+                sold(&store, copy(shop, series, series, series, "1")).await;
+            }
+        }
+        let bare = Sold {
+            also_in: Some(("Late Tales", "2")),
+            ..copy("audible", "A", "Journey", "Early Tales", "2")
+        };
+        let bare = sold(&store, bare).await;
+        let dawn = copy("chirp", "B", "Journey: Dawn", "Early Tales", "2");
+        let dawn = sold(&store, dawn).await;
+        let dusk = copy("chirp", "C", "Journey: Dusk", "Late Tales", "2");
+        let dusk = sold(&store, dusk).await;
+        let places = series_entries::Entity::find()
+            .filter(series_entries::Column::WorkId.eq(&bare))
+            .all(store.db())
+            .await
+            .unwrap();
+        assert_eq!(places.len(), 2, "{name}: one book in two series");
+        // The oldest work is the one that stays.
+        works::ActiveModel {
+            id: Set(bare.clone()),
+            created_at: Set("2000-01-01T00:00:00Z".into()),
+            ..Default::default()
+        }
+        .update(store.db())
+        .await
+        .unwrap();
+        store.reconcile_entities().await.unwrap();
+        let mut now = Vec::new();
+        for work in [&bare, &dawn, &dusk] {
+            now.push(store.current_work_id(work).await.unwrap().unwrap());
+        }
+        assert_ne!(now[1], now[2], "{name}: two books stay two");
+        assert!(now[1] == now[0] || now[2] == now[0], "{name}: one joined");
     }
 }
 

@@ -872,7 +872,7 @@ impl LibraryStore {
         if work_ids.is_empty() {
             return Ok(0);
         }
-        let recordings = self.work_recordings(&work_ids).await?;
+        let mut recordings = self.work_recordings(&work_ids).await?;
         let made: HashMap<String, String> = find_chunked_columns::<works::Entity, Owned, _>(
             self,
             &work_ids,
@@ -949,6 +949,7 @@ impl LibraryStore {
                 .map(|work| work.id)
                 .collect();
             works.retain(|work| !unclear.contains(work.id));
+            let mut joins: Vec<(String, String)> = Vec::new();
             // A work joins a book when it is one with every work in it.
             let mut books: Vec<Vec<PlacedWork<'_>>> = Vec::new();
             for work in works {
@@ -966,8 +967,15 @@ impl LibraryStore {
                 let evidence = JoinEvidence::SeriesPlace { series_id };
                 if self.join_works(kept.id, work.id, evidence).await? {
                     gone.insert(work.id.to_string());
+                    joins.push((kept.id.to_string(), work.id.to_string()));
                     book.push(work);
                 }
+            }
+            // The work kept may stand in another series too, where it is
+            // compared by the titles it has now.
+            for (kept, joined) in joins {
+                let moved = recordings.remove(&joined).unwrap_or_default();
+                recordings.entry(kept).or_default().extend(moved);
             }
         }
         Ok(gone.len())
