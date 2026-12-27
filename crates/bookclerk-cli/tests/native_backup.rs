@@ -74,12 +74,14 @@ fn an_export_holds_writes_still_in_the_write_ahead_log() {
             .query_row("PRAGMA integrity_check", [], |row| row.get(0))
             .unwrap();
         assert_eq!(check, "ok");
-        let unit: String = copy
-            .query_row("SELECT unit_ref FROM plugin_databases", [], |row| {
-                row.get(0)
-            })
+        let unit: (String, String) = copy
+            .query_row(
+                "SELECT unit_ref, created_at FROM plugin_databases",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
             .unwrap();
-        assert_eq!(unit, "/x/NOTES.db");
+        assert_eq!(unit, ("/x/NOTES.db".into(), "2026-01-01T00:00:00Z".into()));
     }
 
     // The copy opens as a library of its own.

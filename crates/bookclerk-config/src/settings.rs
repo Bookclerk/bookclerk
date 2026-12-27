@@ -1322,7 +1322,7 @@ impl Config {
     /// Returns an error when the operation fails.
     pub fn write_toml_file(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-            crate::create_private_dir_all(parent)?;
+            crate::create_private_dir(parent)?;
         }
         let text = self.to_toml_string()?;
         crate::replace_private_file(path, text.as_bytes())?;

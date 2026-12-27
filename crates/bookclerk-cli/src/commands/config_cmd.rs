@@ -1110,6 +1110,8 @@ fn refuse_secret_argument(dotted: &str, value: &str) -> anyhow::Result<()> {
 /// Whether `url` holds a password: in its userinfo, or in a parameter such as
 /// `password` or `sslpassword`.
 fn url_carries_password(url: &str) -> bool {
+    // The driver's URL parser drops these wherever they are.
+    let url = &url.replace(['\t', '\r', '\n'], "");
     !bookclerk_config::url_passwords(url).is_empty()
         || url.to_ascii_lowercase().contains("password=")
         // The driver decodes parameter names, so `%70assword` is one too.
@@ -1482,6 +1484,8 @@ mod tests {
             "postgres://book@db/library?sslkey=k&sslpassword=x",
             "postgres://db/library?sslmode=require&%70assword=x",
             "postgres://db/library?password%3d=x&passwor%64=x",
+            "postgres:\t//book:what@db/library",
+            "postgres://db/library?pass\r\nword=x",
         ] {
             refuse_secret_argument("database.postgres.url", url).expect_err("a password in it");
         }

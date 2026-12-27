@@ -69,7 +69,7 @@ pub fn import_native(opts: NativeImportOptions) -> Result<NativeImportSummary> {
         return Ok(summary);
     }
 
-    bookclerk_config::create_private_dir_all(&opts.dest_files_dir)?;
+    bookclerk_config::create_private_dir(&opts.dest_files_dir)?;
     let mut staged = Staged::new();
     archive.seek(SeekFrom::Start(0))?;
     read_backup(BufReader::new(&archive), &limits, |file, data| {

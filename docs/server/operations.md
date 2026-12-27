@@ -666,7 +666,18 @@ give it books in a folder of their own:
    ReadWritePaths=/srv/audiobooks
    ```
 
-3. Set it as the books root, then restart the service:
+3. If the library already has books, copy them there with the service
+   stopped. Changing the root does not move them:
+
+   ```sh
+   sudo systemctl stop bookclerkd
+   sudo cp -a /var/lib/bookclerk/Audiobooks/. /srv/audiobooks/
+   sudo chmod -R go+rX /srv/audiobooks
+   ```
+
+   Delete the old folder once the books open from the new one.
+
+4. Set it as the books root, then restart the service:
 
    ```sh
    bookclerk plugins config set local root /srv/audiobooks

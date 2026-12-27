@@ -55,7 +55,7 @@ impl Paths {
     /// Returns an error when the operation fails.
     pub fn ensure_dirs(&self) -> std::io::Result<()> {
         // Everything under it is closed to other users by this one folder.
-        crate::create_private_dir_all(&self.files_dir)?;
+        crate::create_private_dir(&self.files_dir)?;
         std::fs::create_dir_all(&self.cache_dir)?;
         std::fs::create_dir_all(&self.log_dir)?;
         std::fs::create_dir_all(&self.search_index_dir)?;

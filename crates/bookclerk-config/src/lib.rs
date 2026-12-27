@@ -159,8 +159,8 @@ pub use plugins::{
     PluginsJailConfig, SessionCgroups, WebhooksExposure,
 };
 pub use private_file::{
-    create_new_private_file, create_private_dir_all, create_private_file, replace_private_file,
-    warn_if_open_to_others,
+    create_new_private_file, create_private_dir, create_private_dir_all, create_private_file,
+    replace_private_file, warn_if_open_to_others,
 };
 pub use redact::{
     is_sensitive_field, is_upload_identifying_field, redact_field_value, redact_str,

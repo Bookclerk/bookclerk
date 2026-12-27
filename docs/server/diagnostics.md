@@ -443,7 +443,10 @@ Reports are redacted before they leave the machine:
   database password that is such a word, or the same as the URL's user or
   database name, is redacted only inside a URL.
 - `Authorization: Basic` values, and a user name and password in any URL,
-  are redacted by shape, whether or not Bookclerk knows them.
+  are redacted by shape, whether or not Bookclerk knows them. The exception
+  is a web address like `https://name:1234/rest@host`, where `1234` is
+  taken for a port and `/rest` for a path; such a password should be
+  percent-encoded.
 - Titles, paths, account ids and secrets are fully redacted. A field whose
   name looks like a secret's (`password`, `*_token`, `*_key` and similar)
   is redacted by name, except `plugin_key`, which is a public plugin

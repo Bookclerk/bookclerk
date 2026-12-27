@@ -263,6 +263,9 @@ async fn run_backup_create(
 pub(crate) struct LibrarySnapshot {
     /// The copied database file, closed and complete.
     pub database: PathBuf,
+    /// Tells other exports that this one still runs. Released before the
+    /// folder it is in is removed, which Windows needs.
+    _lock: std::fs::File,
     /// Removes the scratch folder.
     _scratch: UnpackCleanup,
 }
@@ -271,7 +274,7 @@ pub(crate) struct LibrarySnapshot {
 /// folder, the one a native backup packages.
 pub(crate) fn library_is_in_files_dir(config: &Config) -> bool {
     let files_dir = &config.paths().files_dir;
-    bookclerk_plugin_host::backup_adapter_id(&config.database.plugin) == "sqlite"
+    bookclerk_plugin_host::occupancy_matches_alias(&config.database.plugin, "sqlite")
         && config.database.sqlite_path(files_dir) == files_dir.join("library.db")
 }
 
@@ -312,6 +315,8 @@ pub(crate) async fn snapshot_sqlite_library(
     ));
     let scratch = UnpackCleanup(Some(scratch_dir.clone()));
     bookclerk_config::create_private_dir_all(&scratch_dir)?;
+    let lock = bookclerk_config::create_new_private_file(&scratch_dir.join(SCRATCH_LOCK))?;
+    lock.lock()?;
 
     let backend = bookclerk_plugin_host::backup_adapter_id(&config.database.plugin);
     let point = backup_library(
@@ -354,15 +359,7 @@ pub(crate) async fn snapshot_sqlite_library(
     // A recovery point without plugin units leaves the registry out.
     let store = bookclerk_library::LibraryStore::from_connection(db.clone());
     for row in bindings {
-        store
-            .rebind_plugin_database(
-                &row.plugin_id,
-                &row.binding,
-                &row.adapter_plugin_key,
-                &row.backend_kind,
-                &row.unit_ref,
-            )
-            .await?;
+        store.insert_plugin_database(&row).await?;
     }
     // The guest exits, and finishes the file, once nothing holds its session.
     drop(store);
@@ -372,15 +369,32 @@ pub(crate) async fn snapshot_sqlite_library(
     wait_until_checkpointed(&database).await?;
     Ok(Some(LibrarySnapshot {
         database,
+        _lock: lock,
         _scratch: scratch,
     }))
 }
 
+/// Name of the file in a scratch folder that its export keeps locked.
+const SCRATCH_LOCK: &str = "lock";
+
+/// Whether an export that still runs holds the scratch folder `dir`. One can
+/// wait for days for something to read the pipe it writes to.
+fn is_in_use(dir: &Path) -> bool {
+    let Ok(lock) = std::fs::File::options()
+        .write(true)
+        .open(dir.join(SCRATCH_LOCK))
+    else {
+        return false;
+    };
+    // A file system without locks says so, and then only the age counts.
+    matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+}
+
 /// Removes the scratch folders of exports that were killed, each a copy of
 /// the library. One less than a day old at `now` may belong to an export that
-/// runs.
+/// is just starting.
 fn remove_stale_scratch(backups: &Path, now: std::time::SystemTime) {
-    /// Age past which no export still runs.
+    /// Age past which a folder nobody holds was left behind.
     const STALE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
     let Ok(entries) = std::fs::read_dir(backups) else {
         return;
@@ -393,7 +407,7 @@ fn remove_stale_scratch(backups: &Path, now: std::time::SystemTime) {
             .ok()
             .and_then(|modified| now.duration_since(modified).ok())
             .is_some_and(|age| age > STALE);
-        if is_scratch && is_stale {
+        if is_scratch && is_stale && !is_in_use(&entry.path()) {
             if let Err(err) = std::fs::remove_dir_all(entry.path()) {
                 tracing::warn!(path = %entry.path().display(), error = %err, "could not remove the copy an interrupted export left");
             }
@@ -675,8 +689,35 @@ mod tests {
         remove_stale_scratch(dir.path(), now);
         assert!(left(".export-a") && left("manual"));
         let tomorrow = now + std::time::Duration::from_secs(25 * 60 * 60);
+        let lock = std::fs::File::create(dir.path().join(".export-a").join(SCRATCH_LOCK)).unwrap();
+        lock.lock().unwrap();
+        remove_stale_scratch(dir.path(), tomorrow);
+        assert!(left(".export-a"), "its export still runs");
+        drop(lock);
         remove_stale_scratch(dir.path(), tomorrow);
         assert!(!left(".export-a") && left("manual"));
+    }
+
+    #[test]
+    fn the_library_is_in_the_files_folder_under_either_name_of_its_plugin() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = bookclerk_config::Paths::from_files_dir(dir.path().to_path_buf());
+        let mut config = Config {
+            paths: Some(paths),
+            ..Config::default()
+        };
+        for (plugin, expected) in [
+            ("sqlite", true),
+            ("platform:bookclerk/bookclerk-plugin-database-sqlite", true),
+            ("postgres", false),
+            ("path:file:///tmp/sqlite#sqlite", false),
+        ] {
+            config.database.plugin = plugin.into();
+            assert_eq!(library_is_in_files_dir(&config), expected, "{plugin}");
+        }
+        config.database.plugin = "sqlite".into();
+        config.database.sqlite.path = Some(dir.path().join("other.db"));
+        assert!(!library_is_in_files_dir(&config));
     }
 
     #[test]

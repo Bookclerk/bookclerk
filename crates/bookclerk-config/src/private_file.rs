@@ -95,6 +95,24 @@ pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
     builder.create(path)
 }
 
+/// Creates `path` closed to other users. Missing folders above it get the
+/// permissions new folders usually have, since others may need them. A folder
+/// that exists keeps its permissions.
+///
+/// # Arguments
+///
+/// * `path` - The folder.
+///
+/// # Errors
+///
+/// Returns an I/O error when a folder can't be created.
+pub fn create_private_dir(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    create_private_dir_all(path)
+}
+
 /// Replaces `target` with `bytes` in one step, through a private file beside
 /// it that is on disk before it takes the name. An existing file's owner and
 /// permissions are kept.
@@ -305,6 +323,13 @@ mod tests {
         create_private_dir_all(&folder).unwrap();
         assert_eq!(mode(&folder), 0o700);
         assert_eq!(mode(&dir.path().join("a")), 0o700);
+        std::fs::create_dir(dir.path().join("usual")).unwrap();
+        create_private_dir(&dir.path().join("above/files")).unwrap();
+        assert_eq!(mode(&dir.path().join("above/files")), 0o700);
+        assert_eq!(
+            mode(&dir.path().join("above")),
+            mode(&dir.path().join("usual"))
+        );
         create_private_file(&folder.join("x")).unwrap();
         create_new_private_file(&folder.join("y")).unwrap();
         assert_eq!(mode(&folder.join("x")), 0o600);
