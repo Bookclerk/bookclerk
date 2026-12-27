@@ -136,6 +136,13 @@ package = "bookclerk-storage"
 paths = ["packages/plugin-sdk/scripts/fixtures/object-store-keys.json"]
 
 [[test_input]]
+package = "bookclerk-storage"
+paths = [
+    "fuzz/corpus/sized_body/**",
+    "fuzz/oracles/sized_body.rs",
+]
+
+[[test_input]]
 package = "bookclerk-plugin-manifest"
 # `first_party_destinations_are_output_only` checks their handler family.
 paths = [
