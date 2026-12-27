@@ -213,8 +213,10 @@ expression and a work:
    keeps the retired id so an old address still opens the book. Two stores'
    copies of one book of a series, titled differently, are joined the same
    way by the entity maintenance pass: they share an author, a series and
-   the place in it, a recording of each is of one kind and language, and
-   their titles name one book once the series label is taken off. A box
+   the place in it, a recording of each is of one kind and language (a copy
+   whose store names no language can be in any), and their titles name one
+   book once the series label is taken off. A copy whose edition changed
+   since the titles were compared waits for the next pass. A box
    set, a part of a longer recording and a dramatisation stay apart from
    the book, and a title that fits two books which differ joins neither.
    An author only one of the copies names is kept; a join by

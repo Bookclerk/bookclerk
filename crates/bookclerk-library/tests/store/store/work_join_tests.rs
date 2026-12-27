@@ -863,7 +863,10 @@ fn a_full_join_fits_one_batch() {
         survivor: "s",
         loser: "l",
         loser_updated_at: "then",
-        evidence: JoinEvidence::SeriesPlace { series_id: "x" },
+        evidence: JoinEvidence::SeriesPlace {
+            series_id: "x",
+            read_to: "x",
+        },
         join_id: "j",
         now: "now",
         pairs: &vec![pair; PAIRS_PER_BATCH],

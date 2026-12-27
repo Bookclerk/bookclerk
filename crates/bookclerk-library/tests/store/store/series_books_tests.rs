@@ -38,6 +38,7 @@ fn empyrean(rows: &[Row]) -> SeriesBooks {
                     listing_ids: vec![format!("l{n}")],
                     title: Some((*title).into()),
                     published_at: out.map(str::to_string),
+                    revised_at: String::new(),
                 }],
             );
             SeriesEntryRow {
@@ -59,6 +60,7 @@ fn empyrean(rows: &[Row]) -> SeriesBooks {
         },
         tracks: series_tracks(&entries, &recordings),
         entries,
+        authors: BTreeMap::new(),
     }
 }
 
@@ -96,6 +98,15 @@ fn copies_box_sets_and_books_to_come_are_no_books_of_their_own() {
     let second = || Row("Star Wars: Treason", Some("1"), false, None);
     assert_eq!(counted(&[bare(), first(), second()]), (1, 2));
     assert_eq!(counted(&[first(), second(), bare()]), (1, 2));
+    // Held, it is the one held already, whichever comes first; it is one of
+    // the two when the library has neither otherwise.
+    let bare = || Row("Star Wars", Some("1"), true, None);
+    for held in [false, true] {
+        let first = || Row("Star Wars: Alliances", Some("1"), false, None);
+        let second = || Row("Star Wars: Treason", Some("1"), held, None);
+        assert_eq!(counted(&[first(), second(), bare()]), (1, 2));
+        assert_eq!(counted(&[second(), bare(), first()]), (1, 2));
+    }
     // An announced book counts once it is held.
     let announced = |held| {
         counted(&[
@@ -122,6 +133,16 @@ fn copies_box_sets_and_books_to_come_are_no_books_of_their_own() {
             Row("Iron Flame", Some("2"), false, None),
             Row("Onyx Storm", Some("3"), false, None),
             Row("The Empyrean Box Set", Some("1 & 3"), true, None),
+        ]),
+        (2, 3)
+    );
+    // Nor does a run hold a story between two of its books.
+    assert_eq!(
+        counted(&[
+            Row("Fourth Wing", Some("1"), false, None),
+            Row("A Tale Between", Some("1.5"), false, None),
+            Row("Iron Flame", Some("2"), false, None),
+            Row("The Empyrean Box Set", Some("1-2"), true, None),
         ]),
         (2, 3)
     );
@@ -164,6 +185,56 @@ fn copies_box_sets_and_books_to_come_are_no_books_of_their_own() {
         ]),
         (1, 2)
     );
+}
+
+/// Two books of one title at one place are one only when an author is.
+#[test]
+fn books_of_one_title_by_two_authors_are_two() {
+    let mut series = empyrean(&[
+        Row("Collected Poems", Some("1"), true, None),
+        Row("Collected Poems", Some("1"), false, None),
+    ]);
+    let count = |series: &SeriesBooks| series.count(&series.tracks[0], None, "2026-12-26");
+    let by = |names: &[&str]| names.iter().map(|name| (*name).to_string()).collect();
+    assert_eq!(count(&series), SeriesCount { held: 1, books: 1 });
+    series.authors = BTreeMap::from([
+        ("w0".to_string(), by(&["ann lee"])),
+        ("w1".to_string(), by(&["jo fox"])),
+    ]);
+    assert_eq!(count(&series), SeriesCount { held: 1, books: 2 });
+    series
+        .authors
+        .insert("w1".to_string(), by(&["ann lee", "jo fox"]));
+    assert_eq!(count(&series), SeriesCount { held: 1, books: 1 });
+}
+
+/// What is missing is one book for all its copies, and none that a held box
+/// set contains.
+#[test]
+fn the_books_lacking_are_those_not_counted_as_held() {
+    let lacking = |rows: &[Row]| {
+        let series = empyrean(rows);
+        let track = &series.tracks[0];
+        let count = series.count(track, None, "2026-12-26");
+        let lacking = series.lacking(track, None, "2026-12-26");
+        assert_eq!(lacking.len(), count.books - count.held);
+        lacking
+    };
+    let set = |held| Row("The Empyrean Box Set", Some("1-2"), held, None);
+    let books = |held| {
+        [
+            Row("Fourth Wing", Some("1"), false, None),
+            Row("Iron Flame", Some("2"), false, None),
+            Row("Onyx Storm", Some("3"), false, None),
+            Row("Onyx Storm: The Empyrean, Book 3", Some("3"), false, None),
+            Row("Untitled", Some("4"), false, Some("2027-06-01")),
+            set(held),
+        ]
+    };
+    assert_eq!(lacking(&books(true)), [["w3", "w2"]]);
+    assert_eq!(lacking(&books(false)).len(), 3);
+    assert!(lacking(&[set(true)]).is_empty());
+    assert_eq!(lacking(&[set(false)]), [["w0"]]);
 }
 
 /// A translation split in two shifts the numbers after it: each language's

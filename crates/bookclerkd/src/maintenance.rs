@@ -66,7 +66,7 @@ pub enum Duty {
     /// and expired replay receipts, both in bounded steps.
     RecordRetention,
     /// People, series and books held in several rows, joined into one
-    /// ([`LibraryStore::reconcile_entities`]).
+    /// ([`LibraryStore::reconcile_entities_under`]).
     EntityReconcile,
 }
 
@@ -224,7 +224,7 @@ async fn run_duty(
             Ok(removed)
         }
         Duty::EntityReconcile => {
-            let joined = library.reconcile_entities().await?;
+            let joined = library.reconcile_entities_under(fence).await?;
             Ok(u64::try_from(joined.total()).unwrap_or(u64::MAX))
         }
     }

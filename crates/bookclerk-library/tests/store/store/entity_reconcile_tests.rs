@@ -7,7 +7,10 @@ use sea_orm::{
 };
 
 use super::*;
-use crate::entities::{contributors, domain_events, entity_merges, series, series_entries, works};
+use crate::entities::{
+    contributors, domain_events, entity_merges, expressions, series, series_entries, works,
+};
+use crate::store::work_join::JoinEvidence;
 use crate::test_support::{sqlite::memory, Profile};
 use crate::EntitiesJoined;
 
@@ -608,4 +611,104 @@ async fn a_place_is_shared_only_within_one_language() {
         }
         assert_eq!(store.reconcile_entities().await.unwrap().works, 0, "{name}");
     }
+}
+
+/// A copy whose store names no language is the same book as one in English;
+/// titles compared before a copy changed join nothing.
+#[tokio::test]
+async fn a_join_by_place_holds_only_for_what_was_read() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let mut found = Vec::new();
+        for (product, title, authors) in [
+            ("A1", "Journey", &[("Ann Lee", "AL")][..]),
+            (
+                "A2",
+                "Journey: Dawn",
+                &[("Ann Lee", "AL"), ("Jo Fox", "JF")],
+            ),
+        ] {
+            let book = Sold {
+                product,
+                title,
+                authors,
+                series: Some(("Saga", "1")),
+                ..Sold::default()
+            };
+            found.push(sold(&store, book).await);
+        }
+        assert_ne!(found[0], found[1], "{name}");
+        let series_id = series::Entity::find()
+            .one(store.db())
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        let join = |read_to| JoinEvidence::SeriesPlace {
+            series_id: &series_id,
+            read_to,
+        };
+        // Both copies were stored after what this comparison read.
+        assert!(
+            !store
+                .join_works(&found[0], &found[1], join("2020-01-01T00:00:00+00:00"))
+                .await
+                .unwrap(),
+            "{name}: a copy changed since"
+        );
+        expressions::Entity::update_many()
+            .col_expr(
+                expressions::Column::Language,
+                sea_orm::sea_query::Expr::value(None::<String>),
+            )
+            .filter(expressions::Column::WorkId.eq(&found[1]))
+            .exec(store.db())
+            .await
+            .unwrap();
+        series_entries::Entity::update_many()
+            .col_expr(series_entries::Column::Language, "".into())
+            .filter(series_entries::Column::WorkId.eq(&found[1]))
+            .exec(store.db())
+            .await
+            .unwrap();
+        assert_eq!(store.reconcile_entities().await.unwrap().works, 1, "{name}");
+    }
+}
+
+/// A pass whose lease another node took over joins nothing.
+#[tokio::test]
+async fn a_pass_that_lost_its_lease_stops() {
+    use crate::store_support::leases::{acquire_lease, release_lease, LeaseFence};
+    let ttl = std::time::Duration::from_secs(60);
+    let store = memory(Profile::ALL[0]).await.into_store();
+    for product in ["A1", "A2"] {
+        let book = Sold {
+            product,
+            title: product,
+            authors: &[("Ann Lee", "")],
+            series: Some(("Saga", "1")),
+            ..Sold::default()
+        };
+        sold(&store, book).await;
+    }
+    let lease = acquire_lease(&store, "pass", "one", ttl)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut lost = LeaseFence::new(&store, lease.clone(), ttl);
+    release_lease(&store, &lease).await.unwrap();
+    let next = acquire_lease(&store, "pass", "two", ttl)
+        .await
+        .unwrap()
+        .unwrap();
+    let refused = store.reconcile_entities_under(&mut lost).await;
+    assert!(
+        matches!(refused, Err(crate::LibraryError::Conflict(_))),
+        "{refused:?}"
+    );
+    assert_eq!(people(&store, "Ann Lee").await, 2);
+    let mut held = LeaseFence::new(&store, next, ttl);
+    let joined = store.reconcile_entities_under(&mut held).await.unwrap();
+    assert_eq!(joined.people, 1);
 }

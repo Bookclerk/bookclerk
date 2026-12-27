@@ -3060,11 +3060,27 @@ impl LibraryStore {
             |part| {
                 credits::Entity::find()
                     .filter(credits::Column::TargetKind.eq(resolve::Level::Work.as_str()))
-                    .filter(credits::Column::Role.eq(resolve::CreditRole::Author.as_str()))
+                    .filter(credits::Column::Role.is_in([
+                        resolve::CreditRole::Author.as_str(),
+                        resolve::CreditRole::Host.as_str(),
+                    ]))
                     .filter(credits::Column::TargetId.is_in(part.iter().cloned()))
             },
         )
         .await?;
+        // A podcast's hosts are its authors; a book's host is not.
+        let podcasts: BTreeSet<&str> = works
+            .iter()
+            .filter(|work| work.kind == resolve::WorkKind::Podcast.as_str())
+            .map(|work| work.id.as_str())
+            .collect();
+        let work_credits: Vec<credits::Model> = work_credits
+            .into_iter()
+            .filter(|credit| {
+                credit.role == resolve::CreditRole::Author.as_str()
+                    || podcasts.contains(credit.target_id.as_str())
+            })
+            .collect();
         let entries = self.series_entries_of(&ids).await?;
         // Narrators are credited on expressions, not on the work.
         let expression_work: BTreeMap<String, String> =

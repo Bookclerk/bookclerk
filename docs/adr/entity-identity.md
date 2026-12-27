@@ -101,10 +101,12 @@ before a rule existed are put right too.
 Two people of one folded name are one when they are credited on one work, when
 one store sells books of one series that credit them, or when an author shares
 a work with both. A series is known by its name there, unless a store's ids
-show that several have it: then only books of one stored series count. Two series of one folded name are one when one author wrote
-in both. A shared author is not enough when a store tells the two apart: both
-have ids at one store and marketplace and none in common. `Full Cast` names
-nobody, so its rows are always one.
+show that several have it: then only books of one stored series count. Two
+series of one folded name are one when one author wrote in both. A shared
+author is not enough when a store tells the two apart: both have ids at one
+store and marketplace and none in common. The join itself looks for such ids
+again, as a scan can add them while the pass runs. `Full Cast` names nobody, so
+its rows are always one.
 
 Each join publishes an `edition_updated` for every book that named the row
 joined away, in the same batch, so lists, filters and search show the one that
@@ -115,7 +117,8 @@ and their titles, subtitles included, name one book; the
 [library data model](library-data-model.md), decision 4, has the conditions.
 
 Each join is one atomic batch that records the retired id in
-`entity_merges`. A pass first asks only for names and places held more than
+`entity_merges`. The hourly pass renews its lease while it goes on and stops
+before its next join when another node has taken the lease over. A pass first asks only for names and places held more than
 once, so one that finds nothing to join costs a few aggregate reads.
 
 ### 7. A series entry belongs to a language

@@ -20,6 +20,7 @@
 //! their titles name one book ([`bookclerk_resolve::BookTitle`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::time::{Duration, Instant};
 
 use bookclerk_resolve::labels::is_full_cast_credit;
 use bookclerk_resolve::{BookTitle, CreditRole, Level, Place};
@@ -40,6 +41,7 @@ use crate::entities::{
 use crate::error::{LibraryError, Result};
 use crate::sql_plan::{entity_merge_statements, EntityTable};
 use crate::store_support::batch;
+use crate::store_support::leases::LeaseFence;
 
 /// How many rows a pass joined into others.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -108,37 +110,40 @@ fn told_apart(a: &StoreIds, b: &StoreIds) -> bool {
         .any(|(store, ids)| b.get(store).is_some_and(|others| ids.is_disjoint(others)))
 }
 
-/// Rows of one name found to be one.
-#[derive(Debug)]
+/// Rows of one name found to be one, with what they know together.
+#[derive(Debug, Default)]
 struct Cluster {
     /// The rows, in no order.
     rows: Vec<Candidate>,
+    /// The store ids of all of them.
+    store_ids: StoreIds,
 }
 
 impl Cluster {
-    /// Whether the rows of the two are one person or series. `now` gives
-    /// the row that stands for a contributor.
-    fn is(&self, other: &Self, now: &HashMap<String, String>) -> bool {
-        let pairs = || {
-            self.rows
-                .iter()
-                .flat_map(|a| other.rows.iter().map(move |b| (a, b)))
-        };
-        if pairs().any(|(a, b)| !a.proof.is_disjoint(&b.proof)) {
-            return true;
+    /// A cluster of one row.
+    fn of(row: Candidate) -> Self {
+        Self {
+            store_ids: row.store_ids.clone(),
+            rows: vec![row],
         }
-        if pairs().any(|(a, b)| told_apart(&a.store_ids, &b.store_ids)) {
-            return false;
+    }
+
+    /// Takes in the rows of `other`.
+    fn take(&mut self, other: Self) {
+        self.rows.extend(other.rows);
+        for (store, ids) in other.store_ids {
+            self.store_ids.entry(store).or_default().extend(ids);
         }
-        let partners = |cluster: &Self| -> BTreeSet<String> {
-            cluster
-                .rows
-                .iter()
-                .flat_map(|row| &row.partners)
-                .map(|id| now.get(id).unwrap_or(id).clone())
-                .collect()
-        };
-        !partners(self).is_disjoint(&partners(other))
+    }
+
+    /// The people its rows worked with, each by the row that stands for
+    /// them `now`.
+    fn partners(&self, now: &HashMap<String, String>) -> BTreeSet<String> {
+        self.rows
+            .iter()
+            .flat_map(|row| &row.partners)
+            .map(|id| now.get(id).unwrap_or(id).clone())
+            .collect()
     }
 
     /// The row that stays: one a store names before one no store does, then
@@ -150,28 +155,70 @@ impl Cluster {
     }
 }
 
-/// Joins the clusters of one name until no two are one. Returns whether any
-/// were joined.
-fn join_clusters(clusters: &mut Vec<Cluster>, now: &HashMap<String, String>) -> bool {
+/// Joins the clusters of one name that share something `facts` gives, but
+/// for those a store tells apart when `apart` says so.
+///
+/// Every cluster is found through what it shares, so the work grows with
+/// the facts and not with the square of the rows.
+///
+/// # Returns
+///
+/// Whether any were joined.
+fn join_sharing(
+    clusters: &mut Vec<Cluster>,
+    facts: impl Fn(&Cluster) -> BTreeSet<String>,
+    apart: bool,
+) -> bool {
+    let facts: Vec<BTreeSet<String>> = clusters.iter().map(facts).collect();
+    let mut sharing: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (at, own) in facts.iter().enumerate() {
+        for fact in own {
+            sharing.entry(fact).or_default().push(at);
+        }
+    }
+    let mut left: Vec<Option<Cluster>> = std::mem::take(clusters).into_iter().map(Some).collect();
     let mut joined = false;
-    let mut at = 0;
-    while at < clusters.len() {
-        let other = (at + 1..clusters.len()).find(|other| {
-            matches!((clusters.get(at), clusters.get(*other)), (Some(a), Some(b)) if a.is(b, now))
-        });
-        let Some(other) = other else {
-            at += 1;
+    for at in 0..left.len() {
+        let Some(mut cluster) = left.get_mut(at).and_then(Option::take) else {
             continue;
         };
-        let rows = clusters.swap_remove(other).rows;
-        if let Some(cluster) = clusters.get_mut(at) {
-            cluster.rows.extend(rows);
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut open: Vec<&str> = facts.get(at).into_iter().flatten().map(|f| &**f).collect();
+        while let Some(fact) = open.pop() {
+            if !seen.insert(fact) {
+                continue;
+            }
+            for &other in sharing.get(fact).into_iter().flatten() {
+                // One that was passed or taken in leaves its place empty.
+                // One told apart stays so: a cluster only gains store ids.
+                let Some(slot) = left.get_mut(other) else {
+                    continue;
+                };
+                let taken =
+                    slot.take_if(|one| !(apart && told_apart(&cluster.store_ids, &one.store_ids)));
+                let Some(taken) = taken else {
+                    continue;
+                };
+                cluster.take(taken);
+                open.extend(facts.get(other).into_iter().flatten().map(|f| &**f));
+                joined = true;
+            }
         }
-        joined = true;
-        // The larger cluster may be one with a cluster passed before.
-        at = 0;
+        clusters.push(cluster);
     }
     joined
+}
+
+/// One row to merge into another.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Merge {
+    /// The row merged away.
+    loser: String,
+    /// The row it merges into.
+    survivor: String,
+    /// Whether it holds only while no store tells the two apart. `false`
+    /// when a store does already and the proof stands against it.
+    unless_told_apart: bool,
 }
 
 /// The merges that make one row of each set of `names`' rows that are one.
@@ -179,44 +226,91 @@ fn join_clusters(clusters: &mut Vec<Cluster>, now: &HashMap<String, String>) -> 
 /// Rows joined by one name can be the proof for another (two rows of a
 /// narrator who read for one author held in two rows), so the names are
 /// gone over until nothing more is found.
-///
-/// # Returns
-///
-/// Pairs of the row merged away and the row it merges into.
-fn plan_merges(names: Vec<Vec<Candidate>>) -> Vec<(String, String)> {
+fn plan_merges(names: Vec<Vec<Candidate>>) -> Vec<Merge> {
     let mut names: Vec<Vec<Cluster>> = names
         .into_iter()
         .map(|rows| {
-            rows.into_iter()
-                .map(|row| Cluster { rows: vec![row] })
-                .collect()
+            let mut clusters = rows.into_iter().map(Cluster::of).collect();
+            // Proof stands against store ids, and none is added later.
+            let proof = |cluster: &Cluster| {
+                let rows = cluster.rows.iter();
+                rows.flat_map(|row| row.proof.iter().cloned()).collect()
+            };
+            join_sharing(&mut clusters, proof, false);
+            clusters
         })
         .collect();
     let mut now: HashMap<String, String> = HashMap::new();
     loop {
+        for cluster in names.iter().flatten() {
+            let Some(survivor) = cluster.survivor() else {
+                continue;
+            };
+            for row in cluster.rows.iter().filter(|row| row.id != survivor.id) {
+                now.insert(row.id.clone(), survivor.id.clone());
+            }
+            now.remove(&survivor.id);
+        }
         let mut joined = false;
         for clusters in &mut names {
-            if !join_clusters(clusters, &now) {
-                continue;
-            }
-            joined = true;
-            for cluster in clusters.iter().filter(|cluster| cluster.rows.len() > 1) {
-                let Some(survivor) = cluster.survivor() else {
-                    continue;
-                };
-                for row in &cluster.rows {
-                    now.insert(row.id.clone(), survivor.id.clone());
-                }
-            }
+            joined |= join_sharing(clusters, |cluster| cluster.partners(&now), true);
         }
         if !joined {
             break;
         }
     }
-    let mut merges: Vec<(String, String)> =
-        now.into_iter().filter(|(row, kept)| row != kept).collect();
+    let mut merges = Vec::new();
+    for cluster in names.iter().flatten() {
+        let Some(survivor) = cluster.survivor() else {
+            continue;
+        };
+        for row in cluster.rows.iter().filter(|row| row.id != survivor.id) {
+            merges.push(Merge {
+                loser: row.id.clone(),
+                survivor: survivor.id.clone(),
+                unless_told_apart: !cluster
+                    .rows
+                    .iter()
+                    .any(|other| told_apart(&row.store_ids, &other.store_ids)),
+            });
+        }
+    }
     merges.sort();
     merges
+}
+
+/// How long a pass goes on before it looks again whether it holds its lease:
+/// well inside the time a lease lasts.
+const LEASE_CHECKED_EVERY: Duration = Duration::from_secs(30);
+
+/// One pass, which ends when another node takes over its lease.
+struct Pass<'a, 'store> {
+    /// The lease it runs under, when it runs under one.
+    fence: Option<&'a mut LeaseFence<'store>>,
+    /// When the lease was last renewed.
+    checked: Option<Instant>,
+}
+
+impl Pass<'_, '_> {
+    /// Renews the lease when it is time to.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Conflict`] when the lease was lost, or the
+    /// write error.
+    async fn hold(&mut self) -> Result<()> {
+        let Some(fence) = self.fence.as_mut() else {
+            return Ok(());
+        };
+        if self
+            .checked
+            .is_none_or(|checked| checked.elapsed() >= LEASE_CHECKED_EVERY)
+        {
+            fence.check().await?;
+            self.checked = Some(Instant::now());
+        }
+        Ok(())
+    }
 }
 
 /// One work that may be the same book as another at its place in a series.
@@ -252,8 +346,12 @@ impl PlacedWork<'_> {
 }
 
 /// Whether two works of the series named `series`, at one place in it, are
-/// one book: a recording of each is of one kind and language, the series
-/// numbers both alike in that language, and their titles name one book.
+/// one book: a recording of each is of one known kind and in one language,
+/// the series numbers both alike in that language, and their titles name one
+/// book.
+///
+/// Stores leave the language out of whole catalogs, and a translation is a
+/// recording of the same book, so a copy that names none may be any.
 ///
 /// A work joined before has the titles of all its copies, so `Star Wars`
 /// may stand beside `Star Wars: Alliances` in it. No two titles compared may
@@ -281,7 +379,8 @@ fn same_book(a: &PlacedWork<'_>, b: &PlacedWork<'_>, series: &str) -> bool {
                     };
                     x.kind == y.kind && one_language
                 }
-                (None, _) | (_, None) => true,
+                // A kind this version does not know may be anything.
+                (None, _) | (_, None) => false,
             };
             let language = [&x.track, &y.track]
                 .into_iter()
@@ -315,17 +414,46 @@ impl LibraryStore {
     ///
     /// Returns the database error of a failed read or write.
     pub async fn reconcile_entities(&self) -> Result<EntitiesJoined> {
+        self.reconcile(&mut Pass {
+            fence: None,
+            checked: None,
+        })
+        .await
+    }
+
+    /// [`Self::reconcile_entities`] under a lease, which is renewed while
+    /// the pass goes on. A pass that lost it stops before its next join.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Conflict`] when the lease was lost, else as
+    /// [`Self::reconcile_entities`].
+    pub async fn reconcile_entities_under(
+        &self,
+        fence: &mut LeaseFence<'_>,
+    ) -> Result<EntitiesJoined> {
+        self.reconcile(&mut Pass {
+            fence: Some(fence),
+            checked: None,
+        })
+        .await
+    }
+
+    /// [`Self::reconcile_entities`] as `pass`.
+    async fn reconcile(&self, pass: &mut Pass<'_, '_>) -> Result<EntitiesJoined> {
         // People first: a series is known by its authors, a book by both.
+        pass.hold().await?;
+        let merges = self.people_to_merge().await?;
         let people = self
-            .merge_rows(EntityTable::Contributor, self.people_to_merge().await?)
+            .merge_rows(EntityTable::Contributor, merges, pass)
             .await?;
-        let series = self
-            .merge_rows(EntityTable::Series, self.series_to_merge().await?)
-            .await?;
+        pass.hold().await?;
+        let merges = self.series_to_merge().await?;
+        let series = self.merge_rows(EntityTable::Series, merges, pass).await?;
         let joined = EntitiesJoined {
             people,
             series,
-            works: self.join_books_of_series().await?,
+            works: self.join_books_of_series(pass).await?,
         };
         if joined.total() > 0 {
             tracing::info!(
@@ -339,7 +467,7 @@ impl LibraryStore {
     }
 
     /// The merges among people of one name.
-    async fn people_to_merge(&self) -> Result<Vec<(String, String)>> {
+    async fn people_to_merge(&self) -> Result<Vec<Merge>> {
         use contributors::Column as C;
         let shared: Vec<String> = self
             .read_by_key::<_, SharedKey>(
@@ -431,7 +559,7 @@ impl LibraryStore {
     }
 
     /// The merges among series of one name.
-    async fn series_to_merge(&self) -> Result<Vec<(String, String)>> {
+    async fn series_to_merge(&self) -> Result<Vec<Merge>> {
         use series::Column as S;
         let shared: Vec<String> = self
             .read_by_key::<_, SharedKey>(
@@ -596,7 +724,10 @@ impl LibraryStore {
     }
 
     /// The authors of each of `work_ids`.
-    async fn authors_of(&self, work_ids: &[String]) -> Result<HashMap<String, Vec<String>>> {
+    pub(super) async fn authors_of(
+        &self,
+        work_ids: &[String],
+    ) -> Result<HashMap<String, Vec<String>>> {
         let mut out: HashMap<String, Vec<String>> = HashMap::new();
         for credit in find_chunked_paged(
             self,
@@ -774,16 +905,28 @@ impl LibraryStore {
         Ok(out)
     }
 
-    /// Merges the first row of each pair into the second, each in a batch
-    /// of its own, which also publishes `edition_updated` for the works
-    /// that name the row merged away; a pair with a row gone since it was read is left out.
+    /// Makes each of `merges` in a batch of its own, which also publishes
+    /// `edition_updated` for the works that name the row merged away. One
+    /// with a row gone since it was read is left out, and so is one whose
+    /// rows a store told apart since.
     ///
     /// # Returns
     ///
     /// How many pairs were merged.
-    async fn merge_rows(&self, table: EntityTable, merges: Vec<(String, String)>) -> Result<usize> {
+    async fn merge_rows(
+        &self,
+        table: EntityTable,
+        merges: Vec<Merge>,
+        pass: &mut Pass<'_, '_>,
+    ) -> Result<usize> {
         let mut done = 0;
-        for (loser, survivor) in merges {
+        for merge in merges {
+            pass.hold().await?;
+            let Merge {
+                loser,
+                survivor,
+                unless_told_apart,
+            } = merge;
             let merge_id = Uuid::new_v4().to_string();
             let name = table.table();
             // Both rows' locks first, in one order, so on an engine whose
@@ -800,21 +943,33 @@ impl LibraryStore {
                     )
                 })
                 .collect();
+            let mut binds = vec![
+                batch::text(&merge_id),
+                batch::text(table.kind()),
+                batch::text(&loser),
+                batch::text(&survivor),
+                batch::text(&now_str()),
+                batch::text(&loser),
+                batch::text(&survivor),
+            ];
+            // An id names one row, so two ids of one store are two rows'.
+            let mut told_apart = String::new();
+            if unless_told_apart {
+                let (ids, column) = (table.identifiers(), table.column());
+                told_apart = format!(
+                    " AND NOT EXISTS (SELECT 1 FROM {ids} a JOIN {ids} b \
+                      ON b.scheme = a.scheme AND b.marketplace = a.marketplace \
+                      WHERE a.{column} = ? AND b.{column} = ?)"
+                );
+                binds.extend([batch::text(&loser), batch::text(&survivor)]);
+            }
             statements.push(batch::exec(
                 &format!(
                     "INSERT INTO entity_merges (id, kind, loser_id, survivor_id, merged_at) \
                      SELECT ?, ?, ?, ?, ? \
-                     WHERE (SELECT COUNT(*) FROM {name} WHERE id IN (?, ?)) = 2"
+                     WHERE (SELECT COUNT(*) FROM {name} WHERE id IN (?, ?)) = 2{told_apart}"
                 ),
-                vec![
-                    batch::text(&merge_id),
-                    batch::text(table.kind()),
-                    batch::text(&loser),
-                    batch::text(&survivor),
-                    batch::text(&now_str()),
-                    batch::text(&loser),
-                    batch::text(&survivor),
-                ],
+                binds,
             ));
             statements.push(entity_merge_events(table, &merge_id, &now_str()));
             statements.extend(entity_merge_statements(table, &merge_id));
@@ -836,7 +991,7 @@ impl LibraryStore {
     /// # Returns
     ///
     /// How many works were joined into others.
-    async fn join_books_of_series(&self) -> Result<usize> {
+    async fn join_books_of_series(&self, pass: &mut Pass<'_, '_>) -> Result<usize> {
         use series_entries::Column as E;
         // Series where two entries stand at one place. One work with entries
         // in two languages counts too, and drops out below.
@@ -858,13 +1013,18 @@ impl LibraryStore {
             .collect();
         let mut joined = 0;
         for part in crowded.chunks(SERIES_AT_ONCE) {
-            joined += self.join_books_among(part).await?;
+            pass.hold().await?;
+            joined += self.join_books_among(part, pass).await?;
         }
         Ok(joined)
     }
 
     /// [`Self::join_books_of_series`] for `series_ids`.
-    async fn join_books_among(&self, series_ids: &[String]) -> Result<usize> {
+    async fn join_books_among(
+        &self,
+        series_ids: &[String],
+        pass: &mut Pass<'_, '_>,
+    ) -> Result<usize> {
         use series_entries::Column as E;
         let names: HashMap<String, String> =
             find_chunked_paged(self, series_ids, &[series::Column::Id], |part| {
@@ -998,7 +1158,15 @@ impl LibraryStore {
                 let Some(kept) = book.first() else {
                     continue;
                 };
-                let evidence = JoinEvidence::SeriesPlace { series_id };
+                let read_to = book
+                    .iter()
+                    .chain([&work])
+                    .flat_map(|work| work.recordings)
+                    .map(|recording| recording.revised_at.as_str())
+                    .max()
+                    .unwrap_or_default();
+                let evidence = JoinEvidence::SeriesPlace { series_id, read_to };
+                pass.hold().await?;
                 if self.join_works(kept.id, work.id, evidence).await? {
                     gone.insert(work.id.to_string());
                     joins.push((kept.id.to_string(), work.id.to_string()));
@@ -1019,3 +1187,129 @@ impl LibraryStore {
 /// How many series' books are looked at together, which bounds what a pass
 /// holds in memory.
 const SERIES_AT_ONCE: usize = 200;
+
+#[cfg(test)]
+mod tests {
+    use sea_orm::{ActiveModelTrait as _, ActiveValue::Set};
+
+    use super::*;
+    use crate::test_support::{sqlite::memory, Profile};
+
+    /// A row named `id` that worked with `partners`, with a store's id when
+    /// it has one.
+    fn row(id: String, partners: &[String], store_id: Option<&str>) -> Candidate {
+        let store = ("audible_person".to_string(), "us".to_string());
+        Candidate {
+            created_at: id.clone(),
+            id,
+            store_ids: store_id
+                .map(|value| (store, BTreeSet::from([value.to_string()])))
+                .into_iter()
+                .collect(),
+            proof: BTreeSet::new(),
+            partners: partners.iter().cloned().collect(),
+        }
+    }
+
+    /// Thousands of rows of one narrator, five for each author, some of
+    /// them joined only through the author's own two rows.
+    #[test]
+    fn a_name_in_thousands_of_rows_is_planned_by_what_the_rows_share() {
+        let mut narrator = Vec::new();
+        let mut authors = Vec::new();
+        for author in 0..1_000 {
+            let halves = [format!("a{author:04}-0"), format!("a{author:04}-1")];
+            for n in 0..5 {
+                narrator.push(row(
+                    format!("n{author:04}-{n}"),
+                    &halves[usize::from(n > 2)..][..1],
+                    None,
+                ));
+            }
+            // One co-writer makes the author's two rows one.
+            let co_writer = [format!("c{author:04}")];
+            authors.push(halves.map(|half| row(half, &co_writer, None)).to_vec());
+        }
+        let mut names = vec![narrator];
+        names.extend(authors);
+        let merges = plan_merges(names);
+        assert_eq!(merges.len(), 1_000 * (4 + 1));
+        for merge in &merges {
+            assert_eq!(merge.loser[..5], merge.survivor[..5]);
+            assert!(merge.unless_told_apart);
+        }
+    }
+
+    #[test]
+    fn a_store_keeps_apart_what_only_a_partner_joins() {
+        let partner = ["p".to_string()];
+        let rows = || {
+            vec![
+                row("a".into(), &partner, Some("1")),
+                row("b".into(), &partner, Some("2")),
+                row("c".into(), &partner, None),
+            ]
+        };
+        let merge = |loser: &str, survivor: &str, unless_told_apart| Merge {
+            loser: loser.into(),
+            survivor: survivor.into(),
+            unless_told_apart,
+        };
+        assert_eq!(plan_merges(vec![rows()]), [merge("c", "a", true)]);
+        let mut proven = rows();
+        for row in &mut proven[..2] {
+            row.proof.insert("one work".into());
+        }
+        assert_eq!(
+            plan_merges(vec![proven]),
+            [merge("b", "a", false), merge("c", "a", true)]
+        );
+    }
+
+    /// A scan can give two rows different ids after a pass read them.
+    #[tokio::test]
+    async fn rows_told_apart_since_they_were_read_stay_two() {
+        for profile in Profile::ALL {
+            let name = profile.name();
+            let store = memory(profile).await.into_store();
+            for id in ["a", "b"] {
+                contributors::ActiveModel {
+                    id: Set(id.into()),
+                    name: Set("Ann Lee".into()),
+                    sort_name: Set("Lee, Ann".into()),
+                    name_key: Set("ann lee".into()),
+                    created_at: Set(now_str()),
+                }
+                .insert(store.db())
+                .await
+                .unwrap();
+                contributor_identifiers::ActiveModel {
+                    contributor_id: Set(id.into()),
+                    scheme: Set("audible_person".into()),
+                    marketplace: Set("us".into()),
+                    value: Set(id.into()),
+                    created_at: Set(now_str()),
+                }
+                .insert(store.db())
+                .await
+                .unwrap();
+            }
+            for (unless_told_apart, merged) in [(true, 0), (false, 1)] {
+                let merges = vec![Merge {
+                    loser: "b".into(),
+                    survivor: "a".into(),
+                    unless_told_apart,
+                }];
+                let mut pass = Pass {
+                    fence: None,
+                    checked: None,
+                };
+                let done = store
+                    .merge_rows(EntityTable::Contributor, merges, &mut pass)
+                    .await
+                    .unwrap();
+                assert_eq!(done, merged, "{name}");
+            }
+        }
+    }
+}

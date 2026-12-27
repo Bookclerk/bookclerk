@@ -722,7 +722,8 @@ impl EntityTable {
     }
 
     /// The store-id table.
-    fn identifiers(self) -> &'static str {
+    #[must_use]
+    pub fn identifiers(self) -> &'static str {
         match self {
             Self::Contributor => "contributor_identifiers",
             Self::Series => "series_identifiers",
@@ -731,7 +732,8 @@ impl EntityTable {
 
     /// The entity id column of the store-id table and of the rows that
     /// reference it.
-    fn column(self) -> &'static str {
+    #[must_use]
+    pub fn column(self) -> &'static str {
         match self {
             Self::Contributor => "contributor_id",
             Self::Series => "series_id",

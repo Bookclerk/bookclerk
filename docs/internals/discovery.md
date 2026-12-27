@@ -2888,18 +2888,24 @@ stored.
   series of other languages when it is sold in one the caller reads.
 - **Counts.** `held` and `books` count books, not entries, in the shown
   track, and [the library's statistics](../guide/stats.md#library) list
-  series to finish by the same count (`SeriesBooks::count`). Entries at one
-  place whose titles, subtitles included, name one book are one book. A box set (a place such as
+  series to finish by the same count (`SeriesBooks::count`), those that lack
+  the fewest books first. Entries at one place whose titles, subtitles
+  included, name one book are one book, unless their authors are known and
+  differ. A held copy whose title fits several books there counts for one of
+  them, and only when none is held otherwise. A box set (a place such as
   `1-3`, or a title that says so) is none; one the library holds counts for
   the books at the places it names, also where no store sells the book on its
-  own, and sets are counted only in a series sold no other way. A book whose every edition comes out later counts once
-  it is held. A patron's count leaves out what their scope hides.
+  own, but not for a story between two of them (`1.5` in `1-2`). Sets are
+  counted only in a series sold no other way. A book whose every edition comes
+  out later counts once it is held. A patron's count leaves out what their
+  scope hides.
 - **Rows.** A series page counts its held books against the books it has,
-  names its authors, and sums what is missing: the currency is the
-  one the most entries the library lacks have a price in, then each adds
-  its cheapest price in that currency, naming the store when every one is
-  from one store (an entry priced only in another currency, or not at
-  all, is counted apart). Cards link and price under the storefront id
+  names its authors, and sums what the books it lacks cost, by the same
+  count: a book inside a held box set is not missing. The currency is the
+  one the most of them have a price in, then each adds its cheapest price in
+  that currency from any store's copy, naming the store when every one is
+  from one store (a book priced only in another currency, or not at all, is
+  counted apart). Cards link and price under the storefront id
   the listing's plugin is registered as, as on Discover; a listing priced
   in minor units with no store text keeps its price. An author page
   names the narrators they work with, then lists the series of their books

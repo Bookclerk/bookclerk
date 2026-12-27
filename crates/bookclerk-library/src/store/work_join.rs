@@ -116,6 +116,12 @@ pub enum JoinEvidence<'a> {
     SeriesPlace {
         /// The series (`series.id`).
         series_id: &'a str,
+        /// The latest change of a recording or edition of either work when
+        /// their titles were compared
+        /// ([`super::recording_tracks::WorkRecording::revised_at`]). A join
+        /// over anything changed since writes nothing: the titles may
+        /// differ now.
+        read_to: &'a str,
     },
 }
 
@@ -140,7 +146,10 @@ impl<'a> JoinEvidence<'a> {
                  JOIN series_entries y ON y.series_id = x.series_id \
                     AND y.sort_position = x.sort_position \
                     AND (y.language = x.language OR x.language = '' OR y.language = '') \
-                 WHERE x.series_id = ? AND x.work_id = ? AND y.work_id = ?)"
+                 WHERE x.series_id = ? AND x.work_id = ? AND y.work_id = ?) \
+                 AND NOT EXISTS (SELECT 1 FROM expressions x \
+                 LEFT JOIN editions e ON e.expression_id = x.id \
+                 WHERE x.work_id IN (?, ?) AND (x.updated_at > ? OR e.updated_at > ?))"
             }
         }
     }
@@ -153,7 +162,9 @@ impl<'a> JoinEvidence<'a> {
                 identifier.value.as_str(),
                 survivor,
             ],
-            Self::SeriesPlace { series_id } => vec![series_id, survivor, loser],
+            Self::SeriesPlace { series_id, read_to } => vec![
+                series_id, survivor, loser, survivor, loser, read_to, read_to,
+            ],
         }
     }
 }
@@ -251,7 +262,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error of a failed read or write.
-    pub(super) async fn join_works(
+    #[doc(hidden)]
+    pub async fn join_works(
         &self,
         survivor: &str,
         loser: &str,

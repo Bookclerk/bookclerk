@@ -21,7 +21,7 @@ use super::entity_pages::{held_recordings, reading_order, EntityRef, SeriesEntry
 use super::library_model::find_chunked_paged;
 use super::recording_tracks::{group_by_track, TrackGroup, WorkRecording};
 use super::LibraryStore;
-use crate::entities::{expressions, series, series_entries};
+use crate::entities::{contributors, expressions, series, series_entries};
 use crate::error::Result;
 
 /// How much of a series the library has, in books.
@@ -42,6 +42,10 @@ pub struct SeriesBooks {
     pub entries: Vec<SeriesEntryRow>,
     /// Its works by kind of recording.
     pub tracks: Vec<TrackGroup>,
+    /// The folded names of the authors of each work that shares its place
+    /// with another ([`LibraryStore::name_authors_of_shared_places`]). One
+    /// that is not here may be by anyone.
+    pub authors: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// One book of a series while its listings are gathered.
@@ -50,8 +54,36 @@ struct Book {
     place: Option<f64>,
     /// Its title, as the most specific of its listings gives it.
     title: BookTitle,
+    /// Its authors, as far as any of its listings' works names them.
+    authors: BTreeSet<String>,
     /// Whether the library holds it.
     held: bool,
+    /// The works that are copies of it.
+    works: Vec<String>,
+}
+
+impl Book {
+    /// Whether `other` is a copy of it: at its place, under its title, and
+    /// not by other authors.
+    fn is(&self, other: &Self) -> bool {
+        self.place.is_some()
+            && self.place == other.place
+            && (self.authors.is_empty()
+                || other.authors.is_empty()
+                || !self.authors.is_disjoint(&other.authors))
+            && self.title.same_book(&other.title)
+    }
+}
+
+/// The books of one track of a series.
+#[derive(Default)]
+struct Gathered {
+    /// Those sold on their own.
+    books: Vec<Book>,
+    /// How many more the library holds in box sets only.
+    in_sets_only: usize,
+    /// Its box sets, each with whether the library holds it.
+    sets: Vec<(String, bool)>,
 }
 
 impl SeriesBooks {
@@ -63,6 +95,9 @@ impl SeriesBooks {
     ///   the books at the places it names, also for those no store sells on
     ///   their own; it is counted itself only in a series that is sold no
     ///   other way.
+    /// - A held copy whose title fits several books at its place is one of
+    ///   them: it counts for one only when the library holds none of them
+    ///   otherwise.
     /// - A book or box set that is not out yet counts once the library holds
     ///   it.
     ///
@@ -78,9 +113,62 @@ impl SeriesBooks {
         visible: Option<&BTreeSet<String>>,
         today: &str,
     ) -> SeriesCount {
+        let gathered = self.gather(track, visible, today);
+        if gathered.books.is_empty() {
+            return SeriesCount {
+                held: gathered.sets.iter().filter(|(_, held)| *held).count(),
+                books: gathered.sets.len(),
+            };
+        }
+        let held = gathered.books.iter().filter(|book| book.held).count();
+        SeriesCount {
+            held: held + gathered.in_sets_only,
+            books: gathered.books.len() + gathered.in_sets_only,
+        }
+    }
+
+    /// The books [`Self::count`] counts that the library lacks.
+    ///
+    /// # Arguments
+    ///
+    /// As [`Self::count`].
+    ///
+    /// # Returns
+    ///
+    /// The works that are copies of each such book, any of which would do.
+    #[must_use]
+    pub fn lacking(
+        &self,
+        track: &TrackGroup,
+        visible: Option<&BTreeSet<String>>,
+        today: &str,
+    ) -> Vec<Vec<String>> {
+        let gathered = self.gather(track, visible, today);
+        if gathered.books.is_empty() {
+            let sets = gathered.sets.into_iter();
+            return sets
+                .filter(|(_, held)| !held)
+                .map(|(work, _)| vec![work])
+                .collect();
+        }
+        let books = gathered.books.into_iter();
+        books
+            .filter(|book| !book.held)
+            .map(|book| book.works)
+            .collect()
+    }
+
+    /// Gathers the books of one track; see [`Self::count`].
+    fn gather(
+        &self,
+        track: &TrackGroup,
+        visible: Option<&BTreeSet<String>>,
+        today: &str,
+    ) -> Gathered {
         let language = track.track.language.as_deref();
         let mut copies: Vec<Book> = Vec::new();
-        let (mut sets, mut held_sets) = (0usize, Vec::new());
+        let mut out = Gathered::default();
+        let mut held_sets = Vec::new();
         for entry in &self.entries {
             let Some(work) = track.works.get(&entry.work_id) else {
                 continue;
@@ -102,63 +190,84 @@ impl SeriesBooks {
                 .position
                 .as_deref()
                 .and_then(Place::read);
-            if title.is_box_set() || matches!(place, Some(Place::Several(..))) {
-                sets += 1;
-                if work.held {
-                    held_sets.push(place);
-                }
-                continue;
-            }
             let place = match place {
+                Some(Place::Several(..)) => {
+                    out.sets.push((entry.work_id.clone(), work.held));
+                    held_sets.extend(place.filter(|_| work.held));
+                    continue;
+                }
+                Some(Place::One(_)) | None if title.is_box_set() => {
+                    out.sets.push((entry.work_id.clone(), work.held));
+                    continue;
+                }
                 Some(Place::One(at)) => Some(at),
-                Some(Place::Several(..)) | None => None,
+                None => None,
             };
             copies.push(Book {
                 place,
                 title,
+                authors: self
+                    .authors
+                    .get(&entry.work_id)
+                    .cloned()
+                    .unwrap_or_default(),
                 held: work.held,
+                works: vec![entry.work_id.clone()],
             });
         }
         // The most detailed titles first: one that says less can be either
         // of two books and must not make them one.
         copies.sort_by_key(|copy| std::cmp::Reverse(copy.title.detail()));
-        let mut books: Vec<Book> = Vec::new();
+        let books = &mut out.books;
+        // The books each held copy may be that could be several.
+        let mut unclear: Vec<Vec<usize>> = Vec::new();
         for copy in copies {
-            let same = books.iter_mut().find(|book| {
-                copy.place.is_some()
-                    && book.place == copy.place
-                    && book.title.same_book(&copy.title)
-            });
-            match same {
-                Some(book) => book.held |= copy.held,
-                None => books.push(copy),
+            let alike: Vec<usize> = books
+                .iter()
+                .enumerate()
+                .filter(|(_, book)| book.is(&copy))
+                .map(|(at, _)| at)
+                .collect();
+            match alike.as_slice() {
+                [] => books.push(copy),
+                [one] => {
+                    if let Some(book) = books.get_mut(*one) {
+                        book.held |= copy.held;
+                        book.authors.extend(copy.authors);
+                        book.works.extend(copy.works);
+                    }
+                }
+                [_, _, ..] if copy.held => unclear.push(alike),
+                [_, _, ..] => {}
             }
         }
         if books.is_empty() {
-            return SeriesCount {
-                held: held_sets.len(),
-                books: sets,
-            };
+            return out;
         }
         // The places of held sets that no book above stands at.
         let mut only_in_sets: Vec<f64> = Vec::new();
         for set in held_sets {
-            let Some(set) = set.filter(|place| matches!(place, Place::Several(_))) else {
-                continue;
-            };
-            for at in set.named() {
-                if !only_in_sets.contains(&at) && books.iter().all(|book| book.place != Some(at)) {
-                    only_in_sets.push(at);
+            let named = set.named();
+            for at in &named {
+                if !only_in_sets.contains(at) && books.iter().all(|book| book.place != Some(*at)) {
+                    only_in_sets.push(*at);
                 }
             }
-            for book in &mut books {
-                book.held |= book.place.is_some_and(|at| set.covers(at));
+            for book in books.iter_mut() {
+                book.held |= book.place.is_some_and(|at| named.contains(&at));
             }
         }
-        SeriesCount {
-            held: books.iter().filter(|book| book.held).count() + only_in_sets.len(),
-            books: books.len() + only_in_sets.len(),
+        for alike in unclear {
+            let known = alike
+                .iter()
+                .any(|at| books.get(*at).is_some_and(|book| book.held));
+            let first = alike.first().and_then(|at| books.get_mut(*at));
+            if let Some(book) = first.filter(|_| !known) {
+                book.held = true;
+            }
         }
+        out.in_sets_only = only_in_sets.len();
+        out
     }
 }
 
@@ -187,6 +296,28 @@ pub(super) fn entries_by_work(rows: Vec<series_entries::Model>) -> Vec<SeriesEnt
     let mut entries: Vec<SeriesEntryRow> = of_work.into_values().collect();
     sort_entries(&mut entries, None);
     entries
+}
+
+/// The works of `entries` that stand at one place with another, in any
+/// language.
+fn works_sharing_a_place(entries: &[SeriesEntryRow]) -> BTreeSet<String> {
+    let mut at_place: BTreeMap<u64, BTreeSet<&String>> = BTreeMap::new();
+    for entry in entries {
+        for place in entry.places.values() {
+            if let Some(Place::One(at)) = place.position.as_deref().and_then(Place::read) {
+                at_place
+                    .entry(at.to_bits())
+                    .or_default()
+                    .insert(&entry.work_id);
+            }
+        }
+    }
+    at_place
+        .into_values()
+        .filter(|works| works.len() > 1)
+        .flatten()
+        .cloned()
+        .collect()
 }
 
 /// Puts a series' entries in the reading order of its recordings in one
@@ -270,20 +401,39 @@ pub(super) fn of_held_recordings() -> Condition {
         .add(held(None).not())
 }
 
-/// One entry per series and work, of rows ordered by language: the first
-/// that has a position, else the first.
+/// One entry per series and work, of rows ordered by language.
+///
+/// Languages can number a series otherwise, and a listing that names no
+/// language says nothing about which it follows. So the place of the
+/// languages named stands when they agree on one, else that of no language,
+/// else the first.
 fn one_per_series(rows: Vec<series_entries::Model>) -> Vec<series_entries::Model> {
-    let mut out: BTreeMap<(String, String), series_entries::Model> = BTreeMap::new();
+    let mut of_entry: BTreeMap<(String, String), Vec<series_entries::Model>> = BTreeMap::new();
     for row in rows {
-        let key = (row.work_id.clone(), row.series_id.clone());
-        match out.get(&key) {
-            Some(kept) if kept.position.is_some() || row.position.is_none() => {}
-            _ => {
-                out.insert(key, row);
-            }
-        }
+        of_entry
+            .entry((row.work_id.clone(), row.series_id.clone()))
+            .or_default()
+            .push(row);
     }
-    out.into_values().collect()
+    of_entry
+        .into_values()
+        .filter_map(|rows| {
+            let numbered = |row: &&series_entries::Model| row.position.is_some();
+            let spoken: Vec<&series_entries::Model> = rows
+                .iter()
+                .filter(numbered)
+                .filter(|row| !row.language.is_empty())
+                .collect();
+            let agreed = spoken
+                .first()
+                .filter(|first| spoken.iter().all(|row| row.position == first.position));
+            agreed
+                .copied()
+                .or_else(|| rows.iter().find(numbered))
+                .or_else(|| rows.first())
+                .cloned()
+        })
+        .collect()
 }
 
 impl LibraryStore {
@@ -423,7 +573,7 @@ impl LibraryStore {
             .map(|row| row.work_id.clone())
             .collect();
         let recordings = self.work_recordings(&works).await?;
-        Ok(named
+        let mut books: Vec<SeriesBooks> = named
             .into_iter()
             .map(|(id, name)| {
                 let entries = entries_by_work(rows_of.remove(&id).unwrap_or_default());
@@ -431,8 +581,103 @@ impl LibraryStore {
                     tracks: series_tracks(&entries, &recordings),
                     series: EntityRef { id, name },
                     entries,
+                    authors: BTreeMap::new(),
                 }
             })
-            .collect())
+            .collect();
+        self.name_authors_of_shared_places(&mut books).await?;
+        Ok(books)
+    }
+
+    /// Fills [`SeriesBooks::authors`] of each of `books`, which tells apart
+    /// two books of one title at one place. Reads nothing when no two works
+    /// of a series share a place.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn name_authors_of_shared_places(&self, books: &mut [SeriesBooks]) -> Result<()> {
+        let shared: Vec<BTreeSet<String>> = books
+            .iter()
+            .map(|series| works_sharing_a_place(&series.entries))
+            .collect();
+        let works: Vec<String> = shared
+            .iter()
+            .flatten()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if works.is_empty() {
+            return Ok(());
+        }
+        let authors = self.authors_of(&works).await?;
+        let people: Vec<String> = authors
+            .values()
+            .flatten()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let names: BTreeMap<String, String> =
+            find_chunked_paged(self, &people, &[contributors::Column::Id], |chunk| {
+                contributors::Entity::find()
+                    .filter(contributors::Column::Id.is_in(chunk.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .map(|person| (person.id, person.name_key))
+            .collect();
+        for (series, shared) in books.iter_mut().zip(shared) {
+            series.authors = shared
+                .into_iter()
+                .filter_map(|work| {
+                    let own = authors.get(&work)?;
+                    let own = own.iter().filter_map(|id| names.get(id).cloned()).collect();
+                    Some((work, own))
+                })
+                .collect();
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A row that places the work at `position` in `language`.
+    fn row(language: &str, position: Option<&str>) -> series_entries::Model {
+        series_entries::Model {
+            series_id: "s".into(),
+            work_id: "w".into(),
+            language: language.into(),
+            position: position.map(str::to_string),
+            sort_position: position.and_then(|at| at.parse().ok()),
+            created_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_named_language_places_a_work_before_no_language() {
+        let kept = |rows: &[(&str, Option<&str>)]| {
+            let rows = rows.iter().map(|(l, at)| row(l, *at)).collect();
+            one_per_series(rows).remove(0).position
+        };
+        assert_eq!(
+            kept(&[("", Some("1")), ("en", Some("4"))]).as_deref(),
+            Some("4")
+        );
+        assert_eq!(kept(&[("", Some("1")), ("en", None)]).as_deref(), Some("1"));
+        // Two that differ: neither speaks for the work.
+        assert_eq!(
+            kept(&[("", Some("1")), ("de", Some("2")), ("en", Some("4"))]).as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            kept(&[("de", Some("2")), ("en", Some("4"))]).as_deref(),
+            Some("2")
+        );
+        assert_eq!(kept(&[("", None), ("en", None)]), None);
     }
 }

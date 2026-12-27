@@ -102020,12 +102020,12 @@
           },
           "books": {
             "type": "integer",
-            "description": "How many books the series has in the shown track, of those the\ncaller may see. Two entries can be one book, and a box set or a book\nthat is not out yet is none, so it can be less than `entries` lists.\nThe library's statistics count the same way.",
+            "description": "How many books the series has in the shown track, of those the\ncaller may see. Two entries can be one book, so it can be less than\n`entries` lists. A box set is none, unless the series is sold only\nin box sets; the books only a held one contains count. A book that\nis not out yet is none until the library holds it. The library's\nstatistics count the same way.",
             "example": 9,
             "minimum": 0
           },
           "missing": {
-            "description": "What the entries the library lacks cost together, from each one's\ncheapest store; absent when none has a price, or for a caller who\nmay not see prices.",
+            "description": "What the `books` the library lacks cost together, from each one's\ncheapest store; absent when none has a price, or for a caller who\nmay not see prices. An entry for a book that a held box set contains\nis not in it.",
             "type": "object",
             "required": [
               "total_cents",

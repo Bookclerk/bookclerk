@@ -11,7 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
+use super::entity_pages::SeriesEntryRow;
 use super::library_model::find_chunked_paged;
+use super::series_books::{entries_by_work, sort_entries};
 use super::LibraryStore;
 use crate::entities::{editions, expressions, series_entries, store_listings};
 use crate::error::Result;
@@ -179,21 +181,20 @@ impl LibraryStore {
                 .or_default()
                 .push(entry);
         }
-        let mut members: BTreeMap<&str, Vec<&series_entries::Model>> = BTreeMap::new();
-        for entry in &all_entries {
-            members
-                .entry(entry.series_id.as_str())
+        let mut rows_of: BTreeMap<String, Vec<series_entries::Model>> = BTreeMap::new();
+        for entry in all_entries {
+            rows_of
+                .entry(entry.series_id.clone())
                 .or_default()
                 .push(entry);
         }
-        for list in members.values_mut() {
-            list.sort_by(|a, b| {
-                a.sort_position
-                    .unwrap_or(f64::MAX)
-                    .total_cmp(&b.sort_position.unwrap_or(f64::MAX))
-                    .then_with(|| a.work_id.cmp(&b.work_id))
-            });
-        }
+        let members: BTreeMap<String, Vec<SeriesEntryRow>> = rows_of
+            .into_iter()
+            .map(|(series, rows)| (series, entries_by_work(rows)))
+            .collect();
+        // Each series in the order of each language it is asked for in,
+        // with only the works it lists there.
+        let mut ordered: BTreeMap<(String, Option<String>), Vec<String>> = BTreeMap::new();
         let mut out = BTreeMap::new();
         for listing in &listings {
             let Some(expression) = editions_of
@@ -207,32 +208,37 @@ impl LibraryStore {
             let market = listing.marketplace.to_ascii_lowercase();
             // A translation's series is not the original's: the listing and
             // its siblings are in a series only through entries in the
-            // listing's language.
-            let spoken = |entry: &series_entries::Model| {
-                entry.language.is_empty()
-                    || expression
-                        .language
-                        .as_deref()
-                        .is_none_or(|language| language.is_empty() || language == entry.language)
-            };
-            let mut seen: BTreeSet<&str> = BTreeSet::new();
+            // listing's language, which also gives each its place.
+            let language = expression
+                .language
+                .as_deref()
+                .filter(|language| !language.is_empty());
+            let mut seen: BTreeSet<String> = BTreeSet::from([expression.work_id.clone()]);
             let mut siblings = Vec::new();
             for series in series_of_work
                 .get(expression.work_id.as_str())
                 .into_iter()
                 .flatten()
-                .filter(|entry| spoken(entry))
-                .map(|entry| entry.series_id.as_str())
+                .filter(|entry| {
+                    entry.language.is_empty()
+                        || language.is_none_or(|language| language == entry.language)
+                })
+                .map(|entry| &entry.series_id)
             {
-                for entry in members.get(series).into_iter().flatten() {
-                    if !spoken(entry) {
-                        continue;
-                    }
-                    if entry.work_id == expression.work_id || !seen.insert(&entry.work_id) {
+                let works = ordered
+                    .entry((series.clone(), language.map(str::to_string)))
+                    .or_insert_with(|| {
+                        let mut entries = members.get(series).cloned().unwrap_or_default();
+                        entries.retain(|entry| entry.covers(language));
+                        sort_entries(&mut entries, language);
+                        entries.into_iter().map(|entry| entry.work_id).collect()
+                    });
+                for work in works {
+                    if !seen.insert(work.clone()) {
                         continue;
                     }
                     if let Some(found) =
-                        at_store.get(&(entry.work_id.clone(), track.clone(), market.clone()))
+                        at_store.get(&(work.clone(), track.clone(), market.clone()))
                     {
                         // One listing per sibling work: its first in the pool.
                         if let Some((_, id)) = found.first() {

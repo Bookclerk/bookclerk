@@ -60,6 +60,8 @@ pub struct WorkRecording {
     /// When its first edition came or comes out, as stored; `None` when any
     /// of them names no date, which reads as out.
     pub published_at: Option<String>,
+    /// When it or one of its editions last changed, as stored.
+    pub revised_at: String,
 }
 
 /// The columns [`LibraryStore::work_recordings`] reads of a listing.
@@ -176,6 +178,13 @@ impl LibraryStore {
             let mut own = editions_of.remove(&x.id).unwrap_or_default();
             own.sort_by(|a, b| a.id.cmp(&b.id));
             let dates: Option<Vec<String>> = own.iter().map(|e| e.published_at.clone()).collect();
+            let revised_at = own
+                .iter()
+                .map(|edition| &edition.updated_at)
+                .chain([&x.updated_at])
+                .max()
+                .cloned()
+                .unwrap_or_default();
             let subtitle_of = |edition: &editions::Model| {
                 let own = edition.subtitle.clone();
                 own.filter(|text| !text.trim().is_empty())
@@ -199,6 +208,7 @@ impl LibraryStore {
                 listing_ids,
                 title,
                 published_at: dates.and_then(|dates| dates.into_iter().min()),
+                revised_at,
             });
         }
         Ok(out)

@@ -258,14 +258,17 @@ pub struct SeriesPageJson {
     #[schema(example = 4)]
     held: usize,
     /// How many books the series has in the shown track, of those the
-    /// caller may see. Two entries can be one book, and a box set or a book
-    /// that is not out yet is none, so it can be less than `entries` lists.
-    /// The library's statistics count the same way.
+    /// caller may see. Two entries can be one book, so it can be less than
+    /// `entries` lists. A box set is none, unless the series is sold only
+    /// in box sets; the books only a held one contains count. A book that
+    /// is not out yet is none until the library holds it. The library's
+    /// statistics count the same way.
     #[schema(example = 9)]
     books: usize,
-    /// What the entries the library lacks cost together, from each one's
+    /// What the `books` the library lacks cost together, from each one's
     /// cheapest store; absent when none has a price, or for a caller who
-    /// may not see prices.
+    /// may not see prices. An entry for a book that a held box set contains
+    /// is not in it.
     #[serde(skip_serializing_if = "Option::is_none")]
     missing: Option<MissingPrice>,
     /// The caller's follow of the series (and the track it keeps wishing
@@ -1128,7 +1131,9 @@ const COUNTED_SERIES: usize = 40;
 /// fewest first, as their pages count them.
 ///
 /// Counting reads the books of a series, so they are counted a batch at a
-/// time, those that lack the fewest entries first, until enough are found.
+/// time, those that lack the fewest entries first, and of two that lack as
+/// many books that order stands. It stops early only once enough lack a
+/// single book, which none after them can better.
 ///
 /// # Arguments
 ///
@@ -1152,12 +1157,16 @@ pub async fn series_to_finish(
         .await
         .map_err(|e| read_failed(route, &e))?;
     let today = today();
+    let lacks = |series: &OpenSeries| series.count.books - series.count.held;
     let mut open: Vec<OpenSeries> = Vec::new();
     for ids in begun.chunks(COUNTED_SERIES) {
-        let batch = library
+        let mut batch = library
             .series_books(ids)
             .await
             .map_err(|e| read_failed(route, &e))?;
+        let order: BTreeMap<&String, usize> =
+            ids.iter().enumerate().map(|(at, id)| (id, at)).collect();
+        batch.sort_by_key(|series| order.get(&series.series.id).copied());
         let seen = match scope {
             Some(scope) => Some(seen_in_scope(state, library, &batch, scope, route).await?),
             None => None,
@@ -1203,17 +1212,11 @@ pub async fn series_to_finish(
                 });
             }
         }
-        if open.len() >= most {
+        if open.iter().filter(|series| lacks(series) == 1).count() >= most {
             break;
         }
     }
-    open.sort_by(|a, b| {
-        let lacks = |series: &OpenSeries| series.count.books - series.count.held;
-        lacks(a)
-            .cmp(&lacks(b))
-            .then_with(|| b.count.held.cmp(&a.count.held))
-            .then_with(|| a.series.id.cmp(&b.series.id))
-    });
+    open.sort_by_key(lacks);
     open.truncate(most);
     Ok(open)
 }
@@ -1373,11 +1376,17 @@ pub(crate) async fn get_series_page(
         .work_recordings(&works)
         .await
         .map_err(|e| read_failed(ROUTE, &e))?;
-    let counted = SeriesBooks {
+    let mut counted = [SeriesBooks {
         series: page.series.clone(),
         entries: page.entries.clone(),
         tracks: bookclerk_library::series_tracks(&page.entries, &recordings),
-    };
+        authors: BTreeMap::new(),
+    }];
+    library
+        .name_authors_of_shared_places(&mut counted)
+        .await
+        .map_err(|e| read_failed(ROUTE, &e))?;
+    let [counted] = counted;
     let groups = &counted.tracks;
     let chosen = query
         .track
@@ -1458,21 +1467,36 @@ pub(crate) async fn get_series_page(
     .take(MAX_COLLABORATORS)
     .map(CollaboratorJson::into_link)
     .collect();
-    let missing = if sees_prices {
-        bookclerk_discover::missing_price(visible.cards.values())
-    } else {
-        None
-    };
     let today = today();
-    let books = match group {
+    // The books counted, and the works that would fill what is missing.
+    let (books, lacking) = match group {
         Some(group) => {
             let seen: BTreeSet<String> = shown.iter().cloned().collect();
-            counted.count(group, scope.is_some().then_some(&seen), &today)
+            let seen = scope.is_some().then_some(&seen);
+            (
+                counted.count(group, seen, &today),
+                counted.lacking(group, seen, &today),
+            )
         }
-        None => SeriesCount {
-            held: visible.held.len(),
-            books: shown.len(),
-        },
+        None => (
+            SeriesCount {
+                held: visible.held.len(),
+                books: shown.len(),
+            },
+            visible.cards.keys().map(|id| vec![id.clone()]).collect(),
+        ),
+    };
+    let missing = if sees_prices {
+        let cards = |works: &Vec<String>| -> Vec<&Recommendation> {
+            works
+                .iter()
+                .filter_map(|id| visible.cards.get(id))
+                .collect()
+        };
+        let books = lacking.iter().map(cards);
+        bookclerk_discover::missing_price(books.filter(|cards| !cards.is_empty()))
+    } else {
+        None
     };
     let taste_match = visible.taste_match();
     let mut entries = Vec::with_capacity(shown.len());
