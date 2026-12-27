@@ -137,10 +137,13 @@ impl Foreground {
             // Registered before the count is read, so a guard dropped in
             // between still wakes this wait.
             let quiet = self.quiet.notified();
+            // Read before the count, so a request that is running when the
+            // sleep starts is either seen in the count or arrives after this.
+            let arrived = self.arrived.load(Ordering::Acquire);
             if self.active.load(Ordering::Acquire) > 0 {
                 quiet.await;
+                continue;
             }
-            let arrived = self.arrived.load(Ordering::Acquire);
             tokio::time::sleep(SETTLE).await;
             if self.active.load(Ordering::Acquire) == 0
                 && self.arrived.load(Ordering::Acquire) == arrived
