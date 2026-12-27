@@ -20,7 +20,7 @@ use bookclerk_plugin_abi::{
     NotifySendState, TypedDbStatement,
 };
 use chrono::{DateTime, Utc};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use super::notifications::fenced;
 use super::LibraryStore;
@@ -1149,9 +1149,11 @@ impl LibraryStore {
         Ok(Some(Subject::AccountMail { id: mail.id, last }))
     }
 
-    /// What is wrong with a user's current address, as their newest finished
-    /// account mail says: a permanent bounce or a spam complaint. A later
-    /// message without one clears it.
+    /// What is wrong with a user's current address, as the newest account
+    /// mail that says anything about it tells: a permanent bounce or a spam
+    /// complaint. That is mail the service took, or had a report about,
+    /// however the message itself ended. A later one without a problem
+    /// clears it.
     ///
     /// # Arguments
     ///
@@ -1170,10 +1172,14 @@ impl LibraryStore {
         let newest = account_mail::Entity::find()
             .filter(account_mail::Column::UserId.eq(user_id))
             .filter(account_mail::Column::Address.eq(address))
-            .filter(account_mail::Column::State.is_in([
-                DeliveryState::Accepted.as_str(),
-                DeliveryState::Delivered.as_str(),
-            ]))
+            .filter(
+                Condition::any()
+                    .add(account_mail::Column::State.is_in([
+                        DeliveryState::Accepted.as_str(),
+                        DeliveryState::Delivered.as_str(),
+                    ]))
+                    .add(account_mail::Column::Report.is_not_null()),
+            )
             .order_by_desc(account_mail::Column::CreatedAt)
             .order_by_desc(account_mail::Column::Id)
             .limit(1)

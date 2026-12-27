@@ -702,6 +702,17 @@ async fn a_report_about_a_voided_link_keeps_the_new_one_coming_under_every_profi
             fx.report(INSTANCE, &report("late", &first, NotifyReportKind::Bounced))
                 .await;
             assert_eq!(state().await, Some(DeliveryState::Ambiguous), "{name}");
+            // It says the address is bad all the same.
+            let problem = fx
+                .store
+                .account_address_problem(user, "kim@example.com")
+                .await
+                .unwrap();
+            assert_eq!(
+                problem.map(|report| report.kind),
+                Some(NotifyReportKind::Bounced),
+                "{name}"
+            );
             fx.report(
                 INSTANCE,
                 &report("last", &last, NotifyReportKind::Complaint),
