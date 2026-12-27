@@ -42,7 +42,7 @@ COPY tools/diagnostics-collector/package.json /src/tools/diagnostics-collector/p
 COPY tools/diagnostics-collector/visual/pages.ts /src/tools/diagnostics-collector/visual/pages.ts
 RUN npm run build
 
-FROM rust:1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS builder
+FROM rust:1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS builder
 RUN apt-get update \
     && apt-get install -y --no-install-recommends capnproto \
     && rm -rf /var/lib/apt/lists/*
