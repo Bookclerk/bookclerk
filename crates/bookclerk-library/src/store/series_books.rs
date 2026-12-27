@@ -330,16 +330,18 @@ impl SeriesBooks {
         if books.is_empty() {
             return out;
         }
-        // The places of held sets that no book above stands at.
+        // The places of held sets that no book above stands at. A set names a
+        // place and not which of several books there it holds, so it holds one:
+        // the one the library has already, else the first.
         let mut only_in_sets: Vec<f64> = Vec::new();
         for set in out.sets.iter().filter(|set| set.held) {
             for at in &set.places {
-                if !only_in_sets.contains(at) && books.iter().all(|book| book.place != Some(*at)) {
-                    only_in_sets.push(*at);
+                let mut there = books.iter_mut().filter(|book| book.place == Some(*at));
+                match there.next() {
+                    None if only_in_sets.contains(at) => {}
+                    None => only_in_sets.push(*at),
+                    Some(first) => first.held |= !there.any(|book| book.held),
                 }
-            }
-            for book in books.iter_mut() {
-                book.held |= book.place.is_some_and(|at| set.places.contains(&at));
             }
         }
         for alike in unclear {

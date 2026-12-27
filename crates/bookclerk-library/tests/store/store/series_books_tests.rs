@@ -146,6 +146,19 @@ fn copies_box_sets_and_books_to_come_are_no_books_of_their_own() {
         ]),
         (2, 3)
     );
+    // Of two books at one place it holds one: the one held already, if any,
+    // and no more for a second set.
+    for (first, second) in [(false, false), (true, false), (false, true)] {
+        let mut rows = vec![
+            Row("Journey", Some("1"), first, None),
+            Row("The Companion", Some("1"), second, None),
+            Row("Iron Flame", Some("2"), false, None),
+            Row("The Empyrean Box Set", Some("1-2"), true, None),
+        ];
+        assert_eq!(counted(&rows), (2, 3));
+        rows.push(Row("The Empyrean Box Set, Again", Some("1-2"), true, None));
+        assert_eq!(counted(&rows), (2, 3));
+    }
     // One holds its books also when no store sells them on their own; two
     // sets of one book hold it once.
     let sets = [
