@@ -910,11 +910,13 @@ async fn fetch_companions(
 /// record of the title (`save_metadata_json`) and its clips and bookmarks
 /// (`download_clips_bookmarks`), each written as JSON under `work_dir`.
 ///
-/// Either failing is logged and leaves that file out.
+/// Either failing is logged and leaves that file out. Once Audible
+/// throttles the account, nothing more is asked for.
 ///
 /// # Returns
 ///
-/// The files, and the first failure when a record could not be fetched.
+/// The files, and the failure when a record could not be fetched: a
+/// throttle if there was one, otherwise the first.
 ///
 /// # Errors
 ///
@@ -942,7 +944,10 @@ async fn fetch_store_records(
             Ok(None) => {}
             Err(err) => {
                 tracing::warn!(asin = %title_id, error = %err, "guest catalog record fetch failed");
-                failed.get_or_insert(err);
+                if err.is_throttled() {
+                    return Ok((files, Some(err)));
+                }
+                failed = Some(err);
             }
         }
     }
@@ -959,11 +964,19 @@ async fn fetch_store_records(
             Ok(None) => {}
             Err(err) => {
                 tracing::warn!(asin = %title_id, error = %err, "guest clips and bookmarks fetch failed");
-                failed.get_or_insert(err);
+                keep_failure(&mut failed, err);
             }
         }
     }
     Ok((files, failed))
+}
+
+/// Keeps `err` in `kept` when it is the one to report: the first failure,
+/// or a throttle, which the host must act on.
+fn keep_failure(kept: &mut Option<AudibleError>, err: AudibleError) {
+    if kept.is_none() || err.is_throttled() {
+        *kept = Some(err);
+    }
 }
 
 /// Answers a fetch of the store records alone (`FetchOptions.recordsOnly`):
@@ -1907,6 +1920,46 @@ mod tests {
 
         let missing = only_store_records(&account, "B0BOOK0002", &asked, &scratch).await;
         assert!(missing.is_err(), "the store did not answer");
+    }
+
+    /// HTTP 429 is a throttle the host hears of, whatever its body says,
+    /// and nothing more is asked for after it.
+    #[tokio::test]
+    async fn a_throttled_records_only_fetch_says_so() {
+        let server = MockServer::start().await;
+        Mock::given(path("/1.0/library/B0BOOK0001"))
+            .respond_with(ResponseTemplate::new(429).set_body_json(json!({"message": "Slow down"})))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let asked = DownloadOptions {
+            save_metadata_json: true,
+            download_clips_bookmarks: true,
+            ..DownloadOptions::default()
+        };
+        let scratch = scratch_in(dir.path());
+        let account = account_for(&server);
+        let (files, failed) =
+            fetch_store_records(&account, "B0BOOK0001", &asked, scratch.dir(), &scratch)
+                .await
+                .unwrap();
+        assert!(files.is_empty());
+        assert!(failed.is_some_and(|err| err.is_throttled()));
+        let out = only_store_records(&account, "B0BOOK0001", &asked, &scratch).await;
+        assert!(out.is_err_and(|err| err.is_throttled()));
+    }
+
+    /// A throttle is reported over a failure before it; any other failure
+    /// is not reported over the first.
+    #[test]
+    fn a_throttle_outranks_an_earlier_failure() {
+        let failure = |text: &str| AudibleError::Sync(text.into());
+        let mut kept = None;
+        keep_failure(&mut kept, failure("first"));
+        keep_failure(&mut kept, failure("second"));
+        assert!(kept.as_ref().unwrap().to_string().contains("first"));
+        keep_failure(&mut kept, AudibleError::Throttled("429".into()));
+        assert!(kept.unwrap().is_throttled());
     }
 
     #[tokio::test]

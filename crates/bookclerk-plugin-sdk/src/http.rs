@@ -44,24 +44,39 @@ pub use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 
 /// Errors from [`Client`] / [`RequestBuilder`].
 #[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct Error(String);
+#[error("{message}")]
+pub struct Error {
+    /// What went wrong, for logs.
+    message: String,
+    /// The status the server answered, when that is what failed.
+    status: Option<StatusCode>,
+}
 
 impl Error {
     fn new(msg: impl Into<String>) -> Self {
-        Self(msg.into())
+        Self {
+            message: msg.into(),
+            status: None,
+        }
+    }
+
+    /// The HTTP status the server answered, when the request failed because
+    /// of it ([`Response::error_for_status`]); `None` for any other failure.
+    #[must_use]
+    pub fn status(&self) -> Option<StatusCode> {
+        self.status
     }
 
     /// True when the message looks like a timeout (retry hint).
     #[must_use]
     pub fn is_timeout(&self) -> bool {
-        self.0.to_ascii_lowercase().contains("timeout")
+        self.message.to_ascii_lowercase().contains("timeout")
     }
 
     /// True when the message looks like a connect/DNS failure (retry hint).
     #[must_use]
     pub fn is_connect(&self) -> bool {
-        let s = self.0.to_ascii_lowercase();
+        let s = self.message.to_ascii_lowercase();
         s.contains("connect") || s.contains("dns") || s.contains("resolve")
     }
 
@@ -69,7 +84,7 @@ impl Error {
     #[must_use]
     pub fn is_request(&self) -> bool {
         self.is_timeout() || self.is_connect() || {
-            let s = self.0.to_ascii_lowercase();
+            let s = self.message.to_ascii_lowercase();
             s.contains("reset") || s.contains("broken pipe") || s.contains("connection")
         }
     }
@@ -77,19 +92,22 @@ impl Error {
 
 impl From<SdkError> for Error {
     fn from(err: SdkError) -> Self {
-        Self(err.to_string())
+        Self::new(err.to_string())
     }
 }
 
 impl From<reqwest::Error> for Error {
     fn from(err: reqwest::Error) -> Self {
-        Self(err.to_string())
+        Self {
+            message: err.to_string(),
+            status: err.status(),
+        }
     }
 }
 
 impl From<url::ParseError> for Error {
     fn from(err: url::ParseError) -> Self {
-        Self(format!("url: {err}"))
+        Self::new(format!("url: {err}"))
     }
 }
 
@@ -986,7 +1004,10 @@ impl Response {
     /// Returns when the status is a client or server error.
     pub fn error_for_status(self) -> HttpResult<Self> {
         if self.status.is_client_error() || self.status.is_server_error() {
-            return Err(Error::new(format!("HTTP {} for {}", self.status, self.url)));
+            return Err(Error {
+                message: format!("HTTP {} for {}", self.status, self.url),
+                status: Some(self.status),
+            });
         }
         Ok(self)
     }

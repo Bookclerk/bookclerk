@@ -1272,7 +1272,10 @@ async fn read_http_response(
         if let Some(at) = find(&buf, b"\r\n\r\n") {
             break at;
         }
-        if eof || buf.len() > max_bytes {
+        if eof {
+            return Err(cut_short());
+        }
+        if buf.len() > max_bytes {
             return Err(DialError::Http);
         }
         eof = read_some(io, &mut buf, &mut chunk).await?;
@@ -1321,13 +1324,22 @@ async fn read_http_response(
     }
     let body = &buf[body_start..];
     let body = if chunked {
-        decode_chunked(body, max_bytes)?.ok_or(DialError::Http)?
+        decode_chunked(body, max_bytes)?.ok_or_else(cut_short)?
     } else if let Some(length) = length {
-        body.get(..length).ok_or(DialError::Http)?.to_vec()
+        body.get(..length).ok_or_else(cut_short)?.to_vec()
     } else {
         body.to_vec()
     };
     Ok((status, body))
+}
+
+/// The error for an answer the owner's connection closed on before it was
+/// whole: an owner that went away, not one that answered badly.
+fn cut_short() -> DialError {
+    DialError::Io(std::io::Error::new(
+        std::io::ErrorKind::UnexpectedEof,
+        "the connection closed before the whole answer arrived",
+    ))
 }
 
 /// Reads more bytes into `buf`; true at end of stream. A TLS peer that
@@ -2146,6 +2158,32 @@ mod tests {
                 Some("bytes 20-24/25"),
             ]
         );
+
+        // An owner that hangs up without answering, or part way through its
+        // answer, is waited for too.
+        for cut in [
+            "",
+            "HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n{\"status\"",
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let served = bookclerk_config::task::spawn(async move {
+                for answer in [
+                    cut,
+                    "HTTP/1.1 200 OK\r\nContent-Length: 21\r\n\r\n{\"status\":\"received\"}",
+                ] {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut head = Vec::new();
+                    while !head.ends_with(b"\r\n\r\n") {
+                        head.push(socket.read_u8().await.unwrap());
+                    }
+                    socket.write_all(answer.as_bytes()).await.unwrap();
+                }
+            });
+            let endpoint = OwnerEndpoint::new(&format!("http://127.0.0.1:{port}"), None).unwrap();
+            assert_eq!(send(endpoint, 1, true).await.unwrap().0, 200, "{cut:?}");
+            served.await.unwrap();
+        }
 
         // The owner's own refusal settles the file.
         let own = (

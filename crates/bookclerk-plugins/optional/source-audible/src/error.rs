@@ -25,8 +25,9 @@ pub enum AudibleError {
     License(String),
 
     /// Audible refused a license because the account is downloading too
-    /// much (it throttles for a day or two). The host pauses automatic
-    /// downloads on the account instead of retrying into the throttle.
+    /// much (it throttles for a day or two), or answered another request
+    /// with HTTP 429. The host pauses automatic downloads on the account
+    /// instead of retrying into the throttle.
     #[error("Audible is throttling this account: {0}")]
     Throttled(String),
 
@@ -157,6 +158,9 @@ impl From<audible_rs::api::client::ApiError> for AudibleError {
             ApiError::TokenRefreshForbidden => {
                 Self::RefreshKeptElsewhere(ApiError::TokenRefreshForbidden.to_string())
             }
+            ApiError::Http(err) if err.status().is_some_and(|status| status.as_u16() == 429) => {
+                Self::Throttled(err.to_string())
+            }
             other => Self::Sync(other.to_string()),
         }
     }
@@ -182,6 +186,34 @@ mod throttle_tests {
     fn a_throttled_refusal_is_its_own_error() {
         assert!(AudibleError::license_refused("throttled", "x".into()).is_throttled());
         assert!(!AudibleError::license_refused("not owned", "x".into()).is_throttled());
+    }
+
+    /// A 429 to a request other than a license (the clips and bookmarks,
+    /// say) is a throttle; any other error status is not.
+    #[tokio::test]
+    async fn a_429_answer_to_any_request_is_a_throttle() {
+        use audible_rs::api::client::ApiError;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        for (status, throttled) in [(429, true), (503, false)] {
+            let server = MockServer::start().await;
+            Mock::given(wiremock::matchers::any())
+                .respond_with(ResponseTemplate::new(status))
+                .mount(&server)
+                .await;
+            let answer = bookclerk_plugin_sdk::http::Client::builder()
+                .build()
+                .unwrap()
+                .get(server.uri())
+                .send()
+                .await
+                .unwrap();
+            let err = answer.error_for_status().err().unwrap();
+            assert_eq!(err.status().unwrap().as_u16(), status);
+            assert_eq!(
+                AudibleError::from(ApiError::Http(err)).is_throttled(),
+                throttled
+            );
+        }
     }
 
     #[test]
