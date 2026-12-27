@@ -31,6 +31,38 @@
         "manifest_sha256": "1a6e80f7b46ef32e59d87b2e00171e6250f9f70287e488477b50448d6ecc15ca"
       }
     },
+    "bookclerk-a8m-1": {
+      "license": "MIT",
+      "graph": {
+        "registry": "ghcr.io/bookclerk/models/bookclerk-a8m-1-weights",
+        "path": "model.onnx",
+        "bytes": 130099079,
+        "sha256": "b702035d1b0f0190effd2c0e73ff34d6872078dca3f9e8f3d845c8469dc78003"
+      },
+      "tokenizer": {
+        "repository": "hotchpotch/bekko-embedding-v1-a8m",
+        "revision": "c721113d59a1d91b447450324f51c4b3332c924a",
+        "path": "tokenizer.json",
+        "bytes": 34363442,
+        "sha256": "8bd47075711f75a143d1b78e01a41cc65c1c591b00d3cfeffc23db07adce1392"
+      },
+      "dimensions": 384,
+      "max_tokens": 512,
+      "pooling": "mean",
+      "output": "last_hidden_state",
+      "query_prefix": "",
+      "document_prefix": "",
+      "literal_pieces": "added",
+      "full_precision": [
+        "/layers.0/mlp/Wo/MatMul",
+        "/layers.1/mlp/Wo/MatMul",
+        "/layers.3/mlp/Wo/MatMul"
+      ],
+      "pack": {
+        "model_json_sha256": "d5f850b0b61f726df73dba91dd43e4fed1981f055a3732c76fc2fc934e1afba1",
+        "manifest_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
     "parakeet-tdt-v3": {
       "kind": "speech",
       "license": "CC-BY-4.0",
