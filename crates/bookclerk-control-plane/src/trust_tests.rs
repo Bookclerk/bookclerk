@@ -542,12 +542,13 @@ async fn scoped_trust_refuses_unowned_secrets(owner_db: LibraryStore, host_db: L
         job(JobKind::PluginCopy, JobPayload::default()),
         job(JobKind::Invalid, account("shared-id")),
     ];
-    for item in refused {
+    // The position, not the payload: a payload names an account, and a failed
+    // assertion prints its message.
+    for (position, item) in refused.iter().enumerate() {
         assert!(
-            !job_trusted(&host_db, &trust, &item).await.unwrap(),
-            "{:?} {:?}",
-            item.kind,
-            item.payload
+            !job_trusted(&host_db, &trust, item).await.unwrap(),
+            "refused job {position}: {:?}",
+            item.kind
         );
     }
 }
@@ -1274,19 +1275,22 @@ async fn acquires_are_trusted_and_planned_per_item(owner_db: LibraryStore, host_
         .await
         .unwrap();
     assert_eq!(shape(plan), vec![(s("a2"), None)]);
-    for (account, ids) in [
+    for (case, (account, ids)) in [
         (None, titles(&["B0BOTH"])),
         (None, titles(&["B0SAM"])),
         (None, titles(&["missing"])),
         (Some("a2"), Vec::new()),
         (Some("missing"), Vec::new()),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let err = plan_acquire(&host_db, ScanRequester::User(riley), account, &ids, None)
             .await
             .unwrap_err();
         assert!(
             matches!(err, LibraryError::Forbidden(_)),
-            "{account:?} {ids:?}: {err}"
+            "case {case} {ids:?}: {err}"
         );
     }
     let err = plan_acquire(&host_db, ScanRequester::User(9_999), None, &[], None)

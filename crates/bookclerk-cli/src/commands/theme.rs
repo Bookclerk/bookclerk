@@ -62,16 +62,19 @@ pub async fn run(
             let body = json!({ "selected": chosen, "themes": rows });
             emit(format, &body, || {
                 let used = if chosen.is_none() { " (in use)" } else { "" };
-                println!("classic{used} Bookclerk's own look");
+                line(format!("classic{used} Bookclerk's own look"));
                 for theme in &themes {
                     let used = match state(theme, chosen.as_ref()) {
                         State::InUse => " (in use)",
                         State::Changed => " (in use, a new version is ready to apply)",
                         State::Ready | State::Broken => "",
                     };
-                    println!("{}{used} {} {}", theme.id, theme.name, theme.version);
+                    line(format!(
+                        "{}{used} {} {}",
+                        theme.id, theme.name, theme.version
+                    ));
                     if let Err(problem) = &theme.theme {
-                        println!("  can't be used: {problem}");
+                        line(format!("  can't be used: {problem}"));
                     }
                 }
                 let gone = chosen.as_ref().filter(|chosen| {
@@ -80,10 +83,10 @@ pub async fn run(
                         .any(|theme| theme.plugin_key == chosen.plugin_key)
                 });
                 if let Some(chosen) = gone {
-                    println!(
+                    line(format!(
                         "in use from a package that is no longer here: {} {}",
                         chosen.plugin_key, chosen.version
-                    );
+                    ));
                 }
             })
         }
