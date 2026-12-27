@@ -88,6 +88,16 @@ bookclerk diagnostics reports
 
 The API is `GET /api/diagnostics/reports` (operator only), newest first.
 
+To send a report by hand, with the recent log lines of that command:
+
+```sh
+bookclerk diagnostics upload
+```
+
+It prints the report's ID once the collector accepted it. When the
+collector refused the report (its daily quota is used up, for example) or
+could not be reached, the command says why and exits with an error.
+
 ### Reading a report back
 
 The access code is the credential for one report. The ID alone opens
