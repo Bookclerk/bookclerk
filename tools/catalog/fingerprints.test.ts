@@ -684,6 +684,61 @@ describe("the fold", () => {
     assert.equal(subjects?.["n"], 2);
   });
 
+  it("cuts the weight of a key a quorum contradicted, until others uphold it", async () => {
+    await key("k3");
+    await key("bad");
+    /**
+     * The marks the fold recorded, as text lines.
+     *
+     * @returns One line a mark: subject, key and whether contradicted.
+     */
+    const marked = async (): Promise<string[]> =>
+      (
+        await db
+          .prepare(
+            "SELECT subject, key_id, edition, contradicted FROM fingerprint_key_marks ORDER BY subject, key_id",
+          )
+          .all<{ subject: string; key_id: string; edition: string; contradicted: number }>()
+      ).results.map((r) => `${r.subject} ${r.key_id} ${r.edition} ${r.contradicted}`);
+    // Three keys agree on one recording of an edition; one key has another.
+    const right = await randomPrint(1);
+    await witness("isbn:1#0/1", right, "k1", "k2", "k3");
+    await witness("isbn:1#0/1", await randomPrint(2), "bad");
+    assert.equal((await fold()).pairs, 1);
+    assert.deepEqual(await marked(), [
+      "isbn:1#0/1 bad isbn:1 1",
+      "isbn:1#0/1 k1 isbn:1 0",
+      "isbn:1#0/1 k2 isbn:1 0",
+      "isbn:1#0/1 k3 isbn:1 0",
+    ]);
+    // Contradicted on the only edition it is known for, that key is no
+    // longer one of the two a recording needs.
+    const next = await randomPrint(3);
+    await witness("isbn:2#0/1", next, "k1", "bad");
+    assert.equal((await fold()).stopped, "nothing");
+    assert.equal((await marked()).length, 4);
+    // Four editions where others vest what it witnessed give it some
+    // weight back: one contradiction in five leaves a fifth.
+    for (let i = 3; i <= 6; i++)
+      await witness(`isbn:${i}#0/1`, await randomPrint(10 + i), "k1", "k2", "bad");
+    assert.equal((await fold()).pairs, 4);
+    assert.equal((await marked()).filter((line) => line.includes(" bad ")).length, 5);
+    await queue("isbn:2#0/1");
+    const late = await fold();
+    assert.equal(late.pairs, 1);
+    assert.ok((await marked()).includes("isbn:2#0/1 bad isbn:2 0"));
+    // A mark follows the subject: once the other recording is found to be
+    // the same one after all, the key is upheld there.
+    const [low, high] = [right.digest, (await randomPrint(2)).digest].sort();
+    await db
+      .prepare("INSERT INTO fingerprint_comparisons (low, high, same) VALUES (?, ?, 1)")
+      .bind(low, high)
+      .run();
+    await queue("isbn:1#0/1");
+    await fold();
+    assert.ok((await marked()).includes("isbn:1#0/1 bad isbn:1 0"));
+  });
+
   it("gives up on a print that has not vested long after its last witness", async () => {
     const one = await randomPrint(1);
     const two = await randomPrint(2);

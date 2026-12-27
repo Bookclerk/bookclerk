@@ -42,6 +42,7 @@ import {
   RAMP_DAYS,
   dayOf,
   inboxKey,
+  keyTrust,
   keyWeight,
   marks,
   runs,
@@ -87,6 +88,9 @@ const QUEUE_PER_STATEMENT = 40;
 
 /** Rows one INSERT of folded pairs carries, three values each. */
 const FOLDED_PER_INSERT = 30;
+
+/** Marks one INSERT carries, four values each. */
+const MARKS_PER_INSERT = 20;
 
 /** Statements one database batch carries. */
 const BATCH = 50;
@@ -209,6 +213,13 @@ interface Found {
   readonly index: Set<string>;
   /** What to do with each examined subject's place in the queue. */
   readonly outcomes: Map<string, { readonly version: number; outcome: Outcome }>;
+  /**
+   * For each subject weighed, the keys it upheld (false) and contradicted
+   * (true), which replace the subject's marks.
+   */
+  readonly marks: Map<string, Map<string, boolean>>;
+  /** The share of its weight each key keeps, read once a run. */
+  readonly trust: Map<string, number>;
   /** Pairs found so far. */
   pairs: number;
   /** Hashes of the prints in `index`. */
@@ -267,6 +278,24 @@ async function examine(
   for (const { subject } of contested)
     for (const { keyId } of witnesses.get(subject) ?? []) keys.add(keyId);
   const weights = new Map<string, number>();
+  // What each key keeps of its weight, by how often it was contradicted.
+  for (const run of runs([...keys].filter((key) => !found.trust.has(key)))) {
+    const { results } = await db
+      .prepare(
+        `SELECT key_id, contradicted, COUNT(DISTINCT edition) AS editions
+           FROM fingerprint_key_marks WHERE key_id IN (${marks(run.length)})
+          GROUP BY key_id, contradicted`,
+      )
+      .bind(...run)
+      .all<{ key_id: string; contradicted: number; editions: number }>();
+    const counts = new Map(run.map((key) => [key, [0, 0]]));
+    for (const row of results) {
+      const pair = counts.get(row.key_id);
+      if (pair !== undefined) pair[row.contradicted === 0 ? 0 : 1] = row.editions;
+    }
+    for (const [key, [upheld, contradicted]] of counts)
+      found.trust.set(key, keyTrust(upheld ?? 0, contradicted ?? 0));
+  }
   for (const run of runs([...keys])) {
     const { results } = await db
       .prepare(
@@ -274,7 +303,8 @@ async function examine(
       )
       .bind(...run)
       .all<{ key_id: string; registered_day: number }>();
-    for (const row of results) weights.set(row.key_id, keyWeight(row.registered_day, today));
+    for (const row of results)
+      weights.set(row.key_id, keyWeight(row.registered_day, today, found.trust.get(row.key_id)));
   }
 
   // Verdicts between the prints of subjects that hold more than one.
@@ -299,9 +329,21 @@ async function examine(
   const vested = new Map<string, Set<string>>();
   const fresh = new Set<string>();
   for (const { subject } of contested) {
-    const groups = standing(witnesses.get(subject) ?? [], isSame, (k) => weights.get(k) ?? 0);
+    const groups = standing(
+      witnesses.get(subject) ?? [],
+      isSame,
+      (k) => weights.get(k) ?? 0,
+      (k) => found.trust.get(k) === 0,
+    );
     const digests = new Set(groups.vested.flat());
     vested.set(subject, digests);
+    found.marks.set(
+      subject,
+      new Map([
+        ...groups.upheld.map((key): [string, boolean] => [key, false]),
+        ...groups.contradicted.map((key): [string, boolean] => [key, true]),
+      ]),
+    );
     for (const digest of digests) if (!folded.has(`${subject}\n${digest}`)) fresh.add(digest);
   }
 
@@ -384,6 +426,8 @@ async function walk(db: D1Database, today: number): Promise<Found> {
     sizes: new Map(),
     index: new Set(),
     outcomes: new Map(),
+    marks: new Map(),
+    trust: new Map(),
     pairs: 0,
     hashes: 0,
   };
@@ -507,6 +551,31 @@ async function record(
       );
     }
   }
+  // Each weighed subject's marks are replaced by what this run found,
+  // before its place in the queue is settled: a run that dies between
+  // the two weighs the subject again.
+  for (const run of runs([...found.marks.keys()]))
+    statements.push(
+      db
+        .prepare(`DELETE FROM fingerprint_key_marks WHERE subject IN (${marks(run.length)})`)
+        .bind(...run),
+    );
+  const marked = [...found.marks].flatMap(([subject, keys]) =>
+    [...keys].map(([key, contradicted]) => [
+      subject,
+      key,
+      subject.slice(0, subject.lastIndexOf("#")),
+      contradicted ? 1 : 0,
+    ]),
+  );
+  for (const run of runs(marked, MARKS_PER_INSERT))
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO fingerprint_key_marks (subject, key_id, edition, contradicted) VALUES ${run.map(() => "(?, ?, ?, ?)").join(", ")}`,
+        )
+        .bind(...run.flat()),
+    );
   const places = (outcome: Outcome): (string | number)[][] =>
     [...found.outcomes]
       .filter(([, entry]) => entry.outcome === outcome)
