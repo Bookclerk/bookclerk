@@ -1,58 +1,32 @@
 import type { ReactNode } from "react";
-import type { GenreFacet, StoreGenres, WorkEntities, WorkGenre } from "@/lib/api";
+import {
+  entityRouteFor,
+  type MetaSearch,
+  type MetaSearchKind,
+  type NameLinks,
+  type PressedName,
+} from "@/components/useNameLinks";
+import type { GenreFacet, StoreGenres, WorkGenre } from "@/lib/api";
 import { splitGenres, splitMetaList, storeLabel } from "@/lib/catalogTitle";
 import { useOpenEntity } from "@/lib/entityNav";
 import { formatDate, formatDuration } from "@/lib/libraryFilters";
 import { inAppClick } from "@/lib/links";
+import { namedEntity } from "@/lib/entityNames";
 import { languageName, writtenLanguage } from "@/lib/recording";
-import { pathForEntity, type EntityRoute } from "@/lib/routes";
+import { pathForEntity } from "@/lib/routes";
 import type { TitleDetail } from "@/lib/titleDetail";
-
-/** What a linked name or genre on a book's page is. */
-export type MetaSearchKind = "authors" | "narrators" | "series" | "genres";
-
-/**
- * Opens a search for one name or genre of a book.
- *
- * @param kind - What the value is.
- * @param value - The value as shown (a genre's name).
- * @param conceptId - For a genre from the vocabulary, its concept id, which
- *   the Library's genre filter takes; stores search by `value` instead.
- */
-export type MetaSearch = (kind: MetaSearchKind, value: string, conceptId?: string) => void;
-
-/** The page a name opens, when the work's names list it. */
-function entityRouteFor(
-  names: WorkEntities | null,
-  kind: MetaSearchKind,
-  value: string,
-): EntityRoute | null {
-  if (!names || kind === "genres") return null;
-  const key = value.trim().toLowerCase();
-  const found = names[kind].find((e) => e.name.trim().toLowerCase() === key);
-  return found ? { kind, id: found.id } : null;
-}
 
 /**
  * One author, narrator or series name: a link to its page when the library
- * has one, else a search for it.
+ * has one, else a button that opens what {@link useNameLinks} finds.
  *
- * @param props - What the name is, the names the library has pages for, and
- *   the search.
+ * @param props - What the name is, and how names open.
  */
-export function NameLink({
-  kind,
-  value,
-  names,
-  onSearch,
-}: {
-  kind: MetaSearchKind;
-  value: string;
-  names: WorkEntities | null;
-  onSearch: MetaSearch;
-}) {
+export function NameLink({ kind, value, names, pressed, onPress }: NameLinks & PressedName) {
   const open = useOpenEntity();
   const route = entityRouteFor(names, kind, value);
+  const waits =
+    pressed?.kind === kind && namedEntity([{ id: "", name: pressed.value }], value) !== undefined;
   const look =
     "rounded-sm text-left font-semibold text-teal-text hover:underline focus-visible:outline-2 focus-visible:outline-teal";
   return route ? (
@@ -60,7 +34,12 @@ export function NameLink({
       {value}
     </a>
   ) : (
-    <button type="button" className={look} onClick={() => onSearch(kind, value)}>
+    <button
+      type="button"
+      className={look}
+      aria-busy={waits || undefined}
+      onClick={() => onPress({ kind, value })}
+    >
       {value}
     </button>
   );
@@ -74,11 +53,9 @@ export function NameLink({
 export function NameList({
   raw,
   ...link
-}: {
+}: NameLinks & {
   raw: string | null | undefined;
   kind: MetaSearchKind;
-  names: WorkEntities | null;
-  onSearch: MetaSearch;
 }) {
   return splitMetaList(raw).map((name, i) => (
     <span key={name}>
@@ -233,14 +210,12 @@ function GenreTagsRow({
  */
 export function BookFacts({
   detail,
-  names,
   onSearch,
-}: {
+  ...link
+}: NameLinks & {
   detail: TitleDetail;
-  names: WorkEntities | null;
   onSearch: MetaSearch;
 }) {
-  const link = { names, onSearch };
   const series = detail.series?.trim();
   const index = detail.series_index?.trim();
   const has = (raw: string | null | undefined) => splitMetaList(raw).length > 0;

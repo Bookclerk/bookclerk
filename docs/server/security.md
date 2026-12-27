@@ -20,9 +20,10 @@ store sign-ins, the operator token and plugin secrets.
   systemd, as a `bookclerk-auth-password` credential (see
   [Docker](operations.md#run-it)).
 - On macOS, always use the file or the keychain rather than the variable: a
-  plugin can read the environment of your other processes there, Bookclerk's
-  included (see [The macOS profile](../internals/guest-jail.md#the-macos-profile)).
-  The same goes for `BOOKCLERK_OPERATOR_TOKEN`, so leave it unset.
+  plugin can read the environment of your other processes there, such as the
+  shell that started Bookclerk (see
+  [The macOS profile](../internals/guest-jail.md#the-macos-profile) and
+  [below](#prefer-a-file-or-the-keychain-to-a-variable)).
 - To wrap a key that already exists, run
   `bookclerk config master-key wrap`.
 - On a machine with an OS keychain, keep the key there instead:
@@ -69,6 +70,21 @@ holds this library's key. Details:
 Once an Owner exists, the web sign-in no longer accepts the token. Owners
 use elevation instead. Details:
 [Operations](operations.md#daemon-bookclerkd).
+
+### Prefer a file or the keychain to a variable
+
+Bookclerk moves the secrets it is started with (the auth password, the
+operator token, the PostgreSQL URL, sign-in client secrets and the values you
+set for plugins) out of its environment before it does anything else. Other
+programs of the same user, a jailed plugin on macOS included, then no longer
+find them there, and neither does a program Bookclerk starts.
+
+It can't do that for whatever started it. A shell, a wrapper script or
+another program that has the variable set keeps showing it, and so do
+`docker inspect` and a service definition. So use
+`BOOKCLERK_AUTH_PASSWORD_FILE`, a systemd credential or the keychain for the
+password, `BOOKCLERK_DATABASE_POSTGRES_URL_FILE` for the database, and leave
+`BOOKCLERK_OPERATOR_TOKEN` unset so the token stays sealed in the database.
 
 ### Keep secrets off the command line
 

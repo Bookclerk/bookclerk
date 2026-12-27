@@ -685,7 +685,10 @@ FEATURE_STORAGE_MOVE_MANY: str = "storage.moveMany"
 """Guest implements `Destination.moveMany` (`storage.moveMany`)."""
 
 FEATURE_STORAGE_DELETE_IF_MATCH: str = "storage.deleteIfMatch"
-"""Guest enforces object identity in the provider delete operation."""
+"""Guest enforces object identity in the provider delete operation. One that
+cannot tell until it asks the instance's service declares it and answers
+`deleteIfMatch` with `unsupported` where the service does not enforce it.
+"""
 
 FEATURE_STORAGE_DELETE_MANY: str = "storage.deleteMany"
 """Guest implements `Destination.deleteMany` (`storage.deleteMany`)."""

@@ -114,6 +114,7 @@ test("describe declares what R2 does natively", async () => {
     "storage.copy",
     "storage.translateKeys",
     "storage.conditionalWrite",
+    "storage.deleteIfMatch",
     "storage.changes",
   ]) {
     assert.ok(described.rpcFeatures?.includes(feature), feature);
@@ -166,6 +167,11 @@ test("the storage entrypoint delegates every call to the destination", async (t)
   assert.equal((await storage.copy("k", "k2")).bytesCopied, 1);
   await storage.delete("k2");
   assert.equal(await storage.head("k2"), null);
+  await assert.rejects(
+    storage.deleteIfMatch("k", (await storage.head("k"))?.etag ?? ""),
+    /does not enforce If-Match/,
+  );
+  assert.equal((await storage.head("k"))?.size, 1, "R2 keeps what it cannot delete safely");
   await storage.put("s", stream(bytes("x")), { commitToken: "t", stageOnly: true });
   await storage.abortStage("s", "t");
   await storage.put("c", stream(bytes("x")), { commitToken: "t2", stageOnly: true });

@@ -139,7 +139,7 @@ export interface FoldResult {
  */
 export async function readFingerprintManifest(bucket: CatalogBucket): Promise<FingerprintManifest> {
   const bytes = await bucket.get(FINGERPRINT_MANIFEST_KEY);
-  if (bytes === undefined) return { sequence: 0, layers: [] };
+  if (bytes === undefined) return { sequence: 0, layers: [], merges: [], retired: [] };
   let manifest: FingerprintManifest | undefined;
   try {
     manifest = parseFingerprintManifest(JSON.parse(new TextDecoder().decode(bytes)));
@@ -610,10 +610,12 @@ export async function foldFingerprints(deps: FoldDeps): Promise<FoldResult> {
     prints: rows.length,
     bits: written.bits,
     shards: written.shards,
+    postings: written.postings,
   };
   await bucket.put(
     FINGERPRINT_MANIFEST_KEY,
     fingerprintManifestBytes({
+      ...manifest,
       sequence: manifest.sequence + 1,
       layers: [...manifest.layers, layer],
     }),

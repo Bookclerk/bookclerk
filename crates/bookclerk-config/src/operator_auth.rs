@@ -25,7 +25,7 @@ pub enum ResolveOperatorTokenEnv {
 ///
 /// Returns an error when the operation fails.
 pub fn read_operator_token_env() -> Result<Option<(String, ResolveOperatorTokenEnv)>> {
-    if let Ok(v) = std::env::var("BOOKCLERK_OPERATOR_TOKEN") {
+    if let Some(v) = crate::secret_var("BOOKCLERK_OPERATOR_TOKEN") {
         let trimmed = v.trim();
         if !trimmed.is_empty() {
             let token = validate_operator_token(trimmed, "BOOKCLERK_OPERATOR_TOKEN")?;

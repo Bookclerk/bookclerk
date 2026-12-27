@@ -88,6 +88,7 @@ async fn child_lacks(backend: &dyn StorageBackend, key: &str, err: &StorageError
         | StorageError::PayloadTooLarge(_)
         | StorageError::Integrity(_)
         | StorageError::Conflict(_)
+        | StorageError::Unsupported(_)
         | StorageError::InvalidCursor(_)
         | StorageError::Other(_) => false,
     }

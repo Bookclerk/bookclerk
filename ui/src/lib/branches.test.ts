@@ -109,6 +109,7 @@ describe("how a branch reads", () => {
       "Sam Shelver's branch",
     );
     expect(branchName(alone(node("a")))).toBe("a");
+    expect(branchName(alone(node("a", { this_node: true })))).toBe("This server");
   });
 
   it("says what kind it is and where it runs", () => {
