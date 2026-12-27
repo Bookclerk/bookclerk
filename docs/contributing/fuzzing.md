@@ -3312,6 +3312,29 @@ The tests and corpora live in `tools/catalog/` (see the
     a 32-bit scale that is neither 0 nor infinite) accepts exactly the
     same lines and yields the same key and values, which quantize within
     the int8 range.
+- **Search bodies** (`parseSearchRequest` and `checkSearch` in
+  `search-request.ts`). They read what someone typed into a search, from the
+  REST route, the `search_books` tool and the `CatalogBooks` entrypoint.
+  - Test and corpus: `search-request.fuzz.test.ts`, `corpus/search_request/`.
+  - Oracle: an independent validator (only `text` and `limit`, a text of at
+    most 1,600 characters with a word in it, a whole limit from 1 to 50)
+    accepts exactly the same bodies, as a REST body and as a tool's
+    arguments, and yields the same search.
+- **Search manifests** (`parseSearchManifest` in `search-files.ts`). It reads
+  `search/manifest.json`, which an operator publishes from a build that ran
+  outside Cloudflare.
+  - Test and corpus: `search-manifest.fuzz.test.ts`,
+    `corpus/search_manifest/`.
+  - Oracle: an independent validator of the names, the counts' bounds and the
+    file sizes that follow from them accepts exactly the same documents.
+- **Search files** (`readCenters`, `findTerm`, `addPostings` and `SearchRows`
+  in `search-files.ts`). They read the bytes of that build's files.
+  - Test and corpus: `search-files.fuzz.test.ts`, `corpus/search_files/`
+    (posting lists in hex).
+  - Oracle: a posting-list decoder written by value rather than by bits
+    yields the same weights. A search over files with damaged or missing
+    bytes ends, and answers at most the books asked for, each with a work id,
+    a title and a score from 0 to 1.
 - **MCP requests** (`parseMcpRequest` in `mcp-request.ts`, tool arguments
   in `checkToolCall` in `mcp-tools.ts`). It reads the JSON-RPC body of an
   MCP POST and the `Mcp-Method`, `Mcp-Name` and `MCP-Protocol-Version`

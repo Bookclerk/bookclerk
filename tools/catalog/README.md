@@ -16,7 +16,7 @@ plugin. The design is in the
 
 | File                         | What it does                                                                                              |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `worker.ts`                  | The Worker: health check, `robots.txt`, sign-in, the batched lookup, autocomplete, records, vectors, facts, MCP, fingerprint intake, the fingerprint lookup and match, the hourly fold and the merge of its layers; also the `CatalogBooks` entrypoint our own Workers bind |
+| `worker.ts`                  | The Worker: health check, `robots.txt`, sign-in, the batched lookup, autocomplete, records, vectors, facts, search, MCP, fingerprint intake, the fingerprint lookup and match, the hourly fold and the merge of its layers; also the `CatalogBooks` entrypoint our own Workers bind |
 | `access.ts`                  | Signed access tokens and their tiers                                                                      |
 | `session.ts`                 | Sign-in: sans-IO parser, proof of work and signature check behind the tokens the `catalog` plugin gets             |
 | `contributor.ts` | Contributor keys: registration with a minute of work, and the signing headers every contribution carries |
@@ -49,8 +49,13 @@ plugin. The design is in the
 | `vector-request.ts`          | Sans-IO parser for vector request bodies                                                                  |
 | `vector-pack.ts`             | Packs an embedding job's output lines into vector files                                                   |
 | `work-texts.ts`              | The text each work is embedded from                                                                       |
+| `search.ts`                  | Search by words and meaning: which bytes to read, the score, copies folded |
+| `search-files.ts`            | The search files: manifest, rows, centers, word table and posting lists, written and read |
+| `search-terms.ts`            | Cuts a text into stems, for the build and the search alike |
+| `search-request.ts`          | Sans-IO parser for search bodies |
+| `search-build.ts`            | Groups works by meaning and collects their words, for the build |
 | `mcp-request.ts`             | Sans-IO checks of an MCP POST: JSON-RPC body and transport headers                                        |
-| `mcp-tools.ts`               | The MCP tools' descriptions and argument checks (identifiers, names, records and `identify_audio`)        |
+| `mcp-tools.ts`               | The MCP tools' descriptions and argument checks (identifiers, names, themes, records and `identify_audio`)        |
 | `mcp-server.ts`              | Answers MCP discovery, the tool list and tool calls over the catalog files                                |
 | `ol-dump.ts`                 | Sans-IO parser for Open Library dump lines                                                                |
 | `wikidata-dump.ts`           | Sans-IO parser and text filters for Wikidata dump lines                                                   |
@@ -66,8 +71,9 @@ plugin. The design is in the
 | `import-workflow.ts`         | The import as a Workflow, over the bucket and HTTP range reads                                            |
 | `scripts/measure-dump.ts`    | Measures decoding, parsing and the index on a dump sample                                                 |
 | `scripts/import-local.ts`     | Runs the Open Library import on a workstation, from downloaded dumps into a folder laid out like the bucket |
-| `scripts/export-texts.ts`    | Writes each work's embedding text from the joined record files                                            |
+| `scripts/export-texts.ts`    | Writes each work's embedding text from the joined record files, and with `--search` the works a search covers                                            |
 | `scripts/pack-vectors.ts`    | Packs an embedding job's vectors into files and prints the manifest entry                                 |
+| `scripts/build-search.ts` | Builds the search files from the exported works and the embedding job's vectors |
 | `scripts/filter-wikidata.ts` | Filters a Wikidata dump to books and the people, series, genres, awards, languages and works they link to, and the people LibriVox numbers |
 | `wikidata-job-protocol.ts` | What the Wikidata import object and job say to each other, and the object's steps |
 | `wikidata-import.ts` | The Durable Object that runs the Wikidata import job in its Container |

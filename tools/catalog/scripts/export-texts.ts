@@ -3,6 +3,7 @@
 // (docs/adr/global-catalog.md#vectors).
 //
 // Usage: node scripts/export-texts.ts <folder of record files> <out.jsonl> [more record folders…]
+//          [--search <search.jsonl>]
 //
 // The first folder holds a generation's record files
 // (records/<generation>/); each further folder holds another source's
@@ -14,19 +15,31 @@
 // {"id", "text"}; the text may hold CHUNK_MARK and KIND_MARK, which the
 // embedding job splits at. Person names are held in memory: about a
 // gigabyte for the full Open Library authors dump.
+//
+// With --search, the works that have a description are also written to a
+// second file, one line each with the fields the search files are built from
+// (scripts/build-search.ts): {"id", "title", "authors", "series", "genres",
+// "description"}.
 
 import { createWriteStream, openSync, readdirSync, readSync, closeSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { parseArgs } from "node:util";
 
 import { parquetMetadataAsync, parquetReadObjects, type AsyncBuffer } from "hyparquet";
 
 import { formatId } from "../ids.ts";
 import { keyBytes, RECORD_KINDS, recordAnswers, type PersonData } from "../records.ts";
-import { personName, recordText } from "../work-texts.ts";
+import { personName, workFields, workText } from "../work-texts.ts";
 
-const [folder, out, ...layers] = process.argv.slice(2);
+const { values: options, positionals } = parseArgs({
+  allowPositionals: true,
+  options: { search: { type: "string" } },
+});
+const [folder, out, ...layers] = positionals;
 if (folder === undefined || out === undefined)
-  throw new Error("usage: export-texts.ts <record folder> <out.jsonl> [more record folders…]");
+  throw new Error(
+    "usage: export-texts.ts <record folder> <out.jsonl> [more record folders…] [--search <search.jsonl>]",
+  );
 
 /**
  * A local file read by ranges.
@@ -124,19 +137,46 @@ for await (const e of entries(folder)) {
   const name = personName(JSON.parse(e.name) as PersonData);
   if (name !== undefined) names.set(formatId({ kind: "person", bytes: keyBytes(e.key) }), name);
 }
-const sink = createWriteStream(out);
+
+/**
+ * Opens a file to write lines to, at the pace of the disk.
+ *
+ * @param path - The file.
+ * @returns A function that writes one value as a JSON line, and one that
+ *   ends the file.
+ */
+function jsonLines(path: string): { write: (value: unknown) => Promise<void>; end: () => void } {
+  const sink = createWriteStream(path);
+  return {
+    write: async (value) => {
+      if (!sink.write(JSON.stringify(value) + "\n"))
+        await new Promise((resolve) => sink.once("drain", resolve));
+    },
+    end: () => sink.end(),
+  };
+}
+
+const sink = jsonLines(out);
+const searchSink = options.search === undefined ? undefined : jsonLines(options.search);
+let described = 0;
 let works = 0;
 let enriched = 0;
 for await (const group of joined([folder, ...layers])) {
   for (const record of recordAnswers(group)) {
-    const text = recordText(record, names);
-    if (text === undefined) continue;
+    const fields = workFields(record, names);
+    if (fields === undefined) continue;
     const id = group[0]?.key ?? "";
-    if (!sink.write(JSON.stringify({ id, text }) + "\n"))
-      await new Promise((resolve) => sink.once("drain", resolve));
+    await sink.write({ id, text: workText(fields) });
+    if (fields.description.trim() !== "") {
+      await searchSink?.write({ id, ...fields });
+      described++;
+    }
     works++;
     if (record.wikidata !== undefined) enriched++;
   }
 }
 sink.end();
-console.log(`${works} work texts (${enriched} with Wikidata facts), ${names.size} person names`);
+searchSink?.end();
+console.log(
+  `${works} work texts (${enriched} with Wikidata facts, ${described} with a description), ${names.size} person names`,
+);

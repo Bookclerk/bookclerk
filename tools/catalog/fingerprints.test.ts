@@ -65,7 +65,7 @@ import { base64Url } from "./session.ts";
 import { BLOCK, blockFile, FooterCache, type BlockReader } from "./storage.ts";
 import { rng } from "./test-support/fuzz.ts";
 import { emptyIntake } from "./test-support/intake-db.ts";
-import { memoryBucket } from "./test-support/memory-bucket.ts";
+import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
 import worker, {
   FOLD_CRON,
   handle,
@@ -1086,7 +1086,7 @@ function post(
   headers: Record<string, string>,
   now: number = NOW,
 ): Promise<Response> {
-  const deps: Deps = { bucket, readBlock, now: () => now };
+  const deps: Deps = { bucket, readBlock, readRange: memoryRanges(), now: () => now };
   return handle(
     new Request(`https://api.bookclerk.app${path}`, { method: "POST", headers, body }),
     env(),
