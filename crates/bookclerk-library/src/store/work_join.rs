@@ -39,7 +39,7 @@ use uuid::Uuid;
 
 use super::taste_rows::{mark_time, taste_mark_of_work, taste_row_of_joined};
 use super::vectors::{VECTOR_KIND_NARRATIVE, VECTOR_KIND_WORK};
-use super::work_split::{edition_updated_when, EditionUpdated};
+use super::work_split::{edition_updated_when, entity_merge_events, EditionUpdated};
 use super::work_texts::WorkTexts;
 use super::{now_str, LibraryStore};
 use crate::entities::{
@@ -54,7 +54,7 @@ use crate::store_support::batch;
 /// written, so the join was allowed. Binds the join's id.
 const JOINED: &str = "EXISTS (SELECT 1 FROM entity_merges WHERE id = ?)";
 
-/// How many people or series one batch of a join merges. Each takes six
+/// How many people or series one batch of a join merges. Each takes seven
 /// statements beside the join's own, and every database runs at least
 /// [`bookclerk_plugin_abi::HOST_MIN_STATEMENTS`] in a batch.
 pub const PAIRS_PER_BATCH: usize = 6;
@@ -587,6 +587,7 @@ fn pair_merge(
         ),
         values.into_iter().map(batch::text).collect(),
     )];
+    out.push(entity_merge_events(pair.table, &merge_id, now));
     out.extend(entity_merge_statements(pair.table, &merge_id));
     out
 }

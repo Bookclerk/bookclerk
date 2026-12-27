@@ -105,6 +105,10 @@ in both. A shared author is not enough when a store tells the two apart: both
 have ids at one store and marketplace and none in common. `Full Cast` names
 nobody, so its rows are always one.
 
+Each join publishes an `edition_updated` for every book that named the row
+joined away, in the same batch, so lists, filters and search show the one that
+stays.
+
 Then two works are one when they share an author, a series and the place in it,
 and their titles name one book; the
 [library data model](library-data-model.md), decision 4, has the conditions.

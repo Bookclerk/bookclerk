@@ -5,7 +5,7 @@ use sea_orm::{
 };
 
 use super::*;
-use crate::entities::{contributors, entity_merges, series, series_entries, works};
+use crate::entities::{contributors, domain_events, entity_merges, series, series_entries, works};
 use crate::test_support::{sqlite::memory, Profile};
 use crate::EntitiesJoined;
 
@@ -165,6 +165,24 @@ async fn one_series_at_one_store_has_one_author_and_one_cast() {
             joined.total(),
             "{name}: every retired id leads on"
         );
+        // Each merge of a row a book names tells the indexes of that book.
+        let merges = entity_merges::Entity::find().all(store.db()).await.unwrap();
+        for merge in merges {
+            let events = crate::test_support::uncapped(
+                domain_events::Entity::find()
+                    .filter(domain_events::Column::DedupKey.ends_with(merge.id.as_str()))
+                    .all(store.db()),
+            )
+            .await
+            .unwrap();
+            assert_eq!(events.len(), 1, "{name}: {} named one book", merge.kind);
+            let payload: serde_json::Value = serde_json::from_str(&events[0].payload).unwrap();
+            let work = store
+                .work_of_edition(payload["editionId"].as_str().unwrap())
+                .await
+                .unwrap();
+            assert_eq!(work.as_ref(), Some(&events[0].correlation_id), "{name}");
+        }
         assert_eq!(
             store.reconcile_entities().await.unwrap(),
             EntitiesJoined::default(),

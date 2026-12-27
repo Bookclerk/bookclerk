@@ -30,6 +30,7 @@ use super::library_model::{find_chunked_columns, find_chunked_paged};
 use super::library_stats::Keyed;
 use super::recording_tracks::WorkRecording;
 use super::work_join::JoinEvidence;
+use super::work_split::entity_merge_events;
 use super::{now_str, LibraryStore};
 use crate::entities::{
     contributor_identifiers, contributors, credits, editions, entity_merges, expressions, series,
@@ -743,7 +744,8 @@ impl LibraryStore {
     }
 
     /// Merges the first row of each pair into the second, each in a batch
-    /// of its own; a pair with a row gone since it was read is left out.
+    /// of its own, which also publishes `edition_updated` for the works
+    /// that name the row merged away; a pair with a row gone since it was read is left out.
     ///
     /// # Returns
     ///
@@ -783,6 +785,7 @@ impl LibraryStore {
                     batch::text(&survivor),
                 ],
             ));
+            statements.push(entity_merge_events(table, &merge_id, &now_str()));
             statements.extend(entity_merge_statements(table, &merge_id));
             let operation_id = format!("merge-entities-{merge_id}");
             self.execute_host_batch(batch::request(&operation_id, statements))
