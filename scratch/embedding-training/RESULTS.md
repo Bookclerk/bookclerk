@@ -751,3 +751,38 @@ the mean vector's score and the three closest passages' takes `cand3` from 50.5
 to 54.1 (45.0 to 64.2) on the 109 held-out books and first five from 80.7 to 84.4;
 stock on all 545 books goes from 49.2 to 48.6 (first five 72.3 to 74.1). The single
 closest passage is worse everywhere. Not settled, not adopted.
+
+## Generated descriptions of modern books
+
+`own_blurbs.py`: Gemma 4 E4B, on Astraeus only, wrote four descriptions of each of
+the 436 training books, each from half of the book's passages (1,730 kept, 14
+rejected). `aug_cv.py`, five folds inside those 436 books, one seed (stopped after
+it), from `final-q4h06-phrases-1m`: own book 47.4 before; 53.9 with real
+descriptions only; 53.5 with half of them generated; 53.7 with half generated and
+400 steps. No gain. A generated description finds the real one of its book first
+only 14.7 times in 100: the writer that fits an 8 GB card is generic.
+
+## What the own-book misses are, and word matching
+
+`misses.py` and `words.py`, no training. Words are BM25 over a book's sampled
+passages, title left out; both scores are scaled alike and added half and half,
+fixed beforehand.
+
+| 109 held-out books | right | other book of the series | same author, other series | another author | first five |
+| --- | --- | --- | --- | --- | --- |
+| stock | 47.7 | 32.1 | 0.9 | 19.3 | 75.2 |
+| checkpoint, 8 bits | 51.4 | 35.8 | 0.9 | 11.9 | 80.7 |
+| words alone | 46.8 | | | | 84.4 |
+| stock + words | 52.3 | 35.8 | 5.5 | 6.4 | 88.1 |
+| checkpoint + words | 55.0 | 35.8 | 4.6 | 4.6 | 89.0 |
+
+Intervals are about 9 points either way. On all 545 books, fair for stock and words
+only: stock 49.2 (45.1 to 53.2), words 53.4 (49.2 to 57.4), both 58.0 (53.9 to 62.0),
+first five 72.3, 81.1 and 85.0. Every system stops at a third of the books going to
+another volume of the right series. Stock is right for 69.7 of 100 books with no
+series mate in the library and 41.0 with one.
+
+`amount.py`, passages read a book (4, 8, 12, all of about 16), all 545 books, stock:
+vectors 35.2, 42.8, 46.0, 49.2; words 37.8, 46.1, 50.6, 53.4; both 43.3, 51.7, 54.9,
+58.0. More of the text still helps words. For the checkpoint on the held-out books
+vectors are level from 8 passages on (51.9, 52.8, 50.5).
