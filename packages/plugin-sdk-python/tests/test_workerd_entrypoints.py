@@ -455,7 +455,8 @@ class PurchaseHintsDefaultTests(unittest.IsolatedAsyncioTestCase):
         store = Store.__new__(Store)
         with mock.patch.object(workerd_module, "PURCHASE_HINTS_BUDGET_SECONDS", 0.0):
             out = await store.purchaseHints({"queries": [{"title": "late"}]})
-        self.assertEqual(out, [None])
+        # Not looked up is not the same as not sold (``None``).
+        self.assertEqual(out, [{"hint": None, "records": [], "incomplete": True}])
 
     async def test_a_few_lookups_overlap_and_a_failure_fails_the_batch(self) -> None:
         running = 0
