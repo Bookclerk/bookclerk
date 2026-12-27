@@ -9,7 +9,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use bookclerk_config::{Config, Isolation, Paths};
 use bookclerk_library::models::UserRole;
-use bookclerk_library::{LibraryStore, NewBook, WorkScope};
+use bookclerk_library::{
+    FileOwner, FileRole, LibraryStore, NewBook, NewFilePrint, UnprintedFile, WorkScope,
+};
 use bookclerk_plugin_abi::library::CheckedPage;
 use bookclerk_plugin_abi::{
     BookPage, DownloadAskOutcome, PluginError, ShelfInfo, ShelfList, StoreBook, StoreBookPage,
@@ -60,6 +62,10 @@ reason = "Answers /who."
 
 [bindings.library.holdings.identity]
 reason = "Names who has a book."
+
+[bindings.library.fingerprints]
+access = ["read"]
+reason = "Answers /sound."
 
 [bindings.discover.search]
 access = ["read"]
@@ -119,6 +125,13 @@ const COMMANDS = {
   async who(env) {
     const page = await env.LIBRARY.holdings.list();
     return page.holdings.map(({ patronId }) => patronId ?? null);
+  },
+  async sound(env) {
+    const { copies } = await env.LIBRARY.fingerprints.list();
+    const [{ digest }] = copies[0].files;
+    const { bytes, size } = await env.LIBRARY.fingerprints.get({ digest });
+    const rest = await env.LIBRARY.fingerprints.get({ digest, offset: 5 });
+    return { digest, size, bytes: [...bytes], rest: [...rest.bytes] };
   },
   async find(env, { query }) {
     return (await env.DISCOVER.search({ query })).books.map((book) => book.title);
@@ -257,6 +270,59 @@ async fn library() -> (LibraryStore, i64) {
     (store, riley.id)
 }
 
+/// Stores a fingerprint of two hashes for the first book, and returns its
+/// digest.
+async fn print_a_book(library: &LibraryStore) -> String {
+    let books = library
+        .plugin_books(
+            CheckedPage {
+                cursor: None,
+                limit: 1,
+            },
+            None,
+        )
+        .await
+        .expect("books");
+    let work = &books.books[0].work_id;
+    let name = bookclerk_plugin_abi::activity::BookName::Work(work);
+    let book = library
+        .plugin_book_detail(name, "local:bookbot", None)
+        .await
+        .expect("book");
+    let owner = FileOwner::Edition(book.editions[0].edition_id.clone());
+    library
+        .record_edition_file("local", "Alpha.m4b", &owner, FileRole::Audio)
+        .await
+        .expect("record");
+    let file = library
+        .unprobed_audio_files(&["local".into()], "9999-01-01T00:00:00Z", None, 1)
+        .await
+        .expect("files")
+        .remove(0);
+    let print = bookclerk_fingerprint::Print::from_hashes(vec![1, 0x0203_0405]);
+    let digest = hex::encode(print.digest());
+    let stored = library
+        .store_file_fingerprint(
+            &UnprintedFile {
+                destination: file.destination,
+                storage_key: file.storage_key,
+                owner,
+                written_at: file.written_at,
+            },
+            &NewFilePrint {
+                algorithm: bookclerk_fingerprint::ALGORITHM,
+                hashes: 2,
+                duration_ms: 250,
+                digest: &digest,
+                segments: &print.segments(),
+            },
+        )
+        .await
+        .expect("store");
+    assert!(stored);
+    digest
+}
+
 /// Starts the bot over `library` without the scopes in `refused`, unjailed:
 /// the jail is not what these tests check.
 async fn spawn(
@@ -311,12 +377,16 @@ async fn a_bot_looks_books_up_and_asks_for_a_download() {
     set_library_services(Arc::new(EchoHost));
     let (library, riley) = library().await;
     let riley = riley.to_string();
+    let digest = print_a_book(&library).await;
     let files = tempfile::tempdir().expect("tempdir");
     let bot = spawn(&files, &library, &[]).await;
     for (command, answer) in [
         (
             json!({"command": "parts"}),
-            json!([["books", "downloads", "holdings"], ["search", "shelves"]]),
+            json!([
+                ["books", "downloads", "fingerprints", "holdings"],
+                ["search", "shelves"]
+            ]),
         ),
         (json!({"command": "walk"}), json!(["Alpha", "Beta"])),
         (
@@ -324,6 +394,15 @@ async fn a_bot_looks_books_up_and_asks_for_a_download() {
             json!({"title": "Beta", "held": true, "asin": "B0BETA0001"}),
         ),
         (json!({"command": "authors"}), json!(["Ann Author"])),
+        (
+            json!({"command": "sound"}),
+            json!({
+                "digest": digest,
+                "size": 9,
+                "bytes": [1, 0, 0, 0, 1, 2, 3, 4, 5],
+                "rest": [2, 3, 4, 5],
+            }),
+        ),
         (
             json!({"command": "download", "asin": "B0BETA0001"}),
             json!("queued"),
@@ -370,7 +449,10 @@ async fn a_bot_gets_only_what_was_approved() {
     )
     .await;
     let parts = ask(&bot, json!({"command": "parts"})).await;
-    assert_eq!(parts["ok"], json!([["books", "downloads", "holdings"], []]));
+    assert_eq!(
+        parts["ok"],
+        json!([["books", "downloads", "fingerprints", "holdings"], []])
+    );
     let who = ask(&bot, json!({"command": "who"})).await;
     assert_eq!(who["ok"], json!([null, null]));
     let refused = ask(&bot, json!({"command": "download", "asin": "B0BETA0001"})).await;

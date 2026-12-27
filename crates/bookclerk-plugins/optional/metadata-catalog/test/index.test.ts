@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 
+import { SEED } from "./support/intake.ts";
 import { lookupParams } from "./support/service.ts";
 
 /** Stand-in for the SDK's `PluginError`. */
@@ -44,7 +45,20 @@ class PluginError extends Error {
 }
 
 /** Stand-in for the SDK's entrypoint base classes. */
-class Entrypoint {}
+class Entrypoint {
+  /** The bindings, as the SDK keeps them. */
+  readonly env: unknown;
+
+  /**
+   * Keeps the bindings.
+   *
+   * @param _ctx - Execution context, unused.
+   * @param env - The bindings.
+   */
+  constructor(_ctx: unknown, env: unknown) {
+    this.env = env;
+  }
+}
 
 mock.module("@bookclerk/plugin-sdk/workerd", {
   namedExports: { BookclerkEntrypoint: Entrypoint, MetadataEntrypoint: Entrypoint, PluginError },
@@ -133,4 +147,42 @@ test("calls sign in through global fetch and report failures as PluginErrors", a
 test("an unexpected error passes through unchanged", async () => {
   const identifiers = null as never;
   await assert.rejects(metadata.lookup(lookupParams(identifiers)), TypeError);
+});
+
+test("the schedule contributes unless it is off or lacks a part it needs", async (t) => {
+  const log = t.mock.method(console, "info", () => {});
+  const copy = {
+    identifiers: [{ scheme: "isbn", value: "9780593135204" }],
+    store: "libro",
+    files: [{ algorithm: "chromaprint-1", digest: "00".repeat(32), hashes: 3, durationMs: 371 }],
+  };
+  const kv = new Map<string, string>();
+  const env = {
+    CONFIG: { contribute: true },
+    SECRETS: { signing_key: SEED },
+    KV: {
+      get: async (key: string) => kv.get(key) ?? null,
+      put: async (key: string, value: string) => void kv.set(key, value),
+    },
+    LIBRARY: { fingerprints: { list: async () => ({ copies: [copy] }) } },
+  };
+  const fire = { signal: new AbortController().signal } as never;
+  const fired = (change: object) =>
+    new Plugin({} as never, { ...env, ...change } as never).scheduled(fire);
+  seen.length = 0;
+  reply = () => Response.json({ answers: ["counted"] });
+  await fired({ CONFIG: { contribute: false } });
+  await fired({ SECRETS: {} });
+  await fired({ SECRETS: undefined });
+  await fired({ LIBRARY: undefined });
+  await fired({ KV: undefined });
+  assert.deepEqual(seen, []);
+  await fired({});
+  assert.deepEqual(seen, ["https://api.bookclerk.app/catalog/v1/fingerprints/offer"]);
+  await fired({});
+  assert.equal(seen.length, 1, "the next walk is not due");
+  assert.deepEqual(
+    log.mock.calls.map(({ arguments: [line] }) => line as string),
+    ["contributed fingerprints: walked, 1 offered, 0 uploaded, 0 skipped"],
+  );
 });

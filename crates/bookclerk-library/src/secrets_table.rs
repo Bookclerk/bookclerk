@@ -306,6 +306,28 @@ pub async fn delete_secrets_for_account(
     Ok(())
 }
 
+/// Deletes every secret sealed for one plugin instance: those an operator
+/// typed and those the library made.
+///
+/// # Arguments
+///
+/// * `db` - The library database.
+/// * `instance_id` - The plugin instance's id.
+///
+/// # Errors
+///
+/// Returns an error when the delete fails.
+pub async fn delete_secrets_for_instance(db: &DatabaseConnection, instance_id: &str) -> Result<()> {
+    encrypted_secrets::Entity::delete_many()
+        .filter(encrypted_secrets::Column::AccountType.eq(secret_account_type::PLUGIN_INSTANCE))
+        .filter(encrypted_secrets::Column::AccountId.eq(instance_id))
+        .exec(db)
+        .await
+        .map_err(LibraryError::Orm)?;
+    cache_invalidate_account(instance_id);
+    Ok(())
+}
+
 /// Delete a secret by its composite key. No-op if it does not exist.
 ///
 /// # Errors
@@ -536,6 +558,29 @@ mod tests {
         assert_eq!(all.len(), 1);
         let recovered = unseal_secret(&all[0]).unwrap();
         assert_eq!(recovered, &[1u8]);
+    }
+
+    #[tokio::test]
+    async fn insert_if_absent_keeps_the_first_secret() {
+        let _dek = setup_dek().await;
+        let db = bookclerk_plugin_database_sqlite::open_memory()
+            .await
+            .unwrap();
+        for i in 0u8..2 {
+            let rec = build_sealed_record(
+                &[i],
+                secret_kind::S3,
+                "s3",
+                secret_account_type::OPERATOR,
+                "default",
+                "default",
+            )
+            .unwrap();
+            insert_secret_if_absent(&db, &rec).await.unwrap();
+        }
+        let all = list_secrets(&db, secret_kind::S3).await.unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(unseal_secret(&all[0]).unwrap(), &[0u8]);
     }
 
     #[tokio::test]

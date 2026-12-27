@@ -4258,10 +4258,10 @@ class Patrons(Protocol):
 
 class Library(Protocol):
     """`LIBRARY` binding: looks up the books the library knows, how far their
-    downloads are and who has them, and asks for a download. Each part belongs to
-    one consent scope (`library.books`, `library.downloads`,
-    `library.holdings`); a call whose scope the operator did not approve answers
-    `forbidden`.
+    downloads are, who has them and what their stored audio sounds like, and asks
+    for a download. Each part belongs to one consent scope (`library.books`,
+    `library.downloads`, `library.holdings`, `library.fingerprints`); a call whose
+    scope the operator did not approve answers `forbidden`.
     """
 
     async def search(self, params: BookSearch) -> BookPageReply:
@@ -4330,6 +4330,30 @@ class Library(Protocol):
 
         Returns:
             ``HoldingPageReply``
+        """
+        ...
+
+    async def fingerprints(self, params: FingerprintQuery) -> FingerprintPageReply:
+        """The audio fingerprints of the copies the library stores, copy by copy.
+        Needs `library.fingerprints:read`.
+
+        Args:
+            params: The page.
+
+        Returns:
+            ``FingerprintPageReply``
+        """
+        ...
+
+    async def fingerprint(self, params: FingerprintRead) -> FingerprintBytesReply:
+        """One fingerprint's bytes, a stretch at a time. Needs
+        `library.fingerprints:read`.
+
+        Args:
+            params: Which one, and from where.
+
+        Returns:
+            ``FingerprintBytesReply``
         """
         ...
 
@@ -12159,6 +12183,173 @@ HoldingPageReply = Union[
 """Result union of `Library.holdings`."""
 
 
+class FingerprintQuery(TypedDict):
+    """Params of `Library.fingerprints`.
+
+    Attributes:
+        cursor: The page's cursor of the call before; absent starts over. Omitted when
+            absent (wire zero value).
+        limit: Most copies to return, at most `maxActivityPage`; 0 means that many. A
+            page can hold fewer while more follow. Omitted when absent (wire zero
+            value).
+    """
+
+    cursor: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class AudioFingerprint(TypedDict):
+    """The fingerprint of one audio file: what it sounds like, not its bytes. Two
+    files of the same recording have nearly the same one.
+
+    Attributes:
+        algorithm: How it was made (`chromaprint-1`); fingerprints of different
+            algorithms cannot be compared.
+        digest: Lowercase hex SHA-256 of its bytes, which names it.
+        hashes: Number of 32-bit hashes in it.
+        durationMs: Length of the audio it covers.
+    """
+
+    algorithm: str
+    digest: str
+    hashes: int
+    durationMs: int
+
+
+class FingerprintedCopy(TypedDict):
+    """One stored copy of an edition's audio, every file of which has a
+    fingerprint.
+
+    Attributes:
+        workId: The book; absent only while the edition moves between works. Omitted
+            when absent (wire zero value).
+        editionId: The edition.
+        identifiers: The edition's own identifiers, without those of its work.
+        store: The store the copy was downloaded from, as its plugin's plain id
+            (`libro`); absent for an upload or when the library does not know. Omitted
+            when absent (wire zero value).
+        files: Its audio files in playing order, at most `maxFingerprintFiles`.
+    """
+
+    workId: NotRequired[str]
+    editionId: str
+    identifiers: list[Identifier]
+    store: NotRequired[str]
+    files: list[AudioFingerprint]
+
+
+class FingerprintPage(TypedDict):
+    """Success payload of `Library.fingerprints`.
+
+    Attributes:
+        copies: The copies, by edition id. Copies of one edition with the same
+            fingerprints are listed once.
+        cursor: Pass it to read the next page; absent on the last one. Omitted when
+            absent (wire zero value).
+    """
+
+    copies: list[FingerprintedCopy]
+    cursor: NotRequired[str]
+
+
+class FingerprintPageReplyOk(TypedDict):
+    """``FingerprintPageReply`` member ``ok``.
+
+    One page.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: One page.
+    """
+
+    kind: Literal["ok"]
+    value: FingerprintPage
+
+
+class FingerprintPageReplyErr(TypedDict):
+    """``FingerprintPageReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+FingerprintPageReply = Union[
+    FingerprintPageReplyOk,
+    FingerprintPageReplyErr,
+]
+"""Result union of `Library.fingerprints`."""
+
+
+class FingerprintRead(TypedDict):
+    """Params of `Library.fingerprint`.
+
+    Attributes:
+        digest: `AudioFingerprint.digest`.
+        offset: First byte to answer; one past the end answers none.
+    """
+
+    digest: str
+    offset: int
+
+
+class FingerprintBytes(TypedDict):
+    """Success payload of `Library.fingerprint`.
+
+    Attributes:
+        bytes: At most `maxFingerprintReadBytes` of the fingerprint: a byte with the
+            algorithm's number, then every hash in time order, big-endian. All of them
+            hash to its digest.
+        size: How long the whole fingerprint is.
+    """
+
+    bytes: bytes
+    size: int
+
+
+class FingerprintBytesReplyOk(TypedDict):
+    """``FingerprintBytesReply`` member ``ok``.
+
+    The bytes asked for.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: The bytes asked for.
+    """
+
+    kind: Literal["ok"]
+    value: FingerprintBytes
+
+
+class FingerprintBytesReplyErr(TypedDict):
+    """``FingerprintBytesReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+FingerprintBytesReply = Union[
+    FingerprintBytesReplyOk,
+    FingerprintBytesReplyErr,
+]
+"""Result union of `Library.fingerprint`. One the library no longer stores is
+`not_found`.
+"""
+
+
 class StoreSearch(TypedDict):
     """Params of `Discover.search`.
 
@@ -15065,6 +15256,18 @@ __all__ = [
     "HoldingPageReplyOk",
     "HoldingPageReplyErr",
     "HoldingPageReply",
+    "FingerprintQuery",
+    "AudioFingerprint",
+    "FingerprintedCopy",
+    "FingerprintPage",
+    "FingerprintPageReplyOk",
+    "FingerprintPageReplyErr",
+    "FingerprintPageReply",
+    "FingerprintRead",
+    "FingerprintBytes",
+    "FingerprintBytesReplyOk",
+    "FingerprintBytesReplyErr",
+    "FingerprintBytesReply",
     "StoreSearch",
     "StoreListing",
     "StoreBook",

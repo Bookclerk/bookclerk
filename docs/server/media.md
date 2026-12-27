@@ -362,7 +362,8 @@ when it finds one, queues a `file_probe` job pinned to itself. The job
 reads each file's tags through the destination's ranged reads (the file
 is not downloaded whole), stores the probe and the streams in one
 write, and takes the source store from the edition's holdings when they
-are all through one store. It leaves a row written in the last hour for
+are all through one store and every audio file of the edition is a library
+copy (an upload is not one, and says nothing about a store). It leaves a row written in the last hour for
 a later job, since an acquire records a key before it writes the file and
 probes the file itself. A file whose write was never marked finished is
 taken as finished a day after it began, and probed then. It reads each file while no acquire is running on
@@ -441,7 +442,9 @@ later pass, and does not hold back the files after it; when a whole pass
 over the files gets nothing done, the node waits a day.
 
 A fingerprint takes about 0.9 MB of the database for each ten hours of
-audio, and never leaves the library.
+audio. It stays in the library, unless you install the
+[`catalog` plugin](integrations.md#what-the-plugin-contributes), which can
+contribute the fingerprints of store audiobooks to the shared catalog.
 
 > [!NOTE]
 > A library's first walk downloads and decodes every stored audio file
