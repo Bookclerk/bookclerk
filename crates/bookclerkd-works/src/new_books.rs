@@ -109,7 +109,7 @@ pub async fn run_new_book_deliveries(
         match serde_json::from_str::<AcquiredPayload>(&event.payload) {
             Ok(payload) => {
                 editions.push(payload.edition_id);
-                readable.push((event, delivery));
+                readable.push(delivery);
             }
             Err(err) => {
                 warn!(event_id = %event.id, error = %err, "new books consumer refused an event");
@@ -119,14 +119,14 @@ pub async fn run_new_book_deliveries(
             }
         }
     }
-    let Some((first, _)) = readable.first() else {
+    if readable.is_empty() {
         return;
-    };
-    let raised = announce(state, library, &editions, &first.id).await;
+    }
+    let raised = announce(state, library, &editions).await;
     if let Err(err) = &raised {
         warn!(error = %err, books = editions.len(), "new book notices failed");
     }
-    for (_, delivery) in &readable {
+    for delivery in readable {
         async {
             let fence = delivery.fence();
             let result = match &raised {
@@ -149,7 +149,6 @@ pub async fn run_new_book_deliveries(
 /// * `state` - The daemon.
 /// * `library` - Open library store.
 /// * `editions` - The editions whose files arrived.
-/// * `burst` - An id for these arrivals, for a notice that counts them.
 ///
 /// # Errors
 ///
@@ -159,7 +158,6 @@ async fn announce(
     state: &AppState,
     library: &LibraryStore,
     editions: &[String],
-    burst: &str,
 ) -> anyhow::Result<()> {
     let routed = library
         .notify_routes()
@@ -191,7 +189,7 @@ async fn announce(
             .copied()
             .filter(|book| !named.contains(&book.id))
             .collect();
-        for (notice, named) in notices(&books, patron, burst) {
+        for (notice, named) in notices(&books, patron) {
             match library
                 .route_new_books(&notice, &named, QUIET, limits)
                 .await
@@ -231,14 +229,10 @@ async fn announce(
 ///
 /// # Arguments
 ///
-/// * `books` - The books that arrived, of those the reader may see.
+/// * `books` - The books that arrived, of those the reader may see and was
+///   not told of yet.
 /// * `patron` - The patron they are for; `None` for shared channels.
-/// * `burst` - An id for these arrivals.
-fn notices(
-    books: &[&WorkRecord],
-    patron: Option<i64>,
-    burst: &str,
-) -> Vec<(NewNotification, Vec<String>)> {
+fn notices(books: &[&WorkRecord], patron: Option<i64>) -> Vec<(NewNotification, Vec<String>)> {
     if books.len() <= MAX_SINGLE_NOTICES {
         return books
             .iter()
@@ -260,6 +254,9 @@ fn notices(
             })
             .collect();
     }
+    let Some(first) = books.first() else {
+        return Vec::new();
+    };
     let mut text = books
         .iter()
         .take(MAX_TITLES_NAMED)
@@ -273,7 +270,10 @@ fn notices(
         format!("{} new books", books.len()),
         text,
         "/library".to_owned(),
-        format!("new_books:{burst}"),
+        // Named after a book in it, not after the events that brought it:
+        // when those are delivered again together with newer ones, the notice
+        // for the newer books must not count as the one already raised.
+        format!("new_books:{}", first.id),
         patron,
     )
     .map(|notice| (notice, books.iter().map(|book| book.id.clone()).collect()))

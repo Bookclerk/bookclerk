@@ -97,22 +97,17 @@ async fn nobody_is_told_until_an_administrator_turns_it_on_and_then_once() {
     let (state, library) = crate::node_api::tests::test_state(&files).await;
     let channel = destination(&library, None).await;
     let one = book(&library, "B0NEW00001", "One").await;
-    announce(&state, &library, std::slice::from_ref(&one), "e1")
+    announce(&state, &library, std::slice::from_ref(&one))
         .await
         .unwrap();
     assert!(sent(&library, &channel).await.is_empty());
 
     route(&library, &channel).await;
     let gone = "gone".to_owned();
-    for burst in ["e2", "e3"] {
-        announce(
-            &state,
-            &library,
-            &[one.clone(), one.clone(), gone.clone()],
-            burst,
-        )
-        .await
-        .unwrap();
+    for _ in 0..2 {
+        announce(&state, &library, &[one.clone(), one.clone(), gone.clone()])
+            .await
+            .unwrap();
     }
     assert_eq!(sent(&library, &channel).await, ["New book: One"]);
 }
@@ -161,9 +156,7 @@ async fn a_patron_is_told_only_of_books_they_may_see() {
         .unwrap()
         .unwrap();
     let shown = book(&library, "B0NEW00003", "Shown").await;
-    announce(&state, &library, &[hidden, shown], "e1")
-        .await
-        .unwrap();
+    announce(&state, &library, &[hidden, shown]).await.unwrap();
     assert_eq!(sent(&library, &addresses[0].1).await, ["New book: Shown"]);
     assert_eq!(
         sent(&library, &addresses[1].1).await,
@@ -240,17 +233,17 @@ async fn a_large_burst_is_one_notice() {
     let edition = book(&library, "B0NEW00005", "Tidy\u{202e} name").await;
     let id = library.work_of_edition(&edition).await.unwrap().unwrap();
     let work = library.get_work(&id).await.unwrap().unwrap();
-    let few = notices(&[&work], None, "e1");
+    let few = notices(&[&work], None);
     assert_eq!(few[0].0.title, "New book: Tidy  name");
     assert_eq!(few[0].0.link_path, Some(format!("/books/{id}")));
     assert_eq!(few[0].1, [id]);
-    let many = notices(&[&work; 12], Some(7), "e1");
+    let many = notices(&[&work; 12], Some(7));
     assert_eq!(many.len(), 1);
     assert_eq!(many[0].0.title, "12 new books");
     assert!(many[0].0.text.ends_with("\nand 2 more"));
     assert_eq!(many[0].0.notification_type, NEW_BOOKS_NOTIFICATION_TYPE);
     assert_eq!(many[0].1.len(), 12, "the counted ones too");
-    assert!(notices(&[], None, "e1").is_empty());
+    assert!(notices(&[], None).is_empty());
 }
 
 #[tokio::test]
@@ -271,13 +264,13 @@ async fn a_book_is_named_once_across_single_and_burst_notices() {
     }
     // One on its own, then again among six that are new, then two of those
     // again, one of them beside a book that is new.
-    for (burst, arrived) in [
-        ("e1", &editions[..1]),
-        ("e2", &editions[..7]),
-        ("e3", &editions[1..2]),
-        ("e4", &editions[6..]),
+    for arrived in [
+        &editions[..1],
+        &editions[..7],
+        &editions[1..2],
+        &editions[6..],
     ] {
-        announce(&state, &library, arrived, burst).await.unwrap();
+        announce(&state, &library, arrived).await.unwrap();
     }
     for place in [&channel, &address] {
         assert_eq!(
@@ -285,4 +278,25 @@ async fn a_book_is_named_once_across_single_and_burst_notices() {
             ["6 new books", "New book: Book 0", "New book: Book 7"]
         );
     }
+}
+
+/// Arrivals delivered again beside as many new ones, as after a crash before
+/// they were acknowledged, still announce the new ones.
+#[tokio::test]
+async fn a_repeated_burst_does_not_hide_the_books_beside_it() {
+    let files = tempfile::tempdir().unwrap();
+    let (state, library) = crate::node_api::tests::test_state(&files).await;
+    let channel = destination(&library, None).await;
+    route(&library, &channel).await;
+    let mut editions = Vec::new();
+    for n in 0..12 {
+        editions.push(book(&library, &format!("B0AGAIN0{n:02}"), &format!("Book {n}")).await);
+    }
+    for arrived in [&editions[..6], &editions[..], &editions[..]] {
+        announce(&state, &library, arrived).await.unwrap();
+    }
+    assert_eq!(
+        sent(&library, &channel).await,
+        ["6 new books", "6 new books"]
+    );
 }
