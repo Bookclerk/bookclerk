@@ -126,6 +126,9 @@ pub async fn accept(app: Arc<App>, body: &[u8]) -> Result<Vec<u8>> {
 async fn run(app: &App, mut rtc: Rtc, socket: UdpSocket, local: SocketAddr) -> Result<()> {
     let mut sends: HashMap<ChannelId, Send> = HashMap::new();
     let mut buf = vec![0u8; 2000];
+    // The ICE agent has no clock until its first input. Without this it waits
+    // for the other side's packet, which a home router blocks.
+    rtc.handle_input(Input::Timeout(Instant::now()))?;
     loop {
         pump(&mut rtc, &mut sends)?;
         let deadline = loop {
