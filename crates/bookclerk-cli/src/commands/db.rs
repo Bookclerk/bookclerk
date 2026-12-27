@@ -304,7 +304,7 @@ pub(crate) async fn snapshot_sqlite_library(
     }
     let backups = config.paths().files_dir.join("backups");
     bookclerk_config::create_private_dir_all(&backups)?;
-    remove_stale_scratch(&backups);
+    remove_stale_scratch(&backups, std::time::SystemTime::now());
     let scratch_dir = backups.join(format!(
         ".export-{}-{}",
         chrono::Utc::now().format("%Y%m%dT%H%M%S%.fZ"),
@@ -377,8 +377,9 @@ pub(crate) async fn snapshot_sqlite_library(
 }
 
 /// Removes the scratch folders of exports that were killed, each a copy of
-/// the library. One younger than a day may belong to an export that runs.
-fn remove_stale_scratch(backups: &Path) {
+/// the library. One less than a day old at `now` may belong to an export that
+/// runs.
+fn remove_stale_scratch(backups: &Path, now: std::time::SystemTime) {
     /// Age past which no export still runs.
     const STALE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
     let Ok(entries) = std::fs::read_dir(backups) else {
@@ -390,7 +391,7 @@ fn remove_stale_scratch(backups: &Path) {
             .metadata()
             .and_then(|metadata| metadata.modified())
             .ok()
-            .and_then(|modified| modified.elapsed().ok())
+            .and_then(|modified| now.duration_since(modified).ok())
             .is_some_and(|age| age > STALE);
         if is_scratch && is_stale {
             if let Err(err) = std::fs::remove_dir_all(entry.path()) {
@@ -644,9 +645,17 @@ fn is_tar_gz(path: &Path) -> bool {
 struct UnpackCleanup(Option<PathBuf>);
 impl Drop for UnpackCleanup {
     fn drop(&mut self) {
-        if let Some(path) = self.0.take() {
-            let _ = std::fs::remove_dir_all(path);
+        let Some(path) = self.0.take() else {
+            return;
+        };
+        // Windows refuses while a guest that is exiting still has a file open.
+        for _ in 0..40 {
+            if std::fs::remove_dir_all(&path).is_ok() || !path.exists() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
+        tracing::warn!(path = %path.display(), "could not remove a temporary folder");
     }
 }
 
@@ -658,20 +667,16 @@ mod tests {
     #[test]
     fn only_old_export_folders_are_removed() {
         let dir = tempfile::tempdir().unwrap();
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(25 * 60 * 60);
-        for (name, stale) in [(".export-a", true), (".export-b", false), ("manual", true)] {
-            let path = dir.path().join(name);
-            std::fs::create_dir(&path).unwrap();
-            if stale {
-                std::fs::File::open(&path)
-                    .unwrap()
-                    .set_modified(old)
-                    .unwrap();
-            }
+        for name in [".export-a", "manual"] {
+            std::fs::create_dir(dir.path().join(name)).unwrap();
         }
-        remove_stale_scratch(dir.path());
         let left = |name: &str| dir.path().join(name).exists();
-        assert!(!left(".export-a") && left(".export-b") && left("manual"));
+        let now = std::time::SystemTime::now();
+        remove_stale_scratch(dir.path(), now);
+        assert!(left(".export-a") && left("manual"));
+        let tomorrow = now + std::time::Duration::from_secs(25 * 60 * 60);
+        remove_stale_scratch(dir.path(), tomorrow);
+        assert!(!left(".export-a") && left("manual"));
     }
 
     #[test]
