@@ -19,11 +19,17 @@ import { formatId, parseId, type CatalogId } from "./ids.ts";
 import { MAX_PREFIX, parseNameRequest } from "./name-request.ts";
 import type { NameFile } from "./name-files.ts";
 import { keyPrefix } from "./parquet-index.ts";
-import type { EditionData, PersonData, RecordAnswer, WorkData } from "./records.ts";
+import {
+  recordKey,
+  type EditionData,
+  type PersonData,
+  type RecordAnswer,
+  type WorkData,
+} from "./records.ts";
 import {
   lookupNames,
   lookupPrefixes,
-  lookupRecords,
+  readRecord,
   type BlockReader,
   type FooterCache,
   type Manifest,
@@ -40,6 +46,9 @@ export const MAX_BOOKS = 25;
 
 /** Most authors named for one book. */
 export const MAX_AUTHORS = 4;
+
+/** Editions read side by side when an identifier has many. */
+const EDITIONS_AT_ONCE = 25;
 
 /** Titles read for each suggestion asked for, since copies of one book fold together. */
 const TITLES_PER_SUGGESTION = 2;
@@ -98,8 +107,9 @@ export interface BookFiles {
 }
 
 /**
- * The records with the given ids. Their prefixes are read side by side, so
- * a list of books waits for its slowest read and not for their sum.
+ * The records with the given ids, each read by its whole id. They are read
+ * side by side, so a list of books waits for its slowest read and not for
+ * their sum.
  *
  * @param ids - Catalog ids.
  * @param files - The live files.
@@ -109,17 +119,16 @@ async function recordsById(
   ids: readonly CatalogId[],
   files: BookFiles,
 ): Promise<Map<string, RecordAnswer>> {
-  const wanted = new Set(ids.map(formatId));
-  const prefixes = [...new Set(ids.map((id) => keyPrefix(id.bytes)))];
-  const read = await Promise.all(
-    prefixes.map((prefix) =>
-      lookupRecords([prefix], files.manifest, files.readBlock, files.footers, files.layers),
-    ),
-  );
+  const wanted = new Map(ids.map((id) => [formatId(id), id]));
   const found = new Map<string, RecordAnswer>();
-  for (const answers of read)
-    for (const { records } of answers.values())
-      for (const record of records) if (wanted.has(record.id)) found.set(record.id, record);
+  await Promise.all(
+    [...wanted].map(async ([text, { bytes }]) => {
+      const { manifest, readBlock, footers, layers } = files;
+      const record = await readRecord(recordKey(bytes), manifest, readBlock, footers, layers);
+      // The key does not say what kind of record it is; the id does.
+      if (record?.id === text) found.set(text, record);
+    }),
+  );
   return found;
 }
 
@@ -213,15 +222,17 @@ export async function suggestBooks(
     // A name that is its own key is stored once, as the key.
     titles.set(formatId(id), { cid: id, title: name === "" ? key : name });
   }
-  const bare = [...titles].map(([id, { title }]): BookLine => ({ id, title, authors: [] }));
-  const lines = await inTime(
-    withAuthors(
-      [...titles.values()].map((t) => t.cid),
-      files,
-    ),
-    patience,
-    bare,
-  );
+  const cids = [...titles.values()].map((t) => t.cid);
+  // The index has a title in lower case; its record has it as printed.
+  const printed = new Map<string, string>();
+  const lines =
+    (await inTime(
+      withAuthors(cids, files, (id, title) => printed.set(id, title)),
+      patience,
+    )) ??
+    [...titles].map(([id, { title }]): BookLine => {
+      return { id, title: printed.get(id) ?? title, authors: [] };
+    });
   const distinct = new Map<string, BookLine>();
   for (const line of lines) {
     const reads = JSON.stringify([line.title.toLowerCase(), line.authors]);
@@ -231,16 +242,16 @@ export async function suggestBooks(
 }
 
 /**
- * A promise's value, or a stand-in when it takes too long.
+ * A promise's value, unless it takes too long.
  *
  * @param work - The promise.
  * @param patience - Longest wait, in milliseconds.
- * @param otherwise - The value to use past that.
- * @returns Whichever comes first; a failure that comes first is thrown.
+ * @returns The value, or undefined past that; a failure that comes first
+ *   is thrown.
  */
-function inTime<T>(work: Promise<T>, patience: number, otherwise: T): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => resolve(otherwise), patience);
+function inTime<T>(work: Promise<T>, patience: number): Promise<T | undefined> {
+  return new Promise<T | undefined>((resolve, reject) => {
+    const timer = setTimeout(() => resolve(undefined), patience);
     // Both outcomes are handled, so a failure past the time is dropped.
     work.then(resolve, reject).finally(() => clearTimeout(timer));
   });
@@ -251,14 +262,21 @@ function inTime<T>(work: Promise<T>, patience: number, otherwise: T): Promise<T>
  *
  * @param ids - The works' ids.
  * @param files - The live files.
+ * @param onTitle - Told each title as its record is read, before the
+ *   authors are.
  * @returns A line for each work with a titled record, in order.
  */
-async function withAuthors(ids: readonly CatalogId[], files: BookFiles): Promise<BookLine[]> {
+async function withAuthors(
+  ids: readonly CatalogId[],
+  files: BookFiles,
+  onTitle: (id: string, title: string) => void,
+): Promise<BookLine[]> {
   const records = await recordsById(ids, files);
   const works = ids.map(formatId).flatMap((id) => {
     const data = workData(records.get(id));
     return data === undefined ? [] : [{ id, data }];
   });
+  for (const { id, data } of works) onTitle(id, data.title);
   const names = await authorNames(
     works.map((w) => w.data),
     files,
@@ -302,11 +320,15 @@ async function editionWorks(
   files: BookFiles,
 ): Promise<CatalogId[]> {
   const works = new Map<string, CatalogId>();
-  for (const record of (await recordsById(editions, files)).values()) {
-    if (record.type !== "edition" || record.data === undefined) continue;
-    const { work } = record.data as EditionData;
-    const id = work === undefined ? undefined : parseId(work);
-    if (id !== undefined) works.set(formatId(id), id);
+  // Publishers reuse ISBNs, and nothing caps how many editions share one.
+  for (let at = 0; at < editions.length; at += EDITIONS_AT_ONCE) {
+    const records = await recordsById(editions.slice(at, at + EDITIONS_AT_ONCE), files);
+    for (const record of records.values()) {
+      if (record.type !== "edition" || record.data === undefined) continue;
+      const { work } = record.data as EditionData;
+      const id = work === undefined ? undefined : parseId(work);
+      if (id !== undefined) works.set(formatId(id), id);
+    }
   }
   return [...works.values()];
 }

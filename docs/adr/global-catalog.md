@@ -608,6 +608,11 @@ until there is a way to serve them that hotlinks nobody. A book the catalog
 lacks is an empty list; `not_loaded` and `invalid` are answers too, so a
 caller only sees an exception when a read fails.
 
+It reads each record by its whole id: its callers are our own, so there is
+nothing to hide from the Worker, and other records under the same prefix do
+not use up the read's budget. A read that still stops short is an exception,
+never a missing book.
+
 The entrypoint counts against no rate limit, which keeps one busy bot from
 sharing a single token's allowance among all its users. The caller limits
 its own users instead, and bounds what it costs the catalog in a day. As

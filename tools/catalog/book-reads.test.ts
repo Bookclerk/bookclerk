@@ -233,6 +233,30 @@ describe("suggestBooks", () => {
     );
   });
 
+  it("keeps printed titles when only the authors take too long", async () => {
+    // The index holds no name for a title that is its own key.
+    const bare = store("names", [{ ...title("Tide Clock", 1), name: "" }], 7);
+    const people = store("records", [record(11, RECORD_KINDS.person, { name: "Ada Reef" })], 8);
+    const works = store(
+      "records",
+      [record(1, RECORD_KINDS.work, { title: "Tide Clock", authors: [id("person", 11)] })],
+      9,
+    );
+    const slow: BookFiles = {
+      ...live(),
+      manifest: { ...manifest, names: { names: bare, sounds: [] }, records: [...works, ...people] },
+      readBlock: (path, i, size) =>
+        people.some((file) => file.path === path)
+          ? new Promise(() => {})
+          : readBlock(path, i, size),
+    };
+    const got = await suggestBooks("tide", 10, slow, 50);
+    assert.deepEqual(got, {
+      ok: true,
+      value: [{ id: id("work", 1), title: "Tide Clock", authors: [] }],
+    });
+  });
+
   it("reports a failed read", async () => {
     const broken: BookFiles = {
       ...live(),
@@ -248,6 +272,45 @@ describe("suggestBooks", () => {
     assert.deepEqual(await suggestBooks("zebra", 10, live()), { ok: true, value: [] });
     for (const text of ["", "  ", "!!", "x".repeat(5000)])
       assert.deepEqual(await suggestBooks(text, 10, live()), { ok: false, reason: "invalid" });
+  });
+});
+
+describe("records that are hard to read", () => {
+  /** An id under one shared 20-bit prefix, however large its number. */
+  const crowded = (i: number): Uint8Array =>
+    Uint8Array.of(0xaa, 0xbb, 0xc0, i >> 8, i & 0xff, ...new Array<number>(11).fill(4));
+
+  it("finds the last of more works than one prefix's budget reads", async () => {
+    const list = store(
+      "records",
+      Array.from({ length: 1200 }, (_, i) => ({
+        key: recordKey(crowded(i)),
+        name: JSON.stringify({ title: `Tide ${i}`, authors: [], subjects: [] }),
+        kind: RECORD_KINDS.work,
+        cid: crowded(i),
+      })),
+      20,
+    );
+    const ids = [1199, 0, 600].map((i) => formatId({ kind: "work", bytes: crowded(i) }));
+    const got = await getBooks(ids, { ...live(), manifest: { ...manifest, records: list } });
+    assert.ok(got.ok);
+    assert.deepEqual(
+      got.value.map((b) => b.title),
+      ["Tide 1199", "Tide 0", "Tide 600"],
+    );
+  });
+
+  it("fails rather than call a record it did not reach absent", async () => {
+    const links = Array.from({ length: 1500 }, (_, i) => ({
+      key: recordKey(crowded(1)),
+      name: LINK_NAME,
+      kind: RECORD_KINDS.editionOf,
+      cid: crowded(i),
+    }));
+    const list = store("records", links, 21);
+    const files: BookFiles = { ...live(), manifest: { ...manifest, records: list } };
+    const wanted = formatId({ kind: "work", bytes: crowded(1) });
+    await assert.rejects(getBooks([wanted], files), /cut short/);
   });
 });
 
