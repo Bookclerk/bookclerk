@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
+  <title>Locked phone audio test</title>
+  <style>
+    body { font: 17px/1.5 system-ui, sans-serif; margin: 1rem auto; max-width: 34rem; padding: 0 1rem; }
+    label, button, select, audio { display: block; width: 100%; margin: 0.5rem 0; font: inherit; }
+    input[type="checkbox"] { width: auto; margin-right: 0.5rem; }
+    button { padding: 0.75rem; }
+    #result { font-weight: 600; }
+    pre { white-space: pre-wrap; font-size: 12px; }
+  </style>
+  <h1>Locked phone audio test</h1>
+  <label
+    >Test
+    <select id="mode">
+      <option value="ahead">1. Saved ahead</option>
+      <option value="live">2. Direct, nothing saved</option>
+      <option value="plain">3. Ordinary web audio (comparison)</option>
+    </select>
+  </label>
+  <label
+    >Book
+    <select id="book"></select
+  ></label>
+  <label><input type="checkbox" id="relay" />Use TURN only</label>
+  <label><input type="checkbox" id="long" />Send audio as one long answer</label>
+  <button id="start">Start</button>
+  <audio id="audio" controls></audio>
+  <button id="jump">Jump ahead 10 minutes</button>
+  <p id="state">Not connected</p>
+  <p id="saved"></p>
+  <p id="result">Start, wait for sound, then lock the phone.</p>
+  <button id="clear">Delete saved audio</button>
+  <pre id="log"></pre>
+  <script type="module" src="page.js"></script>
+</html>

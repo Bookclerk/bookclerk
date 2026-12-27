@@ -1,0 +1,4 @@
+/target/
+/books/
+/node_modules/
+*.jsonl
