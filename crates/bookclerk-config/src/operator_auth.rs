@@ -7,6 +7,11 @@
 use crate::error::{ConfigError, Result};
 use crate::redact::register_secret;
 
+/// Shortest operator token accepted, in bytes. The token opens everything,
+/// so it has to be out of reach of guessing. Generated tokens are 64 bytes
+/// of hex.
+pub const MIN_OPERATOR_TOKEN_BYTES: usize = 32;
+
 /// How an operator token was resolved from env (config-layer only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResolveOperatorTokenEnv {
@@ -31,7 +36,8 @@ pub fn read_operator_token_env() -> Result<Option<(String, ResolveOperatorTokenE
     Ok(None)
 }
 
-/// Reject tokens that can break URL fragments, HTTP headers, or shell pastes.
+/// Reject tokens short enough to guess, and ones that can break URL
+/// fragments, HTTP headers, or shell pastes.
 ///
 /// Generated tokens are hex. Env overrides must stay printable single-line and
 /// free of whitespace / control characters so they cannot inject into
@@ -39,10 +45,18 @@ pub fn read_operator_token_env() -> Result<Option<(String, ResolveOperatorTokenE
 ///
 /// # Errors
 ///
-/// Returns an error when the operation fails.
+/// Returns an error, naming `source` and never the token, for a token
+/// shorter than [`MIN_OPERATOR_TOKEN_BYTES`], longer than 512 bytes, or with
+/// a character that is not allowed.
 pub fn validate_operator_token(token: &str, source: &str) -> Result<String> {
     if token.is_empty() {
         return Err(ConfigError::Invalid(format!("{source} is empty")));
+    }
+    if token.len() < MIN_OPERATOR_TOKEN_BYTES {
+        return Err(ConfigError::Invalid(format!(
+            "{source} is too short: use at least {MIN_OPERATOR_TOKEN_BYTES} random characters \
+             (`openssl rand -hex 32` makes a good one)"
+        )));
     }
     if token.len() > 512 {
         return Err(ConfigError::Invalid(format!(
@@ -95,13 +109,28 @@ mod tests {
     fn rejects_env_token_with_injection_chars() {
         let _guard = ENV_LOCK.lock().unwrap();
         let prev = std::env::var_os("BOOKCLERK_OPERATOR_TOKEN");
-        std::env::set_var("BOOKCLERK_OPERATOR_TOKEN", "bad token with spaces");
+        std::env::set_var(
+            "BOOKCLERK_OPERATOR_TOKEN",
+            "bad token with spaces, long enough otherwise",
+        );
         let err = read_operator_token_env().unwrap_err().to_string();
         assert!(err.contains("whitespace") || err.contains("non-printable"));
         match prev {
             Some(v) => std::env::set_var("BOOKCLERK_OPERATOR_TOKEN", v),
             None => std::env::remove_var("BOOKCLERK_OPERATOR_TOKEN"),
         }
+    }
+
+    #[test]
+    fn a_token_short_enough_to_guess_is_refused() {
+        let short = "a".repeat(MIN_OPERATOR_TOKEN_BYTES - 1);
+        let err = validate_operator_token(&short, "BOOKCLERK_OPERATOR_TOKEN")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("too short"), "{err}");
+        assert!(!err.contains(&short), "{err}");
+        let enough = "a".repeat(MIN_OPERATOR_TOKEN_BYTES);
+        assert_eq!(validate_operator_token(&enough, "x").unwrap(), enough);
     }
 
     #[test]

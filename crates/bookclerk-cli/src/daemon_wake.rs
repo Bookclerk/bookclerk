@@ -14,8 +14,9 @@
 //! command still succeeds, and the daemon finds the work on its next
 //! backstop pass. The token travels only in the `Authorization` header and
 //! is never logged. It goes only to a loopback address the daemon listens
-//! on, straight to the socket: the wake agent ignores proxy settings, and a
-//! daemon that listens only on other addresses gets no wake at all.
+//! on, straight to the socket, after the daemon there has proven itself
+//! ([`crate::daemon_identity`]): the wake agent ignores proxy settings, and
+//! a daemon that listens only on other addresses gets no wake at all.
 
 use std::fmt;
 use std::sync::OnceLock;
@@ -25,6 +26,8 @@ use bookclerk_config::Config;
 use bookclerk_library::commit_signal::{self, CommitTopic, CommitTopics};
 use bookclerk_library::{resolve_operator_token, LibraryStore};
 use bookclerk_tls::ureq;
+
+use crate::daemon_identity::with_operator_token_within;
 
 /// How long the CLI waits for the daemon to answer a wake. A daemon that
 /// is not running refuses the connection at once; this bounds a hung one.
@@ -144,16 +147,18 @@ fn wake_body(topics: CommitTopics) -> serde_json::Value {
     serde_json::json!({ "topics": names })
 }
 
-/// Posts one wake and waits at most [`WAKE_TIMEOUT`] for the answer.
+/// Posts one wake and waits at most [`WAKE_TIMEOUT`] for the answer, once
+/// the daemon there has proven itself in as much time.
 ///
 /// # Errors
 ///
-/// Returns the transport error or the daemon's refusal (`401`, `403`).
-fn send(target: &WakeTarget, topics: CommitTopics) -> Result<(), ureq::Error> {
+/// Returns the transport error, the daemon's refusal (`401`, `403`), or why
+/// the token was not sent.
+fn send(target: &WakeTarget, topics: CommitTopics) -> anyhow::Result<()> {
     let mut req = crate::cli_trace::traced(wake_agent().post(&target.url))
         .header("Content-Type", "application/json");
     if let Some(Bearer(token)) = &target.bearer {
-        req = req.header("Authorization", format!("Bearer {token}"));
+        req = with_operator_token_within(req, token, WAKE_TIMEOUT)?;
     }
     req.send_json(wake_body(topics))?;
     Ok(())

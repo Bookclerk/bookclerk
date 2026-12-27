@@ -261,6 +261,7 @@ export const NAV: NavSpec[] = [
       "adr/playback",
       "adr/listening-stats",
       "adr/master-key-store",
+      "adr/local-operator-access",
       "adr/desktop-window-identity",
       "adr/store-sign-in-from-apps",
       "adr/install-setup",
@@ -291,6 +292,7 @@ export const NAV: NavSpec[] = [
       "adr/global-catalog",
       "adr/person-state",
       "adr/sign-in-relay",
+      "adr/discord-bot",
     ],
   },
 ];

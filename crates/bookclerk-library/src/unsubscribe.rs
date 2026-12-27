@@ -41,9 +41,6 @@ const FIXED_BYTES: usize = 1 + 8 + 8 + 16;
 /// Longest token [`open`] reads, in characters.
 pub const MAX_TOKEN_CHARS: usize = (FIXED_BYTES + MAX_TYPE_BYTES + MAC_BYTES).div_ceil(3) * 4;
 
-/// Domain-separation label for deriving the token key from the master key.
-const KEY_DOMAIN: &[u8] = b"bookclerk-unsubscribe-key-v1";
-
 /// HMAC-SHA256, the token MAC.
 type TokenMac = Hmac<Sha256>;
 
@@ -57,7 +54,8 @@ const ENGINE: base64::engine::GeneralPurpose = base64::engine::general_purpose::
 pub struct UnsubscribeKey([u8; 32]);
 
 impl UnsubscribeKey {
-    /// The library's token key: `HMAC-SHA256(DEK, "bookclerk-unsubscribe-key-v1")`.
+    /// The library's token key: the DEK's
+    /// [`Unsubscribe`](bookclerk_secrets::KeyPurpose::Unsubscribe) subkey.
     ///
     /// # Arguments
     ///
@@ -65,9 +63,7 @@ impl UnsubscribeKey {
     ///   ([`crate::master_key::require_master_key`]).
     #[must_use]
     pub fn from_master(dek: &MasterKey) -> Self {
-        let mut mac = keyed(dek.as_bytes());
-        mac.update(KEY_DOMAIN);
-        Self(mac.finalize().into_bytes().into())
+        Self(*dek.subkey(bookclerk_secrets::KeyPurpose::Unsubscribe))
     }
 
     /// A key from its 32 bytes (tests and the fuzz oracle).

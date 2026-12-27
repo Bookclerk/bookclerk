@@ -38,6 +38,9 @@ tempfile = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The fuzz corpus replay under `tests/` makes a key from known bytes through
+# the crate's own `test-support` feature.
+bookclerk-secrets = { path = ".", features = ["test-support"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 

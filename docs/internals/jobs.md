@@ -378,7 +378,8 @@ and store identifiers). It is kept current two ways:
   refreshes the document of the edition's work, and a holding event the
   document of its listing's work. A refresh deletes the work's document
   and adds it back while the work is held, so a work nobody holds any
-  more leaves the index. A holding event whose listing is already gone
+  more leaves the index. The document of a work joined into another goes
+  when the survivor is refreshed. A holding event whose listing is already gone
   removes the marker below, since its work can no longer be found, so the
   node rebuilds. The consumer handles the delivery it was given together
   with up to 63 more of its own that are ready, refreshing each work they
@@ -754,7 +755,9 @@ backstop pass. Topics are `jobs`, `events`, `deliveries`, `control` and
   `127.0.0.1` or `::1` bind from `daemon.listen` (with that bind's own
   port), or to `127.0.0.1` or `::1` on a wildcard bind's port, and never
   through a proxy that `HTTP_PROXY` names. A daemon that listens only on
-  other addresses, `127.0.0.2` included, gets no wake. Every other CLI call
+  other addresses, `127.0.0.2` included, gets no wake. Nor does a program
+  that cannot prove, with `POST /api/local/identity`, that it holds the
+  library's key. Every other CLI call
   to the daemon follows the same rule; see
   [Operations](../server/operations.md#the-cli-against-a-running-daemon).
 
@@ -887,6 +890,8 @@ remote rescan). Acquire retries skip titles already `acquired`, except when
 `download_pdf` is on and the companion PDF is not stored (`pdf_status` is
 not `acquired`, or `pdf_storage_key` is missing/empty). Those rows stay in
 the job target list so a later acquire can resume the PDF-only side effect.
+The storefront plugin downloads the PDF and streams it with the title's
+other files; the host never requests its address.
 A companion PDF that exceeds the remaining scratch budget is soft-failed
 (`pdf_status=error`) so the audio acquire can succeed; a store that
 answers the resumed PDF with `rateLimited` fails the title instead, so the

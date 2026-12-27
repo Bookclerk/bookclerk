@@ -163,7 +163,9 @@ flowchart TB
   same way afterward. The [Glossary](../guide/glossary.md) lists the
   words Bookclerk uses.
 - Link text says where the link goes: "see [Stores](../guide/stores.md)",
-  not "click here".
+  not "click here". An address is not link text either: search engines
+  can't tell what it leads to. Name the page, and add the address in
+  backticks when readers have to type it.
 - Keep repository text tool-neutral: don't name the editors, review bots
   or assistants that people use.
 
@@ -186,7 +188,8 @@ this guide:
 
 - Line length is free, so paragraphs wrap wherever the writer likes.
 - Inline HTML, bare URLs and a page that opens before its `#` heading are
-  allowed.
+  allowed. The website's tests still refuse a link in `docs/` whose text is
+  its address (see [Words](#words)).
 - Headings may repeat under different parents, such as "Arguments".
 - Console blocks keep their `$` prompt, and two callouts in a row keep the
   blank line between them.

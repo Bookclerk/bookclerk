@@ -99,6 +99,9 @@ a later change supersedes one, its **Status** says so.
 - [Master key store](master-key-store.md): the library key can live in
   the OS keychain, `master.key` then only points at it, and recovery
   copies replace copying the file.
+- [Local operator access](local-operator-access.md): one key per purpose,
+  and what a program on the same computer must prove before it gets or uses
+  operator access.
 - [Ingress plugins](ingress-plugins.md): one action gives an install a
   stable public address, through relay or dynamic DNS plugins.
 - [Notifications](notifications.md): the host routes events into send
@@ -179,6 +182,9 @@ a later change supersedes one, its **Status** says so.
 - [Sign-in relay](sign-in-relay.md): one registered OAuth redirect at
   `link.<DOMAIN>` relays a provider's callback to the library that started
   the sign-in, by redirect or sealed for an unreachable library to fetch.
+- [Discord bot](discord-bot.md): one hosted bot on a Worker passes Discord
+  commands to the library a person linked, over a WebSocket the library
+  opened, and keeps only who linked what.
 - [What the Linux jail needs from the kernel](linux-jail-kernels.md): an
   allow-list of socket families, the minimum kernel, and why there is no
   network namespace.

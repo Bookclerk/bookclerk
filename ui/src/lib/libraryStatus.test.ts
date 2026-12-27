@@ -77,6 +77,26 @@ describe("libraryFigures", () => {
     ]);
   });
 
+  it("explains a machine smaller than its plugins' limits", () => {
+    const small = {
+      cpu_budget_millicores: 800,
+      cpu_reserved_millicores: 6400,
+      memory_budget_bytes: 910 * 2 ** 20,
+      memory_reserved_bytes: 4 * GIB,
+      running_guests: 8,
+    };
+    expect(lines(small).slice(1, 3)).toEqual([
+      "All of the processor set aside. 8 plugins running. Their limits add up to 6.4 cores and they share 0.8 cores, so they are slower when busy together",
+      "All of the memory set aside. The plugins' limits add up to 4.0 GiB and they share 910 MiB, so one can be stopped when all are busy",
+    ]);
+    expect(libraryFigures({ ...library, ...small }).map((figure) => figure.alarm)).toEqual([
+      false,
+      false,
+      true,
+      false,
+    ]);
+  });
+
   it("raises no alarm over memory no branch could read", () => {
     const memory = libraryFigures({ ...library, memory_budget_bytes: 0 })[2];
     expect(memory).toEqual({

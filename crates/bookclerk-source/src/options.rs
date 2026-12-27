@@ -1,7 +1,5 @@
 //! Shared download / acquire options (source-agnostic packaging + naming).
 
-use std::path::PathBuf;
-
 use bookclerk_config::{
     resolve_replacement_characters, AudioQuality, ChapterJsonMode, Config, DestinationNaming,
     FileTimestampMode, LameConfig, NamingProfile, OpusSettings, OutputConfig, OutputCopy,
@@ -27,8 +25,6 @@ pub struct DownloadOptions {
     pub widevine: bool,
     /// Prefer xHE-AAC on the Widevine path when offered.
     pub xhe_aac: bool,
-    /// Optional local Widevine `.wvd` path (absolute or under files dir).
-    pub widevine_cdm: Option<PathBuf>,
     /// Remote L3 CDM provider URL (`None` = classic Libation AudibleCdm; empty/`off` = disable).
     pub widevine_cdm_provider: Option<String>,
     /// Path-template profile; per-field template overrides win when set.
@@ -146,7 +142,6 @@ impl From<&OutputConfig> for DownloadOptions {
             format: cfg.effective_format(),
             widevine: cfg.widevine,
             xhe_aac: cfg.xhe_aac,
-            widevine_cdm: cfg.widevine_cdm.clone(),
             widevine_cdm_provider: cfg.widevine_cdm_provider.clone(),
             naming_profile: cfg.naming_profile,
             folder_template: cfg.folder_template.clone(),

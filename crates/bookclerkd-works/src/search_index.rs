@@ -244,14 +244,31 @@ async fn apply_changes(
             Err(err) => lookups.push(Lookup::Failed(err.to_string())),
         }
     }
-    let refreshed = if touched.is_empty() {
-        Ok(0)
-    } else {
-        works
-            .refresh_works(library, &touched.into_iter().collect::<Vec<_>>())
-            .await
-    };
+    let refreshed = refresh_touched(works, library, touched.into_iter().collect()).await;
     (lookups, refreshed)
+}
+
+/// Refreshes the works `touched`, and drops the documents of the works
+/// joined into any of them, which the library no longer has.
+///
+/// # Returns
+///
+/// How many documents were written.
+///
+/// # Errors
+///
+/// Returns [`SearchError::Busy`] when another writer holds the index, or
+/// the library or index error.
+async fn refresh_touched(
+    works: &WorkSearchIndex,
+    library: &LibraryStore,
+    mut touched: Vec<String>,
+) -> bookclerk_search::Result<usize> {
+    if touched.is_empty() {
+        return Ok(0);
+    }
+    touched.extend(library.works_joined_into(&touched).await?);
+    works.refresh_works(library, &touched).await
 }
 
 /// Most deliveries a search index consumer handles together: the claimed
@@ -700,6 +717,57 @@ mod tests {
         assert_eq!(lookups, [Lookup::Settled]);
         assert_eq!(written.expect("apply"), 0);
         assert!(!WorkSearchIndex::is_complete(&works_dir));
+    }
+
+    /// The document of a work joined into another leaves the index with the
+    /// join's own event.
+    #[tokio::test]
+    async fn a_joined_work_leaves_the_index() {
+        let files = tempfile::tempdir().expect("tempdir");
+        let (state, library) = crate::node_api::tests::test_state(&files).await;
+        let node = "node-a";
+        upsert_catalog_row(&library, node).await;
+        library
+            .upsert_account("audible", "acct", "us", None, true, "audible")
+            .await
+            .expect("account");
+        let mut works = Vec::new();
+        for (asin, title) in [("B0JOINED01", "Dune"), ("B0JOINED02", "Wüstenplanet")] {
+            let mut book = NewBook::minimal(asin, "acct", "us", title);
+            book.authors = Some("Frank Herbert".into());
+            let holding = library.upsert_book(&book).await.expect("book").holding_id;
+            let edition = library
+                .edition_of_holding(&holding)
+                .await
+                .expect("read")
+                .expect("edition");
+            works.extend(library.work_of_edition(&edition).await.expect("work"));
+        }
+        deliver_all(&state, &library, node).await;
+        let dir = state.config.read().await.paths().search_index_dir.clone();
+        let hits = |query: &str| {
+            WorkSearchIndex::open(&dir)
+                .expect("index")
+                .match_ids(query, 0, 10)
+                .expect("search")
+                .ids
+        };
+        assert_eq!(hits("Wüstenplanet"), [works[1].clone()]);
+
+        for work in &works {
+            library
+                .add_work_identifier(
+                    work,
+                    bookclerk_resolve::IdentifierScheme::OpenLibraryWork,
+                    "OL893415W",
+                )
+                .await
+                .expect("identifier");
+        }
+        assert_eq!(deliver_all(&state, &library, node).await, 1);
+        // Both titles find the one work: its document names each edition.
+        assert_eq!(hits("Wüstenplanet"), [works[0].clone()]);
+        assert_eq!(hits("Herbert"), [works[0].clone()]);
     }
 
     #[tokio::test]
