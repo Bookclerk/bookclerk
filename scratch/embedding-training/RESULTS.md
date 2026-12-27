@@ -913,3 +913,23 @@ seeds (`embed_pt.py`, then `head3.py <seed> <npz>`; the checkpoint unrounded).
 The checkpoint is a little worse on known books in all three seeds and level on
 authors new to the reader, where both are far below plain popularity. Neither
 model carries taste by itself.
+
+### What contributed taste profiles could add: lists or vectors
+
+`reader-test/profiles.py <seed> bekko.npz 10000`: 10,000 simulated patrons, each
+sending either a noised list of liked books (a fifth dropped, about ten random ones
+added) or only vectors made from that same list. Stock Bekko, 1,000 other readers,
+hits in the first 20, mean of three seeds. Measuring only, on the same public data.
+
+| | known books | authors new to the reader |
+| --- | --- | --- |
+| nothing contributed: 5 nearest liked | 0.179 | 0.032 |
+| popularity | 0.104 | 0.108 |
+| vectors, one a patron: patrons most alike | 0.162 | 0.036 |
+| vectors, one a patron: learned layer | 0.140 | 0.056 |
+| vectors, up to three a patron: learned layer | 0.093 | 0.071 |
+| how many liked each book, with 5 nearest liked | 0.222 | 0.116 |
+| lists: books liked together by 20 or more | 0.181 | 0.155 |
+
+These are simple uses of vectors; a better one may exist. None of the three gave a
+clear gain for books nobody has rated yet.
