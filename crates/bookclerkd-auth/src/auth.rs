@@ -14,8 +14,8 @@ use bookclerk_config::{register_secret, session_cookie_flags};
 use bookclerk_control_plane::AdminControl;
 use bookclerk_integrations::{session_for_identity, session_for_identity_until};
 use bookclerk_library::{
-    check_new_password, check_password, classify_session_client, hash_new_password, hash_token,
-    user_prefs_key, LibraryError, SessionClientInfo, UserRole, UserStatus, OPERATOR_PREFS_KEY,
+    check_password, classify_session_client, hash_new_password, hash_token, user_prefs_key,
+    LibraryError, SessionClientInfo, UserRole, UserStatus, OPERATOR_PREFS_KEY,
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
@@ -2795,13 +2795,13 @@ pub async fn bootstrap(
 ///
 /// # Errors
 ///
-/// 400 when the password breaks [`check_new_password`], and 500 when it
+/// 400 when the password breaks [`bookclerk_library::check_new_password`], and 500 when it
 /// cannot be hashed.
 async fn optional_password_hash(password: Option<&str>) -> Result<Option<String>, StatusCode> {
     let Some(password) = password.filter(|password| !password.is_empty()) else {
         return Ok(None);
     };
-    check_new_password(password).map_err(|_| StatusCode::BAD_REQUEST)?;
+    bookclerk_library::check_new_password(password).map_err(|_| StatusCode::BAD_REQUEST)?;
     hash_new_password(password)
         .await
         .map(Some)
@@ -3163,7 +3163,7 @@ pub async fn set_password(
     let auth = state.auth_snapshot().await;
     let library = state.library_snapshot().await;
     let password = body.password.as_str();
-    check_new_password(password).map_err(|_| StatusCode::BAD_REQUEST)?;
+    bookclerk_library::check_new_password(password).map_err(|_| StatusCode::BAD_REQUEST)?;
     // An operator naming `user_id` goes ahead when the portal lookup did
     // not answer (`authorize_provisioner` refuses a portal caller then);
     // self-service needs the lookup.

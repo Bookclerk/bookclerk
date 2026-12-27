@@ -1705,8 +1705,7 @@ pub fn plan_set_user_status(user_id: i64, status: &str, now: &str) -> AtomicPlan
     }
 }
 
-/// Plans a password-hash write that bumps `security_version` and clears elevated
-/// sessions, OpenID refresh grants and pending codes.
+/// Plans a password-hash write that bumps `security_version` and clears elevated sessions.
 fn plan_set_user_password_hash(user_id: i64, password_hash: Option<&str>, now: &str) -> AtomicPlan {
     AtomicPlan {
         locks: Vec::new(),
@@ -1733,6 +1732,15 @@ fn plan_set_user_password_hash(user_id: i64, password_hash: Option<&str>, now: &
                 vec![j_i64(user_id)],
             ),
             sql(
+                "SELECT id, role, status, display_name, login_name, email, password_hash, \
+                        security_version, created_at, updated_at, last_seen_at, avatar_source \
+                 FROM users WHERE id = ?",
+                vec![j_i64(user_id)],
+            ),
+            // A new password also ends the account's OpenID refresh grants and
+            // pending codes. The payload above is the account's row, which
+            // neither statement changes.
+            sql(
                 "UPDATE oidc_refresh_tokens SET revoked_at = ? \
                  WHERE user_id = ? AND revoked_at IS NULL",
                 vec![j_str(now), j_i64(user_id)],
@@ -1741,15 +1749,9 @@ fn plan_set_user_password_hash(user_id: i64, password_hash: Option<&str>, now: &
                 "DELETE FROM oidc_auth_codes WHERE user_id = ?",
                 vec![j_i64(user_id)],
             ),
-            sql(
-                "SELECT id, role, status, display_name, login_name, email, password_hash, \
-                        security_version, created_at, updated_at, last_seen_at, avatar_source \
-                 FROM users WHERE id = ?",
-                vec![j_i64(user_id)],
-            ),
         ],
         outcome_index: 0,
-        payload_index: Some(5),
+        payload_index: Some(3),
         consume_once: None,
         receipt_select_index: None,
         prior_receipt_index: None,
