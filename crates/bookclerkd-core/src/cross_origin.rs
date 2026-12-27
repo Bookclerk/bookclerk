@@ -38,7 +38,7 @@ pub const CLOSED_HEADERS: &[(&str, &str)] = &[
     ("cross-origin-embedder-policy", "require-corp"),
     ("x-frame-options", "DENY"),
     ("x-content-type-options", "nosniff"),
-    ("origin-agent-library", "?1"),
+    ("origin-agent-cluster", "?1"),
     ("x-permitted-cross-domain-policies", "none"),
     ("x-xss-protection", "0"),
 ];
