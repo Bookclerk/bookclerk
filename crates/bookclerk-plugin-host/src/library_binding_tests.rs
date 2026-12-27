@@ -3,9 +3,11 @@
 
 use std::sync::Mutex;
 
+use bookclerk_fingerprint::{Print, ALGORITHM};
 use bookclerk_library::models::UserRole;
-use bookclerk_library::NewBook;
+use bookclerk_library::{FileOwner, FileRole, NewBook, NewFilePrint, UnprintedFile};
 use bookclerk_plugin_abi::{BookRef, BookSummary, PluginErrorCode, ShelfInfo, StoreBook};
+use sha2::Digest as _;
 
 use super::*;
 
@@ -183,6 +185,7 @@ async fn a_binding_needs_a_scope_of_its_own() {
         ("library.books:read", true, false),
         ("library.downloads:write", true, false),
         ("library.holdings:read", true, false),
+        ("library.fingerprints:read", true, false),
         ("discover.search:read", false, true),
         ("discover.shelves:read", false, true),
     ] {
@@ -220,6 +223,17 @@ async fn only_allows(approved: &str) -> Vec<&'static str> {
         "holdings",
         host.holdings(HoldingQuery::default()).await.err(),
     );
+    note(
+        "fingerprints",
+        host.fingerprints(FingerprintQuery::default()).await.err(),
+    );
+    // The library stores none, so an approved read finds nothing.
+    let read = host.fingerprint(FingerprintRead {
+        digest: "0".repeat(64),
+        offset: 0,
+    });
+    let missing = |err: &PluginError| err.code != PluginErrorCode::NotFound;
+    note("fingerprint", read.await.err().filter(missing));
     note("stores", Discover::search(&host, stores()).await.err());
     note("shelves", host.shelves(patron.to_string()).await.err());
     let shelf = ShelfQuery {
@@ -238,6 +252,10 @@ async fn each_call_needs_its_own_scope() {
         ("library.downloads:read", vec!["downloads"]),
         ("library.downloads:write", vec!["request"]),
         ("library.holdings:read", vec!["holdings"]),
+        (
+            "library.fingerprints:read",
+            vec!["fingerprints", "fingerprint"],
+        ),
         ("discover.search:read", vec!["stores"]),
         ("discover.shelves:read", vec!["shelves", "shelf"]),
     ] {
@@ -260,6 +278,122 @@ async fn one_patrons_holdings_need_the_scope_that_says_who() {
     let (patron, host) = bindings(&["library.holdings:read", HOLDING_IDENTITY_SCOPE]).await;
     let theirs = host.holdings(of_patron(patron)).await.expect("theirs");
     assert!(theirs.holdings.is_empty());
+}
+
+/// Stores `print` for a new file `key` of the held book, under `algorithm`,
+/// with `segments` in place of its own when given.
+async fn store_print(
+    host: &HostLibrary,
+    key: &str,
+    print: &Print,
+    algorithm: &str,
+    segments: Option<Vec<Vec<u8>>>,
+) -> String {
+    let edition = host.get(BookLookup {
+        book: held(),
+        for_patron: None,
+    });
+    let edition = edition.await.expect("the book").editions[0]
+        .edition_id
+        .clone();
+    let owner = FileOwner::Edition(edition);
+    host.store
+        .record_edition_file("local", key, &owner, FileRole::Audio)
+        .await
+        .expect("record");
+    let written_at = host
+        .store
+        .unprobed_audio_files(&["local".into()], "9999-01-01T00:00:00Z", None, 10)
+        .await
+        .expect("files")
+        .into_iter()
+        .find(|file| file.storage_key == key)
+        .expect("the file")
+        .written_at;
+    let file = UnprintedFile {
+        destination: "local".into(),
+        storage_key: key.into(),
+        owner,
+        written_at,
+    };
+    let digest = hex::encode(print.digest());
+    let segments = segments.unwrap_or_else(|| print.segments());
+    let stored = host
+        .store
+        .store_file_fingerprint(
+            &file,
+            &NewFilePrint {
+                algorithm,
+                hashes: u64::try_from(print.hashes().len()).unwrap(),
+                duration_ms: 1_000,
+                digest: &digest,
+                segments: &segments,
+            },
+        )
+        .await
+        .expect("store");
+    assert!(stored);
+    digest
+}
+
+/// A print of `count` unlike hashes.
+fn print_of(count: u32, seed: u32) -> Print {
+    Print::from_hashes(
+        (0..count)
+            .map(|n| (n + seed).wrapping_mul(2_654_435_761))
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn a_fingerprint_is_read_in_stretches_that_hash_to_its_digest() {
+    let (_, host) = bindings(&["library.fingerprints:read", "library.books:read"]).await;
+    let print = print_of(40_000, 1);
+    let digest = store_print(&host, "A/A.m4b", &print, ALGORITHM, None).await;
+    let page = host.fingerprints(FingerprintQuery::default()).await;
+    let page = page.expect("page");
+    assert_eq!(page.copies.len(), 1);
+    let file = &page.copies[0].files[0];
+    assert_eq!(
+        (file.digest.as_str(), file.hashes),
+        (digest.as_str(), 40_000)
+    );
+
+    let mut bytes = Vec::new();
+    loop {
+        let read = host.fingerprint(FingerprintRead {
+            digest: digest.clone(),
+            offset: u32::try_from(bytes.len()).unwrap(),
+        });
+        let read = read.await.expect("read");
+        assert_eq!(read.size, 160_001);
+        if read.bytes.is_empty() {
+            break;
+        }
+        bytes.extend(read.bytes);
+    }
+    assert_eq!(bytes.len(), 160_001);
+    assert_eq!(hex::encode(sha2::Sha256::digest(&bytes)), digest);
+}
+
+#[tokio::test]
+async fn a_fingerprint_that_cannot_be_read_is_an_error() {
+    let (_, host) = bindings(&["library.fingerprints:read", "library.books:read"]).await;
+    let read = |digest: String| {
+        let host = &host;
+        async move {
+            let read = host.fingerprint(FingerprintRead { digest, offset: 0 });
+            read.await.unwrap_err().code
+        }
+    };
+    assert_eq!(read("A".repeat(64)).await, PluginErrorCode::InvalidParams);
+    let other = print_of(10, 1);
+    let other = store_print(&host, "A/other.m4b", &other, "chromaprint-9", None).await;
+    assert_eq!(read(other).await, PluginErrorCode::NotFound);
+    let damaged = print_of(10, 2);
+    let segments = Some(vec![vec![1, 2, 3]]);
+    let damaged = store_print(&host, "A/damaged.m4b", &damaged, ALGORITHM, segments).await;
+    assert_eq!(read(damaged).await, PluginErrorCode::Internal);
 }
 
 #[tokio::test]

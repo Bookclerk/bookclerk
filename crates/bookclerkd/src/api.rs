@@ -3830,7 +3830,8 @@ pub fn instance_settings_group(
 
     let stored = view.config.as_ref();
     let mut options = Vec::new();
-    for spec in &view.schema {
+    // Nobody sets a secret the library makes, so Settings has no field for it.
+    for spec in view.schema.iter().filter(|spec| !spec.generated) {
         let value = stored
             .and_then(|config| config.settings.get(&spec.key))
             .map(SettingValue::to_json)

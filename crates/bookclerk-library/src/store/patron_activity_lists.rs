@@ -66,8 +66,24 @@ impl Position {
             .ok_or_else(|| PluginError::invalid_cursor("unknown cursor"))
     }
 
+    /// The position after `seen` entries about `keys`; `seen` is at least 1,
+    /// or its cursor is refused.
+    pub(super) fn at(keys: Vec<String>, seen: u64) -> Self {
+        Self { keys, seen }
+    }
+
+    /// The first of its keys; `None` at the start.
+    pub(super) fn first_key(&self) -> Option<&str> {
+        self.keys.first().map(String::as_str)
+    }
+
+    /// How many entries about its keys came before.
+    pub(super) fn seen(&self) -> u64 {
+        self.seen
+    }
+
     /// The cursor for the page after this position.
-    fn encode(&self) -> String {
+    pub(super) fn encode(&self) -> String {
         URL_SAFE_NO_PAD.encode(serde_json::json!([self.seen, self.keys]).to_string())
     }
 }
