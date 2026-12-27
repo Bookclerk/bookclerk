@@ -1,6 +1,6 @@
 # ADR: Hosted dashboard
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-27). Not implemented.
 - **Date:** 2026-12-26
 - **Related:** [Ingress plugins](ingress-plugins.md),
   [Direct connections](direct-connections.md),
