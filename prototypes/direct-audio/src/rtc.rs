@@ -98,12 +98,25 @@ fn parse_mapped(msg: &[u8]) -> Option<SocketAddr> {
 pub async fn accept(app: Arc<App>, body: &[u8]) -> Result<Vec<u8>> {
     let offer: SdpOffer = serde_json::from_slice(body)?;
     let mut rtc = RtcConfig::new().build(Instant::now());
-    let socket = UdpSocket::bind((local_ip()?, 0)).await?;
+    let mut holder = app.holder.lock().await;
+    if app.port.is_some() {
+        // The forwarded port serves one connection, so the newest one gets it.
+        if let Some(old) = holder.take() {
+            old.abort();
+            let _ = old.await;
+        }
+    }
+    let socket = UdpSocket::bind((local_ip()?, app.port.unwrap_or(0))).await?;
     let local = socket.local_addr()?;
     rtc.add_local_candidate(Candidate::host(local, "udp")?);
     if let Some(server) = &app.stun {
         match outside_address(&socket, server).await {
-            Ok(outside) if outside != local => {
+            Ok(mut outside) if outside != local => {
+                if let Some(port) = app.port {
+                    // The router's rule fixes the outside port; only the
+                    // address has to be learned.
+                    outside.set_port(port);
+                }
                 rtc.add_local_candidate(Candidate::server_reflexive(outside, local, "udp")?);
             }
             Ok(_) => {}
@@ -112,13 +125,18 @@ pub async fn accept(app: Arc<App>, body: &[u8]) -> Result<Vec<u8>> {
     }
     let answer = rtc.sdp_api().accept_offer(offer)?;
     let answer = serde_json::to_vec(&answer)?;
-    tokio::spawn(async move {
+    let served = app.clone();
+    let task = tokio::spawn(async move {
+        let app = served;
         let end = run(&app, rtc, socket, local).await;
         app.log(
             "host",
             json!({ "connection_ended": end.err().map(|e| e.to_string()) }),
         );
     });
+    if app.port.is_some() {
+        *holder = Some(task);
+    }
     Ok(answer)
 }
 

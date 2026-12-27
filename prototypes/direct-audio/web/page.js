@@ -27,7 +27,9 @@ function log(event) {
 /** Opens the WebRTC connection, once for any number of callers. */
 function connect() {
   if (pc?.connectionState === "connected") return Promise.resolve();
-  connecting ??= open().finally(() => (connecting = undefined));
+  connecting ??= until(25000, (done, fail) => open().then(done, fail)).finally(
+    () => (connecting = undefined),
+  );
   return connecting;
 }
 
@@ -143,12 +145,15 @@ function until(ms, start) {
 /** Fetches bytes over one data channel, connecting again once if needed. */
 async function range(id, start, end) {
   for (let attempt = 0; ; attempt++) {
+    let used;
     try {
       await connect();
+      used = pc;
       return await ask(id, start, end);
     } catch (e) {
       log({ range_failed: String(e), start, attempt });
-      pc?.close();
+      // Another request may have opened a new connection already: keep that one.
+      if (used && used === pc) used.close();
       if (attempt === 1) throw e;
     }
   }
@@ -159,17 +164,26 @@ function ask(id, start, end) {
   channel.binaryType = "arraybuffer";
   const out = new Uint8Array(end - start + 1);
   let at = 0;
+  let quiet;
   return until(30000, (done, fail) => {
+    // A dead path can look connected, so give up after 6 s without data.
+    const alive = () => {
+      clearTimeout(quiet);
+      quiet = setTimeout(() => fail(new Error("no data for 6 s")), 6000);
+    };
+    alive();
     channel.onopen = () => channel.send(JSON.stringify({ book: id, start, end }));
     channel.onclose = channel.onerror = () => fail(new Error("channel closed"));
     channel.onmessage = ({ data }) => {
       if (typeof data === "string" || at + data.byteLength > out.length)
         return fail(new Error("bad answer"));
+      alive();
       out.set(new Uint8Array(data), at);
       at += data.byteLength;
       if (at === out.length) done(out.buffer);
     };
   }).finally(() => {
+    clearTimeout(quiet);
     channel.onclose = channel.onerror = null;
     channel.close();
   });

@@ -59,6 +59,10 @@ pub struct App {
     log: Mutex<std::fs::File>,
     /// `STUN` server the host asks for its outside address, if any.
     pub stun: Option<String>,
+    /// A UDP port the home router forwards here. One connection at a time.
+    pub port: Option<u16>,
+    /// The connection that holds `port`.
+    pub holder: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// ICE servers handed to the page.
     ice: Value,
 }
@@ -213,6 +217,8 @@ async fn main() -> Result<()> {
                 .open(&results)?,
         ),
         stun,
+        port: var("UDP_PORT").map(|p| p.parse()).transpose()?,
+        holder: tokio::sync::Mutex::new(None),
         ice: json!(ice),
     });
 
