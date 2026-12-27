@@ -893,7 +893,7 @@ async fn a_promoted_patrons_branch_needs_a_fresh_confirmation() {
     );
     assert!(!load_node(&store, &first).await.unwrap().owner_confirmed);
 
-    // A confirmation that did not happen leaves its code usable.
+    // A node that cannot be confirmed is refused before a code is spent.
     let body = json!({ "node_id": first, "step_up": totp(&secret) });
     let set_kind =
         |kind: &str| format!("UPDATE nodes SET kind = '{kind}' WHERE node_id = '{first}'");

@@ -610,8 +610,6 @@ pub async fn post_branch_confirm(
 ) -> Result<Json<BranchConfirmed>, Response> {
     let library = state.library_snapshot().await;
     let node_id = body.node_id.trim();
-    // The time step of the authenticator code this used up.
-    let mut used_code = None;
     let by = match caller {
         UserCaller::Operator => None,
         UserCaller::User { user_id } => {
@@ -622,28 +620,26 @@ pub async fn post_branch_confirm(
             may_invite_branches(&library, user_id).await?;
             let user = branch::consenting_user(&state, caller).await?;
             // A Member is asked for no second factor, so one promoted
-            // between here and the write must not pass without it.
-            if !user.role.is_privileged() {
+            // between here and the write must not pass without it. A node of
+            // another kind is refused here too, before it costs a code.
+            let node = bookclerk_control_plane::load_node(&library, node_id)
+                .await
+                .map_err(events_error)?;
+            if !user.role.is_privileged() || node.kind != bookclerk_control_plane::NodeKind::Branch
+            {
                 return Err(events_error(LibraryError::Invalid(format!(
                     "node {node_id} is not a branch of an active Owner or Administrator"
                 ))));
             }
-            used_code =
-                branch::confirm_trusted_branch(&state, &headers, &user, body.step_up).await?;
+            // A code stays used up even if the write below fails; the next
+            // one works.
+            branch::confirm_trusted_branch(&state, &headers, &user, body.step_up).await?;
             Some(user_id)
         }
     };
-    let node = match confirm_branch(&library, node_id, by).await {
-        Ok(node) => node,
-        Err(err) => {
-            // Confirming twice changes nothing: the same code may try again.
-            if let Some((user_id, time_step)) = by.zip(used_code) {
-                let auth = state.auth_snapshot().await;
-                auth.release_code_step(user_id, time_step).await;
-            }
-            return Err(events_error(err));
-        }
-    };
+    let node = confirm_branch(&library, node_id, by)
+        .await
+        .map_err(events_error)?;
     let _ = library
         .insert_security_audit_event(
             &by.map_or_else(|| "operator".to_string(), |id| format!("user:{id}")),
