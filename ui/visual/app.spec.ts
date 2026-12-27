@@ -454,6 +454,20 @@ const PAGES: AppPage[] = [
   { name: "stats-hidden", viewer: "owner", path: "/stats", scenario: "stats-hidden" },
   { name: "account-menu", viewer: "owner", path: "/wishlist", prepare: openAccountMenu },
   { name: "account-menu-operator", viewer: "operator", path: "/library", prepare: openAccountMenu },
+  { name: "library-no-storage", viewer: "owner", path: "/library", scenario: "no-storage" },
+  {
+    name: "book-page-no-storage",
+    viewer: "owner",
+    path: "/books/w-hound?from=library",
+    scenario: "no-storage",
+  },
+  { name: "activity-no-storage", viewer: "owner", path: "/activity", scenario: "no-storage" },
+  {
+    name: "settings-account-no-storage",
+    viewer: "owner",
+    path: "/settings/account",
+    scenario: "no-storage",
+  },
   { name: "library-other-libraries", viewer: "owner", path: "/library", scenario: "window" },
   {
     name: "discover-search",

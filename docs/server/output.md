@@ -24,6 +24,10 @@ files.
   `bookclerk plugins config …` or in **Settings → Plugins**; see
   [Managing plugins](plugins.md#enabling-and-settings-database).
 
+A library with no destination at all still lists books, looks after the
+wishlist and suggests new ones. Its web app shows no **Acquire** and no
+**Play**, and **Activity** says that the library has no storage.
+
 | Destination | Package | Credentials | On by default |
 | --- | --- | --- | --- |
 | Local filesystem | `local` (platform) | none | Yes, on every host at enrollment |

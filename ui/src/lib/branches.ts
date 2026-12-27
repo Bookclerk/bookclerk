@@ -61,13 +61,15 @@ export function mergeBranches(
  * What to call a branch.
  *
  * @param branch - The branch.
- * @returns The name it was given, whose it is, or its id.
+ * @returns The name it was given, whose it is, `This server` for the one that
+ *   answers, or its id.
  */
 export function branchName(branch: Branch): string {
   const label = branch.node?.runtime.label.trim();
   if (label) return label;
   const owner = branch.node?.owner?.display_name?.trim() || branch.books?.owner_name?.trim();
-  return owner ? `${owner}'s branch` : branch.id;
+  if (owner) return `${owner}'s branch`;
+  return branch.node?.this_node ? "This server" : branch.id;
 }
 
 /** The systems a branch can run on, by a part of the name it was built for. */

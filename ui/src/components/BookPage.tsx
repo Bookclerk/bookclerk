@@ -39,6 +39,7 @@ import { storeLabel } from "@/lib/catalogTitle";
 import { bestOffer } from "@/lib/playerExtras";
 import { playableEdition } from "@/lib/playTarget";
 import { prepareDescriptionHtml } from "@/lib/safeHtml";
+import { useServerCan } from "@/lib/serverCan";
 import { storeBadgeSources } from "@/lib/storeBadges";
 import type { TitleDetail } from "@/lib/titleDetail";
 import { pageHeaderClass, pageWidthClass, proseClass } from "@/lib/utils";
@@ -146,6 +147,7 @@ function BookBody({
   back: ReactNode;
 } & Pick<BookPageProps, "role" | "library" | "onSearch">) {
   const openBook = useOpenBook();
+  const serverCan = useServerCan();
   const { work, names } = data;
   const link = useNameLinks(names, data.namesBusy, onSearch);
   const state = useOwnState(work?.id ?? "", work?.state ?? null, data.setOwnState);
@@ -179,9 +181,10 @@ function BookBody({
         work={work}
         {...link}
         rating={combineRatings(raters)}
+        ratingsRead={sources !== null && (patrons.read !== null || !data.workId)}
         own={own}
         manifest={manifest}
-        playable={Boolean(library.canListen && work && playableEdition(work))}
+        playable={Boolean(library.canListen && serverCan.play && work && playableEdition(work))}
         sampleOffer={
           data.recordingHeld || detail.library_edition_id
             ? undefined
@@ -192,10 +195,12 @@ function BookBody({
                 wish: detail.wishlist_uuid ? null : data.sendWish,
               }
         }
-        onAcquire={library.canAcquire && work ? () => void data.acquire() : undefined}
+        onAcquire={
+          library.canAcquire && serverCan.acquire && work ? () => void data.acquire() : undefined
+        }
         onAddFree={
           // Acquire downloads a recording the library already lists.
-          data.freeEdition && !(data.recordingHeld && library.canAcquire)
+          serverCan.acquire && data.freeEdition && !(data.recordingHeld && library.canAcquire)
             ? () => void data.addFree()
             : undefined
         }

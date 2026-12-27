@@ -167,7 +167,11 @@ function BranchStatus({ node, running }: { node: ConfigNodeView; running: Runnin
           </div>
           <p className="text-ink/70">{facts}</p>
         </div>
-        <LiveState node={node} />
+        <LiveState
+          live={node.live}
+          heard={node.status?.heartbeat_at}
+          resting={!node.runtime.schedulable}
+        />
       </div>
       {node.status ? (
         <BranchMeters status={node.status} live={node.live} />
@@ -279,7 +283,7 @@ export function StatusPage({
           >
             <p className="max-w-[70ch] text-ink/70">
               How the library does, from what each branch reports every few seconds.
-              {owned ? " Below are the branches you look after." : ""}
+              {owned && status.nodes.length > 0 ? " Below are the branches you look after." : ""}
             </p>
           </PageHeading>
           {error ? (
@@ -302,7 +306,9 @@ export function StatusPage({
               </ul>
               {status.nodes.length === 0 ? (
                 <p className="text-ink/70">
-                  {owned ? "You do not look after any branch yet." : "No branch has reported yet."}
+                  {owned
+                    ? "Only the branches you look after are shown here, and none is in your care. The operator sees them all."
+                    : "No branch has reported yet."}
                 </p>
               ) : (
                 <ul

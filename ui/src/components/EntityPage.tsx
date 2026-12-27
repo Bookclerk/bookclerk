@@ -57,6 +57,7 @@ import { rowOffersPlay } from "@/lib/playTarget";
 import { personSections } from "@/lib/personSections";
 import { languageName, recordingLabel, workForms } from "@/lib/recording";
 import type { EntityRoute } from "@/lib/routes";
+import { useServerCan } from "@/lib/serverCan";
 import { useSimilarEntities } from "@/lib/similarEntities";
 import { personSearch, writeStoreSearchAddress } from "@/lib/storeSearchAddress";
 import { titleDetailFromCatalog, type TitleDetail } from "@/lib/titleDetail";
@@ -319,6 +320,7 @@ export function EntityPage({
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [state, setState] = useState<LoadState>("loading");
   const openBook = useOpenBook();
+  const serverCan = useServerCan();
   const [busy, setBusy] = useState(false);
   // The patron's wishes, on a person's page: they mark the stores' books the
   // patron wished for, on this visit or before.
@@ -528,7 +530,7 @@ export function EntityPage({
         listening={work.listening}
         onOpen={() => openBook({ work: work.id }, { title: titleFromWork(work) })}
       >
-        {library.canListen && rowOffersPlay(work) ? (
+        {library.canListen && serverCan.play && rowOffersPlay(work) ? (
           <PlayIconButton title={work.title} onPlay={() => void play(work)} />
         ) : null}
       </EntityBookCard>
