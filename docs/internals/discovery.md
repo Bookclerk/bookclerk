@@ -2896,9 +2896,10 @@ stored.
   `1-3`, or a title that says so) is none; one the library holds counts for
   the books at the places it names, also where no store sells the book on its
   own, but not for a story between two of them (`1.5` in `1-2`). Sets are
-  counted only in a series sold no other way. A book whose every edition comes
-  out later counts once it is held. A patron's count leaves out what their
-  scope hides.
+  counted only in a series sold no other way: once for all copies that name
+  the same places, or the same title without places, and not at all when the
+  held sets contain them. A book whose every edition comes out later counts
+  once it is held. A patron's count leaves out what their scope hides.
 - **Rows.** A series page counts its held books against the books it has,
   names its authors, and sums what the books it lacks cost, by the same
   count: a book inside a held box set is not missing. The currency is the

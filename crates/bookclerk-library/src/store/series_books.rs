@@ -75,6 +75,27 @@ impl Book {
     }
 }
 
+/// One box set of a series while its listings are gathered.
+struct BoxSet {
+    /// The places it names; empty when the series numbers it as one book or
+    /// not at all.
+    places: Vec<f64>,
+    /// Its title.
+    title: BookTitle,
+    /// Whether the library holds it.
+    held: bool,
+    /// The works that are copies of it.
+    works: Vec<String>,
+}
+
+impl BoxSet {
+    /// Whether `other` is a copy of it: it names the same places, or the
+    /// same title when neither names any.
+    fn is(&self, other: &Self) -> bool {
+        self.places == other.places && (!self.places.is_empty() || self.title == other.title)
+    }
+}
+
 /// The books of one track of a series.
 #[derive(Default)]
 struct Gathered {
@@ -82,8 +103,35 @@ struct Gathered {
     books: Vec<Book>,
     /// How many more the library holds in box sets only.
     in_sets_only: usize,
-    /// Its box sets, each with whether the library holds it.
-    sets: Vec<(String, bool)>,
+    /// Its box sets.
+    sets: Vec<BoxSet>,
+}
+
+impl Gathered {
+    /// Adds a box set, to the copies of it that are there already.
+    fn add_set(&mut self, set: BoxSet) {
+        match self.sets.iter_mut().find(|known| known.is(&set)) {
+            Some(known) => {
+                known.held |= set.held;
+                known.works.extend(set.works);
+            }
+            None => self.sets.push(set),
+        }
+    }
+
+    /// The box sets there are to have in a series that is sold no other
+    /// way: those held, and those that contain a place no held one does.
+    fn sets_to_have(&self) -> impl Iterator<Item = &BoxSet> {
+        let held: Vec<f64> = self
+            .sets
+            .iter()
+            .filter(|set| set.held)
+            .flat_map(|set| set.places.iter().copied())
+            .collect();
+        self.sets.iter().filter(move |set| {
+            set.held || set.places.is_empty() || set.places.iter().any(|at| !held.contains(at))
+        })
+    }
 }
 
 impl SeriesBooks {
@@ -94,7 +142,8 @@ impl SeriesBooks {
     /// - A box set is no book of its own. One the library holds counts for
     ///   the books at the places it names, also for those no store sells on
     ///   their own; it is counted itself only in a series that is sold no
-    ///   other way.
+    ///   other way, once for all stores' copies, and not when the sets the
+    ///   library holds contain all of it.
     /// - A held copy whose title fits several books at its place is one of
     ///   them: it counts for one only when the library holds none of them
     ///   otherwise.
@@ -116,8 +165,8 @@ impl SeriesBooks {
         let gathered = self.gather(track, visible, today);
         if gathered.books.is_empty() {
             return SeriesCount {
-                held: gathered.sets.iter().filter(|(_, held)| *held).count(),
-                books: gathered.sets.len(),
+                held: gathered.sets_to_have().filter(|set| set.held).count(),
+                books: gathered.sets_to_have().count(),
             };
         }
         let held = gathered.books.iter().filter(|book| book.held).count();
@@ -145,10 +194,10 @@ impl SeriesBooks {
     ) -> Vec<Vec<String>> {
         let gathered = self.gather(track, visible, today);
         if gathered.books.is_empty() {
-            let sets = gathered.sets.into_iter();
-            return sets
-                .filter(|(_, held)| !held)
-                .map(|(work, _)| vec![work])
+            return gathered
+                .sets_to_have()
+                .filter(|set| !set.held)
+                .map(|set| set.works.clone())
                 .collect();
         }
         let books = gathered.books.into_iter();
@@ -168,7 +217,6 @@ impl SeriesBooks {
         let language = track.track.language.as_deref();
         let mut copies: Vec<Book> = Vec::new();
         let mut out = Gathered::default();
-        let mut held_sets = Vec::new();
         for entry in &self.entries {
             let Some(work) = track.works.get(&entry.work_id) else {
                 continue;
@@ -192,12 +240,21 @@ impl SeriesBooks {
                 .and_then(Place::read);
             let place = match place {
                 Some(Place::Several(..)) => {
-                    out.sets.push((entry.work_id.clone(), work.held));
-                    held_sets.extend(place.filter(|_| work.held));
+                    out.add_set(BoxSet {
+                        places: place.map(|place| place.named()).unwrap_or_default(),
+                        title,
+                        held: work.held,
+                        works: vec![entry.work_id.clone()],
+                    });
                     continue;
                 }
                 Some(Place::One(_)) | None if title.is_box_set() => {
-                    out.sets.push((entry.work_id.clone(), work.held));
+                    out.add_set(BoxSet {
+                        places: Vec::new(),
+                        title,
+                        held: work.held,
+                        works: vec![entry.work_id.clone()],
+                    });
                     continue;
                 }
                 Some(Place::One(at)) => Some(at),
@@ -246,15 +303,14 @@ impl SeriesBooks {
         }
         // The places of held sets that no book above stands at.
         let mut only_in_sets: Vec<f64> = Vec::new();
-        for set in held_sets {
-            let named = set.named();
-            for at in &named {
+        for set in out.sets.iter().filter(|set| set.held) {
+            for at in &set.places {
                 if !only_in_sets.contains(at) && books.iter().all(|book| book.place != Some(*at)) {
                     only_in_sets.push(*at);
                 }
             }
             for book in books.iter_mut() {
-                book.held |= book.place.is_some_and(|at| named.contains(&at));
+                book.held |= book.place.is_some_and(|at| set.places.contains(&at));
             }
         }
         for alike in unclear {

@@ -164,6 +164,28 @@ fn copies_box_sets_and_books_to_come_are_no_books_of_their_own() {
         ]),
         (1, 2)
     );
+    // Two stores' copies of a set are one, and a set inside a held one is
+    // nothing more to have; a longer one is.
+    let copy = |place, held| Row("The Empyrean: Books", Some(place), held, None);
+    assert_eq!(
+        counted(&[
+            Row("The Empyrean Box Set", Some("1-3"), true, None),
+            copy("1-3", false),
+            copy("1-2", false),
+        ]),
+        (1, 1)
+    );
+    assert_eq!(counted(&[copy("1-3", true), copy("1-5", false)]), (1, 2));
+    // Without places the title tells them apart.
+    let unplaced = |title, held| Row(title, None, held, None);
+    assert_eq!(
+        counted(&[
+            unplaced("The Empyrean Box Set", true),
+            unplaced("The Empyrean Box Set", false),
+            unplaced("The Second Box Set", false),
+        ]),
+        (1, 2)
+    );
     // A set that is not out yet is none of them.
     assert_eq!(
         counted(&[
@@ -235,6 +257,8 @@ fn the_books_lacking_are_those_not_counted_as_held() {
     assert_eq!(lacking(&books(false)).len(), 3);
     assert!(lacking(&[set(true)]).is_empty());
     assert_eq!(lacking(&[set(false)]), [["w0"]]);
+    assert_eq!(lacking(&[set(false), set(false)]), [["w0", "w1"]]);
+    assert!(lacking(&[set(true), set(false)]).is_empty());
 }
 
 /// A translation split in two shifts the numbers after it: each language's
