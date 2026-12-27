@@ -52,11 +52,12 @@ pub struct WorkRecording {
     /// Its listings in the pool (`store_listings.id`), held or not, in id
     /// order.
     pub listing_ids: Vec<String>,
-    /// The title of an edition with the subtitle its store gives apart
-    /// from it ([`bookclerk_resolve::title_with_subtitle`]), for telling
-    /// books apart: of the first edition, by id, that has a subtitle, else
-    /// of the first. `None` without one.
-    pub title: Option<String>,
+    /// The different titles its editions have and the stores list them
+    /// under, each with the subtitle given apart from it
+    /// ([`bookclerk_resolve::title_with_subtitle`]), for telling books
+    /// apart. A title that has a subtitle somewhere is
+    /// not there without one, as that says nothing more.
+    pub titles: Vec<String>,
     /// When its first edition came or comes out, as stored; `None` when any
     /// of them names no date, which reads as out.
     pub published_at: Option<String>,
@@ -99,6 +100,8 @@ struct ListedEdition {
     id: String,
     /// The edition it sells.
     edition_id: String,
+    /// The title the store gives, which may say more than the edition's.
+    title: String,
     /// The subtitle the store gives, which the edition may lack.
     subtitle: Option<String>,
     /// When the listing last changed, as stored.
@@ -157,8 +160,8 @@ impl LibraryStore {
         let edition_ids: Vec<String> = expression_of_edition.keys().cloned().collect();
         let mut listings_of: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut expression_of_listing: BTreeMap<String, String> = BTreeMap::new();
-        // By listing id, so the choice among several is always the same.
-        let mut subtitles: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+        // What the listings of each edition call it.
+        let mut listed: BTreeMap<String, BTreeSet<Named>> = BTreeMap::new();
         // The latest change of a listing of each expression.
         let mut listed_at: BTreeMap<String, String> = BTreeMap::new();
         for listing in find_chunked_columns::<store_listings::Entity, ListedEdition, _>(
@@ -171,6 +174,7 @@ impl LibraryStore {
                     .select_only()
                     .column(store_listings::Column::Id)
                     .column(store_listings::Column::EditionId)
+                    .column(store_listings::Column::Title)
                     .column(store_listings::Column::Subtitle)
                     .column(store_listings::Column::UpdatedAt)
                     .filter(store_listings::Column::EditionId.is_in(chunk.iter().cloned()))
@@ -179,12 +183,10 @@ impl LibraryStore {
         .await?
         {
             if let Some(expression) = expression_of_edition.get(&listing.edition_id) {
-                if let Some(subtitle) = listing.subtitle.filter(|text| !text.trim().is_empty()) {
-                    subtitles
-                        .entry(listing.edition_id)
-                        .or_default()
-                        .insert(listing.id.clone(), subtitle);
-                }
+                listed
+                    .entry(listing.edition_id)
+                    .or_default()
+                    .insert((listing.title, listing.subtitle));
                 listings_of
                     .entry(expression.clone())
                     .or_default()
@@ -221,18 +223,7 @@ impl LibraryStore {
                 listings: listed_at.remove(&x.id).unwrap_or_default(),
                 expressions: x.updated_at,
             };
-            let subtitle_of = |edition: &editions::Model| {
-                let own = edition.subtitle.clone();
-                own.filter(|text| !text.trim().is_empty())
-                    .or_else(|| subtitles.get(&edition.id)?.values().next().cloned())
-            };
-            let title = own
-                .iter()
-                .find_map(|edition| Some((edition, Some(subtitle_of(edition)?))))
-                .or_else(|| Some((own.first()?, None)))
-                .map(|(edition, subtitle)| {
-                    bookclerk_resolve::title_with_subtitle(&edition.title, subtitle.as_deref())
-                });
+            let titles = titles_of(&own, &listed);
             out.entry(x.work_id).or_default().push(WorkRecording {
                 track: RecordingTrack::of_expression(
                     &x.kind,
@@ -242,7 +233,7 @@ impl LibraryStore {
                 held: held.contains(&x.id),
                 expression_id: x.id,
                 listing_ids,
-                title,
+                titles,
                 published_at: dates.and_then(|dates| dates.into_iter().min()),
                 revised,
             });
@@ -553,13 +544,53 @@ pub struct TrackWork {
     /// The pool listings of its recordings in the track, in id order.
     pub listing_ids: Vec<String>,
     /// The different titles of its recordings in the track, each with its
-    /// subtitle ([`WorkRecording::title`]), in recording id order. A work
+    /// subtitle ([`WorkRecording::titles`]), in recording id order. A work
     /// joined from several copies can have a title that says more than its
     /// first.
     pub titles: Vec<String>,
     /// When its first recording in the track came or comes out, as stored;
     /// `None` when one names no date, which reads as out.
     pub published_at: Option<String>,
+}
+
+/// A title and the subtitle given apart from it.
+type Named = (String, Option<String>);
+
+/// The titles of one recording ([`WorkRecording::titles`]).
+///
+/// # Arguments
+///
+/// * `editions` - Its editions, in the order wanted.
+/// * `listed` - What the listings of an edition call it, by edition id.
+fn titles_of(
+    editions: &[editions::Model],
+    listed: &BTreeMap<String, BTreeSet<Named>>,
+) -> Vec<String> {
+    let named: Vec<(&str, Option<&str>)> = editions
+        .iter()
+        .flat_map(|edition| {
+            let stores = listed.get(&edition.id).into_iter().flatten();
+            [(edition.title.as_str(), edition.subtitle.as_deref())]
+                .into_iter()
+                .chain(stores.map(|(title, subtitle)| (title.as_str(), subtitle.as_deref())))
+        })
+        .map(|(title, subtitle)| (title, subtitle.filter(|text| !text.trim().is_empty())))
+        .collect();
+    let narrowed: BTreeSet<&str> = named
+        .iter()
+        .filter_map(|(title, subtitle)| subtitle.map(|_| *title))
+        .collect();
+    let mut titles: Vec<String> = Vec::new();
+    for (title, subtitle) in named {
+        if subtitle.is_none() && narrowed.contains(title) {
+            continue;
+        }
+        let title = bookclerk_resolve::title_with_subtitle(title, subtitle);
+        if !titles.contains(&title) {
+            titles.push(title);
+        }
+    }
+    titles
 }
 
 /// Splits works' recordings into tracks.
@@ -619,7 +650,7 @@ pub fn group_by_track(recordings: &BTreeMap<String, Vec<WorkRecording>>) -> Vec<
                     published_at: recording.published_at.clone(),
                     ..TrackWork::default()
                 });
-            if let Some(title) = &recording.title {
+            for title in &recording.titles {
                 if !entry.titles.contains(title) {
                     entry.titles.push(title.clone());
                 }

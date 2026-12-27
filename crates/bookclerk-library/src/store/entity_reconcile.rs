@@ -353,24 +353,22 @@ impl PlacedWork<'_> {
 /// Stores leave the language out of whole catalogs, and a translation is a
 /// recording of the same book, so a copy that names none may be any.
 ///
-/// A work joined before has the titles of all its copies, so `Star Wars`
+/// A work has the titles of all its recordings and their editions, so `Star Wars`
 /// may stand beside `Star Wars: Alliances` in it. No two titles compared may
 /// contradict each other, or `Star Wars: Treason` would join through the
 /// first.
 fn same_book(a: &PlacedWork<'_>, b: &PlacedWork<'_>, series: &str) -> bool {
-    let read = |work: &PlacedWork<'_>| -> Vec<Option<BookTitle>> {
-        work.recordings
-            .iter()
-            .map(|recording| Some(BookTitle::read(recording.title.as_deref()?, series)))
-            .collect()
+    let read = |work: &PlacedWork<'_>| -> Vec<Vec<BookTitle>> {
+        let of = |recording: &WorkRecording| {
+            let titles = recording.titles.iter();
+            titles.map(|title| BookTitle::read(title, series)).collect()
+        };
+        work.recordings.iter().map(of).collect()
     };
     let (titles_a, titles_b) = (read(a), read(b));
     let mut one = false;
-    for (x, title_x) in a.recordings.iter().zip(&titles_a) {
-        for (y, title_y) in b.recordings.iter().zip(&titles_b) {
-            let (Some(title_x), Some(title_y)) = (title_x, title_y) else {
-                continue;
-            };
+    for (x, titles_x) in a.recordings.iter().zip(&titles_a) {
+        for (y, titles_y) in b.recordings.iter().zip(&titles_b) {
             let alike = match (&x.track, &y.track) {
                 (Some(x), Some(y)) => {
                     let one_language = match (&x.language, &y.language) {
@@ -389,10 +387,14 @@ fn same_book(a: &PlacedWork<'_>, b: &PlacedWork<'_>, series: &str) -> bool {
             if !alike || !a.shares_place(b, language) {
                 continue;
             }
-            if title_x.contradicts(title_y) {
-                return false;
+            for title_x in titles_x {
+                for title_y in titles_y {
+                    if title_x.contradicts(title_y) {
+                        return false;
+                    }
+                    one |= title_x.same_book(title_y);
+                }
             }
-            one |= title_x.same_book(title_y);
         }
     }
     one
@@ -1279,7 +1281,7 @@ mod tests {
                 track: RecordingTrack::of_expression(kind, "unabridged", language),
                 held: true,
                 listing_ids: Vec::new(),
-                title: Some("Journey".into()),
+                titles: vec!["Journey".into()],
                 published_at: None,
                 revised: Revision::default(),
             }]

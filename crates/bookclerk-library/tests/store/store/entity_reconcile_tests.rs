@@ -8,7 +8,8 @@ use sea_orm::{
 
 use super::*;
 use crate::entities::{
-    contributors, domain_events, entity_merges, expressions, series, series_entries, works,
+    contributors, domain_events, entity_merges, expressions, series, series_entries,
+    store_listings, works,
 };
 use crate::store::work_join::JoinEvidence;
 use crate::test_support::{sqlite::memory, Profile};
@@ -515,6 +516,59 @@ async fn a_subtitle_stored_apart_tells_two_books_apart() {
             .collect();
         assert_eq!(left.len(), 2, "{name}");
         assert!(left.contains(&found[1]), "{name}: the other book stays");
+    }
+}
+
+/// *Journey* and *Journey (Dawn)*, two editions of one recording or two
+/// listings of one edition, are both compared, so *Journey (Dusk)* is not
+/// one with it by the first.
+#[tokio::test]
+async fn every_edition_and_listing_says_which_book_it_is() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        for (titles, listed) in [
+            (["Journey", "Journey (Dawn)"], None),
+            (["Journey (Dawn)", "Journey"], None),
+            (["Journey", "Journey"], Some("Journey (Dawn)")),
+        ] {
+            let store = memory(profile).await.into_store();
+            let copy = |product, title, authors| Sold {
+                product,
+                title,
+                authors,
+                narrators: &["Sam Hale"],
+                series: Some(("Saga", "1")),
+                ..Sold::default()
+            };
+            let ann: &[_] = &[("Ann Lee", "AL")];
+            let first = sold(&store, copy("A1", titles[0], ann)).await;
+            let second = sold(&store, copy("A2", titles[1], ann)).await;
+            assert_eq!(first, second, "{name}: one work");
+            if let Some(title) = listed {
+                store_listings::Entity::update_many()
+                    .col_expr(store_listings::Column::Title, title.into())
+                    .filter(store_listings::Column::ProductId.eq("A2"))
+                    .exec(store.db())
+                    .await
+                    .unwrap();
+            }
+            let read = store
+                .work_recordings(std::slice::from_ref(&first))
+                .await
+                .unwrap();
+            let [recording] = read[&first].as_slice() else {
+                panic!("{name}: one recording, not {read:?}");
+            };
+            assert_eq!(
+                BTreeSet::from_iter(recording.titles.iter().map(String::as_str)),
+                BTreeSet::from(["Journey", "Journey (Dawn)"]),
+                "{name}"
+            );
+            let with_jo: &[_] = &[("Ann Lee", "AL"), ("Jo Fox", "JF")];
+            let dusk = sold(&store, copy("A3", "Journey (Dusk)", with_jo)).await;
+            assert_ne!(first, dusk, "{name}");
+            assert_eq!(store.reconcile_entities().await.unwrap().works, 0, "{name}");
+        }
     }
 }
 
