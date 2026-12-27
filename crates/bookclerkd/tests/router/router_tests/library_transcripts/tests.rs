@@ -226,4 +226,26 @@ async fn an_administrator_queues_one_transcript_per_edition() {
     )
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{json}");
+    assert_eq!(json["error"], "the job queue is full; try again later");
+
+    // The wish for a full transcript is recorded first, and the answer
+    // says it was kept though no job was queued.
+    let (status, json) = call(
+        &app,
+        None,
+        "POST",
+        &format!("/api/library/editions/{other}/transcript/full"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{json}");
+    assert!(
+        json["error"]
+            .as_str()
+            .is_some_and(|said| said.starts_with("the full transcript is recorded as wanted")),
+        "{json}"
+    );
+    assert!(library
+        .full_transcript_requested(&other)
+        .await
+        .expect("read"));
 }

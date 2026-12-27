@@ -171,6 +171,22 @@ fn is_language_tag(tag: &str) -> bool {
         })
 }
 
+/// Reads one line as a JSON object with named fields.
+///
+/// The derived readers would also take the fields as an array in the
+/// order they are declared, which is not this layout.
+///
+/// # Errors
+///
+/// The JSON error, or one that says an object was expected.
+fn named<'de, T: Deserialize<'de>>(line: &'de [u8]) -> Result<T, serde_json::Error> {
+    let first = line.iter().find(|byte| !byte.is_ascii_whitespace());
+    if first.is_some_and(|byte| *byte != b'{') {
+        return Err(serde::de::Error::custom("expected an object"));
+    }
+    serde_json::from_slice(line)
+}
+
 impl Header {
     /// The name of the first field that breaks a rule.
     fn bad_field(&self) -> Option<&'static str> {
@@ -220,14 +236,28 @@ impl Header {
 impl Stretch {
     /// The name of the first field that breaks a rule, for a stretch that
     /// follows one ending at `after_ms`.
-    fn bad_field(&self, header: &Header, after_ms: u64) -> Option<&'static str> {
+    ///
+    /// `span` is the first covered span that does not end before the
+    /// stretches read so far; it moves forward with them, so a file of
+    /// many spans and many stretches is checked in one pass over each.
+    fn bad_field(&self, header: &Header, after_ms: u64, span: &mut usize) -> Option<&'static str> {
         if self.start_ms < after_ms {
             return Some("s");
         }
+        // Spans stand apart and in order, and no later stretch starts
+        // before this one, so a span that ends by this start holds none
+        // of what follows.
+        while header
+            .covered
+            .get(*span)
+            .is_some_and(|(_, end)| *end <= self.start_ms)
+        {
+            *span += 1;
+        }
         let covered = header
             .covered
-            .iter()
-            .any(|(start, end)| *start <= self.start_ms && self.end_ms <= *end);
+            .get(*span)
+            .is_some_and(|(start, end)| *start <= self.start_ms && self.end_ms <= *end);
         if self.end_ms <= self.start_ms || !covered {
             return Some("e");
         }
@@ -279,8 +309,9 @@ impl Transcript {
             return Err(TranscriptError::TooLarge);
         }
         let mut after_ms = 0;
+        let mut span = 0;
         for (index, stretch) in self.stretches.iter().enumerate() {
-            if let Some(field) = stretch.bad_field(&self.header, after_ms) {
+            if let Some(field) = stretch.bad_field(&self.header, after_ms, &mut span) {
                 return Err(TranscriptError::Field {
                     line: index + 2,
                     field,
@@ -317,13 +348,13 @@ impl Transcript {
         if first.len() > MAX_LINE_BYTES {
             return Err(TranscriptError::TooLarge);
         }
-        let header: Header = serde_json::from_slice(first).map_err(|err| syntax(0, &err))?;
+        let header: Header = named(first).map_err(|err| syntax(0, &err))?;
         let mut stretches = Vec::new();
         for (index, line) in lines {
             if line.len() > MAX_LINE_BYTES || stretches.len() == MAX_STRETCHES {
                 return Err(TranscriptError::TooLarge);
             }
-            stretches.push(serde_json::from_slice(line).map_err(|err| syntax(index, &err))?);
+            stretches.push(named(line).map_err(|err| syntax(index, &err))?);
         }
         let transcript = Self { header, stretches };
         transcript.check()?;
@@ -615,6 +646,13 @@ mod tests {
         assert_eq!(syntax(b"\n"), 1);
         assert_eq!(syntax(b"{}\n"), 1);
         assert_eq!(syntax(b"[1]\n"), 1);
+        // The fields in their order without their names, which the
+        // derived readers would take for a header or a stretch.
+        assert_eq!(syntax(b"[1,\"m\",\"r\",\"sample\",1,null,false,[]]\n"), 1);
+        let header_line = good.split(|byte| *byte == b'\n').next().unwrap();
+        let mut unnamed = header_line.to_vec();
+        unnamed.extend_from_slice(b"\n [10000,12400,\"It\",null,[]]\n");
+        assert_eq!(syntax(&unnamed), 2);
         // A field this layout does not have, in the header or a stretch.
         let text = String::from_utf8(good.clone()).unwrap();
         assert_eq!(

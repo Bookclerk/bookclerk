@@ -377,11 +377,11 @@ bookclerk library transcribe [OPTIONS] [ID]...
 
 Arguments:
 
-- `[ID]...`: Edition or title ids (uuid, ASIN, ISBN, product id) of stored books. Every stored book that has no transcript when none is named
+- `[ID]...`: Edition or title ids (uuid, ASIN, ISBN, product id) of stored books. When none is named: every stored book that has no transcript, except audio written within the last hour, which may still be arriving
 
 Options:
 
-- `--full`: Listen to the whole of each book named instead of sixteen two-minute samples, and keep asking that of later copies
+- `--full`: Listen to the whole of each book named instead of sixteen two-minute samples. The wish is kept with the edition: its transcript is made in full again when its audio is replaced, and not for another copy while a full transcript stands
 - `--node <NODE>`: The node that holds the audio. This install when not given
 - `--no-wait`: Queue the jobs and print their ids without waiting
 

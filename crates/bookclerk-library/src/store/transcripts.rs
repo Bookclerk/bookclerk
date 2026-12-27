@@ -156,6 +156,16 @@ fn file_transcript(row: transcripts::Model) -> Option<FileTranscript> {
     })
 }
 
+/// How often a transcript is read before a read that keeps finding the
+/// rows of two writes gives up.
+const GENERATION_READS: usize = 3;
+
+/// Whether `rows` all come from one write.
+fn one_write(rows: &[transcripts::Model]) -> bool {
+    rows.windows(2)
+        .all(|pair| pair[0].write_id == pair[1].write_id)
+}
+
 /// The subquery that a complete transcript row names the edition in
 /// `edition` (a column of the outer query), of `mode` when one is given.
 fn has_transcript(
@@ -164,6 +174,8 @@ fn has_transcript(
 ) -> sea_orm::sea_query::SelectStatement {
     // In scope here only: its `max` and `min` would shadow the integers'.
     use sea_orm::sea_query::ExprTrait as _;
+    // The rows of the same write as the one the subquery stands on.
+    let same_write = sea_orm::sea_query::Alias::new("same_write");
     let mut select = Query::select();
     select
         .expr(Expr::val(1))
@@ -171,28 +183,64 @@ fn has_transcript(
         .and_where(Expr::col((transcripts::Entity, transcripts::Column::EditionId)).equals(edition))
         .and_where(Expr::col((transcripts::Entity, transcripts::Column::Complete)).eq(1))
         // Text of a recording still stands when its file is written
-        // again; "could not be read" says nothing of the new bytes.
+        // again; "could not be read" says nothing of the new bytes, and
+        // it was said of the whole copy, so one file of it written again
+        // is reason to listen to the copy again.
         .cond_where(
             Condition::any()
                 .add(Expr::col((transcripts::Entity, transcripts::Column::Status)).eq("ok"))
-                .add(Expr::exists(
-                    Query::select()
-                        .expr(Expr::val(1))
-                        .from(edition_files::Entity)
-                        .and_where(
-                            Expr::col((edition_files::Entity, edition_files::Column::Destination))
-                                .equals((transcripts::Entity, transcripts::Column::Destination)),
-                        )
-                        .and_where(
-                            Expr::col((edition_files::Entity, edition_files::Column::StorageKey))
-                                .equals((transcripts::Entity, transcripts::Column::StorageKey)),
-                        )
-                        .and_where(
-                            Expr::col((edition_files::Entity, edition_files::Column::WrittenAt))
-                                .equals((transcripts::Entity, transcripts::Column::WrittenAt)),
-                        )
-                        .to_owned(),
-                )),
+                .add(
+                    Expr::exists(
+                        Query::select()
+                            .expr(Expr::val(1))
+                            .from_as(transcripts::Entity, same_write.clone())
+                            .and_where(
+                                Expr::col((same_write.clone(), transcripts::Column::WriteId))
+                                    .equals((transcripts::Entity, transcripts::Column::WriteId)),
+                            )
+                            .and_where(
+                                Expr::exists(
+                                    Query::select()
+                                        .expr(Expr::val(1))
+                                        .from(edition_files::Entity)
+                                        .and_where(
+                                            Expr::col((
+                                                edition_files::Entity,
+                                                edition_files::Column::Destination,
+                                            ))
+                                            .equals((
+                                                same_write.clone(),
+                                                transcripts::Column::Destination,
+                                            )),
+                                        )
+                                        .and_where(
+                                            Expr::col((
+                                                edition_files::Entity,
+                                                edition_files::Column::StorageKey,
+                                            ))
+                                            .equals((
+                                                same_write.clone(),
+                                                transcripts::Column::StorageKey,
+                                            )),
+                                        )
+                                        .and_where(
+                                            Expr::col((
+                                                edition_files::Entity,
+                                                edition_files::Column::WrittenAt,
+                                            ))
+                                            .equals((
+                                                same_write.clone(),
+                                                transcripts::Column::WrittenAt,
+                                            )),
+                                        )
+                                        .to_owned(),
+                                )
+                                .not(),
+                            )
+                            .to_owned(),
+                    )
+                    .not(),
+                ),
         );
     if let Some(mode) = mode {
         select.and_where(Expr::col((transcripts::Entity, transcripts::Column::Mode)).eq(mode.as_str()));
@@ -496,9 +544,11 @@ impl LibraryStore {
             .await?;
         }
         // Only this write knows its id, so the rows counted are its own.
-        // The count is checked by the statement that publishes them: a
-        // row that did not land, or left with its file meanwhile, leaves
-        // none of them complete. The same batch removes the rows of any
+        // The count is checked by the statement that publishes them, and
+        // counts only the rows whose file still belongs to the edition
+        // and carries the stamp the job read: a row that did not land,
+        // one that left with its file, or a file taken over or written
+        // again since its row landed, leaves none of them complete. The same batch removes the rows of any
         // other write of the edition, so two nodes that describe two
         // copies at once leave one transcript, the one published last.
         let wanted = i64::try_from(transcript.files.len()).unwrap_or(i64::MAX);
@@ -508,7 +558,10 @@ impl LibraryStore {
                 vec![
                     batch::exec(
                     "UPDATE edition_file_transcripts SET complete = 1 WHERE write_id = ? \
-                     AND (SELECT COUNT(*) FROM edition_file_transcripts WHERE write_id = ?) = ?",
+                     AND (SELECT COUNT(*) FROM edition_file_transcripts t WHERE t.write_id = ? \
+                     AND EXISTS (SELECT 1 FROM edition_files f WHERE f.destination = t.destination \
+                     AND f.storage_key = t.storage_key AND f.written_at = t.written_at \
+                     AND f.owner_kind = 'edition' AND f.owner_id = t.edition_id)) = ?",
                     vec![
                         batch::text(&write),
                         batch::text(&write),
@@ -549,17 +602,27 @@ impl LibraryStore {
     ///
     /// Returns an error when the read fails.
     pub async fn edition_transcript(&self, edition_id: &str) -> Result<Vec<FileTranscript>> {
-        let rows = crate::store::keyset::read_keyset(
-            self,
-            transcripts::Entity::find()
-                .filter(transcripts::Column::EditionId.eq(edition_id))
-                .filter(transcripts::Column::Complete.eq(1)),
-            &[
-                transcripts::Column::Destination,
-                transcripts::Column::StorageKey,
-            ],
-        )
-        .await?;
+        // A copy of many files is read in pages, and a transcript made
+        // again between two pages would give rows of both. Such a read
+        // is made again; one that keeps changing answers as "none yet".
+        let mut rows = Vec::new();
+        for _ in 0..GENERATION_READS {
+            rows = crate::store::keyset::read_keyset(
+                self,
+                transcripts::Entity::find()
+                    .filter(transcripts::Column::EditionId.eq(edition_id))
+                    .filter(transcripts::Column::Complete.eq(1)),
+                &[
+                    transcripts::Column::Destination,
+                    transcripts::Column::StorageKey,
+                ],
+            )
+            .await?;
+            if one_write(&rows) {
+                break;
+            }
+            rows.clear();
+        }
         let mut files: Vec<FileTranscript> = rows.into_iter().filter_map(file_transcript).collect();
         files.sort_by(|a, b| {
             (a.offset_ms, &a.storage_key).cmp(&(b.offset_ms, &b.storage_key))

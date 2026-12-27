@@ -28572,7 +28572,7 @@
             }
           },
           "503": {
-            "description": "The job queue is full. When the sign-in could not be checked because the library did not answer in time, the answer is `session_check_unavailable` instead, with `Retry-After`; ask again rather than treating the caller as signed out.",
+            "description": "The job queue is full. The full transcript stays recorded as wanted, so a later walk makes it. When the sign-in could not be checked because the library did not answer in time, the answer is `session_check_unavailable` instead, with `Retry-After`; ask again rather than treating the caller as signed out.",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -28599,7 +28599,7 @@
                   "route": {
                     "summary": "The route's own refusal",
                     "value": {
-                      "error": "the job queue is full; try again later"
+                      "error": "the full transcript is recorded as wanted, but the job queue is full; ask again later to start it now"
                     }
                   },
                   "session_check_unavailable": {

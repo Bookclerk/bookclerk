@@ -495,11 +495,17 @@ and the next walk continues from there. `always` leaves out the
 processor checks; `off` queues no walk.
 
 A copy the worker cannot decode is marked unreadable and is not read
-again until it is rewritten. A transcript made again writes over the
-files of the one before; when one of them cannot be written, the book
-has no transcript until a later walk makes it. A book whose audio could not be fetched is
-tried again on a later walk. When a walk gets nothing done, the node
-waits a day.
+again until one of its files is rewritten. A transcript made again
+writes over the files of the one before; when it cannot be finished,
+the book has no transcript until a later walk makes it. A book whose
+audio could not be fetched is tried again on a later walk. When a walk
+gets nothing done, the node waits a day.
+
+One job at a time transcribes a book on a node. A walk leaves a book
+that another job is transcribing to that job, and a job someone asked
+for waits for the walk to finish the book first. A sample never takes
+the place of a full transcript. A model that takes less than one second
+of audio at a time is not used.
 
 To transcribe a book now, or to ask for its full text:
 
@@ -508,6 +514,10 @@ bookclerk library transcribe <ID>          # sixteen samples, now
 bookclerk library transcribe --full <ID>   # the whole book
 bookclerk library transcribe               # every book with no transcript
 ```
+
+The last form starts at the first book whatever the scheduled walk has
+reached, and leaves out audio written within the last hour, which may
+still be arriving.
 
 `<ID>` is an edition id or a title id (uuid, ASIN, ISBN, product id).
 The job runs on this install's node unless `--node` names the one that

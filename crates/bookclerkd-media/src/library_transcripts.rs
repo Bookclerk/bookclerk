@@ -193,6 +193,15 @@ pub(crate) async fn get_edition_transcript(
     }))
 }
 
+/// What a caller is told when the job queue has no room.
+const QUEUE_FULL: &str = "the job queue is full; try again later";
+
+/// What a caller who asked for a full transcript is told when the job
+/// queue has no room: the wish is recorded before the job is queued, so
+/// a later walk still makes the full transcript.
+const QUEUE_FULL_WISH_KEPT: &str = "the full transcript is recorded as wanted, but the job queue \
+     is full; ask again later to start it now";
+
 /// Queues a `transcribe` job for `id` on this node, after recording that
 /// a full transcript is wanted when `full`.
 async fn queue(
@@ -231,7 +240,11 @@ async fn queue(
         crate::jobs::AdmitJob::QueueFull => {
             return Err((
                 StatusCode::SERVICE_UNAVAILABLE,
-                Json(ErrorMessage::new("the job queue is full; try again later")),
+                Json(ErrorMessage::new(if full {
+                    QUEUE_FULL_WISH_KEPT
+                } else {
+                    QUEUE_FULL
+                })),
             )
                 .into())
         }
@@ -258,7 +271,7 @@ async fn queue(
         (status = 401, description = "No one is signed in.", body = ErrorMessage, example = json!({"error": "sign in first"})),
         (status = 403, description = "The caller is not an Administrator.", body = ErrorMessage, example = json!({"error": "only an Administrator can manage transcripts"})),
         (status = 404, description = "No such edition.", body = ErrorMessage, example = json!({"error": "edition 6c1f2e8a-4b3d-4f5e-8a9b-0c1d2e3f4a5b not found"})),
-        (status = 503, description = "The job queue is full.", body = ErrorMessage, example = json!({"error": "the job queue is full; try again later"})),
+        (status = 503, description = "The job queue is full.", body = ErrorMessage, example = json!({"error": QUEUE_FULL})),
         (status = 500, description = "The job could not be queued.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
@@ -287,7 +300,7 @@ pub(crate) async fn post_edition_transcript(
         (status = 401, description = "No one is signed in.", body = ErrorMessage, example = json!({"error": "sign in first"})),
         (status = 403, description = "The caller is not an Administrator.", body = ErrorMessage, example = json!({"error": "only an Administrator can manage transcripts"})),
         (status = 404, description = "No such edition.", body = ErrorMessage, example = json!({"error": "edition 6c1f2e8a-4b3d-4f5e-8a9b-0c1d2e3f4a5b not found"})),
-        (status = 503, description = "The job queue is full.", body = ErrorMessage, example = json!({"error": "the job queue is full; try again later"})),
+        (status = 503, description = "The job queue is full. The full transcript stays recorded as wanted, so a later walk makes it.", body = ErrorMessage, example = json!({"error": QUEUE_FULL_WISH_KEPT})),
         (status = 500, description = "The job could not be queued.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]

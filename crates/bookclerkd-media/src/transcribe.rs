@@ -31,6 +31,7 @@
 //! job an operator started for one edition runs to its end whatever else
 //! the node is doing.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -155,6 +156,40 @@ static PASS: Mutex<Pass> = Mutex::new(Pass {
     changed: false,
     skipped: false,
 });
+
+/// The shortest audio limit of a model the job listens with, in
+/// milliseconds. Speech is cut at pauses into stretches of seconds; a
+/// model that takes less than one second at a time cannot be given them.
+const MIN_MODEL_AUDIO_MS: u32 = 1_000;
+
+/// The editions a job of this process is transcribing, each with the
+/// lock its job holds from the first read of the copy to the stored rows.
+///
+/// Two jobs for one edition (a walk and a job someone asked for) would
+/// write the same transcript files beside the audio, one over the other.
+static WRITERS: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>> = Mutex::new(BTreeMap::new());
+
+/// The lock of `edition_id`, made when no job holds one.
+fn writer_lock(edition_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    Arc::clone(
+        WRITERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(edition_id.to_owned())
+            .or_default(),
+    )
+}
+
+/// Forgets the lock of `edition_id` when no job holds or waits for it.
+fn drop_writer_lock(edition_id: &str, lock: Arc<tokio::sync::Mutex<()>>) {
+    let mut writers = WRITERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // This handle and the map's are the two that remain.
+    if Arc::strong_count(&lock) <= 2 {
+        writers.remove(edition_id);
+    }
+}
 
 /// Takes the pass to continue, leaving a fresh one behind.
 fn take_pass() -> Pass {
@@ -373,10 +408,14 @@ impl Speech {
     /// # Returns
     ///
     /// The model, or `None` when no plugin deployed here serves one, or
-    /// the one served states no revision or audio limit.
+    /// the one served states no revision, no audio limit, or a limit
+    /// under [`MIN_MODEL_AUDIO_MS`].
     async fn current(router: &Arc<AiRouter>) -> Option<Self> {
         let routed = router.model_for(AiTask::SpeechToText).await?;
-        let max_audio_ms = routed.model.max_audio_ms.filter(|ms| *ms > 0)?;
+        let max_audio_ms = routed
+            .model
+            .max_audio_ms
+            .filter(|ms| *ms >= MIN_MODEL_AUDIO_MS)?;
         let revision = routed.model.revision.clone();
         if revision.is_empty() || !revision.bytes().all(|byte| byte.is_ascii_graphic()) {
             return None;
@@ -989,6 +1028,10 @@ struct Job<'a> {
     speech: &'a Speech,
     /// Where unfinished transcripts are kept.
     checkpoints: &'a Path,
+    /// Whether the job waits for another job of this process that is
+    /// transcribing the same edition (a job for one edition does), or
+    /// leaves the edition to it (a walk does).
+    waits: bool,
 }
 
 /// The spans of `file` among `spans` as a transcript header lists them:
@@ -1024,6 +1067,51 @@ impl Job<'_> {
         mode: Mode,
         pace: &mut Pace<'_>,
     ) -> bookclerk_library::Result<Heard> {
+        let lock = writer_lock(edition_id);
+        let heard = {
+            let held = if self.waits {
+                Some(lock.lock().await)
+            } else {
+                lock.try_lock().ok()
+            };
+            match held {
+                Some(_held) => self.edition_alone(edition_id, mode, pace).await,
+                // Another job is transcribing it.
+                None => Ok(Heard::Skipped),
+            }
+        };
+        drop_writer_lock(edition_id, lock);
+        heard
+    }
+
+    /// [`Self::edition`], for the one job of this process that holds
+    /// the edition.
+    ///
+    /// # Errors
+    ///
+    /// Returns the library error of a failed read or write.
+    async fn edition_alone(
+        &self,
+        edition_id: &str,
+        mode: Mode,
+        pace: &mut Pace<'_>,
+    ) -> bookclerk_library::Result<Heard> {
+        // A full transcript stays when a sample would follow it: a walk
+        // that listed the book before a job someone asked for stored the
+        // whole text has nothing to add.
+        if mode == Mode::Sample {
+            let stands = self.library.edition_transcript(edition_id).await?;
+            if stands
+                .iter()
+                .any(|row| row.mode == Mode::Full && row.readable)
+            {
+                return Ok(Heard::Stored);
+            }
+        }
+        // The stamps are read on both sides of the running times they
+        // stand for: a file written again between the two reads would
+        // otherwise lend its new stamp to the old running time.
+        let stamps_before = self.edition_stamps(edition_id).await?;
         let files = self.library.edition_audio_files(edition_id).await?;
         let Some((destination, copy)) = crate::chapter_align::copy_here(self.destinations, &files)
         else {
@@ -1033,6 +1121,9 @@ impl Job<'_> {
             .library
             .edition_audio_stamps(edition_id, &destination.id)
             .await?;
+        if stamps_before.get(&destination.id) != Some(&stamps) {
+            return Ok(Heard::Moved);
+        }
         let planned: Option<Vec<PlannedFile>> = copy
             .iter()
             .map(|file| {
@@ -1128,21 +1219,35 @@ impl Job<'_> {
         self.store(&checkpoint, &spans, true).await
     }
 
-    /// Forgets the transcript rows of `edition_id` when `written`: its
-    /// files may have been written over by a transcript left unfinished.
+    /// The audio stamps of `edition_id` on each of this node's
+    /// destinations, as [`LibraryStore::edition_audio_stamps`] reads them.
     ///
     /// # Errors
     ///
-    /// Returns the library error of a failed write.
-    async fn forget(&self, written: bool, edition_id: &str) -> bookclerk_library::Result<()> {
-        if written {
-            self.library.forget_copy_transcript(edition_id).await?;
+    /// Returns the library error of a failed read.
+    async fn edition_stamps(
+        &self,
+        edition_id: &str,
+    ) -> bookclerk_library::Result<BTreeMap<String, Vec<(String, String)>>> {
+        let mut stamps = BTreeMap::new();
+        for destination in self.destinations {
+            stamps.insert(
+                destination.id.clone(),
+                self.library
+                    .edition_audio_stamps(edition_id, &destination.id)
+                    .await?,
+            );
         }
-        Ok(())
+        Ok(stamps)
     }
 
     /// Writes the transcript files of a copy that was heard to its end,
     /// or none for an unreadable one, and records the copy's rows.
+    ///
+    /// A transcript made again writes over the files of the one before.
+    /// When it cannot be finished, whatever the reason, the earlier rows
+    /// would name a mixture of old and new text, so they are forgotten
+    /// and a later walk makes the transcript again.
     ///
     /// # Errors
     ///
@@ -1153,6 +1258,33 @@ impl Job<'_> {
         spans: &[FileSpan],
         readable: bool,
     ) -> bookclerk_library::Result<Heard> {
+        let mut written = false;
+        let stored = self.write(checkpoint, spans, readable, &mut written).await;
+        if written && !matches!(stored, Ok(Heard::Stored | Heard::Unreadable)) {
+            let forgotten = self
+                .library
+                .forget_copy_transcript(&checkpoint.plan.edition_id)
+                .await;
+            if let (Ok(_), Err(error)) = (&stored, forgotten) {
+                return Err(error);
+            }
+        }
+        stored
+    }
+
+    /// [`Self::store`] without the clearing up, setting `written` once a
+    /// transcript file may have been written over.
+    ///
+    /// # Errors
+    ///
+    /// Returns the library error of a failed write.
+    async fn write(
+        &self,
+        checkpoint: &Checkpoint,
+        spans: &[FileSpan],
+        readable: bool,
+        written: &mut bool,
+    ) -> bookclerk_library::Result<Heard> {
         let plan = &checkpoint.plan;
         let Some(destination) = self.destinations.iter().find(|d| d.id == plan.destination) else {
             return Ok(Heard::Skipped);
@@ -1160,11 +1292,6 @@ impl Job<'_> {
         let owner = FileOwner::Edition(plan.edition_id.clone());
         let mut rows = Vec::with_capacity(plan.files.len());
         let mut offset_ms = 0_u64;
-        // Whether a transcript file may have been written over: from then
-        // on the rows of an earlier transcript name a mixture of old and
-        // new text, so a job that cannot finish forgets them and a later
-        // walk makes the transcript again.
-        let mut written = false;
         for (index, (file, heard)) in plan.files.iter().zip(&checkpoint.heard).enumerate() {
             let covered = covered(spans, index);
             let covered_ms = covered.iter().map(|(start, end)| end - start).sum::<u64>();
@@ -1203,7 +1330,6 @@ impl Job<'_> {
                         // What was heard does not make a transcript file;
                         // hearing it again would not either.
                         warn!(edition_id = %plan.edition_id, key = %file.key, error = %err, "a transcript could not be written down");
-                        self.forget(written, &plan.edition_id).await?;
                         return Ok(Heard::Skipped);
                     }
                 };
@@ -1213,10 +1339,9 @@ impl Job<'_> {
                     .record_edition_file(&plan.destination, &key, &owner, FileRole::Transcript)
                     .await?
                 {
-                    self.forget(written, &plan.edition_id).await?;
                     return Ok(Heard::Moved);
                 }
-                written = true;
+                *written = true;
                 let meta = ObjectMeta {
                     content_type: Some("application/x-ndjson".to_owned()),
                     content_length: u64::try_from(bytes.len()).ok(),
@@ -1224,7 +1349,6 @@ impl Job<'_> {
                 };
                 if let Err(err) = destination.backend.put(&key, bytes.into(), meta).await {
                     debug!(edition_id = %plan.edition_id, key, error = %err, "could not store a transcript file");
-                    self.forget(written, &plan.edition_id).await?;
                     return Ok(Heard::Skipped);
                 }
                 row.words = transcript.word_count();
@@ -1318,6 +1442,7 @@ pub async fn run_transcribe(
         slice: (!asked).then_some(SLICE),
         load: (!asked && when == Transcripts::Idle).then(|| system_load(files_dir)),
         load_every: LOAD_EVERY,
+        fresh: asked,
     };
     match payload.title.as_deref() {
         Some(edition_id) => transcribe_edition(state, ctx, &walk, edition_id).await,
@@ -1340,6 +1465,9 @@ struct Walk<'a> {
     load: Option<LoadProbe>,
     /// How often the load is measured.
     load_every: Duration,
+    /// Whether a walk starts at the first book and leaves the scheduled
+    /// walk's place alone: a walk someone asked for covers every book.
+    fresh: bool,
 }
 
 /// Transcribes the one edition an operator named, in full when someone
@@ -1368,6 +1496,7 @@ async fn transcribe_edition(
         pool: walk.pool,
         speech: &speech,
         checkpoints: walk.checkpoints,
+        waits: true,
     };
     let mut pace = Pace::new(ctx, &library, walk);
     let mut mode = Mode::Sample;
@@ -1427,9 +1556,21 @@ async fn walk_transcripts(
         pool: walk.pool,
         speech: &speech,
         checkpoints: walk.checkpoints,
+        waits: false,
     };
     let mut pace = Pace::new(ctx, &library, walk);
-    let mut pass = take_pass();
+    // A walk someone asked for reads every book from the first; only
+    // the scheduled walk continues where its last slice stopped.
+    let mut pass = if walk.fresh {
+        Pass::default()
+    } else {
+        take_pass()
+    };
+    let keep_pass = |pass: Pass| {
+        if !walk.fresh {
+            keep_pass(pass);
+        }
+    };
     let mut totals = Totals::default();
     let ending = 'walk: loop {
         if job_cancelled(ctx, &library).await {
@@ -1515,7 +1656,9 @@ async fn walk_transcripts(
             false
         }
     };
-    set_idle_until(wait.then(|| Instant::now() + IDLE_INTERVAL));
+    if !walk.fresh {
+        set_idle_until(wait.then(|| Instant::now() + IDLE_INTERVAL));
+    }
     Ok(totals.summary(ending))
 }
 

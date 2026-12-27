@@ -324,7 +324,9 @@ pub enum LibraryCommand {
     Transcribe {
         #[arg(long)]
         /// Listen to the whole of each book named instead of sixteen
-        /// two-minute samples, and keep asking that of later copies.
+        /// two-minute samples. The wish is kept with the edition: its
+        /// transcript is made in full again when its audio is replaced,
+        /// and not for another copy while a full transcript stands.
         full: bool,
         #[arg(long, value_name = "NODE")]
         /// The node that holds the audio. This install when not given.
@@ -334,8 +336,9 @@ pub enum LibraryCommand {
         no_wait: bool,
         #[arg(value_name = "ID")]
         /// Edition or title ids (uuid, ASIN, ISBN, product id) of stored
-        /// books. Every stored book that has no transcript when none is
-        /// named.
+        /// books. When none is named: every stored book that has no
+        /// transcript, except audio written within the last hour, which
+        /// may still be arriving.
         ids: Vec<String>,
     },
     /// Manage saved quick filters.

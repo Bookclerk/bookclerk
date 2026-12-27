@@ -308,6 +308,48 @@ async fn a_copy_that_changed_keeps_no_transcript() {
 }
 
 #[tokio::test]
+async fn an_unreadable_copy_is_tried_again_when_any_file_changes() {
+    for profile in Profile::ALL {
+        let store = memory(profile).await.into_store();
+        let emma = edition(&store, "Emma").await;
+        let first_at = probed_file(&store, &emma, "Emma/Emma.m4b").await;
+        let second_at = probed_file(&store, &emma, "Emma/part 2.m4b").await;
+        let files = [
+            heard("Emma/Emma.m4b", &first_at, 0),
+            heard("Emma/part 2.m4b", &second_at, 60_000),
+        ];
+        let unreadable = NewCopyTranscript {
+            readable: false,
+            model: "",
+            revision: "",
+            ..of(&emma, Mode::Sample, &files)
+        };
+        assert!(store.store_copy_transcript(&unreadable).await.unwrap());
+        assert!(untranscribed(&store).await.is_empty(), "{profile:?}");
+
+        // "Could not be read" was said of the whole copy: one file of
+        // it written again is reason to listen again, though the row of
+        // the other still matches its file.
+        let row = crate::entities::edition_files::Entity::find_by_id((
+            "local".to_owned(),
+            "Emma/part 2.m4b".to_owned(),
+        ))
+        .one(store.db())
+        .await
+        .unwrap()
+        .unwrap();
+        let mut row: crate::entities::edition_files::ActiveModel = row.into();
+        row.written_at = Set("2031-02-01T00:00:00+00:00".to_owned());
+        row.update(store.db()).await.unwrap();
+        assert_eq!(
+            untranscribed(&store).await,
+            std::slice::from_ref(&emma),
+            "{profile:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_full_transcript_is_wanted_until_one_is_stored() {
     for profile in Profile::ALL {
         let store = memory(profile).await.into_store();

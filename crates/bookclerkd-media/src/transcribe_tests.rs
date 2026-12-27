@@ -281,6 +281,7 @@ async fn the_walk_transcribes_stored_books() {
         slice,
         load,
         load_every: Duration::ZERO,
+        fresh: false,
     };
 
     // Without a speech model nothing is queued, and a walk holds off the
@@ -569,6 +570,33 @@ async fn the_walk_transcribes_stored_books() {
     let rows = library.edition_transcript(&asked).await.expect("read");
     assert!(rows.iter().all(|row| row.mode == Mode::Full));
 
+    // A sample heard beside it, as a walk that had picked the book
+    // before would, does not take the place of the full transcript.
+    let destinations = owner_destinations(&state).await.expect("destinations");
+    let speech = Speech::current(&state.deployment_runtime().ai)
+        .await
+        .expect("a model");
+    let beside = walk_with(&pool, None, None);
+    let job = Job {
+        library: &library,
+        destinations: &destinations,
+        pool: beside.pool,
+        speech: &speech,
+        checkpoints: beside.checkpoints,
+        waits: false,
+    };
+    let heard_beside = job
+        .edition(
+            &asked,
+            Mode::Sample,
+            &mut Pace::new(None, &library, &beside),
+        )
+        .await
+        .expect("run");
+    assert!(matches!(heard_beside, Heard::Stored));
+    let rows = library.edition_transcript(&asked).await.expect("read");
+    assert!(!rows.is_empty() && rows.iter().all(|row| row.mode == Mode::Full));
+
     // Text that only says the hints back is not kept: the stretch is run
     // again in shorter pieces without hints.
     model.echoes.store(true, Ordering::SeqCst);
@@ -687,7 +715,63 @@ async fn the_walk_transcribes_stored_books() {
         .await
         .expect("read")
         .is_empty());
+    // The directory in the way would fail every later walk the same way.
+    std::fs::remove_dir(&sidecar).expect("cleared");
+
+    // A book another job of this process is transcribing is left to it
+    // by a walk; nothing is kept of the lock once both are done.
+    let fresh = add_book(&library, storage.path(), "Fresh", "wav", &audio).await;
+    let beside = walk_with(&pool, None, None);
+    let job = Job {
+        library: &library,
+        destinations: &destinations,
+        pool: beside.pool,
+        speech: &speech,
+        checkpoints: beside.checkpoints,
+        waits: false,
+    };
+    let lock = writer_lock(&fresh);
+    {
+        let _held = lock.lock().await;
+        let left = job
+            .edition(
+                &fresh,
+                Mode::Sample,
+                &mut Pace::new(None, &library, &beside),
+            )
+            .await
+            .expect("run");
+        assert!(matches!(left, Heard::Skipped));
+    }
+    drop_writer_lock(&fresh, lock);
+    assert!(WRITERS.lock().unwrap().is_empty());
+
+    // A walk someone asked for starts at the first book wherever the
+    // scheduled walk stands, and leaves that walk's place as it was.
     let _ = take_pass();
+    let scheduled = Pass {
+        stage: Stage::Unheard,
+        after: Some("zzzz-past-every-edition".to_owned()),
+        changed: false,
+        skipped: false,
+    };
+    keep_pass(scheduled.clone());
+    set_idle_until(None);
+    let asked_walk = Walk {
+        fresh: true,
+        ..walk_with(&pool, None, None)
+    };
+    let summary = walk_transcripts(&state, None, &asked_walk)
+        .await
+        .expect("walk");
+    assert!(summary.ends_with("done"), "{summary}");
+    assert!(!library
+        .edition_transcript(&fresh)
+        .await
+        .expect("read")
+        .is_empty());
+    assert!(!idle());
+    assert_eq!(take_pass(), scheduled);
 }
 
 #[test]
