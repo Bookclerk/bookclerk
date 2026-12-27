@@ -11,3 +11,8 @@ for m in M:
     if m in B or not m.endswith(("Wo/MatMul", "Wi/MatMul", "Wqkv/MatMul", "out_proj/MatMul", "attn/Wqkv/MatMul")): continue
     R.append((*go([m]), m))
 for r in sorted(R, reverse=True)[:6]: print("%.4f %.4f %.1f %s" % r)
+top = [r[3] for r in sorted(R, reverse=True)]; best = [top[0]]
+for k in range(4):  # greedy: add the matrix that helps the worst text most
+    c = go(best); print("%d left %.4f mean %.4f MB %.1f" % (len(best), *c), best, flush=True)
+    if c[0] >= 0.991: break
+    best.append(max((go(best + [m]), m) for m in top if m not in best)[1])

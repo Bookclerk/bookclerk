@@ -712,3 +712,33 @@ A trade, and genre falls below the bar: both teachers stay.
 Second descriptions at three times the weight (`--ws 3 --wq 0.3`) gain nothing
 either: own book on the library 46.6 (42.6 to 50.6), five-book 55.9, series 79.3,
 phrases 59.0 in the first ten, same work 97.2. `--ws 1` stays.
+
+## The candidate that clears the bar with room (`cand3`)
+
+`final-q4h06-phrases-1m`: 1,000,000 books, 10 epochs, both teachers, `--wx 1 --wa 3
+--wself 3 --ws 1 --wq 0.3`, phrases for 40,120 books. Then `final_tune.py` on the
+436 training books of the owner's library: 150 steps, anchor 100, translated
+pairs 1. Those settings were fixed before this model was scored. `final3.sh` runs
+both parts. Shipped form: seed 0 in 8 bits with `/layers.0/mlp/Wo/MatMul` and
+`/layers.1/mlp/Wo/MatMul` unrounded too (106 MB against 103).
+
+| Measure | stock | bar | before the last step | three seeds | seed 0, 8 bits |
+| --- | --- | --- | --- | --- | --- |
+| same genre, five-book | 43.2 | 55 | 56.8 | 55.9, 55.8, 55.6 | 55.8 |
+| series | 79.7 | 77.7 | 79.7 | 80.7, 81.0, 81.2 | 81.2 |
+| own book, 109 held-out books | 47.7 | 45.7 | 43.1 | 50.5, 50.5, 49.5 | 51.4 |
+| own book, first five | 75.2 | | 71.6 | 80.7, 81.7, 80.7 | 80.7 |
+| description, other language | 63.5 | 61.5 | 66.2 | 66.2, 65.7, 66.2 | 66.5 |
+| titles en-de | 77.6 | 75.6 | 76.4 | 76.4, 76.7, 76.7 | 76.7 |
+| titles en-es | 82.6 | 80.6 | 84.0 | 84.1, 84.3, 84.0 | 84.4 |
+| titles en-fr | 78.5 | 76.5 | 78.3 | 78.5, 78.5, 78.1 | 78.7 |
+| same work en→es | 98.4 | 96.4 | 98.1 | 97.9, 97.8, 97.6 | 97.6 |
+| least agreement, 64 check texts | 0.992 | 0.99 | | | 0.9927 |
+| phrases, first ten | 48.6 | | 61.5 | 62.2, 62.1, 61.8 | |
+
+Every line passes. Genre passes by under a point, and its interval (about 54 to
+58) reaches below 55. The own-book gain over stock on the 109 books is +3.7 (-2.8
+to 11.0) for the 8-bit form, first five +5.5 (-0.9 to 11.9): not settled by that
+test alone. The five-fold test above, from other starting models, is the stronger
+evidence for the step. On old books the million-book model finds 47.1 (44.1 to
+50.3), against 41.9 for stock.
