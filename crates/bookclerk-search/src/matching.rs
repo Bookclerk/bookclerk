@@ -140,15 +140,12 @@ fn index_error(err: impl std::fmt::Display) -> SearchError {
     SearchError::Index(err.to_string())
 }
 
-/// A number of documents as a float; the index holds far fewer than 2^32.
+/// A number of documents as a float, to the nearest one a float holds; the
+/// index holds far fewer than 2^32.
 fn float(n: u64) -> f32 {
-    u16::try_from(n).map_or_else(
-        |_| {
-            let high = u16::try_from(n >> 16).unwrap_or(u16::MAX);
-            f32::from(high) * 65_536.0
-        },
-        f32::from,
-    )
+    let [a, b, c, d] = u32::try_from(n).unwrap_or(u32::MAX).to_be_bytes();
+    let high = f32::from(u16::from_be_bytes([a, b]));
+    high.mul_add(65_536.0, f32::from(u16::from_be_bytes([c, d])))
 }
 
 impl<'a> Matcher<'a> {
@@ -517,5 +514,25 @@ fn phrase(field: Field, words: &[String]) -> BoxQuery {
                 .map(|word| Term::from_field_text(field, word))
                 .collect(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_large_number_of_documents_keeps_its_low_digits() {
+        for (n, read) in [
+            (0, 0.0),
+            (65_535, 65_535.0),
+            (65_536, 65_536.0),
+            (70_000, 70_000.0),
+            (100_000, 100_000.0),
+            (16_777_215, 16_777_215.0),
+        ] {
+            assert!((float(n) - read).abs() < f32::EPSILON, "{n}");
+        }
+        assert!(float(u64::MAX) > 4.0e9);
     }
 }
