@@ -2055,6 +2055,49 @@ describe("fixed-in version", () => {
     );
   });
 
+  it("records which issue a closed one duplicates, and forgets it on reopening", async () => {
+    const env = makeEnv();
+    let stateReason: string | null = "DUPLICATE";
+    gh = scriptGitHub([
+      ...appRoutes(null),
+      [
+        "GET https://api.github.com/repos/Bookclerk/bookclerk/issues?",
+        () => Response.json([closedIssue(440)]),
+      ],
+      [
+        "POST https://api.github.com/graphql",
+        () =>
+          Response.json({
+            data: {
+              repository: {
+                i0: {
+                  stateReason,
+                  duplicateOf: null,
+                  closings: { nodes: [{ actor: { login: "maintainer" } }] },
+                  comments: {
+                    nodes: [{ author: { login: "maintainer" }, body: "Duplicate of #450" }],
+                  },
+                  labels: {
+                    nodes: [{ name: "diagnostics" }],
+                    pageInfo: { hasNextPage: false },
+                  },
+                  closedByPullRequestsReferences: { nodes: [] },
+                  timelineItems: { nodes: [] },
+                },
+              },
+            },
+          }),
+      ],
+    ]);
+    const recorded = async () =>
+      (await all(env.DASHBOARD_DB, "SELECT duplicate_of FROM issues"))[0]?.duplicate_of;
+    await syncIssues(env, cfgOf(env), NOW);
+    assert.equal(await recorded(), 450);
+    stateReason = "REOPENED";
+    await syncIssues(env, cfgOf(env), NOW + 60_000);
+    assert.equal(await recorded(), null);
+  });
+
   it("shows the tracking issue's fix on the report page, not another linked issue's", async () => {
     const env = makeEnv();
     await seed(env, ID1, NOW - 5 * 86_400_000, { version: "0.9.5" });

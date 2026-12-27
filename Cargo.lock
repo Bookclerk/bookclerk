@@ -1431,7 +1431,6 @@ dependencies = [
  "chrono",
  "futures",
  "hex",
- "reqwest",
  "rusqlite",
  "sea-orm",
  "serde",
@@ -2199,7 +2198,9 @@ dependencies = [
 name = "bookclerk-player-api"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "base64 0.23.1",
+ "jsonwebtoken",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -2601,6 +2602,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tracing",
  "url",
  "uuid",
@@ -2685,6 +2687,7 @@ dependencies = [
  "base64 0.23.1",
  "bookclerk-config",
  "bookclerk-keystore",
+ "bookclerk-secrets",
  "chacha20poly1305 0.11.0",
  "chrono",
  "hex",
@@ -2772,6 +2775,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -2804,9 +2808,10 @@ dependencies = [
  "anyhow",
  "arboard",
  "bookclerk-config",
- "bookclerk-tls",
  "futures",
+ "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
  "open",
  "png",
  "serde",
@@ -2925,6 +2930,7 @@ dependencies = [
  "image",
  "indexmap 2.15.0",
  "jsonschema",
+ "jsonwebtoken",
  "libc",
  "matchit 0.9.2",
  "openidconnect",
@@ -2968,6 +2974,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "base64 0.23.1",
  "bookclerk-config",
@@ -8197,9 +8204,9 @@ dependencies = [
 
 [[package]]
 name = "notify"
-version = "9.0.0"
+version = "9.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5482d5bd11b91a337521980e5d52fe115bdccfb4c217099daaf0abd69159dc4e"
+checksum = "e881f5cf1b314c98756a76a7e169f7108228ab74654c749b1c7bcf9127ce257f"
 dependencies = [
  "bitflags 2.13.2",
  "inotify",
@@ -8211,7 +8218,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-services",
  "walkdir 2.5.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "xxhash-rust",
 ]
 

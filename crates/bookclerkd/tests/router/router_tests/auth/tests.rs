@@ -147,6 +147,47 @@ async fn tray_handoff_prepare_then_get_sets_localhost_cookie() {
     assert_eq!(replay.status(), StatusCode::FORBIDDEN);
 }
 
+/// The code the tray opens this user's browser with is refused to a
+/// connection the kernel does not list as this user's, and stays usable.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_tray_code_works_only_for_the_daemons_own_user() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use bookclerkd_core::node_transport::LocalAddr;
+    use tower::ServiceExt;
+
+    let (state, app, _library) = phase2_harness("op-token-phase2").await;
+    let code = own_browser_sign_in(&state).await.expect("a code").code;
+    let ask = |peer: SocketAddr, local: Option<SocketAddr>| {
+        let mut request = with_peer(
+            Request::builder()
+                .uri(format!("/api/auth/tray-handoff?code={code}"))
+                .header(header::HOST, "localhost:8787")
+                .body(Body::empty())
+                .unwrap(),
+            peer,
+        );
+        if let Some(local) = local {
+            request.extensions_mut().insert(LocalAddr(local));
+        }
+        let app = app.clone();
+        async move { app.oneshot(request).await.unwrap().status() }
+    };
+
+    // Not a connection of this user's, as far as the kernel's list tells.
+    let nowhere = SocketAddr::from(([127, 0, 0, 1], 1));
+    assert_eq!(ask(nowhere, Some(nowhere)).await, StatusCode::FORBIDDEN);
+    assert_eq!(ask(nowhere, None).await, StatusCode::FORBIDDEN);
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let browser = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (accepted, peer) = listener.accept().unwrap();
+    let local = accepted.local_addr().unwrap();
+    assert_eq!(ask(peer, Some(local)).await, StatusCode::TEMPORARY_REDIRECT);
+    drop(browser);
+}
+
 #[tokio::test]
 async fn tray_handoff_prepare_honors_configured_ttl() {
     use axum::body::Body;
@@ -2174,6 +2215,7 @@ async fn bootstrap_once_then_conflict() {
             reload_lock: Mutex::new(()),
             listen_reload: Arc::new(Notify::new()),
             last_bound_listen: RwLock::new(None),
+            bound_addrs: RwLock::default(),
             tray: RwLock::new(None),
             tray_handoff: Mutex::new(None),
             deployment_runtime: std::sync::OnceLock::new(),

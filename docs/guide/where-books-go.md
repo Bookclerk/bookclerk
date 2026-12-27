@@ -34,6 +34,23 @@ M4B for the shelf and a small MP3 for an old player, and send each copy
 to the places that want it (see
 [Keeping several copies](../server/output.md#keeping-several-copies)).
 
+### A place you add later
+
+A destination you turn on later starts without the books you already have.
+To copy them there:
+
+1. Open **Activity** and choose **Fill destinations**. An Administrator, an
+   Owner or the operator can do this; an Administrator limited to their own
+   store accounts copies only those accounts' books. The operator also finds it as **Copy
+   them** on the destination's page in **Settings → Plugins**.
+2. Say yes to the question. Bookclerk copies each book from a place that has
+   it, downloads nothing from a store, and overwrites nothing.
+3. Follow it under **Running** in **Activity**. **Cancel** stops it, and the
+   books already copied stay.
+
+For a large library this takes hours and uses your upload and storage. If
+the new place should hold only some books, give it a filter first.
+
 ## How files are named
 
 **Settings → Files and names** sets how folders and files are named. Pick a
