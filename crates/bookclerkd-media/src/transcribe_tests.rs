@@ -664,6 +664,29 @@ async fn the_walk_transcribes_stored_books() {
         .await
         .expect("read")
         .is_empty());
+
+    // A transcript made again writes over the files of the one before.
+    // When a file cannot be written, the earlier rows are forgotten
+    // rather than left naming a mixture, and a later walk starts over.
+    assert!(!library
+        .edition_transcript(&asked)
+        .await
+        .expect("read")
+        .is_empty());
+    let sidecar = storage
+        .path()
+        .join(format!("Asked/Asked.wav{TRANSCRIPT_SUFFIX}"));
+    std::fs::remove_file(&sidecar).expect("the earlier file");
+    std::fs::create_dir(&sidecar).expect("something in its place");
+    let failed = transcribe_edition(&state, None, &walk_with(&pool, None, None), &asked)
+        .await
+        .expect_err("not stored");
+    assert!(failed.to_string().starts_with("no whole copy"), "{failed}");
+    assert!(library
+        .edition_transcript(&asked)
+        .await
+        .expect("read")
+        .is_empty());
     let _ = take_pass();
 }
 

@@ -1128,6 +1128,19 @@ impl Job<'_> {
         self.store(&checkpoint, &spans, true).await
     }
 
+    /// Forgets the transcript rows of `edition_id` when `written`: its
+    /// files may have been written over by a transcript left unfinished.
+    ///
+    /// # Errors
+    ///
+    /// Returns the library error of a failed write.
+    async fn forget(&self, written: bool, edition_id: &str) -> bookclerk_library::Result<()> {
+        if written {
+            self.library.forget_copy_transcript(edition_id).await?;
+        }
+        Ok(())
+    }
+
     /// Writes the transcript files of a copy that was heard to its end,
     /// or none for an unreadable one, and records the copy's rows.
     ///
@@ -1147,6 +1160,11 @@ impl Job<'_> {
         let owner = FileOwner::Edition(plan.edition_id.clone());
         let mut rows = Vec::with_capacity(plan.files.len());
         let mut offset_ms = 0_u64;
+        // Whether a transcript file may have been written over: from then
+        // on the rows of an earlier transcript name a mixture of old and
+        // new text, so a job that cannot finish forgets them and a later
+        // walk makes the transcript again.
+        let mut written = false;
         for (index, (file, heard)) in plan.files.iter().zip(&checkpoint.heard).enumerate() {
             let covered = covered(spans, index);
             let covered_ms = covered.iter().map(|(start, end)| end - start).sum::<u64>();
@@ -1185,6 +1203,7 @@ impl Job<'_> {
                         // What was heard does not make a transcript file;
                         // hearing it again would not either.
                         warn!(edition_id = %plan.edition_id, key = %file.key, error = %err, "a transcript could not be written down");
+                        self.forget(written, &plan.edition_id).await?;
                         return Ok(Heard::Skipped);
                     }
                 };
@@ -1194,8 +1213,10 @@ impl Job<'_> {
                     .record_edition_file(&plan.destination, &key, &owner, FileRole::Transcript)
                     .await?
                 {
+                    self.forget(written, &plan.edition_id).await?;
                     return Ok(Heard::Moved);
                 }
+                written = true;
                 let meta = ObjectMeta {
                     content_type: Some("application/x-ndjson".to_owned()),
                     content_length: u64::try_from(bytes.len()).ok(),
@@ -1203,6 +1224,7 @@ impl Job<'_> {
                 };
                 if let Err(err) = destination.backend.put(&key, bytes.into(), meta).await {
                     debug!(edition_id = %plan.edition_id, key, error = %err, "could not store a transcript file");
+                    self.forget(written, &plan.edition_id).await?;
                     return Ok(Heard::Skipped);
                 }
                 row.words = transcript.word_count();

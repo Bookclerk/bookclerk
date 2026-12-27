@@ -495,7 +495,9 @@ and the next walk continues from there. `always` leaves out the
 processor checks; `off` queues no walk.
 
 A copy the worker cannot decode is marked unreadable and is not read
-again until it is rewritten. A book whose audio could not be fetched is
+again until it is rewritten. A transcript made again writes over the
+files of the one before; when one of them cannot be written, the book
+has no transcript until a later walk makes it. A book whose audio could not be fetched is
 tried again on a later walk. When a walk gets nothing done, the node
 waits a day.
 

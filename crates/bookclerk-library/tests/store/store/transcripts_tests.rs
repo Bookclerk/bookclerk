@@ -181,6 +181,15 @@ async fn a_transcript_names_every_file_of_its_copy() {
         assert_eq!(read[0].mode, Mode::Full);
         assert_eq!(read[0].transcript_key, None);
 
+        // A job that could not finish writing the files forgets the rows.
+        store.forget_copy_transcript(&first).await.unwrap();
+        assert!(store.edition_transcript(&first).await.unwrap().is_empty());
+        assert_eq!(untranscribed(&store).await, both);
+        assert!(store
+            .store_copy_transcript(&of(&first, Mode::Full, &whole))
+            .await
+            .unwrap());
+
         // The rows leave with their audio file.
         crate::entities::edition_files::Entity::delete_by_id((
             "local".to_owned(),

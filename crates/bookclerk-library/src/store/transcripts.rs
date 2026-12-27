@@ -394,6 +394,26 @@ impl LibraryStore {
             .is_some())
     }
 
+    /// Forgets the transcript of `edition_id`, so the next walk makes one.
+    ///
+    /// For a job that began to write new transcript files over the old
+    /// ones and could not finish: the old rows would name a mixture.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the write fails.
+    pub async fn forget_copy_transcript(&self, edition_id: &str) -> Result<()> {
+        self.execute_host_batch(batch::request(
+            &format!("transcript-forget-{}", uuid::Uuid::new_v4()),
+            vec![batch::exec(
+                "DELETE FROM edition_file_transcripts WHERE edition_id = ?",
+                vec![batch::text(edition_id)],
+            )],
+        ))
+        .await?;
+        Ok(())
+    }
+
     /// Stores `transcript` as the transcript of its edition, replacing
     /// any earlier one.
     ///
