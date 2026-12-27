@@ -9533,6 +9533,22 @@ mod tests {
                 }],
                 body: [params.method.as_bytes(), b" ", params.body.as_slice()].concat(),
                 finished: params.method == "POST",
+                form: vec![crate::SignInForm {
+                    action: params.target,
+                    error: Some("Wrong password".into()),
+                    fields: vec![crate::SignInField {
+                        name: "store".into(),
+                        label: "Store".into(),
+                        kind: crate::SignInFieldKind::Choice,
+                        value: Some("us".into()),
+                        options: vec![crate::SignInFieldOption {
+                            value: "us".into(),
+                            label: "United States".into(),
+                        }],
+                    }],
+                    submit_label: "Sign in".into(),
+                    ..crate::SignInForm::default()
+                }],
             })
         }
     }
@@ -9565,6 +9581,11 @@ mod tests {
                 assert_eq!(answer.headers[0].value, "/sign-in/abc/ap/next");
                 assert_eq!(answer.body, b"POST email=a");
                 assert!(answer.finished, "the sign-in is over");
+                let form = &answer.form[0];
+                assert_eq!(form.error.as_deref(), Some("Wrong password"));
+                assert_eq!(form.note, None);
+                assert_eq!(form.fields[0].kind, crate::SignInFieldKind::Choice);
+                assert_eq!(form.fields[0].options[0].label, "United States");
 
                 let err = client
                     .login_request(SignInRequest {

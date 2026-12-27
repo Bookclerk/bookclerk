@@ -3497,7 +3497,9 @@ fn fuzz_corpus_sign_in_answer_holds_invariants() {
 #[allow(clippy::expect_used)]
 #[test]
 fn sign_in_answer_seeds_are_current() {
-    use bookclerk_plugin_abi::{OriginHeader, SignInResponse};
+    use bookclerk_plugin_abi::{
+        OriginHeader, SignInField, SignInFieldKind, SignInFieldOption, SignInForm, SignInResponse,
+    };
     use sign_in_answer_oracle::PATH;
 
     let tagged = |tag: u8, bytes: &[u8]| {
@@ -3518,12 +3520,50 @@ fn sign_in_answer_seeds_are_current() {
                 .collect(),
             body: body.to_vec(),
             finished,
+            form: vec![],
         };
         tagged(2, &serde_json::to_vec(&response).expect("json"))
     };
     let answer =
         |status, headers: &[(&str, &str)], body: &[u8]| answer_with(status, headers, body, false);
+    let form_with = |action: &str, field_name: &str| {
+        let field = |name: &str, kind| SignInField {
+            name: name.into(),
+            label: "Label".into(),
+            kind,
+            value: None,
+            options: vec![],
+        };
+        let response = SignInResponse {
+            status: 200,
+            form: vec![SignInForm {
+                action: action.into(),
+                note: None,
+                error: Some("Your password is incorrect".into()),
+                fields: vec![
+                    SignInField {
+                        value: Some("us".into()),
+                        options: vec![SignInFieldOption {
+                            value: "us".into(),
+                            label: "US".into(),
+                        }],
+                        ..field("marketplace", SignInFieldKind::Choice)
+                    },
+                    field(field_name, SignInFieldKind::Username),
+                    field("password", SignInFieldKind::Password),
+                ],
+                submit_label: "Sign in".into(),
+                other_label: Some("Another way".into()),
+            }],
+            ..SignInResponse::default()
+        };
+        tagged(2, &serde_json::to_vec(&response).expect("json"))
+    };
     let seeds: Vec<(&str, Vec<u8>)> = vec![
+        ("form_ok.bin", form_with(&format!("{PATH}/__start"), "email")),
+        ("form_away.bin", form_with("/api/auth/login", "email")),
+        ("form_markup_name.bin", form_with(PATH, "a\"><script>")),
+        ("form_other_name.bin", form_with(PATH, "other")),
         ("target_page.bin", text(0, PATH.into())),
         ("target_subpage.bin", text(0, format!("{PATH}/ap/signin?openid=1"))),
         ("target_query_dots.bin", text(0, format!("{PATH}?next=/../x"))),

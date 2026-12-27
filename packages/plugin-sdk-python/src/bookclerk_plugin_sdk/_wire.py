@@ -2828,6 +2828,9 @@ def _write_sign_in_response(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
         _origin_header_codec.write(item, elem, caps)
     s.set_data(1, v["body"])
     s.set_bool(16, v["finished"])
+    items = s.init_struct_list(2, len(v["form"]), 0, 6)
+    for item, elem in zip(items, v["form"], strict=True):
+        _sign_in_form_codec.write(item, elem, caps)
 
 
 def _read_sign_in_response(s: _StructReader, caps: _CapTable) -> Any:
@@ -2836,18 +2839,99 @@ def _read_sign_in_response(s: _StructReader, caps: _CapTable) -> Any:
         "headers": [_origin_header_codec.read(item, caps) for item in s.get_struct_list(0, 0, 2)],
         "body": s.get_data(1),
         "finished": s.get_bool(16),
+        "form": [_sign_in_form_codec.read(item, caps) for item in s.get_struct_list(2, 0, 6)],
     }
 
 
-_sign_in_response_codec = _Codec(1, 2, _write_sign_in_response, _read_sign_in_response)
-"""Wire codec for ``SignInResponse`` (1 data words, 2 pointers)."""
+_sign_in_response_codec = _Codec(1, 3, _write_sign_in_response, _read_sign_in_response)
+"""Wire codec for ``SignInResponse`` (1 data words, 3 pointers)."""
+
+
+def _write_sign_in_form(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["action"])
+    if v.get("note") is not None:
+        s.set_text(1, v["note"])
+    if v.get("error") is not None:
+        s.set_text(2, v["error"])
+    items = s.init_struct_list(3, len(v["fields"]), 1, 4)
+    for item, elem in zip(items, v["fields"], strict=True):
+        _sign_in_field_codec.write(item, elem, caps)
+    s.set_text(4, v["submitLabel"])
+    if v.get("otherLabel") is not None:
+        s.set_text(5, v["otherLabel"])
+
+
+def _read_sign_in_form(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "action": s.get_text(0),
+        "fields": [_sign_in_field_codec.read(item, caps) for item in s.get_struct_list(3, 1, 4)],
+        "submitLabel": s.get_text(4),
+    }
+    note = s.get_text(1)
+    if not (note == ""):
+        out["note"] = note
+    error = s.get_text(2)
+    if not (error == ""):
+        out["error"] = error
+    other_label = s.get_text(5)
+    if not (other_label == ""):
+        out["otherLabel"] = other_label
+    return out
+
+
+_sign_in_form_codec = _Codec(0, 6, _write_sign_in_form, _read_sign_in_form)
+"""Wire codec for ``SignInForm`` (0 data words, 6 pointers)."""
+
+
+def _write_sign_in_field(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["name"])
+    s.set_text(1, v["label"])
+    s.set_u16(0, _ord(A.SIGN_IN_FIELD_KINDS, v["kind"], "SignInFieldKind"))
+    if v.get("value") is not None:
+        s.set_text(2, v["value"])
+    items = s.init_struct_list(3, len(v["options"]), 0, 2)
+    for item, elem in zip(items, v["options"], strict=True):
+        _sign_in_field_option_codec.write(item, elem, caps)
+
+
+def _read_sign_in_field(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "name": s.get_text(0),
+        "label": s.get_text(1),
+        "kind": _from_ord(A.SIGN_IN_FIELD_KINDS, s.get_u16(0), "SignInFieldKind"),
+        "options": [_sign_in_field_option_codec.read(item, caps) for item in s.get_struct_list(3, 0, 2)],
+    }
+    value = s.get_text(2)
+    if not (value == ""):
+        out["value"] = value
+    return out
+
+
+_sign_in_field_codec = _Codec(1, 4, _write_sign_in_field, _read_sign_in_field)
+"""Wire codec for ``SignInField`` (1 data words, 4 pointers)."""
+
+
+def _write_sign_in_field_option(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["value"])
+    s.set_text(1, v["label"])
+
+
+def _read_sign_in_field_option(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "value": s.get_text(0),
+        "label": s.get_text(1),
+    }
+
+
+_sign_in_field_option_codec = _Codec(0, 2, _write_sign_in_field_option, _read_sign_in_field_option)
+"""Wire codec for ``SignInFieldOption`` (0 data words, 2 pointers)."""
 
 
 def _write_sign_in_response_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     kind = v["kind"]
     if kind == "ok":
         s.set_u16(0, 0)
-        _sign_in_response_codec.write(s.init_struct(0, 1, 2), v["value"], caps)
+        _sign_in_response_codec.write(s.init_struct(0, 1, 3), v["value"], caps)
     elif kind == "err":
         s.set_u16(0, 1)
         _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
@@ -2858,7 +2942,7 @@ def _write_sign_in_response_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> N
 def _read_sign_in_response_reply(s: _StructReader, caps: _CapTable) -> Any:
     disc = s.get_u16(0)
     if disc == 0:
-        return {"kind": "ok", "value": _sign_in_response_codec.read(s.get_struct(0, 1, 2), caps)}
+        return {"kind": "ok", "value": _sign_in_response_codec.read(s.get_struct(0, 1, 3), caps)}
     elif disc == 1:
         return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
     raise ValueError(f"unknown SignInResponseReply union member: {disc}")

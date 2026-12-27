@@ -36,7 +36,13 @@ guest (`loginRequest`), and the guest registers the device as Android
 name, on a branch and in the hosted demo. The guest runs the server in
 its embedded mode: the first page asks only for the marketplace
 (preselected from the browser's `Accept-Language`), and the finish page
-points back to the library. The account's label is the holder's name from
+points back to the library. That first page is a form the library writes
+from `SignInResponse.form`, so password managers can fill it: the
+marketplace, the Amazon email and the password. The guest submits them to
+Amazon's sign-in form, shows Amazon's own error on a refusal, and hands the
+browser Amazon's page when it asks for a one-time code, a puzzle or an
+approval, or when the person chooses Amazon's page instead. It neither logs
+nor keeps the password. The account's label is the holder's name from
 Amazon's registration answer. There is **no** username/password flag: credentials are entered
 in the browser. Amazon accounts with **2FA/MFA enabled require completing OTP**
 (or SMS / mobile verification) during that browser step, so headless agents
@@ -56,7 +62,7 @@ a title's details can play
 ## Personal state
 
 The plugin declares `personalReads` and `personalWrites` for the
-position, finished mark, ratings and review ([store state ADR](../../../../docs/adr/store-personal-state.md)).
+position, finished mark, ratings, review and want-to-read shelf ([store state ADR](../../../../docs/adr/store-personal-state.md)).
 The endpoints come from the Audible Android app; the request bodies and
 reply parsers live in `bookclerk-audible-catalog::personal`, which the
 `audible_personal` fuzz target covers.
@@ -66,6 +72,7 @@ reply parsers live in `bookclerk-audible-catalog::personal`, which the
 | Position | `GET annotations/lastpositions?asins=…` (at most 25 ASINs a request, Audible's limit), with the runtime from `GET catalog/products` | `PUT lastpositions/{asin}` with the recording's ACR (below) |
 | Finished | `GET stats/status/finished` (listed once per account and reused across batches for 2 minutes, or until a finished write) | `PUT stats/events` (`ManualMarkAsFinished` / `ManualMarkAsUnfinished`) |
 | Ratings, review | `GET library/reviews/{asin}`, four at a time | `PUT catalog/review` |
+| Wishlist | `GET collections/__WISHLIST/items`, page by page, with names from `GET catalog/products` | `POST` / `DELETE` on `collections/__WISHLIST/items` with the list's state token |
 
 - A position names the recording by its content reference (ACR), which
   `GET content/{asin}/metadata?response_groups=content_reference` answers
@@ -100,6 +107,10 @@ reply parsers live in `bookclerk-audible-catalog::personal`, which the
 - A read of positions answers every title asked, so the host can send
   Bookclerk's position to one Audible has none for. A position that does
   not read goes out as a change time alone, which the host leaves be.
+- The wishlist is the only shelf Audible keeps, so a title's reading status
+  is *want to read* or *none*. `listWantedTitles` lists it, and titles are
+  found by ASIN. A title the catalog no longer describes is left out of the
+  list, and its shelf still says it is wanted, so its wish stays.
 - A read answers by ASIN only; with no product ids it answers nothing,
   because Audible has no listing of titles whose state changed.
 

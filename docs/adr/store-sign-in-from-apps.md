@@ -1,6 +1,7 @@
 # ADR: Store sign-in from an app goes through the system browser
 
-- **Status:** Accepted
+- **Status:** Accepted. Amended 2026-12-27: the library writes the form
+  that asks for a store's password (decision 8).
 - **Date:** 2026-12-22
 
 ## Context
@@ -70,10 +71,29 @@ We considered three ways for an app to sign in to a store:
    the alternative, but stores refuse to run inside one. The pages keep
    their sandbox and may still load from and post to any `https` address,
    because a store's own sign-in does.
+8. **The library writes the form that asks for a store's password**
+   (2026-12-27). Password managers don't fill a sandboxed page, because its
+   origin is opaque, so Amazon's proxied page could not be filled. A plugin
+   may now describe a form (`SignInResponse.form`: labelled user name,
+   password, choice and hidden fields, in plain text), and the library
+   writes the page on its own origin with no script. We considered letting
+   a plugin mark its own page as free of scripts and serving that outside
+   the sandbox. We decided against it: browsers fill a saved Bookclerk
+   login into any password field on the library's address, so a plugin's
+   page could hold a field the person never sees and collect it with one
+   click. On the library's page every field but plain values is shown and
+   labelled. The store's own pages stay in the sandbox and follow when the
+   store asks for more than a password.
 
 ## Consequences
 
 - Every sign-in to a store takes one more click.
+- A store password typed into the library's form passes through the library
+  and the plugin on its way to the store, as it already did on the proxied
+  page. Neither logs or keeps it.
+- The library's form stands on the library's address, so a password manager
+  offers the Bookclerk login there first. The form says not to use it, and
+  the person picks the store's login by searching for it.
 - A clerk connects a store without opening a port and without its person
   finding the library's address.
 - The person keeps their browser's address bar, saved passwords and

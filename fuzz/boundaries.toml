@@ -486,7 +486,7 @@ artifacts = ["bookclerk"]
 
 [targets.sign_in_answer]
 crate = "bookclerk-plugin-abi"
-boundary = "The browser sign-in the host serves on the library's own origin: browser request targets and headers it forwards to a storefront guest, and the guest's SignInResponse and the URLs it sends the browser to"
+boundary = "The browser sign-in the host serves on the library's own origin: browser request targets and headers it forwards to a storefront guest, and the guest's SignInResponse, the form it asks for and the URLs it sends the browser to"
 input_from = "guest; anyone who can reach the library (requests)"
 side = "host"
 artifacts = ["bookclerk"]
@@ -1139,9 +1139,9 @@ artifacts = ["bookclerk"]
 
 [targets.audible_personal]
 crate = "bookclerk-audible-catalog"
-boundary = "Audible's signed replies about the account holder's own state: last positions, finished marks, their own review and a review save's answer"
+boundary = "Audible's signed replies about the account holder's own state: last positions, finished marks, the wishlist and its state token, their own review and a review save's answer"
 input_from = "store"
-# Only the audible guest's readPersonalState and writePersonalState parse it.
+# Only the audible guest's readPersonalState, writePersonalState and listWantedTitles parse it.
 side = "guest"
 artifacts = ["bookclerk"]
 

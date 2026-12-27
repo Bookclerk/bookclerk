@@ -144,6 +144,7 @@ mod tests {
                     .inbox(user, None, 10)
                     .await
                     .unwrap()
+                    .items
                     .into_iter()
                     .map(|entry| (entry.title, entry.text))
                     .collect::<Vec<_>>()

@@ -34,10 +34,12 @@ use axum::extract::{OriginalUri, Path, Request, State};
 use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use bookclerk_plugin_abi::sign_in::{
-    check_sign_in_response, check_sign_in_target, forwarded_request_headers,
+    check_sign_in_response, check_sign_in_target, forwarded_request_headers, SIGN_IN_OTHER_FIELD,
     SIGN_IN_SECURITY_HEADERS,
 };
-use bookclerk_plugin_abi::{SignInResponse, MAX_SIGN_IN_REQUEST_BODY_BYTES};
+use bookclerk_plugin_abi::{
+    SignInField, SignInFieldKind, SignInForm, SignInResponse, MAX_SIGN_IN_REQUEST_BODY_BYTES,
+};
 use bookclerk_source::{ContentSource, SignInHttpRequest, SignInRoute};
 use tracing::warn;
 
@@ -55,6 +57,13 @@ const APP_LINK: &str = "bookclerk://open";
 /// script, no request, no form and no frame around them.
 const OWN_PAGE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; \
      form-action 'none'; frame-ancestors 'none'";
+
+/// Content-Security-Policy of the page [`form_page`] writes: as
+/// [`OWN_PAGE_CSP`], with the form. Its address is the checked one the page
+/// was written with, so nothing else needs a narrower rule; `https:` lets
+/// the answer send the browser on to the store.
+const FORM_PAGE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; \
+     form-action 'self' https:; frame-ancestors 'none'";
 
 /// How long a one-use hand-off waits for the browser to open it.
 const HAND_OFF_TTL: Duration = Duration::from_secs(120);
@@ -390,6 +399,111 @@ fn introduction_page(started: &StartedSignIn) -> Response {
     )
 }
 
+/// The library's own page around a form the storefront asks for. The page is
+/// written here, from checked plain text, so it can stand outside the
+/// sandbox: password managers fill it, and it can hold nothing the person
+/// does not see.
+///
+/// # Arguments
+///
+/// * `store` - The storefront's name.
+/// * `form` - The checked form.
+fn form_page(store: &str, form: &SignInForm) -> Response {
+    let store = escape_html(store);
+    let mut content = String::from("<div style=\"max-width:22rem;margin:0 auto;text-align:left\">");
+    if let Some(error) = &form.error {
+        content.push_str(&format!(
+            "<p role=\"alert\" style=\"padding:.7rem;border:1px solid #b3261e;\
+             border-radius:.5rem;color:#b3261e\">{}</p>",
+            escape_html(error)
+        ));
+    }
+    if let Some(note) = &form.note {
+        content.push_str(&format!("<p>{}</p>", escape_html(note)));
+    }
+    content.push_str(&format!(
+        "<p>Enter your {store} account, not your Bookclerk password.</p>\
+         <form method=\"post\" action=\"{}\">",
+        escape_html(&form.action)
+    ));
+    for field in &form.fields {
+        content.push_str(&form_field(field));
+    }
+    content.push_str(&format!(
+        "<p><button type=\"submit\" style=\"{BUTTON_STYLE};{FORM_BUTTON_STYLE}\">{}</button></p>",
+        escape_html(&form.submit_label)
+    ));
+    if let Some(other) = &form.other_label {
+        content.push_str(&format!(
+            "<p><button type=\"submit\" name=\"{SIGN_IN_OTHER_FIELD}\" value=\"1\" formnovalidate \
+             style=\"{FORM_BUTTON_STYLE};padding:.7rem;border:1px solid #1f4e3d;\
+             border-radius:.5rem;background:#fff;color:#1f4e3d\">{}</button></p>",
+            escape_html(other)
+        ));
+    }
+    content.push_str("</form></div>");
+    let mut response = own_page(&format!("Sign in to {store}"), &content);
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(FORM_PAGE_CSP),
+    );
+    response
+}
+
+/// One field of [`form_page`], as HTML.
+fn form_field(field: &SignInField) -> String {
+    let name = escape_html(&field.name);
+    let value = escape_html(field.value.as_deref().unwrap_or_default());
+    let input = match field.kind {
+        SignInFieldKind::Hidden => {
+            return format!("<input type=\"hidden\" name=\"{name}\" value=\"{value}\">");
+        }
+        SignInFieldKind::Username => format!(
+            "<input id=\"{name}\" name=\"{name}\" value=\"{value}\" type=\"text\" \
+             inputmode=\"email\" autocomplete=\"username\" autocapitalize=\"none\" \
+             spellcheck=\"false\" required style=\"{FIELD_STYLE}\">"
+        ),
+        SignInFieldKind::Password => format!(
+            "<input id=\"{name}\" name=\"{name}\" type=\"password\" \
+             autocomplete=\"current-password\" required style=\"{FIELD_STYLE}\">"
+        ),
+        SignInFieldKind::Choice => {
+            let options: String = field
+                .options
+                .iter()
+                .map(|option| {
+                    let chosen = if field.value.as_deref() == Some(option.value.as_str()) {
+                        " selected"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "<option value=\"{}\"{chosen}>{}</option>",
+                        escape_html(&option.value),
+                        escape_html(&option.label)
+                    )
+                })
+                .collect();
+            format!(
+                "<select id=\"{name}\" name=\"{name}\" style=\"{FIELD_STYLE}\">{options}</select>"
+            )
+        }
+    };
+    format!(
+        "<p><label for=\"{name}\" style=\"font-weight:600\">{}</label>{input}</p>",
+        escape_html(&field.label)
+    )
+}
+
+/// Inline style of a field [`form_page`] shows; 16px keeps phones from
+/// zooming in on it.
+const FIELD_STYLE: &str = "display:block;box-sizing:border-box;width:100%;margin-top:.3rem;\
+     padding:.6rem;border:1px solid #767676;border-radius:.4rem;font-size:16px";
+
+/// Inline style the buttons of [`form_page`] share.
+const FORM_BUTTON_STYLE: &str = "width:100%;box-sizing:border-box;border-style:solid;\
+     border-width:1px;border-color:#1f4e3d;font:inherit;cursor:pointer";
+
 /// Inline style of the one button on the library's own pages.
 const BUTTON_STYLE: &str = "display:inline-block;padding:.7rem 1.4rem;border-radius:.5rem;\
      background:#1f4e3d;color:#fff;text-decoration:none";
@@ -535,6 +649,7 @@ pub(crate) async fn forward(
                 .collect(),
             body: answer.body,
             finished: answer.finished,
+            form: answer.form,
         },
         &path,
     );
@@ -551,6 +666,9 @@ pub(crate) async fn forward(
     };
     if served.finished {
         return finish_page(source.display_name(), from);
+    }
+    if let Some(form) = served.form {
+        return form_page(source.display_name(), &form);
     }
     let mut response = Response::new(Body::from(served.body));
     *response.status_mut() = StatusCode::from_u16(served.status).unwrap_or(StatusCode::OK);

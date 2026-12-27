@@ -1338,6 +1338,11 @@ impl ContentSource for SignInStub {
             headers,
             body: b"<form method=post>".to_vec(),
             finished: target.ends_with("/done"),
+            form: if target.ends_with("/form") {
+                vec![store_form(&target)]
+            } else {
+                Vec::new()
+            },
         })
     }
 
@@ -1364,6 +1369,43 @@ impl ContentSource for SignInStub {
         _opts: &bookclerk_source::FetchOptions,
     ) -> bookclerk_source::Result<bookclerk_source::SourceFetch> {
         Err(SourceError::api("the sign-in stub does not fetch"))
+    }
+}
+
+/// The form [`SignInStub`] asks the library to show.
+fn store_form(action: &str) -> bookclerk_plugin_abi::SignInForm {
+    use bookclerk_plugin_abi::{SignInField, SignInFieldKind, SignInFieldOption, SignInForm};
+    let field = |name: &str, kind, value: Option<&str>| SignInField {
+        name: name.into(),
+        label: format!("Store {name}"),
+        kind,
+        value: value.map(Into::into),
+        options: Vec::new(),
+    };
+    SignInForm {
+        action: action.into(),
+        note: None,
+        error: Some("Your password is <b>wrong</b>".into()),
+        fields: vec![
+            SignInField {
+                options: vec![
+                    SignInFieldOption {
+                        value: "us".into(),
+                        label: "US".into(),
+                    },
+                    SignInFieldOption {
+                        value: "uk".into(),
+                        label: "UK".into(),
+                    },
+                ],
+                ..field("region", SignInFieldKind::Choice, Some("uk"))
+            },
+            field("email", SignInFieldKind::Username, Some("a\"b@example.com")),
+            field("password", SignInFieldKind::Password, None),
+            field("again", SignInFieldKind::Hidden, Some("1")),
+        ],
+        submit_label: "Sign in".into(),
+        other_label: Some("Use the store's page".into()),
     }
 }
 
@@ -1499,6 +1541,30 @@ async fn browser_sign_in_pages_are_served_by_token() {
         assert_eq!(seen[0].body, b"email=a");
         assert!(seen[0].headers.iter().all(|(name, _)| name != "cookie"));
     }
+
+    // A form the store asks for is the library's own page, outside the
+    // sandbox, with the store's text as text.
+    let (status, headers, body) =
+        sign_in_page(&app, "POST", &format!("{page}/form"), Some(&cookie)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let policy = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+    assert!(policy.starts_with("default-src 'none'"), "{policy}");
+    assert!(policy.contains("form-action 'self' https:"), "{policy}");
+    assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+    for shown in [
+        "<p role=\"alert\"",
+        "Your password is &lt;b&gt;wrong&lt;/b&gt;",
+        "not your Bookclerk password",
+        "<option value=\"uk\" selected>UK</option>",
+        "value=\"a&quot;b@example.com\"",
+        "autocomplete=\"username\"",
+        "autocomplete=\"current-password\"",
+        "<input type=\"hidden\" name=\"again\" value=\"1\">",
+        "name=\"other\" value=\"1\" formnovalidate",
+    ] {
+        assert!(body.contains(shown), "{shown} is not in {body}");
+    }
+    seen.lock().unwrap().pop();
 
     // A store answer that redirects out of the path is not served.
     let (status, headers, _) = sign_in_page(&app, "GET", &format!("{page}/away"), None).await;

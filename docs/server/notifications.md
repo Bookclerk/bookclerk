@@ -46,6 +46,7 @@ types are:
 | Type | Audience | Sent when |
 | --- | --- | --- |
 | `test` | `operational` | An administrator sends a channel the test notification |
+| `library_books_arrived` | `patron` | A scan of a patron's own store account brought the library books it did not hold for that account; one notification per scan, with how many |
 | `follow_new_title` | `patron` | Bookclerk first learns of a title in a series or by a person the patron follows, after the follow's last check, with notifications on (see [Follows](../internals/discovery.md#follows)) |
 
 ## Channels and routes (administrators)
@@ -177,8 +178,11 @@ A person can also turn on alerts for one device from the bell:
 - **In a browser**, **Show browser notifications on this device** asks for
   the browser's permission. New unread entries then show as browser
   notifications while the app is open in a tab that does not have focus;
-  clicking one focuses the tab and opens the entry's page. A browser that
-  blocked the site says so, and only its site settings can undo that.
+  clicking one focuses the tab and opens the entry's page. Turning it on
+  shows a first one, **Notifications are on**, so you can see that they
+  arrive. A browser that blocked the site says so, and only its site
+  settings can undo that; one that can't show them from a page says that
+  too.
 - **In the desktop window**, **Show system notifications on this device**
   posts each new unread entry as a native notification (D-Bus on Linux,
   the notification center on macOS, a toast on Windows) while the window

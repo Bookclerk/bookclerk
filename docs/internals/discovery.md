@@ -615,6 +615,12 @@ are cheap when little changed, because unchanged store calls come from the
 24-hour cache. Apart from the person who wished, someone without stored
 shelves is left to their first read.
 
+A scan writes thousands of holdings, one event each. While a job queued for
+an earlier holding still waits, a later holding needs nothing more, so its
+delivery ends at once and only notes the listing for the store's
+[catalog fill](#catalog-fill). A scan so costs one round of jobs, not one
+per book.
+
 A job that has already started may have read the data before the change,
 so a change only folds into a job that is still pending. When the job the
 consumer needs is running or has just finished (or the queue is full), the
@@ -2755,7 +2761,10 @@ holds or wishes for, through each store that can list them (see
    id never listed, wanted again since its last listing, or listed more
    than 30 days ago. It lists each one in
    pages of 50, at most 10 pages, one id at a time with a second between
-   them, and records every book in the [shared listing
+   them. A fill the library queued itself runs at priority -5, and after
+   each id it parks while a job of higher priority waits, then goes on
+   where it stopped: on a server with one network worker, the shelves of a
+   person who just connected an account come first. It lists each id, and records every book in the [shared listing
    pool](#shared-listing-pool), placed in its series and under its people
    by the store's own ids. The store's first page gives the row its
    profile (name, blurb or biography, image, store page and book count)

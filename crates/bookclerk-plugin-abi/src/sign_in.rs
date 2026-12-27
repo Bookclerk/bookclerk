@@ -7,8 +7,9 @@
 //! browser gets. They run over plain values so the fuzz target and the unit
 //! tests drive the code the host runs.
 
-use crate::generated::{OriginHeader, SignInResponse};
+use crate::generated::{OriginHeader, SignInField, SignInFieldKind, SignInForm, SignInResponse};
 use crate::limits::{
+    MAX_SIGN_IN_FIELD_OPTIONS, MAX_SIGN_IN_FORM_FIELDS, MAX_SIGN_IN_FORM_TEXT_BYTES,
     MAX_SIGN_IN_HEADERS, MAX_SIGN_IN_HEADER_BYTES, MAX_SIGN_IN_PATH_BYTES,
     MAX_SIGN_IN_RESPONSE_BODY_BYTES, MAX_SIGN_IN_TARGET_BYTES,
 };
@@ -225,6 +226,105 @@ pub struct ServedSignIn {
     /// Whether the browser's part is over; the host then serves its own
     /// finish page rather than `headers` and `body`.
     pub finished: bool,
+    /// The form the host shows rather than `headers` and `body`.
+    pub form: Option<SignInForm>,
+}
+
+/// Name the second button of a [`SignInForm`] sends, which no field may use.
+pub const SIGN_IN_OTHER_FIELD: &str = "other";
+
+/// Checks a form the guest asks the host to show (`SignInResponse.form`).
+///
+/// # Arguments
+///
+/// * `form` - The guest's form.
+/// * `path` - The offered sign-in path.
+///
+/// # Errors
+///
+/// [`PluginError::invalid_params`] when the form posts outside the sign-in
+/// path, a text is longer than `maxSignInFormTextBytes` or holds a control
+/// character, a label is empty, the fields break their count, name or kind
+/// rules, or a password field carries a value. Values are never echoed.
+pub fn check_sign_in_form(form: &SignInForm, path: &str) -> Result<()> {
+    let refuse = |what: &str| Err(PluginError::invalid_params(format!("sign-in form {what}")));
+    check_sign_in_target(&form.action, path)?;
+    let texts = [
+        form.note.as_deref(),
+        form.error.as_deref(),
+        form.other_label.as_deref(),
+    ];
+    if !texts.into_iter().flatten().all(is_form_text) || !is_form_label(&form.submit_label) {
+        return refuse("text is empty, too long or has control characters");
+    }
+    if form.fields.is_empty() || form.fields.len() > MAX_SIGN_IN_FORM_FIELDS as usize {
+        return refuse("must have 1 to `maxSignInFormFields` fields");
+    }
+    for (at, field) in form.fields.iter().enumerate() {
+        check_sign_in_field(field)?;
+        if form.fields[..at]
+            .iter()
+            .any(|other| other.name == field.name)
+        {
+            return refuse("repeats a field name");
+        }
+    }
+    Ok(())
+}
+
+/// Checks one field of [`check_sign_in_form`] on its own.
+fn check_sign_in_field(field: &SignInField) -> Result<()> {
+    let refuse = |what: &str| Err(PluginError::invalid_params(format!("sign-in field {what}")));
+    let name_ok = !field.name.is_empty()
+        && field.name.len() <= MAX_SIGN_IN_FORM_TEXT_BYTES as usize
+        && field.name != SIGN_IN_OTHER_FIELD
+        && field
+            .name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if !name_ok {
+        return refuse("name is not letters, digits and `_`");
+    }
+    let hidden = field.kind == SignInFieldKind::Hidden;
+    if !(is_form_label(&field.label) || hidden && field.label.is_empty())
+        || !field.value.as_deref().is_none_or(is_form_text)
+    {
+        return refuse("text is empty, too long or has control characters");
+    }
+    match field.kind {
+        SignInFieldKind::Password if field.value.is_some() => {
+            return refuse("of kind `password` carries a value");
+        }
+        SignInFieldKind::Choice => {
+            if field.options.is_empty() || field.options.len() > MAX_SIGN_IN_FIELD_OPTIONS as usize
+            {
+                return refuse("of kind `choice` must have 1 to `maxSignInFieldOptions` options");
+            }
+            if !field
+                .options
+                .iter()
+                .all(|option| is_form_text(&option.value) && is_form_label(&option.label))
+            {
+                return refuse("option text is empty, too long or has control characters");
+            }
+            return Ok(());
+        }
+        SignInFieldKind::Password | SignInFieldKind::Username | SignInFieldKind::Hidden => {}
+    }
+    if !field.options.is_empty() {
+        return refuse("has options but is not of kind `choice`");
+    }
+    Ok(())
+}
+
+/// True for form text within its size with no control character.
+fn is_form_text(text: &str) -> bool {
+    text.len() <= MAX_SIGN_IN_FORM_TEXT_BYTES as usize && !text.chars().any(char::is_control)
+}
+
+/// True for [`is_form_text`] a person can read: not blank.
+fn is_form_label(text: &str) -> bool {
+    is_form_text(text) && !text.trim().is_empty()
 }
 
 /// Checks a guest's answer to one sign-in request and keeps what the host
@@ -243,8 +343,9 @@ pub struct ServedSignIn {
 ///
 /// [`PluginError::invalid_params`] when the status is outside 200 to 599,
 /// the body is longer than `maxSignInResponseBodyBytes`, the headers break
-/// the count, size or syntax rules, or a `location` leads anywhere but
-/// under the sign-in path or to an `https://` URL. Values are never echoed.
+/// the count, size or syntax rules, a `location` leads anywhere but under
+/// the sign-in path or to an `https://` URL, or there is more than one form
+/// or one [`check_sign_in_form`] refuses. Values are never echoed.
 pub fn check_sign_in_response(response: SignInResponse, path: &str) -> Result<ServedSignIn> {
     if !(200..=599).contains(&response.status) {
         return Err(PluginError::invalid_params(format!(
@@ -297,11 +398,22 @@ pub fn check_sign_in_response(response: SignInResponse, path: &str) -> Result<Se
             value: header.value,
         });
     }
+    let mut forms = response.form.into_iter();
+    let form = forms.next();
+    if forms.next().is_some() {
+        return Err(PluginError::invalid_params(
+            "a sign-in answer has more than one form",
+        ));
+    }
+    if let Some(form) = &form {
+        check_sign_in_form(form, path)?;
+    }
     Ok(ServedSignIn {
         status: response.status,
         headers: kept,
         body: response.body,
         finished: response.finished,
+        form,
     })
 }
 
@@ -400,6 +512,7 @@ mod tests {
                 ],
                 body: b"<p>hi</p>".to_vec(),
                 finished: true,
+                form: vec![],
             },
             PATH,
         )
@@ -414,6 +527,74 @@ mod tests {
         );
     }
 
+    /// A form with a user name and a password field.
+    fn form() -> SignInForm {
+        let field = |name: &str, kind| SignInField {
+            name: name.into(),
+            label: name.into(),
+            kind,
+            value: None,
+            options: vec![],
+        };
+        SignInForm {
+            action: format!("{PATH}/start"),
+            note: None,
+            error: Some("Wrong <password>".into()),
+            fields: vec![
+                field("email", SignInFieldKind::Username),
+                field("password", SignInFieldKind::Password),
+            ],
+            submit_label: "Sign in".into(),
+            other_label: None,
+        }
+    }
+
+    #[test]
+    fn forms_keep_their_rules() {
+        check_sign_in_form(&form(), PATH).expect("ok");
+        let refused = |what: &str, change: &dyn Fn(&mut SignInForm)| {
+            let mut form = form();
+            change(&mut form);
+            check_sign_in_form(&form, PATH).expect_err(what);
+        };
+        refused("away", &|f| f.action = "/api/auth/logout".into());
+        refused("absolute", &|f| f.action = "https://evil.example/".into());
+        refused("no fields", &|f| f.fields.clear());
+        refused("many fields", &|f| {
+            f.fields = (0..17)
+                .map(|at| SignInField {
+                    name: format!("f{at}"),
+                    ..f.fields[0].clone()
+                })
+                .collect();
+        });
+        refused("no label", &|f| f.submit_label = " ".into());
+        refused("no field label", &|f| f.fields[0].label.clear());
+        refused("long note", &|f| f.note = Some("a".repeat(1025)));
+        refused("control", &|f| f.note = Some("a\u{1b}b".into()));
+        refused("repeat", &|f| f.fields[1].name = "email".into());
+        refused("reserved", &|f| f.fields[0].name = "other".into());
+        refused("markup name", &|f| f.fields[0].name = "a\"b".into());
+        refused("password value", &|f| f.fields[1].value = Some("x".into()));
+        refused("no options", &|f| {
+            f.fields[0].kind = SignInFieldKind::Choice
+        });
+        refused("stray options", &|f| {
+            f.fields[0].options = vec![crate::SignInFieldOption {
+                value: "us".into(),
+                label: "US".into(),
+            }];
+        });
+        let answer = |form| SignInResponse {
+            status: 200,
+            form,
+            ..SignInResponse::default()
+        };
+        let served = check_sign_in_response(answer(vec![form()]), PATH).expect("served");
+        assert_eq!(served.form, Some(form()));
+        check_sign_in_response(answer(vec![form(), form()]), PATH).expect_err("two");
+    }
+
     #[test]
     fn responses_refuse_escapes_and_oversize() {
         let answer = |status: u16, headers: Vec<OriginHeader>, body: usize| SignInResponse {
@@ -421,6 +602,7 @@ mod tests {
             headers,
             body: vec![b'x'; body],
             finished: false,
+            form: vec![],
         };
         check_sign_in_response(answer(101, vec![], 0), PATH).expect_err("101");
         check_sign_in_response(answer(600, vec![], 0), PATH).expect_err("600");

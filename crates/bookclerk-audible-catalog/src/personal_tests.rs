@@ -286,3 +286,52 @@ fn a_live_last_position_keeps_its_change_time() {
     assert_eq!(read[0].position_ms, Some(0));
     assert_eq!(read[0].changed_at_ms, 1_658_957_422_710);
 }
+
+#[test]
+fn a_wishlist_page_lists_each_asin_once_with_when_it_was_added() {
+    let body = br#"{"continuation_token":"NEXT","items":[
+        {"asin":"B0WANT0001","addition_date":"2025-12-16T10:09:58Z"},
+        {"asin":" b0want0002 ","addition_date":null},
+        {"asin":"B0WANT0001","addition_date":"2026-07-01T00:00:00Z"},
+        {"title":"no asin"}]}"#;
+    let page = parse_wishlist_page(body).unwrap();
+    let listed: Vec<(&str, u64)> = page
+        .items
+        .iter()
+        .map(|item| (item.asin.as_str(), item.added_at_ms))
+        .collect();
+    assert_eq!(
+        listed,
+        [("B0WANT0001", 1_765_879_798_000), ("B0WANT0002", 0)]
+    );
+    assert_eq!(page.continuation.as_deref(), Some("NEXT"));
+    assert!(!page.unusable_continuation);
+    let page = parse_wishlist_page(br#"{"items":[],"continuation_token":"a b"}"#).unwrap();
+    assert_eq!(page.continuation, None);
+    assert!(page.unusable_continuation, "more titles follow");
+    assert_eq!(
+        parse_wishlist_page(br#"{"items":7}"#),
+        Err(PersonalReplyError::MissingList("items"))
+    );
+}
+
+#[test]
+fn a_wishlist_change_names_the_lists_state() {
+    let state = parse_collection_state(br#"{"state_token":"1750324850749"}"#).unwrap();
+    assert_eq!(state.as_deref(), Some("1750324850749"));
+    assert_eq!(parse_collection_state(b"{}"), Ok(None));
+    assert_eq!(
+        parse_collection_state(br#"{"state_token":"a b"}"#),
+        Ok(None)
+    );
+    assert_eq!(
+        parse_collection_state(b"<html>"),
+        Err(PersonalReplyError::NotJson)
+    );
+    assert_eq!(
+        wishlist_add_body(&["B0WANT0001".to_owned()], "7"),
+        serde_json::json!({
+            "collection_id": "__WISHLIST", "asins": ["B0WANT0001"], "state_token": "7"
+        })
+    );
+}

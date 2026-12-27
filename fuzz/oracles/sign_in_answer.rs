@@ -29,17 +29,21 @@
 //!   and syntax rules hold; an accepted one keeps its status, body and
 //!   `finished` and
 //!   exactly its `content-type` and `location` fields, in order and
-//!   lowercase, so `set-cookie` and every other field are dropped;
+//!   lowercase, so `set-cookie` and every other field are dropped. A form
+//!   it asks the host to write is at most one, posts under the sign-in path
+//!   and holds only bounded plain text;
 //! - forwarded request headers are an in-order subset of the browser's,
 //!   lowercase tokens with visible values, within the count and size caps,
 //!   and never a credential, the authority, forwarding or connection field.
+
+use std::collections::BTreeSet;
 
 use bookclerk_plugin_abi::sign_in::{
     check_sign_in_response, check_sign_in_target, forwarded_request_headers, sign_in_url_ok,
 };
 use bookclerk_plugin_abi::{
-    OriginHeader, SignInResponse, MAX_SIGN_IN_HEADERS, MAX_SIGN_IN_HEADER_BYTES,
-    MAX_SIGN_IN_RESPONSE_BODY_BYTES, MAX_SIGN_IN_TARGET_BYTES,
+    OriginHeader, SignInFieldKind, SignInForm, SignInResponse, MAX_SIGN_IN_HEADERS,
+    MAX_SIGN_IN_HEADER_BYTES, MAX_SIGN_IN_RESPONSE_BODY_BYTES, MAX_SIGN_IN_TARGET_BYTES,
 };
 
 /// The sign-in path every check runs against: the shape the portal mounts.
@@ -190,6 +194,7 @@ fn check_response(json: &[u8]) {
             assert_eq!(served.status, response.status);
             assert_eq!(served.body, response.body);
             assert_eq!(served.finished, response.finished);
+            assert_eq!(served.form.as_ref(), response.form.first());
             let kept: Vec<OriginHeader> = response
                 .headers
                 .iter()
@@ -207,11 +212,50 @@ fn check_response(json: &[u8]) {
     }
 }
 
+/// The form rules, restated: plain text of a bounded size everywhere, one to
+/// sixteen uniquely named fields whose names need no escaping, options on
+/// `choice` fields alone and never a prefilled password.
+fn form_ok(form: &SignInForm) -> bool {
+    let text = |t: &str| t.len() <= 1024 && t.chars().all(|c| !c.is_control());
+    let label = |t: &str| text(t) && t.chars().any(|c| !c.is_whitespace());
+    let maybe = |t: &Option<String>| t.as_ref().map_or(true, |t| text(t));
+    let names: BTreeSet<&str> = form.fields.iter().map(|f| f.name.as_str()).collect();
+    form.action.len() <= MAX_SIGN_IN_TARGET_BYTES as usize
+        && target_ok(&form.action)
+        && maybe(&form.note)
+        && maybe(&form.error)
+        && maybe(&form.other_label)
+        && label(&form.submit_label)
+        && (1..=16).contains(&form.fields.len())
+        && names.len() == form.fields.len()
+        && !names.contains("other")
+        && form.fields.iter().all(|field| {
+            let choice = field.kind == SignInFieldKind::Choice;
+            let hidden = field.kind == SignInFieldKind::Hidden;
+            let password = field.kind == SignInFieldKind::Password;
+            (1..=1024).contains(&field.name.len())
+                && field
+                    .name
+                    .chars()
+                    .all(|c| matches!(c, 'a'..='z' | 'A'..='Z' | '0'..='9' | '_'))
+                && (label(&field.label) || (hidden && field.label.is_empty()))
+                && maybe(&field.value)
+                && !(password && field.value.is_some())
+                && (if choice { 1..=64 } else { 0..=0 }).contains(&field.options.len())
+                && field
+                    .options
+                    .iter()
+                    .all(|option| text(&option.value) && label(&option.label))
+        })
+}
+
 /// The response rules, restated.
 fn response_ok(response: &SignInResponse) -> bool {
     if !(200..=599).contains(&response.status)
         || response.body.len() > MAX_SIGN_IN_RESPONSE_BODY_BYTES as usize
         || response.headers.len() > MAX_SIGN_IN_HEADERS as usize
+        || response.form.len() > 1
+        || !response.form.iter().all(form_ok)
     {
         return false;
     }
