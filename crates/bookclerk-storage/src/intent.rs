@@ -38,7 +38,9 @@ pub struct StorageCapabilities {
     /// [`StorageBackend::delete_if_match`].
     #[serde(default)]
     pub conditioned_move: bool,
-    /// A provider-enforced deletion of one listed identity.
+    /// A provider-enforced deletion of one listed identity. A plugin
+    /// declares it for every instance, so one whose service turns out not to
+    /// enforce it answers `Unsupported`; [`enforces_delete_if_match`] asks.
     #[serde(default)]
     pub delete_if_match: bool,
     /// Batch deletes ([`StorageBackend::delete_many`]).
@@ -290,6 +292,51 @@ pub async fn fallback_move<B: StorageBackend + ?Sized>(
         atomic: false,
         already_moved: false,
     })
+}
+
+/// Asks whether `backend` really can delete one listed identity.
+///
+/// The capability is declared per plugin, but whether the service enforces
+/// the condition can depend on the instance (an S3-compatible endpoint may
+/// ignore `If-Match` on a delete). This deletes a random key that never
+/// existed, so nothing is removed whatever the answer; the backend answers
+/// [`StorageError::Unsupported`] when it cannot enforce the identity. Ask
+/// before a copy that only makes sense if the source can then be removed.
+///
+/// # Arguments
+///
+/// * `backend` - The storage to ask.
+/// * `prefix` - The key prefix the caller works under (empty or ending in
+///   `/`); the asked key is in its hidden `.bookclerk-probe/` folder.
+///
+/// # Errors
+///
+/// Returns the backend's error when it could not find out, such as an
+/// outage or a refused credential; ask again later.
+pub async fn enforces_delete_if_match<B: StorageBackend + ?Sized>(
+    backend: &B,
+    prefix: &str,
+) -> Result<bool> {
+    if !backend.capabilities().delete_if_match {
+        return Ok(false);
+    }
+    let key = format!("{prefix}.bookclerk-probe/absent-{}", uuid::Uuid::new_v4());
+    enforced(backend.delete_if_match(&key, "bookclerk-probe").await)
+}
+
+/// What a version-checked delete of a key that never existed says about the
+/// backend: whether it judged the identity, or cannot.
+fn enforced(answer: Result<()>) -> Result<bool> {
+    match answer {
+        // However a backend treats a missing key or a foreign identity, it
+        // got as far as judging them.
+        Ok(())
+        | Err(
+            StorageError::NotFound(_) | StorageError::Conflict(_) | StorageError::InvalidKey(_),
+        ) => Ok(true),
+        Err(StorageError::Unsupported(_)) => Ok(false),
+        Err(err) => Err(err),
+    }
 }
 
 /// True when two probes of one key describe the same stored object as far as
@@ -761,6 +808,24 @@ mod tests {
         assert!(matches!(err, StorageError::Conflict(_)), "{err}");
         assert_eq!(b.get("a").await.unwrap(), Bytes::from_static(b"rewritten"));
         assert_eq!(b.get("b").await.unwrap(), Bytes::from_static(b"1"));
+    }
+
+    #[tokio::test]
+    async fn asking_for_a_version_checked_delete_tells_unsupported_from_an_outage() {
+        assert!(enforced(Ok(())).unwrap());
+        assert!(enforced(Err(StorageError::NotFound("k".into()))).unwrap());
+        assert!(enforced(Err(StorageError::Conflict("k".into()))).unwrap());
+        assert!(!enforced(Err(StorageError::Unsupported("k".into()))).unwrap());
+        assert!(enforced(Err(StorageError::Remote("down".into()))).is_err());
+
+        let (dir, local) = backend().await;
+        put(&local, "drop/book.m4b", b"1").await;
+        assert!(enforces_delete_if_match(&local, "drop/").await.unwrap());
+        assert!(dir.path().join("drop/book.m4b").exists());
+        let undeclared = crate::FanoutBackend::new(vec![Box::new(local)]).unwrap();
+        assert!(!enforces_delete_if_match(&undeclared, "drop/")
+            .await
+            .unwrap());
     }
 
     #[tokio::test]

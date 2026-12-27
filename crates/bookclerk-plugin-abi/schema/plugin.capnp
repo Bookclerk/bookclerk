@@ -484,7 +484,9 @@ const featureStorageCopy :Text = "storage.copy";
 const featureStorageMove :Text = "storage.move";
 # Guest implements `Destination.moveMany` (`storage.moveMany`).
 const featureStorageMoveMany :Text = "storage.moveMany";
-# Guest enforces object identity in the provider delete operation.
+# Guest enforces object identity in the provider delete operation. One that
+# cannot tell until it asks the instance's service declares it and answers
+# `deleteIfMatch` with `unsupported` where the service does not enforce it.
 const featureStorageDeleteIfMatch :Text = "storage.deleteIfMatch";
 # Guest implements `Destination.deleteMany` (`storage.deleteMany`).
 const featureStorageDeleteMany :Text = "storage.deleteMany";
@@ -1747,7 +1749,10 @@ interface Destination {
       keys :List(Text)  # Host keys to translate.
   ) -> (result :TranslateKeysReply);
   # Remove only the named object identity, using a provider-enforced condition
-  # or immutable version id (requires `storage.deleteIfMatch`).
+  # or immutable version id (requires `storage.deleteIfMatch`). A
+  # guest over a remote service never checks first and then deletes
+  # unconditionally: where the service cannot enforce the identity, it answers
+  # `unsupported` for every key, present or not, and removes nothing.
   deleteIfMatch @14 (
       key :Text,  # Object key.
       etag :Text  # Nonempty identity from a previous listing or probe.

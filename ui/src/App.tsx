@@ -59,7 +59,7 @@ import { showActivityNav, showObservabilityNav, showStatusNav } from "@/lib/nav"
 import { announceReturn, announceSessionChange, onSessionChange } from "@/lib/sessionSync";
 import { setPricesVisible } from "@/lib/pricesVisible";
 import { warmPageImages } from "@/lib/pageImageWarm";
-import type { MetaSearch } from "@/components/BookFacts";
+import type { MetaSearch } from "@/components/useNameLinks";
 import { settingsFromPath, type SettingsPageId, type SettingsRoute } from "@/lib/settingsPages";
 
 const ActivityPage = lazy(() =>
