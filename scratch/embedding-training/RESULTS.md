@@ -1093,3 +1093,36 @@ The 109's intervals are about 5 to 9 points wide each way. The 545 include the
 books the new model trained on. The mean of 1,600-character pieces did slightly worse
 than the first 1,600 characters alone (vectors, 109: 74.3 against 80.7 for Bekko,
 88.1 against 89.9 for the new model).
+
+## The catalog's vectors: float on the graphics card, or 8 bits on the processor
+
+A library asks with the 8-bit pack. Can the catalog's vectors come from the float
+model on the graphics card, as the last seed's Bekko vectors did? `gpu_check.py`
+(20,000 texts, half with a description, picked across languages) and `gpu_scale.py`
+(every 97th work of the last seed, 434,358 works, 594,675 distinct texts), both by
+the catalog's own text rule. Questions are always 8-bit; the stored form is int8
+with a scale.
+
+| | Bekko | bookclerk-a8m-1 |
+| --- | --- | --- |
+| same work, cosine, 434,358: mean, 1st percentile, least | 0.9982, 0.9955, 0.9830 | 0.9991, 0.9978, 0.9684 |
+| ten nearest kept, 20,000 works in the corpus | 94.2% | 95.9% |
+| ten nearest kept, 100,000 | 94.0% | 96.0% |
+| ten nearest kept, 433,358 | 93.8% | 95.5% |
+| mean similarity lost by the ten | 0.00023 | 0.00013 |
+| right series, 109 held out: 8-bit corpus, float corpus | 79.8, 81.7 | 88.1, 88.1 |
+| right series, all 545 | 76.7, 77.1 | 94.3, 94.3 |
+
+Storing 8-bit vectors as int8 alone keeps 99.4 to 99.5% of the ten. By language
+(rough guess from the text), the new model's mean is 0.999 in every group.
+
+| Texts a second on the training machine | short, 91 characters | over 200 characters, about 600 |
+| --- | --- | --- |
+| 8-bit, one process | 1,008 | 198 |
+| 8-bit, six processes | 3,296 | 812 |
+| float, RTX 5070 | 19,830 | 3,342 |
+
+The 434,358 works took 162 s on six cores and 30 s on the card. For 42.1 million
+that is about 4.4 hours against about 50 minutes; the last Bekko pass took 64
+minutes. About 4.6% of works (1.9 million) have a description of 150 characters or
+more.
