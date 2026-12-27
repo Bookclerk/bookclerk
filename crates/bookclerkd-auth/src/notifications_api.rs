@@ -1938,6 +1938,7 @@ pub async fn post_my_destination(
             )),
         )
     })?;
+    crate::notify_jobs::register_address_secrets(notifier.as_ref(), &address_json);
     // Only a host-chosen category is logged: a notifier's own message may
     // repeat the address it was sent, which can hold a secret.
     let unreachable = |category: &str| {
@@ -1978,13 +1979,15 @@ pub async fn post_my_destination(
     };
     let (normalised, label) = accept_validated(validated, &rules, body.label, &notifier_info.name)
         .map_err(|()| unreachable("the notifier's answer was refused"))?;
+    let address_json = normalised.to_json();
+    crate::notify_jobs::register_address_secrets(notifier.as_ref(), &address_json);
     let created = library
         .create_notify_destination(&NewDestination {
             plugin_instance_id: body.plugin_instance_id,
             kind: DestinationKind::Personal,
             user_id: Some(user),
             label,
-            address_json: normalised.to_json(),
+            address_json,
         })
         .await
         .map_err(|err| store_error("post_my_destination", err))?;

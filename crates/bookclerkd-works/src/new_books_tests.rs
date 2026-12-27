@@ -252,3 +252,37 @@ async fn a_large_burst_is_one_notice() {
     assert_eq!(many[0].1.len(), 12, "the counted ones too");
     assert!(notices(&[], None, "e1").is_empty());
 }
+
+#[tokio::test]
+async fn a_book_is_named_once_across_single_and_burst_notices() {
+    let files = tempfile::tempdir().unwrap();
+    let (state, library) = crate::node_api::tests::test_state(&files).await;
+    let channel = destination(&library, None).await;
+    route(&library, &channel).await;
+    let reader = library
+        .create_user(UserRole::Member, Some("Reader"), None)
+        .await
+        .unwrap();
+    let address = destination(&library, Some(reader.id)).await;
+    offer(&library).await;
+    let mut editions = Vec::new();
+    for n in 0..8 {
+        editions.push(book(&library, &format!("B0ONCE000{n}"), &format!("Book {n}")).await);
+    }
+    // One on its own, then again among six that are new, then two of those
+    // again, one of them beside a book that is new.
+    for (burst, arrived) in [
+        ("e1", &editions[..1]),
+        ("e2", &editions[..7]),
+        ("e3", &editions[1..2]),
+        ("e4", &editions[6..]),
+    ] {
+        announce(&state, &library, arrived, burst).await.unwrap();
+    }
+    for place in [&channel, &address] {
+        assert_eq!(
+            sent(&library, place).await,
+            ["6 new books", "New book: Book 0", "New book: Book 7"]
+        );
+    }
+}

@@ -2171,6 +2171,22 @@ async fn a_new_book_notice_keeps_its_works_and_where_it_landed_under_every_profi
             .await
             .unwrap();
         assert_eq!(kept, 64, "{name}");
+        let mut asked = works[60..].to_vec();
+        asked.push("work-new".into());
+        let day = chrono::Duration::days(1);
+        for (kind, patron, quiet, expected) in [
+            ("library_new_books", None, day, 4),
+            ("library_new_books", None, -day, 0),
+            ("library_new_books", Some(1), day, 0),
+            ("new_books", None, day, 0),
+        ] {
+            let announced = store
+                .announced_works(kind, patron, &asked, quiet)
+                .await
+                .unwrap();
+            assert_eq!(announced.len(), expected, "{name}: {kind} {patron:?}");
+            assert!(!announced.contains("work-new"), "{name}");
+        }
 
         let place = async || {
             notify_destinations::Entity::find_by_id(&ops)

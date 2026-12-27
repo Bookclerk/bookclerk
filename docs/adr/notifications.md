@@ -231,9 +231,9 @@ patron may have a webhook of their own.
 - **The library records where a message landed.** A notifier may answer
   `send` with a `place` (`discord:channel:1234`), which is never a secret or
   the address. The delivery log and the destination keep it, and
-  `notification_works` keeps which works a channel's notice of new books
-  announced, so the host can tell when two plugins serve one channel.
-  Patrons' own notices are not recorded this way.
+  `notification_works` keeps which works a notice of new books announced, so
+  no book is announced twice and the host can tell when two plugins serve
+  one channel.
 - **Offers carry a role.** Each offer names the lowest role it is open to
   (`min_role`), checked against the patron's role when a notification is
   routed. A type may have a floor of its own that an offer cannot go below:

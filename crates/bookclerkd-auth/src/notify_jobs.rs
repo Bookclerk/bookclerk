@@ -180,6 +180,7 @@ pub async fn run_notify_send(
             return Err(JobFailedForGood(reason.into()).into());
         }
     };
+    register_address_secrets(notifier.as_ref(), &address_json);
     let params = send_params(state, &work, &address_json).await;
     if let Err(err) = check_send_params(&params) {
         // A stored message or address the checks refuse cannot improve on
@@ -208,7 +209,12 @@ pub async fn run_notify_send(
     if job_cancelled(ctx, &library).await {
         anyhow::bail!("cancelled");
     }
-    let reply = notifier.notify_send(params).await;
+    // Scrubbed before its message is cut to a reason's length: a secret cut
+    // short no longer matches what is registered.
+    let reply = notifier
+        .notify_send(params)
+        .await
+        .map(|answer| answer.map_err(redact_error));
     let outcome = match &reply {
         Ok(answer) => classify_send_reply(answer),
         Err(err) => SendOutcome::Retry {
@@ -495,6 +501,54 @@ async fn fail_stalled_sends(
     }
 }
 
+/// Shortest part of a secret address that is scrubbed on its own: a token in
+/// a link, not a word such as `webhooks`.
+const MIN_ADDRESS_TOKEN_CHARS: usize = 16;
+
+/// Registers the secrets of a patron's address with redaction, so neither a
+/// log line nor a notifier that quotes them in an error can show them. A
+/// secret that is a link also registers each long part of its path and
+/// query, since an error may quote the token alone.
+///
+/// # Arguments
+///
+/// * `notifier` - The notifier the address is for; it says which fields are
+///   secrets.
+/// * `address_json` - The address document; empty for a channel.
+pub(crate) fn register_address_secrets(
+    notifier: &dyn bookclerk_integrations::Integration,
+    address_json: &str,
+) {
+    let Ok(address) = bookclerk_plugin_abi::notifications::parse_address_document(address_json)
+    else {
+        return;
+    };
+    let plain = notifier.plain_address_fields();
+    for key in address.keys().filter(|k| !plain.iter().any(|p| p == k)) {
+        let Some(value) = address.get(key) else {
+            continue;
+        };
+        bookclerk_config::register_secret(value);
+        let Ok(link) = url::Url::parse(value) else {
+            continue;
+        };
+        let path = link.path_segments().into_iter().flatten().map(String::from);
+        let query = link.query_pairs().map(|(_, value)| value.into_owned());
+        bookclerk_config::register_secrets(
+            path.chain(query)
+                .filter(|part| part.chars().count() >= MIN_ADDRESS_TOKEN_CHARS),
+        );
+    }
+}
+
+/// `err` with secrets scrubbed from its message.
+fn redact_error(err: bookclerk_plugin_abi::PluginError) -> bookclerk_plugin_abi::PluginError {
+    bookclerk_plugin_abi::PluginError {
+        message: bookclerk_config::redact_str(&err.message),
+        ..err
+    }
+}
+
 /// `outcome` with secrets (registered values and known token shapes, such
 /// as a quoted `/unsubscribe/{token}`) scrubbed from its reason.
 fn redact_outcome(outcome: SendOutcome) -> SendOutcome {
@@ -685,6 +739,82 @@ mod tests {
                     "{into}: {reason}"
                 );
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_echoed_address_secret_never_reaches_the_delivery_log() {
+        bookclerk_library::master_key::ensure_shared_test_dek();
+        let link = "https://hooks.example/in/1234/not-a-real-webhook-token";
+        // The link, its token alone, and the token cut by the reason's limit.
+        let replies = [
+            format!("rejected {link}"),
+            "no hook not-a-real-webhook-token".to_owned(),
+            format!("{} not-a-real-webhook-token", "p".repeat(480)),
+        ];
+        let (state, _, _) = daemon(
+            replies
+                .into_iter()
+                .map(|message| Err(PluginError::invalid_params(message)))
+                .collect(),
+        )
+        .await;
+        let library = state.library_snapshot().await;
+        let user = library
+            .create_user(bookclerk_library::UserRole::Member, Some("Reader"), None)
+            .await
+            .unwrap()
+            .id;
+        let address = library
+            .create_notify_destination(&NewDestination {
+                plugin_instance_id: "fake-1".into(),
+                kind: DestinationKind::Personal,
+                user_id: Some(user),
+                label: "Mine".into(),
+                address_json: format!(r#"{{"webhook_url":"{link}"}}"#),
+            })
+            .await
+            .unwrap()
+            .id;
+        for _ in 0..3 {
+            let delivery = library
+                .route_notification_to(
+                    &NewNotification {
+                        notification_type: "test".into(),
+                        audience: NotificationAudience::Operational,
+                        severity: NotificationSeverity::Info,
+                        title: "Test".into(),
+                        text: "Test.".into(),
+                        link_path: None,
+                        fields: Vec::new(),
+                        group_key: None,
+                        alert_action: NotificationAlertAction::None,
+                        alert_key: None,
+                        source: String::new(),
+                        patron: None,
+                    },
+                    &address,
+                    NotifyQueueLimits {
+                        max_pending: 1_000,
+                        max_attempts: 3,
+                    },
+                )
+                .await
+                .unwrap()
+                .deliveries
+                .remove(0);
+            let payload = JobPayload {
+                notify_delivery: Some(delivery.id),
+                ..JobPayload::default()
+            };
+            let err = run_notify_send(&state, &payload, None).await.unwrap_err();
+            assert!(!err.to_string().contains("not-a-"), "{err}");
+        }
+        let log = library.notify_deliveries(None, None, 10).await.unwrap();
+        assert_eq!(log.items.len(), 3);
+        for delivery in log.items {
+            let reason = delivery.reason.expect("a reason");
+            assert!(!reason.contains("not-a-"), "{reason}");
         }
     }
 

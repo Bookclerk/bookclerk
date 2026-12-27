@@ -3266,8 +3266,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at)",
     ),
-    // The works a shared channel's notice of new books announces, so another
-    // plugin that posts there can be told. `work_id` is no foreign key: the
+    // The works a notice of new books announces, so none is announced twice
+    // and another plugin that posts to the same channel can be told. `work_id` is no foreign key: the
     // record of what was said outlives a work that is removed.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS notification_works (

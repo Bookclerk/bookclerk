@@ -9,8 +9,8 @@
 //! nobody waits for is acknowledged without reading the book.
 //!
 //! A patron's notice names only books their scope lets them see. A book is
-//! named once: a second copy, or a delivery that runs twice, raises nothing
-//! while the first notice is kept.
+//! named once, on its own or in a burst's notice: a second copy, or a
+//! delivery that runs twice, raises nothing while the first notice is kept.
 
 use std::collections::BTreeSet;
 
@@ -182,17 +182,20 @@ async fn announce(
     let ids: Vec<String> = works.keys().cloned().collect();
     let limits = crate::jobs::notify_queue_limits(state).await;
     let raise = async |books: &[&WorkRecord], patron: Option<i64>| -> anyhow::Result<()> {
-        for (notice, named) in notices(books, patron, burst) {
-            let routed = match patron {
-                Some(_) => library.route_alert(&notice, QUIET, limits).await,
-                // Kept for a plugin that posts to the same channel.
-                None => {
-                    library
-                        .route_new_books(&notice, &named, QUIET, limits)
-                        .await
-                }
-            };
-            match routed {
+        let ids: Vec<String> = books.iter().map(|book| book.id.clone()).collect();
+        let named = library
+            .announced_works(new_books_type(patron), patron, &ids, QUIET)
+            .await?;
+        let books: Vec<&WorkRecord> = books
+            .iter()
+            .copied()
+            .filter(|book| !named.contains(&book.id))
+            .collect();
+        for (notice, named) in notices(&books, patron, burst) {
+            match library
+                .route_new_books(&notice, &named, QUIET, limits)
+                .await
+            {
                 Ok(_) => {}
                 // Another try would be refused the same way.
                 Err(err @ (LibraryError::Invalid(_) | LibraryError::NotFound(_))) => {
@@ -278,6 +281,14 @@ fn notices(
     .collect()
 }
 
+/// The type of a notice for `patron`, or for shared channels when `None`.
+fn new_books_type(patron: Option<i64>) -> &'static str {
+    match patron {
+        Some(_) => NEW_BOOKS_NOTIFICATION_TYPE,
+        None => LIBRARY_NEW_BOOKS_NOTIFICATION_TYPE,
+    }
+}
+
 /// One notice, cut to what a notification may hold.
 fn notice(
     title: String,
@@ -286,10 +297,7 @@ fn notice(
     group_key: String,
     patron: Option<i64>,
 ) -> Option<NewNotification> {
-    let host_type = host_notification_type(match patron {
-        Some(_) => NEW_BOOKS_NOTIFICATION_TYPE,
-        None => LIBRARY_NEW_BOOKS_NOTIFICATION_TYPE,
-    })?;
+    let host_type = host_notification_type(new_books_type(patron))?;
     Some(NewNotification {
         notification_type: host_type.id.into(),
         audience: host_type.audience,

@@ -17,11 +17,11 @@ use bookclerk_plugin_abi::{
     NotificationSeverity, TypedDbStatement,
 };
 use chrono::{DateTime, Duration, Utc};
-use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect, QueryTrait};
 
 use super::LibraryStore;
 use crate::entities::{
-    account_links, jobs, notifications, notify_deliveries, notify_destinations, notify_inbox,
+    account_links, jobs, notification_works, notifications, notify_deliveries, notify_destinations, notify_inbox,
     notify_inbox_routes, notify_patron_offers, notify_patron_prefs, notify_patron_targets,
     notify_route_revisions, notify_routes, portal_identities, users,
 };
@@ -419,9 +419,49 @@ impl LibraryStore {
         self.route_with(id, new, announced, limits).await.map(Some)
     }
 
-    /// [`Self::route_alert`] for a shared channel's notice of new books,
-    /// also keeping which works it announces (`notification_works`), so a
-    /// plugin that posts to the same channel can tell what is already there.
+    /// The works of `ids` that a notice of new books already announced to
+    /// the same reader, on its own or among others.
+    ///
+    /// # Arguments
+    ///
+    /// * `notification_type` - The notices' type.
+    /// * `patron` - The patron they were for; `None` for shared channels.
+    /// * `ids` - The works to look up.
+    /// * `quiet` - How far back to look.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub async fn announced_works(
+        &self,
+        notification_type: &str,
+        patron: Option<i64>,
+        ids: &[String],
+        quiet: Duration,
+    ) -> Result<BTreeSet<String>> {
+        let since = (Utc::now() - quiet).to_rfc3339();
+        let rows = super::library_model::find_chunked(self, ids, |part| {
+            let notices = notifications::Entity::find()
+                .select_only()
+                .column(notifications::Column::Id)
+                .filter(notifications::Column::CreatedAt.gt(since.as_str()))
+                .filter(notifications::Column::NotificationType.eq(notification_type))
+                .filter(match patron {
+                    Some(patron) => notifications::Column::UserId.eq(patron),
+                    None => notifications::Column::UserId.is_null(),
+                });
+            notification_works::Entity::find()
+                .filter(notification_works::Column::WorkId.is_in(part.iter().cloned()))
+                .filter(notification_works::Column::NotificationId.in_subquery(notices.into_query()))
+        })
+        .await?;
+        Ok(rows.into_iter().map(|row| row.work_id).collect())
+    }
+
+    /// [`Self::route_alert`] for a notice of new books, also keeping which
+    /// works it announces (`notification_works`), so none is announced again
+    /// ([`Self::announced_works`]) and a plugin that posts to the same
+    /// channel can tell what is already there.
     ///
     /// # Arguments
     ///

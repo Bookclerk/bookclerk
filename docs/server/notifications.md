@@ -73,8 +73,9 @@ offer for `new_books`).
 - Up to five books that arrive together get a notice each, with title and
   authors. A larger burst, such as an import, gets one notice that counts
   them and names the first ten.
-- A book that got a notice of its own gets no second one for 30 days, so a
-  second copy or another edition raises nothing.
+- A book that was announced, on its own or in a burst's notice, is not
+  announced again for 30 days, so a second copy or another edition raises
+  nothing.
 - A patron's notice names only books their
   [scope](../guide/sharing.md#limit-what-a-patron-sees) lets them see. A
   shared channel gets every book, so route it only where everyone may see
@@ -176,7 +177,8 @@ cannot both take it, on any database.
 An address may hold a secret: whoever has a webhook link can post with it.
 So the library key seals each address before it is written, for that one
 row, notifier instance and patron ([sealed values](../adr/sealed-values.md)),
-and only a send opens it. No route answers it. When the key is missing or is
+and only a send opens it. No route answers it. Its secrets are scrubbed from
+logs and from a plugin's error before the delivery log keeps it. When the key is missing or is
 not the one that sealed the address, the send is dropped, the delivery log
 says that the address could not be opened, and the address is not paused.
 Library channels hold no address of their own: their plugin's settings do.

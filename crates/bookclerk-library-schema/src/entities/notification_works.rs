@@ -1,5 +1,5 @@
-//! SeaORM entity for `notification_works`: the works a shared channel's
-//! notice of new books announces.
+//! SeaORM entity for `notification_works`: the works a notice of
+//! new books announces.
 
 use sea_orm::entity::prelude::*;
 
