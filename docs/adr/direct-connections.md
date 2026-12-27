@@ -20,7 +20,9 @@ Browsers can also connect to a home install directly. WebRTC finds a path
 through most home routers without a forwarded port and encrypts it between
 the two ends. It needs a way to exchange a short offer and answer first,
 and it does not work on every network, so something must carry both the
-exchange and the traffic of connections that fail.
+exchange and the traffic of connections that fail. TURN is WebRTC's own
+answer to the second: a relay that passes on the encrypted packets and
+cannot read them.
 
 WebRTC brings limits of its own:
 
@@ -35,13 +37,20 @@ WebRTC brings limits of its own:
 
 ## Decision
 
-### 1. Direct first, the public address as the fallback
+### 1. Direct first, then TURN, then the public address
 
 A page opened at the library's public address loads over that address, as
-today. Once the person is signed in, the page tries a direct connection.
-Requests move to it when it opens, and go back to the public address when
-it fails or closes. Nothing in the web app depends on which path carried a
-request.
+today. Once the person is signed in, the page opens a WebRTC connection:
+direct where both networks allow it, through TURN where they do not.
+
+| Path | Carries |
+| --- | --- |
+| Direct | Requests and audio |
+| TURN | Requests and audio, still encrypted between the page and the install |
+| Public address | Page loads and sign-in, and requests while no WebRTC connection is open |
+
+Requests move between paths without the rest of the web app knowing.
+Audio has one more rule, in section 5.
 
 The host provides this, not a plugin, so it works with every relay
 provider: the hosted relay, a relay in the person's own account, and
@@ -83,22 +92,58 @@ Both ends stop sending when a channel's buffer is full. The host caps open
 channels, bytes in flight, connections for each session and connections in
 total. The head uses the limits the `ORIGIN` binding already enforces.
 
-### 5. The page keeps its requests in one place
+### 5. TURN is the audio fallback
+
+At a [hosted address](hosted-dashboard.md), the web app's audio never uses
+the public address, and the host refuses its audio routes there. When no
+WebRTC connection opens, not even through TURN, the page says that audio
+cannot play on this network.
+
+At an address from a provider the operator runs or signed up for, audio
+may still fall back to the public address, as it does today. Nobody but
+that operator chose the relay that would read it.
+
+The page's browser is the TURN client, so the host needs none. Before the
+offer, a signed-in page asks `GET /api/direct/servers` for the STUN and
+TURN servers to use. The credentials come from one of two places:
+
+- the ingress provider, through an optional method on its entrypoint. The
+  hosted relay's plugin gets them from the service, only for an active
+  library;
+- a TURN server the operator names in the settings.
+
+Credentials are made for one session, expire within hours and are never
+logged. The service caps how many a library gets and watches its monthly
+data, so a leaked credential cannot turn the relay into free bandwidth for
+strangers. TURN over TLS on port 443 is offered too, for networks that
+block UDP.
+
+TURN hides nothing about timing or volume: its operator sees both sides'
+addresses and how much was sent.
+
+### 6. The page keeps its requests in one place
 
 The web app sends its requests through one module that picks the path.
 Requests the browser makes by itself, for covers and audio, go through a
 service worker that asks the page to fetch them over the direct
 connection.
 
-When the page does not answer in time, the service worker fetches from the
-public address instead. A locked phone that pauses the page then keeps
-playing through the relay. The audio element keeps a plain address, so
-files need no repackaging and seeking still uses `Range`.
+When the page does not answer in time, the service worker fetches covers
+from the public address. For audio at a hosted address it has only what
+the device already saved.
 
-The service worker answers only for the library's own origin, stores
-nothing, and is removed when direct connections are turned off.
+So the page downloads ahead: while it is awake, it saves at least the next
+hour of the open book on the device, and the service worker plays from that
+copy. A locked phone that pauses the page then keeps playing until the copy
+runs out. An hour is about 29 MB at 64 kbps and 58 MB at 128 kbps. The copy
+is limited in size, belongs to one signed-in person, and is deleted at
+sign-out.
 
-### 6. The host owns the UDP socket
+The audio element keeps a plain address, so files need no repackaging and
+seeking still uses `Range`. The service worker answers only for the
+library's own origin and is removed when direct connections are turned off.
+
+### 7. The host owns the UDP socket
 
 The host opens one UDP socket for all direct connections, only while they
 are on and an ingress address is active. It drops packets that belong to
@@ -111,7 +156,7 @@ the host runs. It uses AWS-LC, the crypto library the workspace already
 uses for TLS. Finding the install's outside address with STUN is the
 caller's job, so that is part of the crate.
 
-### 7. Devices remember the install's key
+### 8. Devices remember the install's key
 
 The library gets an Ed25519 signing key, made once and sealed in its
 database. The host signs both sides' certificate fingerprints with it and
@@ -123,44 +168,49 @@ devices that already know the library. It does not protect a first visit.
 It also does not protect against altered web app code, because the page
 itself comes through the relay.
 
-### 8. What the relay can still see
+### 9. What the relay can still see
 
-A direct connection keeps titles, searches and audio away from the relay.
-It does not hide the sign-in or the session cookie, which still cross the
+A direct or TURN connection keeps titles, searches and audio away from
+the relay. It does not hide the sign-in or the session cookie, which still cross the
 public address. The setup screen and the docs say so, and nothing calls
 the service end-to-end encrypted.
 
-Hiding those as well needs three changes: a first connection made through
-TURN before sign-in, so the home address stays hidden; sign-in over that
-connection; and a key kept on the device in place of the cookie. That is a
-separate record, written after direct connections are measured.
+Hiding those as well needs three changes: a first connection that uses
+only TURN, made before sign-in, so the home address stays hidden; sign-in
+over that connection; and a key kept on the device in place of the
+cookie. That is a separate record, written after direct connections are measured.
 
-### 9. The operator can choose
+### 10. The operator can choose
 
-A setting has three values: `off`, `prefer` (direct, with the fallback)
-and `require`. With `require`, the public address serves only the web app's
-files, sign-in and the offer route, and the page says when it cannot
-connect. Apps and branches that do not speak WebRTC cannot use the library
+A setting has three values: `off`, `prefer` (WebRTC, with the fallbacks
+in section 1) and `require`. With `require`, the public address serves
+only the web app's files, sign-in and the offer route, and the page
+says when it cannot connect. Apps and branches that do not speak WebRTC cannot use the library
 from outside in that mode.
 
-### 10. Measure before the rest is built
+### 11. Measure before the rest is built
 
 A prototype answers these questions before any of this is merged:
 
 1. Does a book keep playing for an hour on a locked iPhone and a locked
-   Android phone, and does the fallback take over without a gap?
+   Android phone, from audio saved ahead?
 2. Do Safari, Chrome and Firefox seek correctly through the service
    worker?
-3. How often does a direct connection open from home, mobile, office and
-   hotel networks, and how long does it take?
+3. How often is a connection direct, through TURN, or impossible, from
+   home, mobile, office and hotel networks, and how long does it take?
 4. What happens to playback when a phone moves between Wi-Fi and mobile
    data?
+5. What does the TURN provider bill for a known amount of audio?
 
-If the first two fail, phones play audio through the public address and
-use the direct connection for everything else.
+If the first two fail, this record is revised before anything is built.
+Sending a phone's audio through the hosted relay is not a silent way out,
+because the relay could read it.
 
 ## Alternatives considered
 
+- **Audio through the hosted relay when a direct connection fails.** It
+  needs no page code, so it is kinder to a locked phone, but the relay
+  could read the audio.
 - **A WebRTC audio track.** It suits calls: it is encoded again as Opus,
   arrives in real time and drops what is late. A book needs its own file,
   seeking and listening speed.
@@ -183,5 +233,11 @@ use the direct connection for everything else.
 - The web app gains a service worker. It must never outlive the version
   that installed it.
 - A signed-in person can learn the home's network address.
+- The ingress entrypoint gains an optional method, in `plugin.capnp` and
+  every SDK.
+- The web app stores audio on people's devices, within a limit.
+- TURN data costs money above the provider's free allowance, so usage for
+  each library is measured and capped.
 - A STUN server sees the install's address. The server is a setting.
-- Player apps and branches keep using the public address.
+- Player apps and branches keep using the public address, where a relay can
+  read them ([Hosted dashboard](hosted-dashboard.md#8-player-apps-use-the-relay-on-by-default)).

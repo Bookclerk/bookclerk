@@ -102,11 +102,10 @@ a later change supersedes one, its **Status** says so.
 - [Ingress plugins](ingress-plugins.md): one action gives an install a
   stable public address, through relay or dynamic DNS plugins.
 - [Hosted dashboard](hosted-dashboard.md) (proposed): a hosted relay gives
-  each library an address on a separate domain, and an account site holds
-  the subscription and the list of libraries.
+  each library an address on a separate domain, a clerk answers while the
+  library is away, and an account site holds the subscription.
 - [Direct connections](direct-connections.md) (proposed): a signed-in page
-  talks to the install over WebRTC, with the public address as the
-  fallback.
+  talks to the install over WebRTC, with TURN as the fallback for audio.
 - [Notifications](notifications.md): the host routes events into send
   jobs by administrator rules and patron preferences, notifier plugins
   send them, and account mail carries reset and recovery.
