@@ -280,7 +280,9 @@ Set in `wrangler.toml` `[vars]`:
 | `SIGNINS_PER_SESSION` | 5 | Store sign-in starts per session |
 | `SIGNINS_PER_DAY` | 10 | Store sign-in starts per IP per day |
 
-IP addresses are stored only as a keyed hash that changes every day.
+One IP is an IPv4 address or the `/64` network of an IPv6 address, since one
+visitor can use any address in their `/64`. IPs are stored only as a keyed
+hash that changes every day.
 
 ## Usage reports
 
