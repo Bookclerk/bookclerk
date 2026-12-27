@@ -248,9 +248,9 @@ docker run -d --name bookclerk --restart unless-stopped \
 docker exec bookclerk bookclerk daemon token
 ```
 
-The second command prints the token that unlocks the new library at
-<http://localhost:8787>. Give the library's key a password as well: see
-[Run it](operations.md#run-it).
+The second command prints the token that unlocks the new library. Enter it in the
+[web app](http://localhost:8787) at `http://localhost:8787`. Give the library's key
+a password as well: see [Run it](operations.md#run-it).
 
 > [!IMPORTANT]
 > Keep the whole `docker run` command you use, with every `-v` and `-e`. Each
