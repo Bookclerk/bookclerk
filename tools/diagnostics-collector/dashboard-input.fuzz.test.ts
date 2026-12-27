@@ -31,8 +31,9 @@
 //   report viewing downloads and where reindexing continues.
 // - decodePullRequests reads the GraphQL answer about each issue's labels
 //   and pull requests; its result decides whether the sync drops an issue
-//   or replaces its stored pull request links, and which merge commit the
-//   fixed-in lookup compares against release tags.
+//   or replaces its stored pull request links, which merge commit the
+//   fixed-in lookup compares against release tags, and which issue takes
+//   the reports of one closed as a duplicate.
 // - fixedInLabel reads an issue's labels (people with triage rights can add
 //   them); its result overrides the version an issue was fixed in.
 // - labelNames reads the same label list for the owner's close button; its
@@ -1208,13 +1209,100 @@ describe("repository role decision", () => {
 type PullRequestsInput = { data: unknown; numbers: number[]; repository: string };
 
 /**
+ * Oracle for the duplicated issue in decodePullRequests, reading comments by
+ * splitting text where the decoder uses a pattern: null unless the state
+ * reason is DUPLICATE; GitHub's link when it is an object, if it names
+ * another issue here; otherwise the last comment by the last closer whose
+ * unquoted lines name exactly one issue of this repository.
+ *
+ * @param issue - One issue of the answer.
+ * @param number - Its number.
+ * @param repository - `owner/name`.
+ * @returns The issue number, or null.
+ */
+function expectedDuplicate(
+  issue: Record<string, unknown>,
+  number: number,
+  repository: string,
+): number | null {
+  if (issue.stateReason !== "DUPLICATE") return null;
+  const self = repository.toLowerCase();
+  const nodes = (v: unknown): unknown[] => (isObj(v) && Array.isArray(v.nodes) ? v.nodes : []);
+  const link = issue.duplicateOf;
+  if (isObj(link)) {
+    const here =
+      isObj(link.repository) && str(link.repository.nameWithOwner).toLowerCase() === self;
+    const ok = typeof link.number === "number" && Number.isSafeInteger(link.number);
+    return here && ok && Number(link.number) >= 1 && link.number !== number
+      ? Number(link.number)
+      : null;
+  }
+  const closing = nodes(issue.closings).pop();
+  const closer = isObj(closing) && isObj(closing.actor) ? str(closing.actor.login) : "";
+  if (closer === "") return null;
+  let answer: number | null = null;
+  for (const c of nodes(issue.comments)) {
+    if (!isObj(c) || !isObj(c.author) || c.author.login !== closer) continue;
+    const text = str(c.body)
+      .split("\n")
+      .filter((l) => !l.trim().startsWith(">"))
+      .join("\n")
+      .toLowerCase();
+    const found = new Set<string>();
+    const parts = text.split("duplicate of ");
+    for (let i = 1; i < parts.length; i++) {
+      const before = parts[i - 1] ?? "";
+      if (/[a-z0-9_]$/.test(before)) continue;
+      let rest = parts[i] ?? "";
+      for (;;) {
+        // The repository before "#" or in the address; none means this one.
+        const slug = "abcdefghijklmnopqrstuvwxyz0123456789_.-";
+        const address = "https://github.com/";
+        const full = rest.startsWith(address);
+        const from = full ? address.length : 0;
+        const end = rest.indexOf(full ? "/issues/" : "#", from);
+        if (end < 0) break;
+        const where = rest.slice(from, end);
+        const names = where.split("/");
+        const named =
+          names.length === 2 &&
+          names.every((n) => n !== "" && [...n].every((c) => slug.includes(c)));
+        if (!named && (full || where !== "")) break;
+        rest = rest.slice(end + (full ? "/issues/".length : 1));
+        let digits = "";
+        while (rest !== "" && "0123456789".includes(rest.charAt(0))) {
+          digits += rest.charAt(0);
+          rest = rest.slice(1);
+        }
+        if (digits === "" || digits.startsWith("0") || digits.length > 9 || /^[a-z_]/.test(rest))
+          break;
+        if (where === "" || where === self) found.add(digits);
+        let separators = 0;
+        for (rest = rest.trimStart(); ; rest = rest.trimStart(), separators++) {
+          const word = ["or", "and"].find(
+            (w) => rest.startsWith(w) && !/[a-z0-9_]/.test(rest.charAt(w.length)),
+          );
+          if (word !== undefined) rest = rest.slice(word.length);
+          else if (rest !== "" && ",/&".includes(rest.charAt(0))) rest = rest.slice(1);
+          else break;
+        }
+        if (separators === 0) break;
+      }
+    }
+    if (found.size === 1) answer = Number([...found][0]);
+  }
+  return answer === number ? null : answer;
+}
+
+/**
  * Oracle for decodePullRequests: GraphQL errors or no repository object
  * throw; otherwise an issue alias that is not an object is left out, and
  * each other issue is labeled unless its complete label list (no next page)
  * lacks `diagnostics` (any case), with one entry per positive integer pull request number in
  * this repository with a known state, the timeline's last word winning,
  * string fields only, and a merge commit only for a merged pull request
- * whose oid is 40 lowercase hex characters.
+ * whose oid is 40 lowercase hex characters. The duplicated issue is
+ * `expectedDuplicate`'s.
  *
  * @param input - Decoder inputs.
  * @param label - Input name for failure messages.
@@ -1233,7 +1321,10 @@ function checkPullRequests(input: PullRequestsInput, label: string) {
     ["CLOSED", "closed"],
     ["MERGED", "merged"],
   ]);
-  const expected = new Map<number, { labeled: boolean; prs: unknown[] }>();
+  const expected = new Map<
+    number,
+    { labeled: boolean; duplicateOf: number | null; prs: unknown[] }
+  >();
   numbers.forEach((n, i) => {
     const issue = repo["i" + i];
     if (!isObj(issue)) return;
@@ -1283,12 +1374,32 @@ function checkPullRequests(input: PullRequestsInput, label: string) {
       labelList.pageInfo.hasNextPage === false;
     const labeled =
       !complete || labels.some((l) => isObj(l) && str(l.name).toLowerCase() === DIAGNOSTICS_LABEL);
-    expected.set(n, { labeled, prs: [...prs.values()] });
+    expected.set(n, {
+      labeled,
+      duplicateOf: expectedDuplicate(issue, n, repository),
+      prs: [...prs.values()],
+    });
   });
   assert.deepEqual(got, expected, label);
 }
 
 const PR_FRAGMENTS = [
+  '"DUPLICATE"',
+  '"NOT_PLANNED"',
+  '"stateReason":',
+  '"duplicateOf":',
+  '"closings":',
+  '"comments":',
+  '"login":',
+  '"maintainer"',
+  "duplicate of #",
+  "duplicate of Bookclerk/bookclerk#",
+  "duplicate of https://github.com/Bookclerk/bookclerk/issues/",
+  "\\n",
+  "\\n> ",
+  "#1616",
+  " or #9",
+  ", and #9",
   '"OPEN"',
   '"CLOSED"',
   '"MERGED"',
@@ -1342,6 +1453,27 @@ describe("pull request decoding", () => {
       [10, 11, 12],
     );
     assert.equal(got.get(6)?.labeled, false);
+    const closed = parseSeed<PullRequestsInput>(seedNamed(all, "closed_as_duplicate.json"));
+    assert.deepEqual(
+      [...decodePullRequests(closed.data, closed.numbers, closed.repository)].map(([n, issue]) => [
+        n,
+        issue.duplicateOf,
+      ]),
+      [
+        [20, 1616], // GitHub's link, over the comment naming #9
+        [21, 1616], // no link: the closer's comment
+        [22, 1616], // the closer's address form, not the quoted #9
+        [23, null], // only someone else's comment names one
+        [24, null], // two issues named
+        [25, null], // the link is to another repository
+        [26, null], // itself
+        [27, null], // closed for another reason
+        [28, 1616], // the closer's newest naming comment
+        [29, null], // a comment naming another repository's issue
+        [30, null], // a list of two
+        [31, 1616], // one named, others only mentioned
+      ],
+    );
   });
 
   it("holds the oracle under seeded mutation", () => {
