@@ -742,3 +742,9 @@ to 11.0) for the 8-bit form, first five +5.5 (-0.9 to 11.9): not settled by that
 test alone. The five-fold test above, from other starting models, is the stronger
 evidence for the step. On old books the million-book model finds 47.1 (44.1 to
 50.3), against 41.9 for stock.
+
+**How a book's passages are combined** (`combine.py`, no training). The mean of
+the mean vector's score and the three closest passages' takes `cand3` from 50.5
+to 54.1 (45.0 to 64.2) on the 109 held-out books and first five from 80.7 to 84.4;
+stock on all 545 books goes from 49.2 to 48.6 (first five 72.3 to 74.1). The single
+closest passage is worse everywhere. Not settled, not adopted.

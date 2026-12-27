@@ -1,7 +1,9 @@
-"""Copies corpus/ and finished models to the private training bucket, or checks the copy: upload.py send|verify <models...>, or send-own|verify-own <snapshot>
+"""Copies corpus/ and finished models to the private training bucket, or checks the copy: upload.py send|verify <models...>, or send-own|verify-own <snapshot>, or send-extra|verify-extra
 
 The -own forms copy own/ (the owner's transcripts and their permanent split, made by own_bundle.py) into that snapshot's
 own-library-transcripts/, by the owner's decision of 2026-12-27; no other transcript path is accepted.
+
+The -extra forms copy extra/ (model_bundle.py), laid out as in the bucket; a path with a transcript in it is refused.
 
 The key comes on standard input as JSON {"id", "key"} and stays in memory. Resumable: files already there with the same
 size and SHA-256 are left alone. Deletes nothing, here or there. While sending, the
@@ -57,8 +59,11 @@ def sha256(path):
     with open(path, "rb") as f:
         while b := f.read(1 << 24): h.update(b)
     return h.hexdigest()
-OWN = sys.argv[1].endswith("-own"); MODE = sys.argv[1].removesuffix("-own")
-if OWN:
+MODE, _, KIND = sys.argv[1].partition("-")
+if KIND == "extra":  # every manifest last
+    L = [(os.path.join(d, n), os.path.relpath(os.path.join(d, n), "extra"), sha256(os.path.join(d, n))) for d, _, F in os.walk("extra") for n in F]; L.sort(key=lambda x: (x[1].endswith("MANIFEST.json"), x[1]))
+    if any("transcript" in p.lower() for p, _, _ in L): sys.exit("transcripts are not to be uploaded")
+elif KIND == "own":
     P = f"snapshots/{sys.argv[2]}/own-library-transcripts/"; L = [(f"own/{n}", P + n, d["sha256"]) for n, d in json.load(open("own/MANIFEST.json"))["files"].items()] + [("own/MANIFEST.json", P + "MANIFEST.json", sha256("own/MANIFEST.json"))]
 else:
     M = json.load(open("corpus/MANIFEST.json")); S = M["sources"]; P = f"snapshots/{M['made_at'][:10]}-ol{S['open_library_dump'].replace('-', '')}-wd{S['wikidata_dump'].replace('-', '')}/"
