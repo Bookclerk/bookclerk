@@ -3679,6 +3679,26 @@ mod results_and_uploads {
         assert!(committed.contains("\"taking\""), "{committed}");
     }
 
+    /// Only an upload id this library could have made is looked up: one that
+    /// names a path is refused, whatever its token, and touches nothing.
+    #[tokio::test]
+    async fn an_upload_id_that_is_no_uuid_is_refused() {
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        const FILE: &[u8] = b"audio-in-parts!";
+        let (world, _owner_out, upload_id, token) = granted_local_file(FILE).await;
+        for id in [
+            "u-1".to_string(),
+            "..".to_string(),
+            format!("..%2Foffers%2F{upload_id}"),
+            format!("{upload_id}%2F.."),
+        ] {
+            let refused = put_part(world.addr, &id, &token, "bytes */15", b"").await;
+            assert!(refused.starts_with("HTTP/1.1 401"), "{id}: {refused}");
+        }
+        let status = put_part(world.addr, &upload_id, &token, "bytes */15", b"").await;
+        assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+    }
+
     /// A part that does not start where the open file stands (a gap, or
     /// no earlier part on this node) is told where to resume and changes
     /// nothing; the status query says the same, and the file then lands

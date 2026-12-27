@@ -361,17 +361,20 @@ async fn authorized(
     allow_settled: bool,
 ) -> Result<UploadSession, Response> {
     check_transport(state, parts, "upload").await?;
-    if upload_id.is_empty() || upload_id.len() > 64 {
+    // Upload ids are UUIDs this library made, and name the offer's staging
+    // folder: nothing else gets past here.
+    let Ok(upload_id) = uuid::Uuid::try_parse(upload_id) else {
         return Err(unauthorized());
-    }
+    };
+    let upload_id = upload_id.hyphenated().to_string();
     let Some(token) = bearer(&parts.headers) else {
         return Err(unauthorized());
     };
-    let session = match authorize_upload(library, upload_id, token, allow_settled).await {
+    let session = match authorize_upload(library, &upload_id, token, allow_settled).await {
         Ok(Some(session)) => session,
         Ok(None) => return Err(unauthorized()),
         Err(err) => {
-            tracing::warn!(upload_id, error = %err, "upload lookup failed");
+            tracing::warn!(%upload_id, error = %err, "upload lookup failed");
             return Err(unavailable());
         }
     };
