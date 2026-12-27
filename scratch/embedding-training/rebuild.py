@@ -85,5 +85,5 @@ if "pack" in ST and not os.path.exists(D + "/models/packed"):
     run("pack", PY, "pack8.py", "models/tuned.pt", "new", ",".join(left), CUDA_VISIBLE_DEVICES=""); open(D + "/models/packed", "w").close(); note("pack", t0)
 if "score" not in ST: print("STOPPED before scoring", flush=True); sys.exit(3)
 t0 = time.time(); run("score", PY, "bar.py", "new", "stock-reference.json", W + "/SPEC.json", W + "/result.json", CUDA_VISIBLE_DEVICES=""); note("score", t0); R = json.load(open(W + "/result.json"))
-print("%-38s %8s %8s %8s %10s" % ("measure", "stock", "bar", "this", "original")); [print("%-38s %8s %8s %8s %10s %s" % (k, *(v[x] for x in ("stock", "bar", "this", "original")), "ok" if v["ok"] else "MISSES")) for k, v in R["measures"].items()]
+print("%-38s %8s %8s %8s %10s" % ("measure", "stock", "bar", "this", "original")); [print("%-38s %8s %8s %8s %10s %s" % (k, *(v[x] for x in ("stock", "bar", "this", "original")), {True: "ok", False: "MISSES", None: "shown only"}[v["ok"]])) for k, v in R["measures"].items()]
 print("PASS" if R["pass"] else "FAIL", flush=True); sys.exit(0 if R["pass"] else 1)
