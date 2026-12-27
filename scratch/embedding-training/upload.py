@@ -1,4 +1,7 @@
-"""Copies corpus/ and finished models to the private training bucket, or checks the copy: upload.py send|verify <models...>
+"""Copies corpus/ and finished models to the private training bucket, or checks the copy: upload.py send|verify <models...>, or send-own|verify-own <snapshot>
+
+The -own forms copy own/ (the owner's transcripts and their permanent split, made by own_bundle.py) into that snapshot's
+own-library-transcripts/, by the owner's decision of 2026-12-27; no other transcript path is accepted.
 
 The key comes on standard input as JSON {"id", "key"} and stays in memory. Resumable: files already there with the same
 size and SHA-256 are left alone. Deletes nothing, here or there. While sending, the
@@ -54,19 +57,23 @@ def sha256(path):
     with open(path, "rb") as f:
         while b := f.read(1 << 24): h.update(b)
     return h.hexdigest()
-M = json.load(open("corpus/MANIFEST.json")); S = M["sources"]; P = f"snapshots/{M['made_at'][:10]}-ol{S['open_library_dump'].replace('-', '')}-wd{S['wikidata_dump'].replace('-', '')}/"
-L = [(f"corpus/{n}", P + n, d["sha256"]) for n, d in M["files"].items()]
-if os.path.exists("models/MANIFEST.json"): L += [(f"models/{n}", "models/" + n, d["sha256"]) for n, d in json.load(open("models/MANIFEST.json"))["files"].items() if n.split("/")[0] in sys.argv[2:]]
-L += [("corpus/MANIFEST.json", P + "MANIFEST.json", sha256("corpus/MANIFEST.json"))]  # last: a snapshot with a manifest is whole
-if any("transcript" in p.lower() for p, _, _ in L): sys.exit("transcripts are not to be uploaded")
+OWN = sys.argv[1].endswith("-own"); MODE = sys.argv[1].removesuffix("-own")
+if OWN:
+    P = f"snapshots/{sys.argv[2]}/own-library-transcripts/"; L = [(f"own/{n}", P + n, d["sha256"]) for n, d in json.load(open("own/MANIFEST.json"))["files"].items()] + [("own/MANIFEST.json", P + "MANIFEST.json", sha256("own/MANIFEST.json"))]
+else:
+    M = json.load(open("corpus/MANIFEST.json")); S = M["sources"]; P = f"snapshots/{M['made_at'][:10]}-ol{S['open_library_dump'].replace('-', '')}-wd{S['wikidata_dump'].replace('-', '')}/"
+    L = [(f"corpus/{n}", P + n, d["sha256"]) for n, d in M["files"].items()]
+    if os.path.exists("models/MANIFEST.json"): L += [(f"models/{n}", "models/" + n, d["sha256"]) for n, d in json.load(open("models/MANIFEST.json"))["files"].items() if n.split("/")[0] in sys.argv[2:]]
+    L += [("corpus/MANIFEST.json", P + "MANIFEST.json", sha256("corpus/MANIFEST.json"))]  # last: a snapshot with a manifest is whole
+    if any("transcript" in p.lower() for p, _, _ in L): sys.exit("transcripts are not to be uploaded")
 R = there(); bad = 0
 for path, name, sha in L:
     f = R.get(name); same = f and f["contentLength"] == os.path.getsize(path) and f["fileInfo"].get("sha256") == sha
-    if sys.argv[1] == "send":
+    if MODE == "send":
         if not same: send(path, name, sha); print("sent", name, flush=True)
     else:
         ok = bool(same) and (f["contentSha1"] in (None, "none") or f["contentSha1"].removeprefix("unverified:") == hashlib.sha1(open(path, "rb").read()).hexdigest())
         if ok and path == min(L, key=lambda x: os.path.getsize(x[0]))[0]:
             with urllib.request.urlopen(urllib.request.Request(A["down"] + "/b2api/v3/b2_download_file_by_id?fileId=" + f["fileId"], headers={**H, "Authorization": A["t"]}), timeout=600) as r: ok = hashlib.sha256(r.read()).hexdigest() == sha; print("spot check", name, ok, flush=True)
         bad += not ok; print("ok " if ok else "BAD", name, flush=True)
-print("UPLOAD-DONE" if sys.argv[1] == "send" else f"VERIFIED bad {bad}", len(L), "files", flush=True)
+print("UPLOAD-DONE" if MODE == "send" else f"VERIFIED bad {bad}", len(L), "files", flush=True)
