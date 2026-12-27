@@ -470,6 +470,9 @@ enum Subject {
         recipient: Option<String>,
         /// Whom the reported attempt was for; `None` is everyone.
         covers: Option<BTreeSet<String>>,
+        /// Whether that is every recipient the delivery has, so that a
+        /// report naming none is about the whole delivery.
+        whole: bool,
         /// RFC 3339 time that attempt was recorded: the last one with the
         /// reported id.
         sent_at: String,
@@ -818,7 +821,9 @@ impl LibraryStore {
     /// the ids the service or the notifier gave any attempt. A bounce or a
     /// complaint pauses the patron's own address it was about, unless they
     /// resumed it after the message was sent; a library channel stays on,
-    /// since one address of its list is not the channel. Account mail is
+    /// since one address of its list is not the channel. A report that names
+    /// no recipient, on an attempt that was for some of them only, is kept
+    /// with those and not with the delivery. Account mail is
     /// never held back by a report: it is how a person gets back in, so the
     /// report is only shown where the address can be corrected.
     ///
@@ -915,6 +920,7 @@ impl LibraryStore {
                 row,
                 recipient,
                 covers,
+                whole,
                 sent_at,
             } => {
                 // Asked before the writes below settle anyone: a send this
@@ -956,11 +962,6 @@ impl LibraryStore {
                         ));
                     }
                     None => {
-                        statements.push(said(
-                            "id = ?",
-                            "notify_deliveries",
-                            vec![batch::text(&row.id)],
-                        ));
                         // The service had it after all, so nobody it gave
                         // no answer about is sent it again. Recipients it
                         // put off, or that another attempt was for, stay
@@ -985,6 +986,21 @@ impl LibraryStore {
                                 )
                             }
                         };
+                        // A report about some of the recipients is theirs,
+                        // not the delivery's: the others may not have it.
+                        statements.push(if *whole {
+                            said(
+                                "id = ?",
+                                "notify_deliveries",
+                                vec![batch::text(&row.id)],
+                            )
+                        } else {
+                            said(
+                                &format!("delivery_id = ?{only}"),
+                                "notify_delivery_recipients",
+                                whom.clone(),
+                            )
+                        });
                         let unsettled = format!(
                             "EXISTS (SELECT 1 FROM notify_delivery_recipients \
                              WHERE delivery_id = ?{only} AND state = 'ambiguous')"
@@ -1078,7 +1094,7 @@ impl LibraryStore {
                 statements,
             ))
             .await?;
-        Ok(if batch::rows_affected(&reply, 1) == 1 {
+        Ok(if batch::rows_affected(&reply, 1) > 0 {
             ReportEffect::Recorded
         } else {
             ReportEffect::Ignored
@@ -1148,6 +1164,10 @@ impl LibraryStore {
             };
             let attempts = || named.iter().filter(|id| id.owner_id == row.id);
             let covers = covered(attempts())?;
+            let whole = covers.as_ref().is_none_or(|covers| {
+                keys.get(&row.id)
+                    .is_none_or(|known| known.iter().all(|key| covers.contains(key)))
+            });
             // A message queued before the patron resumed their address may
             // have gone out after it, and then counts against it.
             let sent_at = attempts()
@@ -1159,6 +1179,7 @@ impl LibraryStore {
                 row: Box::new(row),
                 recipient,
                 covers,
+                whole,
                 sent_at,
             }));
         }

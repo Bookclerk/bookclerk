@@ -395,21 +395,39 @@ async fn a_whole_message_report_settles_only_whom_its_attempt_was_for_under_ever
                 work.remaining == Remaining::Only(vec!["b".into()])
             };
 
+            // One id for both attempts doesn't say whom a report is about.
+            let kept = if settles {
+                ReportEffect::Recorded
+            } else {
+                ReportEffect::Ignored
+            };
+
             // The first attempt was not for `b`.
             let told = report("e-1", "split-1", NotifyReportKind::Delayed);
-            assert_eq!(
-                fx.report(INSTANCE, &told).await,
-                ReportEffect::Recorded,
-                "{name}"
-            );
+            assert_eq!(fx.report(INSTANCE, &told).await, kept, "{name}");
             assert!(waiting().await, "{name} {second}");
             let told = report("e-2", second, NotifyReportKind::Delivered);
-            assert_eq!(
-                fx.report(INSTANCE, &told).await,
-                ReportEffect::Recorded,
-                "{name}"
-            );
+            assert_eq!(fx.report(INSTANCE, &told).await, kept, "{name}");
             assert_eq!(waiting().await, !settles, "{name} {second}");
+
+            // Each report is shown with whom it was about, never as the
+            // whole message's.
+            let row = fx.record(&id).await;
+            assert_eq!(said(&row), None, "{name} {second}");
+            let reports: Vec<_> = row
+                .recipients
+                .iter()
+                .map(|recipient| recipient.report.as_ref().map(|report| report.kind))
+                .collect();
+            let expected = if settles {
+                [
+                    Some(NotifyReportKind::Delayed),
+                    Some(NotifyReportKind::Delivered),
+                ]
+            } else {
+                [None, None]
+            };
+            assert_eq!(reports, expected, "{name} {second}");
         }
     }
 }

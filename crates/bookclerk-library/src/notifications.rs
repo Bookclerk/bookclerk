@@ -241,7 +241,8 @@ pub enum SentEffect {
 pub enum ReportEffect {
     /// It changed the delivery log.
     Recorded,
-    /// It was seen before, or says less than the log already knows.
+    /// It was seen before, says less than the log already knows, or doesn't
+    /// tell which recipients it is about.
     Ignored,
     /// It names no message the instance sent (or several).
     Unmatched,

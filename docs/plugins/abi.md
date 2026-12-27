@@ -3087,9 +3087,10 @@ async webhookRequest(request: IncomingWebhookRequest): Promise<Response> {
 - `recipient` names one row of a message to several, by its key. Without it
   the report is about everyone the named attempt was handed over for: those
   who got no answer are settled by it. Recipients the service put off, or
-  that only another attempt was for, are still tried again. When attempts
-  share an id, only recipients of all of them are settled, so prefer a
-  report that names its recipient.
+  that only another attempt was for, are still tried again, and the log
+  shows the report with the recipients it is about. When attempts share an
+  id, it counts only for recipients of all of them, and is `ignored` when
+  there are none, so prefer a report that names its recipient.
 - `code` is a short machine code. Never pass the service's text on: it can
   hold addresses.
 - `occurredAtMs` is stored as now when it is missing or in the future.

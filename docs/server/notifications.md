@@ -652,6 +652,8 @@ A notifier whose service calls back can add a `report` afterwards:
 may arrive twice or out of order: each counts once, and an older or milder
 one never replaces a worse one. A report about a message whose answer was
 lost shows that it was sent after all, so the message becomes `accepted`.
+A report about only some recipients of a message to several is shown with
+those recipients, not as the outcome of the whole message.
 
 The catalog (`GET /api/notifications/catalog`) lists what each notifier can
 report in `delivery_reports`. The email and webhook notifiers report
