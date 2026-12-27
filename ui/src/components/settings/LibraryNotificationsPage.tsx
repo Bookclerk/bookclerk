@@ -49,9 +49,6 @@ const IN_APP_LABEL = "The bell of Owners and Administrators";
 /** How many of the newest sends to channels the page lists. */
 const RECENT = 10;
 
-/** How many sends it reads to find them among those to patrons. */
-const READ_SENDS = 50;
-
 /** How often the page looks for the end of a test. */
 const TEST_POLL_MS = 2_000;
 
@@ -464,12 +461,10 @@ export function LibraryNotificationsPage() {
     try {
       const [next, deliveries] = await Promise.all([
         readLibraryNotifications(),
-        readDeliveries(READ_SENDS),
+        readDeliveries(RECENT),
       ]);
       setStored(next);
-      // What a patron has sent to themselves is theirs, so it is not listed.
-      const channels = new Set(next.channels.map((channel) => channel.id));
-      setRecent(deliveries.filter((d) => channels.has(d.destination_id)).slice(0, RECENT));
+      setRecent(deliveries);
       setLoadError(null);
     } catch (err) {
       setLoadError(isApiError(err) ? err.message : "Notifications could not be loaded");

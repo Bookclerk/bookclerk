@@ -2718,6 +2718,7 @@ impl LibraryStore {
     /// # Arguments
     ///
     /// * `destination_id` - Only this destination's rows, when set.
+    /// * `kind` - Only the rows of destinations of this kind, when set.
     /// * `before` - Where the page starts (the previous page's last row).
     /// * `limit` - Page size, clamped to `1..=`[`MAX_NOTIFY_PAGE`].
     ///
@@ -2727,6 +2728,7 @@ impl LibraryStore {
     pub async fn notify_deliveries(
         &self,
         destination_id: Option<&str>,
+        kind: Option<DestinationKind>,
         before: Option<&NotifyCursor>,
         limit: u64,
     ) -> Result<NotifyPage<DeliveryRecord>> {
@@ -2737,6 +2739,15 @@ impl LibraryStore {
                 .limit(rows);
             if let Some(dest) = destination_id {
                 query = query.filter(notify_deliveries::Column::DestinationId.eq(dest));
+            }
+            if let Some(kind) = kind {
+                let of_kind = notify_destinations::Entity::find()
+                    .select_only()
+                    .column(notify_destinations::Column::Id)
+                    .filter(notify_destinations::Column::Kind.eq(kind.as_str()));
+                query = query.filter(
+                    notify_deliveries::Column::DestinationId.in_subquery(of_kind.into_query()),
+                );
             }
             if let Some(cursor) = after {
                 query = query.filter(before_cursor(

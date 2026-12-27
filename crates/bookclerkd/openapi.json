@@ -22439,6 +22439,15 @@
             }
           },
           {
+            "name": "kind",
+            "in": "query",
+            "description": "Only deliveries to library channels (`channel`), or only those to\npatrons' own addresses (`personal`). Any other value is refused with a\nplain-text 400.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/DestinationKind"
+            }
+          },
+          {
             "name": "cursor",
             "in": "query",
             "description": "`next_cursor` of the previous page.",
@@ -22471,7 +22480,7 @@
             }
           },
           "400": {
-            "description": "The cursor is not a valid cursor; pass back this route's own `next_cursor` (JSON). Or `limit` is not a whole number that fits in 64 bits (plain text, from the query parser).",
+            "description": "The cursor is not a valid cursor; pass back this route's own `next_cursor` (JSON). Or `kind` is not a known kind, or `limit` is not a whole number that fits in 64 bits (plain text, from the query parser).",
             "content": {
               "application/json": {
                 "schema": {

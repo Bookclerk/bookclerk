@@ -74,7 +74,7 @@ async fn route_alerts(library: &LibraryStore) {
 /// The types of the deliveries made so far, newest first.
 async fn raised(library: &LibraryStore) -> Vec<String> {
     library
-        .notify_deliveries(None, None, 50)
+        .notify_deliveries(None, None, None, 50)
         .await
         .unwrap()
         .items
@@ -192,7 +192,7 @@ async fn staff_alerts_reach_administrators_own_addresses_and_no_member() {
         alert_failed_job(&state, &library, &failed, JobFailure::Other).await;
     }
     let sent = library
-        .notify_deliveries(None, None, 50)
+        .notify_deliveries(None, None, None, 50)
         .await
         .unwrap()
         .items;

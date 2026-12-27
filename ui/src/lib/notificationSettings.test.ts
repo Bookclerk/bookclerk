@@ -165,7 +165,7 @@ describe("requests", () => {
     const fetchMock = stubFetch(() => Response.json({ deliveries: [] }));
     await readDeliveries(5, "a b");
     expect(fetchMock.mock.calls[0]?.[0]).toBe(
-      "/api/notifications/deliveries?limit=5&destination_id=a+b",
+      "/api/notifications/deliveries?kind=channel&limit=5&destination_id=a+b",
     );
     stubFetch(() => Response.json({ error: "no such destination" }, { status: 404 }));
     await expect(removeChannel("x")).rejects.toThrow("no such destination");

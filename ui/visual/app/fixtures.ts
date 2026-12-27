@@ -4189,7 +4189,6 @@ export const SCENARIOS = {
       json: {
         deliveries: [
           delivery("send-1", "Treasure Island was added", "channel-books", "delivered", null),
-          delivery("send-2", "Your new book is here", "someone-else", "delivered", null),
           delivery(
             "send-3",
             "A scan failed",

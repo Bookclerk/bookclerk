@@ -810,7 +810,10 @@ mod tests {
             let err = run_notify_send(&state, &payload, None).await.unwrap_err();
             assert!(!err.to_string().contains("not-a-"), "{err}");
         }
-        let log = library.notify_deliveries(None, None, 10).await.unwrap();
+        let log = library
+            .notify_deliveries(None, None, None, 10)
+            .await
+            .unwrap();
         assert_eq!(log.items.len(), 3);
         for delivery in log.items {
             let reason = delivery.reason.expect("a reason");
@@ -857,7 +860,10 @@ mod tests {
         run_notify_send(&state, &payload, None).await.expect("sent");
         let work = library.notify_send_work(&id).await.unwrap().unwrap();
         assert_eq!(work.state, DeliveryState::Delivered);
-        let log = library.notify_deliveries(None, None, 10).await.unwrap();
+        let log = library
+            .notify_deliveries(None, None, None, 10)
+            .await
+            .unwrap();
         assert_eq!(log.items[0].provider_id.as_deref(), Some("msg-1"));
         assert_eq!(log.items[0].place.as_deref(), Some("discord:channel:7"));
         let link = fake.sent.lock().unwrap()[0].message.link.clone();

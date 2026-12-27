@@ -1401,6 +1401,10 @@ pub async fn put_offers(
 pub struct DeliveryQuery {
     /// Only this destination's deliveries.
     pub destination_id: Option<String>,
+    /// Only deliveries to library channels (`channel`), or only those to
+    /// patrons' own addresses (`personal`). Any other value is refused with a
+    /// plain-text 400.
+    pub kind: Option<DestinationKind>,
     /// `next_cursor` of the previous page.
     pub cursor: Option<String>,
     /// Page size (default 50): a whole number, where 0 is read as 1 and
@@ -1497,7 +1501,7 @@ pub struct DeliveryPage {
     params(DeliveryQuery),
     responses(
         (status = 200, description = "One page of deliveries.", body = DeliveryPage),
-        (status = 400, description = "The cursor is not a valid cursor; pass back this route's own `next_cursor` (JSON). Or `limit` is not a whole number that fits in 64 bits (plain text, from the query parser).", content(
+        (status = 400, description = "The cursor is not a valid cursor; pass back this route's own `next_cursor` (JSON). Or `kind` is not a known kind, or `limit` is not a whole number that fits in 64 bits (plain text, from the query parser).", content(
             (ErrorMessage = "application/json", example = json!({"error": "invalid page cursor"})),
             (String = "text/plain", example = json!("Failed to deserialize query string: limit: invalid digit found in string")),
         )),
@@ -1521,7 +1525,12 @@ pub async fn list_deliveries(
         .clamp(1, bookclerk_library::MAX_NOTIFY_PAGE);
     let library = state.library_snapshot().await;
     let page = library
-        .notify_deliveries(query.destination_id.as_deref(), before.as_ref(), limit)
+        .notify_deliveries(
+            query.destination_id.as_deref(),
+            query.kind,
+            before.as_ref(),
+            limit,
+        )
         .await
         .map_err(|err| store_error("list_deliveries", err))?;
     let rows = page.items;

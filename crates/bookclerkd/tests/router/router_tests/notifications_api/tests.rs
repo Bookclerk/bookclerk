@@ -292,6 +292,9 @@ async fn an_administrator_routes_tests_and_reads_the_log() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    let path = "/api/notifications/deliveries?kind=everything";
+    let (status, _) = call(&app, None, "GET", path, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 
     // Rename, resume and delete; a personal destination is not a channel.
     let (status, renamed) = call(

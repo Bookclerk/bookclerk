@@ -1366,7 +1366,7 @@ async fn route_job_alerts(store: &LibraryStore) {
 /// The types of the alerts raised so far.
 async fn alerts(store: &LibraryStore) -> Vec<String> {
     let mut types: Vec<String> = store
-        .notify_deliveries(None, None, 50)
+        .notify_deliveries(None, None, None, 50)
         .await
         .unwrap()
         .items

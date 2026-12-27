@@ -249,14 +249,15 @@ export async function testChannel(id: string): Promise<string> {
 }
 
 /**
- * Reads the newest sends.
+ * Reads the newest sends to channels. What a patron has sent to themselves is
+ * theirs, so it is not asked for.
  *
  * @param limit - How many.
  * @param destinationId - Only this channel's, when given.
  * @returns The sends, newest first.
  */
 export async function readDeliveries(limit: number, destinationId?: string): Promise<Delivery[]> {
-  const query = new URLSearchParams({ limit: String(limit) });
+  const query = new URLSearchParams({ kind: "channel", limit: String(limit) });
   if (destinationId !== undefined) query.set("destination_id", destinationId);
   const path = `/notifications/deliveries?${query.toString()}`;
   return (await request<{ deliveries: Delivery[] }>("GET", path)).deliveries;

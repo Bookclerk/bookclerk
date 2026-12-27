@@ -80,7 +80,7 @@ async fn offer(library: &LibraryStore) {
 /// The titles sent to `destination`, sorted.
 async fn sent(library: &LibraryStore, destination: &str) -> Vec<String> {
     let mut titles: Vec<String> = library
-        .notify_deliveries(Some(destination), None, 50)
+        .notify_deliveries(Some(destination), None, None, 50)
         .await
         .unwrap()
         .items

@@ -32,7 +32,7 @@ async fn all_deliveries(
     let mut cursor: Option<NotifyCursor> = None;
     loop {
         let page = store
-            .notify_deliveries(destination, cursor.as_ref(), 50)
+            .notify_deliveries(destination, None, cursor.as_ref(), 50)
             .await
             .unwrap();
         if let Some(last) = page.items.last() {
@@ -722,7 +722,7 @@ async fn send_outcomes_move_deliveries_once_under_every_profile() {
         assert!(store.notify_destination(&ops).await.unwrap().is_none());
         assert!(store.notify_routes().await.unwrap().is_empty(), "{name}");
         assert!(store
-            .notify_deliveries(None, None, 50)
+            .notify_deliveries(None, None, None, 50)
             .await
             .unwrap()
             .items
@@ -2225,5 +2225,61 @@ async fn a_new_book_notice_keeps_its_works_and_where_it_landed_under_every_profi
             Some("discord:channel:7"),
             "{name}"
         );
+    }
+}
+
+/// Newer sends to patrons do not push a channel's off a page that asks for
+/// channels only.
+#[tokio::test]
+async fn the_delivery_log_pages_one_kind_of_destination_under_every_profile() {
+    let _dek = crate::master_key::master_key_test_read_lock_async().await;
+    crate::master_key::ensure_shared_test_dek();
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let ops = channel(&store, "discord-1", "Ops").await;
+        let reader = member(&store, "Reader").await;
+        let own = personal(&store, reader, "discord-1").await;
+        store
+            .set_notify_routes(
+                "library_new_books",
+                &[Route {
+                    destination_id: ops.clone(),
+                    min_severity: NotificationSeverity::Info,
+                }],
+            )
+            .await
+            .unwrap();
+        store
+            .set_patron_offers(
+                "new_books",
+                &[PatronOffer {
+                    plugin_instance_id: "discord-1".into(),
+                    default_on: true,
+                    min_role: UserRole::Member,
+                }],
+            )
+            .await
+            .unwrap();
+        let shared = operational("library_new_books", NotificationSeverity::Info);
+        store.route_notification(&shared, LIMITS).await.unwrap();
+        for _ in 0..2 {
+            store
+                .route_notification(&for_patron("new_books", reader), LIMITS)
+                .await
+                .unwrap();
+        }
+        for (kind, destination, more) in [
+            (DestinationKind::Channel, &ops, false),
+            (DestinationKind::Personal, &own, true),
+        ] {
+            let page = store
+                .notify_deliveries(None, Some(kind), None, 1)
+                .await
+                .unwrap();
+            assert_eq!(page.items.len(), 1, "{name}: {kind:?}");
+            assert_eq!(&page.items[0].destination_id, destination, "{name}");
+            assert_eq!(page.more, more, "{name}: {kind:?}");
+        }
     }
 }

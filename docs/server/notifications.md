@@ -733,7 +733,8 @@ The web API (no sign-in needed; the link is the proof):
   entry or the other deliveries.
 
 `GET /api/notifications/deliveries` pages the delivery log, newest first,
-optionally for one destination.
+optionally for one destination (`destination_id`), or only for channels or
+only for patrons' own addresses (`kind=channel`, `kind=personal`).
 
 ## Limits and retention
 
