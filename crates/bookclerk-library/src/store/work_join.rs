@@ -60,6 +60,15 @@ const JOINED: &str = "EXISTS (SELECT 1 FROM entity_merges WHERE id = ?)";
 /// [`bookclerk_plugin_abi::HOST_MIN_STATEMENTS`] in a batch.
 pub const PAIRS_PER_BATCH: usize = 6;
 
+/// The most bytes, as a request encodes them, that the texts of two works
+/// joined by their place in a series may take. Each text is bound twice in
+/// a condition, and a batch of [`PAIRS_PER_BATCH`] people carries the
+/// condition once for each, so this keeps every statement and batch of a
+/// join under the least a database may take
+/// ([`bookclerk_plugin_abi::DbCapabilities::host_minimum`]). It is room for
+/// about a hundred titles; a book has a handful.
+const MOST_TEXT_BYTES: usize = 12 * 1024;
+
 /// The person-record kinds whose local row is a work.
 const WORK_KINDS: [PersonKind; 6] = [
     PersonKind::TitleState,
@@ -135,6 +144,28 @@ impl<'a> JoinEvidence<'a> {
         match self {
             Self::Identifier(identifier) => identifier.scheme.as_str(),
             Self::SeriesPlace { .. } => "series-place",
+        }
+    }
+
+    /// Whether every database takes the statements that check it: one that
+    /// is too large joins nothing.
+    fn fits(self) -> bool {
+        match self {
+            Self::Identifier(_) => true,
+            Self::SeriesPlace {
+                survivor_texts,
+                loser_texts,
+                ..
+            } => {
+                let mut left = MOST_TEXT_BYTES;
+                survivor_texts.iter().chain(loser_texts).all(|text| {
+                    bookclerk_plugin_abi::encoded_db_value_len(&batch::text(text))
+                        .ok()
+                        .and_then(|size| left.checked_sub(size))
+                        .map(|rest| left = rest)
+                        .is_some()
+                })
+            }
         }
     }
 
@@ -390,7 +421,8 @@ impl LibraryStore {
     }
 
     /// Whether every condition of the module docs holds for the two works
-    /// now. The join's batch checks them again.
+    /// now. The join's batch checks them again. Evidence too large to check
+    /// ([`JoinEvidence::fits`]) allows nothing.
     ///
     /// # Errors
     ///
@@ -401,6 +433,9 @@ impl LibraryStore {
         loser: &str,
         evidence: JoinEvidence<'_>,
     ) -> Result<bool> {
+        if !evidence.fits() {
+            return Ok(false);
+        }
         let binds = join_condition_binds(survivor, loser, evidence);
         let rows = bookclerk_db_exec::query_canonical(
             &self.db,
@@ -876,4 +911,66 @@ fn person_record_moves(p: &JoinWrite<'_>) -> Vec<TypedDbStatement> {
             left,
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A place both works stand at, with the texts compared.
+    fn comparing<'a>(
+        survivor_texts: &'a BTreeSet<String>,
+        loser_texts: &'a BTreeSet<String>,
+    ) -> JoinEvidence<'a> {
+        JoinEvidence::SeriesPlace {
+            series_id: "x",
+            survivor_texts,
+            loser_texts,
+        }
+    }
+
+    /// The largest join fits the statements and batches every database takes,
+    /// with a few long texts to compare or with many short ones.
+    #[test]
+    fn a_full_join_fits_one_batch() {
+        let id = |n: usize| format!("{n:036}");
+        let pairs: Vec<EntityPair> = (0..PAIRS_PER_BATCH)
+            .map(|n| EntityPair {
+                table: EntityTable::Contributor,
+                loser_id: id(n),
+                survivor_id: id(n + PAIRS_PER_BATCH),
+            })
+            .collect();
+        let none = BTreeSet::new();
+        let least = bookclerk_plugin_abi::DbCapabilities::host_minimum();
+        for width in [0, 100, 2_000] {
+            // As many texts as are compared, and one more.
+            let mut texts = BTreeSet::new();
+            while comparing(&texts, &none).fits() {
+                texts.insert(format!("{:04}{}", texts.len(), "\u{e9}".repeat(width)));
+            }
+            assert!(texts.len() > 3, "{width}");
+            texts.pop_last();
+            let evidence = comparing(&texts, &none);
+            assert!(evidence.fits(), "{width}");
+            let (survivor, loser, join_id) = (id(100), id(101), id(102));
+            let join = join_statements(&JoinWrite {
+                survivor: &survivor,
+                loser: &loser,
+                loser_updated_at: "2026-12-26T00:00:00Z",
+                evidence,
+                join_id: &join_id,
+                now: "2026-12-26T00:00:00Z",
+                pairs: &pairs,
+                published: Some((id(103), "test".into())),
+            });
+            let now = "2026-12-26T00:00:00Z";
+            let ahead = pairs_ahead_statements(&survivor, &loser, evidence, &pairs, now);
+            for statements in [join, ahead] {
+                let request = batch::request("join-works", statements);
+                crate::sql_plan::validate_execute_request(&request, &least)
+                    .unwrap_or_else(|err| panic!("{width}: {err}"));
+            }
+        }
+    }
 }

@@ -731,6 +731,10 @@ async fn a_join_by_place_holds_only_for_what_was_read() {
         ] {
             assert!(!join(survivor, loser).await, "{name}: a new name");
         }
+        // More texts than a statement takes join nothing, and are no error.
+        let mut many = first.clone();
+        many.extend((0..150).map(|n| format!("{n}{}", "-".repeat(2_000))));
+        assert!(!join(many, second.clone()).await, "{name}: too much");
         // A listing that changed, though its row does not say when, also to
         // the other work's name.
         for title in ["Journey: Dusk", "Journey: Dawn", "Journey"] {

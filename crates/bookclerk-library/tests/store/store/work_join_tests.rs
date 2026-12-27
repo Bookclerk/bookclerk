@@ -850,29 +850,3 @@ async fn kept_taste_titles_drop_the_joined_work_under_every_profile() {
         }
     }
 }
-
-/// The largest join fits the batch every database takes.
-#[test]
-fn a_full_join_fits_one_batch() {
-    let pair = EntityPair {
-        table: crate::sql_plan::EntityTable::Contributor,
-        loser_id: "a".into(),
-        survivor_id: "b".into(),
-    };
-    let statements = join_statements(&JoinWrite {
-        survivor: "s",
-        loser: "l",
-        loser_updated_at: "then",
-        evidence: JoinEvidence::SeriesPlace {
-            series_id: "x",
-            survivor_texts: &std::collections::BTreeSet::new(),
-            loser_texts: &std::collections::BTreeSet::new(),
-        },
-        join_id: "j",
-        now: "now",
-        pairs: &vec![pair; PAIRS_PER_BATCH],
-        published: Some(("e".into(), "test".into())),
-    });
-    let most = usize::try_from(bookclerk_plugin_abi::HOST_MIN_STATEMENTS).unwrap();
-    assert!(statements.len() <= most, "{} statements", statements.len());
-}

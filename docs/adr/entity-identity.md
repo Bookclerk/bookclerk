@@ -115,6 +115,8 @@ stays.
 Then two works are one when they share an author, a series and the place in it,
 and their titles, subtitles included, name one book; the
 [library data model](library-data-model.md), decision 4, has the conditions.
+Works with more titles than a join can check in one statement of any database,
+about a hundred, stay apart.
 
 Each join is one atomic batch that records the retired id in
 `entity_merges`. The hourly pass renews its lease at most every 30 seconds

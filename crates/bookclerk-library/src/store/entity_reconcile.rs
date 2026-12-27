@@ -1179,9 +1179,6 @@ impl LibraryStore {
                 let survivor_texts: BTreeSet<String> =
                     book.iter().flat_map(PlacedWork::evidence).collect();
                 let loser_texts: BTreeSet<String> = work.evidence().collect();
-                if survivor_texts.len() + loser_texts.len() > MOST_COMPARED {
-                    continue;
-                }
                 let evidence = JoinEvidence::SeriesPlace {
                     series_id,
                     survivor_texts: &survivor_texts,
@@ -1204,11 +1201,6 @@ impl LibraryStore {
         Ok(gone.len())
     }
 }
-
-/// The most different texts two works joined by their place in a series may
-/// have, which keeps the join's statement, where each is bound twice, well
-/// under the 999 values every database takes. No book comes near it.
-const MOST_COMPARED: usize = 400;
 
 /// How many series' books are looked at together, which bounds what a pass
 /// holds in memory.
