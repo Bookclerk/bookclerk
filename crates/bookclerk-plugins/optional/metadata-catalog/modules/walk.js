@@ -1,0 +1,245 @@
+/**
+ * What the contributing runs share: a walk over one of the library's lists,
+ * a page at a time and once a day, that sends the catalog what it has not
+ * answered for yet.
+ *
+ * Where a walk stands and what is settled is kept in `KV`, so a run that
+ * ends early costs nothing. `contribute.ts` walks the fingerprints and
+ * `claims.ts` the stores' listings. Like `protocol.ts`, this module names no
+ * SDK type.
+ */
+import { IntakeFailure } from "./intake.js";
+import { base64Url } from "./protocol.js";
+/** Longest a run works before it leaves the rest to the next one, in milliseconds. */
+export const RUN_MS = 5 * 60_000;
+/**
+ * Milliseconds between two calls to the library, which stays under the 120
+ * a minute it allows a plugin.
+ */
+export const LIBRARY_SPACING_MS = 600;
+/** Milliseconds from the end of a walk to the start of the next. */
+export const WALK_MS = 23 * 3_600_000;
+/** Seconds a settled entry is not sent again: 90 days. */
+export const SETTLED_SECONDS = 90 * 86_400;
+/** Seconds an entry the catalog did not understand is passed over: a week. */
+export const SKIPPED_SECONDS = 7 * 86_400;
+/**
+ * Entries not understood in a row that mean the catalog no longer speaks
+ * this plugin's language, rather than that one entry is odd.
+ */
+export const MAX_SKIPS = 3;
+/** Milliseconds to leave the catalog alone after each kind of failure. */
+const REST_MS = {
+    unregistered: 0,
+    not_asked: 0,
+    slow: 0,
+    clock: 6 * 3_600_000,
+    closed: 6 * 3_600_000,
+    rejected: 24 * 3_600_000,
+};
+/**
+ * Reads a walk's place.
+ *
+ * @param text - The stored note, or null.
+ * @returns The place; the beginning when the note cannot be read.
+ */
+export function parseWalk(text) {
+    let value;
+    try {
+        value = JSON.parse(text ?? "null");
+    }
+    catch {
+        value = null;
+    }
+    const { cursor, restUntil } = (typeof value === "object" && value !== null ? value : {});
+    return {
+        ...(typeof cursor === "string" && cursor !== "" ? { cursor } : {}),
+        restUntil: typeof restUntil === "number" ? restUntil : 0,
+    };
+}
+/**
+ * Key of the note that an entry is settled. It covers what is sent and by
+ * whom, so an entry is sent again when it changes or the library gets
+ * another contributor key.
+ *
+ * @param key - The contributor's public key.
+ * @param parts - What is sent.
+ * @returns The key.
+ */
+export async function settledKey(key, ...parts) {
+    const text = JSON.stringify([key, ...parts]);
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+    return `settled:${base64Url(new Uint8Array(digest))}`;
+}
+/**
+ * One run's work: sending items of one kind in batches.
+ *
+ * @typeParam Item - What is sent.
+ * @typeParam Answer - What the catalog says to one.
+ */
+export class Run {
+    /** What it works with. */
+    options;
+    /** When it leaves the rest to the next run. */
+    until;
+    /** Items the catalog answered. */
+    offered = 0;
+    /** Items passed over. */
+    skipped = 0;
+    /** Items passed over since the catalog last took one. */
+    inRow = 0;
+    /**
+     * Starts a run's clock.
+     *
+     * @param options - What the run works with.
+     */
+    constructor(options) {
+        this.options = options;
+        this.until = options.until ?? options.now() + RUN_MS;
+    }
+    /**
+     * Whether there is time left.
+     *
+     * @returns False when the run should end.
+     */
+    more() {
+        return this.options.now() < this.until && !this.options.stopped();
+    }
+    /**
+     * Sends some items, registering the key first when the catalog does not
+     * know it. The items are what finds that out, so a catalog that takes no
+     * contributions costs no work.
+     *
+     * @param items - The items.
+     * @returns The answers, or `undefined` when the run ended before the key
+     *   was registered.
+     */
+    async signedUp(items) {
+        try {
+            return await this.send(items);
+        }
+        catch (err) {
+            if (!(err instanceof IntakeFailure) || err.reason !== "unregistered")
+                throw err;
+        }
+        return (await this.options.intake.register(() => this.more())) ? this.send(items) : undefined;
+    }
+    /**
+     * Passes over an item the catalog did not understand, so that it does not
+     * hold back those after it.
+     *
+     * @param item - The item.
+     * @param err - What the catalog's refusal was thrown as.
+     * @throws The error itself when it is of another kind, or the
+     *   {@link MAX_SKIPS}th in a row.
+     */
+    async skip(item, err) {
+        if (!(err instanceof IntakeFailure) || err.reason !== "rejected")
+            throw err;
+        this.skipped += 1;
+        this.inRow += 1;
+        await this.note(item, "skipped", SKIPPED_SECONDS);
+        if (this.inRow >= MAX_SKIPS)
+            throw err;
+    }
+    /**
+     * Notes that an item is not to be sent for a while.
+     *
+     * @param item - The item.
+     * @param value - Why, for a reader of the store.
+     * @param seconds - For how long.
+     */
+    note(item, value, seconds) {
+        return this.options.notes.put(this.noteOf(item), value, { expirationTtl: seconds });
+    }
+    /**
+     * Sends a batch and acts on the answers. A batch that is not understood
+     * is sent again in halves, which finds the item at fault.
+     *
+     * @param batch - The items, no more than one request takes.
+     * @returns False when the run ended first.
+     */
+    async batch(batch) {
+        if (!this.more())
+            return false;
+        let answers;
+        try {
+            answers = await this.signedUp(batch);
+        }
+        catch (err) {
+            const [first, ...rest] = batch;
+            if (first !== undefined && rest.length === 0) {
+                await this.skip(first, err);
+                return true;
+            }
+            if (!(err instanceof IntakeFailure) || err.reason !== "rejected")
+                throw err;
+            const half = Math.ceil(batch.length / 2);
+            return (await this.batch(batch.slice(0, half))) && (await this.batch(batch.slice(half)));
+        }
+        if (answers === undefined)
+            return false;
+        this.inRow = 0;
+        this.offered += batch.length;
+        for (const [i, item] of batch.entries())
+            if (!(await this.settle(item, answers[i])))
+                return false;
+        return true;
+    }
+    /**
+     * Sends a page's items.
+     *
+     * @param items - The items.
+     * @param most - Most items in one request.
+     * @returns Whether the page is done; false when the run ended first.
+     */
+    async batches(items, most) {
+        for (let at = 0; at < items.length; at += most)
+            if (!(await this.batch(items.slice(at, at + most))))
+                return false;
+        return true;
+    }
+}
+/**
+ * Goes on with a walk where the last run left it.
+ *
+ * @param options - What the run works with.
+ * @param walk - The list and what is done with it.
+ * @returns How it ended. A catalog that takes nothing is a result, not an
+ *   error, since trying again at once would not help.
+ * @throws Whatever the library or its notes fail with; the walk then starts
+ *   over, which costs little as settled entries are passed over.
+ */
+export async function goOn({ notes, now, sleep }, walk) {
+    const save = (place) => notes.put(walk.key, JSON.stringify(place));
+    let { cursor, restUntil } = parseWalk(await notes.get(walk.key));
+    // A rest is never longer than a day, so a later time is a clock set back.
+    if (restUntil > now() && restUntil <= now() + REST_MS.rejected)
+        return "resting";
+    const place = () => (cursor === undefined ? {} : { cursor });
+    try {
+        while (walk.more()) {
+            await sleep(LIBRARY_SPACING_MS);
+            const page = await walk.list(place());
+            if (!(await walk.page(page)))
+                break;
+            cursor = page.cursor;
+            if (!cursor) {
+                await save({ restUntil: now() + WALK_MS });
+                return "walked";
+            }
+            await save({ cursor, restUntil: 0 });
+        }
+        return "paused";
+    }
+    catch (err) {
+        if (!(err instanceof IntakeFailure)) {
+            if (cursor !== undefined)
+                await save({ restUntil: 0 });
+            throw err;
+        }
+        restUntil = now() + REST_MS[err.reason];
+        await save({ ...place(), restUntil });
+        return err.reason;
+    }
+}

@@ -83,6 +83,62 @@ test("lookup by ISBN reads the edition, its work and its authors", async () => {
   );
 });
 
+test("an edition only stores describe is read with its people, length and abridgement", async () => {
+  const [seed] = Object.entries(fixture("editions").records as Record<string, { id: string }[]>)
+    .filter(([, records]) => records.some(({ id }) => id === EDITION_ID))
+    .map(([prefix]) => prefix);
+  assert.ok(seed !== undefined);
+  const said = <T>(value: T) => ({ value, source: "contributed" });
+  const read = async (resolved: object) => {
+    const record = {
+      id: EDITION_ID,
+      type: "edition",
+      source: "contributed",
+      data: {
+        title: "The Hobbit",
+        publishers: ["Recorded Books"],
+        media: "audio",
+        authors: [],
+        series: [],
+        languages: ["eng"],
+        covers: [],
+        identifiers: [["isbn", ISBN]],
+      },
+      resolved,
+    };
+    const { client } = service((request) => {
+      if (request.path !== PATHS.records || !request.prefixes.includes(seed)) return undefined;
+      const { records } = fixture("editions");
+      return Response.json({ records: { ...(records as object), [seed]: [record] } });
+    });
+    return (await lookup(client, lookupParams([{ scheme: "isbn", value: ISBN }])))[0];
+  };
+  const full = await read({
+    authors: [said("J. R. R. Tolkien")],
+    narrators: [said("Rob Inglis"), said("Andy Serkis")],
+    seconds: said(666 * 60),
+    abridged: said(false),
+    media: said("audio"),
+  });
+  assert.deepEqual(
+    full?.credits.map(({ name, role }) => [name, role]),
+    [
+      ["J. R. R. Tolkien", "author"],
+      ["Rob Inglis", "narrator"],
+      ["Andy Serkis", "narrator"],
+    ],
+  );
+  assert.equal(full?.lengthMinutes, 666);
+  assert.equal(full?.abridgement, "unabridged");
+  assert.equal(full?.expressionKind, "narration");
+  const other = await read({ abridged: said(true), seconds: said(29) });
+  assert.equal(other?.abridgement, "abridged");
+  assert.ok(other !== undefined && !("lengthMinutes" in other));
+  const bare = await read({ abridged: said("yes"), seconds: said(1e12) });
+  assert.equal(bare?.abridgement, "unknown");
+  assert.ok(bare !== undefined && !("lengthMinutes" in bare));
+});
+
 test("a translation names its original's work beside its own", async () => {
   const original = "W4248YMH56E3TK7BBM5ZTXG2YCD";
   const works = fixture("works");

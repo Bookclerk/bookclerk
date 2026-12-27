@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "vitest";
 
+import { parseRecord } from "../../crates/bookclerk-plugins/optional/metadata-catalog/src/protocol.ts";
 import { importSecret, signToken } from "./access.ts";
 import type { CatalogBucket } from "./bucket.ts";
 import {
@@ -509,6 +510,28 @@ describe("claim fold", () => {
       authors: [{ value: "J. R. R. Tolkien", source: "contributed" }],
       abridged: { value: false, source: "contributed" },
     });
+    // As the plugin of another library reads it.
+    const {
+      name,
+      authorNames,
+      narrators,
+      minutes,
+      abridged,
+      media,
+      work: of,
+    } = parseRecord(record) ?? {};
+    assert.deepEqual(
+      { name, authorNames, narrators, minutes, abridged, media, of },
+      {
+        name: "The Hobbit",
+        authorNames: ["J. R. R. Tolkien"],
+        narrators: ["Rob Inglis"],
+        minutes: 683,
+        abridged: false,
+        media: "audio",
+        of: formatId(HOBBIT),
+      },
+    );
     const work = await recordOf(HOBBIT);
     assert.deepEqual(new Set(work?.editions), new Set([formatId(PRINT), formatId(id)]));
     assert.deepEqual(work?.audio, [
