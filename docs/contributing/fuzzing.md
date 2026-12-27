@@ -1998,7 +1998,7 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   body or an id. The oracle reads a body key by key as untyped JSON
   values. A follow body takes only `notify` (`null` or a boolean, on
   unless false) and `wish_track`, a series wish body (which may also be
-  empty) only `track`, with no key written twice. A track is `null`, or a
+  empty or `null`) only `track`, with no key written twice. A track is `null`, or a
   string whose trimmed text is blank (no track) or 1 to 64 bytes of ASCII
   letters, digits, `:`, `-`, `_` and `*`. The id is checked byte by byte:
   1 to 128 ASCII letters, digits, hyphens or underscores. A refused body
