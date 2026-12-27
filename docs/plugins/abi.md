@@ -1746,7 +1746,8 @@ A `CatalogHit` and a `PurchaseHint` state what a listing costs:
 | Field | Meaning |
 | --- | --- |
 | `priceCents`, `priceLabel`, `currency` | What the store asks, in the currency's own minor units: 499 is $4.99 in USD, and 600 is ¥600 in JPY, which has no smaller unit. A free listing has the label `FREE` |
-| `listPriceCents`, `memberPriceCents` (hint only) | What someone without a membership pays and what a member pays, when the store tells them apart |
+| `listPriceCents`, `listPriceLabel` (hint only) | What someone without a membership pays, when the store tells it apart. On a hit that is `priceCents` |
+| `memberPriceCents`, `memberPriceLabel` | What a member pays, when the store tells it apart |
 | `regularPriceCents`, `regularPriceLabel` | The usual price while a sale open to everyone lowers it. Leave it out for a member discount |
 | `saleEndsAt` | When that sale ends, as an RFC 3339 time, when the store says |
 | `creditPrice` | Whole credits the store takes for it instead of money |

@@ -5757,8 +5757,9 @@ class CatalogHit(TypedDict):
         genres: Genre labels as the source gives them, ladders whole.
         language: Content language code when known. Omitted when absent (wire zero
             value).
-        priceCents: Current price in minor units of `currency`: cents for most, whole
-            yen for `JPY`, which has none. Omitted when absent (wire zero value).
+        priceCents: What someone without an account at the store pays now, in minor
+            units of `currency`: cents for most, whole yen for `JPY`, which has none.
+            Omitted when absent (wire zero value).
         currency: ISO currency code for `priceCents`. Omitted when absent (wire zero
             value).
         priceLabel: Pre-formatted price for display. Omitted when absent (wire zero
@@ -5801,6 +5802,10 @@ class CatalogHit(TypedDict):
             zero value).
         creditSale: Whether the store sells the edition for credits. A `creditPrice`
             counts as `accepted`. Omitted when absent (wire zero value).
+        memberPriceCents: Member or cart price in minor units, when the store tells it
+            apart from `priceCents`. Omitted when absent (wire zero value).
+        memberPriceLabel: Pre-formatted member price. Omitted when absent (wire zero
+            value).
     """
 
     productId: str
@@ -5836,6 +5841,8 @@ class CatalogHit(TypedDict):
     saleEndsAt: NotRequired[str]
     creditPrice: NotRequired[int]
     creditSale: NotRequired[CreditSale]
+    memberPriceCents: NotRequired[int]
+    memberPriceLabel: NotRequired[str]
 
 
 class CatalogHits(TypedDict):

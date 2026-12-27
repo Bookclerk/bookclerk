@@ -180,12 +180,6 @@ impl OfferTerms {
         }
         self
     }
-
-    /// Whether the terms say anything about credits.
-    #[must_use]
-    pub fn names_credits(&self) -> bool {
-        self.credit_price.is_some() || self.credit_sale != CreditSale::Unknown
-    }
 }
 
 #[cfg(test)]
@@ -239,7 +233,7 @@ mod tests {
                 credit_price: Some(credits),
                 ..OfferTerms::default()
             };
-            assert!(!terms.checked(None).names_credits(), "{credits}");
+            assert_eq!(terms.checked(None), OfferTerms::default(), "{credits}");
         }
         let refused = OfferTerms {
             credit_price: Some(1),
@@ -248,7 +242,7 @@ mod tests {
         }
         .checked(None);
         assert_eq!(refused.credit_price, None);
-        assert!(refused.names_credits());
+        assert_eq!(refused.credit_sale, CreditSale::Refused);
     }
 
     #[test]

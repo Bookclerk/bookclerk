@@ -4860,8 +4860,8 @@ var RevokeAccountParamsCodec = {
   }
 };
 var CatalogHitCodec = {
-  dataWords: 8,
-  pointerCount: 20,
+  dataWords: 9,
+  pointerCount: 21,
   write(s, v, caps) {
     s.setText(0, v.productId ?? "");
     s.setText(1, v.title ?? "");
@@ -4961,6 +4961,12 @@ var CatalogHitCodec = {
     }
     if (v.creditSale !== void 0) {
       s.setUint16(23, ord(CREDIT_SALES, v.creditSale ?? CREDIT_SALES[0], "CreditSale"));
+    }
+    if (v.memberPriceCents !== void 0) {
+      s.setInt64(8, v.memberPriceCents ?? 0);
+    }
+    if (v.memberPriceLabel !== void 0) {
+      s.setText(20, v.memberPriceLabel ?? "");
     }
   },
   read(s, caps) {
@@ -5062,6 +5068,14 @@ var CatalogHitCodec = {
     if (!(creditSaleValue === "unknown")) {
       out.creditSale = creditSaleValue;
     }
+    const memberPriceCentsValue = s.getInt64(8);
+    if (!(memberPriceCentsValue === 0n)) {
+      out.memberPriceCents = memberPriceCentsValue;
+    }
+    const memberPriceLabelValue = s.getText(20);
+    if (!(memberPriceLabelValue === "")) {
+      out.memberPriceLabel = memberPriceLabelValue;
+    }
     return out;
   }
 };
@@ -5071,7 +5085,7 @@ var CatalogHitsCodec = {
   write(s, v, caps) {
     {
       const list = v.hits ?? [];
-      const items = s.initStructList(0, list.length, 8, 20);
+      const items = s.initStructList(0, list.length, 9, 21);
       for (let i = 0; i < items.length; i++) {
         CatalogHitCodec.write(items[i], list[i], caps);
       }
@@ -5079,7 +5093,7 @@ var CatalogHitsCodec = {
   },
   read(s, caps) {
     return {
-      hits: s.getStructList(0, 8, 20).map((item) => CatalogHitCodec.read(item, caps))
+      hits: s.getStructList(0, 9, 21).map((item) => CatalogHitCodec.read(item, caps))
     };
   }
 };
@@ -5122,13 +5136,13 @@ var CatalogDetailCodec = {
   write(s, v, caps) {
     s.setBool(0, v.found ?? false);
     if (v.hit != null) {
-      CatalogHitCodec.write(s.initStruct(0, 8, 20), v.hit, caps);
+      CatalogHitCodec.write(s.initStruct(0, 9, 21), v.hit, caps);
     }
   },
   read(s, caps) {
     return {
       found: s.getBool(0),
-      hit: CatalogHitCodec.read(s.getStruct(0, 8, 20), caps)
+      hit: CatalogHitCodec.read(s.getStruct(0, 9, 21), caps)
     };
   }
 };
@@ -5273,7 +5287,7 @@ var EntityListingCodec = {
     }
     {
       const list = v.hits ?? [];
-      const items = s.initStructList(1, list.length, 8, 20);
+      const items = s.initStructList(1, list.length, 9, 21);
       for (let i = 0; i < items.length; i++) {
         CatalogHitCodec.write(items[i], list[i], caps);
       }
@@ -5289,7 +5303,7 @@ var EntityListingCodec = {
     const out = {
       found: s.getBool(0),
       profile: EntityProfileCodec.read(s.getStruct(0, 0, 4), caps),
-      hits: s.getStructList(1, 8, 20).map((item) => CatalogHitCodec.read(item, caps))
+      hits: s.getStructList(1, 9, 21).map((item) => CatalogHitCodec.read(item, caps))
     };
     const nextPageValue = s.getUint32(1);
     if (!(nextPageValue === 0)) {
@@ -5481,13 +5495,13 @@ var FeedEntryCodec = {
       s.setUint32(2, v.weeksOnList ?? 0);
     }
     if (v.hit != null) {
-      CatalogHitCodec.write(s.initStruct(0, 8, 20), v.hit, caps);
+      CatalogHitCodec.write(s.initStruct(0, 9, 21), v.hit, caps);
     }
   },
   read(s, caps) {
     const out = {
       rank: s.getUint32(0),
-      hit: CatalogHitCodec.read(s.getStruct(0, 8, 20), caps)
+      hit: CatalogHitCodec.read(s.getStruct(0, 9, 21), caps)
     };
     const previousRankValue = s.getUint32(1);
     if (!(previousRankValue === 0)) {
@@ -5710,7 +5724,7 @@ var PricedRecordCodec = {
   pointerCount: 2,
   write(s, v, caps) {
     if (v.record != null) {
-      CatalogHitCodec.write(s.initStruct(0, 8, 20), v.record, caps);
+      CatalogHitCodec.write(s.initStruct(0, 9, 21), v.record, caps);
     }
     if (v.hint != null) {
       PurchaseHintCodec.write(s.initStruct(1, 6, 9), v.hint, caps);
@@ -5718,7 +5732,7 @@ var PricedRecordCodec = {
   },
   read(s, caps) {
     return {
-      record: CatalogHitCodec.read(s.getStruct(0, 8, 20), caps),
+      record: CatalogHitCodec.read(s.getStruct(0, 9, 21), caps),
       hint: PurchaseHintCodec.read(s.getStruct(1, 6, 9), caps)
     };
   }

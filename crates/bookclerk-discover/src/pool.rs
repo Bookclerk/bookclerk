@@ -29,7 +29,7 @@ pub(crate) struct PooledCandidate {
 ///
 /// A price on the hit (search answers sometimes carry one) is what someone
 /// without an account pays, so it becomes the listing's `non_member`
-/// offer, quoted `now`.
+/// offer, quoted `now`; a member price becomes its `member` offer.
 ///
 /// # Arguments
 ///
@@ -47,22 +47,28 @@ pub fn catalog_listing(
     let hit = hit.clone().decode_html_entities();
     let mut draft = bookclerk_source::listing::catalog_hit_draft(&hit, marketplace);
     draft.plugin_key = plugin_key.to_string();
-    let offer = ListingOffer {
-        audience: OfferAudience::NonMember,
-        price_cents: hit.price_cents,
-        price_label: hit.price_label.clone(),
-        currency: hit.currency.clone(),
-        terms: hit.terms.clone(),
-        observed_at: now,
-    };
+    let offers = [
+        ListingOffer {
+            audience: OfferAudience::NonMember,
+            price_cents: hit.price_cents,
+            price_label: hit.price_label.clone(),
+            currency: hit.currency.clone(),
+            terms: hit.terms.clone(),
+            observed_at: now,
+        },
+        ListingOffer {
+            audience: OfferAudience::Member,
+            price_cents: hit.member_price_cents,
+            price_label: hit.member_price_label.clone(),
+            currency: hit.currency.clone(),
+            terms: bookclerk_library::OfferTerms::default(),
+            observed_at: now,
+        },
+    ];
     CatalogListing {
         draft,
         detail: ListingDetail::of_catalog_hit(&hit),
-        offers: if offer.is_empty() {
-            Vec::new()
-        } else {
-            vec![offer]
-        },
+        offers: offers.into_iter().filter(|o| !o.is_empty()).collect(),
     }
 }
 
@@ -235,6 +241,15 @@ mod tests {
         assert_eq!(l.detail.description.as_deref(), Some("A & B"));
         assert_eq!(l.offers.len(), 1);
         assert_eq!(l.offers[0].audience, OfferAudience::NonMember);
+        let member = CatalogHit {
+            member_price_cents: Some(999),
+            ..hit.clone()
+        };
+        let offers = catalog_listing("audible", "us", &member, Utc::now()).offers;
+        assert_eq!(offers.len(), 2);
+        assert_eq!(offers[0].price_cents, Some(1499));
+        assert_eq!(offers[1].audience, OfferAudience::Member);
+        assert_eq!(offers[1].price_cents, Some(999));
         let unpriced = CatalogHit {
             product_id: "B1".into(),
             title: "X".into(),

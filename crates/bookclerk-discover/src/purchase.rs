@@ -1297,7 +1297,9 @@ fn keep_prices(batch: &Batch, store: &StoreAnswers) {
     if offers.is_empty() {
         return;
     }
+    let writing = crate::stored_prices::PriceWrite::begin();
     bookclerk_config::task::spawn(async move {
+        let _writing = writing;
         // See `spawn_placement`: the semaphore is never closed.
         let _slot = placement_slots().acquire().await.ok();
         if let Err(err) = library.record_product_offers(&offers).await {
@@ -3551,8 +3553,9 @@ mod tests {
         );
         let member = history(&["kept-price"]).await;
         assert!(member.member);
-        assert_eq!(member.periods.len(), 1);
-        assert_eq!(member.periods[0].price_cents, 500);
+        // Everyone's price until the store named a member's.
+        let prices: Vec<_> = member.periods.iter().map(|p| p.price_cents).collect();
+        assert_eq!(prices, vec![777, 500]);
         assert_eq!(calls.load(SeqCst), 1, "a history asks no store");
     }
 

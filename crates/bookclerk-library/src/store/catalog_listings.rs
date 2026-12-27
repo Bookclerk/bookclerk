@@ -93,11 +93,12 @@ pub struct ListingOffer {
 }
 
 impl ListingOffer {
-    /// True when the offer carries no price, no label and nothing about
-    /// credits.
+    /// True when the offer carries neither a price nor a label. What it says
+    /// about credits doesn't count: such an offer would replace a stored
+    /// price with none.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.price_cents.is_none() && self.price_label.is_none() && !self.terms.names_credits()
+        self.price_cents.is_none() && self.price_label.is_none()
     }
 }
 

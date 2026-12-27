@@ -29,8 +29,8 @@ Discover stored prices, and only the newest one. So:
 ## Decision
 
 1. **An offer says more than a price.** `CatalogHit` and `PurchaseHint`
-   carry a regular price (what a public sale lowers), the time the sale
-   ends, a price in whole credits, and whether the store takes credits for
+   carry a regular price (what a public sale lowers), a member price, the
+   time the sale ends, a price in whole credits, and whether the store takes credits for
    the book. Each may be absent, and a plugin that never sets them keeps
    working. The host drops what makes no sense, such as a regular price at
    or below the price.
@@ -65,7 +65,9 @@ Discover stored prices, and only the newest one. So:
 
 7. **What a patron may see decides what they are told.** The history
    answers nothing to a patron who may not see prices, and shows member
-   prices only at stores where they have an account.
+   prices only at stores where they have an account. There it also shows
+   everyone's price for the times without a member price, such as a public
+   sale.
 
 ## Consequences
 

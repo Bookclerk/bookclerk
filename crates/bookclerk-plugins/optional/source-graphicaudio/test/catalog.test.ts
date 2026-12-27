@@ -783,6 +783,23 @@ test("a product page's old price is what a sale lowers", () => {
   assert.equal(parseGaPriceHtml(plain + sale)?.regular, undefined);
 });
 
+test("catalog detail keeps the old price of a sale", async () => {
+  const box = `<div class="price-box" data-product-id="1716"></div>`;
+  assert.ok(PAGE.includes(box));
+  const page = PAGE.replace(
+    box,
+    `<div class="price-box" data-product-id="1716">
+      <span data-price-amount="9.9" data-price-type="finalPrice"></span>
+      <span data-price-amount="29.99" data-price-type="oldPrice"></span></div>`,
+  );
+  fake = installFake((seen) =>
+    seen.path === "/catalog/product/view/id/1716" ? html(page) : undefined,
+  );
+  const hit = await new Catalog(STORE).detail("1716");
+  assert.deepEqual([hit?.priceCents, hit?.priceLabel], [990n, "$9.90"]);
+  assert.deepEqual([hit?.regularPriceCents, hit?.regularPriceLabel], [2999n, "$29.99"]);
+});
+
 test("a grid item's final price reaches its catalog hit", () => {
   const page = `<ol>
     <li class="product-item" data-product-id="1"><div class="price-box">

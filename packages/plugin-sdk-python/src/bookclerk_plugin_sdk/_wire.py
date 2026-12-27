@@ -3705,6 +3705,10 @@ def _write_catalog_hit(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
         s.set_i64(7, v["creditPrice"])
     if v.get("creditSale") is not None:
         s.set_u16(23, _ord(A.CREDIT_SALES, v["creditSale"], "CreditSale"))
+    if v.get("memberPriceCents") is not None:
+        s.set_i64(8, v["memberPriceCents"])
+    if v.get("memberPriceLabel") is not None:
+        s.set_text(20, v["memberPriceLabel"])
 
 
 def _read_catalog_hit(s: _StructReader, caps: _CapTable) -> Any:
@@ -3785,22 +3789,28 @@ def _read_catalog_hit(s: _StructReader, caps: _CapTable) -> Any:
     credit_sale = _from_ord(A.CREDIT_SALES, s.get_u16(23), "CreditSale")
     if not (credit_sale == "unknown"):
         out["creditSale"] = credit_sale
+    member_price_cents = s.get_i64(8)
+    if not (member_price_cents == 0):
+        out["memberPriceCents"] = member_price_cents
+    member_price_label = s.get_text(20)
+    if not (member_price_label == ""):
+        out["memberPriceLabel"] = member_price_label
     return out
 
 
-_catalog_hit_codec = _Codec(8, 20, _write_catalog_hit, _read_catalog_hit)
-"""Wire codec for ``CatalogHit`` (8 data words, 20 pointers)."""
+_catalog_hit_codec = _Codec(9, 21, _write_catalog_hit, _read_catalog_hit)
+"""Wire codec for ``CatalogHit`` (9 data words, 21 pointers)."""
 
 
 def _write_catalog_hits(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
-    items = s.init_struct_list(0, len(v["hits"]), 8, 20)
+    items = s.init_struct_list(0, len(v["hits"]), 9, 21)
     for item, elem in zip(items, v["hits"], strict=True):
         _catalog_hit_codec.write(item, elem, caps)
 
 
 def _read_catalog_hits(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "hits": [_catalog_hit_codec.read(item, caps) for item in s.get_struct_list(0, 8, 20)],
+        "hits": [_catalog_hit_codec.read(item, caps) for item in s.get_struct_list(0, 9, 21)],
     }
 
 
@@ -3836,13 +3846,13 @@ _catalog_hits_reply_codec = _Codec(1, 1, _write_catalog_hits_reply, _read_catalo
 def _write_catalog_detail(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_bool(0, v["found"])
     if v.get("hit") is not None:
-        _catalog_hit_codec.write(s.init_struct(0, 8, 20), v["hit"], caps)
+        _catalog_hit_codec.write(s.init_struct(0, 9, 21), v["hit"], caps)
 
 
 def _read_catalog_detail(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "found": s.get_bool(0),
-        "hit": _catalog_hit_codec.read(s.get_struct(0, 8, 20), caps),
+        "hit": _catalog_hit_codec.read(s.get_struct(0, 9, 21), caps),
     }
 
 
@@ -3966,7 +3976,7 @@ def _write_entity_listing(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_bool(0, v["found"])
     if v.get("profile") is not None:
         _entity_profile_codec.write(s.init_struct(0, 0, 4), v["profile"], caps)
-    items = s.init_struct_list(1, len(v["hits"]), 8, 20)
+    items = s.init_struct_list(1, len(v["hits"]), 9, 21)
     for item, elem in zip(items, v["hits"], strict=True):
         _catalog_hit_codec.write(item, elem, caps)
     if v.get("nextPage") is not None:
@@ -3979,7 +3989,7 @@ def _read_entity_listing(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
         "found": s.get_bool(0),
         "profile": _entity_profile_codec.read(s.get_struct(0, 0, 4), caps),
-        "hits": [_catalog_hit_codec.read(item, caps) for item in s.get_struct_list(1, 8, 20)],
+        "hits": [_catalog_hit_codec.read(item, caps) for item in s.get_struct_list(1, 9, 21)],
     }
     next_page = s.get_u32(1)
     if not (next_page == 0):
@@ -4145,13 +4155,13 @@ def _write_feed_entry(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("weeksOnList") is not None:
         s.set_u32(2, v["weeksOnList"])
     if v.get("hit") is not None:
-        _catalog_hit_codec.write(s.init_struct(0, 8, 20), v["hit"], caps)
+        _catalog_hit_codec.write(s.init_struct(0, 9, 21), v["hit"], caps)
 
 
 def _read_feed_entry(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
         "rank": s.get_u32(0),
-        "hit": _catalog_hit_codec.read(s.get_struct(0, 8, 20), caps),
+        "hit": _catalog_hit_codec.read(s.get_struct(0, 9, 21), caps),
     }
     previous_rank = s.get_u32(1)
     if not (previous_rank == 0):
@@ -4328,14 +4338,14 @@ _purchase_hint_result_codec = _Codec(1, 2, _write_purchase_hint_result, _read_pu
 
 def _write_priced_record(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("record") is not None:
-        _catalog_hit_codec.write(s.init_struct(0, 8, 20), v["record"], caps)
+        _catalog_hit_codec.write(s.init_struct(0, 9, 21), v["record"], caps)
     if v.get("hint") is not None:
         _purchase_hint_codec.write(s.init_struct(1, 6, 9), v["hint"], caps)
 
 
 def _read_priced_record(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "record": _catalog_hit_codec.read(s.get_struct(0, 8, 20), caps),
+        "record": _catalog_hit_codec.read(s.get_struct(0, 9, 21), caps),
         "hint": _purchase_hint_codec.read(s.get_struct(1, 6, 9), caps),
     }
 

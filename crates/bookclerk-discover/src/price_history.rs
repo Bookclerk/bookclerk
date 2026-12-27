@@ -1,6 +1,6 @@
 //! What a book cost at each store over time (`docs/adr/store-prices.md`).
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 
 use bookclerk_library::{LibraryStore, OfferAudience, PriceStretch, PricedListingRow};
 use bookclerk_source::{money_label, SourceRegistry};
@@ -28,8 +28,8 @@ pub struct StorePriceHistory {
     /// The store's product the prices are for.
     #[schema(example = "9780441478125")]
     pub product_id: String,
-    /// Whether these are the store's member prices, which the caller pays
-    /// with their account there.
+    /// Whether these are the prices the caller pays with their account at the
+    /// store: a member's, and everyone's while the store had no member price.
     #[schema(example = false)]
     pub member: bool,
     /// ISO 4217 code of every price here.
@@ -65,26 +65,65 @@ pub struct PricePeriod {
     pub regular_price_label: Option<String>,
 }
 
-/// The periods `stretches` make for `audience`, in the currency the store
-/// asks now, with that currency; `None` when it never named a price.
-fn periods(
-    stretches: &[PriceStretch],
-    audience: OfferAudience,
-) -> Option<(String, Vec<PricePeriod>)> {
+/// How far apart the times of two prices the store stated together may be:
+/// the last-seen time of an unchanged price is written about once an hour.
+const SAME_QUOTE: Duration = Duration::hours(1);
+
+/// What an account holder paid over time: the member price, and everyone's
+/// at the times the store stated no member price, such as during a sale open
+/// to everyone. Oldest first.
+///
+/// Everyone's price counts only at the times it was surely quoted, the first
+/// and the last of its stretch: between two member prices nobody may have
+/// looked.
+fn member_stretches(stretches: &[PriceStretch]) -> Vec<PriceStretch> {
+    let priced = |audience| {
+        stretches
+            .iter()
+            .filter(move |s| s.audience == audience && s.price_cents.is_some())
+    };
+    let with_member = |at: DateTime<Utc>| {
+        priced(OfferAudience::Member)
+            .any(|m| m.first_seen_at - SAME_QUOTE <= at && at <= m.last_seen_at + SAME_QUOTE)
+    };
+    let mut out: Vec<PriceStretch> = priced(OfferAudience::Member).cloned().collect();
+    for everyone in priced(OfferAudience::NonMember) {
+        let (from, until) = (everyone.first_seen_at, everyone.last_seen_at);
+        let member_between = priced(OfferAudience::Member)
+            .any(|m| m.first_seen_at >= from && m.last_seen_at <= until);
+        let at = |first_seen_at, last_seen_at| PriceStretch {
+            first_seen_at,
+            last_seen_at,
+            ..everyone.clone()
+        };
+        match (with_member(from), with_member(until)) {
+            (true, true) => {}
+            (false, false) if !member_between => out.push(at(from, until)),
+            (false, false) => out.extend([at(from, from), at(until, until)]),
+            (false, true) => out.push(at(from, from)),
+            (true, false) => out.push(at(until, until)),
+        }
+    }
+    out.sort_by_key(|s| s.first_seen_at);
+    out
+}
+
+/// The periods `stretches` (oldest first) make, in the currency the store
+/// asks now, with that currency; `None` when none names a price.
+fn periods(stretches: &[PriceStretch]) -> Option<(String, Vec<PricePeriod>)> {
     let priced = || {
         stretches
             .iter()
-            .filter(|s| s.audience == audience)
             .filter_map(|s| Some((s, s.price_cents?, s.currency.as_deref()?)))
     };
     let currency = priced().next_back()?.2.to_string();
     let mut out: Vec<PricePeriod> = Vec::new();
     for (stretch, price, _) in priced().filter(|(_, _, code)| *code == currency) {
-        // Only the credit price changed between the two.
+        // Only the credit price, or who it is for, changed between the two.
         if let Some(last) = out.last_mut().filter(|last| {
             last.price_cents == price && last.regular_price_cents == stretch.regular_price_cents
         }) {
-            last.until = stretch.last_seen_at;
+            last.until = last.until.max(stretch.last_seen_at);
             continue;
         }
         out.push(PricePeriod {
@@ -106,8 +145,8 @@ fn periods(
 ///
 /// Per store it is the listing the card names there, else the one of the
 /// same recording that is cheapest now. The prices are the ones the caller
-/// pays: a member's where they have an account and the store has member
-/// prices, else everyone's.
+/// pays: with an account at the store a member's while it had one, else
+/// everyone's. Prices a lookup is still writing are waited for.
 ///
 /// # Arguments
 ///
@@ -123,6 +162,7 @@ pub async fn price_history(
     library: &LibraryStore,
     query: &PurchaseHintsQuery,
 ) -> Result<PriceHistory> {
+    crate::stored_prices::writes_done().await;
     let region = query_region(query);
     let card = stored_card(registry, query, &region);
     let stored = StoredPrices::read(library, vec![(0, card)]).await?;
@@ -153,12 +193,20 @@ pub async fn price_history(
         .into_iter()
         .filter_map(|(source, row)| {
             let stretches = history.get(&row.listing_id)?;
-            let member = source_is_preferred(source, &preferred)
-                .then(|| periods(stretches, OfferAudience::Member))
-                .flatten();
-            let is_member = member.is_some();
-            let (currency, periods) =
-                member.or_else(|| periods(stretches, OfferAudience::NonMember))?;
+            let is_member = source_is_preferred(source, &preferred)
+                && stretches
+                    .iter()
+                    .any(|s| s.audience == OfferAudience::Member && s.price_cents.is_some());
+            let own: Vec<PriceStretch> = if is_member {
+                member_stretches(stretches)
+            } else {
+                stretches
+                    .iter()
+                    .filter(|s| s.audience == OfferAudience::NonMember)
+                    .cloned()
+                    .collect()
+            };
+            let (currency, periods) = periods(&own)?;
             Some(StorePriceHistory {
                 source: source.to_string(),
                 product_id: row.product_id.clone(),
@@ -206,7 +254,11 @@ mod tests {
             stretch(NonMember, (7, 7), None, "USD", Some(1)),
             stretch(NonMember, (8, 9), Some(0), "USD", Some(1)),
         ];
-        let (currency, everyone) = periods(&stretches, NonMember).unwrap();
+        let of = |audience| -> Vec<PriceStretch> {
+            let own = stretches.iter().filter(|s| s.audience == audience);
+            own.cloned().collect()
+        };
+        let (currency, everyone) = periods(&of(NonMember)).unwrap();
         assert_eq!(currency, "USD");
         let days: Vec<_> = everyone
             .iter()
@@ -216,7 +268,47 @@ mod tests {
             })
             .collect();
         assert_eq!(days, vec![(2, 6, "$10.00"), (8, 9, "FREE")]);
-        assert_eq!(periods(&stretches, Member).unwrap().1.len(), 1);
-        assert!(periods(&stretches[4..5], NonMember).is_none());
+        assert_eq!(periods(&of(Member)).unwrap().1.len(), 1);
+        assert!(periods(&stretches[4..5]).is_none());
+    }
+
+    /// A public sale leaves no member price, and shows in a member's history.
+    #[test]
+    fn a_member_sees_public_sales_between_member_prices() {
+        use OfferAudience::{Member, NonMember};
+        let read = |stretches: &[PriceStretch]| -> Vec<(i64, i64, i64)> {
+            let day = |at: DateTime<Utc>| (at - DateTime::<Utc>::UNIX_EPOCH).num_days();
+            periods(&member_stretches(stretches))
+                .unwrap()
+                .1
+                .iter()
+                .map(|p| (day(p.from), day(p.until), p.price_cents))
+                .collect()
+        };
+        let usd = |audience, days, cents| stretch(audience, days, Some(cents), "USD", None);
+        let mut stretches = vec![
+            usd(NonMember, (0, 10), 2_999),
+            usd(Member, (0, 10), 1_495),
+            usd(NonMember, (20, 25), 499),
+        ];
+        assert_eq!(read(&stretches), vec![(0, 10, 1_495), (20, 25, 499)]);
+        stretches.extend([
+            usd(NonMember, (30, 40), 2_999),
+            usd(Member, (30, 33), 1_495),
+            usd(Member, (36, 40), 1_295),
+        ]);
+        // Nobody looked between the two member prices.
+        assert_eq!(
+            read(&stretches),
+            vec![
+                (0, 10, 1_495),
+                (20, 25, 499),
+                (30, 33, 1_495),
+                (36, 40, 1_295)
+            ]
+        );
+        // A member price that ends while everyone's stays the same.
+        let ended = [usd(NonMember, (0, 9), 999), usd(Member, (0, 3), 799)];
+        assert_eq!(read(&ended), vec![(0, 3, 799), (9, 9, 999)]);
     }
 }

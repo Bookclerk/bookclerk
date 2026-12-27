@@ -3976,8 +3976,8 @@ struct CatalogHit {
   genres @10 :List(GenreLabel);
   # Content language code when known.
   language @11 :Text $optional;
-  # Current price in minor units of `currency`: cents for most, whole yen
-  # for `JPY`, which has none.
+  # What someone without an account at the store pays now, in minor units of
+  # `currency`: cents for most, whole yen for `JPY`, which has none.
   priceCents @12 :Int64 $optional;
   # ISO currency code for `priceCents`.
   currency @13 :Text $optional;
@@ -4033,6 +4033,11 @@ struct CatalogHit {
   # Whether the store sells the edition for credits. A `creditPrice` counts
   # as `accepted`.
   creditSale @32 :CreditSale $optional;
+  # Member or cart price in minor units, when the store tells it apart from
+  # `priceCents`.
+  memberPriceCents @33 :Int64 $optional;
+  # Pre-formatted member price.
+  memberPriceLabel @34 :Text $optional;
 }
 
 # Success payload of the catalog list methods.

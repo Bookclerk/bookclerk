@@ -4516,8 +4516,8 @@ pub struct CatalogHit {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
-    /// Current price in minor units of `currency`: cents for most, whole yen
-    /// for `JPY`, which has none.
+    /// What someone without an account at the store pays now, in minor units of
+    /// `currency`: cents for most, whole yen for `JPY`, which has none.
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price_cents: Option<i64>,
@@ -4607,6 +4607,15 @@ pub struct CatalogHit {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credit_sale: Option<CreditSale>,
+    /// Member or cart price in minor units, when the store tells it apart from
+    /// `priceCents`.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_price_cents: Option<i64>,
+    /// Pre-formatted member price.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_price_label: Option<String>,
 }
 
 /// Success payload of the catalog list methods.
@@ -11261,6 +11270,12 @@ pub fn write_catalog_hit(
     if let Some(value) = v.credit_sale {
         b.set_credit_sale(value.into());
     }
+    if let Some(value) = v.member_price_cents {
+        b.set_member_price_cents(value);
+    }
+    if let Some(value) = &v.member_price_label {
+        b.set_member_price_label(value);
+    }
     Ok(())
 }
 
@@ -11320,6 +11335,8 @@ pub fn read_catalog_hit(r: plugin_capnp::catalog_hit::Reader<'_>) -> capnp::Resu
         sale_ends_at: opt_text(r.get_sale_ends_at()?)?,
         credit_price: opt_num(r.get_credit_price()),
         credit_sale: opt_num(CreditSale::from(r.get_credit_sale()?)),
+        member_price_cents: opt_num(r.get_member_price_cents()),
+        member_price_label: opt_text(r.get_member_price_label()?)?,
     })
 }
 

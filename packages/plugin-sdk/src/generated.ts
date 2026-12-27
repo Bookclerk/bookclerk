@@ -4033,8 +4033,8 @@ export interface CatalogHit {
    */
   language?: string;
   /**
-   * Current price in minor units of `currency`: cents for most, whole yen
-   * for `JPY`, which has none.
+   * What someone without an account at the store pays now, in minor units of
+   * `currency`: cents for most, whole yen for `JPY`, which has none.
    * Omitted when absent (wire zero value).
    */
   priceCents?: bigint;
@@ -4128,6 +4128,17 @@ export interface CatalogHit {
    * Omitted when absent (wire zero value).
    */
   creditSale?: CreditSale;
+  /**
+   * Member or cart price in minor units, when the store tells it apart from
+   * `priceCents`.
+   * Omitted when absent (wire zero value).
+   */
+  memberPriceCents?: bigint;
+  /**
+   * Pre-formatted member price.
+   * Omitted when absent (wire zero value).
+   */
+  memberPriceLabel?: string;
 }
 
 /** Success payload of the catalog list methods. */

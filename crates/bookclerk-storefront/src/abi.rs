@@ -475,6 +475,8 @@ impl From<CatalogHit> for abi::CatalogHit {
             sale_ends_at: hit.terms.sale_ends_at.map(|at| at.to_rfc3339()),
             credit_price: hit.terms.credit_price,
             credit_sale: known_credit_sale(hit.terms.credit_sale),
+            member_price_cents: hit.member_price_cents,
+            member_price_label: hit.member_price_label,
         }
     }
 }
@@ -482,6 +484,9 @@ impl From<CatalogHit> for abi::CatalogHit {
 impl From<abi::CatalogHit> for CatalogHit {
     fn from(hit: abi::CatalogHit) -> Self {
         let price_cents = hit.price_cents.or(free_price(hit.price_label.as_deref()));
+        let member_price_cents = hit
+            .member_price_cents
+            .or(free_price(hit.member_price_label.as_deref()));
         let terms = OfferTerms {
             regular_price_cents: hit.regular_price_cents,
             regular_price_label: hit.regular_price_label,
@@ -507,6 +512,8 @@ impl From<abi::CatalogHit> for CatalogHit {
             price_cents,
             currency: hit.currency,
             price_label: hit.price_label,
+            member_price_cents,
+            member_price_label: hit.member_price_label,
             rating_overall: hit.rating_overall,
             rating_count: hit.rating_count,
             is_abridged: abridgement_to_flag(hit.abridgement),

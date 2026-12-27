@@ -570,6 +570,8 @@ fn structured_catalog_hits() -> bookclerk_plugin_abi::CatalogHits {
             sale_ends_at: Some("2027-01-03T23:59:59Z".into()),
             credit_price: Some(1),
             credit_sale: Some(CreditSale::Accepted),
+            member_price_cents: Some(349),
+            member_price_label: Some("$3.49".into()),
             ..CatalogHit::default()
         }],
     }

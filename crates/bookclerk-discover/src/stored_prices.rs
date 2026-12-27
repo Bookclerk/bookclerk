@@ -47,17 +47,59 @@ pub(crate) fn is_current(offer: &ListingOffer, max_age: Duration, now: DateTime<
     offer.observed_at + max_age > now && offer.terms.sale_ends_at.is_none_or(|end| end > now)
 }
 
+/// How long a reader waits for prices that are being written.
+const WRITES_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How many price writes are under way in this process.
+fn writes_under_way() -> &'static tokio::sync::watch::Sender<usize> {
+    static WRITES: std::sync::OnceLock<tokio::sync::watch::Sender<usize>> =
+        std::sync::OnceLock::new();
+    WRITES.get_or_init(|| tokio::sync::watch::channel(0).0)
+}
+
+/// A price write under way while it lives.
+pub(crate) struct PriceWrite(());
+
+impl PriceWrite {
+    /// Marks a write as under way. Call it before the answer it belongs to
+    /// goes out, so who reads after that answer waits for the write.
+    pub(crate) fn begin() -> Self {
+        writes_under_way().send_modify(|count| *count += 1);
+        Self(())
+    }
+}
+
+impl Drop for PriceWrite {
+    fn drop(&mut self) {
+        writes_under_way().send_modify(|count| *count = count.saturating_sub(1));
+    }
+}
+
+/// Waits until no price write is under way, at most [`WRITES_WAIT`].
+pub(crate) async fn writes_done() {
+    let mut writes = writes_under_way().subscribe();
+    // The sender is static, so only the time limit ends this early.
+    let _ = tokio::time::timeout(WRITES_WAIT, writes.wait_for(|count| *count == 0)).await;
+}
+
 /// The offers a store's answer about one listing makes, quoted `now`: what
 /// someone without an account pays, with the listing's sale and credit
-/// terms, and what a member pays when the store says that apart.
+/// terms, and what a member pays when the store says that apart. A price
+/// that is only a member's never counts as everyone's.
 pub(crate) fn offers_of_hint(hint: &SourcePurchaseHint, now: DateTime<Utc>) -> Vec<ListingOffer> {
+    let has_list = hint.list_price_cents.is_some() || hint.list_price_label.is_some();
+    let has_member = hint.member_price_cents.is_some() || hint.member_price_label.is_some();
+    let (price_cents, price_label) = if has_list {
+        (hint.list_price_cents, hint.list_price_label.clone())
+    } else if has_member {
+        (None, None)
+    } else {
+        (hint.price_cents, hint.price_label.clone())
+    };
     let non_member = ListingOffer {
         audience: OfferAudience::NonMember,
-        price_cents: hint.list_price_cents.or(hint.price_cents),
-        price_label: hint
-            .list_price_label
-            .clone()
-            .or_else(|| hint.price_label.clone()),
+        price_cents,
+        price_label,
         currency: hint.currency.clone(),
         terms: hint.terms.clone(),
         observed_at: now,
@@ -367,5 +409,43 @@ mod tests {
         assert!(stored(rows.clone(), &[])
             .price_of(0, "chirp", "chirp-key", fresh_for(1), now)
             .is_none());
+    }
+
+    #[test]
+    fn a_members_only_price_is_never_everyones() {
+        let hint = |list: Option<i64>, member: Option<i64>| SourcePurchaseHint {
+            price_cents: Some(749),
+            list_price_cents: list,
+            member_price_cents: member,
+            ..SourcePurchaseHint::default()
+        };
+        let offers = |hint: &SourcePurchaseHint| -> Vec<(OfferAudience, Option<i64>)> {
+            offers_of_hint(hint, Utc::now())
+                .into_iter()
+                .map(|offer| (offer.audience, offer.price_cents))
+                .collect()
+        };
+        assert_eq!(
+            offers(&hint(None, Some(749))),
+            vec![(OfferAudience::Member, Some(749))]
+        );
+        assert_eq!(
+            offers(&hint(None, None)),
+            vec![(OfferAudience::NonMember, Some(749))]
+        );
+        assert_eq!(offers(&hint(Some(999), Some(749))).len(), 2);
+    }
+
+    /// Credits alone don't take the place of a price.
+    #[test]
+    fn an_offer_that_only_names_credits_is_not_kept() {
+        let hint = SourcePurchaseHint {
+            terms: OfferTerms {
+                credit_sale: CreditSale::Refused,
+                ..OfferTerms::default()
+            },
+            ..SourcePurchaseHint::default()
+        };
+        assert!(offers_of_hint(&hint, Utc::now()).is_empty());
     }
 }

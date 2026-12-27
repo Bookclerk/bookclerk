@@ -101800,7 +101800,7 @@
           },
           "member": {
             "type": "boolean",
-            "description": "Whether these are the store's member prices, which the caller pays\nwith their account there.",
+            "description": "Whether these are the prices the caller pays with their account at the\nstore: a member's, and everyone's while the store had no member price.",
             "example": false
           },
           "currency": {

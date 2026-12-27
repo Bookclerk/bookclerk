@@ -1109,7 +1109,13 @@ export class Catalog {
     if (response.status === 404) return null;
     if (!response.ok) throw storeError(`catalog fetch failed (${response.status})`);
     const hit = parseProductDetail(html);
-    return hit !== undefined && hit.productId === id ? hit : null;
+    if (hit?.productId !== id) return null;
+    if (hit.priceCents !== undefined && hit.priceLabel !== undefined) {
+      const stated = { cents: Number(hit.priceCents), label: hit.priceLabel };
+      const price = onSale(stated, parseGaPriceHtml(html)?.regular);
+      if (price !== undefined) setPrice(hit, price);
+    }
+    return hit;
   }
 
   /**

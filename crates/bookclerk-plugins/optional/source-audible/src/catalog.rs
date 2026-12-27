@@ -4,18 +4,17 @@
 
 use bookclerk_audible_catalog::{
     catalog_origin, fetch_contributor, fetch_products_by_asins, fetch_series_listing,
-    is_valid_asin, normalize_region, public_http_client, region_tld, search_catalog_by_genre_name,
-    search_catalog_by_narrator, search_catalog_by_series_asin, search_catalog_products,
-    search_catalog_products_paged, search_catalog_products_paged_at, search_catalog_storefront,
-    search_category_bestsellers_at, search_similar_products, CatalogError, CatalogProduct,
-    ContributorProfile, GenreRung,
+    is_valid_asin, normalize_region, parse_catalog_price, public_http_client, region_tld,
+    search_catalog_by_genre_name, search_catalog_by_narrator, search_catalog_by_series_asin,
+    search_catalog_products, search_catalog_products_paged, search_catalog_products_paged_at,
+    search_catalog_storefront, search_category_bestsellers_at, search_similar_products,
+    CatalogError, CatalogPrice, CatalogProduct, ContributorProfile, GenreRung,
 };
 use bookclerk_plugin_sdk::{GenreLabel, GenreLabelPiece};
-use bookclerk_storefront::money::{money_label, to_minor_units};
 use bookclerk_storefront::records::{self, CreditRole, IdentifierScheme};
 use bookclerk_storefront::{
-    CatalogHit, CatalogSearchField, CatalogSearchOpts, ExpandSeed, OfferTerms, PricedAnswer,
-    PricedListing, PurchaseHintOpts, SourceError, SourcePurchaseHint,
+    CatalogHit, CatalogSearchField, CatalogSearchOpts, ExpandSeed, PricedAnswer, PricedListing,
+    PurchaseHintOpts, SourceError, SourcePurchaseHint,
 };
 use serde_json::Value;
 
@@ -833,7 +832,7 @@ async fn price_found(
 #[derive(Default)]
 struct Prices {
     /// The prices it gave.
-    known: std::collections::HashMap<(String, String), DualPriced>,
+    known: std::collections::HashMap<(String, String), CatalogPrice>,
     /// The products of price requests it did not answer.
     unanswered: std::collections::HashSet<(String, String)>,
 }
@@ -1321,6 +1320,7 @@ async fn author_profile(
 /// The catalog product carries display strings, so names are split with
 /// [`records::credits_from_display`].
 fn product_to_hit(p: CatalogProduct, origin: String) -> CatalogHit {
+    let price = p.price.unwrap_or_default();
     CatalogHit {
         product_id: p.asin.clone(),
         title: p.title.unwrap_or_else(|| p.asin.clone()),
@@ -1367,9 +1367,12 @@ fn product_to_hit(p: CatalogProduct, origin: String) -> CatalogHit {
         genres: genre_labels(&p.genre_ladders),
         language: p.language,
         is_abridged: p.is_abridged,
-        price_cents: p.price_cents,
-        currency: p.currency,
-        price_label: p.price_label,
+        price_cents: price.list_cents,
+        currency: (!price.currency.is_empty()).then_some(price.currency),
+        price_label: price.list_label,
+        member_price_cents: price.member_cents,
+        member_price_label: price.member_label,
+        terms: price.terms,
         rating_overall: p.rating_overall,
         rating_count: p.rating_count,
         is_explicit: p.is_explicit,
@@ -1488,25 +1491,8 @@ fn region_host_suffix(region: &str) -> &'static str {
     }
 }
 
-/// List, sale and member prices from the Audible catalog `price` object.
-struct DualPriced {
-    /// ISO 4217 code from `list_price` / `lowest_price`, defaulting to USD.
-    currency: String,
-    /// What someone who is not a member pays, in minor units: the sale price
-    /// while a sale runs, else the list price.
-    list_cents: Option<i64>,
-    /// Formatted list price (`$25.22`) when list cents are known.
-    list_label: Option<String>,
-    /// Member price in minor units when distinct from list.
-    member_cents: Option<i64>,
-    /// Formatted member price when member cents are known.
-    member_label: Option<String>,
-    /// The list price a sale lowers, and the price in credits.
-    terms: OfferTerms,
-}
-
 /// Writes list and member prices onto a purchase hint; primary price prefers member.
-fn apply_dual_price(hint: &mut SourcePurchaseHint, priced: &DualPriced) {
+fn apply_dual_price(hint: &mut SourcePurchaseHint, priced: &CatalogPrice) {
     hint.currency = Some(priced.currency.clone());
     hint.list_price_cents = priced.list_cents;
     hint.list_price_label = priced.list_label.clone();
@@ -1536,7 +1522,7 @@ fn apply_dual_price(hint: &mut SourcePurchaseHint, priced: &DualPriced) {
 #[must_use]
 pub fn price_hint(price: &Value) -> Option<SourcePurchaseHint> {
     let mut hint = SourcePurchaseHint::default();
-    apply_dual_price(&mut hint, &parse_audible_price_value(price)?);
+    apply_dual_price(&mut hint, &parse_catalog_price(price)?);
     Some(hint)
 }
 
@@ -1555,7 +1541,7 @@ pub fn price_hint(price: &Value) -> Option<SourcePurchaseHint> {
 async fn fetch_audible_prices(
     asins: &[String],
     region: &str,
-) -> bookclerk_storefront::Result<Option<std::collections::HashMap<String, DualPriced>>> {
+) -> bookclerk_storefront::Result<Option<std::collections::HashMap<String, CatalogPrice>>> {
     let region = normalize_region(region);
     let url = format!(
         "https://api.audible{}/1.0/catalog/products",
@@ -1572,7 +1558,7 @@ async fn fetch_audible_prices(
 async fn fetch_audible_prices_from(
     url: &str,
     asins: &[String],
-) -> bookclerk_storefront::Result<Option<std::collections::HashMap<String, DualPriced>>> {
+) -> bookclerk_storefront::Result<Option<std::collections::HashMap<String, CatalogPrice>>> {
     let Ok(http) = public_http_client() else {
         return Ok(None);
     };
@@ -1612,106 +1598,11 @@ async fn fetch_audible_prices_from(
         let Some(asin) = product.get("asin").and_then(Value::as_str) else {
             continue;
         };
-        if let Some(priced) = product.get("price").and_then(parse_audible_price_value) {
+        if let Some(priced) = product.get("price").and_then(parse_catalog_price) {
             out.insert(asin.to_ascii_uppercase(), priced);
         }
     }
     Ok(Some(out))
-}
-
-/// Minor units and currency of one Audible price node (`base` and
-/// `currency_code`): `600.0` JPY is 600 yen, `14.95` USD is 1495 cents.
-fn audible_amount_node(node: &Value) -> Option<(i64, String)> {
-    let amount = node.get("base")?.as_f64()?;
-    let currency = node
-        .get("currency_code")
-        .and_then(Value::as_str)
-        .unwrap_or("USD")
-        .to_string();
-    Some((to_minor_units(amount, &currency)?, currency))
-}
-
-/// Whole credits in the catalog's `credit_price` (`1.0`). A fraction, or
-/// anything that is not a small positive number, counts as not stated.
-fn audible_credit_price(price: &Value) -> Option<i64> {
-    let credits = price.get("credit_price")?.as_f64()?;
-    (1_u32..=100)
-        .find(|whole| (f64::from(*whole) - credits).abs() < 1e-6)
-        .map(i64::from)
-}
-
-/// Whether a `lowest_price` of this `type` is open to everyone. A `member`
-/// price is not, and neither is one of a kind this plugin doesn't know.
-fn lowest_is_public(kind: &str) -> bool {
-    matches!(kind, "sale" | "list")
-}
-
-/// Reads a catalog `price` object: what everyone pays, what members pay when
-/// that differs, the list price a sale lowers, and the price in credits.
-fn parse_audible_price_value(price: &Value) -> Option<DualPriced> {
-    let list = price.get("list_price").and_then(audible_amount_node);
-    let lowest = price.get("lowest_price").and_then(|node| {
-        let (cents, currency) = audible_amount_node(node)?;
-        let kind = node
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        Some((cents, currency, kind))
-    });
-    let terms = OfferTerms {
-        credit_price: audible_credit_price(price),
-        ..OfferTerms::default()
-    };
-    let label = |cents: i64, currency: &str| Some(money_label(cents, currency));
-
-    let (list_cents, currency) = match (list, &lowest) {
-        (Some((cents, currency)), _) => (cents, currency),
-        // With no list price, the lowest is all there is to go by.
-        (None, Some((cents, currency, kind))) if kind.starts_with("member") || kind.is_empty() => {
-            return Some(DualPriced {
-                currency: currency.clone(),
-                list_cents: None,
-                list_label: None,
-                member_cents: Some(*cents),
-                member_label: label(*cents, currency),
-                terms: terms.checked(None),
-            });
-        }
-        (None, Some((cents, currency, _))) => (*cents, currency.clone()),
-        (None, None) => return None,
-    };
-
-    // Amounts in two currencies can't be compared.
-    let lower = lowest
-        .filter(|(cents, code, _)| *cents != list_cents && code.eq_ignore_ascii_case(&currency));
-    let priced = match lower {
-        Some((cents, _, kind)) if lowest_is_public(&kind) && cents < list_cents => DualPriced {
-            list_cents: Some(cents),
-            list_label: label(cents, &currency),
-            member_cents: None,
-            member_label: None,
-            terms: OfferTerms {
-                regular_price_cents: Some(list_cents),
-                regular_price_label: label(list_cents, &currency),
-                ..terms
-            }
-            .checked(Some(cents)),
-            currency,
-        },
-        member => {
-            let member_cents = member.map(|(cents, _, _)| cents);
-            DualPriced {
-                list_cents: Some(list_cents),
-                list_label: label(list_cents, &currency),
-                member_cents,
-                member_label: member_cents.and_then(|cents| label(cents, &currency)),
-                terms: terms.checked(Some(list_cents)),
-                currency,
-            }
-        }
-    };
-    Some(priced)
 }
 
 #[cfg(test)]
@@ -1801,9 +1692,7 @@ mod tests {
             language: None,
             isbn: None,
             is_abridged: None,
-            price_cents: None,
-            currency: None,
-            price_label: None,
+            price: None,
             rating_overall: None,
             rating_count: None,
             is_explicit: None,
@@ -2499,76 +2388,31 @@ mod tests {
         assert_eq!(by_region[&normalize_region("uk")], ["B2"]);
     }
 
-    /// The amounts Audible Japan and Audible UK send, and the credit price
-    /// every market sends.
+    /// A search row says what everyone pays, and a member's price apart.
     #[test]
-    fn prices_follow_their_currency_and_carry_credits() {
-        let yen = parse_audible_price_value(&json!({
+    fn a_hit_keeps_the_list_and_the_member_price_apart() {
+        let price = |value: Value| bookclerk_audible_catalog::parse_catalog_price(&value);
+        let hit = |price| {
+            let product = CatalogProduct {
+                price,
+                ..titled("B000000001", "Dune")
+            };
+            product_to_hit(product, "search".into())
+        };
+        let both = hit(price(json!({
             "credit_price": 1.0,
             "list_price": { "base": 3500.0, "currency_code": "JPY", "type": "list" },
-            "lowest_price": { "base": 3500.0, "currency_code": "JPY", "type": "list" }
-        }))
-        .unwrap();
-        assert_eq!(yen.list_cents, Some(3500));
-        assert_eq!(yen.list_label.as_deref(), Some("¥3500"));
-        assert_eq!(yen.member_cents, None);
-        assert_eq!(yen.terms.credit_price, Some(1));
-        assert_eq!(yen.terms.regular_price_cents, None);
-
-        for odd in [json!(0.5), json!(0.0), json!(-1), json!(1e9), json!("1")] {
-            let priced = parse_audible_price_value(&json!({
-                "credit_price": odd,
-                "list_price": { "base": 9.99, "currency_code": "GBP" }
-            }))
-            .unwrap();
-            assert_eq!(priced.terms.credit_price, None, "{odd}");
-            assert_eq!(priced.list_label.as_deref(), Some("£9.99"));
-        }
-    }
-
-    /// A lower price open to everyone is a sale on the list price; one for
-    /// members, or of an unknown kind, is a member price.
-    #[test]
-    fn a_public_lowest_price_is_a_sale() {
-        let priced = |kind: &str| {
-            parse_audible_price_value(&json!({
-                "list_price": { "base": 29.99, "currency_code": "USD", "type": "list" },
-                "lowest_price": { "base": 4.99, "currency_code": "USD", "type": kind }
-            }))
-            .unwrap()
-        };
-        let sale = priced("sale");
-        assert_eq!(sale.list_cents, Some(499));
-        assert_eq!(sale.member_cents, None);
-        assert_eq!(sale.terms.regular_price_cents, Some(2999));
-        assert_eq!(sale.terms.regular_price_label.as_deref(), Some("$29.99"));
-        for kind in ["member", "", "plus"] {
-            let member = priced(kind);
-            assert_eq!(member.list_cents, Some(2999), "{kind}");
-            assert_eq!(member.member_cents, Some(499), "{kind}");
-            assert_eq!(member.terms.regular_price_cents, None, "{kind}");
-        }
-    }
-
-    #[test]
-    fn audible_price_json_member_and_list() {
-        let price = json!({
-            "credit_price": 1.0,
-            "list_price": {
-                "base": 25.219999313354492,
-                "currency_code": "USD",
-                "type": "list"
-            },
-            "lowest_price": {
-                "base": 14.95,
-                "currency_code": "USD",
-                "type": "member"
-            }
-        });
-        let priced = parse_audible_price_value(&price).unwrap();
-        assert_eq!(priced.member_cents, Some(1495));
-        assert_eq!(priced.member_label.as_deref(), Some("$14.95"));
-        assert_eq!(priced.list_cents, Some(2522));
-        assert_eq!(priced.list_label.as_deref(), Some("$25.22"));
+            "lowest_price": { "base": 2450.0, "currency_code": "JPY", "type": "member" }
+        })));
+        assert_eq!(both.price_cents, Some(3500));
+        assert_eq!(both.member_price_cents, Some(2450));
+        assert_eq!(both.currency.as_deref(), Some("JPY"));
+        assert_eq!(both.terms.credit_price, Some(1));
+        let member = hit(price(json!({
+            "lowest_price": { "base": 7.49, "currency_code": "USD", "type": "member" }
+        })));
+        assert_eq!(member.price_cents, None);
+        assert_eq!(member.member_price_cents, Some(749));
+        assert_eq!(hit(None).currency, None);
     }
 }

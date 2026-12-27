@@ -3504,8 +3504,8 @@
     "CatalogHit": {
       "name": "CatalogHit",
       "file": "plugin.capnp",
-      "dataWords": 8,
-      "pointerCount": 20,
+      "dataWords": 9,
+      "pointerCount": 21,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -3827,6 +3827,24 @@
             "name": "CreditSale"
           },
           "offset": 23
+        },
+        {
+          "name": "memberPriceCents",
+          "codeOrder": 33,
+          "discriminantValue": null,
+          "type": {
+            "kind": "int64"
+          },
+          "offset": 8
+        },
+        {
+          "name": "memberPriceLabel",
+          "codeOrder": 34,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 20
         }
       ]
     },

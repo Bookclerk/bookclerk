@@ -210,7 +210,7 @@ async fn lookup(
 ///
 /// # Returns
 ///
-/// A `member` offer quoted now, or `None` when no hint for the edition
+/// A `member` offer quoted when the hint was, or `None` when no hint for the edition
 /// carries a member price.
 fn member_offer(hints: &[PurchaseHint], source: &str, product_id: &str) -> Option<ListingOffer> {
     let hint = hints.iter().find(|h| {
@@ -222,7 +222,8 @@ fn member_offer(hints: &[PurchaseHint], source: &str, product_id: &str) -> Optio
         price_label: hint.member_price_label.clone(),
         currency: hint.currency.clone(),
         terms: bookclerk_library::OfferTerms::default(),
-        observed_at: Utc::now(),
+        // A hint read from a stored price is as old as that price.
+        observed_at: hint.priced_at.unwrap_or_else(Utc::now),
     };
     (!offer.is_empty()).then_some(offer)
 }
@@ -526,5 +527,20 @@ mod tests {
                 .and_then(|o| o.price_cents),
             Some(1299)
         );
+    }
+
+    /// A member price read from the library is stored with its own time.
+    #[test]
+    fn a_kept_member_price_stays_as_old_as_it_is() {
+        let quoted = Utc::now() - chrono::Duration::hours(20);
+        let hints = [PurchaseHint {
+            source: String::from("libro"),
+            product_id: String::from("L1"),
+            member_price_cents: Some(1299),
+            priced_at: Some(quoted),
+            ..PurchaseHint::default()
+        }];
+        let offer = member_offer(&hints, "libro", "L1").unwrap();
+        assert_eq!(offer.observed_at, quoted);
     }
 }
