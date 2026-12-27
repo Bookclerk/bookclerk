@@ -163,7 +163,9 @@ the password.
   the library database, so every host of a library, such as its
   [shared branches](branches.md#shared-branches), adds to the same count, and a
   restart keeps it. Addresses are stored only as keyed hashes. If the
-  database can't count an attempt, the sign-in is refused. Per-client counts,
+  database can't count an attempt, the sign-in is refused. An attempt that a
+  fault kept from being checked is taken back, up to an hour later if the
+  database fails just then and the host keeps running. Per-client counts,
   and those for confirming a password or a code while signed in, are in each
   host's memory; a restart clears them.
 

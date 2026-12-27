@@ -21,6 +21,9 @@ pub struct Model {
     /// Random id of this run of the count, new whenever `failures` starts
     /// over.
     pub run: String,
+    /// Random id of the row's last write. A write names the one it read, so
+    /// it never replaces a row it has not seen.
+    pub revision: String,
     /// Attempts counted since the last lockout ended.
     pub failures: i64,
     /// Lockouts that ended since the account's last success.
@@ -36,3 +39,21 @@ pub struct Model {
 pub enum Relation {}
 
 impl ActiveModelBehavior for ActiveModel {}
+
+/// The `account` value of a first-party user, here and in `sign_in_clients`.
+///
+/// # Arguments
+///
+/// * `user_id` - The user's `users.id`.
+#[must_use]
+pub fn user_account(user_id: i64) -> String {
+    format!("user:{user_id}")
+}
+
+/// Statements that forget an account's counts and the clients it knows, each
+/// bound to its `account` alone. They belong in the batch that sets a new
+/// password, which ends the account's lockouts.
+pub const FORGET_ACCOUNT_SQL: [&str; 2] = [
+    "DELETE FROM sign_in_counts WHERE account = ?",
+    "DELETE FROM sign_in_clients WHERE account = ?",
+];

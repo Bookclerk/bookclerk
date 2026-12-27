@@ -422,13 +422,12 @@ impl OperatorAuthState {
         .map_err(|err| bookclerk_library::LibraryError::Unavailable(err.to_string()))?
     }
 
-    /// Lifts every lockout of a user whose password was just set: sign-in,
-    /// password reset and password re-checks. The clients the account knew
-    /// are forgotten too.
-    pub async fn clear_account_lockouts(&self, library: &LibraryStore, user_id: i64) {
+    /// Lifts the lockout for password re-checks, which this host keeps in
+    /// memory, of a user whose password was just set. The write that set it
+    /// also ended the account's sign-in and password-reset lockouts.
+    pub async fn clear_recheck_lockout(&self, user_id: i64) {
         self.clear_login_failures(&password_throttle_key(user_id))
             .await;
-        self.account_throttle.forget_user(library, user_id).await;
     }
 
     /// Drops the client's throttle bucket after a successful login.

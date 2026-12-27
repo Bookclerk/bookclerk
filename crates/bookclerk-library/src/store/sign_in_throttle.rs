@@ -7,9 +7,10 @@
 //! These are the reads and writes only; `bookclerkd-core`'s
 //! `account_throttle` decides when a lockout starts and how long it lasts.
 //!
-//! A count is written by compare-and-swap: the `UPDATE` names the run and
-//! the number of misses the caller read, so two hosts that count at once
-//! can never write the same number twice. Every write is one atomic host
+//! A count is written by compare-and-swap: the `UPDATE` names the revision
+//! the caller read, so two hosts that count at once can never write the same
+//! number twice. When the answer to a write is lost, the revision also tells
+//! whether it was stored. Every write is one atomic host
 //! batch through the canonical SQL-v1 contract, which has no
 //! `ON CONFLICT … DO UPDATE`, hence `UPDATE` then `INSERT OR IGNORE`.
 
@@ -33,6 +34,10 @@ pub const SIGN_IN_CLIENT_TTL: Duration = Duration::days(30);
 /// first.
 pub const MAX_SIGN_IN_CLIENTS: i64 = 32;
 
+/// Times a withdrawal is tried again because another host changed the count
+/// meanwhile.
+const MAX_WITHDRAWAL_TRIES: usize = 16;
+
 /// The account a count or a known client belongs to, as stored.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SignInAccountKey(String);
@@ -42,7 +47,7 @@ impl SignInAccountKey {
     /// rows left by a deleted user meet nobody.
     #[must_use]
     pub fn user(user_id: i64) -> Self {
-        Self(format!("user:{user_id}"))
+        Self(sign_in_counts::user_account(user_id))
     }
 
     /// One of a fixed number of slots that login names nobody has share.
@@ -119,6 +124,8 @@ pub struct SignInCount {
     /// Random id of this run of the count. Failures that start over get a
     /// new one, so an attempt withdrawn late leaves the newer run alone.
     pub run: String,
+    /// Random id of the write that stored this count.
+    pub revision: String,
     /// Attempts counted in this run: since the last lockout ended.
     pub failures: u32,
     /// Lockouts that ended before this run. The next one is longer for each.
@@ -127,6 +134,16 @@ pub struct SignInCount {
     pub last_attempt: DateTime<Utc>,
     /// When the current lockout ends, when there is one.
     pub locked_until: Option<DateTime<Utc>>,
+}
+
+/// The attempt [`LibraryStore::withdraw_sign_in_attempt`] takes back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignInWithdrawal {
+    /// One that was counted in this run.
+    OfRun(String),
+    /// The one a write with this revision counted, if it was stored and is
+    /// still the last write. For a write whose answer was lost.
+    IfLast(String),
 }
 
 /// Unix milliseconds as a time; a value no clock can reach is the epoch.
@@ -188,6 +205,7 @@ impl LibraryStore {
             .map_err(LibraryError::Orm)?;
         Ok(row.map(|row| SignInCount {
             run: row.run,
+            revision: row.revision,
             failures: u32::try_from(row.failures).unwrap_or(u32::MAX),
             lockouts: u32::try_from(row.lockouts).unwrap_or(u32::MAX),
             last_attempt: at_ms(row.last_attempt_ms),
@@ -211,7 +229,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns an error when the batch fails; the count may be stored all
-    /// the same when its answer was lost.
+    /// the same when its answer was lost. [`Self::sign_in_count`] then
+    /// answers `next`'s revision.
     pub async fn store_sign_in_count(
         &self,
         key: &SignInCountKey,
@@ -220,6 +239,7 @@ impl LibraryStore {
     ) -> Result<bool> {
         let values = [
             batch::text(&next.run),
+            batch::text(&next.revision),
             batch::int(i64::from(next.failures)),
             batch::int(i64::from(next.lockouts)),
             batch::int(next.last_attempt.timestamp_millis()),
@@ -227,22 +247,19 @@ impl LibraryStore {
         ];
         let write = match read {
             Some(read) => batch::exec(
-                "UPDATE sign_in_counts SET run = ?, failures = ?, lockouts = ?, \
+                "UPDATE sign_in_counts SET run = ?, revision = ?, failures = ?, lockouts = ?, \
                  last_attempt_ms = ?, locked_until_ms = ? \
-                 WHERE account = ? AND step = ? AND client = ? AND run = ? AND failures = ?",
+                 WHERE account = ? AND step = ? AND client = ? AND revision = ?",
                 values
                     .into_iter()
                     .chain(key.binds())
-                    .chain([
-                        batch::text(&read.run),
-                        batch::int(i64::from(read.failures)),
-                    ])
+                    .chain([batch::text(&read.revision)])
                     .collect(),
             ),
             None => batch::exec(
                 "INSERT OR IGNORE INTO sign_in_counts \
-                 (account, step, client, run, failures, lockouts, last_attempt_ms, \
-                  locked_until_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                 (account, step, client, run, revision, failures, lockouts, \
+                  last_attempt_ms, locked_until_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 key.binds().into_iter().chain(values).collect(),
             ),
         };
@@ -250,36 +267,72 @@ impl LibraryStore {
         Ok(batch::rows_affected(&reply, 0) == 1)
     }
 
-    /// Takes one attempt back out of run `run` of the count of `key`, and
-    /// ends that run's lockout. Does nothing once the count was cleared or
-    /// started over.
+    /// Takes one attempt back out of the count of `key`, and ends the
+    /// count's lockout. Does nothing once the count was cleared, started
+    /// over, or no longer is the one `which` names.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Which count.
+    /// * `which` - The attempt to take back.
+    /// * `withdrawal` - Random id of this withdrawal. Calling again with the
+    ///   same one after an error does not take a second attempt back, unless
+    ///   the count was written in between.
     ///
     /// # Errors
     ///
-    /// Returns an error when the batch fails.
-    pub async fn withdraw_sign_in_attempt(&self, key: &SignInCountKey, run: &str) -> Result<()> {
-        let of_run = || {
-            key.binds()
-                .into_iter()
-                .chain([batch::text(run)])
-                .collect::<Vec<_>>()
-        };
-        self.sign_in_batch(vec![
-            // Past lockouts stay counted without a failure since.
-            batch::exec(
-                "DELETE FROM sign_in_counts \
-                 WHERE account = ? AND step = ? AND client = ? AND run = ? AND failures <= 1 \
-                 AND lockouts = 0",
-                of_run(),
-            ),
-            batch::exec(
-                "UPDATE sign_in_counts SET failures = failures - 1, locked_until_ms = NULL \
-                 WHERE account = ? AND step = ? AND client = ? AND run = ? AND failures > 0",
-                of_run(),
-            ),
-        ])
-        .await?;
-        Ok(())
+    /// Returns an error when the library fails or other hosts keep changing
+    /// the count.
+    pub async fn withdraw_sign_in_attempt(
+        &self,
+        key: &SignInCountKey,
+        which: &SignInWithdrawal,
+        withdrawal: &str,
+    ) -> Result<()> {
+        for _ in 0..MAX_WITHDRAWAL_TRIES {
+            let Some(read) = self.sign_in_count(key).await? else {
+                return Ok(());
+            };
+            let counted = match which {
+                SignInWithdrawal::OfRun(run) => read.run == *run,
+                SignInWithdrawal::IfLast(revision) => read.revision == *revision,
+            };
+            if !counted || read.revision == withdrawal || read.failures == 0 {
+                return Ok(());
+            }
+            let done = if read.failures == 1 && read.lockouts == 0 {
+                self.delete_sign_in_count(key, &read.revision).await?
+            } else {
+                // Past lockouts stay counted without a failure since.
+                let next = SignInCount {
+                    revision: withdrawal.to_string(),
+                    failures: read.failures - 1,
+                    locked_until: None,
+                    ..read.clone()
+                };
+                self.store_sign_in_count(key, Some(&read), &next).await?
+            };
+            if done {
+                return Ok(());
+            }
+        }
+        Err(LibraryError::Unavailable(
+            "other hosts kept changing the sign-in count".into(),
+        ))
+    }
+
+    /// Deletes the count of `key` while its last write is `revision`, and
+    /// answers whether it was.
+    async fn delete_sign_in_count(&self, key: &SignInCountKey, revision: &str) -> Result<bool> {
+        let mut binds = key.binds().to_vec();
+        binds.push(batch::text(revision));
+        let delete = batch::exec(
+            "DELETE FROM sign_in_counts \
+             WHERE account = ? AND step = ? AND client = ? AND revision = ?",
+            binds,
+        );
+        let reply = self.sign_in_batch(vec![delete]).await?;
+        Ok(batch::rows_affected(&reply, 0) == 1)
     }
 
     /// Clears the counts of `keys`, whichever run they are in.
@@ -294,7 +347,8 @@ impl LibraryStore {
     }
 
     /// Records that `client` completed a sign-in to `account` at `now`, and
-    /// keeps the [`MAX_SIGN_IN_CLIENTS`] used last.
+    /// keeps the [`MAX_SIGN_IN_CLIENTS`] used last. A later time already
+    /// stored stays.
     ///
     /// # Errors
     ///
@@ -310,8 +364,9 @@ impl LibraryStore {
         let now = || batch::int(now.timestamp_millis());
         self.sign_in_batch(vec![
             batch::exec(
-                "UPDATE sign_in_clients SET last_used_ms = ? WHERE account = ? AND client = ?",
-                vec![now(), account(), client()],
+                "UPDATE sign_in_clients SET last_used_ms = ? \
+                 WHERE account = ? AND client = ? AND last_used_ms < ?",
+                vec![now(), account(), client(), now()],
             ),
             batch::exec(
                 "INSERT OR IGNORE INTO sign_in_clients (account, client, last_used_ms) \
@@ -324,21 +379,6 @@ impl LibraryStore {
                   ORDER BY last_used_ms DESC, client LIMIT ?)",
                 vec![account(), account(), batch::int(MAX_SIGN_IN_CLIENTS)],
             ),
-        ])
-        .await?;
-        Ok(())
-    }
-
-    /// Forgets every count and known client of `account`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the batch fails.
-    pub async fn forget_sign_in_account(&self, account: &SignInAccountKey) -> Result<()> {
-        let account = || vec![batch::text(account.as_str())];
-        self.sign_in_batch(vec![
-            batch::exec("DELETE FROM sign_in_counts WHERE account = ?", account()),
-            batch::exec("DELETE FROM sign_in_clients WHERE account = ?", account()),
         ])
         .await?;
         Ok(())
@@ -418,6 +458,7 @@ mod tests {
     fn count(run: &str, failures: u32, locked: Option<i64>) -> SignInCount {
         SignInCount {
             run: run.into(),
+            revision: format!("{run}{failures}"),
             failures,
             lockouts: 0,
             last_attempt: at(0),
@@ -440,6 +481,13 @@ mod tests {
             let swap = || store.store_sign_in_count(&shared, Some(&first), &second);
             assert!(swap().await.unwrap(), "{profile:?}");
             assert!(!swap().await.unwrap(), "{profile:?}");
+            // Nor over one that only looks the same.
+            let twin = SignInCount {
+                revision: "other".into(),
+                ..second.clone()
+            };
+            let stale = store.store_sign_in_count(&shared, Some(&twin), &first);
+            assert!(!stale.await.unwrap(), "{profile:?}");
             assert_eq!(store.sign_in_count(&shared).await.unwrap(), Some(second));
             assert_eq!(store.sign_in_count(&known).await.unwrap(), None);
         }
@@ -452,12 +500,32 @@ mod tests {
             let key = key(7, None);
             let locked = count("a", 2, Some(60));
             store.store_sign_in_count(&key, None, &locked).await.unwrap();
-            store.withdraw_sign_in_attempt(&key, "b").await.unwrap();
+            let withdraw = |run: &str, id: &'static str| {
+                let which = SignInWithdrawal::OfRun(run.into());
+                let (store, key) = (&store, &key);
+                async move { store.withdraw_sign_in_attempt(key, &which, id).await }
+            };
+            withdraw("b", "w1").await.unwrap();
             assert_eq!(store.sign_in_count(&key).await.unwrap(), Some(locked));
-            store.withdraw_sign_in_attempt(&key, "a").await.unwrap();
-            let left = store.sign_in_count(&key).await.unwrap();
-            assert_eq!(left, Some(count("a", 1, None)), "{profile:?}");
-            store.withdraw_sign_in_attempt(&key, "a").await.unwrap();
+            let one = SignInCount {
+                revision: "w2".into(),
+                ..count("a", 1, None)
+            };
+            // Asking again with the same id changes nothing.
+            for _ in 0..2 {
+                withdraw("a", "w2").await.unwrap();
+                let left = store.sign_in_count(&key).await.unwrap();
+                assert_eq!(left.as_ref(), Some(&one), "{profile:?}");
+            }
+            // A write that is not the last one is left alone.
+            let last = |revision: &str| SignInWithdrawal::IfLast(revision.into());
+            let lost = |which| {
+                let (store, key) = (&store, &key);
+                async move { store.withdraw_sign_in_attempt(key, &which, "w3").await }
+            };
+            lost(last("a2")).await.unwrap();
+            assert_eq!(store.sign_in_count(&key).await.unwrap(), Some(one));
+            lost(last("w2")).await.unwrap();
             assert_eq!(store.sign_in_count(&key).await.unwrap(), None);
             // Lockouts before this run are not forgotten with it.
             let later = |failures| SignInCount {
@@ -468,10 +536,14 @@ mod tests {
                 .store_sign_in_count(&key, None, &later(1))
                 .await
                 .unwrap();
-            for _ in 0..2 {
-                store.withdraw_sign_in_attempt(&key, "c").await.unwrap();
+            for id in ["w4", "w5"] {
+                withdraw("c", id).await.unwrap();
                 let left = store.sign_in_count(&key).await.unwrap();
-                assert_eq!(left, Some(later(0)), "{profile:?}");
+                let none = SignInCount {
+                    revision: "w4".into(),
+                    ..later(0)
+                };
+                assert_eq!(left, Some(none), "{profile:?}");
             }
         }
     }
@@ -511,14 +583,52 @@ mod tests {
                 .await
                 .unwrap());
 
+            // A sign-in recorded late does not make the client look unused.
             store
-                .store_sign_in_count(&key(7, Some(8)), None, &count("a", 1, None))
+                .remember_sign_in_client(&account, &client(8), at(0))
                 .await
                 .unwrap();
-            store.forget_sign_in_account(&account).await.unwrap();
-            assert!(!knows(8, at(60)).await.unwrap(), "{profile:?}");
-            let left = store.sign_in_count(&key(7, Some(8))).await.unwrap();
-            assert_eq!(left, None, "{profile:?}");
+            let kept = at(49) + SIGN_IN_CLIENT_TTL;
+            assert!(knows(8, kept).await.unwrap(), "{profile:?}");
+        }
+    }
+
+    /// The write that sets a password ends the account's lockouts, and only
+    /// that account's.
+    #[tokio::test]
+    async fn setting_a_password_forgets_the_accounts_counts_and_clients() {
+        for profile in Profile::ALL {
+            let store = sqlite::memory(profile).await.into_store();
+            let client = SignInClientKey::from_tag([1; 32]);
+            let mut ids = Vec::new();
+            for name in ["Dana", "Morgan"] {
+                let user = store
+                    .create_user(UserRole::Member, Some(name), None)
+                    .await
+                    .unwrap();
+                for key in [key(user.id, None), key(user.id, Some(1))] {
+                    let locked = count("a", 5, Some(60));
+                    store.store_sign_in_count(&key, None, &locked).await.unwrap();
+                }
+                store
+                    .remember_sign_in_client(&SignInAccountKey::user(user.id), &client, at(0))
+                    .await
+                    .unwrap();
+                ids.push(user.id);
+            }
+            store
+                .set_user_password_hash(ids[0], Some("hash"))
+                .await
+                .unwrap();
+            for (id, kept) in [(ids[0], false), (ids[1], true)] {
+                for key in [key(id, None), key(id, Some(1))] {
+                    let left = store.sign_in_count(&key).await.unwrap();
+                    assert_eq!(left.is_some(), kept, "{profile:?}");
+                }
+                let account = SignInAccountKey::user(id);
+                let knows = store.knows_sign_in_client(&account, &client, at(1));
+                assert_eq!(knows.await.unwrap(), kept, "{profile:?}");
+            }
         }
     }
 

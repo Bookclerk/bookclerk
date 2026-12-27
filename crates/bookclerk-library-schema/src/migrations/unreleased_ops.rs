@@ -3952,13 +3952,14 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // the count all unknown clients share, else the keyed hash of a client
     // the account knows. `failures` counts since the last lockout ended and
     // `lockouts` how many ended before; `run` changes whenever `failures`
-    // starts over.
+    // starts over, `revision` with every write.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS sign_in_counts (
         account TEXT NOT NULL,
         step TEXT NOT NULL,
         client TEXT NOT NULL,
         run TEXT NOT NULL,
+        revision TEXT NOT NULL,
         failures INTEGER NOT NULL CHECK (failures >= 0),
         lockouts INTEGER NOT NULL CHECK (lockouts >= 0),
         last_attempt_ms INTEGER NOT NULL,

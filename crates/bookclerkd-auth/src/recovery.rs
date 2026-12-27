@@ -410,7 +410,7 @@ async fn queue_owner_alerts(
     }
 }
 
-/// After a recovery completed: clears the account's password lockout and
+/// After a recovery completed: lifts the password re-check lockout and
 /// mails the patron that it completed. The caller holds an admission
 /// permit and completed the recovery in `library`, taken under it, so the
 /// notice lands on the store that changed.
@@ -418,7 +418,7 @@ async fn completed(state: &AppState, library: &LibraryStore, done: &CompletedRec
     state
         .auth_snapshot()
         .await
-        .clear_account_lockouts(library, done.notice.user_id)
+        .clear_recheck_lockout(done.notice.user_id)
         .await;
     send_completed_notice(state, library, &done.notice).await;
 }

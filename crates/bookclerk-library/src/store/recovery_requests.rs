@@ -21,6 +21,7 @@ use super::notifications::fenced;
 use super::recovery_codes::HAS_SECOND_FACTOR;
 use super::LibraryStore;
 use crate::entities::{
+    sign_in_counts,
     recovery_cancels, recovery_notices, recovery_policy, recovery_requests, users,
 };
 use crate::error::{LibraryError, Result};
@@ -1144,6 +1145,8 @@ impl LibraryStore {
             RecoveryCompletion::Delay => (format!("user:{user_id}"), "recovery_completed"),
             RecoveryCompletion::Approved { actor, .. } => (actor.clone(), "recovery_approved"),
         };
+        let account = sign_in_counts::user_account(user_id);
+        let [forget_counts, forget_clients] = sign_in_counts::FORGET_ACCOUNT_SQL;
         let statements = vec![
             batch::exec(
                 &format!(
@@ -1178,6 +1181,9 @@ impl LibraryStore {
                  WHERE user_id = ? AND revoked_at IS NULL",
                 vec![batch::text(&now_text), batch::int(user_id)],
             ),
+            // A new password ends the account's sign-in lockouts.
+            guarded(forget_counts, vec![batch::text(&account)]),
+            guarded(forget_clients, vec![batch::text(&account)]),
             guarded(
                 "DELETE FROM oidc_auth_codes WHERE user_id = ?",
                 vec![batch::int(user_id)],

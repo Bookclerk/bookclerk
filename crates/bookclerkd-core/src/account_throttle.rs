@@ -18,22 +18,25 @@
 //! Counts, known clients and used authenticator codes are kept in the library
 //! database ([`bookclerk_library::SignInCount`]), so all hosts of one library
 //! share them and a restart keeps them. When the database cannot count an
-//! attempt, the attempt is refused ([`AccountRefusal::Unavailable`]).
+//! attempt, the attempt is refused ([`AccountRefusal::Unavailable`]). When it
+//! fails to take an attempt back that was never checked, the host keeps
+//! trying in the background, so a fault does not leave the account locked.
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher as _;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bookclerk_library::master_key::{require_master_key, MasterKey};
 use bookclerk_library::token_hash::sign_in_throttle_tag;
 use bookclerk_library::{
-    LibraryStore, SignInAccountKey, SignInClientKey, SignInCount, SignInCountKey,
+    LibraryStore, SignInAccountKey, SignInClientKey, SignInCount, SignInCountKey, SignInWithdrawal,
     SIGN_IN_QUIET_PERIOD,
 };
 use chrono::{DateTime, Utc};
-use tokio::sync::{Mutex, MutexGuard};
-use tracing::warn;
+use tokio::sync::{Mutex, MutexGuard, Semaphore};
+use tracing::{debug, warn};
 
 /// Longest an account stays locked, however often the lockout is reached
 /// (a longer configured first lockout is kept as it is).
@@ -49,6 +52,18 @@ const TURNS: usize = 64;
 /// Times an attempt is counted again because another host changed the count
 /// meanwhile. Attempts on one host take turns, so only other hosts can.
 const MAX_COUNT_TRIES: usize = 16;
+
+/// Attempts one host tries to take back in the background at once. Only a
+/// database that fails between two statements leaves one, so this many mean
+/// that it is not coming back soon.
+const MAX_PENDING_WITHDRAWALS: usize = 256;
+
+/// Wait before the first background try to take an attempt back; it doubles
+/// up to [`LONGEST_WITHDRAWAL_WAIT`].
+const FIRST_WITHDRAWAL_WAIT: Duration = Duration::from_secs(1);
+
+/// Longest wait between two background tries to take an attempt back.
+const LONGEST_WITHDRAWAL_WAIT: Duration = Duration::from_secs(60);
 
 /// Names one run of a client's count, from its first miss until it is
 /// cleared or starts over. An attempt withdrawn late then leaves a newer run
@@ -185,6 +200,8 @@ pub(crate) struct AccountThrottle {
     turns: Vec<Mutex<()>>,
     /// Spreads accounts over [`Self::turns`].
     spread: RandomState,
+    /// Attempts that may still wait to be taken back in the background.
+    withdrawals: Arc<Semaphore>,
 }
 
 impl Default for AccountThrottle {
@@ -192,6 +209,7 @@ impl Default for AccountThrottle {
         Self {
             turns: std::iter::repeat_with(Mutex::default).take(TURNS).collect(),
             spread: RandomState::new(),
+            withdrawals: Arc::new(Semaphore::new(MAX_PENDING_WITHDRAWALS)),
         }
     }
 }
@@ -242,21 +260,48 @@ impl AccountThrottle {
             step: step.stored(),
             known_client: known.then_some(client),
         };
+        let admitted = |key, next: SignInCount, lockout| AccountAttempt {
+            key,
+            step,
+            run: next.run,
+            lockout,
+        };
+        // A write whose answer was lost, with the lockout it starts. It may
+        // be stored; the next read tells.
+        let mut lost: Option<(SignInCount, Option<Duration>)> = None;
         for _ in 0..MAX_COUNT_TRIES {
-            let read = library.sign_in_count(&key).await.map_err(unavailable)?;
+            let read = match library.sign_in_count(&key).await {
+                Ok(read) => read,
+                Err(err) => {
+                    if let Some((next, _)) = lost {
+                        let which = SignInWithdrawal::IfLast(next.revision);
+                        self.withdraw_later(library, key, which, new_id());
+                    }
+                    return Err(unavailable(err));
+                }
+            };
+            let stored = read.as_ref().map(|read| &read.revision);
+            if let Some((next, lockout)) = lost.take_if(|(next, _)| Some(&next.revision) == stored)
+            {
+                return Ok(admitted(key, next, lockout));
+            }
             let (next, lockout) =
                 count_attempt(read.as_ref(), limits, now).map_err(AccountRefusal::Locked)?;
-            if library
+            match library
                 .store_sign_in_count(&key, read.as_ref(), &next)
                 .await
-                .map_err(unavailable)?
             {
-                return Ok(AccountAttempt {
-                    key,
-                    step,
-                    run: next.run,
-                    lockout,
-                });
+                Ok(true) => return Ok(admitted(key, next, lockout)),
+                Ok(false) => {}
+                Err(err) if lost.is_some() => {
+                    let which = SignInWithdrawal::IfLast(next.revision);
+                    self.withdraw_later(library, key, which, new_id());
+                    return Err(unavailable(err));
+                }
+                Err(err) => {
+                    warn!(error = %err, "counting a sign-in attempt got no answer; checking");
+                    lost = Some((next, lockout));
+                }
             }
         }
         warn!("a sign-in attempt could not be counted: other hosts kept changing the count");
@@ -264,8 +309,8 @@ impl AccountThrottle {
     }
 
     /// Clears the count `attempt` went to: what it presented was right. A
-    /// right password clears both password counts. A failure is logged; the
-    /// attempt then stays counted.
+    /// right password clears both password counts. When that fails, the
+    /// attempt alone is taken back in the background.
     pub(crate) async fn succeed(&self, library: &LibraryStore, attempt: &AccountAttempt) {
         let mut keys = vec![attempt.key.clone()];
         let other = match attempt.step {
@@ -279,23 +324,72 @@ impl AccountThrottle {
         }));
         if let Err(err) = library.clear_sign_in_counts(&keys).await {
             warn!(error = %err, "a sign-in count could not be cleared");
+            let which = SignInWithdrawal::OfRun(attempt.run.clone());
+            self.withdraw_later(library, attempt.key.clone(), which, new_id());
         }
     }
 
     /// Takes `attempt` out of its count: a fault kept it from being checked.
-    /// Does nothing once that count was cleared. A failure is logged; the
-    /// attempt then stays counted.
+    /// Does nothing once that count was cleared. When that fails, it is
+    /// tried again in the background.
     ///
     /// A lockout running now ends too, whichever attempt started it. Nothing
     /// is counted during a lockout, so every attempt in the count was needed
     /// to reach it.
     pub(crate) async fn withdraw(&self, library: &LibraryStore, attempt: &AccountAttempt) {
+        let which = SignInWithdrawal::OfRun(attempt.run.clone());
+        let withdrawal = new_id();
         let withdrawn = library
-            .withdraw_sign_in_attempt(&attempt.key, &attempt.run)
+            .withdraw_sign_in_attempt(&attempt.key, &which, &withdrawal)
             .await;
         if let Err(err) = withdrawn {
-            warn!(error = %err, "a sign-in attempt could not be taken back");
+            warn!(error = %err, "a sign-in attempt could not be taken back; trying again later");
+            self.withdraw_later(library, attempt.key.clone(), which, withdrawal);
         }
+    }
+
+    /// Keeps trying to take an attempt back until the library answers, or
+    /// until the longest lockout it could have started is over. A restart
+    /// gives up on it.
+    ///
+    /// # Arguments
+    ///
+    /// * `library` - The library that keeps the count.
+    /// * `key` - The count the attempt went to.
+    /// * `which` - The attempt.
+    /// * `withdrawal` - The id of this withdrawal, the same for every try.
+    fn withdraw_later(
+        &self,
+        library: &LibraryStore,
+        key: SignInCountKey,
+        which: SignInWithdrawal,
+        withdrawal: String,
+    ) {
+        let Ok(permit) = Arc::clone(&self.withdrawals).try_acquire_owned() else {
+            warn!("too many sign-in attempts wait to be taken back; one stays counted");
+            return;
+        };
+        let library = library.clone();
+        bookclerk_config::task::spawn(async move {
+            let _permit = permit;
+            let mut wait = FIRST_WITHDRAWAL_WAIT;
+            let mut waited = Duration::ZERO;
+            while waited < MAX_LOCKOUT {
+                tokio::time::sleep(wait).await;
+                waited += wait;
+                wait = (wait * 2).min(LONGEST_WITHDRAWAL_WAIT);
+                let withdrawn = library
+                    .withdraw_sign_in_attempt(&key, &which, &withdrawal)
+                    .await;
+                match withdrawn {
+                    Ok(()) => return,
+                    Err(err) => {
+                        debug!(error = %err, "a sign-in attempt could still not be taken back");
+                    }
+                }
+            }
+            warn!("a sign-in attempt that was never checked stays counted");
+        });
     }
 
     /// Remembers that `client` completed a sign-in to `account`. A failure
@@ -322,21 +416,17 @@ impl AccountThrottle {
         }
     }
 
-    /// Forgets every count and known client of `user_id`. A failure is
-    /// logged; lockouts then run out by themselves.
-    pub(crate) async fn forget_user(&self, library: &LibraryStore, user_id: i64) {
-        let account = SignInAccountKey::user(user_id);
-        if let Err(err) = library.forget_sign_in_account(&account).await {
-            warn!(user_id, error = %err, "an account's sign-in counts could not be cleared");
-        }
-    }
-
     /// Waits for this host's turn to count an attempt at `account`.
     async fn turn(&self, account: &SignInAccountKey) -> MutexGuard<'_, ()> {
         let turns = self.turns.len() as u64;
         let index = usize::try_from(self.spread.hash_one(account) % turns).unwrap_or(0);
         self.turns[index].lock().await
     }
+}
+
+/// A random id for a run, a write or a withdrawal.
+fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
 }
 
 /// What a count becomes when an attempt is added to it at `now`.
@@ -369,16 +459,15 @@ fn count_attempt(
     limits: Limits,
     now: DateTime<Utc>,
 ) -> Result<(SignInCount, Option<Duration>), Duration> {
-    let new_run = || uuid::Uuid::new_v4().to_string();
     let live = count.filter(|count| now - count.last_attempt < SIGN_IN_QUIET_PERIOD);
     let (run, before, lockouts) = match (live, count.and_then(|count| count.locked_until)) {
         (_, Some(until)) if until > now && !is_implausible(count, until, now) => {
             let left = (until - now).to_std().unwrap_or_default();
             return Err(left.max(Duration::from_secs(1)));
         }
-        (Some(count), Some(_)) => (new_run(), 0, count.lockouts.saturating_add(1)),
+        (Some(count), Some(_)) => (new_id(), 0, count.lockouts.saturating_add(1)),
         (Some(count), None) => (count.run.clone(), count.failures, count.lockouts),
-        (None, _) => (new_run(), 0, 0),
+        (None, _) => (new_id(), 0, 0),
     };
     let failures = before.saturating_add(1);
     let lockout = (failures >= limits.max_failures.max(1)).then(|| limits.lockout_after(lockouts));
@@ -390,6 +479,7 @@ fn count_attempt(
     });
     let next = SignInCount {
         run,
+        revision: new_id(),
         failures,
         lockouts,
         last_attempt: now,
@@ -450,6 +540,8 @@ fn fold_unknown(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use bookclerk_db_testkit_store::{Profile, TestDatabase};
+
     use super::*;
     use crate::test_support::{ensure_process_dek, process_dek_lock};
 
@@ -733,7 +825,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn steps_count_apart_and_forgetting_a_user_clears_them_all() {
+    async fn steps_count_apart() {
         let on = Fixture::new().await;
         let now = start();
         let steps = [
@@ -743,15 +835,8 @@ mod tests {
             SignInStep::ResetSecondFactor,
         ];
         for step in steps {
-            assert!(on.miss(step, "a", 5, now).await.is_some(), "{step:?}");
-        }
-        on.host.forget_user(&on.library, 8).await;
-        for step in steps {
-            assert!(on.locked(step, "a", now).await, "{step:?}");
-        }
-        on.host.forget_user(&on.library, 7).await;
-        for step in steps {
             assert!(!on.locked(step, "a", now).await, "{step:?}");
+            assert!(on.miss(step, "a", 4, now).await.is_some(), "{step:?}");
         }
     }
 
@@ -798,5 +883,94 @@ mod tests {
             .expect("dropped");
         let refused = on.begin(SignInStep::Password, "a", start()).await;
         assert!(matches!(refused, Err(AccountRefusal::Unavailable)));
+    }
+
+    /// A library whose next writes can be made to fail, and what counts
+    /// attempts in it.
+    async fn faulty() -> (TestDatabase, AccountThrottle) {
+        ensure_process_dek();
+        let db = TestDatabase::open(Profile::FirstParty)
+            .await
+            .expect("library");
+        (db, AccountThrottle::default())
+    }
+
+    /// The misses stored for the password of [`USER`], and whether they lock
+    /// it.
+    async fn stored(db: &TestDatabase) -> (u32, bool) {
+        let key = SignInCountKey {
+            account: SignInAccountKey::user(7),
+            step: SignInStep::Password.stored(),
+            known_client: None,
+        };
+        let count = db.store().sign_in_count(&key).await.expect("read");
+        count.map_or((0, false), |count| {
+            (count.failures, count.locked_until.is_some())
+        })
+    }
+
+    /// Waits until the background withdrawals left `expected`.
+    async fn settles_at(db: &TestDatabase, expected: (u32, bool)) {
+        for _ in 0..200 {
+            if stored(db).await == expected {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(stored(db).await, expected);
+    }
+
+    /// An attempt whose count was stored although the answer was lost is
+    /// counted once and let through.
+    #[tokio::test]
+    async fn a_lost_answer_does_not_count_an_attempt_twice() {
+        let _dek = process_dek_lock().await;
+        let (db, host) = faulty().await;
+        let step = SignInStep::Password;
+        let begin = || host.begin(db.store(), LIMITS, USER, step, "a", start());
+        for misses in 1..=3 {
+            let _ = begin().await.expect("counted");
+            assert_eq!(stored(&db).await, (misses, false));
+        }
+        db.lose_next_replies(1);
+        let fourth = begin().await.expect("counted");
+        assert_eq!(fourth.lockout(), None);
+        assert_eq!(stored(&db).await, (4, false));
+        // Nothing was stored this time, so it is counted again.
+        db.lock_next_requests(1);
+        assert!(begin().await.expect("counted").lockout().is_some());
+        assert_eq!(stored(&db).await, (5, true));
+    }
+
+    /// An attempt refused because the library failed is not left counted,
+    /// nor is the account left locked by it.
+    #[tokio::test]
+    async fn an_unchecked_attempt_is_taken_back_when_the_library_recovers() {
+        let _dek = process_dek_lock().await;
+        let (db, host) = faulty().await;
+        let step = SignInStep::Password;
+        let begin = || host.begin(db.store(), LIMITS, USER, step, "a", start());
+        for _ in 0..4 {
+            let _ = begin().await.expect("counted");
+        }
+        // The first write is refused; the second is stored, unanswered.
+        db.lock_next_requests(1);
+        db.lose_next_replies(1);
+        assert!(matches!(begin().await, Err(AccountRefusal::Unavailable)));
+        assert_eq!(stored(&db).await, (5, true));
+        settles_at(&db, (4, false)).await;
+
+        let fifth = begin().await.expect("counted");
+        db.lock_next_requests(1);
+        host.withdraw(db.store(), &fifth).await;
+        assert_eq!(stored(&db).await, (5, true));
+        settles_at(&db, (4, false)).await;
+
+        // A withdrawal that was stored, unanswered, takes one attempt back.
+        let fifth = begin().await.expect("counted");
+        db.lose_next_replies(1);
+        host.withdraw(db.store(), &fifth).await;
+        tokio::time::sleep(FIRST_WITHDRAWAL_WAIT * 2).await;
+        assert_eq!(stored(&db).await, (4, false));
     }
 }

@@ -812,7 +812,7 @@ pub async fn post_password_reset_finish(
             return unavailable();
         }
     };
-    auth.clear_account_lockouts(&library, user.id).await;
+    auth.clear_recheck_lockout(user.id).await;
     if let Some(address) = user.email.as_deref() {
         crate::account_mail::queue_password_changed(&state, user.id, address).await;
     }

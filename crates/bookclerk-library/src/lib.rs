@@ -389,8 +389,8 @@ pub use store::{
     },
     set_dispatch_chunk_for_test,
     sign_in_throttle::{
-        SignInAccountKey, SignInClientKey, SignInCount, SignInCountKey, MAX_SIGN_IN_CLIENTS,
-        SIGN_IN_CLIENT_TTL, SIGN_IN_QUIET_PERIOD,
+        SignInAccountKey, SignInClientKey, SignInCount, SignInCountKey, SignInWithdrawal,
+        MAX_SIGN_IN_CLIENTS, SIGN_IN_CLIENT_TTL, SIGN_IN_QUIET_PERIOD,
     },
     sort_audio_files,
     store_entities::{

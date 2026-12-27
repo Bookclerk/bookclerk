@@ -2508,7 +2508,7 @@ pub async fn reset_user_password(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     // The misses were against the password that is gone.
-    auth.clear_account_lockouts(&library, user_id).await;
+    auth.clear_recheck_lockout(user_id).await;
     let revoked = library
         .delete_portal_sessions_for_user(user_id)
         .await
@@ -3209,7 +3209,7 @@ pub async fn set_password(
             LibraryError::LimitExceeded(_) => StatusCode::UNPROCESSABLE_ENTITY,
         })?;
     // A new password (including a provisioner's reset) lifts the account lockout.
-    auth.clear_account_lockouts(&library, target_id).await;
+    auth.clear_recheck_lockout(target_id).await;
     let revoked = library
         .delete_portal_sessions_for_user(target_id)
         .await
