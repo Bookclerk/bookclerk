@@ -90,7 +90,9 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::Message;
 use zeroize::Zeroizing;
 
-use crate::endpoint::{DialError, OwnerEndpoint, OwnerSocket, UploadSource};
+use crate::endpoint::{
+    DialError, OwnerEndpoint, OwnerSocket, Patience, UploadSource, OUTAGE_WAITS,
+};
 use crate::jobs::{
     HandedSecrets, HostJob, HostJobCtx, HostJobError, HostJobRunner, HostUpload, OfferCommit,
     OwnerCallError, WriteBackError, UNSUPPORTED,
@@ -883,7 +885,9 @@ impl Shared {
     }
 
     /// Streams one declared file of `upload` from `source`, resuming an
-    /// interrupted one where the owner stands.
+    /// interrupted one where the owner stands. An owner that does not answer
+    /// is waited for while the job's fence is held here, about five minutes
+    /// at most, so one that restarts does not cost the title.
     pub(crate) async fn upload_file<S: UploadSource + ?Sized>(
         &self,
         job_id: &str,
@@ -900,7 +904,14 @@ impl Shared {
         let path = format!("{UPLOADS_PATH}{}/files/{index}", upload.upload_id);
         let (status, answer) = self
             .endpoint
-            .put_file(&path, &authorization, length, UPLOAD_PART_BYTES, source)
+            .put_file_waiting(
+                &path,
+                &authorization,
+                length,
+                UPLOAD_PART_BYTES,
+                source,
+                Patience { waits: &OUTAGE_WAITS, wanted: &|| self.holds(job_id, fence) },
+            )
             .await
             .map_err(|err| {
                 tracing::warn!(job_id, fence, upload_id = %upload.upload_id, index, error = %err, "an upload request failed");
@@ -1833,7 +1844,8 @@ impl HostClientHandle {
 
     /// Streams offered file `index` of a catalog `upload` (`length` bytes
     /// read from `source`) to the library's upload endpoint, resuming an
-    /// interrupted file where the library stands.
+    /// interrupted file where the library stands, and waiting about five
+    /// minutes for a library that does not answer (it may be restarting).
     ///
     /// # Errors
     ///
@@ -1850,7 +1862,14 @@ impl HostClientHandle {
         let (status, answer) = self
             .shared
             .endpoint
-            .put_file(&path, &authorization, length, UPLOAD_PART_BYTES, source)
+            .put_file_waiting(
+                &path,
+                &authorization,
+                length,
+                UPLOAD_PART_BYTES,
+                source,
+                Patience { waits: &OUTAGE_WAITS, wanted: &|| true },
+            )
             .await
             .map_err(|err| {
                 tracing::warn!(upload_id = %upload.upload_id, index, error = %err, "a catalog offer request failed");

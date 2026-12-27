@@ -1115,18 +1115,24 @@ commit runs the library's own acquire on them.
    the owner answers `200 partial` with the offset of the next byte it
    needs (or `received` when it has the whole file), and the host sends
    only the rest. A part that doesn't start there gets `503` with reason
-   `resume` and that offset. The owner keeps an open file for 10 minutes
-   without a part; after that, or once the owner restarts, it starts
-   again from byte 0. A file small enough to send whole starts again
-   too.
+   `resume` and that offset. The bytes that arrived stay in the offer's folder until the
+   offer ends, so a file resumes after the owner restarts too, or after a
+   long pause. The owner then reads them again while the rest arrives,
+   since the digest covers the whole file. If they turn out damaged (a
+   crash can lose the end of a file), it drops them and asks for the file
+   from byte 0. A file small enough to send whole starts again.
+
+   The host waits about 5 minutes for an owner that doesn't answer before
+   it gives the file up, unless its job's lease runs out first. An owner
+   that is away for longer than the lease (`jobs.lease_seconds`, 60
+   seconds by default) loses the offer, and the title is offered again from its start.
 2. **Commit.** The host sends `POST /api/node/v1/uploads/{upload_id}/commit`,
    which starts the library's acquire of the offered copy and answers
    `202 taking` until it ends (see [Copy offers](#copy-offers)).
 
 A mismatch, a lost fence or a broken connection while a file is sent
 whole leaves nothing kept aside. A part whose connection breaks keeps the
-bytes that arrived: the file stays open at that offset until its last
-part, an abort, or 10 minutes without a part.
+bytes that arrived until the file's last part or the end of the offer.
 
 An aborted offer's files are deleted by the shared node that received
 them. Each shared node sweeps its offers every 5 minutes. It aborts an
@@ -1144,7 +1150,7 @@ retention drops the offer.
 | `409 lost` | The fence is gone |
 | `422 refused`, reason `content_mismatch` or `size_mismatch` | The file isn't the one offered |
 | `422 invalid_range` | A part's `Content-Range` isn't exactly a part of the offered file |
-| `503 unavailable`, reason `resume` | A part didn't start where the open file stands; send from `offset` |
+| `503 unavailable`, reason `resume` | A part didn't start where the file stands, or what was kept of it was damaged; send from `offset` |
 
 Limits: 512 files per title and 8 GiB per file.
 

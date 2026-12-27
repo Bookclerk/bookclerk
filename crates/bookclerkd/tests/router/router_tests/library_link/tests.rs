@@ -3761,6 +3761,107 @@ mod results_and_uploads {
         assert_eq!(std::fs::read(&stored).unwrap(), FILE);
     }
 
+    /// A restart of the library loses the open write, not the bytes: the
+    /// status query names where the file on disk ends, a part that starts
+    /// elsewhere is sent there, and the rest completes the verified file.
+    #[tokio::test]
+    async fn a_file_resumes_after_the_library_restarts() {
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        const FILE: &[u8] = b"audio-in-parts!";
+        let (world, _owner_out, upload_id, token) = granted_local_file(FILE).await;
+        let stored = staged(&world, &upload_id, 0);
+        let partial = stored.with_extension("part");
+        let first = put_part(world.addr, &upload_id, &token, "bytes 0-4/15", &FILE[..5]).await;
+        assert!(first.contains("\"offset\":5"), "{first}");
+        restart_after(&partial, 5).await;
+        let status = put_part(world.addr, &upload_id, &token, "bytes */15", b"").await;
+        assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+        assert!(status.contains("\"offset\":5"), "{status}");
+        for (range, body) in [
+            ("bytes 0-4/15", &FILE[..5]),
+            ("bytes 10-14/15", &FILE[10..]),
+        ] {
+            let elsewhere = put_part(world.addr, &upload_id, &token, range, body).await;
+            assert!(elsewhere.starts_with("HTTP/1.1 503"), "{elsewhere}");
+            assert!(elsewhere.contains("\"offset\":5"), "{elsewhere}");
+        }
+        let second = put_part(world.addr, &upload_id, &token, "bytes 5-9/15", &FILE[5..10]).await;
+        assert!(second.contains("\"offset\":10"), "{second}");
+        // A second restart, now of a file that was itself continued.
+        restart_after(&partial, 10).await;
+        let last = put_part(
+            world.addr,
+            &upload_id,
+            &token,
+            "bytes 10-14/15",
+            &FILE[10..],
+        )
+        .await;
+        assert!(last.starts_with("HTTP/1.1 200"), "{last}");
+        assert!(last.contains("\"received\""), "{last}");
+        assert_eq!(std::fs::read(&stored).unwrap(), FILE);
+        assert!(!partial.exists());
+    }
+
+    /// A restart between a file's last byte and its receipt leaves the whole
+    /// file on disk: the next question finishes it.
+    #[tokio::test]
+    async fn a_file_whole_on_disk_is_received_without_another_byte() {
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        const FILE: &[u8] = b"audio-in-parts!";
+        let (world, _owner_out, upload_id, token) = granted_local_file(FILE).await;
+        let stored = staged(&world, &upload_id, 0);
+        std::fs::create_dir_all(stored.parent().unwrap()).unwrap();
+        std::fs::write(stored.with_extension("part"), FILE).unwrap();
+        let status = put_part(world.addr, &upload_id, &token, "bytes */15", b"").await;
+        assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+        assert!(status.contains("\"received\""), "{status}");
+        assert_eq!(std::fs::read(&stored).unwrap(), FILE);
+    }
+
+    /// Bytes a crash damaged are found by the digest of the whole file:
+    /// they are dropped and the file asked for from its start, rather than
+    /// refused as the host's mistake. A file longer than the offer is no
+    /// part of it.
+    #[tokio::test]
+    async fn damaged_kept_bytes_start_the_file_again() {
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        const FILE: &[u8] = b"audio-in-parts!";
+        let (world, _owner_out, upload_id, token) = granted_local_file(FILE).await;
+        let stored = staged(&world, &upload_id, 0);
+        let partial = stored.with_extension("part");
+        std::fs::create_dir_all(stored.parent().unwrap()).unwrap();
+        std::fs::write(&partial, b"longer than the offered file").unwrap();
+        let status = put_part(world.addr, &upload_id, &token, "bytes */15", b"").await;
+        assert!(status.contains("\"offset\":0"), "{status}");
+        std::fs::write(&partial, b"audio\0\0\0\0\0").unwrap();
+        let last = put_part(
+            world.addr,
+            &upload_id,
+            &token,
+            "bytes 10-14/15",
+            &FILE[10..],
+        )
+        .await;
+        assert!(last.starts_with("HTTP/1.1 503"), "{last}");
+        assert!(last.contains("\"resume\""), "{last}");
+        assert!(last.contains("\"offset\":0"), "{last}");
+        assert!(!partial.exists());
+        let whole = put_part(world.addr, &upload_id, &token, "bytes 0-14/15", FILE).await;
+        assert!(whole.contains("\"received\""), "{whole}");
+        assert_eq!(std::fs::read(&stored).unwrap(), FILE);
+    }
+
+    /// Closes the open files as a restart does, once `partial` holds the
+    /// `length` bytes the last part brought.
+    async fn restart_after(partial: &std::path::Path, length: u64) {
+        eventually("the part to reach the disk", || async {
+            std::fs::metadata(partial).is_ok_and(|meta| meta.len() == length)
+        })
+        .await;
+        crate::node_api::uploads::close_open_parts_as_a_restart_does().await;
+    }
+
     /// A part whose bytes do not match the manifest fails the whole file
     /// once it is found out (here at the last part's digest check), and
     /// nothing is written.

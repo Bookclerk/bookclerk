@@ -532,6 +532,29 @@ fn trace_header_for(parent: Option<bookclerk_config::trace_context::TraceParent>
 /// [`OwnerEndpoint::put_file`] gives up (a later attempt resumes again).
 pub const MAX_UPLOAD_RESUMES: u32 = 8;
 
+/// How long an upload waits for an owner that does not answer
+/// ([`OwnerEndpoint::put_file_waiting`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Patience<'a> {
+    /// How long to wait before each further try; the last failure stands
+    /// once they run out.
+    pub(crate) waits: &'a [Duration],
+    /// Asked before each further try: false ends the waiting (the job's
+    /// fence is lost, say).
+    pub(crate) wanted: &'a (dyn Fn() -> bool + Send + Sync),
+}
+
+/// [`Patience::waits`] of an upload: about five minutes in all, which
+/// outlasts an owner that restarts or updates.
+pub(crate) static OUTAGE_WAITS: std::sync::LazyLock<Vec<Duration>> =
+    std::sync::LazyLock::new(|| {
+        [1, 2, 4, 8]
+            .into_iter()
+            .chain(std::iter::repeat_n(15, 19))
+            .map(Duration::from_secs)
+            .collect()
+    });
+
 /// Where an uploaded file's bytes come from: readable from any offset, so
 /// an interrupted file resends only what the owner lacks.
 pub trait UploadSource: Sync {
@@ -572,7 +595,74 @@ fn resume_offset(status: u16, body: &[u8]) -> Option<u64> {
     }
 }
 
+/// Whether the owner itself did not answer an upload request: the
+/// connection failed, or something in front of it (a relay whose owner is
+/// away) answered a server error of its own. An owner that is up and
+/// cannot take the file says so in an [`UploadAnswer`].
+fn owner_away(sent: &Result<(u16, Vec<u8>), DialError>) -> bool {
+    match sent {
+        Ok((status, answer)) => {
+            *status >= 500
+                && serde_json::from_slice::<UploadAnswer>(answer)
+                    .map_or(true, |answer| answer.status.is_empty())
+        }
+        // The owner answered, but not as one does, or has it start over.
+        Err(DialError::Http | DialError::Insecure(_) | DialError::Invalid(_)) => false,
+        Err(
+            DialError::Io(_)
+            | DialError::Tls(_)
+            | DialError::Refused(_)
+            | DialError::Handshake(_)
+            | DialError::Timeout,
+        ) => true,
+    }
+}
+
 impl OwnerEndpoint {
+    /// [`Self::put_file`], tried again while the owner does not answer, so
+    /// an owner that restarts mid-file is waited for and sent only what it
+    /// lacks.
+    ///
+    /// # Arguments
+    ///
+    /// * `patience` - How long to wait, and for how long it is worth it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::put_file`]. A `source` that cannot be read is not waited
+    /// for.
+    pub(crate) async fn put_file_waiting<S: UploadSource + ?Sized>(
+        &self,
+        path: &str,
+        authorization: &str,
+        size: u64,
+        part_bytes: u64,
+        source: &S,
+        patience: Patience<'_>,
+    ) -> Result<(u16, Vec<u8>), DialError> {
+        let mut waits = patience.waits.iter();
+        loop {
+            let sent = self
+                .put_file(path, authorization, size, part_bytes, source)
+                .await;
+            if !owner_away(&sent) || source.open_at(0).await.is_err() {
+                return sent;
+            }
+            let Some(&wait) = waits.next() else {
+                return sent;
+            };
+            tracing::debug!(
+                path,
+                wait_ms = wait.as_millis(),
+                "the owner did not answer an upload; waiting for it"
+            );
+            tokio::time::sleep(wait).await;
+            if !(patience.wanted)() {
+                return sent;
+            }
+        }
+    }
+
     /// `PUT path` streaming exactly `length` bytes from `body`, with an
     /// `Authorization` header; answers the status and the (small) body.
     /// The header and the bytes are written straight to the stream and
@@ -2006,6 +2096,72 @@ mod tests {
             .unwrap();
         assert_eq!((status, answer), (200, RECEIVED.as_bytes().to_vec()));
         assert_eq!(served.await.unwrap().len(), 1);
+    }
+
+    /// An owner that goes away mid-file (its connection drops, then a relay
+    /// answers for it) is waited for, and sent only what it lacks once it
+    /// is back. One that answers for itself is not asked again, and the
+    /// waiting ends once the upload is no longer wanted.
+    #[tokio::test]
+    async fn an_upload_waits_for_an_owner_that_restarts() {
+        let file: Vec<u8> = (0..25u8).collect();
+        let relay = || ("502 Bad Gateway", "<html>bad gateway</html>".to_string());
+        let (endpoint, served) = recording_owner(vec![
+            partial(0),
+            partial(10),
+            relay(),
+            partial(10),
+            partial(20),
+            received(),
+        ])
+        .await;
+        let send = |endpoint: OwnerEndpoint, waits: usize, wanted: bool| {
+            let file = file.clone();
+            async move {
+                endpoint
+                    .put_file_waiting(
+                        "/upload",
+                        "Bookclerk-Upload t",
+                        25,
+                        10,
+                        &Memory(file),
+                        Patience {
+                            waits: &vec![Duration::from_millis(1); waits],
+                            wanted: &|| wanted,
+                        },
+                    )
+                    .await
+            }
+        };
+        let (status, _) = send(endpoint, 3, true).await.unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(
+            ranges(&served.await.unwrap()),
+            vec![
+                Some("bytes */25"),
+                Some("bytes 0-9/25"),
+                Some("bytes 10-19/25"),
+                Some("bytes */25"),
+                Some("bytes 10-19/25"),
+                Some("bytes 20-24/25"),
+            ]
+        );
+
+        // The owner's own refusal settles the file.
+        let own = (
+            "503 Service Unavailable",
+            r#"{"status":"unavailable"}"#.to_string(),
+        );
+        let (endpoint, served) = recording_owner(vec![own]).await;
+        assert_eq!(send(endpoint, 3, true).await.unwrap().0, 503);
+        assert_eq!(served.await.unwrap().len(), 1);
+
+        // Nobody waits for an upload that is no longer wanted, or for ever.
+        for (waits, wanted) in [(3, false), (0, true)] {
+            let (endpoint, served) = recording_owner(vec![relay()]).await;
+            assert_eq!(send(endpoint, waits, wanted).await.unwrap().0, 502);
+            assert_eq!(served.await.unwrap().len(), 1);
+        }
     }
 
     /// An upload resumes where the owner stands: from the status query's
