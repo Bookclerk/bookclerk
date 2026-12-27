@@ -1078,17 +1078,24 @@ many keys or subjects name it.
 Four slots that belonged to whoever came first would let four keys made
 for the purpose keep every honest print of a book out. So a key that finds
 a subject full takes the place of one print: the one whose first witness
-registered last, if that was on a later day than the key itself, that
-witness is still short of its full weight, and the print is not published. That print's witnesses for the subject are removed
-in the batch that records the new one, and the choice is made again inside
-that statement. A print an older key also witnessed, and a published one,
-keep their places, and so does the print of a library at full weight, so
-an old key cannot clear out what established libraries hold. Holding a
-place against a library therefore takes a key older than the library's or
-thirty days old, and four of them; that much is not prevented, and thirty
-days is what vesting a junk print costs as well. A new library that loses
-its place this way is not told; its print counts again when it next offers
-it and finds room.
+registered last, if that was on a later day than the key itself, the
+weights of the print's keys do not yet add up to one, and the print is not
+published. That print's witnesses for the subject are removed in the batch
+that records the new one, and the choice is made again inside that
+statement.
+
+A print whose keys' weights add up to one keeps its place. That covers the
+print of a library at full weight, so an old key cannot clear out what
+established libraries hold, and every print that can vest, so the fold
+never publishes a print whose witnesses were removed while it worked. The
+weights are counted before any cut, which only protects more. A print an
+older key also witnessed keeps its place too.
+
+Holding a place against a library therefore takes keys older than the
+library's or thirty key-days a print, four times; that much is not
+prevented, and it is what vesting a junk print costs as well. A new library
+that loses its place this way is not told; its print counts again when it
+next offers it and finds room.
 
 **Same recording.** When a print arrives, or a print the catalog holds is
 offered for a subject it was not filed under, the Worker compares it with

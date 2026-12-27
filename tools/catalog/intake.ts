@@ -242,12 +242,17 @@ async function seats(db: D1Database, known: Witnessed, keyId: string): Promise<S
 
 /**
  * The print of a full subject that gives up its place to a key: the one
- * whose first witness registered last, when that is after the key did,
- * that witness has not yet its full weight (RAMP_DAYS) and the print is
- * not published. A library at full weight never loses a place, so no old
- * key can clear out what established libraries hold. Places would otherwise belong to whoever
- * came first, and a few keys made for the purpose could keep every honest
- * print of an edition out. An older key costs its holder the wait.
+ * whose first witness registered last, when that is after the key did, the
+ * weights of the print's keys do not yet add up to one, and the print is
+ * not published. Places would otherwise belong to whoever came first, and
+ * a few keys made for the purpose could keep every honest print of an
+ * edition out; an older key costs its holder the wait.
+ *
+ * A print whose keys' weights add up to one keeps its place: a library at
+ * full weight never loses one, so no old key can clear out what established
+ * libraries hold, and neither does a print that can vest, so the fold never
+ * publishes a print whose witnesses were removed while it worked. The
+ * weights are counted before any cut (keyTrust), which only protects more.
  *
  * @param subject - The subject.
  * @param prints - Its prints and their keys.
@@ -269,8 +274,11 @@ function displaced(
   for (const [digest, keys] of prints) {
     if (held.folded.has(`${subject}\n${digest}`)) continue;
     // A key whose day is not known counts as the oldest there is.
-    const day = Math.min(...[...keys].map((k) => held.days.get(k) ?? 0));
-    if (day <= own || day <= today - RAMP_DAYS) continue;
+    const days = [...keys].map((k) => held.days.get(k) ?? 0);
+    const day = Math.min(...days);
+    // Whole days of the ramp, so this and the statement's sum agree exactly.
+    const grown = days.reduce((sum, d) => sum + Math.min(RAMP_DAYS, Math.max(0, today - d)), 0);
+    if (day <= own || grown >= RAMP_DAYS) continue;
     if (last === undefined || day > last.day || (day === last.day && digest < last.digest))
       last = { digest, day };
   }
@@ -372,14 +380,14 @@ function roomStatement(
           GROUP BY w.digest
          HAVING MIN(COALESCE(k.registered_day, 0)) >
                 (SELECT registered_day FROM contributor_keys WHERE key_id = ?3)
-            AND MIN(COALESCE(k.registered_day, 0)) > ?6
+            AND SUM(MIN(?7, MAX(0, ?6 - COALESCE(k.registered_day, 0)))) < ?7
           ORDER BY MIN(COALESCE(k.registered_day, 0)) DESC, w.digest LIMIT 1)
          AND NOT EXISTS (SELECT 1 FROM fingerprint_witnesses WHERE subject = ?1 AND digest = ?2)
          AND (SELECT COUNT(DISTINCT digest) FROM fingerprint_witnesses WHERE subject = ?1) >= ?4
          AND (SELECT COUNT(DISTINCT digest) FROM fingerprint_witnesses
                WHERE subject = ?1 AND key_id = ?3) < ?5`,
     )
-    .bind(subject, digest, keyId, MAX_SUBJECT_PRINTS, MAX_KEY_PRINTS, dayOf(now) - RAMP_DAYS);
+    .bind(subject, digest, keyId, MAX_SUBJECT_PRINTS, MAX_KEY_PRINTS, dayOf(now), RAMP_DAYS);
 }
 
 /**

@@ -389,6 +389,16 @@ describe("intake store", () => {
       ),
       ["counted", "send"],
     );
+    // A print whose keys' weights add up to one can vest, and keeps its
+    // place: the fold may be publishing it.
+    const halves = await Promise.all([60, 61, 62, 63].map((s) => randomPrint(s)));
+    for (const [i, print] of halves.entries()) {
+      for (const half of [`h${i}a`, `h${i}b`]) {
+        await registerKey(db, half, half, NOW - (RAMP_DAYS / 2) * DAY);
+        assert.notEqual(await give(half, print, "92"), "full");
+      }
+    }
+    assert.equal(await give("oldest", await randomPrint(64), "92"), "full");
     // A key at its full weight keeps its place whoever asks.
     const grown = await Promise.all([40, 41, 42, 43].map((s) => randomPrint(s)));
     for (const [i, print] of grown.entries()) {
