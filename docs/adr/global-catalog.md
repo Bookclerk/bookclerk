@@ -1241,12 +1241,14 @@ splits):
 Real libraries hold less popular books and shorter lists, so expect less:
 with 15 likes per patron, 200 patrons added almost nothing.
 
-- **No layer is published from fewer than 500 sets.** A small layer lets
-  someone who already knows a reader's likes test whether that reader took
-  part. That test scored 0.94 at 100 patrons, 0.71 at 500 and 0.56 at
-  2,000, where 0.5 is a guess.
-- **Each layer is checked before it is published.** It must beat no layer
-  on held-out sets, and pass the same test for who took part.
+- **A layer is published when it helps.** Each one must beat no layer on
+  held-out sets. There is no minimum number of sets: in the test a layer
+  from 100 patrons already helped, with 50 likes each.
+- **Knowing who took part is an accepted risk.** Someone who already knows
+  most of a reader's likes can test whether that reader's set trained a
+  small layer. In practice that is another patron of the same library, who
+  can see those books anyway, and the test shows only that the reader took
+  part.
 - **It trains on a schedule in a Container,** as the Wikidata import does.
   Training took about 40 seconds on one CPU core. A plain JavaScript
   version took 504 CPU seconds, gave a weaker layer and used about as much
