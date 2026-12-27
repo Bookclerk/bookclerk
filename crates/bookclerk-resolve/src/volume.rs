@@ -38,12 +38,43 @@ const BOX_SET_WORDS: [&[&str]; 10] = [
 ];
 
 /// What a position label says about where in its series a listing stands.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Place {
     /// One place, such as `2`, `2.5` or `Book 2`.
     One(f64),
-    /// Several places, from the first to the last, such as `1-3`: a box set.
-    Several(f64, f64),
+    /// Several places, such as `1-3` or `1 & 3`: a box set. Each is a run
+    /// from its first to its last place, which are equal for a single one.
+    Several(Vec<(f64, f64)>),
+}
+
+/// What stands between two numbers of a position label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Between {
+    /// `1-3`, `1 to 3`: the places between them too.
+    Range,
+    /// `1 & 3`, `1, Book 3`: these two.
+    List,
+    /// Other words (`1 of 3`): what follows is no place.
+    Other,
+}
+
+impl Between {
+    /// Reads the text between two numbers.
+    fn read(text: &str) -> Self {
+        let lower = text.to_lowercase();
+        let mut joining = words(&lower);
+        joining.retain(|word| !PLACE_WORDS.contains(word) && !["books", "and"].contains(word));
+        match joining.as_slice() {
+            [] if lower.contains(['-', '\u{2013}', '\u{2014}'])
+                && !lower.contains([',', '&', '+', ';']) =>
+            {
+                Self::Range
+            }
+            [] => Self::List,
+            ["to" | "through" | "thru"] => Self::Range,
+            _ => Self::Other,
+        }
+    }
 }
 
 impl Place {
@@ -51,25 +82,45 @@ impl Place {
     ///
     /// # Arguments
     ///
-    /// * `label` - The position as a store gave it (`1`, `2.5`, `1-3`).
+    /// * `label` - The position as a store gave it (`1`, `2.5`, `1-3`,
+    ///   `1 & 3`).
     ///
     /// # Returns
     ///
     /// `None` when the label has no number.
     #[must_use]
     pub fn read(label: &str) -> Option<Self> {
-        let numbers: Vec<f64> = label
-            .split(|c: char| !c.is_ascii_digit() && c != '.')
-            .map(|run| run.trim_matches('.'))
-            .filter(|run| !run.is_empty())
-            .filter_map(|run| run.parse::<f64>().ok())
-            .filter(|n| n.is_finite())
-            .collect();
-        match numbers.as_slice() {
+        let mut runs: Vec<(f64, f64)> = Vec::new();
+        let mut between = String::new();
+        for piece in label.split_inclusive(|c: char| !c.is_ascii_digit() && c != '.') {
+            let digits = piece.trim_end_matches(|c: char| !c.is_ascii_digit());
+            let number = digits.trim_matches('.').parse::<f64>().ok();
+            let Some(number) = number.filter(|n| n.is_finite()) else {
+                between.push_str(piece);
+                continue;
+            };
+            match (runs.last_mut(), Between::read(&between)) {
+                (None, _) => runs.push((number, number)),
+                (Some((_, last)), Between::Range) => *last = last.max(number),
+                (Some(_), Between::List) => runs.push((number, number)),
+                (Some(_), Between::Other) => break,
+            }
+            between = piece[digits.len()..].to_string();
+        }
+        runs.dedup();
+        match runs.as_slice() {
             [] => None,
-            [one] => Some(Self::One(*one)),
-            [first, .., last] if first < last => Some(Self::Several(*first, *last)),
-            [first, ..] => Some(Self::One(*first)),
+            [(first, last)] if first >= last => Some(Self::One(*first)),
+            _ => Some(Self::Several(runs)),
+        }
+    }
+
+    /// Whether `at` is this place or one of these.
+    #[must_use]
+    pub fn covers(&self, at: f64) -> bool {
+        match self {
+            Self::One(place) => *place == at,
+            Self::Several(runs) => runs.iter().any(|(first, last)| *first <= at && at <= *last),
         }
     }
 }
@@ -438,8 +489,16 @@ mod tests {
             ("2", Some(Place::One(2.0))),
             ("2.0", Some(Place::One(2.0))),
             ("Book 2.5", Some(Place::One(2.5))),
-            ("1-3", Some(Place::Several(1.0, 3.0))),
-            ("1, 2 & 3", Some(Place::Several(1.0, 3.0))),
+            ("1-3", Some(Place::Several(vec![(1.0, 3.0)]))),
+            ("Books 1 to 3", Some(Place::Several(vec![(1.0, 3.0)]))),
+            ("1 \u{2013} 3", Some(Place::Several(vec![(1.0, 3.0)]))),
+            ("1 & 3", Some(Place::Several(vec![(1.0, 1.0), (3.0, 3.0)]))),
+            (
+                "1-3, 5 and 7",
+                Some(Place::Several(vec![(1.0, 3.0), (5.0, 5.0), (7.0, 7.0)])),
+            ),
+            ("2 of 5", Some(Place::One(2.0))),
+            ("3-1", Some(Place::One(3.0))),
             ("2-2", Some(Place::One(2.0))),
             ("1.2.3", None),
             ("prequel", None),

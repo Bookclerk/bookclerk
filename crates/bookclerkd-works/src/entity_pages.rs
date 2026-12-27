@@ -1171,7 +1171,8 @@ pub async fn series_to_finish(
             // Its page opens on the next track the reader sees any of when
             // the scope hides all of this one.
             let mut of_next = None;
-            if let (Some(scope), Some(seen)) = (scope, &seen) {
+            let seen = seen.as_ref().and_then(|seen| seen.get(&group.track.key()));
+            if let (Some(scope), Some(seen)) = (scope, seen) {
                 if !group.works.keys().any(|id| seen.contains(id)) {
                     let next = next_seen_track(state, library, &series, group, scope, route);
                     let Some((other, shown)) = next.await? else {
@@ -1181,7 +1182,7 @@ pub async fn series_to_finish(
                     of_next = Some(shown);
                 }
             }
-            let seen = of_next.as_ref().or(seen.as_ref());
+            let seen = of_next.as_ref().or(seen);
             let count = series.count(group, seen, &today);
             if count.held == count.books {
                 continue;
@@ -1273,27 +1274,34 @@ async fn seen_of_track(
 }
 
 /// The works of `batch` a reader in `scope` is shown on the series' pages,
-/// each series in the track its page opens on.
+/// each series in the track its page opens on, by [`RecordingTrack::key`].
+///
+/// One track's series are read together. Two tracks are not: a work's card
+/// in one can pass the scope where its card in another does not.
+///
+/// # Errors
+///
+/// A 500 when the library or the store cards cannot be read.
 async fn seen_in_scope(
     state: &AppState,
     library: &LibraryStore,
     batch: &[SeriesBooks],
     scope: &WorkScope,
     route: &str,
-) -> Result<BTreeSet<String>, WorksError> {
-    // One read for the whole batch: a work's group says only whether it is
-    // held and what a card of it lists.
-    let mut shown: Option<TrackGroup> = None;
+) -> Result<BTreeMap<String, BTreeSet<String>>, WorksError> {
+    let mut shown: BTreeMap<String, TrackGroup> = BTreeMap::new();
     for series in batch {
         let Some(group) =
             bookclerk_library::default_track(&series.tracks).and_then(|i| series.tracks.get(i))
         else {
             continue;
         };
-        let Some(shown) = shown.as_mut() else {
-            shown = Some(group.clone());
-            continue;
-        };
+        let shown = shown
+            .entry(group.track.key())
+            .or_insert_with(|| TrackGroup {
+                track: group.track.clone(),
+                works: BTreeMap::new(),
+            });
         for (id, work) in &group.works {
             let known = shown
                 .works
@@ -1303,10 +1311,12 @@ async fn seen_in_scope(
             known.listing_ids.extend(work.listing_ids.iter().cloned());
         }
     }
-    let Some(group) = shown else {
-        return Ok(BTreeSet::new());
-    };
-    seen_of_track(state, library, &group, scope, route).await
+    let mut seen = BTreeMap::new();
+    for (key, group) in shown {
+        let works = seen_of_track(state, library, &group, scope, route).await?;
+        seen.insert(key, works);
+    }
+    Ok(seen)
 }
 
 /// Reads a series page: every entry the caller may see in reading order,

@@ -140,11 +140,11 @@ impl SeriesBooks {
             };
         }
         for set in held_sets {
-            let Some(Place::Several(first, last)) = set else {
+            let Some(set) = set.filter(|place| matches!(place, Place::Several(_))) else {
                 continue;
             };
             for book in &mut books {
-                book.held |= book.place.is_some_and(|at| first <= at && at <= last);
+                book.held |= book.place.is_some_and(|at| set.covers(at));
             }
         }
         SeriesCount {

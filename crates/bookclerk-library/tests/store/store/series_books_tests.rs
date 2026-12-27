@@ -115,6 +115,16 @@ fn copies_box_sets_and_books_to_come_are_no_books_of_their_own() {
         ]),
         (2, 3)
     );
+    // One that lists its books holds no other between them.
+    assert_eq!(
+        counted(&[
+            Row("Fourth Wing", Some("1"), false, None),
+            Row("Iron Flame", Some("2"), false, None),
+            Row("Onyx Storm", Some("3"), false, None),
+            Row("The Empyrean Box Set", Some("1 & 3"), true, None),
+        ]),
+        (2, 3)
+    );
     // Sold only as box sets, the sets are what there is to have.
     assert_eq!(
         counted(&[

@@ -17,7 +17,8 @@
 //!   or a dramatisation are two books;
 //! - a plain title with one more subtitle and with another are two books;
 //! - a position is a finite number of at least zero that the label spells,
-//!   or a range from a smaller to a larger one of two or more numbers.
+//!   or several of those, which are a run only when the label has a mark or
+//!   word for one.
 
 use bookclerk_resolve::labels::names_dramatisation;
 use bookclerk_resolve::{BookTitle, Place};
@@ -76,10 +77,24 @@ fn check_place(label: &str) {
             "a number in {label:?} was not read"
         ),
         Some(Place::One(n)) => assert!(spelled(n), "{label:?} does not say {n}"),
-        Some(Place::Several(first, last)) => {
+        Some(Place::Several(runs)) => {
+            let lower = label.to_lowercase();
+            let ranges = ["-", "\u{2013}", "\u{2014}", "to", "thr"]
+                .iter()
+                .any(|mark| lower.contains(mark));
+            for (first, last) in &runs {
+                assert!(
+                    spelled(*first) && spelled(*last) && first <= last,
+                    "{label:?} does not say {first} to {last}"
+                );
+                assert!(
+                    first == last || ranges,
+                    "{label:?} lists its places, but {first} to {last} was read"
+                );
+            }
             assert!(
-                spelled(first) && spelled(last) && first < last && numbers.len() > 1,
-                "{label:?} is no range from {first} to {last}"
+                runs.len() > 1 || runs.iter().any(|(first, last)| first < last),
+                "{label:?} is one place"
             );
         }
     }
