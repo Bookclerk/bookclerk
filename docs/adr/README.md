@@ -176,6 +176,9 @@ a later change supersedes one, its **Status** says so.
   lists as feeds, a catalog-only storefront has no sign-in, and each feed
   with audiobook entries is a Discover shelf in list order (print and
   ebook lists make no shelf until cross-format matching lands).
+- [Store prices](store-prices.md): every price a store quotes is kept in
+  its own currency with its sale and credit terms, answers before the
+  store is asked again, and becomes a price history.
 - [Global catalog](global-catalog.md): a shared catalog of book facts,
   Open Library's dumps as Parquet files in a private R2 bucket plus D1
   for ratings, reviews and pending contributions, read in batches through

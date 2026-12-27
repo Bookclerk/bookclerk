@@ -424,6 +424,7 @@ export type {
   Abridgement,
   CreditLevel,
   CreditRole,
+  CreditSale,
   ExpressionKind,
   FeedKind,
   IdentifierScheme,

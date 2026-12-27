@@ -1128,6 +1128,13 @@ input_from = "third-party service"
 side = "guest"
 artifacts = ["bookclerk"]
 
+[targets.audible_price]
+crate = "bookclerk-plugin-source-audible"
+boundary = "The price object of an Audible catalog product: list, sale and member prices, currencies and the credit price"
+input_from = "store"
+side = "guest"
+artifacts = ["bookclerk"]
+
 [targets.audible_catalog]
 crate = "bookclerk-audible-catalog"
 boundary = "Audible public catalog answers: search results and a title's similar titles"

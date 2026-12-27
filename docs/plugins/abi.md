@@ -1737,6 +1737,22 @@ carry the hint and records found so far. The page shows those, and the host
 asks this store about the title again a few seconds later, without asking
 the stores that did answer.
 
+A `CatalogHit` and a `PurchaseHint` state what a listing costs:
+
+| Field | Meaning |
+| --- | --- |
+| `priceCents`, `priceLabel`, `currency` | What the store asks, in the currency's own minor units: 499 is $4.99 in USD, and 600 is ¥600 in JPY, which has no smaller unit. A free listing has the label `FREE` |
+| `listPriceCents`, `memberPriceCents` (hint only) | What someone without a membership pays and what a member pays, when the store tells them apart |
+| `regularPriceCents`, `regularPriceLabel` | The usual price while a sale open to everyone lowers it. Leave it out for a member discount |
+| `saleEndsAt` | When that sale ends, as an RFC 3339 time, when the store says |
+| `creditPrice` | Whole credits the store takes for it instead of money |
+| `creditSale` | `accepted` or `refused` when the store says whether it takes credits for it |
+
+Every field may be left out. The host drops a regular price that is not
+above the price, a sale's end without a sale, and a credit price outside 1
+to 1,000. It keeps what remains, with the
+[price history](../adr/store-prices.md).
+
 In Rust, a storefront returns records by overriding `purchase_hint_result`.
 The default `purchase_hint_result` wraps `purchase_hint` and returns no
 records. The default `purchase_hints_results` asks `purchase_hint_result`

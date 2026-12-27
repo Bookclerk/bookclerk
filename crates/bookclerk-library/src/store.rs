@@ -8335,6 +8335,7 @@ pub mod keyset;
 pub mod library_index;
 #[doc(hidden)]
 pub mod library_model;
+pub mod price_history;
 #[doc(hidden)]
 pub mod taste_inputs;
 pub(crate) mod usage;

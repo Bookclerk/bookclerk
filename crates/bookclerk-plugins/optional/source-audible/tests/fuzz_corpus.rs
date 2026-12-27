@@ -1,5 +1,5 @@
-//! Replays the checked-in `audible_decrypt` and `widevine_device` fuzz
-//! corpora in PR CI (no libFuzzer required), through the same oracles as the
+//! Replays the checked-in `audible_decrypt`, `audible_price` and
+//! `widevine_device` fuzz corpora in PR CI (no libFuzzer required), through the same oracles as the
 //! fuzz targets.
 
 // Test code: a broken invariant panics.
@@ -10,8 +10,31 @@ use bookclerk_plugin_source_audible::{check_wvd, OwnDevice, OWN_DEVICE_SETTING};
 #[path = "../../../../../fuzz/oracles/audible_decrypt.rs"]
 mod oracle;
 
+#[path = "../../../../../fuzz/oracles/audible_price.rs"]
+mod audible_price;
+
 #[path = "../../../../../fuzz/oracles/widevine_device.rs"]
 mod widevine_device;
+
+#[test]
+fn fuzz_corpus_audible_price_holds_its_invariants() {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../fuzz/corpus/audible_price")
+        .canonicalize()
+        .expect("canonicalize fuzz corpus");
+    let mut priced = Vec::new();
+    for entry in std::fs::read_dir(&dir).expect("fuzz corpus") {
+        let path = entry.expect("entry").path();
+        let bytes = std::fs::read(&path).expect("read");
+        if audible_price::check(&bytes) {
+            priced.push(path.file_name().unwrap().to_str().unwrap().to_string());
+        }
+    }
+    // The checks on accepted prices ran, on each shape a price has.
+    for name in ["list_yen", "member_and_credit", "public_sale"] {
+        assert!(priced.iter().any(|seed| seed == name), "no price in {name}");
+    }
+}
 
 #[test]
 fn fuzz_corpus_widevine_device_holds_its_invariants() {

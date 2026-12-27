@@ -38,6 +38,7 @@ mod passages;
 mod people;
 mod pool;
 mod precompute;
+mod price_history;
 mod purchase;
 mod recommend;
 mod request_queue;
@@ -45,6 +46,7 @@ mod scope_filter;
 mod shelf_request;
 mod shelves;
 mod stored_feed;
+mod stored_prices;
 mod stored_taste;
 mod taste_alike;
 mod taste_axes;
@@ -117,6 +119,7 @@ pub use precompute::{
     OWN_TASTE_THRESHOLD, RANKING_POLICY_VERSION, STARTER_GENRES, STARTER_GENRE_MIN_SEEDS,
     STORE_CALL_MAX_AGE, STORE_CALL_TIMEOUT, STORE_FETCH_DEADLINE,
 };
+pub use price_history::{price_history, PriceHistory, PricePeriod, StorePriceHistory};
 pub use purchase::{
     best_purchase_hint, best_purchase_hint_preferring, format_money_label,
     parse_money_label_to_cents, purchase_hints_for, resolve_purchase_hints,

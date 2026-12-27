@@ -1046,6 +1046,16 @@ export const ABRIDGEMENTS = ["unknown", "unabridged", "abridged"] as const;
 export type Abridgement = (typeof ABRIDGEMENTS)[number];
 
 /**
+ * Whether a store sells an edition for its membership credits.
+ *
+ * Ordinal-ordered `CreditSale` wire names (index = Cap'n Proto ordinal).
+ */
+export const CREDIT_SALES = ["unknown", "accepted", "refused"] as const;
+
+/** Union of `CREDIT_SALES` wire names. */
+export type CreditSale = (typeof CREDIT_SALES)[number];
+
+/**
  * Whether an edition is marked as explicit (adult) content. A patron scope
  * can hide explicit editions; `unknown` and `clean` editions stay visible.
  *

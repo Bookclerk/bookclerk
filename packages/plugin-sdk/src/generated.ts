@@ -39,6 +39,7 @@ import type {
   CatalogField,
   PriceLookup,
   Abridgement,
+  CreditSale,
   Explicitness,
   FeedKind,
   OfferedCodec,
@@ -99,6 +100,7 @@ export type {
   CatalogField,
   PriceLookup,
   Abridgement,
+  CreditSale,
   Explicitness,
   FeedKind,
   OfferedCodec,
@@ -4015,7 +4017,8 @@ export interface CatalogHit {
    */
   language?: string;
   /**
-   * Current price in minor units (cents).
+   * Current price in minor units of `currency`: cents for most, whole yen
+   * for `JPY`, which has none.
    * Omitted when absent (wire zero value).
    */
   priceCents?: bigint;
@@ -4080,6 +4083,35 @@ export interface CatalogHit {
    * Omitted when absent (wire zero value).
    */
   sampleUrl?: string;
+  /**
+   * What `priceCents` is reduced from while a sale open to everyone runs, in
+   * minor units. Absent when the price is the store's usual one. A member
+   * price is not a sale.
+   * Omitted when absent (wire zero value).
+   */
+  regularPriceCents?: bigint;
+  /**
+   * Pre-formatted regular price.
+   * Omitted when absent (wire zero value).
+   */
+  regularPriceLabel?: string;
+  /**
+   * When the sale ends, as an RFC 3339 time, when the store says.
+   * Omitted when absent (wire zero value).
+   */
+  saleEndsAt?: string;
+  /**
+   * Whole credits the store takes for the edition. Set it only from what
+   * the store reports, never as an assumed 1.
+   * Omitted when absent (wire zero value).
+   */
+  creditPrice?: bigint;
+  /**
+   * Whether the store sells the edition for credits. A `creditPrice` counts
+   * as `accepted`.
+   * Omitted when absent (wire zero value).
+   */
+  creditSale?: CreditSale;
 }
 
 /** Success payload of the catalog list methods. */
@@ -4356,7 +4388,8 @@ export interface PurchaseHint {
    */
   url?: string;
   /**
-   * Current price in minor units.
+   * Current price in minor units of `currency`: cents for most, whole yen
+   * for `JPY`, which has none.
    * Omitted when absent (wire zero value).
    */
   priceCents?: bigint;
@@ -4371,7 +4404,8 @@ export interface PurchaseHint {
    */
   priceLabel?: string;
   /**
-   * List / MSRP price in minor units.
+   * What someone without an account at the store pays, in minor units: the
+   * sale price while a sale open to everyone runs.
    * Omitted when absent (wire zero value).
    */
   listPriceCents?: bigint;
@@ -4390,6 +4424,35 @@ export interface PurchaseHint {
    * Omitted when absent (wire zero value).
    */
   memberPriceLabel?: string;
+  /**
+   * What `listPriceCents` is reduced from while a sale open to everyone runs, in
+   * minor units. Absent when the price is the store's usual one. A member
+   * price is not a sale.
+   * Omitted when absent (wire zero value).
+   */
+  regularPriceCents?: bigint;
+  /**
+   * Pre-formatted regular price.
+   * Omitted when absent (wire zero value).
+   */
+  regularPriceLabel?: string;
+  /**
+   * When the sale ends, as an RFC 3339 time, when the store says.
+   * Omitted when absent (wire zero value).
+   */
+  saleEndsAt?: string;
+  /**
+   * Whole credits the store takes for the edition. Set it only from what
+   * the store reports, never as an assumed 1.
+   * Omitted when absent (wire zero value).
+   */
+  creditPrice?: bigint;
+  /**
+   * Whether the store sells the edition for credits. A `creditPrice` counts
+   * as `accepted`.
+   * Omitted when absent (wire zero value).
+   */
+  creditSale?: CreditSale;
 }
 
 /** Success payload of `ContentSource.purchaseHint`. */

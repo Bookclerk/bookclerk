@@ -1,0 +1,371 @@
+//! Prices kept in the library, in front of the stores
+//! (`docs/adr/store-prices.md`).
+//!
+//! Every price a store quotes is written to the shared listing pool, so a
+//! card is priced from there while the stored price is recent, and the
+//! store is asked only when it is not.
+
+use std::collections::{BTreeSet, HashMap};
+
+use chrono::{DateTime, Duration, Utc};
+
+use bookclerk_library::{
+    LibraryStore, ListedProduct, ListingOffer, OfferAudience, PricedListingRow,
+};
+use bookclerk_source::{CreditSale, OfferTerms, SourcePurchaseHint};
+
+use crate::error::Result;
+use crate::purchase::{seed_purchase_hint, PurchaseHint};
+
+/// How long a stored price counts as current. An older one is not shown, and
+/// the store is asked first.
+pub(crate) const OFFER_MAX_AGE: Duration = Duration::hours(24);
+
+/// How long a stored price answers for a store when a page of cards is
+/// priced. One older than this is still shown while the store is asked.
+const FRESH_ON_A_PAGE: Duration = Duration::hours(6);
+
+/// [`FRESH_ON_A_PAGE`] when one title is looked at by itself.
+const FRESH_ALONE: Duration = Duration::hours(1);
+
+/// How much older than the listing's own price a member price may be. A
+/// store states both at once, so an older one is a price it stopped giving.
+const MEMBER_PRICE_LAG: Duration = Duration::hours(1);
+
+/// How long a stored price answers for a store in a lookup of `cards` cards.
+pub(crate) fn fresh_for(cards: usize) -> Duration {
+    if cards == 1 {
+        FRESH_ALONE
+    } else {
+        FRESH_ON_A_PAGE
+    }
+}
+
+/// Whether `offer` was quoted less than `max_age` before `now` and its sale,
+/// if it is one, has not ended since.
+pub(crate) fn is_current(offer: &ListingOffer, max_age: Duration, now: DateTime<Utc>) -> bool {
+    offer.observed_at + max_age > now && offer.terms.sale_ends_at.is_none_or(|end| end > now)
+}
+
+/// The offers a store's answer about one listing makes, quoted `now`: what
+/// someone without an account pays, with the listing's sale and credit
+/// terms, and what a member pays when the store says that apart.
+pub(crate) fn offers_of_hint(hint: &SourcePurchaseHint, now: DateTime<Utc>) -> Vec<ListingOffer> {
+    let non_member = ListingOffer {
+        audience: OfferAudience::NonMember,
+        price_cents: hint.list_price_cents.or(hint.price_cents),
+        price_label: hint
+            .list_price_label
+            .clone()
+            .or_else(|| hint.price_label.clone()),
+        currency: hint.currency.clone(),
+        terms: hint.terms.clone(),
+        observed_at: now,
+    };
+    let member = ListingOffer {
+        audience: OfferAudience::Member,
+        price_cents: hint.member_price_cents,
+        price_label: hint.member_price_label.clone(),
+        currency: hint.currency.clone(),
+        terms: OfferTerms::default(),
+        observed_at: now,
+    };
+    [non_member, member]
+        .into_iter()
+        .filter(|offer| !offer.is_empty())
+        .collect()
+}
+
+/// The hint a stored listing reads as under the store id `source`, or `None`
+/// when none of its prices is current.
+fn hint_of_listing(
+    source: &str,
+    listing: &PricedListingRow,
+    now: DateTime<Utc>,
+) -> Option<PurchaseHint> {
+    let offer = listing
+        .offer(OfferAudience::NonMember)
+        .filter(|offer| is_current(offer, OFFER_MAX_AGE, now))?;
+    let member = listing
+        .offer(OfferAudience::Member)
+        .filter(|member| member.observed_at + MEMBER_PRICE_LAG >= offer.observed_at);
+    let url = listing.url.clone().or_else(|| {
+        seed_purchase_hint(source, &listing.product_id, None, &listing.marketplace)
+            .and_then(|seed| seed.url)
+    });
+    let mut hint = PurchaseHint::link(
+        source,
+        listing.product_id.clone(),
+        Some(listing.title.clone()),
+        url,
+    );
+    hint.currency.clone_from(&offer.currency);
+    hint.list_price_cents = offer.price_cents;
+    hint.list_price_label.clone_from(&offer.price_label);
+    hint.member_price_cents = member.and_then(|m| m.price_cents);
+    hint.member_price_label = member.and_then(|m| m.price_label.clone());
+    hint.price_cents = hint.member_price_cents.or(hint.list_price_cents);
+    hint.price_label = hint
+        .member_price_label
+        .clone()
+        .or_else(|| hint.list_price_label.clone());
+    hint.set_terms(&offer.terms);
+    hint.priced_at = Some(offer.observed_at);
+    Some(hint)
+}
+
+/// A card as its stored prices are looked up.
+pub(crate) struct StoredCard {
+    /// The card's own store products, in its marketplace.
+    pub products: Vec<ListedProduct>,
+    /// The marketplace it is priced in.
+    pub marketplace: String,
+}
+
+/// What the pool knows about the prices of a batch's cards.
+#[derive(Default)]
+pub(crate) struct StoredPrices {
+    /// The listings of each card's recordings, by the card's index.
+    listings: HashMap<usize, Vec<PricedListingRow>>,
+    /// Each card's own products, by the card's index.
+    own: HashMap<usize, Vec<ListedProduct>>,
+}
+
+/// A store's stored price for one card.
+pub(crate) struct StoredPrice {
+    /// The hint to show.
+    pub hint: PurchaseHint,
+    /// Whether it is recent enough that the store need not be asked.
+    pub fresh: bool,
+}
+
+impl StoredPrices {
+    /// Reads what the pool knows about `cards`, given with their index in
+    /// the batch. A card whose products the pool doesn't list has nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns the library read error.
+    pub(crate) async fn read(
+        library: &LibraryStore,
+        cards: Vec<(usize, StoredCard)>,
+    ) -> Result<Self> {
+        let products: Vec<ListedProduct> = cards
+            .iter()
+            .flat_map(|(_, card)| card.products.iter().cloned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if products.is_empty() {
+            return Ok(Self::default());
+        }
+        let expressions = library.listing_expressions(&products).await?;
+        let wanted: Vec<String> = expressions.values().flatten().cloned().collect();
+        let listings = library.priced_listings_of_expressions(&wanted).await?;
+        let mut out = Self::default();
+        for (index, card) in cards {
+            let recordings: BTreeSet<&String> = card
+                .products
+                .iter()
+                .filter_map(|product| expressions.get(product))
+                .flatten()
+                .collect();
+            let rows: Vec<PricedListingRow> = recordings
+                .into_iter()
+                .filter_map(|expression| listings.get(expression))
+                .flatten()
+                .filter(|row| row.marketplace.eq_ignore_ascii_case(&card.marketplace))
+                .cloned()
+                .collect();
+            if !rows.is_empty() {
+                out.listings.insert(index, rows);
+                out.own.insert(index, card.products);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The listings that count for card `index` at the store with PluginKey
+    /// `plugin_key`: the products the card itself names there, else every
+    /// listing of its recording.
+    pub(crate) fn listings_at<'a>(
+        &'a self,
+        index: usize,
+        plugin_key: &'a str,
+    ) -> impl Iterator<Item = &'a PricedListingRow> {
+        let own: Vec<&str> = self
+            .own
+            .get(&index)
+            .into_iter()
+            .flatten()
+            .filter(|product| product.plugin_key == plugin_key)
+            .map(|product| product.product_id.trim())
+            .collect();
+        self.listings
+            .get(&index)
+            .into_iter()
+            .flatten()
+            .filter(move |row| {
+                row.plugin_key == plugin_key
+                    && (own.is_empty()
+                        || own
+                            .iter()
+                            .any(|product| product.eq_ignore_ascii_case(&row.product_id)))
+            })
+    }
+
+    /// What the store `source` (with PluginKey `plugin_key`) charges for card
+    /// `index`, or `None` when no current price is stored.
+    ///
+    /// The product the card itself names at that store is the only one that
+    /// counts, as it is the one the store would be asked about. For a card
+    /// that names none there, it is the store's cheapest listing of the same
+    /// recording.
+    pub(crate) fn price_of(
+        &self,
+        index: usize,
+        source: &str,
+        plugin_key: &str,
+        fresh_for: Duration,
+        now: DateTime<Utc>,
+    ) -> Option<StoredPrice> {
+        let hint = self
+            .listings_at(index, plugin_key)
+            .filter_map(|row| hint_of_listing(source, row, now))
+            .min_by_key(|hint| (hint.price_cents.is_none(), hint.price_cents))?;
+        let fresh = hint.priced_at.is_some_and(|at| at + fresh_for > now);
+        Some(StoredPrice { hint, fresh })
+    }
+}
+
+impl PurchaseHint {
+    /// Sets what the hint says about a sale and about credits.
+    pub(crate) fn set_terms(&mut self, terms: &OfferTerms) {
+        self.regular_price_cents = terms.regular_price_cents;
+        self.regular_price_label
+            .clone_from(&terms.regular_price_label);
+        self.sale_ends_at = terms.sale_ends_at;
+        self.credit_price = terms.credit_price;
+        self.credits_accepted = match terms.credit_sale {
+            CreditSale::Unknown => None,
+            CreditSale::Accepted => Some(true),
+            CreditSale::Refused => Some(false),
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Libro.fm listing priced `hours` ago at $5, usually $20.
+    fn listing(product: &str, hours: i64, now: DateTime<Utc>) -> PricedListingRow {
+        PricedListingRow {
+            listing_id: format!("l-{product}"),
+            plugin_key: "libro-key".into(),
+            marketplace: "us".into(),
+            product_id: product.into(),
+            title: "Dune".into(),
+            url: None,
+            offers: offers_of_hint(
+                &SourcePurchaseHint {
+                    price_cents: Some(400),
+                    currency: Some("USD".into()),
+                    list_price_cents: Some(500),
+                    member_price_cents: Some(400),
+                    terms: OfferTerms {
+                        regular_price_cents: Some(2_000),
+                        credit_price: Some(1),
+                        credit_sale: CreditSale::Accepted,
+                        ..OfferTerms::default()
+                    },
+                    ..SourcePurchaseHint::default()
+                },
+                now - Duration::hours(hours),
+            ),
+        }
+    }
+
+    /// Stored prices of one card that names `own` at Libro.fm.
+    fn stored(rows: Vec<PricedListingRow>, own: &[&str]) -> StoredPrices {
+        let own = own
+            .iter()
+            .map(|product| ListedProduct::new("libro-key", "us", *product));
+        StoredPrices {
+            listings: HashMap::from([(0, rows)]),
+            own: HashMap::from([(0, own.collect())]),
+        }
+    }
+
+    #[test]
+    fn a_recent_price_answers_and_an_older_one_only_shows() {
+        let now = Utc::now();
+        let at = |hours: i64, fresh_for: Duration| {
+            stored(vec![listing("1", hours, now)], &["1"])
+                .price_of(0, "libro", "libro-key", fresh_for, now)
+                .map(|price| price.fresh)
+        };
+        assert_eq!(at(0, fresh_for(1)), Some(true));
+        assert_eq!(at(2, fresh_for(1)), Some(false));
+        assert_eq!(at(2, fresh_for(40)), Some(true));
+        assert_eq!(at(7, fresh_for(40)), Some(false));
+        assert_eq!(at(25, fresh_for(40)), None);
+    }
+
+    #[test]
+    fn a_stored_hint_carries_both_prices_and_the_terms() {
+        let now = Utc::now();
+        let price = stored(vec![listing("9780441172719", 0, now)], &[])
+            .price_of(0, "libro", "libro-key", fresh_for(1), now)
+            .unwrap();
+        let hint = price.hint;
+        assert_eq!(hint.list_price_cents, Some(500));
+        assert_eq!(hint.member_price_cents, Some(400));
+        assert_eq!(hint.price_cents, Some(400));
+        assert_eq!(hint.regular_price_cents, Some(2_000));
+        assert_eq!(hint.credit_price, Some(1));
+        assert_eq!(hint.credits_accepted, Some(true));
+        assert_eq!(
+            hint.url.as_deref(),
+            Some("https://libro.fm/audiobooks/9780441172719")
+        );
+    }
+
+    #[test]
+    fn a_sale_that_ended_and_a_member_price_that_went_are_not_shown() {
+        let now = Utc::now();
+        let mut ended = listing("1", 1, now);
+        ended.offers[0].terms.sale_ends_at = Some(now - Duration::minutes(1));
+        assert!(stored(vec![ended], &[])
+            .price_of(0, "libro", "libro-key", fresh_for(1), now)
+            .is_none());
+        let mut left = listing("1", 0, now);
+        left.offers[1].observed_at = now - Duration::hours(3);
+        let hint = stored(vec![left], &[])
+            .price_of(0, "libro", "libro-key", fresh_for(1), now)
+            .unwrap()
+            .hint;
+        assert_eq!(hint.member_price_cents, None);
+        assert_eq!(hint.price_cents, Some(500));
+    }
+
+    #[test]
+    fn the_product_a_card_names_is_the_one_priced() {
+        let now = Utc::now();
+        let mut cheap = listing("2", 0, now);
+        cheap.offers[0].price_cents = Some(100);
+        cheap.offers.truncate(1);
+        let rows = vec![listing("1", 0, now), cheap];
+        let product = |own: &[&str]| {
+            stored(rows.clone(), own)
+                .price_of(0, "libro", "libro-key", fresh_for(1), now)
+                .map(|price| price.hint.product_id)
+        };
+        assert_eq!(product(&["1"]).as_deref(), Some("1"));
+        assert_eq!(product(&[]).as_deref(), Some("2"), "the cheapest");
+        assert_eq!(product(&["3"]), None);
+        assert!(stored(rows.clone(), &[])
+            .price_of(0, "chirp", "chirp-key", fresh_for(1), now)
+            .is_none());
+    }
+}

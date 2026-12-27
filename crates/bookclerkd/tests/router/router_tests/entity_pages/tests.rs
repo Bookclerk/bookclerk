@@ -67,6 +67,7 @@ async fn pool_book(library: &LibraryStore) {
                 price_cents: Some(1499),
                 price_label: Some("$14.99".into()),
                 currency: Some("USD".into()),
+                terms: bookclerk_library::OfferTerms::default(),
                 observed_at: chrono::Utc::now(),
             }],
         }])

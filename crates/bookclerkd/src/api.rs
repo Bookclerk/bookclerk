@@ -1731,6 +1731,7 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(discover_shelf))
         .routes(routes!(discover_purchase_hints))
         .routes(routes!(discover_purchase_hints_batch))
+        .routes(routes!(discover_price_history))
         .routes(routes!(discover_catalog_search))
         .routes(routes!(discover_title_meta))
         .routes(routes!(discover_title_meta_batch))
@@ -7948,6 +7949,39 @@ async fn discover_purchase_hints_batch(
         }
     }
     Ok(Json(PurchaseHintsBatchResponse { results }))
+}
+
+/// Returns what one title cost at each store since the library first saw a
+/// price for it.
+///
+/// Reads only prices the library kept, so no store is asked. Prices are the
+/// ones the caller pays: a member's where they have an account at the store.
+#[utoipa::path(
+    post,
+    path = "/api/discover/price-history",
+    request_body = bookclerk_discover::PurchaseHintsQuery,
+    responses(
+        (status = 200, description = "One history per store; none when the caller may not see prices.", body = bookclerk_discover::PriceHistory),
+        (status = 400, description = "The query is malformed or too large.", body = String, content_type = "text/plain", example = json!("title, asin, isbn, or candidate_product_id is required")),
+    ),
+)]
+async fn discover_price_history(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(mut body): Json<bookclerk_discover::PurchaseHintsQuery>,
+) -> Result<Json<bookclerk_discover::PriceHistory>, auth::TextRefusal> {
+    validate_purchase_hints_query(&body)?;
+    if !caller_sees_prices(&state, &headers).await {
+        return Ok(Json(bookclerk_discover::PriceHistory::default()));
+    }
+    // Always derive linked stores server-side (ignore client-supplied overrides).
+    body.preferred_sources = preferred_sources_for_caller(&state, &headers).await?;
+    let library = state.library_snapshot().await;
+    let sources = state.sources.read().await;
+    let history = bookclerk_discover::price_history(&sources, &library, &body)
+        .await
+        .map_err(internal_err)?;
+    Ok(Json(history))
 }
 
 /// Rejects a purchase-hint query that has no title, ASIN, ISBN, or product id.

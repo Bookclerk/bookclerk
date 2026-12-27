@@ -548,12 +548,14 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-plugin-source-audible"
-# The audible_decrypt and widevine_device oracles are shared with the replay
-# tests through `#[path]`.
+# The audible_decrypt, audible_price and widevine_device oracles are shared
+# with the replay tests through `#[path]`.
 paths = [
     "fuzz/corpus/audible_decrypt/**",
+    "fuzz/corpus/audible_price/**",
     "fuzz/corpus/widevine_device/**",
     "fuzz/oracles/audible_decrypt.rs",
+    "fuzz/oracles/audible_price.rs",
     "fuzz/oracles/widevine_device.rs",
 ]
 

@@ -14,10 +14,7 @@ use bookclerk_source::CatalogHit;
 use chrono::{DateTime, Utc};
 
 use crate::candidates::StorefrontCandidate;
-
-/// How long a stored price counts as current. An older one is left off the
-/// candidate, so the fetch asks the store again (the daily refresh).
-pub(crate) const OFFER_MAX_AGE: chrono::Duration = chrono::Duration::hours(24);
+use crate::stored_prices::{is_current, OFFER_MAX_AGE};
 
 /// A candidate together with the pool listing it was read from.
 #[derive(Debug, Clone)]
@@ -55,6 +52,7 @@ pub fn catalog_listing(
         price_cents: hit.price_cents,
         price_label: hit.price_label.clone(),
         currency: hit.currency.clone(),
+        terms: hit.terms.clone(),
         observed_at: now,
     };
     CatalogListing {
@@ -73,7 +71,8 @@ pub fn catalog_listing(
 ///
 /// The price is the listing's current `non_member` offer (Discover shows
 /// what someone without an account pays); an offer older than
-/// [`OFFER_MAX_AGE`] is left off so the store is asked again.
+/// [`OFFER_MAX_AGE`], or of a sale that ended, is left off so the store is
+/// asked again.
 ///
 /// # Arguments
 ///
@@ -88,7 +87,7 @@ pub(crate) fn candidate_from_listing(
     let detail = &listing.detail;
     let price = listing
         .offer(OfferAudience::NonMember)
-        .filter(|o| o.observed_at + OFFER_MAX_AGE > now);
+        .filter(|offer| is_current(offer, OFFER_MAX_AGE, now));
     StorefrontCandidate {
         source: source.to_string(),
         product_id: listing.product_id.clone(),
@@ -156,6 +155,7 @@ pub(crate) fn candidate_from_stored(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bookclerk_library::OfferTerms;
 
     fn record(offer_age: chrono::Duration) -> CatalogListingRecord {
         let now = Utc::now();
@@ -183,6 +183,7 @@ mod tests {
                     price_cents: Some(999),
                     price_label: None,
                     currency: Some("USD".into()),
+                    terms: OfferTerms::default(),
                     observed_at: now,
                 },
                 ListingOffer {
@@ -190,6 +191,7 @@ mod tests {
                     price_cents: Some(2499),
                     price_label: Some("$24.99".into()),
                     currency: Some("USD".into()),
+                    terms: OfferTerms::default(),
                     observed_at: now - offer_age,
                 },
             ],

@@ -221,6 +221,7 @@ fn member_offer(hints: &[PurchaseHint], source: &str, product_id: &str) -> Optio
         price_cents: hint.member_price_cents,
         price_label: hint.member_price_label.clone(),
         currency: hint.currency.clone(),
+        terms: bookclerk_library::OfferTerms::default(),
         observed_at: Utc::now(),
     };
     (!offer.is_empty()).then_some(offer)

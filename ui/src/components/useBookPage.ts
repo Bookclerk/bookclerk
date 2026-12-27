@@ -17,6 +17,7 @@ import {
   type GlobalQueueEntry,
   type PortalSource,
   type PurchaseHint,
+  type PurchaseHintsQuery,
   type StoreEdition,
   type TitleMeta,
   type TitleRequest,
@@ -77,6 +78,11 @@ export interface BookPageData {
   hints: PurchaseHint[];
   /** Whether the stores are still being asked. */
   hintsBusy: boolean;
+  /**
+   * The book as the stores were asked about it, once they answered; `null`
+   * until then, and for one whose prices are not shown.
+   */
+  pricedQuery: PurchaseHintsQuery | null;
   /** Whether a wish or an acquire is being saved. */
   busy: boolean;
   /** What went wrong with the patron's last action. */
@@ -241,6 +247,29 @@ async function heldCopy(title: CatalogTitle): Promise<WorkDetail | null> {
     // An extra: also before the works search is built.
     return null;
   }
+}
+
+/**
+ * The price lookup a price key stands for: the edition of a store the book
+ * comes from first, else the first one named.
+ *
+ * @param key - The key {@link useBookPage} builds.
+ * @returns The lookup.
+ */
+function priceQueryOf(key: string): PurchaseHintsQuery {
+  const { sources, ...query } = JSON.parse(key) as PurchaseHintsQuery & {
+    store_editions: StoreEdition[];
+    sources: string[];
+  };
+  const primary =
+    query.store_editions.find((e) =>
+      sources.some((s) => s.toLowerCase() === e.source.toLowerCase()),
+    ) ?? query.store_editions[0];
+  return {
+    ...query,
+    candidate_source: primary?.source,
+    candidate_product_id: primary?.product_id,
+  };
 }
 
 /**
@@ -427,26 +456,11 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
     let cancelled = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let known: PriceAnswer = { hints: [...shownHints.current], best: null };
-    const { sources, ...query } = JSON.parse(priceKey) as {
-      title: string;
-      authors?: string | null;
-      asin?: string;
-      isbn?: string;
-      store_editions: StoreEdition[];
-      sources: string[];
-    };
-    const primary =
-      query.store_editions.find((e) =>
-        sources.some((s) => s.toLowerCase() === e.source.toLowerCase()),
-      ) ?? query.store_editions[0];
+    const query = priceQueryOf(priceKey);
     /** Asks the stores, and again later for the ones that were late. */
     const ask = async (attempt: number) => {
       try {
-        const answer = await fetchPurchaseHints({
-          ...query,
-          candidate_source: primary?.source,
-          candidate_product_id: primary?.product_id,
-        });
+        const answer = await fetchPurchaseHints(query);
         if (cancelled) return;
         known = mergePrices(known, answer);
         setHints(known.hints);
@@ -529,6 +543,7 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
     namesBusy,
     hints: hints ?? detail?.purchase_hints ?? [],
     hintsBusy: priceKey !== "" && pricedKey !== priceKey,
+    pricedQuery: priceKey !== "" && pricedKey === priceKey ? priceQueryOf(priceKey) : null,
     busy,
     problem,
     setProblem,

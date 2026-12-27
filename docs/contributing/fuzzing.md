@@ -138,6 +138,7 @@ boundary extends it.
 | `diagnostics_submit_reply`   | The diagnostics collector's reply to an uploaded report, whose `report_id` and `access_code` join the install's report history                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `bookclerk-config::parse_submit_reply`                                                                                                                                                                                                                                                                                                                                                                      |
 | `diagnostics_lookup_reply`   | The diagnostics collector's answers to a report lookup and deletion, which the daemon and CLI show the operator with issue and pull request links                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-config::parse_lookup_reply`, `parse_delete_reply`                                                                                                                                                                                                                                                                                                                                                |
 | `accept_language`            | A browser's `Accept-Language`, which preselects the store on the Audible sign-in page the library serves to whoever opens it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `bookclerk-audible-catalog::marketplace_for_languages`                                                                                                                                                                                                                                                                                                                                                      |
+| `audible_price` | The `price` object of an Audible catalog product: list, sale and member prices, their currencies and the credit price | `bookclerk-plugin-source-audible` |
 | `audible_catalog`            | Audible public catalog answers (search results, titles looked up by ASIN and a title's similar titles), which the `audible` guest turns into Discover candidates with their genres and author ASINs, and host enrichment reads for ASINs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | `bookclerk-audible-catalog::parse_catalog_products`                                                                                                                                                                                                                                                                                                                                                         |
 | `audible_contributor` | Audible's catalog reply for an author, whose biography and photo the author's page shows | `bookclerk-audible-catalog::parse_contributor` |
 | `audible_personal`           | Audible's signed replies about the account holder's own state (last positions, finished marks, their own review, the answer to a review save, and the content metadata whose content reference a position write names), which the `audible` guest's `readPersonalState` and `writePersonalState` turn into the patron's position, finished marks, star ratings and review; the oracle also builds reply entries from the parsed answers the way the guest does and runs them through the host's reply check (the guest's own assembly, such as runtime conversion and field selection, is covered by its unit tests)                                                                                                                                                                                                                                                                                               | `bookclerk-audible-catalog::personal` (`parse_last_positions`, `parse_finished_page`, `parse_user_review`, `review_saved`, `parse_content_acr`)                                                                                                                                                                                                                                                             |
@@ -228,6 +229,14 @@ The others check:
   pass over an all-clear file copies the payloads unchanged. A file is
   treated as fragmented, and these progressive checks skipped, only by its
   top-level boxes, never by bytes inside `mdat`.
+- **`audible_price`**: there is a price exactly when the object states a
+  plausible amount. Every price is within half a minor unit of its amount,
+  converted with a second table of currency decimals, and reads `FREE`
+  exactly at zero. A regular price is the list price of a public
+  `lowest_price` below it in the same currency, and a public price is never
+  kept as a member's. Credits are the whole number stated, 1 to 100. The
+  shared oracle is `fuzz/oracles/audible_price.rs`, replayed from
+  `bookclerk-plugin-source-audible`.
 - **`widevine_device`**: an accepted file is within the size cap, has the
   layout of a version 1 or 2 device file, read a second time by plain
   slicing, and holds a key that is one DER sequence filling its field. Cut
@@ -4014,6 +4023,14 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
   link with a host and no white space or control characters, and such a
   string is always kept. Reader `audiobookDetailRecord` in
   `source-chirp/src/catalog.ts`; corpus `fuzz/chirp_catalog_detail/`.
+- **`chirp_pricing`**: one product's current pricing, as JSON text. A
+  refusal is `unavailable`. A price is 0 to 10,000,000 cents in USD, reads
+  `FREE` exactly at 0 and is an amount the answer states. A regular price is
+  `discountedPriceCents`, above the price; a sale end comes only with one,
+  and is the last second of the UTC day `timeLeftInDays` days ahead. Readers
+  `readPricing` in `source-chirp/src/client.ts` and `applyPricing` in
+  `source-chirp/src/records.ts`; corpus `fuzz/chirp_pricing/`, replayed and
+  mutated by `test/fuzz-pricing.test.ts`.
 - **`libro_catalog`**: one Libro.fm catalog answer from the app API. The
   first byte picks the reader: an even byte is an `explore/search` page
   (the second byte is the row limit), an odd byte an
@@ -4029,8 +4046,9 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
   titles and sale flag follow the same rows and `purchase_info.for_sale`
   (missing means for sale); a price appears only when
   `purchase_info.price` does, always in USD and, for the API's
-  `digits.dd` form, exactly that many cents; the sample is
-  `data.sample_url` trimmed when it is a usable `https` link, and nothing
+  `digits.dd` form, exactly that many cents; whether it is sold for credits
+  is `purchase_info.credit_restricted` turned around, and unsaid when that is
+  no boolean; the sample is `data.sample_url` trimmed when it is a usable `https` link, and nothing
   otherwise. Readers `parseSearchPage` and `parseDetails` in
   `source-libro/src/catalog.ts`; corpus `fuzz/libro_catalog/`.
 - **`graphicaudio_catalog`**: one product page as GraphicAudio's public
@@ -4060,7 +4078,8 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
   products twice. A grid with no `data-price-amount` attribute (in any
   case) prices nothing; a price is a whole number of cents from 0 to
   10,000,000 labelled `FREE` at 0 and in dollars otherwise, and the
-  product's catalog hit carries exactly it, in USD. Reader
+  product's catalog hit carries exactly it, in USD. A regular price is the
+  old price shown beside it, and always above it. Reader
   `parseCatalogGrid` in `source-graphicaudio/src/catalog.ts`; corpus
   `fuzz/graphicaudio_grid/`. The same bytes are read for the toolbar's count
   ("Items 1-50 of 120"), by `parseGridSpan`: it gives a page size from

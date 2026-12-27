@@ -534,8 +534,8 @@ fn structured_scan_page() -> bookclerk_plugin_abi::ScanPage {
 /// A catalog hit list with the structured records of a print edition.
 fn structured_catalog_hits() -> bookclerk_plugin_abi::CatalogHits {
     use bookclerk_plugin_abi::{
-        CatalogHit, CatalogHits, Credit, CreditRole, ExpressionKind, Identifier, IdentifierScheme,
-        MediaKind, WorkKind,
+        CatalogHit, CatalogHits, Credit, CreditRole, CreditSale, ExpressionKind, Identifier,
+        IdentifierScheme, MediaKind, WorkKind,
     };
     CatalogHits {
         hits: vec![CatalogHit {
@@ -563,6 +563,13 @@ fn structured_catalog_hits() -> bookclerk_plugin_abi::CatalogHits {
                 ..Credit::default()
             }],
             rank_hint: Some(21),
+            price_cents: Some(499),
+            currency: Some("USD".into()),
+            regular_price_cents: Some(1_999),
+            regular_price_label: Some("$19.99".into()),
+            sale_ends_at: Some("2027-01-03T23:59:59Z".into()),
+            credit_price: Some(1),
+            credit_sale: Some(CreditSale::Accepted),
             ..CatalogHit::default()
         }],
     }

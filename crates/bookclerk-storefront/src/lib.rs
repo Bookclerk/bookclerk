@@ -26,6 +26,7 @@ mod error;
 mod language;
 pub mod listing;
 mod media;
+pub mod money;
 pub mod records;
 pub mod text;
 mod types;
@@ -37,6 +38,7 @@ pub use language::{default_preferred_language, language_rank, normalize_language
 pub use media::{
     audio_extension, extension_from_bytes, extension_from_content_type, extension_from_url,
 };
+pub use money::{CreditSale, OfferTerms};
 pub use text::{
     decode_html_entities, decode_html_entities_cow, decode_html_entities_in_place,
     decode_html_entities_opt, decode_html_entities_opt_in_place, str_maybe_html_entity,

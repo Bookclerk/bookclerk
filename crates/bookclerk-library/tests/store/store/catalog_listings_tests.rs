@@ -52,6 +52,7 @@ fn title(product: &str) -> CatalogListing {
             price_cents: Some(1499),
             price_label: Some(String::from("$14.99")),
             currency: Some(String::from("USD")),
+            terms: bookclerk_library::OfferTerms::default(),
             observed_at: Utc::now(),
         }],
     }
@@ -199,6 +200,7 @@ async fn a_fresh_listing_keeps_its_text_and_takes_new_prices() {
         price_cents: Some(999),
         price_label: None,
         currency: Some(String::from("USD")),
+        terms: bookclerk_library::OfferTerms::default(),
         observed_at: Utc::now(),
     }];
     let again_id = store.record_catalog_listings(&[again]).await.unwrap().ids[0]
@@ -227,6 +229,7 @@ async fn a_fresh_listing_keeps_its_text_and_takes_new_prices() {
                 price_cents: Some(1),
                 price_label: None,
                 currency: None,
+                terms: bookclerk_library::OfferTerms::default(),
                 observed_at: Utc::now() - chrono::Duration::days(3),
             },
         )])
@@ -644,4 +647,161 @@ async fn a_wish_is_for_its_pooled_listing_and_keeps_it() {
             0
         );
     }
+}
+
+/// A Libro.fm quote of `cents` (usually $20 when `sale`), `hours` after the
+/// first one.
+fn quote(
+    start: DateTime<Utc>,
+    hours: i64,
+    cents: i64,
+    sale: bool,
+) -> (ListedProduct, ListingOffer) {
+    let offer = ListingOffer {
+        audience: OfferAudience::NonMember,
+        price_cents: Some(cents),
+        price_label: None,
+        currency: Some(String::from("USD")),
+        terms: bookclerk_library::OfferTerms {
+            regular_price_cents: sale.then_some(2_000),
+            regular_price_label: sale.then(|| String::from("$20.00")),
+            sale_ends_at: sale.then(|| start + chrono::Duration::days(9)),
+            credit_price: Some(1),
+            credit_sale: bookclerk_library::CreditSale::Accepted,
+        },
+        observed_at: start + chrono::Duration::hours(hours),
+    };
+    (ListedProduct::new("libro", "US", " 9780000000001"), offer)
+}
+
+/// An unchanged price is one stretch however often it is quoted; a change
+/// starts another, also back to a price it had before; a late, older quote
+/// changes nothing.
+#[tokio::test]
+async fn price_history_keeps_one_row_per_unchanged_stretch() {
+    for profile in crate::test_support::Profile::ALL {
+        let store = crate::test_support::sqlite::memory(profile)
+            .await
+            .into_store();
+        let mut listing = title("9780000000001");
+        listing.offers.clear();
+        let id = store.record_catalog_listings(&[listing]).await.unwrap().ids[0]
+            .clone()
+            .unwrap();
+        let start = Utc::now() - chrono::Duration::days(30);
+        for (hours, cents, sale) in [
+            (0, 2_000, false),
+            (24, 2_000, false),
+            (48, 499, true),
+            (72, 499, true),
+            // Asked for again within the hour: the last-seen time stays.
+            (72, 499, true),
+            (96, 2_000, false),
+            (30, 1, false),
+        ] {
+            store
+                .record_product_offers(&[quote(start, hours, cents, sale)])
+                .await
+                .unwrap();
+        }
+        let history = store
+            .price_history(std::slice::from_ref(&id))
+            .await
+            .unwrap();
+        let hours = |at: DateTime<Utc>| (at - start).num_hours();
+        let stretches: Vec<_> = history[&id]
+            .iter()
+            .map(|s| {
+                (
+                    hours(s.first_seen_at),
+                    hours(s.last_seen_at),
+                    s.price_cents,
+                    s.regular_price_cents,
+                )
+            })
+            .collect();
+        assert_eq!(
+            stretches,
+            vec![
+                (0, 24, Some(2_000), None),
+                (48, 72, Some(499), Some(2_000)),
+                (96, 96, Some(2_000), None),
+            ],
+            "{profile:?}"
+        );
+        assert!(history[&id].iter().all(|s| s.credit_price == Some(1)));
+        let offer = store
+            .catalog_listings(std::slice::from_ref(&id))
+            .await
+            .unwrap()[0]
+            .offer(OfferAudience::NonMember)
+            .cloned()
+            .unwrap();
+        assert_eq!(offer.price_cents, Some(2_000), "{profile:?}");
+        assert_eq!(offer.terms.sale_ends_at, None, "the sale is over");
+        assert_eq!(offer.terms.credit_price, Some(1));
+
+        // Old prices go, the current ones stay.
+        let later = start + chrono::Duration::days(bookclerk_library::PRICE_HISTORY_DAYS + 3);
+        let pruned = store
+            .prune_record_step(
+                bookclerk_library::store::retention::RecordPruneStep::PriceHistory,
+                later,
+            )
+            .await
+            .unwrap();
+        assert_eq!(pruned, 2, "{profile:?}");
+        let left = store
+            .price_history(std::slice::from_ref(&id))
+            .await
+            .unwrap();
+        assert_eq!(left[&id].len(), 1, "{profile:?}");
+    }
+}
+
+/// The sale and credit terms of a quote read back; a quote for a product the
+/// pool doesn't list, or lists in another marketplace, is left out.
+#[tokio::test]
+async fn offers_are_kept_only_for_listed_products() {
+    let store = store().await;
+    let mut listing = title("9780000000001");
+    listing.offers.clear();
+    let id = store.record_catalog_listings(&[listing]).await.unwrap().ids[0]
+        .clone()
+        .unwrap();
+    let now = Utc::now();
+    let (product, offer) = quote(now, 0, 499, true);
+    let elsewhere = ListedProduct {
+        marketplace: String::from("uk"),
+        ..product.clone()
+    };
+    let unknown = ListedProduct::new("libro", "us", "9999");
+    store
+        .record_product_offers(&[(elsewhere, offer.clone()), (unknown, offer.clone())])
+        .await
+        .unwrap();
+    assert!(store
+        .price_history(std::slice::from_ref(&id))
+        .await
+        .unwrap()
+        .is_empty());
+
+    store
+        .record_product_offers(&[(product, offer.clone())])
+        .await
+        .unwrap();
+    let record = store.catalog_listings(&[id]).await.unwrap().remove(0);
+    let stored = record.offer(OfferAudience::NonMember).unwrap();
+    assert_eq!(stored.terms, offer.terms);
+
+    let expression = record.expression_id.unwrap();
+    let priced = store
+        .priced_listings_of_expressions(&[expression.clone(), String::from("none")])
+        .await
+        .unwrap();
+    assert_eq!(priced.len(), 1);
+    let rows = &priced[&expression];
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].product_id, "9780000000001");
+    assert_eq!(rows[0].offers, record.offers);
 }

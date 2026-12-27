@@ -138,6 +138,7 @@ fn edition_listing(
             price_cents: Some(price.cents),
             price_label: price.label.clone(),
             currency: Some(price.currency.clone()),
+            terms: crate::OfferTerms::default(),
             observed_at: now,
         })
         .into_iter()

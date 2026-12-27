@@ -132,7 +132,8 @@ Below that, the page has:
 - what it is about, its genres and its details; **What the stores say** lists
   each store's own words;
 - a button for each store that sells it, which opens the store in a new tab,
-  and its prices when you came from Discover, the wishlist or **My taste**;
+  and its prices, with their history, when you came from Discover, the
+  wishlist or **My taste**;
 - **Included in series**, with how many of the series you have;
 - [how it fits your taste](discover.md#how-a-book-fits-your-taste);
 - **Your tags**, which only you see;

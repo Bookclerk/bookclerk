@@ -1035,6 +1035,7 @@ pub(crate) async fn rank_candidates(
                 list_price_label: h.list_price_label,
                 member_price_cents: h.member_price_cents,
                 member_price_label: h.member_price_label,
+                ..PurchaseHint::default()
             })
             .collect();
         let mut rec = Recommendation {

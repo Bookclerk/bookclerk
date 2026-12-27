@@ -12,6 +12,7 @@ use bookclerk_source::{
 
 use crate::error::Result;
 use crate::identity::works_match;
+use crate::stored_prices::{offers_of_hint, StoredCard, StoredPrices};
 
 /// A purchase / catalog availability hint (optionally priced at view time).
 #[derive(
@@ -59,6 +60,32 @@ pub struct PurchaseHint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "$14.99")]
     pub member_price_label: Option<String>,
+    /// While a sale open to everyone runs, the usual price it lowers, in
+    /// minor units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = 2999)]
+    pub regular_price_cents: Option<i64>,
+    /// The store's text for the usual price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "$29.99")]
+    pub regular_price_label: Option<String>,
+    /// When the sale ends, when the store says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "2027-01-02T23:59:59Z")]
+    pub sale_ends_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// What the title costs in the store's credits, when it states that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = 1)]
+    pub credit_price: Option<i64>,
+    /// Whether the store sells the title for credits. Omitted when it does
+    /// not say, or has no credits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = true)]
+    pub credits_accepted: Option<bool>,
+    /// When the store quoted these prices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "2026-12-27T17:30:00Z")]
+    pub priced_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl PurchaseHint {
@@ -86,13 +113,7 @@ impl PurchaseHint {
             product_id: product_id.into(),
             title,
             url,
-            price_cents: None,
-            currency: None,
-            price_label: None,
-            list_price_cents: None,
-            list_price_label: None,
-            member_price_cents: None,
-            member_price_label: None,
+            ..Self::default()
         }
     }
 
@@ -129,7 +150,8 @@ impl PurchaseHint {
     /// Maps a storefront [`SourcePurchaseHint`] onto a discover [`PurchaseHint`], decoding HTML entities.
     fn from_source_hint(source: &str, hint: SourcePurchaseHint) -> Self {
         let hint = hint.decode_html_entities();
-        Self {
+        let priced = hint.price_cents.is_some() || hint.price_label.is_some();
+        let mut out = Self {
             source: source.to_string(),
             product_id: hint.product_id,
             title: hint.title,
@@ -141,7 +163,11 @@ impl PurchaseHint {
             list_price_label: hint.list_price_label,
             member_price_cents: hint.member_price_cents,
             member_price_label: hint.member_price_label,
-        }
+            priced_at: priced.then(chrono::Utc::now),
+            ..Self::default()
+        };
+        out.set_terms(&hint.terms);
+        out
     }
 }
 
@@ -556,7 +582,7 @@ pub async fn retain_card_recordings(
 
 /// The marketplace a card is priced in: its region, normalized (`us`
 /// when it names none), as [`resolve_purchase_hints_batch`] asks the stores.
-fn query_region(query: &PurchaseHintsQuery) -> String {
+pub(crate) fn query_region(query: &PurchaseHintsQuery) -> String {
     normalize_region(query.region.as_deref().unwrap_or("us"))
 }
 
@@ -647,7 +673,10 @@ pub fn best_purchase_hint_preferring<'a>(
 }
 
 /// True when the caller has a linked account for this storefront (member pricing).
-fn source_is_preferred(source: &str, preferred: &std::collections::HashSet<String>) -> bool {
+pub(crate) fn source_is_preferred(
+    source: &str,
+    preferred: &std::collections::HashSet<String>,
+) -> bool {
     !preferred.is_empty() && preferred.contains(&source.to_ascii_lowercase())
 }
 
@@ -894,6 +923,15 @@ pub async fn resolve_purchase_hints_batch(
     let mut unplaced: Vec<UnplacedAnswer> = Vec::new();
     // Whether there is a price to show without waiting on.
     let mut has_answer = false;
+    let now = chrono::Utc::now();
+    let stored = match library {
+        Some(library) => stored_prices(registry, library, queries, &regions).await,
+        None => StoredPrices::default(),
+    };
+    let fresh_for = crate::stored_prices::fresh_for(queries.len());
+    // Stored prices old enough that the store is asked too: shown for the
+    // stores that have not answered when the batch does.
+    let mut aging: Vec<(usize, (String, String), PurchaseHint)> = Vec::new();
 
     let batch = std::sync::Arc::new(Batch {
         registry: registry.clone(),
@@ -918,6 +956,16 @@ pub async fn resolve_purchase_hints_batch(
                     }
                 }
                 None => {
+                    let price = stored.price_of(i, &id, source.plugin_key(), fresh_for, now);
+                    has_answer |= price.is_some();
+                    match price {
+                        Some(price) if price.fresh => {
+                            merge_or_push(&mut hints[i], price.hint);
+                            continue;
+                        }
+                        Some(price) => aging.push((i, store.clone(), price.hint)),
+                        None => {}
+                    }
                     unanswered[i].insert(store.clone());
                     missing.push((i, key));
                 }
@@ -988,6 +1036,11 @@ pub async fn resolve_purchase_hints_batch(
         }
     }
 
+    for (card, store, hint) in aging {
+        if unanswered[card].contains(&store) {
+            merge_or_push(&mut hints[card], hint);
+        }
+    }
     let mut out = Vec::with_capacity(queries.len());
     for ((query, mut found), unanswered) in queries.iter().zip(hints).zip(unanswered) {
         // A linked library's card keeps the store link and price that
@@ -1021,6 +1074,55 @@ pub async fn resolve_purchase_hints_batch(
         }));
     }
     out
+}
+
+/// A card as the pool knows it: its own store products, in `region`.
+pub(crate) fn stored_card(
+    registry: &SourceRegistry,
+    query: &PurchaseHintsQuery,
+    region: &str,
+) -> StoredCard {
+    let products = card_editions(query)
+        .into_iter()
+        .filter_map(|(source, product)| {
+            let plugin_key = registry.get(&source)?.plugin_key().to_string();
+            Some(ListedProduct::new(plugin_key, region, product))
+        })
+        .collect();
+    StoredCard {
+        products,
+        marketplace: region.to_string(),
+    }
+}
+
+/// The stored prices of the cards some store has no recent answer for. A
+/// failed read stores nothing in the way of asking the stores: it is logged
+/// and leaves the batch without them.
+async fn stored_prices(
+    registry: &SourceRegistry,
+    library: &bookclerk_library::LibraryStore,
+    queries: &[PurchaseHintsQuery],
+    regions: &[String],
+) -> StoredPrices {
+    let sources = registry.all();
+    let cards = queries
+        .iter()
+        .zip(regions)
+        .enumerate()
+        .filter(|(_, (query, region))| {
+            sources.iter().any(|source| {
+                let key = store_answer_key(source.as_ref(), query, region);
+                store_answer_cache().get(&key).is_none()
+            })
+        })
+        .map(|(index, (query, region))| (index, stored_card(registry, query, region)))
+        .collect();
+    StoredPrices::read(library, cards)
+        .await
+        .unwrap_or_else(|err| {
+            tracing::debug!(error = %err, "stored prices not read");
+            StoredPrices::default()
+        })
 }
 
 /// What the lookups of one batch share. They own it, so they can outlive
@@ -1166,7 +1268,42 @@ async fn ask_store_now(
         asked,
         answers,
     };
+    keep_prices(batch, &store);
     settle_answers(source, batch, store, PoolRecords::New).await
+}
+
+/// Writes the prices of a store's bare hints to the listings the pool has
+/// for them, in the background. A title search's records carry theirs into
+/// the pool themselves ([`spawn_placement`]).
+fn keep_prices(batch: &Batch, store: &StoreAnswers) {
+    let Some(library) = batch.library.clone() else {
+        return;
+    };
+    let now = chrono::Utc::now();
+    let mut offers = Vec::new();
+    for (&card, answer) in store.asked.iter().zip(&store.answers) {
+        let (Some(hint), true) = (&answer.hint, answer.records.is_empty()) else {
+            continue;
+        };
+        let region = batch.regions.get(card).map_or("us", String::as_str);
+        let product = ListedProduct::new(store.plugin_key.clone(), region, hint.product_id.clone());
+        let hint = hint.clone().decode_html_entities();
+        offers.extend(
+            offers_of_hint(&hint, now)
+                .into_iter()
+                .map(|offer| (product.clone(), offer)),
+        );
+    }
+    if offers.is_empty() {
+        return;
+    }
+    bookclerk_config::task::spawn(async move {
+        // See `spawn_placement`: the semaphore is never closed.
+        let _slot = placement_slots().acquire().await.ok();
+        if let Err(err) = library.record_product_offers(&offers).await {
+            tracing::debug!(error = %err, "store prices not kept");
+        }
+    });
 }
 
 /// Places answers whose cards the pool lacked again, now that another store
@@ -1605,12 +1742,13 @@ fn spawn_placement(
     for (&i, answer) in store.asked.iter().zip(&store.answers) {
         let region = region_of(i);
         for priced in &answer.records {
-            listings.push(crate::pool::catalog_listing(
-                &store.plugin_key,
-                region,
-                &priced.record,
-                now,
-            ));
+            let mut listing =
+                crate::pool::catalog_listing(&store.plugin_key, region, &priced.record, now);
+            let offers = offers_of_hint(&priced.hint.clone().decode_html_entities(), now);
+            if !offers.is_empty() {
+                listing.offers = offers;
+            }
+            listings.push(listing);
             pairs.push(ListedProduct::new(
                 store.plugin_key.clone(),
                 region,
@@ -2179,6 +2317,14 @@ fn merge_or_push(hints: &mut Vec<PurchaseHint>, hint: PurchaseHint) {
             existing.price_cents = hint.price_cents;
             existing.currency = hint.currency.clone();
             existing.price_label = hint.price_label.clone();
+            existing.regular_price_cents = hint.regular_price_cents;
+            existing.regular_price_label = hint.regular_price_label.clone();
+            existing.sale_ends_at = hint.sale_ends_at;
+            existing.priced_at = hint.priced_at;
+        }
+        if existing.credits_accepted.is_none() {
+            existing.credit_price = hint.credit_price;
+            existing.credits_accepted = hint.credits_accepted;
         }
         if existing.list_price_cents.is_none() && hint.list_price_cents.is_some() {
             existing.list_price_cents = hint.list_price_cents;
@@ -2200,7 +2346,7 @@ fn merge_or_push(hints: &mut Vec<PurchaseHint>, hint: PurchaseHint) {
 }
 
 /// Lowercased, non-empty storefront ids the caller has linked accounts for.
-fn preferred_source_set(raw: &[String]) -> std::collections::HashSet<String> {
+pub(crate) fn preferred_source_set(raw: &[String]) -> std::collections::HashSet<String> {
     raw.iter()
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
@@ -2335,11 +2481,11 @@ pub fn parse_money_label_to_cents(raw: &str) -> Option<i64> {
     Some((amount * 100.0).round() as i64)
 }
 
-/// Formats integer cents into a storefront-style money label for `currency`.
+/// Formats minor units of `currency` into a storefront-style money label.
 ///
 /// # Arguments
 ///
-/// * `cents` - Integer cents to format.
+/// * `cents` - Minor units: cents for most currencies, whole yen for `JPY`.
 /// * `currency` - ISO 4217 currency code.
 ///
 /// # Returns
@@ -2347,17 +2493,7 @@ pub fn parse_money_label_to_cents(raw: &str) -> Option<i64> {
 /// String result for this operation.
 #[must_use]
 pub fn format_money_label(cents: i64, currency: &str) -> String {
-    if cents <= 0 {
-        return String::from("FREE");
-    }
-    let major = cents / 100;
-    let minor = (cents % 100).unsigned_abs();
-    match currency.to_ascii_uppercase().as_str() {
-        "USD" | "" => format!("${major}.{minor:02}"),
-        "GBP" => format!("£{major}.{minor:02}"),
-        "EUR" => format!("€{major}.{minor:02}"),
-        other => format!("{major}.{minor:02} {other}"),
-    }
+    bookclerk_source::money_label(cents, currency)
 }
 
 #[cfg(test)]
@@ -3300,6 +3436,187 @@ mod tests {
         let second = ask(vec![card]).await;
         assert_eq!(second.best.unwrap().price_cents, Some(900));
         assert_eq!(calls.load(SeqCst), 1);
+    }
+
+    /// A store's price is written to the pool, which answers for the store
+    /// once this process has forgotten it, until the price is old: then it
+    /// shows while the store is asked again.
+    #[tokio::test]
+    async fn stored_prices_answer_before_the_stores_are_asked() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let hit = bookclerk_source::CatalogHit {
+            product_id: "CARD".into(),
+            title: "The Sunlit Man".into(),
+            work_kind: bookclerk_source::records::WorkKind::Book,
+            expression_kind: bookclerk_source::records::ExpressionKind::Narration,
+            media_kind: bookclerk_source::records::MediaKind::Audio,
+            ..Default::default()
+        };
+        let (registry, calls) = one_store("kept-price", Answer::Priced);
+        let plugin_key = registry.get("kept-price").unwrap().plugin_key().to_string();
+        let now = chrono::Utc::now();
+        let listed = library
+            .record_catalog_listings(&[crate::pool::catalog_listing(&plugin_key, "us", &hit, now)])
+            .await
+            .unwrap()
+            .ids[0]
+            .clone()
+            .unwrap();
+        let card = |title: &str| PurchaseHintsQuery {
+            candidate_source: Some("kept-price".into()),
+            candidate_product_id: Some("CARD".into()),
+            ..batch_query(title, &[])
+        };
+        // Another title each time, so nothing is answered from memory.
+        let ask = |title: &str| {
+            let (registry, library, card) = (registry.clone(), library.clone(), card(title));
+            async move {
+                resolve_purchase_hints(&registry, Some(&library), &card, StoreWait::AllStores)
+                    .await
+                    .unwrap()
+            }
+        };
+        let offer = |cents: i64, hours: i64| bookclerk_library::ListingOffer {
+            audience: bookclerk_library::OfferAudience::NonMember,
+            price_cents: Some(cents),
+            price_label: None,
+            currency: Some("USD".into()),
+            terms: bookclerk_library::OfferTerms {
+                regular_price_cents: Some(9_900),
+                ..Default::default()
+            },
+            observed_at: now - chrono::Duration::hours(hours),
+        };
+        library
+            .record_listing_offers(&[(listed.clone(), offer(777, 3))])
+            .await
+            .unwrap();
+
+        // Three hours is recent enough for a page of cards, not for one book.
+        let page = [card("page one"), card("page two")];
+        let page =
+            resolve_purchase_hints_batch(&registry, Some(&library), &page, StoreWait::AllStores)
+                .await;
+        for answer in page {
+            let answer = answer.unwrap();
+            let best = answer.best.unwrap();
+            assert_eq!(best.price_cents, Some(777));
+            assert_eq!(best.regular_price_cents, Some(9_900));
+            assert!(!answer.incomplete);
+        }
+        assert_eq!(calls.load(SeqCst), 0, "the store was not asked");
+
+        let alone = ask("alone").await;
+        assert_eq!(calls.load(SeqCst), 1);
+        let asked = alone.best.unwrap().price_cents;
+        assert_ne!(asked, Some(777), "the store's own answer wins");
+
+        // What it said is written in the background, then answers alone.
+        let stored = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let record = library
+                    .catalog_listings(std::slice::from_ref(&listed))
+                    .await
+                    .unwrap()
+                    .remove(0);
+                let offer = record
+                    .offer(bookclerk_library::OfferAudience::NonMember)
+                    .unwrap();
+                if offer.price_cents != Some(777) {
+                    return offer.price_cents;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(stored, asked);
+        assert_eq!(ask("again").await.best.unwrap().price_cents, asked);
+        assert_eq!(calls.load(SeqCst), 1);
+
+        // Both prices are the book's history: everyone's, and a member's for
+        // someone with an account there.
+        let history = |preferred: &[&str]| {
+            let query = PurchaseHintsQuery {
+                preferred_sources: preferred.iter().map(ToString::to_string).collect(),
+                ..card("history")
+            };
+            let (registry, library) = (registry.clone(), library.clone());
+            async move {
+                let mut stores = crate::price_history(&registry, &library, &query)
+                    .await
+                    .unwrap()
+                    .stores;
+                assert_eq!(stores.len(), 1);
+                stores.remove(0)
+            }
+        };
+        let everyone = history(&[]).await;
+        assert_eq!(
+            (everyone.source.as_str(), everyone.member),
+            ("kept-price", false)
+        );
+        let prices: Vec<_> = everyone.periods.iter().map(|p| p.price_cents).collect();
+        assert_eq!(prices, vec![777, 1_000]);
+        assert_eq!(
+            everyone.periods[0].regular_price_label.as_deref(),
+            Some("$99.00")
+        );
+        let member = history(&["kept-price"]).await;
+        assert!(member.member);
+        assert_eq!(member.periods.len(), 1);
+        assert_eq!(member.periods[0].price_cents, 500);
+        assert_eq!(calls.load(SeqCst), 1, "a history asks no store");
+    }
+
+    /// A store that does not answer leaves an older stored price showing,
+    /// and the answer unfinished.
+    #[tokio::test]
+    async fn an_older_stored_price_shows_when_the_store_fails() {
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let hit = bookclerk_source::CatalogHit {
+            product_id: "CARD".into(),
+            title: "The Sunlit Man".into(),
+            price_cents: Some(777),
+            currency: Some("USD".into()),
+            work_kind: bookclerk_source::records::WorkKind::Book,
+            expression_kind: bookclerk_source::records::ExpressionKind::Narration,
+            media_kind: bookclerk_source::records::MediaKind::Audio,
+            ..Default::default()
+        };
+        let (registry, _) = one_store("aging-price", Answer::Broken);
+        let plugin_key = registry
+            .get("aging-price")
+            .unwrap()
+            .plugin_key()
+            .to_string();
+        let quoted = chrono::Utc::now() - chrono::Duration::hours(12);
+        library
+            .record_catalog_listings(&[crate::pool::catalog_listing(
+                &plugin_key,
+                "us",
+                &hit,
+                quoted,
+            )])
+            .await
+            .unwrap();
+        let card = PurchaseHintsQuery {
+            candidate_source: Some("aging-price".into()),
+            candidate_product_id: Some("CARD".into()),
+            ..batch_query("aging", &[])
+        };
+        let answer = resolve_purchase_hints(&registry, Some(&library), &card, StoreWait::AllStores)
+            .await
+            .unwrap();
+        assert!(answer.incomplete);
+        let best = answer.best.unwrap();
+        assert_eq!(best.price_cents, Some(777));
+        assert_eq!(best.priced_at, Some(quoted));
     }
 
     /// An offer the pool failed to store leaves its store unanswered and is

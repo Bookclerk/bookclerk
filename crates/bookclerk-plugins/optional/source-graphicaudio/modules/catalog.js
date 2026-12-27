@@ -60,6 +60,33 @@ export const TITLE_RECORDS = 3;
 /** A letter or digit, as Rust's `char::is_alphanumeric` reads one. */
 const ALNUM = /^[\p{Alphabetic}\p{N}]$/u;
 /**
+ * Puts a price, and the old one it is reduced from, on a hit or a hint.
+ *
+ * @param target - The hit or hint, changed in place.
+ * @param price - The price.
+ */
+function setPrice(target, price) {
+    target.priceCents = BigInt(price.cents);
+    target.currency = "USD";
+    target.priceLabel = price.label;
+    if (price.regular !== undefined) {
+        target.regularPriceCents = BigInt(price.regular.cents);
+        target.regularPriceLabel = price.regular.label;
+    }
+}
+/**
+ * A price with the old one shown beside it, when that is higher.
+ *
+ * @param price - The price now, if any.
+ * @param old - The old price, if any.
+ * @returns The price.
+ */
+function onSale(price, old) {
+    if (price === undefined || old === undefined || old.cents <= price.cents)
+        return price;
+    return { ...price, regular: old };
+}
+/**
  * Whether a product is a whole-series bundle rather than one title.
  *
  * @param p - The product.
@@ -202,15 +229,16 @@ function priceAmount(raw) {
 }
 /**
  * A grid item's price: its `finalPrice` amount, else its first
- * `data-price-amount`.
+ * `data-price-amount`, with the `oldPrice` it is reduced from.
  *
  * @param el - The grid item.
  * @returns The price, or `undefined` when the item shows none it can read.
  */
 function itemPrice(el) {
-    const amounts = el.select("[data-price-amount]");
-    const final = amounts.find((node) => trim(node.attr("data-price-type") ?? "") === "finalPrice") ?? amounts[0];
-    return final === undefined ? undefined : priceAmount(trim(final.attr("data-price-amount") ?? ""));
+    const nodes = el.select("[data-price-amount]");
+    const typed = (type) => nodes.find((node) => trim(node.attr("data-price-type") ?? "") === type);
+    const amount = (node) => node === undefined ? undefined : priceAmount(trim(node.attr("data-price-amount") ?? ""));
+    return onSale(amount(typed("finalPrice") ?? nodes[0]), amount(typed("oldPrice")));
 }
 /**
  * The products of a catalog grid under `root`, first occurrence of each id.
@@ -571,11 +599,8 @@ export function gaCatalogHit(p, origin) {
         hit.coverUrl = p.coverUrl;
     // The grid's price reaches the card at once, before any purchase lookup
     // opens the product page.
-    if (p.price !== undefined) {
-        hit.priceCents = BigInt(p.price.cents);
-        hit.currency = "USD";
-        hit.priceLabel = p.price.label;
-    }
+    if (p.price !== undefined)
+        setPrice(hit, p.price);
     return hit;
 }
 /**
@@ -623,22 +648,34 @@ export function moneyLabelCents(raw) {
     const cents = Math.round(amount * 100);
     return cents <= MAX_PRICE_CENTS ? cents : undefined;
 }
+/** Longest piece of a product page read as its first price box. */
+const PRICE_BOX_CHARS = 4000;
 /**
- * The price shown on a product page: `data-price-amount`, else the first
- * `$` label after a price box.
+ * The price shown on a product page: `data-price-amount`, with the old price
+ * in the same price box, else the first `$` label after a price box.
  *
  * @param html - The page.
- * @returns The cents and label, or `undefined`.
+ * @returns The price, or `undefined`.
  */
 export function parseGaPriceHtml(html) {
     const attr = 'data-price-amount="';
     const at = html.indexOf(attr);
     if (at >= 0) {
-        const rest = html.slice(at + attr.length);
-        const end = rest.indexOf('"');
-        if (end < 0)
-            return undefined;
-        const price = priceAmount(rest.slice(0, end));
+        // The page's own price comes first; the next box is another product's.
+        const start = Math.max(0, html.lastIndexOf("<", at));
+        const next = html.indexOf("price-box", at);
+        const end = Math.min(next < 0 ? html.length : next, start + PRICE_BOX_CHARS);
+        const tags = html
+            .slice(start, end)
+            .split("<")
+            .filter((tag) => tag.includes(attr));
+        const amount = (tag) => {
+            const value = tag?.split(attr)[1];
+            const quote = value?.indexOf('"') ?? -1;
+            return value === undefined || quote < 0 ? undefined : priceAmount(value.slice(0, quote));
+        };
+        const typed = (type) => tags.find((tag) => tag.includes(`data-price-type="${type}"`));
+        const price = onSale(amount(typed("finalPrice") ?? tags[0]), amount(typed("oldPrice")));
         if (price !== undefined)
             return price;
     }
@@ -1185,11 +1222,8 @@ export class Catalog {
             if (html === undefined)
                 incomplete = true;
             const price = html === undefined ? undefined : parseGaPriceHtml(html);
-            if (price !== undefined) {
-                hint.priceCents = BigInt(price.cents);
-                hint.currency = "USD";
-                hint.priceLabel = price.label;
-            }
+            if (price !== undefined)
+                setPrice(hint, price);
         }
         return { hint, records: [], incomplete };
     }
@@ -1207,11 +1241,13 @@ export class Catalog {
         const parsed = html === undefined ? undefined : parseProductDetail(html);
         const detail = parsed !== undefined && parsed.productId === p.productId ? parsed : undefined;
         let price;
+        const shown = html === undefined ? undefined : parseGaPriceHtml(html);
         if (detail?.priceCents !== undefined && detail.priceLabel !== undefined) {
-            price = { cents: Number(detail.priceCents), label: detail.priceLabel };
+            const stated = { cents: Number(detail.priceCents), label: detail.priceLabel };
+            price = onSale(stated, shown?.regular);
         }
         else if (detail?.priceCents === undefined && html !== undefined) {
-            price = parseGaPriceHtml(html);
+            price = shown;
         }
         else if (html === undefined) {
             price = p.price;
@@ -1223,11 +1259,8 @@ export class Catalog {
         };
         if (record.title !== "")
             hint.title = record.title;
-        if (withPrice && price !== undefined) {
-            hint.priceCents = BigInt(price.cents);
-            hint.currency = "USD";
-            hint.priceLabel = price.label;
-        }
+        if (withPrice && price !== undefined)
+            setPrice(hint, price);
         return { priced: { record, hint }, read: html !== undefined };
     }
     /**

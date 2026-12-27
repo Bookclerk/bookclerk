@@ -615,6 +615,25 @@ async fn discover_answers_drop_prices_for_a_patron_who_may_not_see_them() {
     let (status, body) = send(
         &app,
         "POST",
+        "/api/discover/price-history",
+        &member_cookie,
+        Some(query),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, serde_json::json!({ "stores": [] }));
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/api/discover/price-history",
+        &member_cookie,
+        Some(r#"{"title":" "}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = send(
+        &app,
+        "POST",
         "/api/discover/purchase-hints/batch",
         &member_cookie,
         Some(&format!(r#"{{"queries":[{query}]}}"#)),
