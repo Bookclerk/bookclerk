@@ -52,7 +52,10 @@ pub struct WorkRecording {
     /// Its listings in the pool (`store_listings.id`), held or not, in id
     /// order.
     pub listing_ids: Vec<String>,
-    /// The title of its first edition, by id; `None` without one.
+    /// The title of an edition with the subtitle its store gives apart
+    /// from it ([`bookclerk_resolve::title_with_subtitle`]), for telling
+    /// books apart: of the first edition, by id, that has a subtitle, else
+    /// of the first. `None` without one.
     pub title: Option<String>,
     /// When its first edition came or comes out, as stored; `None` when any
     /// of them names no date, which reads as out.
@@ -66,6 +69,8 @@ struct ListedEdition {
     id: String,
     /// The edition it sells.
     edition_id: String,
+    /// The subtitle the store gives, which the edition may lack.
+    subtitle: Option<String>,
 }
 
 impl LibraryStore {
@@ -120,6 +125,8 @@ impl LibraryStore {
         let edition_ids: Vec<String> = expression_of_edition.keys().cloned().collect();
         let mut listings_of: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut expression_of_listing: BTreeMap<String, String> = BTreeMap::new();
+        // By listing id, so the choice among several is always the same.
+        let mut subtitles: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
         for listing in find_chunked_columns::<store_listings::Entity, ListedEdition, _>(
             self,
             &edition_ids,
@@ -130,12 +137,19 @@ impl LibraryStore {
                     .select_only()
                     .column(store_listings::Column::Id)
                     .column(store_listings::Column::EditionId)
+                    .column(store_listings::Column::Subtitle)
                     .filter(store_listings::Column::EditionId.is_in(chunk.iter().cloned()))
             },
         )
         .await?
         {
             if let Some(expression) = expression_of_edition.get(&listing.edition_id) {
+                if let Some(subtitle) = listing.subtitle.filter(|text| !text.trim().is_empty()) {
+                    subtitles
+                        .entry(listing.edition_id)
+                        .or_default()
+                        .insert(listing.id.clone(), subtitle);
+                }
                 listings_of
                     .entry(expression.clone())
                     .or_default()
@@ -162,6 +176,18 @@ impl LibraryStore {
             let mut own = editions_of.remove(&x.id).unwrap_or_default();
             own.sort_by(|a, b| a.id.cmp(&b.id));
             let dates: Option<Vec<String>> = own.iter().map(|e| e.published_at.clone()).collect();
+            let subtitle_of = |edition: &editions::Model| {
+                let own = edition.subtitle.clone();
+                own.filter(|text| !text.trim().is_empty())
+                    .or_else(|| subtitles.get(&edition.id)?.values().next().cloned())
+            };
+            let title = own
+                .iter()
+                .find_map(|edition| Some((edition, Some(subtitle_of(edition)?))))
+                .or_else(|| Some((own.first()?, None)))
+                .map(|(edition, subtitle)| {
+                    bookclerk_resolve::title_with_subtitle(&edition.title, subtitle.as_deref())
+                });
             out.entry(x.work_id).or_default().push(WorkRecording {
                 track: RecordingTrack::of_expression(
                     &x.kind,
@@ -171,7 +197,7 @@ impl LibraryStore {
                 held: held.contains(&x.id),
                 expression_id: x.id,
                 listing_ids,
-                title: own.into_iter().next().map(|e| e.title),
+                title,
                 published_at: dates.and_then(|dates| dates.into_iter().min()),
             });
         }
@@ -257,17 +283,21 @@ impl LibraryStore {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let held: Vec<String> =
-            find_chunked_paged(self, &held_listings, &[store_listings::Column::Id], |chunk| {
+        let held: Vec<String> = find_chunked_paged(
+            self,
+            &held_listings,
+            &[store_listings::Column::Id],
+            |chunk| {
                 store_listings::Entity::find()
                     .filter(store_listings::Column::Id.is_in(chunk.iter().cloned()))
-            })
-            .await?
-            .into_iter()
-            .map(|l| l.edition_id)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+            },
+        )
+        .await?
+        .into_iter()
+        .map(|l| l.edition_id)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
         let status_of: BTreeMap<String, AcquireStatus> =
             find_chunked::<edition_acquisitions::Entity, _>(self, &held, |chunk| {
                 edition_acquisitions::Entity::find()
@@ -429,7 +459,10 @@ impl HeldEdition {
     pub fn answers(&self, wanted: Option<&RecordingTrack>) -> bool {
         match wanted {
             None => true,
-            Some(wanted) => self.track.as_ref().is_some_and(|track| wanted.accepts(track)),
+            Some(wanted) => self
+                .track
+                .as_ref()
+                .is_some_and(|track| wanted.accepts(track)),
         }
     }
 }
@@ -473,7 +506,8 @@ pub struct TrackWork {
     pub held: bool,
     /// The pool listings of its recordings in the track, in id order.
     pub listing_ids: Vec<String>,
-    /// The title of its first recording in the track; empty when no edition
+    /// The title of its first recording in the track, with its subtitle
+    /// ([`WorkRecording::title`]); empty when no edition
     /// has one.
     pub title: String,
     /// When its first recording in the track came or comes out, as stored;

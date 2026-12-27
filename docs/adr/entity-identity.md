@@ -110,7 +110,7 @@ joined away, in the same batch, so lists, filters and search show the one that
 stays.
 
 Then two works are one when they share an author, a series and the place in it,
-and their titles name one book; the
+and their titles, subtitles included, name one book; the
 [library data model](library-data-model.md), decision 4, has the conditions.
 
 Each join is one atomic batch that records the retired id in

@@ -285,6 +285,37 @@ fn is_sales_note(note: &str) -> bool {
         ) && read_part(&words(&lower)).is_some()
 }
 
+/// A listing's title with the subtitle the store gives apart from it, as
+/// [`BookTitle::read`] takes it.
+///
+/// # Arguments
+///
+/// * `title` - The display title.
+/// * `subtitle` - The subtitle, when the store has one.
+///
+/// # Returns
+///
+/// `title` alone when it ends in that subtitle already.
+#[must_use]
+pub fn title_with_subtitle(title: &str, subtitle: Option<&str>) -> String {
+    let Some(subtitle) = subtitle.map(str::trim).filter(|text| !text.is_empty()) else {
+        return title.to_string();
+    };
+    let (lower, end) = (title.to_lowercase(), subtitle.to_lowercase());
+    let repeated = lower
+        .trim_end_matches([')', ' '])
+        .strip_suffix(end.trim_end_matches([')', ' ']))
+        .is_some_and(|before| {
+            before
+                .trim_end()
+                .ends_with([':', '-', '\u{2013}', '\u{2014}', '('])
+        });
+    if repeated {
+        return title.to_string();
+    }
+    format!("{title}: {subtitle}")
+}
+
 /// A piece of a title: its words without a trailing `Book 2`, and that
 /// number.
 struct Piece {
@@ -368,6 +399,15 @@ impl BookTitle {
                 return place.filter(|_| rest.is_empty() || is_series(&rest));
             }
             let all = words(piece);
+            // `Book One of the Stormlight Archive`.
+            if let [word, n, "of" | "in", of @ ..] = all.as_slice() {
+                let bare = of.strip_prefix(&["the"]).unwrap_or(of);
+                if PLACE_WORDS.contains(word)
+                    && [of, bare].iter().any(|name| is_series(&name.join(" ")))
+                {
+                    return place_number(n).or_else(|| numeral(n).map(|n| n.to_string()));
+                }
+            }
             let (last, before) = all.split_last()?;
             place_number(last).filter(|_| !label.is_empty() && before.join(" ") == label)
         };
@@ -543,6 +583,9 @@ mod tests {
             "Children of Time 2: Children of Ruin",
             "Children of Ruin (Unabridged)",
             "Children of Ruin, Book 2",
+            "Children of Ruin: Book Two of Children of Time",
+            "Children of Ruin: Volume II in the Children of Time Series",
+            "Children of Ruin: Book 2 of the Children of Time",
             "Children of Ruin: A Novel",
             "Children of Ruin: A Children of Time Novel",
             "Children of Ruin: A Novel of Children of Time",
@@ -564,6 +607,26 @@ mod tests {
             "The Empyrean",
             "Fourth Wing: A Novel of the Empyrean",
             "Fourth Wing: A Novel"
+        ));
+    }
+
+    #[test]
+    fn a_subtitle_given_apart_is_part_of_the_title() {
+        let full = title_with_subtitle;
+        assert_eq!(full("Journey", None), "Journey");
+        assert_eq!(full("Journey", Some(" ")), "Journey");
+        assert_eq!(full("Journey", Some("Dawn")), "Journey: Dawn");
+        assert_eq!(full("Journey: Dawn", Some("dawn")), "Journey: Dawn");
+        assert_eq!(full("Journey (Dawn)", Some("Dawn")), "Journey (Dawn)");
+        assert_eq!(full("The Dawn", Some("Dawn")), "The Dawn: Dawn");
+        let told = |a, b| !same("Saga", &full("Journey", Some(a)), &full("Journey", Some(b)));
+        assert!(told("Dawn", "Dusk"));
+        assert!(told("Part 1", "Part 2"));
+        assert!(!told("A Novel", "Saga, Book 1"));
+        assert!(same(
+            "Saga",
+            &full("Journey (Unabridged)", Some("Dawn")),
+            "Journey: Dawn"
         ));
     }
 

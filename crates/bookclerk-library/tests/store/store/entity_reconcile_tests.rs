@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use bookclerk_resolve as resolve;
 use sea_orm::{
     ActiveModelTrait as _, ActiveValue::Set, ColumnTrait as _, EntityTrait as _,
@@ -17,6 +19,8 @@ struct Sold {
     product: &'static str,
     /// Its title there.
     title: &'static str,
+    /// The subtitle the store gives apart from it.
+    subtitle: Option<&'static str>,
     /// Its authors, each with the store's id for them when it has one.
     authors: &'static [(&'static str, &'static str)],
     /// Who reads it.
@@ -35,6 +39,7 @@ impl Default for Sold {
             store: "audible",
             product: "",
             title: "",
+            subtitle: None,
             authors: &[],
             narrators: &[],
             series: None,
@@ -66,6 +71,7 @@ async fn sold(store: &LibraryStore, book: Sold) -> String {
         language: Some("en".into()),
         abridgement: Some(resolve::Abridgement::Unabridged),
         title: book.title.into(),
+        subtitle: book.subtitle.map(str::to_string),
         credits,
         series: book
             .series
@@ -415,6 +421,53 @@ async fn a_later_book_is_compared_with_every_title_of_a_joined_one() {
         .await;
         store.reconcile_entities().await.unwrap();
         assert_eq!(works().await, 3, "{name}: a third copy of the first");
+    }
+}
+
+/// Two books that differ only in the subtitle the store gives apart from
+/// the title stay two; a copy titled with the first one's joins it.
+#[tokio::test]
+async fn a_subtitle_stored_apart_tells_two_books_apart() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let copy = |product, title, subtitle, authors| Sold {
+            product,
+            title,
+            subtitle,
+            authors,
+            series: Some(("Saga", "1")),
+            ..Sold::default()
+        };
+        let mut found = Vec::new();
+        for book in [
+            copy("A1", "Journey", Some("Dawn"), &[("Ann Lee", "AL")]),
+            copy(
+                "A2",
+                "Journey",
+                Some("Dusk"),
+                &[("Ann Lee", "AL"), ("Jo Fox", "JF")],
+            ),
+            copy(
+                "A3",
+                "Journey: Dawn",
+                None,
+                &[("Ann Lee", "AL"), ("Kim Roe", "KR")],
+            ),
+        ] {
+            found.push(sold(&store, book).await);
+        }
+        assert_eq!(BTreeSet::from_iter(&found).len(), 3, "{name}");
+        assert_eq!(store.reconcile_entities().await.unwrap().works, 1, "{name}");
+        let left: BTreeSet<String> = works::Entity::find()
+            .all(store.db())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|work| work.id)
+            .collect();
+        assert_eq!(left.len(), 2, "{name}");
+        assert!(left.contains(&found[1]), "{name}: the other book stays");
     }
 }
 

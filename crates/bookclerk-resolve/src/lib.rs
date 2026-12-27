@@ -46,4 +46,4 @@ pub use model::{
     WorkParent, WorkReason, WorkRow,
 };
 pub use resolve::{resolve, resolve_catalog, EntityKind, IdSource};
-pub use volume::{BookTitle, Place};
+pub use volume::{title_with_subtitle, BookTitle, Place};

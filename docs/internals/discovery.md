@@ -2889,7 +2889,7 @@ stored.
 - **Counts.** `held` and `books` count books, not entries, in the shown
   track, and [the library's statistics](../guide/stats.md#library) list
   series to finish by the same count (`SeriesBooks::count`). Entries at one
-  place whose titles name one book are one book. A box set (a place such as
+  place whose titles, subtitles included, name one book are one book. A box set (a place such as
   `1-3`, or a title that says so) is none; one the library holds counts for
   the books at the places it names, also where no store sells the book on its
   own, and sets are counted only in a series sold no other way. A book whose every edition comes out later counts once
