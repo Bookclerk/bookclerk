@@ -55,6 +55,11 @@ types are:
 | `library_new_books` | `operational` | Books arrived in the library, for a shared channel |
 | `new_books` | `patron` | Books the patron may see arrived in the library, for the patron's own address |
 
+Both alerts cover jobs that ran on a [branch](branches.md) too, and
+`job_failed` covers a job no node could run. A branch on an older release
+does not say that a sign-in was turned down, so its failed scan raises
+`job_failed`.
+
 `job_failed` and `store_sign_in_expired` may go to a channel many people
 read, so they name the kind of work and the plugin, and link to
 **Activity** or **Accounts** for the rest. They never carry an account, a

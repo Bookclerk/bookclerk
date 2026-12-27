@@ -42,7 +42,6 @@ pub mod event_worker;
 #[cfg(not(feature = "test-support"))]
 mod event_worker;
 mod heartbeat;
-mod job_alerts;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod job_handler;

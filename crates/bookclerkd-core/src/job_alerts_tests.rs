@@ -88,7 +88,7 @@ async fn only_a_job_that_failed_for_good_raises_an_alert() {
     let files = tempfile::tempdir().unwrap();
     let (state, library) = crate::test_support::test_state(&files).await;
     let failed = job(&library, JobKind::Scan, JobState::Failed).await;
-    alert_failed_job(&state, &library, &failed, None).await;
+    alert_failed_job(&state, &library, &failed, JobFailure::Other).await;
     assert!(raised(&library).await.is_empty(), "nothing is routed yet");
 
     route_alerts(&library).await;
@@ -107,16 +107,19 @@ async fn a_scan_the_store_turned_away_asks_for_a_new_sign_in() {
     let (state, library) = crate::test_support::test_state(&files).await;
     route_alerts(&library).await;
     let failed = job(&library, JobKind::Scan, JobState::Failed).await;
-    let refused =
-        anyhow::Error::from(SourceError::Auth(format!("{ACCOUNT}: token expired"))).context("scan");
-    alert_failed_job(&state, &library, &failed, Some(&refused)).await;
+    let refused = JobFailure::of(
+        &anyhow::Error::from(SourceError::Auth(format!("{ACCOUNT}: token expired")))
+            .context("scan"),
+    );
+    assert_eq!(refused, JobFailure::SignInRefused);
+    alert_failed_job(&state, &library, &failed, refused).await;
     assert_eq!(
         raised(&library).await,
         [STORE_SIGN_IN_EXPIRED_NOTIFICATION_TYPE]
     );
 
     let record = library.get_job(&failed).await.unwrap().unwrap();
-    let alert = alert_for(&record, Some("Libro.fm"), Some(&refused)).unwrap();
+    let alert = alert_for(&record, Some("Libro.fm"), refused).unwrap();
     assert_eq!(alert.title, "Libro.fm needs signing in again");
     assert_eq!(alert.link_path.as_deref(), Some("/accounts"));
     assert!(!format!("{alert:?}").contains("reader"), "{alert:?}");
@@ -130,18 +133,21 @@ async fn an_alert_names_the_work_and_never_the_error() {
     let mut record = library.get_job(&failed).await.unwrap().unwrap();
     // Only a scan says whether the account's sign-in still works.
     let err = anyhow::Error::from(SourceError::Auth(format!("{ACCOUNT}: no")));
-    let alert = alert_for(&record, Some("Libro.fm"), Some(&err)).unwrap();
+    let alert = alert_for(&record, Some("Libro.fm"), JobFailure::of(&err)).unwrap();
     assert_eq!(alert.notification_type, JOB_FAILED_NOTIFICATION_TYPE);
     assert_eq!(alert.title, "A download failed");
     assert_eq!(alert.fields[0].value, "Libro.fm");
     assert!(!format!("{alert:?}").contains("reader"), "{alert:?}");
 
     record.payload.plugin_instance_id = None;
-    assert!(alert_for(&record, None, None).unwrap().fields.is_empty());
+    assert!(alert_for(&record, None, JobFailure::Other)
+        .unwrap()
+        .fields
+        .is_empty());
     for kind in JobKind::ALL {
         record.kind = kind;
         assert_eq!(
-            alert_for(&record, None, None).is_some(),
+            alert_for(&record, None, JobFailure::Other).is_some(),
             !matches!(kind, JobKind::NotifySend | JobKind::Invalid),
             "{kind:?}"
         );
@@ -183,7 +189,7 @@ async fn staff_alerts_reach_administrators_own_addresses_and_no_member() {
     }
     let failed = job(&library, JobKind::Scan, JobState::Failed).await;
     for _ in 0..2 {
-        alert_failed_job(&state, &library, &failed, None).await;
+        alert_failed_job(&state, &library, &failed, JobFailure::Other).await;
     }
     let sent = library
         .notify_deliveries(None, None, 50)

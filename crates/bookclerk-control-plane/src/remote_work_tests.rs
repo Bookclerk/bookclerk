@@ -245,6 +245,7 @@ async fn claim(store: &LibraryStore) -> Option<RemoteJobClaim> {
     claim_remote_job(store, HOST, JobResourceClass::Network, SETTINGS, None)
         .await
         .unwrap()
+        .claimed()
 }
 
 /// Expires the job's lease as if the Host vanished, and reclaims it.
@@ -894,6 +895,7 @@ async fn claim_filtered(store: &LibraryStore, filter: &JobClaimFilter) -> Option
     )
     .await
     .unwrap()
+    .claimed()
 }
 
 /// A Host's own filter narrows its claims: a plugin it did not consent to
@@ -3395,7 +3397,13 @@ async fn a_token_that_does_not_unseal_fails_the_attempt() {
         .await
         .unwrap();
 
-    assert!(claim(&w.store).await.is_none(), "nothing is handed out");
+    let claim = claim_remote_job(&w.store, HOST, JobResourceClass::Network, SETTINGS, None)
+        .await
+        .unwrap();
+    assert!(
+        matches!(&claim, RemoteClaim::Failed { job_id: id } if *id == job_id),
+        "nothing is handed out, and the caller learns which job: {claim:?}"
+    );
     let job = w.store.get_job(&job_id).await.unwrap().unwrap();
     assert_eq!(job.error_kind.as_deref(), Some(SECRETS_UNAVAILABLE));
     assert_eq!(

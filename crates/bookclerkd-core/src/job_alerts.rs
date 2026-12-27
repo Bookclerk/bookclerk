@@ -17,11 +17,36 @@ use bookclerk_source::SourceError;
 use tracing::warn;
 
 use crate::api::AppState;
-use bookclerkd_core::plugin_names::PluginNames;
+use crate::plugin_names::PluginNames;
 
 /// How long one alert keeps later ones about the same kind of work and
 /// plugin quiet: a store that is down fails every scan until it is back.
 const QUIET: chrono::Duration = chrono::Duration::hours(24);
+
+/// Why a job failed, as far as its alert tells failures apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobFailure {
+    /// The store turned down the account's saved sign-in, so trying again
+    /// does not help until someone signs in.
+    SignInRefused,
+    /// Anything else, or a cause nobody reported.
+    Other,
+}
+
+impl JobFailure {
+    /// Reads the cause from what the job's handler returned.
+    #[must_use]
+    pub fn of(err: &anyhow::Error) -> Self {
+        let refused = err
+            .chain()
+            .any(|cause| matches!(cause.downcast_ref(), Some(SourceError::Auth(_))));
+        if refused {
+            Self::SignInRefused
+        } else {
+            Self::Other
+        }
+    }
+}
 
 /// Raises the alert for a job whose last try just ended, if it failed: to the
 /// channels its type is routed to, and to each Administrator and Owner who
@@ -33,12 +58,12 @@ const QUIET: chrono::Duration = chrono::Duration::hours(24);
 /// * `state` - The daemon.
 /// * `library` - The library the job is in.
 /// * `job_id` - The job. One that waits for another try raises nothing.
-/// * `err` - Why it failed; `None` when its node stopped answering.
-pub(crate) async fn alert_failed_job(
+/// * `failure` - Why it failed.
+pub async fn alert_failed_job(
     state: &AppState,
     library: &LibraryStore,
     job_id: &str,
-    err: Option<&anyhow::Error>,
+    failure: JobFailure,
 ) {
     let job = match library.get_job(job_id).await {
         Ok(Some(job)) if job.state == JobState::Failed => job,
@@ -52,10 +77,10 @@ pub(crate) async fn alert_failed_job(
         Some(reference) => Some(PluginNames::load(state, library).await.name_of(reference)),
         None => None,
     };
-    let Some(alert) = alert_for(&job, plugin.as_deref(), err) else {
+    let Some(alert) = alert_for(&job, plugin.as_deref(), failure) else {
         return;
     };
-    let limits = bookclerkd_core::jobs::notify_queue_limits(state).await;
+    let limits = crate::jobs::notify_queue_limits(state).await;
     if let Err(err) = library.route_alert(&alert, QUIET, limits).await {
         warn!(%job_id, error = %err, "could not raise the alert for a failed job");
     }
@@ -82,17 +107,17 @@ pub(crate) async fn alert_failed_job(
     }
 }
 
-/// [`alert_failed_job`] for each job that failed because the node running
-/// its last try stopped answering.
+/// [`alert_failed_job`] for each job the library itself ended: the node
+/// running its last try stopped answering, or no node can run it.
 ///
 /// # Arguments
 ///
 /// * `state` - The daemon.
 /// * `library` - The library the jobs are in.
-/// * `job_ids` - The jobs, from [`bookclerk_library::LeaseSweep::failed`].
-pub(crate) async fn alert_lost_jobs(state: &AppState, library: &LibraryStore, job_ids: &[String]) {
+/// * `job_ids` - The jobs, such as [`bookclerk_library::LeaseSweep::failed`].
+pub async fn alert_lost_jobs(state: &AppState, library: &LibraryStore, job_ids: &[String]) {
     for job_id in job_ids {
-        alert_failed_job(state, library, job_id, None).await;
+        alert_failed_job(state, library, job_id, JobFailure::Other).await;
     }
 }
 
@@ -114,7 +139,7 @@ fn plugin_reference(job: &JobRecord) -> Option<&str> {
 ///
 /// * `job` - The job.
 /// * `plugin` - The name of the plugin it works with, if any.
-/// * `err` - Why it failed, when known.
+/// * `failure` - Why it failed.
 ///
 /// # Returns
 ///
@@ -123,14 +148,10 @@ fn plugin_reference(job: &JobRecord) -> Option<&str> {
 fn alert_for(
     job: &JobRecord,
     plugin: Option<&str>,
-    err: Option<&anyhow::Error>,
+    failure: JobFailure,
 ) -> Option<NewNotification> {
     let work = work_name(job.kind)?;
-    let signed_out = job.kind == JobKind::Scan
-        && err.is_some_and(|err| {
-            err.chain()
-                .any(|cause| matches!(cause.downcast_ref(), Some(SourceError::Auth(_))))
-        });
+    let signed_out = job.kind == JobKind::Scan && failure == JobFailure::SignInRefused;
     let (type_id, title, text, link_path) = if signed_out {
         (
             STORE_SIGN_IN_EXPIRED_NOTIFICATION_TYPE,

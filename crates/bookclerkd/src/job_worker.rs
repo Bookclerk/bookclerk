@@ -18,9 +18,9 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::api::AppState;
-use crate::job_alerts::{alert_failed_job, alert_lost_jobs};
 use crate::job_handler::{InProcessJobTransport, JobCommand, JobExecCtx, JobTransport};
 use crate::jobs::{note_job_failure, JobFailedForGood, JOB_SUSPENDED_DETAIL_PREFIX};
+use bookclerkd_core::job_alerts::{alert_failed_job, alert_lost_jobs, JobFailure};
 
 /// How long a worker may hold the [`AppState::job_runtime`] read permit while
 /// retrying a routed claim whose database call was unavailable.
@@ -710,7 +710,8 @@ async fn run_fenced_job(
                             {
                                 warn!(job_id = %fence.job_id, error = %err, "storage scan reclaim after failure failed");
                             }
-                            alert_failed_job(&state, &library, &fence.job_id, Some(&err)).await;
+                            alert_failed_job(&state, &library, &fence.job_id, JobFailure::of(&err))
+                                .await;
                         }
                         Ok(false) => {
                             warn!(
