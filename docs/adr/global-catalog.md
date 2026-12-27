@@ -954,11 +954,15 @@ When the fold weighs a subject it marks each of its keys
 
 A key's marks follow the subject: they are replaced each time the fold
 weighs it, so a key is upheld again once a verdict or more witnesses
-settle the conflict its way.
+settle the conflict its way. The fold writes the new marks over the old
+ones and only then removes those of keys it no longer marks, so a run
+that dies halfway never leaves a subject without the marks it had.
 
 A key keeps a share of its weight: one, less four times the share of its
 editions it is contradicted on, counted among the editions it is marked
-for. A library with one wrong file in a hundred keeps 96 percent; a key
+for. An edition counts once however many files it has, and as
+contradicted when the key is contradicted on any of them. A library with
+one wrong edition in a hundred keeps 96 percent; a key
 contradicted on a quarter of its editions keeps nothing. The share, not
 the count, because honest libraries are contradicted now and then: a
 file tagged as the wrong book, an edition sold under another's number.

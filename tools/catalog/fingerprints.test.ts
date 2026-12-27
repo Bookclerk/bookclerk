@@ -739,6 +739,87 @@ describe("the fold", () => {
     assert.ok((await marked()).includes("isbn:1#0/1 bad isbn:1 0"));
   });
 
+  it("counts an edition with a contradicted part once, as contradicted", async () => {
+    await key("k3");
+    await key("bad");
+    // Upheld on four editions, the key is contradicted on the second file
+    // of one of them: a quarter of its editions, which leaves it nothing.
+    await witness("isbn:1#0/2", await randomPrint(1), "k1", "k2", "bad");
+    await witness("isbn:1#1/2", await randomPrint(2), "k1", "k2", "k3");
+    await witness("isbn:1#1/2", await randomPrint(3), "bad");
+    for (let i = 2; i <= 4; i++)
+      await witness(`isbn:${i}#0/1`, await randomPrint(10 + i), "k1", "k2", "bad");
+    assert.equal((await fold()).pairs, 5);
+    await witness("isbn:9#0/1", await randomPrint(20), "k1", "bad");
+    assert.equal((await fold()).stopped, "nothing");
+  });
+
+  it("never leaves a subject without its marks when a run dies while recording", async () => {
+    // Enough marks that recording them takes more than one batch.
+    const keys = Array.from({ length: 30 }, (_, i) => `w${i}`);
+    const subjects = Array.from({ length: 36 }, (_, i) => `isbn:${i}#0/1`);
+    for (const keyId of keys) await key(keyId);
+    const print = await randomPrint(1);
+    await hold(print);
+    const rows = subjects.flatMap((subject) => keys.map((keyId) => [subject, keyId]));
+    const inserts: D1PreparedStatement[] = [];
+    for (let i = 0; i < rows.length; i += 15) {
+      const run = rows.slice(i, i + 15);
+      inserts.push(
+        db
+          .prepare(
+            `INSERT INTO fingerprint_witnesses (subject, digest, key_id, duration_ms, witnessed_day) VALUES ${run.map(() => "(?, ?, ?, ?, ?)").join(", ")}`,
+          )
+          .bind(...run.flatMap(([subject, keyId]) => [subject, print.digest, keyId, 1000, TODAY])),
+      );
+    }
+    await db.batch(inserts);
+    for (const subject of subjects) await queue(subject);
+    /**
+     * How many marks the database holds.
+     *
+     * @returns The count.
+     */
+    const count = async (): Promise<number> =>
+      (await db.prepare("SELECT COUNT(*) AS n FROM fingerprint_key_marks").first<{ n: number }>())
+        ?.n ?? 0;
+    assert.equal((await fold()).pairs, subjects.length);
+    assert.equal(await count(), rows.length);
+
+    // One key's witness goes, and the next run is lost after its first
+    // full batch of statements: every mark it had is still there.
+    await db
+      .prepare("DELETE FROM fingerprint_witnesses WHERE subject = ? AND key_id = ?")
+      .bind("isbn:0#0/1", "w0")
+      .run();
+    for (const subject of subjects) await queue(subject);
+    let lost = 0;
+    const dying = new Proxy(db, {
+      get(target, property): unknown {
+        if (property === "batch")
+          return async (statements: D1PreparedStatement[]): Promise<D1Result[]> => {
+            const results = await target.batch(statements);
+            if (statements.length === 50 && lost++ === 0) throw new Error("lost");
+            return results;
+          };
+        const value: unknown = Reflect.get(target, property, target);
+        return typeof value === "function"
+          ? (value as (...args: unknown[]) => unknown).bind(target)
+          : value;
+      },
+    });
+    await assert.rejects(
+      foldFingerprints({ db: dying, bucket, now: NOW, lease: async () => true }),
+      /lost/,
+    );
+    assert.equal(lost, 1);
+    assert.equal(await count(), rows.length);
+    // The run after it finishes the work, and drops the mark of the key
+    // that no longer witnesses the subject.
+    await fold();
+    assert.equal(await count(), rows.length - 1);
+  });
+
   it("gives up on a print that has not vested long after its last witness", async () => {
     const one = await randomPrint(1);
     const two = await randomPrint(2);
