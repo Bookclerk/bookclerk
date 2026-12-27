@@ -19,8 +19,8 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use bookclerk_library::{
-    LibraryStore, NewVector, VectorSpace, WorkRecord, VECTOR_KIND_NARRATIVE, VECTOR_KIND_TEXT,
-    VECTOR_KIND_WORK,
+    plain_description, LibraryStore, NewVector, VectorSpace, WorkRecord, VECTOR_KIND_NARRATIVE,
+    VECTOR_KIND_TEXT, VECTOR_KIND_WORK,
 };
 use sha2::{Digest, Sha256};
 
@@ -513,38 +513,6 @@ fn added(mut base: Vec<f32>, other: &[f32], weight: f32) -> Vec<f32> {
     }
     l2_normalize(&mut base);
     base
-}
-
-/// A description as the model reads it: markup dropped (everything
-/// between `<` and `>`), the common entities decoded, and runs of white
-/// space and control characters made one space. Stores send descriptions
-/// as HTML, and the tags would otherwise fill the pieces a description is
-/// cut into; a control character could be taken for a mark that parts a
-/// text.
-pub(crate) fn plain_description(description: &str) -> String {
-    let mut text = String::with_capacity(description.len());
-    let mut in_tag = false;
-    for c in description.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' if in_tag => {
-                in_tag = false;
-                text.push(' ');
-            }
-            _ if !in_tag && c.is_control() => text.push(' '),
-            _ if !in_tag => text.push(c),
-            _ => {}
-        }
-    }
-    let text = text
-        .replace("&nbsp;", " ")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&");
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// What a wish knows of the book it is for, from the store it was made

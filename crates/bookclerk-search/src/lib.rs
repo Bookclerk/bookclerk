@@ -18,7 +18,7 @@ pub use blend::{blend, MeaningMatch, WordMatch, WordRanking};
 pub use query::{
     Alternative, SearchField, SearchTerm, SearchText, MAX_ALTERNATIVES, MAX_QUERY_WORDS,
 };
-pub use works::{WorkHit, WorkMatchWindow, WorkMatches, WorkSearchIndex};
+pub use works::{WorkHit, WorkSearchIndex};
 
 use thiserror::Error;
 

@@ -1163,9 +1163,9 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
 - **`library_search_query`** takes the whole input as the text a person
   typed. Any text must stay within the word limits and search a fixed
   six-book index without an error. For lowercase words and `-word`, a
-  naive reading of the books' titles and authors says which books must be
-  found and which must be left out. `bookclerk-search` replays the same
-  oracle.
+  naive reading of the books' titles, authors and descriptions says which
+  books must be found and which must be left out. `bookclerk-search` replays
+  the same oracle.
 - **`linked_works_page`** selects one of the six Library sorts, a page size,
   an ownership filter and a sequence of works before the first newline.
   After the newline, optional bytes supply a caller's JSON cursor.
