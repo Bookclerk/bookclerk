@@ -334,6 +334,12 @@ struct PlacedWork<'a> {
 }
 
 impl PlacedWork<'_> {
+    /// The stored texts its titles were read from.
+    fn evidence(&self) -> impl Iterator<Item = String> + '_ {
+        let recordings = self.recordings.iter();
+        recordings.flat_map(|recording| recording.evidence.iter().cloned())
+    }
+
     /// Whether it stands at the place in `language`.
     fn stands_in(&self, language: &str) -> bool {
         self.languages.contains("") || self.languages.contains(language)
@@ -1170,18 +1176,16 @@ impl LibraryStore {
                 let Some(kept) = book.first() else {
                     continue;
                 };
-                let compared: BTreeSet<String> = book
-                    .iter()
-                    .chain([&work])
-                    .flat_map(|work| work.recordings)
-                    .flat_map(|recording| recording.evidence.iter().cloned())
-                    .collect();
-                if compared.len() > MOST_COMPARED {
+                let survivor_texts: BTreeSet<String> =
+                    book.iter().flat_map(PlacedWork::evidence).collect();
+                let loser_texts: BTreeSet<String> = work.evidence().collect();
+                if survivor_texts.len() + loser_texts.len() > MOST_COMPARED {
                     continue;
                 }
                 let evidence = JoinEvidence::SeriesPlace {
                     series_id,
-                    compared: &compared,
+                    survivor_texts: &survivor_texts,
+                    loser_texts: &loser_texts,
                 };
                 pass.hold().await?;
                 if self.join_works(kept.id, work.id, evidence).await? {

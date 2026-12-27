@@ -117,12 +117,15 @@ pub enum JoinEvidence<'a> {
     SeriesPlace {
         /// The series (`series.id`).
         series_id: &'a str,
-        /// Every text that was compared, of either work's recordings
+        /// Every text of the surviving work's recordings that was compared
         /// ([`super::recording_tracks::WorkRecording::evidence`]). A join
-        /// writes nothing when a recording has any other by then: it may
+        /// writes nothing when one of them has any other by then: it may
         /// name another book. The texts themselves are compared, as the
         /// time a row says it changed can be before the time it did.
-        compared: &'a BTreeSet<String>,
+        survivor_texts: &'a BTreeSet<String>,
+        /// The same of the work joined into it. Each work is held to its
+        /// own: two texts of one work are never compared with each other.
+        loser_texts: &'a BTreeSet<String>,
     },
 }
 
@@ -141,22 +144,31 @@ impl<'a> JoinEvidence<'a> {
             Self::Identifier(_) => "EXISTS (SELECT 1 FROM work_identifiers \
                  WHERE scheme = ? AND value = ? AND work_id = ?)"
                 .to_string(),
-            Self::SeriesPlace { compared, .. } => {
-                let known = vec!["?"; compared.len().max(1)].join(", ");
-                format!(
-                    "EXISTS (SELECT 1 FROM series_entries x \
-                 JOIN series_entries y ON y.series_id = x.series_id \
-                    AND y.sort_position = x.sort_position \
-                    AND (y.language = x.language OR x.language = '' OR y.language = '') \
-                 WHERE x.series_id = ? AND x.work_id = ? AND y.work_id = ?) \
-                 AND NOT EXISTS (SELECT 1 FROM expressions x \
-                 JOIN editions n ON n.expression_id = x.id \
-                 WHERE x.work_id IN (?, ?) AND {EVIDENCE_TEXT} NOT IN ({known})) \
-                 AND NOT EXISTS (SELECT 1 FROM expressions x \
-                 JOIN editions e ON e.expression_id = x.id \
-                 JOIN store_listings n ON n.edition_id = e.id \
-                 WHERE x.work_id IN (?, ?) AND {EVIDENCE_TEXT} NOT IN ({known}))"
-                )
+            Self::SeriesPlace {
+                survivor_texts,
+                loser_texts,
+                ..
+            } => {
+                let mut condition = "EXISTS (SELECT 1 FROM series_entries x \
+                     JOIN series_entries y ON y.series_id = x.series_id \
+                        AND y.sort_position = x.sort_position \
+                        AND (y.language = x.language OR x.language = '' OR y.language = '') \
+                     WHERE x.series_id = ? AND x.work_id = ? AND y.work_id = ?)"
+                    .to_string();
+                for texts in [survivor_texts, loser_texts] {
+                    let known = vec!["?"; texts.len().max(1)].join(", ");
+                    for named in [
+                        "editions n ON n.expression_id = x.id",
+                        "editions e ON e.expression_id = x.id \
+                         JOIN store_listings n ON n.edition_id = e.id",
+                    ] {
+                        condition.push_str(&format!(
+                            " AND NOT EXISTS (SELECT 1 FROM expressions x JOIN {named} \
+                             WHERE x.work_id = ? AND {EVIDENCE_TEXT} NOT IN ({known}))"
+                        ));
+                    }
+                }
+                condition
             }
         }
     }
@@ -171,14 +183,17 @@ impl<'a> JoinEvidence<'a> {
             ],
             Self::SeriesPlace {
                 series_id,
-                compared,
+                survivor_texts,
+                loser_texts,
             } => {
                 let mut binds = vec![series_id, survivor, loser];
-                for _table in ["editions", "store_listings"] {
-                    binds.extend([survivor, loser]);
-                    binds.extend(compared.iter().map(String::as_str));
-                    // A list needs one; no text is empty.
-                    binds.extend(compared.is_empty().then_some(""));
+                for (work, texts) in [(survivor, survivor_texts), (loser, loser_texts)] {
+                    for _table in ["editions", "store_listings"] {
+                        binds.push(work);
+                        binds.extend(texts.iter().map(String::as_str));
+                        // A list needs one; no text is empty.
+                        binds.extend(texts.is_empty().then_some(""));
+                    }
                 }
                 binds
             }

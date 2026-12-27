@@ -703,45 +703,52 @@ async fn a_join_by_place_holds_only_for_what_was_read() {
             .unwrap()
             .unwrap()
             .id;
-        let compared: BTreeSet<String> = store
-            .work_recordings(&found)
-            .await
-            .unwrap()
-            .into_values()
-            .flatten()
-            .flat_map(|recording| recording.evidence)
-            .collect();
-        assert_eq!(compared.len(), 2, "{name}: {compared:?}");
-        let join = |compared: BTreeSet<String>| {
+        let mut read = store.work_recordings(&found).await.unwrap();
+        let mut texts_of = |work: &String| -> BTreeSet<String> {
+            let recordings = read.remove(work).unwrap().into_iter();
+            recordings.flat_map(|one| one.evidence).collect()
+        };
+        let compared = [texts_of(&found[0]), texts_of(&found[1])];
+        assert!(compared.iter().all(|texts| texts.len() == 1), "{name}");
+        let join = |survivor_texts: BTreeSet<String>, loser_texts: BTreeSet<String>| {
             let (store, found, series_id) = (&store, &found, &series_id);
             async move {
                 let evidence = JoinEvidence::SeriesPlace {
                     series_id,
-                    compared: &compared,
+                    survivor_texts: &survivor_texts,
+                    loser_texts: &loser_texts,
                 };
                 let joined = store.join_works(&found[0], &found[1], evidence);
                 joined.await.unwrap()
             }
         };
-        // A name of either that was not compared, also when the row says it
-        // changed long ago.
-        assert!(!join(BTreeSet::new()).await, "{name}");
-        for one in &compared {
-            let others = compared.iter().filter(|text| *text != one).cloned();
-            assert!(!join(others.collect()).await, "{name}: {one} is new");
+        // A name of either that was not compared as its own.
+        let [first, second] = compared;
+        for (survivor, loser) in [
+            (BTreeSet::new(), second.clone()),
+            (first.clone(), BTreeSet::new()),
+            (second.clone(), first.clone()),
+        ] {
+            assert!(!join(survivor, loser).await, "{name}: a new name");
         }
-        let listing_title = |title: &'static str| {
+        // A listing that changed, though its row does not say when, also to
+        // the other work's name.
+        for title in ["Journey: Dusk", "Journey: Dawn", "Journey"] {
             store_listings::Entity::update_many()
                 .col_expr(store_listings::Column::Title, title.into())
                 .filter(store_listings::Column::ProductId.eq("A1"))
                 .exec(store.db())
-        };
-        listing_title("Journey: Dusk").await.unwrap();
-        assert!(!join(compared.clone()).await, "{name}: a listing changed");
-        listing_title("Journey").await.unwrap();
+                .await
+                .unwrap();
+            // The last puts it back.
+            if title != "Journey" {
+                let joined = join(first.clone(), second.clone()).await;
+                assert!(!joined, "{name}: {title}");
+            }
+        }
         if by_hand {
             // Nothing but that kept the two apart.
-            assert!(join(compared).await, "{name}: nothing changed");
+            assert!(join(first, second).await, "{name}: nothing changed");
             continue;
         }
         expressions::Entity::update_many()
