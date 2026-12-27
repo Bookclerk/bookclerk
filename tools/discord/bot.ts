@@ -1,0 +1,330 @@
+// What each command and button does. An interaction gets its first answer
+// at once: either the whole answer, when the routing database has it, or a
+// note that the bot is working, which the library's object later replaces.
+
+import { editAnswer } from "./discord.ts";
+import { allowed, type Env } from "./env.ts";
+import type { CodeKind, Question } from "./frames.ts";
+import type { Button, Command, Origin } from "./interactions.ts";
+import { sha256 } from "./library-key.ts";
+import type { LibrarySocket } from "./library.ts";
+import {
+  confirmMessage,
+  EPHEMERAL,
+  librariesMessage,
+  message,
+  TEXT,
+  type Message,
+} from "./render.ts";
+import { type LibraryRow, type Routing } from "./routing.ts";
+
+/** Discord's interaction response types this bot uses. */
+const RESPONSE = {
+  /** A new message. */
+  message: 4,
+  /** "Thinking", replaced later. */
+  deferred: 5,
+  /** Replace the button's message. */
+  update: 7,
+} as const;
+
+/** The first answer to an interaction. */
+export interface FirstAnswer {
+  /** Response type. */
+  readonly type: number;
+  /** The message, or the flags of the note. */
+  readonly data?: Message | { /** Flag bits. */ readonly flags: number };
+}
+
+/** What a command works with. */
+export interface Context {
+  /** Bindings. */
+  readonly env: Env;
+  /** The routing database. */
+  readonly routing: Routing;
+  /** Keeps work going after the first answer was sent. */
+  readonly later: (work: Promise<unknown>) => void;
+}
+
+/**
+ * A private message as the first answer.
+ *
+ * @param content - Safe text.
+ * @returns The answer.
+ */
+function say(content: string): FirstAnswer {
+  return { type: RESPONSE.message, data: message(content, EPHEMERAL) };
+}
+
+/**
+ * Replaces the message a button was on.
+ *
+ * @param content - Safe text.
+ * @returns The answer.
+ */
+function replace(content: string): FirstAnswer {
+  return { type: RESPONSE.update, data: message(content) };
+}
+
+/**
+ * The object of a library.
+ *
+ * @param env - Bindings.
+ * @param id - Library id.
+ * @returns Its stub.
+ */
+function objectOf(env: Env, id: string): DurableObjectStub<LibrarySocket> {
+  return env.LIBRARIES.getByName(id);
+}
+
+/**
+ * Sends a question to a library and, when it cannot be asked, says so in
+ * place of the note.
+ *
+ * @param context - Bindings and database.
+ * @param origin - Who asked.
+ * @param library - Library id.
+ * @param question - The question.
+ * @param request - For a link or a pairing, the id of the waiting request.
+ */
+async function ask(
+  context: Context,
+  origin: Origin,
+  library: string,
+  question: Question,
+  request?: string,
+): Promise<void> {
+  const { application, token, user } = origin;
+  const result = await objectOf(context.env, library).ask({
+    application,
+    token,
+    user: user.id,
+    question,
+    ...(request === undefined ? {} : { request }),
+  });
+  if (result === "sent") return;
+  await editAnswer(application, token, message(result === "busy" ? TEXT.busy : TEXT.offline));
+}
+
+/**
+ * Picks the library a command goes to: the one paired with the server it
+ * was typed in, if this person linked it, or else their default.
+ *
+ * @param routing - The database.
+ * @param origin - Who asked, and where.
+ * @returns The library, or undefined when they linked none.
+ */
+async function route(routing: Routing, origin: Origin): Promise<LibraryRow | undefined> {
+  const libraries = await routing.librariesOf(origin.user.id);
+  if (libraries.length > 1 && origin.server !== undefined) {
+    const paired = (await routing.pairing(origin.server.guild))?.library;
+    const here = libraries.find((library) => library.id === paired);
+    if (here !== undefined) return here;
+  }
+  return libraries[0];
+}
+
+/**
+ * Finds a linked library by what a person typed.
+ *
+ * @param libraries - Their libraries, in the order `/libraries` shows.
+ * @param typed - A number from that list, or a name in any case.
+ * @returns The library, or undefined when nothing or more than one matches.
+ */
+export function pickLibrary(
+  libraries: readonly LibraryRow[],
+  typed: string,
+): LibraryRow | undefined {
+  const named = libraries.filter((one) => one.name.toLowerCase() === typed.toLowerCase());
+  if (named.length === 1) return named[0];
+  return /^[0-9]{1,2}$/.test(typed) ? libraries[Number(typed) - 1] : undefined;
+}
+
+/**
+ * Why a person may not pair or unpair here, if so.
+ *
+ * @param origin - Who asked, and where.
+ * @returns The sentence to show, or undefined when they may.
+ */
+function pairingRefusal(origin: Origin): string | undefined {
+  if (origin.server === undefined) return TEXT.serverOnly;
+  return origin.server.canManage ? undefined : TEXT.managersOnly;
+}
+
+/**
+ * `/link` and `/pair`: shows whose code it is and asks to confirm.
+ *
+ * @param context - Bindings and database.
+ * @param origin - Who asked.
+ * @param kind - What the command links.
+ * @param code - The normalized code.
+ * @returns The first answer.
+ */
+async function preview(
+  context: Context,
+  origin: Origin,
+  kind: CodeKind,
+  code: string | undefined,
+): Promise<FirstAnswer> {
+  const refusal = kind === "server" ? pairingRefusal(origin) : undefined;
+  if (refusal !== undefined) return say(refusal);
+  if (!(await allowed(context.env.LIMIT_CODES, origin.user.id))) return say(TEXT.tooManyTries);
+  if (code === undefined) return say(TEXT.badCode);
+  const hash = await sha256(code);
+  const found = await context.routing.peekCode(hash);
+  if (found === undefined) return say(TEXT.badCode);
+  if (found.kind !== kind) return say(kind === "patron" ? TEXT.serverCode : TEXT.patronCode);
+  return { type: RESPONSE.message, data: confirmMessage(kind, found.name, hash) };
+}
+
+/**
+ * Confirms a link or a pairing: uses the code up and asks the library.
+ *
+ * @param context - Bindings and database.
+ * @param origin - Who pressed the button.
+ * @param button - The button.
+ * @returns The first answer.
+ */
+async function confirm(
+  context: Context,
+  origin: Origin,
+  button: Extract<Button, { codeHash: string }>,
+): Promise<FirstAnswer> {
+  const { routing } = context;
+  if (!(await allowed(context.env.LIMIT_CODES, origin.user.id))) return replace(TEXT.tooManyTries);
+  const { codeHash } = button;
+  const kind: CodeKind = button.name === "link" ? "patron" : "server";
+  // The permission may have changed since the command, so it counts again.
+  const refusal = kind === "server" ? pairingRefusal(origin) : undefined;
+  if (refusal !== undefined) return replace(refusal);
+  const code = await routing.peekCode(codeHash);
+  if (code?.kind !== kind) return replace(TEXT.badCode);
+  let question: Question;
+  if (kind === "server" && origin.server !== undefined) {
+    const { guild } = origin.server;
+    const current = (await routing.pairing(guild))?.library;
+    if (current !== undefined && current !== code.library) return replace(TEXT.alreadyPaired);
+    question = { kind: "pair", code: codeHash, guild };
+  } else {
+    question = { kind: "link", code: codeHash, name: origin.user.name };
+  }
+  // An offline library could not answer, so its code is not used up.
+  if (!(await objectOf(context.env, code.library).connected())) return replace(TEXT.offline);
+  // The place is held now, so the library's answer cannot pass the limit or
+  // undo a `/forget` that comes first.
+  if (kind === "patron" && !(await routing.reserveLink(origin.user.id, code.library)))
+    return replace(TEXT.tooManyLibraries);
+  const library = await routing.takeCode(codeHash, kind);
+  if (library === undefined) return replace(TEXT.badCode);
+  const request =
+    origin.server !== undefined && question.kind === "pair"
+      ? await routing.requestPair(question.guild, library, origin.server.channel)
+      : await routing.requestLink(origin.user.id, library);
+  context.later(ask(context, origin, library, question, request));
+  // Without the buttons: "Cancel" could not call the question back.
+  return replace(TEXT.asking);
+}
+
+/**
+ * `/unlink`: ends a link here, and tells the library.
+ *
+ * @param context - Bindings and database.
+ * @param user - Discord user id.
+ * @param typed - Which library, or undefined.
+ * @returns The first answer.
+ */
+async function unlink(
+  context: Context,
+  user: string,
+  typed: string | undefined,
+): Promise<FirstAnswer> {
+  const libraries = await context.routing.librariesOf(user);
+  if (libraries.length === 0) return say(TEXT.noLink);
+  if (typed === undefined && libraries.length > 1)
+    return { type: RESPONSE.message, data: librariesMessage(libraries) };
+  const library = typed === undefined ? libraries[0] : pickLibrary(libraries, typed);
+  if (library === undefined) return say(TEXT.whichLibrary);
+  await context.routing.unlink(user, library.id);
+  context.later(objectOf(context.env, library.id).tell(library.id, { type: "unlinked", user }));
+  return { type: RESPONSE.message, data: librariesMessage(libraries.filter((l) => l !== library)) };
+}
+
+/**
+ * Answers a command.
+ *
+ * @param context - Bindings and database.
+ * @param origin - Who asked.
+ * @param command - The command.
+ * @returns The first answer.
+ */
+export async function onCommand(
+  context: Context,
+  origin: Origin,
+  command: Command,
+): Promise<FirstAnswer> {
+  const { env, routing } = context;
+  const user = origin.user.id;
+  if (!(await allowed(env.LIMIT_COMMANDS, user))) return say(TEXT.tooManyTries);
+  switch (command.name) {
+    case "help":
+      return say(TEXT.help);
+    case "link":
+      return preview(context, origin, "patron", command.code);
+    case "pair":
+      return preview(context, origin, "server", command.code);
+    case "libraries":
+      return { type: RESPONSE.message, data: librariesMessage(await routing.librariesOf(user)) };
+    case "default": {
+      const library = pickLibrary(await routing.librariesOf(user), command.library ?? "");
+      if (library === undefined) return say(TEXT.whichLibrary);
+      await routing.choose(user, library.id);
+      return { type: RESPONSE.message, data: librariesMessage(await routing.librariesOf(user)) };
+    }
+    case "unlink":
+      return unlink(context, user, command.library);
+    case "forget":
+      for (const id of await routing.forget(user))
+        context.later(objectOf(env, id).tell(id, { type: "unlinked", user }));
+      return say(TEXT.forgotten);
+    case "unpair": {
+      const refusal = pairingRefusal(origin);
+      if (refusal !== undefined || origin.server === undefined)
+        return say(refusal ?? TEXT.serverOnly);
+      const { guild } = origin.server;
+      // Also one that still waits for its library.
+      const waited = await routing.endPairRequest(guild);
+      const library = (await routing.pairing(guild))?.library;
+      if (library === undefined || !(await routing.unpair(guild, library)))
+        return say(waited ? TEXT.unpaired : TEXT.notPaired);
+      context.later(objectOf(env, library).tell(library, { type: "unpaired", guild }));
+      return say(TEXT.unpaired);
+    }
+    case "search":
+    case "recommend": {
+      const library = await route(routing, origin);
+      if (library === undefined) return say(TEXT.noLink);
+      const question: Question =
+        command.name === "search"
+          ? { kind: "search", query: command.query }
+          : { kind: "recommend" };
+      context.later(ask(context, origin, library.id, question));
+      return { type: RESPONSE.deferred, data: { flags: EPHEMERAL } };
+    }
+  }
+}
+
+/**
+ * Answers a button.
+ *
+ * @param context - Bindings and database.
+ * @param origin - Who pressed it.
+ * @param button - The button.
+ * @returns The first answer.
+ */
+export async function onButton(
+  context: Context,
+  origin: Origin,
+  button: Button,
+): Promise<FirstAnswer> {
+  return button.name === "cancel" ? replace(TEXT.cancelled) : confirm(context, origin, button);
+}

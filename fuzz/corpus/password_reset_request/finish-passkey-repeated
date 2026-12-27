@@ -1,1 +1,1 @@
-{"token":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","password":"pw","passkey":{"challenge_id":"c","challenge_id":"d","credential":{}}}
+{"token":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","password":"pw","passkey":{"challenge_id":"c","challenge_id":"d","credential":{"id":"pQEC","rawId":"pQEC","type":"public-key","response":{"authenticatorData":"AQ","clientDataJSON":"Ag","signature":"Aw","userHandle":"AA"},"extensions":{}}}}

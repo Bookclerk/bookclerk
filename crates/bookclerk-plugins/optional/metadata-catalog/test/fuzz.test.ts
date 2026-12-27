@@ -311,6 +311,14 @@ function checkRecord(record: CatalogRecord, raw: readonly Record<string, unknown
   }
   for (const id of [...record.authors, ...(record.work === undefined ? [] : [record.work])])
     assert.match(id, /^[WP][0-7][0-9A-HJKMNP-TV-Z]{25}$/);
+  if (record.original !== undefined) {
+    assert.match(record.original, /^W[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
+    assert.notEqual(record.original, record.id);
+    assert.ok(
+      raw.some((r) => (r["translationOf"] as { id?: unknown } | null)?.id === record.original),
+      "only the record's own link names an original",
+    );
+  }
 }
 
 test("sign-in answers give a header-safe token or nothing", async () => {

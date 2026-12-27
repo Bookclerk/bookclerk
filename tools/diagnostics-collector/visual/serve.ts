@@ -139,6 +139,7 @@ const ISSUE: IssueRow = {
   prs_synced_at: NOW - 3_600_000,
   fixed_in_label: null,
   regression_of: null,
+  duplicate_of: null,
   summary_sent: null,
   summary_sent_at: NOW - 2 * DAY_MS,
   summary_handed_at: null,
