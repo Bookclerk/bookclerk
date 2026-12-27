@@ -14,8 +14,9 @@ use bookclerk_config::{Config, Paths};
 use bookclerk_db_testkit::{BindingDatabase, Profile};
 use bookclerk_plugin_e2e::{skip_or_fail, StagedScope};
 use bookclerk_plugin_host::{
-    consent_request, discover_plugins, CliInvokeParams, Entrypoint, PluginFamily, PluginGrantStore,
-    PluginSession, SearchCatalogParams, HOST_SHARED_ACCOUNT, OPERATOR_ACCOUNT,
+    consent_request, discover_plugins, discover_themes, packaged_theme, CliInvokeParams,
+    Entrypoint, PluginFamily, PluginGrantStore, PluginSession, SearchCatalogParams,
+    HOST_SHARED_ACCOUNT, OPERATOR_ACCOUNT,
 };
 use bookclerk_plugin_sdk::{
     CatalogField, CatalogSort, QueueBatch, QueueMessage, QueueResult, QueueRetry,
@@ -245,6 +246,22 @@ async fn staged_first_party_plugins_describe() {
         assert!(
             ids.contains(&expected.as_str()),
             "expected plugin `{expected}` in {ids:?}"
+        );
+    }
+
+    // A theme starts nothing: it is staged with every file it names, and is
+    // not among the plugins.
+    let themes = discover_themes(&config);
+    for expected in scope.required_themes() {
+        let theme = themes
+            .iter()
+            .find(|theme| theme.manifest.id == expected)
+            .unwrap_or_else(|| panic!("expected theme `{expected}`"));
+        packaged_theme(&theme.root, &theme.manifest)
+            .unwrap_or_else(|e| panic!("theme {expected}: {e}"));
+        assert!(
+            !ids.contains(&expected),
+            "theme `{expected}` is listed to run"
         );
     }
 
