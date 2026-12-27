@@ -277,6 +277,24 @@ async fn a_copy_that_changed_keeps_no_transcript() {
         assert_eq!(read.len(), 1);
         assert!(!read[0].readable);
         assert!(untranscribed(&store).await.is_empty());
+
+        // Written again, the copy may be readable now: the walk tries it.
+        let row = crate::entities::edition_files::Entity::find_by_id((
+            "local".to_owned(),
+            "Emma/Emma.m4b".to_owned(),
+        ))
+        .one(store.db())
+        .await
+        .unwrap()
+        .unwrap();
+        let mut row: crate::entities::edition_files::ActiveModel = row.into();
+        row.written_at = Set("2031-02-01T00:00:00+00:00".to_owned());
+        row.update(store.db()).await.unwrap();
+        assert_eq!(
+            untranscribed(&store).await,
+            std::slice::from_ref(&emma),
+            "{profile:?}"
+        );
     }
 }
 

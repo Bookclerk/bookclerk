@@ -169,7 +169,31 @@ fn has_transcript(
         .expr(Expr::val(1))
         .from(transcripts::Entity)
         .and_where(Expr::col((transcripts::Entity, transcripts::Column::EditionId)).equals(edition))
-        .and_where(Expr::col((transcripts::Entity, transcripts::Column::Complete)).eq(1));
+        .and_where(Expr::col((transcripts::Entity, transcripts::Column::Complete)).eq(1))
+        // Text of a recording still stands when its file is written
+        // again; "could not be read" says nothing of the new bytes.
+        .cond_where(
+            Condition::any()
+                .add(Expr::col((transcripts::Entity, transcripts::Column::Status)).eq("ok"))
+                .add(Expr::exists(
+                    Query::select()
+                        .expr(Expr::val(1))
+                        .from(edition_files::Entity)
+                        .and_where(
+                            Expr::col((edition_files::Entity, edition_files::Column::Destination))
+                                .equals((transcripts::Entity, transcripts::Column::Destination)),
+                        )
+                        .and_where(
+                            Expr::col((edition_files::Entity, edition_files::Column::StorageKey))
+                                .equals((transcripts::Entity, transcripts::Column::StorageKey)),
+                        )
+                        .and_where(
+                            Expr::col((edition_files::Entity, edition_files::Column::WrittenAt))
+                                .equals((transcripts::Entity, transcripts::Column::WrittenAt)),
+                        )
+                        .to_owned(),
+                )),
+        );
     if let Some(mode) = mode {
         select.and_where(Expr::col((transcripts::Entity, transcripts::Column::Mode)).eq(mode.as_str()));
     }
@@ -181,8 +205,9 @@ impl LibraryStore {
     /// no transcript, in id order after `after`.
     ///
     /// An edition whose copy the job found unreadable has rows and is not
-    /// listed again; neither is one whose audio was written again at the
-    /// same keys, since the text of the same recording still stands.
+    /// listed again until its audio is written again; one with text whose
+    /// audio was written again at the same keys is not listed, since the
+    /// text of the same recording still stands.
     ///
     /// # Arguments
     ///
