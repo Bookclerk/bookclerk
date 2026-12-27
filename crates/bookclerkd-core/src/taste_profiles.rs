@@ -166,10 +166,12 @@ pub struct ProfileCache {
     /// were read from. A generation never changes, so an entry is right
     /// for as long as the subject's pointer names it.
     stored: Mutex<VecDeque<(TasteGeneration, Arc<StoredProfile>)>>,
-    /// What was read of the works on each subject's profile. It outlives
-    /// the matrix the profile was read against, so a rebuilt matrix costs a
-    /// read of the works whose vectors changed, not of all of them.
-    lines: Mutex<VecDeque<(String, Arc<WorkLines>)>>,
+    /// What was read of the works on each subject's profile, with the
+    /// profile's revision. It outlives the matrix the profile was read
+    /// against, so a rebuilt matrix costs a read of the works whose vectors
+    /// changed, not of all of them. A taste built again reads all of them
+    /// again: genres can change without a new vector.
+    lines: Mutex<VecDeque<(String, String, Arc<WorkLines>)>>,
     /// Who is reading a subject's works for a new entry in `kept`, by
     /// subject: a page asks for one profile several times at once, and the
     /// others wait for the first to keep it.
@@ -218,25 +220,26 @@ impl ProfileCache {
         Arc::clone(reading.entry(subject.to_owned()).or_default())
     }
 
-    /// What was last read of the works on `subject`'s profile, by work id.
-    pub async fn lines(&self, subject: &str) -> Option<Arc<WorkLines>> {
+    /// What was last read of the works on `subject`'s profile of
+    /// `revision`, by work id.
+    pub async fn lines(&self, subject: &str, revision: &str) -> Option<Arc<WorkLines>> {
         self.lines
             .lock()
             .await
             .iter()
-            .find(|(of, _)| of == subject)
-            .map(|(_, lines)| Arc::clone(lines))
+            .find(|(of, read_for, _)| of == subject && read_for == revision)
+            .map(|(_, _, lines)| Arc::clone(lines))
     }
 
     /// Keeps `lines` as what was last read of the works on `subject`'s
-    /// profile, forgetting the oldest beyond [`PROFILE_CACHE_ENTRIES`].
-    pub async fn keep_lines(&self, subject: &str, lines: WorkLines) {
+    /// profile of `revision`, forgetting the oldest beyond [`PROFILE_CACHE_ENTRIES`].
+    pub async fn keep_lines(&self, subject: &str, revision: &str, lines: WorkLines) {
         let mut kept = self.lines.lock().await;
-        kept.retain(|(of, _)| of != subject);
+        kept.retain(|(of, _, _)| of != subject);
         while kept.len() >= PROFILE_CACHE_ENTRIES {
             kept.pop_front();
         }
-        kept.push_back((subject.to_owned(), Arc::new(lines)));
+        kept.push_back((subject.to_owned(), revision.to_owned(), Arc::new(lines)));
     }
 
     /// The profile kept for `subject`, when it is `revision` read

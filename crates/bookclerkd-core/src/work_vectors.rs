@@ -475,7 +475,7 @@ struct Held {
     matrix: Option<(Arc<WorkMatrix>, Stamp, LibraryStore)>,
     /// When the table was last looked at for a change.
     looked: Option<Instant>,
-    /// How long the last rebuild took, reading included.
+    /// How long the last rebuild took, reading included; zero when it failed.
     rebuilt_in: Duration,
     /// Query vectors by `(space, text)`, oldest first.
     queries: VecDeque<(VectorSpace, String, Arc<Vec<f32>>)>,
@@ -626,6 +626,9 @@ impl WorkVectors {
                 return Ok(matrix);
             }
         }
+        // Until this rebuild succeeds, the table is looked at as often as on
+        // a fast host: a failed one is tried again soon.
+        held.rebuilt_in = Duration::ZERO;
         let started = Instant::now();
         let stored = library.work_vectors_in(space).await?;
         // Scaling and stamping every vector is work for a processor, not

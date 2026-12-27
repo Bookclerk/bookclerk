@@ -457,7 +457,7 @@ async fn kept_profile(
         Some(choices) => profile.clone().weighing_choices(choices),
         None => profile.clone(),
     };
-    let earlier = cache.lines(&subject_key).await;
+    let earlier = cache.lines(&subject_key, &profile.revision).await;
     let mut lines: HashMap<String, WorkLine> = HashMap::new();
     let mut ids: Vec<String> = Vec::new();
     for member in profile.axes.iter().flat_map(|axis| axis.members.iter()) {
@@ -511,7 +511,9 @@ async fn kept_profile(
                 },
             );
         }
-        cache.keep_lines(&subject_key, lines.clone()).await;
+        cache
+            .keep_lines(&subject_key, &profile.revision, lines.clone())
+            .await;
     }
     let mut titles = HashMap::with_capacity(lines.len());
     let mut genres = HashMap::with_capacity(lines.len());
@@ -3131,11 +3133,11 @@ pub(crate) mod tests {
         // Marks what is kept, so a work read again is told from one that
         // was not.
         let cache = &state.work_vectors.radars;
-        let mut lines = HashMap::clone(&*cache.lines("operator").await.unwrap());
+        let mut lines = HashMap::clone(&*cache.lines("operator", &profile.revision).await.unwrap());
         for line in lines.values_mut() {
             line.title.push('*');
         }
-        cache.keep_lines("operator", lines).await;
+        cache.keep_lines("operator", &profile.revision, lines).await;
         let dims = first_matrix.vector_of(&tale).unwrap().len();
         let mut vector = vec![0.0_f32; dims];
         vector[0] = 3.0;
@@ -3162,6 +3164,8 @@ pub(crate) mod tests {
         assert_eq!(next.titles[&returns], "The Dragon Returns*");
         assert_eq!(next.genres, first.genres);
         assert_eq!(next.narrowest, first.narrowest);
+        // A taste built again reads every work again.
+        assert!(cache.lines("operator", "another revision").await.is_none());
     }
 
     #[tokio::test]

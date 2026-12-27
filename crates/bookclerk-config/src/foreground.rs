@@ -24,7 +24,7 @@
 //! never wait.
 
 use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -53,6 +53,8 @@ tokio::task_local! {
 pub struct Foreground {
     /// Requests being answered right now.
     active: AtomicUsize,
+    /// Requests ever counted, so a wait sees one that came and went.
+    arrived: AtomicU64,
     /// Notified each time `active` falls to zero.
     quiet: Notify,
     /// Until when background work runs without waiting, because it already
@@ -88,6 +90,7 @@ impl Foreground {
     pub fn new(enabled: bool) -> Self {
         Self {
             active: AtomicUsize::new(0),
+            arrived: AtomicU64::new(0),
             quiet: Notify::new(),
             paid_until: Mutex::new(None),
             enabled,
@@ -97,6 +100,7 @@ impl Foreground {
     /// Counts a request as being answered until the guard is dropped.
     pub fn enter(&self) -> ForegroundGuard<'_> {
         self.active.fetch_add(1, Ordering::AcqRel);
+        self.arrived.fetch_add(1, Ordering::AcqRel);
         ForegroundGuard { owner: self }
     }
 
@@ -121,7 +125,10 @@ impl Foreground {
         // bursts would otherwise cost every small unit most of a wait.
         let _ = tokio::time::timeout(longest, self.settled()).await;
         let ended = Instant::now();
-        *self.paid() = Some(ended + ended.duration_since(started));
+        let until = ended + ended.duration_since(started);
+        // Another job's longer wait may have paid for more already.
+        let mut paid = self.paid();
+        *paid = Some(paid.map_or(until, |earlier| earlier.max(until)));
     }
 
     /// Resolves once no request has been running for [`SETTLE`].
@@ -133,8 +140,11 @@ impl Foreground {
             if self.active.load(Ordering::Acquire) > 0 {
                 quiet.await;
             }
+            let arrived = self.arrived.load(Ordering::Acquire);
             tokio::time::sleep(SETTLE).await;
-            if self.active.load(Ordering::Acquire) == 0 {
+            if self.active.load(Ordering::Acquire) == 0
+                && self.arrived.load(Ordering::Acquire) == arrived
+            {
                 return;
             }
         }
@@ -267,6 +277,46 @@ mod tests {
         }
         // Two seconds of work in turns of half a second.
         assert_eq!(started.elapsed(), Duration::from_secs(4));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_in_the_settling_time_starts_it_again() {
+        let host = Foreground::new(true);
+        let first = host.enter();
+        let started = Instant::now();
+        tokio::join!(host.wait_for_quiet(TURN), async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            drop(first);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let short = host.enter();
+            tokio::time::sleep(Duration::from_millis(19)).await;
+            drop(short);
+        });
+        assert_eq!(started.elapsed(), Duration::from_millis(10) + SETTLE * 2);
+    }
+
+    /// A short wait of one job does not take back what a longer wait of
+    /// another has paid for.
+    #[tokio::test(start_paused = true)]
+    async fn overlapping_waits_keep_the_longer_allowance() {
+        let host = Foreground::new(true);
+        let busy = host.enter();
+        tokio::join!(
+            host.wait_for_quiet(TURN),
+            async {
+                tokio::time::sleep(TURN - Duration::from_millis(10)).await;
+                host.wait_for_quiet(TURN).await;
+            },
+            async {
+                tokio::time::sleep(TURN + Duration::from_millis(10)).await;
+                drop(busy);
+            }
+        );
+        let _busy = host.enter();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let started = Instant::now();
+        host.wait_for_quiet(TURN).await;
+        assert_eq!(started.elapsed(), Duration::ZERO);
     }
 
     /// Quiet moments between bursts end each wait early; the work still gets

@@ -1390,6 +1390,19 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
             Command("npm ci (plugin-sdk)", ["npm", "ci"], cwd=sdk),
             Command("npm run build (plugin-sdk)", ["npm", "run", "build"], cwd=sdk),
             # The isolate embeds are bundled from src/; a stale committed bundle is drift.
+            # One that was never committed is untracked, which `git diff` ignores.
+            Command(
+                "embeds are committed",
+                [
+                    "git",
+                    "ls-files",
+                    "--error-unmatch",
+                    "--",
+                    "embed/bookclerk_plugin.js",
+                    "embed/bookclerk_plugin.min.js",
+                ],
+                cwd=sdk,
+            ),
             Command("embed drift", ["git", "diff", "--exit-code", "--", "embed"], cwd=sdk),
         ]
         for script in (

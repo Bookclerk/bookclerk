@@ -2100,7 +2100,7 @@ after one ("Like *title*") is shown as "From the library's shelves".
 
 Profiles are kept in memory with their works' titles, by viewer,
 weighing, profile revision and index (32 entries), until the viewer's
-taste is stored again or the index is rebuilt. After a rebuild only the
+taste is stored again or the index is rebuilt. After a rebuild of the index only the
 works whose vectors changed are read again, and when several lists of a page
 ask for the same profile at once, one of them reads it. The stored taste is
 kept as decoded by its generation, so a request reads only which generation

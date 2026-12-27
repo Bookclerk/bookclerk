@@ -2003,8 +2003,6 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
     app = app.layer(middleware::from_fn(crate::clerk_token::hold_clerk_token));
     // Portal session lookups answer once per read-only request.
     app = app.layer(middleware::from_fn(crate::auth::with_request_memo));
-    // Background jobs give way while a request is being answered.
-    app = app.layer(middleware::from_fn(count_as_foreground));
 
     if let Some(dist) = ui_dist {
         if dist.is_dir() {
@@ -2081,6 +2079,10 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
             );
         }
     }
+
+    // Background jobs give way while a request is being answered. After every
+    // route and the static files, which a layer added earlier would miss.
+    app = app.layer(middleware::from_fn(count_as_foreground));
 
     // Timeout wraps API handlers. Brand empty 4xx/5xx bodies (auth, missing
     // routes, handler StatusCode). Cache-Control by response class, outside
