@@ -21,7 +21,9 @@ def sha(p):
     with open(p, "rb") as f:
         while b := f.read(1 << 24): h.update(b)
     return h.hexdigest()
-def note(k, t0): T[k] = {"seconds": round(time.time() - t0), "host_gpu": subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True).stdout.strip()}; json.dump(T, open(W + "/times.json", "w"), indent=1); print("stage", k, T[k], flush=True)
+def note(k, t0):
+    T[k] = {"seconds": round(time.time() - t0), "host_gpu": subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True).stdout.strip()}
+    json.dump(T, open(W + "/times.json", "w"), indent=1); print("stage", k, T[k], flush=True)
     if k == a.stop_after: print("STOPPED after", k, flush=True); sys.exit(3)
 if "fetch" in ST:
     t0 = time.time(); K = json.load(sys.stdin); H = {"User-Agent": "bookclerk-training/0.1"}
@@ -42,7 +44,7 @@ if "fetch" in ST:
     down(f"snapshots/{a.snapshot}/rebuild/SPEC.json", W + "/SPEC.json"); S = json.load(open(W + "/SPEC.json"))
     for f in S["files"]:
         if set(f["stages"]) & set(ST) and not (f.get("part") in RE): down(f["name"], f"{W}/{f['to']}", f["sha256"])
-    note("fetch", t0); print("downloaded %.2f GB" % (moved / 1e9), flush=True)
+    print("downloaded %.2f GB" % (moved / 1e9), flush=True); note("fetch", t0)
 S = json.load(open(W + "/SPEC.json")); PY = D + "/venv/bin/python"; X = S["settings"]; seed = X["tune_seed"] if a.seed is None else a.seed; ENV = {**os.environ, "BEKKO_DIR": D + "/bekko", "HF_HUB_OFFLINE": "1", "HF_HOME": W + "/hf", "HF_HUB_DISABLE_TELEMETRY": "1", "USE_HUB_KERNELS": "0", "TOKENIZERS_PARALLELISM": "true", "OMP_NUM_THREADS": "4", "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}
 def run(log, *cmd, **env):
     with open(f"{W}/logs/{log}.log", "a") as o:
