@@ -3204,7 +3204,8 @@ The tests and corpora live in `tools/catalog/` (see the
     dumps (editions, authors, works) differ; payloads made only of
     plainly valid values are accepted.
 - **Autocomplete bodies** (`parseNameRequest` in `name-request.ts`). It
-  reads the body of an autocomplete request.
+  reads the body of an autocomplete request, and the text one of our own
+  Workers passes to the `CatalogBooks` entrypoint.
   - Test and corpus: `name-request.fuzz.test.ts`, `corpus/name_request/`.
   - Oracle: an independent validator of the body's fields, which accepts
     exactly what the parser accepts (a prefix that folds to nothing may

@@ -587,6 +587,33 @@ REST routes, an agent sends the identifier, text or fingerprint itself, so the W
 sees it; it is used for the one request and never logged or stored. A
 node keeps using the k-anonymous REST routes.
 
+### Reads by our own Workers
+
+Another of the project's Workers does not go through the public routes.
+It binds the catalog Worker as a service and names the `CatalogBooks`
+entrypoint (`book-reads.ts`). No address leads there, so it takes no token.
+The [Discord bot](discord-bot.md) is the first caller. It answers books the
+way a person names them, in three methods:
+
+- `suggest(text, limit)`: works whose title starts with the typed text, with
+  their authors. Works that read the same are offered once. If the authors
+  take more than 1.2 seconds to read, the titles are answered without them,
+  since Discord drops an answer to typing after 3 seconds.
+- `find(text)`: the books a pasted ISBN, ASIN or catalog id names.
+- `books(ids)`: up to 25 works by id.
+
+A book carries its title, authors, description, genres, series, first
+publication date and whether an audio edition is known. Covers are left out
+until there is a way to serve them that hotlinks nobody. A book the catalog
+lacks is an empty list; `not_loaded` and `invalid` are answers too, so a
+caller only sees an exception when a read fails.
+
+The entrypoint counts against no rate limit, which keeps one busy bot from
+sharing a single token's allowance among all its users. The caller limits
+its own users instead, and bounds what it costs the catalog in a day. As
+with MCP, the Worker sees the typed text; it is used for the one call and
+never logged or stored.
+
 ### Open Library import
 
 A monthly Workflow imports the dumps. One step cannot decode a whole dump
