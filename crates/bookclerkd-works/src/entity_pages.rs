@@ -1163,12 +1163,26 @@ pub async fn series_to_finish(
             None => None,
         };
         for series in batch {
-            let Some(group) =
+            let Some(mut group) =
                 bookclerk_library::default_track(&series.tracks).and_then(|i| series.tracks.get(i))
             else {
                 continue;
             };
-            let count = series.count(group, seen.as_ref(), &today);
+            // Its page opens on the next track the reader sees any of when
+            // the scope hides all of this one.
+            let mut of_next = None;
+            if let (Some(scope), Some(seen)) = (scope, &seen) {
+                if !group.works.keys().any(|id| seen.contains(id)) {
+                    let next = next_seen_track(state, library, &series, group, scope, route);
+                    let Some((other, shown)) = next.await? else {
+                        continue;
+                    };
+                    group = other;
+                    of_next = Some(shown);
+                }
+            }
+            let seen = of_next.as_ref().or(seen.as_ref());
+            let count = series.count(group, seen, &today);
             if count.held == count.books {
                 continue;
             }
@@ -1178,7 +1192,7 @@ pub async fn series_to_finish(
                 .map(|entry| &entry.work_id)
                 .find(|id| {
                     group.works.get(*id).is_some_and(|work| work.held)
-                        && seen.as_ref().is_none_or(|seen| seen.contains(*id))
+                        && seen.is_none_or(|seen| seen.contains(*id))
                 });
             if let Some(work_id) = cover.filter(|_| count.held > 0).cloned() {
                 open.push(OpenSeries {
@@ -1201,6 +1215,61 @@ pub async fn series_to_finish(
     });
     open.truncate(most);
     Ok(open)
+}
+
+/// The first track of `series` but `hidden` that a reader in `scope` sees
+/// any work of, as `GET /api/series/{id}` picks it, with the works they see.
+///
+/// # Returns
+///
+/// `None` when they see nothing of the series.
+///
+/// # Errors
+///
+/// A 500 when the library or the store cards cannot be read.
+async fn next_seen_track<'a>(
+    state: &AppState,
+    library: &LibraryStore,
+    series: &'a SeriesBooks,
+    hidden: &TrackGroup,
+    scope: &WorkScope,
+    route: &str,
+) -> Result<Option<(&'a TrackGroup, BTreeSet<String>)>, WorksError> {
+    for other in series.tracks.iter().filter(|g| g.track != hidden.track) {
+        let seen = seen_of_track(state, library, other, scope, route).await?;
+        if !seen.is_empty() {
+            return Ok(Some((other, seen)));
+        }
+    }
+    Ok(None)
+}
+
+/// The works of `group` a reader in `scope` is shown.
+///
+/// # Errors
+///
+/// A 500 when the library or the store cards cannot be read.
+async fn seen_of_track(
+    state: &AppState,
+    library: &LibraryStore,
+    group: &TrackGroup,
+    scope: &WorkScope,
+    route: &str,
+) -> Result<BTreeSet<String>, WorksError> {
+    let works: Vec<String> = group.works.keys().cloned().collect();
+    let shown = scoped_works(
+        state,
+        library,
+        &works,
+        Some(group),
+        Some(scope),
+        None,
+        route,
+    )
+    .await?;
+    let mut seen: BTreeSet<String> = shown.held.into_iter().map(|work| work.work_id).collect();
+    seen.extend(shown.cards.into_keys());
+    Ok(seen)
 }
 
 /// The works of `batch` a reader in `scope` is shown on the series' pages,
@@ -1237,20 +1306,7 @@ async fn seen_in_scope(
     let Some(group) = shown else {
         return Ok(BTreeSet::new());
     };
-    let works: Vec<String> = group.works.keys().cloned().collect();
-    let shown = scoped_works(
-        state,
-        library,
-        &works,
-        Some(&group),
-        Some(scope),
-        None,
-        route,
-    )
-    .await?;
-    let mut seen: BTreeSet<String> = shown.held.into_iter().map(|work| work.work_id).collect();
-    seen.extend(shown.cards.into_keys());
-    Ok(seen)
+    seen_of_track(state, library, &group, scope, route).await
 }
 
 /// Reads a series page: every entry the caller may see in reading order,

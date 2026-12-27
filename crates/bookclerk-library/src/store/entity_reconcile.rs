@@ -223,14 +223,35 @@ struct PlacedWork<'a> {
     id: &'a str,
     /// Its recordings.
     recordings: &'a [WorkRecording],
+    /// The languages the series numbers it at this place in; empty text
+    /// for an entry that names none.
+    languages: &'a BTreeSet<String>,
     /// The order works are kept in: held before not, named by a metadata
     /// provider before not, then the oldest.
     keep: (bool, bool, String, String),
 }
 
+impl PlacedWork<'_> {
+    /// Whether it stands at the place in `language`.
+    fn stands_in(&self, language: &str) -> bool {
+        self.languages.contains("") || self.languages.contains(language)
+    }
+
+    /// Whether it and `other` stand at the place in one language: in
+    /// `language`, or in any when that is not known.
+    fn shares_place(&self, other: &Self, language: Option<&str>) -> bool {
+        match language {
+            Some(language) => self.stands_in(language) && other.stands_in(language),
+            None => {
+                self.languages.contains("") || self.languages.iter().any(|l| other.stands_in(l))
+            }
+        }
+    }
+}
+
 /// Whether two works of the series named `series`, at one place in it, are
-/// one book: a recording of each is of one kind and language, and their
-/// titles name one book.
+/// one book: a recording of each is of one kind and language, the series
+/// numbers both alike in that language, and their titles name one book.
 fn same_book(a: &PlacedWork<'_>, b: &PlacedWork<'_>, series: &str) -> bool {
     a.recordings.iter().any(|x| {
         b.recordings.iter().any(|y| {
@@ -244,13 +265,17 @@ fn same_book(a: &PlacedWork<'_>, b: &PlacedWork<'_>, series: &str) -> bool {
                 }
                 (None, _) | (_, None) => true,
             };
+            let language = [&x.track, &y.track]
+                .into_iter()
+                .flatten()
+                .find_map(|track| track.language.as_deref());
             let titled = match (x.title.as_deref(), y.title.as_deref()) {
                 (Some(x), Some(y)) => {
                     BookTitle::read(x, series).same_book(&BookTitle::read(y, series))
                 }
                 (None, _) | (_, None) => false,
             };
-            alike && titled
+            alike && titled && a.shares_place(b, language)
         })
     })
 }
@@ -798,9 +823,10 @@ impl LibraryStore {
             .into_iter()
             .map(|row| (row.id, row.name))
             .collect();
-        // The works at each place of each series; the place as its bits, so
-        // it can be a key.
-        let mut places: BTreeMap<(String, u64), BTreeSet<String>> = BTreeMap::new();
+        // The works at each place of each series, with the languages it is
+        // theirs in; the place as its bits, so it can be a key.
+        let mut places: BTreeMap<(String, u64), BTreeMap<String, BTreeSet<String>>> =
+            BTreeMap::new();
         for entry in find_chunked_paged(
             self,
             series_ids,
@@ -813,13 +839,15 @@ impl LibraryStore {
                 places
                     .entry((entry.series_id, place.to_bits()))
                     .or_default()
-                    .insert(entry.work_id);
+                    .entry(entry.work_id)
+                    .or_default()
+                    .insert(entry.language);
             }
         }
         places.retain(|_, works| works.len() > 1);
         let work_ids: Vec<String> = places
             .values()
-            .flatten()
+            .flat_map(BTreeMap::keys)
             .cloned()
             .collect::<BTreeSet<_>>()
             .into_iter()
@@ -868,12 +896,13 @@ impl LibraryStore {
             };
             let mut works: Vec<PlacedWork<'_>> = ids
                 .iter()
-                .filter(|id| !gone.contains(*id))
-                .map(|id| {
+                .filter(|(id, _)| !gone.contains(*id))
+                .map(|(id, languages)| {
                     let own = recordings.get(id).map(Vec::as_slice).unwrap_or_default();
                     PlacedWork {
                         id,
                         recordings: own,
+                        languages,
                         keep: (
                             !own.iter().any(|recording| recording.held),
                             !named.contains(id),

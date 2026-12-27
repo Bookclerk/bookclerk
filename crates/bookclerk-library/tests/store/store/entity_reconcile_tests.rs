@@ -1,8 +1,11 @@
 use bookclerk_resolve as resolve;
-use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
+use sea_orm::{
+    ActiveModelTrait as _, ActiveValue::Set, ColumnTrait as _, EntityTrait as _,
+    IntoActiveModel as _, QueryFilter as _,
+};
 
 use super::*;
-use crate::entities::{contributors, entity_merges, series, works};
+use crate::entities::{contributors, entity_merges, series, series_entries, works};
 use crate::test_support::{sqlite::memory, Profile};
 use crate::EntitiesJoined;
 
@@ -349,5 +352,45 @@ async fn one_place_in_one_series_is_one_book_from_every_store() {
             EntitiesJoined::default(),
             "{name}"
         );
+    }
+}
+
+/// A translation can number a series its own way, so one number in two
+/// languages is not one place.
+#[tokio::test]
+async fn a_place_is_shared_only_within_one_language() {
+    for profile in Profile::ALL {
+        let kit = memory(profile).await;
+        let (store, name) = (kit.store(), profile.name());
+        // English 1 and 2, whose titles could name one book; German 2 and 3.
+        for (product, title, place, german) in [
+            ("L1", "Journey", "1", "2"),
+            ("L2", "Journey: Aftermath", "2", "3"),
+        ] {
+            let work = sold(
+                store,
+                Sold {
+                    product,
+                    title,
+                    authors: &[("Ann First", "")],
+                    series: Some(("The Road", place)),
+                    ..Sold::default()
+                },
+            )
+            .await;
+            let entry = series_entries::Entity::find()
+                .filter(series_entries::Column::WorkId.eq(work))
+                .one(store.db())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(entry.language, "en", "{name}");
+            let mut translated = entry.into_active_model().reset_all();
+            translated.language = Set("de".into());
+            translated.position = Set(Some(german.into()));
+            translated.sort_position = Set(german.parse().ok());
+            translated.insert(store.db()).await.unwrap();
+        }
+        assert_eq!(store.reconcile_entities().await.unwrap().works, 0, "{name}");
     }
 }

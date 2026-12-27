@@ -139,6 +139,7 @@ impl<'a> JoinEvidence<'a> {
                 "EXISTS (SELECT 1 FROM series_entries x \
                  JOIN series_entries y ON y.series_id = x.series_id \
                     AND y.sort_position = x.sort_position \
+                    AND (y.language = x.language OR x.language = '' OR y.language = '') \
                  WHERE x.series_id = ? AND x.work_id = ? AND y.work_id = ?)"
             }
         }
