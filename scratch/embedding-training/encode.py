@@ -5,6 +5,7 @@ size. Writes vec/t-<tag>-<split>.npy (fp16) in blocks and the rows done to a .do
 import sys
 from gpu import *
 tag, name, quant, instr, split, N = *sys.argv[1:6], int(sys.argv[6]); budget = int(sys.argv[7]) if len(sys.argv) > 7 else 48000
+REV = json.load(open("../SPEC.json"))["teachers"][tag]["revision"] if os.path.exists("../SPEC.json") else None  # a rebuild pins it
 T = []
 with open(f"data/{split}.jsonl") as f:
     for line in f:
@@ -12,7 +13,7 @@ with open(f"data/{split}.jsonl") as f:
         if len(T) == N: break
 N = len(T); path = f"vec/t-{tag}-{split}.npy"; dp = path + ".done"; done = int(open(dp).read()) if os.path.exists(dp) else 0
 if done >= N: print("nothing to do"); sys.exit()
-guard(); m = load_gpu(name, quant); dim = m.get_embedding_dimension(); BL = 4096
+guard(); m = load_gpu(name, quant, REV); dim = m.get_embedding_dimension(); BL = 4096
 if os.path.exists(path):
     old = np.load(path, mmap_mode="r")
     if len(old) < N:  # a longer run: grow the file, keep what is there

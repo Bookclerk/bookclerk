@@ -1,0 +1,33 @@
+"""The rebuild kit, ready for upload.py send-extra: rebuild_bundle.py <snapshot> <commit>.  Run in the working folder, with corpus-MANIFEST.json.
+
+extra/snapshots/<snapshot>/rebuild/: the scripts of that commit, the lock file, stock Bekko, the test files the snapshot lacks
+and SPEC.json, which names every file a rebuild fetches with its checksum, the settings, the pins and the original scores."""
+import hashlib, json, os, shutil, subprocess, sys, time
+SNAP, COMMIT, REPO = sys.argv[1], sys.argv[2], sys.argv[3]; os.umask(0o077); K = f"extra/snapshots/{SNAP}/rebuild"; shutil.rmtree(K, ignore_errors=True); os.makedirs(K); F = []
+def sha(p): return hashlib.sha256(open(p, "rb").read()).hexdigest()
+def own(src, n, to, st):
+    os.makedirs(os.path.dirname(f"{K}/{n}"), exist_ok=True); shutil.copyfile(src, f"{K}/{n}"); F.append({"name": f"snapshots/{SNAP}/rebuild/{n}", "to": to, "sha256": sha(src), "stages": st})
+A = ["env", "train", "tune", "pack", "score"]
+for n in ("requirements.lock", "common.py", "gpu.py", "train_gpu.py", "final_tune.py", "lib_score.py", "pack8.py", "check64.py", "bar.py", "encode.py", "llm.py", "chat-server.sh", "regen-phrases.sh", "rebuild.py"): own(f"{REPO}/{n}", f"scripts/{n}", f"embed/{n}", A)
+for n in ("dev.json", "ol_books.json", "works_ml.json", "wiki_ml.json", "check-texts.json"): own(n, f"tests/{n}", f"embed/{n}", A)
+for d, _, X in os.walk("bekko"): [own(f"{d}/{x}", f"base/{d}/{x}", f"embed/{d}/{x}", A) for x in X]
+for x in ("model.onnx", "tokenizer.json"): own(f"onnx/{x}", f"base/onnx/{x}", f"embed/onnx/{x}", ["pack", "score"])
+C = json.load(open("corpus-MANIFEST.json"))
+def had(n, to, st, h, part=None): F.append({"name": f"snapshots/{SNAP}/{n}", "to": to, "sha256": h, "stages": st, **({"part": part} if part else {})})
+for n, st in {"train.jsonl": ["train", "tune"], "val.jsonl": ["train"], "general.jsonl": ["train"], "pairs.jsonl": ["train", "tune"], "second.jsonl": ["train"]}.items(): had("export/" + n, "embed/data/" + n, st, C["files"]["export/" + n]["sha256"])
+for n in ("pairs-dev.jsonl", "series-dev.jsonl", "second-dev.jsonl", "drop-authors.json"): had("tests/" + n, "embed/data/" + n, ["train", "tune", "pack"], C["files"]["tests/" + n]["sha256"])
+for t, d in (("h06", "harrier-oss-v1-0.6b"), ("q4", "qwen3-embedding-4b")):
+    for s in ("train", "val"):
+        h = C["files"][f"teachers/{d}-genre/{s}.npy"]["sha256"]; had(f"teachers/{d}-genre/{s}.npy", f"embed/vec/t-{t}-{s}.npy", ["train"], h, "teachers"); p = f"{K}/done-{t}-{s}"; open(p, "w").write(str(C["vectors"][f"teachers/{d}-genre/{s}.npy"]["rows"])); F.append({"name": f"snapshots/{SNAP}/rebuild/done-{t}-{s}", "to": f"embed/vec/t-{t}-{s}.npy.done", "sha256": sha(p), "stages": ["train"], "part": "teachers"})
+P = json.load(open(f"extra/snapshots/{SNAP}/search-phrases/MANIFEST.json"))["files"]; had("search-phrases/phrases.jsonl", "embed/data/phrases.jsonl", ["train"], P["phrases.jsonl"]["sha256"], "phrases")
+O = json.load(open("own/MANIFEST.json"))["files"]
+for n, to in (("transcripts.jsonl", "transcripts/library.jsonl"), ("books.json", "embed/vec/books.json"), ("split.json", "embed/data/own-split.json")): had("own-library-transcripts/" + n, to, ["tune", "pack", "score"], O[n]["sha256"])
+R = {r["tag"]: r for r in map(json.loads, open("runs.jsonl"))}; KEYS = ("test_seed5_p10", "series_near", "xdesc", "title_en_de_r1", "title_en_es_r1", "title_en_fr_r1", "wiki_match_en_es"); st = {k: 100 * R["stock8-float"][k] for k in KEYS} | {"own_book_held": 100 * 52 / 109}
+json.dump(st, open(f"{K}/stock-reference.json", "w"), indent=1); F.append({"name": f"snapshots/{SNAP}/rebuild/stock-reference.json", "to": "embed/stock-reference.json", "sha256": sha(f"{K}/stock-reference.json"), "stages": ["score"]})
+bek = "hotchpotch/bekko-embedding-v1-a8m"; T = C["teachers"]
+json.dump({"made_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "status": "checkpoint, not shipped; Bekko stays in use (2026-12-27)", "scripts_commit": COMMIT, "snapshot": SNAP, "model": "models/final-q4h06-phrases-1m-own436", "python": "3.13", "base": {"model": bek, "revision": C["student"]["revision"]},
+    "teachers": {"h06": {**T["h06"], "command": ["h06", T["h06"]["model"], "fp16", "genre", "{split}", 1000000]}, "q4": {**T["q4"], "command": ["q4", T["q4"]["model"], "fp16", "genre", "{split}", 1000000, 24000]}}, "instruction": C["instruction"],
+    "phrase_writer": {**json.load(open(f"extra/snapshots/{SNAP}/search-phrases/writer.json")), "prompt": open(f"extra/snapshots/{SNAP}/search-phrases/prompt.txt").read(), "seed": 3}, "generated_descriptions": "none in this checkpoint",
+    "settings": {"train": "--teachers q4,h06 --n 1000000 --bs 256 --lr 0.001 --epochs 10 --final --wx 1 --wa 3 --wself 3 --ws 1 --wq 0.3 --drop data/drop-authors.json --seed 0".split(), "tune": [150, 100], "tune_seed": 0, "tune_pairs": 1, "unrounded": ["/layers.1/mlp/Wo/MatMul", "/layers.0/mlp/Wo/MatMul"]},
+    "permanent_test": {"file": "own-library-transcripts/split.json", "sha256": O["split.json"]["sha256"], "books": 109}, "original": {k: round(100 * R["cand3b-int8"][k], 1) for k in KEYS} | {"own_book_held": 51.4, "agreement": 0.9927}, "files": F}, open(f"{K}/SPEC.json", "w"), indent=1)
+print(len(F), "files", round(sum(os.path.getsize(os.path.join(d, x)) for d, _, X in os.walk(K) for x in X) / 1e6), "MB in the kit")

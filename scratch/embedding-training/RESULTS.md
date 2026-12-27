@@ -713,7 +713,10 @@ Second descriptions at three times the weight (`--ws 3 --wq 0.3`) gain nothing
 either: own book on the library 46.6 (42.6 to 50.6), five-book 55.9, series 79.3,
 phrases 59.0 in the first ten, same work 97.2. `--ws 1` stays.
 
-## The candidate that clears the bar with room (`cand3`)
+## The checkpoint: clears the bar with room (`cand3`)
+
+**Checkpoint, not shipped** (owner's decision, 2026-12-27): Bekko stays in use while the
+next steps continue. `RUNBOOK.md` says how to rebuild it.
 
 `final-q4h06-phrases-1m`: 1,000,000 books, 10 epochs, both teachers, `--wx 1 --wa 3
 --wself 3 --ws 1 --wq 0.3`, phrases for 40,120 books. Then `final_tune.py` on the

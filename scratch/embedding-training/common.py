@@ -1,7 +1,7 @@
 import json, re, html, numpy as np, torch
 from sentence_transformers import SentenceTransformer
-BEKKO = ("hotchpotch/bekko-embedding-v1-a8m", "c721113d59a1d91b447450324f51c4b3332c924a")
 import os
+BEKKO = (os.environ["BEKKO_DIR"], None) if os.environ.get("BEKKO_DIR") else ("hotchpotch/bekko-embedding-v1-a8m", "c721113d59a1d91b447450324f51c4b3332c924a")
 OL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ol_books.json")
 INSTR = "Instruct: Given a book, find books that a reader of it would also enjoy\nQuery: "
 def plain(d):

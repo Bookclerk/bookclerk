@@ -1,4 +1,4 @@
-"""The larger own-book test: own_big.py <model.pt, stock, h06 or q4>...   Needs the GPU; appends to own_big.jsonl.
+"""The larger own-book test: own_big.py <model.pt, models/t-*.pt, stock, h06 or q4>...   Needs the GPU; appends to own_big.jsonl.
 
 A held-out Gutenberg book's description, without its title, against the mean passage vector of every held-out book; the
 same for the blurbs the chat model wrote, against the passages it did not see. No book by the same author counts as
@@ -20,6 +20,7 @@ def hits(Q, own, C):
     return out
 for m in sys.argv[1:]:
     if m in ("h06", "q4"): st = load_gpu({"h06": "microsoft/harrier-oss-v1-0.6b", "q4": "Qwen/Qwen3-Embedding-4B"}[m]); pr, bud = INSTRS["genre"], 24000
+    elif os.path.basename(m).startswith("t-"): st = load_gpu("microsoft/harrier-oss-v1-0.6b"); st[0].auto_model.load_state_dict(torch.load(m, map_location="cuda")); pr, bud = INSTRS["genre"], 24000  # a tuned teacher
     else:
         st = load_gpu(BEKKO[0], "fp32", BEKKO[1]); pr, bud = None, 64000
         if m != "stock": st[0].auto_model.load_state_dict(torch.load(m, map_location="cuda"))

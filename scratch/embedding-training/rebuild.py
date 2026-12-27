@@ -1,0 +1,74 @@
+"""Rebuilds a model from the private bucket alone and judges it: rebuild.py <snapshot> --work DIR [--stages ...] [--regenerate phrases,teachers]
+
+    python3.13 rebuild.py 2026-12-26-ol20261130-wd20261221 --work ~/rebuild < key.json
+
+Stages, all by default: fetch (only what the chosen stages need, checked by SHA-256), env (the locked packages, checked by
+hash), train (stage 1, catalog data), tune (stage 2, the owner's transcripts), pack (8 bits), score. Everything is pinned in
+the snapshot's rebuild/SPEC.json. A finished stage is skipped when the command is run again. The key comes on standard input
+as JSON {"id", "key"}, only `fetch` needs it, and it is not stored. Two machines: run --stages fetch,env,train on the 12 GB
+card, copy models/base.pt across, and run the other stages where the transcripts may be; `train` alone fetches none of them.
+--ckpt trains on an 8 GB card, about four times slower. --regenerate makes the phrases or the teachers' vectors anew, which
+needs their models from the hub at the pinned revisions. Exit code: 0 passes the bar, 1 misses it, 2 a stage failed,
+3 stopped before scoring. Prints scores and names only, never text."""
+import argparse, hashlib, json, os, shutil, subprocess, sys, time, urllib.request, base64, urllib.error
+ALL = ["fetch", "env", "train", "tune", "pack", "score"]; A = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+A.add_argument("snapshot"); A.add_argument("--work", required=True); A.add_argument("--stages", default=",".join(ALL)); A.add_argument("--regenerate", default=""); A.add_argument("--ckpt", action="store_true"); A.add_argument("--seed", type=int); a = A.parse_args()
+ST = a.stages.split(","); RE = [x for x in a.regenerate.split(",") if x]; assert set(ST) <= set(ALL) and set(RE) <= {"phrases", "teachers"}; W = os.path.abspath(os.path.expanduser(a.work)); D = W + "/embed"; os.umask(0o077); [os.makedirs(f"{D}/{x}", exist_ok=True) for x in ("data", "vec", "models", "onnx", "logs")]; os.makedirs(W + "/logs", exist_ok=True)
+T = json.load(open(W + "/times.json")) if os.path.exists(W + "/times.json") else {}
+def fail(m): print("FAILED", m, flush=True); sys.exit(2)
+def sha(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        while b := f.read(1 << 24): h.update(b)
+    return h.hexdigest()
+def note(k, t0): T[k] = {"seconds": round(time.time() - t0), "host_gpu": subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True).stdout.strip()}; json.dump(T, open(W + "/times.json", "w"), indent=1); print("stage", k, T[k], flush=True)
+if "fetch" in ST:
+    t0 = time.time(); K = json.load(sys.stdin); H = {"User-Agent": "bookclerk-training/0.1"}
+    def get(url, head, data=None): return urllib.request.urlopen(urllib.request.Request(url, headers={**H, **head}, data=data), timeout=600)
+    au = json.load(get("https://api.backblazeb2.com/b2api/v3/b2_authorize_account", {"Authorization": "Basic " + base64.b64encode(f"{K['id']}:{K['key']}".encode()).decode()})); s = au["apiInfo"]["storageApi"]; del K; moved = 0
+    def down(name, to, want=None):
+        global moved
+        if want and os.path.exists(to) and sha(to) == want: return
+        os.makedirs(os.path.dirname(to), exist_ok=True)
+        for k in range(5):
+            try:
+                with get(f"{s['downloadUrl']}/file/{s['bucketName']}/{urllib.request.quote(name)}", {"Authorization": au["authorizationToken"]}) as r, open(to + ".part", "wb") as o: shutil.copyfileobj(r, o, 1 << 22)
+                if want and sha(to + ".part") != want: raise OSError("checksum")
+                moved += os.path.getsize(to + ".part"); os.replace(to + ".part", to); print("got", to[len(W) + 1:], flush=True); return
+            except OSError as e:
+                if k == 4 or getattr(e, "code", 0) in (401, 403, 404): fail(f"{name}: {getattr(e, 'code', None) or type(e).__name__}")
+                time.sleep(5 * 2 ** k)
+    down(f"snapshots/{a.snapshot}/rebuild/SPEC.json", W + "/SPEC.json"); S = json.load(open(W + "/SPEC.json"))
+    for f in S["files"]:
+        if set(f["stages"]) & set(ST) and not (f.get("part") in RE): down(f["name"], f"{W}/{f['to']}", f["sha256"])
+    note("fetch", t0); print("downloaded %.2f GB" % (moved / 1e9), flush=True)
+S = json.load(open(W + "/SPEC.json")); PY = D + "/venv/bin/python"; X = S["settings"]; seed = X["tune_seed"] if a.seed is None else a.seed; ENV = {**os.environ, "BEKKO_DIR": D + "/bekko", "HF_HUB_OFFLINE": "1", "HF_HOME": W + "/hf", "HF_HUB_DISABLE_TELEMETRY": "1", "USE_HUB_KERNELS": "0", "TOKENIZERS_PARALLELISM": "true", "OMP_NUM_THREADS": "4", "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}
+def run(log, *cmd, **env):
+    with open(f"{W}/logs/{log}.log", "a") as o:
+        while (c := subprocess.run(["nice", "-n", "19", *cmd], cwd=D, env={**ENV, **env}, stdout=o, stderr=subprocess.STDOUT).returncode) == 75: print("the card is in use by something else; waiting", flush=True); time.sleep(300)
+    if c: fail(f"{log}: exit {c}, see logs/{log}.log")
+if "env" in ST:
+    t0 = time.time()
+    if sys.version_info[:2] != tuple(map(int, S["python"].split(".")[:2])): fail(f"needs Python {S['python']}")
+    if not os.path.exists(D + "/venv/.done"): run("env", sys.executable, "-m", "venv", "venv"); run("env", PY, "-m", "pip", "install", "--no-deps", "--require-hashes", "-r", "requirements.lock"); open(D + "/venv/.done", "w").close()
+    note("env", t0)
+if RE and "train" in ST:
+    t0 = time.time(); ON = {"HF_HUB_OFFLINE": "0"}
+    if "teachers" in RE:
+        for t, m in S["teachers"].items():
+            for sp in ("train", "val"): run("teachers", PY, "-u", "encode.py", *[str(x).format(split=sp) for x in m["command"]], **ON)
+    if "phrases" in RE: run("phrases", "bash", "regen-phrases.sh", PY, **ON)
+    note("regenerate " + ",".join(RE), t0)
+BASE = D + "/models/base.pt"
+if "train" in ST and not os.path.exists(BASE):
+    t0 = time.time(); run("train", PY, "-u", "train_gpu.py", "--tag", "base", *X["train"], *(["--ckpt"] if a.ckpt else [])); note("train", t0)
+if "tune" in ST and not os.path.exists(D + "/models/tuned.pt"):
+    if not os.path.exists(BASE): fail("models/base.pt is missing: run the train stage, or copy it from the other machine")
+    t0 = time.time(); run("tune", PY, "-u", "final_tune.py", BASE, "tuned", *map(str, X["tune"]), str(seed), str(X["tune_pairs"])); note("tune", t0)
+if "pack" in ST and not os.path.exists(D + "/models/packed"):
+    t0 = time.time(); run("prep", PY, "-c", "import json,numpy as np;B=json.load(open('vec/books.json'));R={r['item']:len(r['passages']) for r in map(json.loads,open('../transcripts/library.jsonl'))};np.save('vec/owner.npy',np.repeat(np.arange(len(B)),[R[b['item']] for b in B]))"); left = X["unrounded"]
+    run("pack", PY, "pack8.py", "models/tuned.pt", "new", ",".join(left), CUDA_VISIBLE_DEVICES=""); open(D + "/models/packed", "w").close(); note("pack", t0)
+if "score" not in ST: print("STOPPED before scoring", flush=True); sys.exit(3)
+t0 = time.time(); run("score", PY, "bar.py", "new", "stock-reference.json", W + "/SPEC.json", W + "/result.json", CUDA_VISIBLE_DEVICES=""); note("score", t0); R = json.load(open(W + "/result.json"))
+print("%-38s %8s %8s %8s %10s" % ("measure", "stock", "bar", "this", "original")); [print("%-38s %8s %8s %8s %10s %s" % (k, *(v[x] for x in ("stock", "bar", "this", "original")), "ok" if v["ok"] else "MISSES")) for k, v in R["measures"].items()]
+print("PASS" if R["pass"] else "FAIL", flush=True); sys.exit(0 if R["pass"] else 1)
