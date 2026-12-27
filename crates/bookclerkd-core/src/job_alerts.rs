@@ -114,7 +114,7 @@ pub async fn alert_failed_job(
 ///
 /// * `state` - The daemon.
 /// * `library` - The library the jobs are in.
-/// * `job_ids` - The jobs, such as [`bookclerk_library::LeaseSweep::failed`].
+/// * `job_ids` - The jobs, such as those a lease sweep failed.
 pub async fn alert_lost_jobs(state: &AppState, library: &LibraryStore, job_ids: &[String]) {
     for job_id in job_ids {
         alert_failed_job(state, library, job_id, JobFailure::Other).await;
