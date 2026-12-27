@@ -11,7 +11,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use bookclerk_plugin_abi::library::CheckedPage;
 use bookclerk_plugin_abi::{
-    Abridgement, EditionListing, Identifier, IdentifierScheme as WireScheme, ListingPage, PluginError, SeriesEntry,
+    Abridgement, EditionListing, Identifier, IdentifierScheme as WireScheme, ListingPage,
+    PluginError, SeriesEntry,
 };
 use bookclerk_resolve::names::split_display_names;
 use bookclerk_resolve::{normalize_identifier, IdentifierScheme, MediaKind, WorkKind};
@@ -61,7 +62,10 @@ fn said(text: Option<String>) -> Option<String> {
 
 /// The names in a stored display string.
 fn names(display: Option<String>) -> Vec<String> {
-    display.as_deref().map(split_display_names).unwrap_or_default()
+    display
+        .as_deref()
+        .map(split_display_names)
+        .unwrap_or_default()
 }
 
 /// Whether `id` is the store's own product id of the edition.
@@ -103,12 +107,13 @@ fn names_product(id: &Identifier, product_id: &str) -> bool {
 /// * `shared` - Whether another store lists the edition too.
 fn stated_identifiers(ids: Vec<Identifier>, product_id: &str, shared: bool) -> Vec<Identifier> {
     let own = ids.iter().any(|id| names_product(id, product_id));
-    let isbns = ids.iter().filter(|id| id.scheme == WireScheme::Isbn).count();
+    let isbns = ids
+        .iter()
+        .filter(|id| id.scheme == WireScheme::Isbn)
+        .count();
     let keep_isbns = if own { !shared } else { isbns == 1 };
     ids.into_iter()
-        .filter(|id| {
-            names_product(id, product_id) || (keep_isbns && id.scheme == WireScheme::Isbn)
-        })
+        .filter(|id| names_product(id, product_id) || (keep_isbns && id.scheme == WireScheme::Isbn))
         .collect()
 }
 
@@ -225,13 +230,11 @@ impl LibraryStore {
         let identifiers = self.wire_identifiers_of(&edition_ids).await?;
         let works = self.works_of_editions(named).await?;
         let mut stores: HashMap<String, BTreeSet<String>> = HashMap::new();
-        for listing in find_chunked_paged::<store_listings::Entity, _>(
-            self,
-            &edition_ids,
-            &[C::Id],
-            |part| store_listings::Entity::find().filter(C::EditionId.is_in(part.iter().cloned())),
-        )
-        .await?
+        for listing in
+            find_chunked_paged::<store_listings::Entity, _>(self, &edition_ids, &[C::Id], |part| {
+                store_listings::Entity::find().filter(C::EditionId.is_in(part.iter().cloned()))
+            })
+            .await?
         {
             stores
                 .entry(listing.edition_id)
