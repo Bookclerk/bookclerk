@@ -209,6 +209,25 @@ fn copies_box_sets_and_books_to_come_are_no_books_of_their_own() {
     );
 }
 
+/// A work joined from two copies is the book its fuller title names,
+/// whichever recording comes first.
+#[test]
+fn every_title_of_a_work_tells_what_book_it_is() {
+    for own in [["Journey", "Journey: Dawn"], ["Journey: Dawn", "Journey"]] {
+        let mut series = empyrean(&[
+            Row("Journey", Some("1"), true, None),
+            Row("Journey: Dusk", Some("1"), false, None),
+            Row("Journey (Dawn)", Some("1"), false, None),
+        ]);
+        let track = &mut series.tracks[0];
+        track.works.get_mut("w0").unwrap().titles = own.map(String::from).to_vec();
+        let track = track.clone();
+        let count = series.count(&track, None, "2026-12-26");
+        assert_eq!(count, SeriesCount { held: 1, books: 2 });
+        assert_eq!(series.lacking(&track, None, "2026-12-26"), [["w1"]]);
+    }
+}
+
 /// Two books of one title at one place are one only when an author is.
 #[test]
 fn books_of_one_title_by_two_authors_are_two() {

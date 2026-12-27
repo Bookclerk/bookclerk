@@ -52,8 +52,9 @@ pub struct SeriesBooks {
 struct Book {
     /// Its place, when the series numbers it.
     place: Option<f64>,
-    /// Its title, as the most specific of its listings gives it.
-    title: BookTitle,
+    /// The titles its copies give it, none of which says anything against
+    /// another's.
+    titles: Vec<BookTitle>,
     /// Its authors, as far as any of its listings' works names them.
     authors: BTreeSet<String>,
     /// Whether the library holds it.
@@ -63,15 +64,33 @@ struct Book {
 }
 
 impl Book {
-    /// Whether `other` is a copy of it: at its place, under its title, and
-    /// not by other authors.
+    /// Whether `other` is a copy of it: at its place, not by other authors,
+    /// and under one of its titles while no two of theirs name different
+    /// books.
     fn is(&self, other: &Self) -> bool {
         self.place.is_some()
             && self.place == other.place
             && (self.authors.is_empty()
                 || other.authors.is_empty()
                 || !self.authors.is_disjoint(&other.authors))
-            && self.title.same_book(&other.title)
+            && self.pairs(other).any(|(a, b)| a.same_book(b))
+            && !self.pairs(other).any(|(a, b)| a.contradicts(b))
+    }
+
+    /// Each of its titles with each of `other`'s.
+    fn pairs<'a>(
+        &'a self,
+        other: &'a Self,
+    ) -> impl Iterator<Item = (&'a BookTitle, &'a BookTitle)> {
+        let theirs = &other.titles;
+        self.titles
+            .iter()
+            .flat_map(move |a| theirs.iter().map(move |b| (a, b)))
+    }
+
+    /// How much the title that says most says ([`BookTitle::detail`]).
+    fn detail(&self) -> usize {
+        self.titles.iter().map(BookTitle::detail).max().unwrap_or(0)
     }
 }
 
@@ -80,8 +99,8 @@ struct BoxSet {
     /// The places it names; empty when the series numbers it as one book or
     /// not at all.
     places: Vec<f64>,
-    /// Its title.
-    title: BookTitle,
+    /// The titles its copies give it.
+    titles: Vec<BookTitle>,
     /// Whether the library holds it.
     held: bool,
     /// The works that are copies of it.
@@ -89,10 +108,12 @@ struct BoxSet {
 }
 
 impl BoxSet {
-    /// Whether `other` is a copy of it: it names the same places, or the
-    /// same title when neither names any.
+    /// Whether `other` is a copy of it: it names the same places, or they
+    /// have a title in common when neither names any.
     fn is(&self, other: &Self) -> bool {
-        self.places == other.places && (!self.places.is_empty() || self.title == other.title)
+        self.places == other.places
+            && (!self.places.is_empty()
+                || self.titles.iter().any(|title| other.titles.contains(title)))
     }
 }
 
@@ -113,6 +134,7 @@ impl Gathered {
         match self.sets.iter_mut().find(|known| known.is(&set)) {
             Some(known) => {
                 known.held |= set.held;
+                known.titles.extend(set.titles);
                 known.works.extend(set.works);
             }
             None => self.sets.push(set),
@@ -232,7 +254,12 @@ impl SeriesBooks {
             if announced && !work.held {
                 continue;
             }
-            let title = BookTitle::read(&work.title, &self.series.name);
+            let titles: Vec<BookTitle> = work
+                .titles
+                .iter()
+                .map(|title| BookTitle::read(title, &self.series.name))
+                .collect();
+            let sold_as_set = !titles.is_empty() && titles.iter().all(BookTitle::is_box_set);
             let place = entry
                 .place_in(language)
                 .position
@@ -242,16 +269,16 @@ impl SeriesBooks {
                 Some(Place::Several(..)) => {
                     out.add_set(BoxSet {
                         places: place.map(|place| place.named()).unwrap_or_default(),
-                        title,
+                        titles,
                         held: work.held,
                         works: vec![entry.work_id.clone()],
                     });
                     continue;
                 }
-                Some(Place::One(_)) | None if title.is_box_set() => {
+                Some(Place::One(_)) | None if sold_as_set => {
                     out.add_set(BoxSet {
                         places: Vec::new(),
-                        title,
+                        titles,
                         held: work.held,
                         works: vec![entry.work_id.clone()],
                     });
@@ -262,7 +289,7 @@ impl SeriesBooks {
             };
             copies.push(Book {
                 place,
-                title,
+                titles,
                 authors: self
                     .authors
                     .get(&entry.work_id)
@@ -274,7 +301,7 @@ impl SeriesBooks {
         }
         // The most detailed titles first: one that says less can be either
         // of two books and must not make them one.
-        copies.sort_by_key(|copy| std::cmp::Reverse(copy.title.detail()));
+        copies.sort_by_key(|copy| std::cmp::Reverse(copy.detail()));
         let books = &mut out.books;
         // The books each held copy may be that could be several.
         let mut unclear: Vec<Vec<usize>> = Vec::new();
@@ -290,6 +317,7 @@ impl SeriesBooks {
                 [one] => {
                     if let Some(book) = books.get_mut(*one) {
                         book.held |= copy.held;
+                        book.titles.extend(copy.titles);
                         book.authors.extend(copy.authors);
                         book.works.extend(copy.works);
                     }

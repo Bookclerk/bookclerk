@@ -116,8 +116,8 @@ pub enum JoinEvidence<'a> {
     SeriesPlace {
         /// The series (`series.id`).
         series_id: &'a str,
-        /// The latest change of a recording or edition of either work when
-        /// their titles were compared
+        /// The latest change of a recording, edition or listing of either
+        /// work when their titles were compared
         /// ([`super::recording_tracks::WorkRecording::revised_at`]). A join
         /// over anything changed since writes nothing: the titles may
         /// differ now.
@@ -149,7 +149,9 @@ impl<'a> JoinEvidence<'a> {
                  WHERE x.series_id = ? AND x.work_id = ? AND y.work_id = ?) \
                  AND NOT EXISTS (SELECT 1 FROM expressions x \
                  LEFT JOIN editions e ON e.expression_id = x.id \
-                 WHERE x.work_id IN (?, ?) AND (x.updated_at > ? OR e.updated_at > ?))"
+                 LEFT JOIN store_listings l ON l.edition_id = e.id \
+                 WHERE x.work_id IN (?, ?) \
+                    AND (x.updated_at > ? OR e.updated_at > ? OR l.updated_at > ?))"
             }
         }
     }
@@ -163,7 +165,7 @@ impl<'a> JoinEvidence<'a> {
                 survivor,
             ],
             Self::SeriesPlace { series_id, read_to } => vec![
-                series_id, survivor, loser, survivor, loser, read_to, read_to,
+                series_id, survivor, loser, survivor, loser, read_to, read_to, read_to,
             ],
         }
     }

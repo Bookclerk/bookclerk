@@ -8,7 +8,8 @@ use sea_orm::{
 
 use super::*;
 use crate::entities::{
-    contributors, domain_events, entity_merges, expressions, series, series_entries, works,
+    contributors, domain_events, entity_merges, expressions, series, series_entries,
+    store_listings, works,
 };
 use crate::store::work_join::JoinEvidence;
 use crate::test_support::{sqlite::memory, Profile};
@@ -656,6 +657,23 @@ async fn a_join_by_place_holds_only_for_what_was_read() {
                 .await
                 .unwrap(),
             "{name}: a copy changed since"
+        );
+        // A listing can lend its edition the subtitle that was compared.
+        store_listings::Entity::update_many()
+            .col_expr(
+                store_listings::Column::UpdatedAt,
+                "2990-01-01T00:00:00+00:00".into(),
+            )
+            .filter(store_listings::Column::ProductId.eq("A2"))
+            .exec(store.db())
+            .await
+            .unwrap();
+        assert!(
+            !store
+                .join_works(&found[0], &found[1], join("2980-01-01T00:00:00+00:00"))
+                .await
+                .unwrap(),
+            "{name}: a listing changed since"
         );
         expressions::Entity::update_many()
             .col_expr(

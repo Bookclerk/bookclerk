@@ -2891,7 +2891,8 @@ stored.
   series to finish by the same count (`SeriesBooks::count`), those that lack
   the fewest books first. Entries at one place whose titles, subtitles
   included, name one book are one book, unless their authors are known and
-  differ. A held copy whose title fits several books there counts for one of
+  differ. A work joined from several copies has all their titles, and none may
+  name another book. A held copy whose title fits several books there counts for one of
   them, and only when none is held otherwise. A box set (a place such as
   `1-3`, or a title that says so) is none; one the library holds counts for
   the books at the places it names, also where no store sells the book on its

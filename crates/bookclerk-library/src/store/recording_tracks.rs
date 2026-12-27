@@ -60,7 +60,8 @@ pub struct WorkRecording {
     /// When its first edition came or comes out, as stored; `None` when any
     /// of them names no date, which reads as out.
     pub published_at: Option<String>,
-    /// When it or one of its editions last changed, as stored.
+    /// When it, one of its editions or a listing of one last changed, as
+    /// stored.
     pub revised_at: String,
 }
 
@@ -73,6 +74,8 @@ struct ListedEdition {
     edition_id: String,
     /// The subtitle the store gives, which the edition may lack.
     subtitle: Option<String>,
+    /// When the listing last changed, as stored.
+    updated_at: String,
 }
 
 impl LibraryStore {
@@ -129,6 +132,8 @@ impl LibraryStore {
         let mut expression_of_listing: BTreeMap<String, String> = BTreeMap::new();
         // By listing id, so the choice among several is always the same.
         let mut subtitles: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+        // The latest change of a listing of each expression.
+        let mut listed_at: BTreeMap<String, String> = BTreeMap::new();
         for listing in find_chunked_columns::<store_listings::Entity, ListedEdition, _>(
             self,
             &edition_ids,
@@ -140,6 +145,7 @@ impl LibraryStore {
                     .column(store_listings::Column::Id)
                     .column(store_listings::Column::EditionId)
                     .column(store_listings::Column::Subtitle)
+                    .column(store_listings::Column::UpdatedAt)
                     .filter(store_listings::Column::EditionId.is_in(chunk.iter().cloned()))
             },
         )
@@ -156,6 +162,10 @@ impl LibraryStore {
                     .entry(expression.clone())
                     .or_default()
                     .push(listing.id.clone());
+                let latest = listed_at.entry(expression.clone()).or_default();
+                if *latest < listing.updated_at {
+                    *latest = listing.updated_at;
+                }
                 expression_of_listing.insert(listing.id, expression.clone());
             }
         }
@@ -182,6 +192,7 @@ impl LibraryStore {
                 .iter()
                 .map(|edition| &edition.updated_at)
                 .chain([&x.updated_at])
+                .chain(listed_at.get(&x.id))
                 .max()
                 .cloned()
                 .unwrap_or_default();
@@ -516,10 +527,11 @@ pub struct TrackWork {
     pub held: bool,
     /// The pool listings of its recordings in the track, in id order.
     pub listing_ids: Vec<String>,
-    /// The title of its first recording in the track, with its subtitle
-    /// ([`WorkRecording::title`]); empty when no edition
-    /// has one.
-    pub title: String,
+    /// The different titles of its recordings in the track, each with its
+    /// subtitle ([`WorkRecording::title`]), in recording id order. A work
+    /// joined from several copies can have a title that says more than its
+    /// first.
+    pub titles: Vec<String>,
     /// When its first recording in the track came or comes out, as stored;
     /// `None` when one names no date, which reads as out.
     pub published_at: Option<String>,
@@ -582,8 +594,10 @@ pub fn group_by_track(recordings: &BTreeMap<String, Vec<WorkRecording>>) -> Vec<
                     published_at: recording.published_at.clone(),
                     ..TrackWork::default()
                 });
-            if entry.title.is_empty() {
-                entry.title = recording.title.clone().unwrap_or_default();
+            if let Some(title) = &recording.title {
+                if !entry.titles.contains(title) {
+                    entry.titles.push(title.clone());
+                }
             }
             entry.held |= recording.held;
             entry

@@ -658,8 +658,8 @@ impl BookTitle {
     ///
     /// `false` when either is a box set, when only one is a dramatisation or
     /// a given part of a longer recording, when their titles differ, and
-    /// when both have a subtitle, a note in parentheses or a number and
-    /// those differ.
+    /// when each says something in a subtitle, a note in parentheses or a
+    /// number that the other does not.
     #[must_use]
     pub fn same_book(&self, other: &Self) -> bool {
         !self.box_set && !other.box_set && self.same_name(other) && self.details_agree(other)
@@ -683,12 +683,16 @@ impl BookTitle {
 
     /// Whether what both say beside the name is alike.
     fn details_agree(&self, other: &Self) -> bool {
-        let agree = |a: &Option<String>, b: &Option<String>| match (a, b) {
-            (Some(a), Some(b)) => a == b,
-            (None, _) | (_, None) => true,
+        // One store's subtitle is another's note in parentheses.
+        let texts = |title: &Self| -> BTreeSet<String> {
+            [&title.subtitle, &title.note]
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect()
         };
-        agree(&self.subtitle, &other.subtitle)
-            && agree(&self.note, &other.note)
+        let (mine, theirs) = (texts(self), texts(other));
+        (mine.is_subset(&theirs) || theirs.is_subset(&mine))
             && (self.places.is_subset(&other.places) || other.places.is_subset(&self.places))
     }
 }
@@ -984,6 +988,17 @@ mod tests {
         for title in ["Star Wars", "Star Wars: Alliances", "Heir to the Empire"] {
             assert!(!alliances.contradicts(&read(title)), "{title}");
         }
+    }
+
+    /// What one store gives as a subtitle another puts in parentheses.
+    #[test]
+    fn a_subtitle_and_a_note_are_told_apart_by_what_they_say() {
+        assert!(same("Saga", "Journey (Dawn)", "Journey: Dawn"));
+        assert!(same("Saga", "Journey: Dawn (Dusk)", "Journey (Dusk)"));
+        assert!(same("Saga", "Journey: Dawn (Unabridged)", "Journey: Dawn"));
+        assert!(!same("Saga", "Journey (Dawn)", "Journey: Dusk"));
+        let read = |title| BookTitle::read(title, "Saga");
+        assert!(read("Journey (Dawn)").contradicts(&read("Journey: Dusk")));
     }
 
     #[test]

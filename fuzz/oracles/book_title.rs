@@ -150,6 +150,13 @@ fn check_variants(title: &str, series: &str) {
             !ends("Bright").same_book(&ends("Dark")),
             "two subtitles of {title:?} are one book of {series:?}"
         );
+        if !title.contains(':') {
+            let noted = BookTitle::read(&format!("{title} (Dark Ending)"), series);
+            assert!(
+                !ends("Bright").same_book(&noted),
+                "a subtitle and another note of {title:?} are one book of {series:?}"
+            );
+        }
     }
     let noted = |note: &str| BookTitle::read(&format!("{title} ({note})"), series);
     if !title.contains('(') && !label.contains("disc") {
