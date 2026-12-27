@@ -3048,7 +3048,8 @@ The tests and corpora live in `tools/catalog/` (see the
     distinct names of lowercase letters, digits and dashes, a sequence no
     less than the layer count, whole sizes and row counts in range, and one
     shard size per value of the layer's 1 to 12 shard bits; at most 4
-    merges, each over 2 to 8 published layers that no other merge names,
+    merges, each over 2 to 8 published layers that are not marked `apart`
+    and that no other merge names,
     with no more shard sizes than its bits allow; at most 16 retired
     layers; no name used twice) accepts exactly
     the same documents and yields the same sequence, layers, merges and

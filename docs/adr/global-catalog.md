@@ -1096,6 +1096,15 @@ bounded by what a run can hold and do:
   that are left as they are, and once they fill the manifest the fold
   stops. A set that large needs its top layers rebuilt outside the
   Worker, by a job like the imports, which is not built.
+- The average does not bound one shard. Hashes need not spread evenly (a
+  print may repeat one hash, or keep to one corner of the hash space), and
+  a layer has at most 12 shard bits to cut them with. A run therefore
+  sorts a shard in buffers of about a million postings, reads its sources
+  one file at a time and keeps only small ones between shards, so its
+  memory is the same whatever the files hold. When the sources hold more
+  for one shard than the buffers do, the merge is given up: what it wrote
+  is deleted, and its sources are marked `apart` in the manifest and left
+  out of later merges, where they count against the 16 layers for good.
 - A prints file is read whole, which the bucket reader allows up to 64
   MB.
 - A run's time for 4 million postings is not measured on Workers, only

@@ -66,11 +66,11 @@ export const MAX_MERGE_SOURCES = 8;
 export const MAX_RETIRED = 16;
 
 /**
- * Most postings of one file a merge reads whole: four times the most a
- * merged shard holds on average, and more than one fold indexes. The
- * columns of a file this long take 48 MB.
+ * Most postings of one file a merge reads whole: more than one fold
+ * indexes, so every file a fold wrote can be read, and three times the
+ * most a merge writes. The columns of a file this long take 36 MB.
  */
-export const MAX_SHARD_ROWS = 4_194_304;
+export const MAX_SHARD_ROWS = 3_145_728;
 
 /** Fewest leading bits a layer shards by: one, so stored hashes fit 31 bits. */
 export const MIN_SHARD_BITS = 1;
@@ -142,6 +142,12 @@ export interface Layer {
   readonly shards: readonly number[];
   /** Rows in the layer's postings files together. */
   readonly postings: number;
+  /**
+   * Set on a layer that is left out of merges: a merge of it was given up
+   * because one shard of the merged layer would have held more postings
+   * than a run can sort.
+   */
+  readonly apart?: true;
 }
 
 /**
@@ -345,9 +351,11 @@ function freshName(value: unknown, taken: Set<string>): string | undefined {
  * @param value - Untrusted value.
  * @returns The manifest, or undefined when malformed. A manifest has at
  *   most MAX_LAYERS layers, each with a prints file that has rows, shard
- *   bits in range, exactly 2^bits shard sizes and a count of postings; a
+ *   bits in range, exactly 2^bits shard sizes, a count of postings and
+ *   perhaps `apart`, which is true or absent; a
  *   sequence no lower than the number of layers; at most MAX_MERGES merges,
- *   each over 2 to MAX_MERGE_SOURCES layers no other merge names, with at
+ *   each over 2 to MAX_MERGE_SOURCES layers that are not apart and that
+ *   no other merge names, with at
  *   most 2^bits shard sizes; and at most MAX_RETIRED retired layers. No two
  *   layers, merges or retired layers share a name. `merges` and `retired`
  *   may be absent, which reads as none.
@@ -364,16 +372,17 @@ export function parseFingerprintManifest(value: unknown): FingerprintManifest | 
   const out: Layer[] = [];
   for (const item of layers) {
     if (typeof item !== "object" || item === null) return undefined;
-    const { printsSize, prints, bits, postings } = item as Record<string, unknown>;
+    const { printsSize, prints, bits, postings, apart } = item as Record<string, unknown>;
     const name = freshName((item as Record<string, unknown>).name, names);
     if (name === undefined) return undefined;
     if (!wholeIn(printsSize, 1, Number.MAX_SAFE_INTEGER)) return undefined;
     if (!wholeIn(prints, 1, 0x7fffffff)) return undefined;
     if (!wholeIn(bits, MIN_SHARD_BITS, MAX_SHARD_BITS)) return undefined;
     if (!wholeIn(postings, 0, Number.MAX_SAFE_INTEGER)) return undefined;
+    if (apart !== undefined && apart !== true) return undefined;
     const shards = shardSizes((item as Record<string, unknown>).shards, 1 << bits, 1 << bits);
     if (shards === undefined) return undefined;
-    out.push({ name, printsSize, prints, bits, shards, postings });
+    out.push({ name, printsSize, prints, bits, shards, postings, ...(apart ? { apart } : {}) });
   }
   const published = new Set(names);
   const merging = new Set<string>();
@@ -388,6 +397,7 @@ export function parseFingerprintManifest(value: unknown): FingerprintManifest | 
     for (const source of sources) {
       if (typeof source !== "string" || !published.has(source) || merging.has(source))
         return undefined;
+      if (out.find((layer) => layer.name === source)?.apart) return undefined;
       merging.add(source);
       from.push(source);
     }

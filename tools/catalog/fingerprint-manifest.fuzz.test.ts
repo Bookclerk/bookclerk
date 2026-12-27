@@ -44,6 +44,9 @@ const FRAGMENTS = [
   '"shards": [1, 2]',
   '"shards": []',
   '"postings": 5',
+  '"apart": true',
+  ', "apart": true',
+  '"apart": 1',
   '"at": 7',
   '"merges": []',
   '"retired": []',
@@ -66,6 +69,7 @@ interface Expected {
     bits: number;
     shards: number[];
     postings: number;
+    apart?: true;
   }[];
   /** The merges under way, in document order. */
   readonly merges: {
@@ -175,10 +179,13 @@ function oracle(value: unknown): Expected | undefined {
     if (!whole(bits, 1, 12) || !whole(postings, 0, MOST)) return undefined;
     const sizes = sizesOf(shards, 2 ** bits, 2 ** bits);
     if (sizes === undefined) return undefined;
-    out.push({ name, printsSize, prints, bits, shards: sizes, postings });
+    // A layer left out of merges says so with true, and otherwise not at all.
+    if ("apart" in item && item.apart !== undefined && item.apart !== true) return undefined;
+    const layer = { name, printsSize, prints, bits, shards: sizes, postings };
+    out.push(item.apart === true ? { ...layer, apart: true } : layer);
   }
-  // A merge is over two to eight published layers, none in two merges.
-  const published = out.map((layer) => layer.name);
+  // A merge is over two to eight published layers that are not apart, none in two merges.
+  const published = out.filter((layer) => layer.apart !== true).map((layer) => layer.name);
   const used: string[] = [];
   const pending: Expected["merges"] = [];
   for (const item of merges as unknown[]) {

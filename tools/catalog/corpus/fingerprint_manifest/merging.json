@@ -8,7 +8,8 @@
       "prints": 150,
       "bits": 1,
       "shards": [70100, 68050],
-      "postings": 27000
+      "postings": 27000,
+      "apart": true
     },
     {
       "name": "l00000006",

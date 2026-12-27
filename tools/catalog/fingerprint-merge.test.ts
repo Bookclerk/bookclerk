@@ -145,14 +145,16 @@ function store(manifest: Partial<FingerprintManifest> & { layers: readonly Layer
  *
  * @param now - The time of the run.
  * @param rows - Postings to write before stopping.
+ * @param shardRows - Most postings of one output shard.
  * @returns What the run did.
  */
-function merge(now: number = NOW, rows?: number): Promise<MergeResult> {
+function merge(now: number = NOW, rows?: number, shardRows?: number): Promise<MergeResult> {
   return mergeFingerprints({
     bucket,
     now,
     lease: async () => true,
     ...(rows === undefined ? {} : { rows }),
+    ...(shardRows === undefined ? {} : { shardRows }),
   });
 }
 
@@ -284,6 +286,8 @@ describe("choosing what to merge", () => {
       postings: 0,
     };
     assert.equal(plan(small, [busy]), undefined);
+    // Nor are layers a merge was given up for.
+    assert.equal(plan([{ ...small[0], apart: true } as Layer, ...small.slice(1)]), undefined);
     // Layers too large to merge stay as they are.
     const huge = ["p", "q", "r", "s"].map((name) => layer(name, MAX_MERGE_POSTINGS - 1));
     assert.equal(plan(huge), undefined);
@@ -344,6 +348,7 @@ describe("merging layers", () => {
       shards: 0,
       postings: 0,
       finished: [],
+      abandoned: [],
       deleted: 0,
     });
     assert.equal(objects.get(FINGERPRINT_MANIFEST_KEY), before);
@@ -477,6 +482,57 @@ describe("merging layers", () => {
     assert.equal((await merge(NOW + 2)).started.length, 0);
   });
 
+  it("gives up a merge with a shard too large to sort, and leaves its layers apart", async () => {
+    const { layers } = fourLayers();
+    store({ layers });
+    // The four layers hold about 150 postings for each of the 8 shards.
+    const most = Math.max(
+      ...(await Promise.all(layers.map(contents))).map(
+        (c) => c.lines.filter((line) => Number(line.split(" ")[0]) < 2 ** 29).length,
+      ),
+    );
+    assert.ok(most > 20 && most < 100);
+    // A run that fills the retired list keeps the merge and its files for now.
+    const full: Retired[] = Array.from({ length: MAX_RETIRED }, (_, i) => ({
+      name: `l000001${String(i).padStart(2, "0")}`,
+      at: NOW,
+      printsSize: 1,
+      bits: 1,
+      shards: [0, 0],
+    }));
+    store({ layers, retired: full });
+    const waiting = await merge(NOW, undefined, 100);
+    assert.deepEqual([waiting.started, waiting.abandoned], [["m00000004"], []]);
+    assert.ok(objects.has(printsPath("m00000004")));
+    // With room, the merge is given up and what it wrote is deleted.
+    const manifest = await readFingerprintManifest(bucket);
+    store({ ...manifest, retired: [] });
+    const done = await merge(NOW + 1, undefined, 100);
+    assert.deepEqual(done.abandoned, ["m00000004"]);
+    assert.deepEqual([done.started, done.finished, done.shards], [[], [], 0]);
+    assert.equal(done.deleted, 1);
+    assert.equal(objects.has(printsPath("m00000004")), false);
+    const after = await readFingerprintManifest(bucket);
+    assert.deepEqual(
+      after.layers.map((l) => [l.name, l.apart]),
+      layers.map((l) => [l.name, true]),
+    );
+    assert.deepEqual([after.merges, after.retired], [[], []]);
+    // The layers still answer, and no later run tries them again.
+    for (const layer of layers) await contents(layer);
+    assert.deepEqual((await merge(NOW + 2)).started, []);
+
+    // A merge given up part way has the shards it wrote deleted too.
+    objects.clear();
+    const again = fourLayers().layers;
+    store({ layers: again });
+    assert.equal((await merge(NOW, 1)).shards, 1);
+    assert.ok(objects.has(postingsPath("m00000004", 0)));
+    const late = await merge(NOW + 1, undefined, 100);
+    assert.deepEqual([late.abandoned, late.deleted], [["m00000004"], 2]);
+    assert.equal(objects.has(postingsPath("m00000004", 0)), false);
+  });
+
   it("deletes replaced files an hour later, a bounded number a run", async () => {
     const { layers } = fourLayers();
     store({ layers });
@@ -559,6 +615,7 @@ describe("merging layers", () => {
       shards: 0,
       postings: 0,
       finished: [],
+      abandoned: [],
       deleted: 0,
       stopped: "busy",
     });
