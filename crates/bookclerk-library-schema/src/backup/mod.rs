@@ -911,8 +911,7 @@ pub fn prune_automatic_backups(files_dir: &Path) -> Result<usize> {
     Ok(removed)
 }
 
-/// Packages one recovery point (manifest + referenced objects) as `.tar.gz`,
-/// readable by this user only: it holds the whole library.
+/// Packages one recovery point (manifest + referenced objects) as `.tar.gz`.
 ///
 /// # Errors
 ///
@@ -923,7 +922,7 @@ pub fn archive_backup(files_dir: &Path, id: &str, dest: &Path) -> Result<()> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let file = bookclerk_config::create_private_file(dest)?;
+    let file = std::fs::File::create(dest)?;
     let enc = flate2::write::GzEncoder::new(file, flate2::Compression::default());
     let mut builder = tar::Builder::new(enc);
     let manifest_path = repo.root().join("manifests").join(format!("{id}.json"));
@@ -1038,7 +1037,7 @@ pub fn extract_backup_archive_limited(
     dest: &Path,
     limits: ArchiveExtractLimits,
 ) -> Result<()> {
-    bookclerk_config::create_private_dir_all(dest)?;
+    std::fs::create_dir_all(dest)?;
     let file = std::fs::File::open(archive)?;
     let dec = flate2::read::GzDecoder::new(file);
     let bounded = BudgetReader {
@@ -1103,10 +1102,8 @@ pub fn extract_backup_archive_limited(
         // Archives this module writes carry no directory members, so make
         // the parent here (inside `dest`, checked above; links are refused).
         if let Some(parent) = dest_path.parent() {
-            bookclerk_config::create_private_dir_all(parent)?;
+            std::fs::create_dir_all(parent)?;
         }
-        // The archive's modes never open a file to other users.
-        entry.set_mask(0o077);
         entry.unpack(dest_path).map_err(map_extract_io)?;
     }
     Ok(())

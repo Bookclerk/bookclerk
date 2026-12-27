@@ -456,6 +456,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk", "rust-sdk"]
 
+[targets.sized_body]
+crate = "bookclerk-storage"
+boundary = "An object body a storage guest streams, such as a stored cover, with the size the guest gave for it"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.storage_reply]
 crate = "bookclerk-plugin-abi"
 boundary = "A storage guest's replies to intent operations: moveMany, deleteMany, headMany and changes pages and the hinted list page, checked against the request that asked for them"
@@ -635,20 +642,6 @@ artifacts = ["bookclerk"]
 crate = "bookclerk-archive"
 boundary = "Archives people upload (ZIP and tar, plain or gzip): entry names, links, sizes and ratios, expanded in the media worker's extract job; and the plugin packages a registry serves, expanded by the installer"
 input_from = "signed-in user"
-side = "host"
-artifacts = ["bookclerk"]
-
-[targets.native_backup]
-crate = "bookclerk-archive"
-boundary = "Native backups given to `bookclerk import native` (gzip tar): entry names, types and sizes"
-input_from = "operator"
-side = "host"
-artifacts = ["bookclerk"]
-
-[targets.libation_db]
-crate = "bookclerk-migrate"
-boundary = "A Libation `LibationContext.db` given to `bookclerk import libation`: a SQLite file with its own schema"
-input_from = "operator"
 side = "host"
 artifacts = ["bookclerk"]
 

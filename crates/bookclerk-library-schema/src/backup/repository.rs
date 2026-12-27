@@ -20,8 +20,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::ThreadId;
 
-use bookclerk_config::{create_new_private_file, create_private_dir_all};
-
 use super::encode::{
     decode_canonical_object, encode_canonical_object, sha256_hex, unwrap_stored_object,
     wrap_stored_object, CanonicalObject,
@@ -121,7 +119,7 @@ impl BackupRepository {
             }
         }
         let root_buf = root.to_path_buf();
-        create_private_dir_all(&root_buf)?;
+        fs::create_dir_all(&root_buf)?;
         let root = fs::canonicalize(&root_buf).unwrap_or(root_buf);
         let manifests = root.join("manifests");
         let objects = root.join("objects");
@@ -130,8 +128,8 @@ impl BackupRepository {
                 "backup manifests/objects path escaped repository root".into(),
             ));
         }
-        create_private_dir_all(&manifests)?;
-        create_private_dir_all(&objects)?;
+        fs::create_dir_all(&manifests)?;
+        fs::create_dir_all(&objects)?;
         Ok(Self {
             root,
             lock: Arc::new(RepoLock {
@@ -345,13 +343,13 @@ impl BackupRepository {
         }
         if let Some(parent) = path.parent() {
             let parent = self.under_root(parent)?;
-            create_private_dir_all(&parent)?;
+            fs::create_dir_all(&parent)?;
             fsync_dir(&parent);
         }
         let stored = wrap_stored_object(&uncompressed)?;
         let tmp = self.under_root(&unique_tmp_path(&path))?;
         {
-            let mut f = create_new_private_file(&tmp)?;
+            let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
             f.write_all(&stored)?;
             f.sync_all()?;
         }
@@ -422,7 +420,7 @@ impl BackupRepository {
         let json = serde_json::to_vec_pretty(manifest)
             .map_err(|err| LibraryError::Other(anyhow::anyhow!("backup manifest json: {err}")))?;
         let dir = self.under_root(&self.root.join("manifests"))?;
-        create_private_dir_all(&dir)?;
+        fs::create_dir_all(&dir)?;
         if !manifest_id_ok(&manifest.id) {
             return Err(LibraryError::Schema(format!(
                 "backup recovery-point id `{}` is not a safe path",
@@ -709,7 +707,7 @@ fn write_tmp_fsync(path: &Path, bytes: &[u8]) -> Result<()> {
             path.display()
         )));
     }
-    let mut f = create_new_private_file(path)?;
+    let mut f = OpenOptions::new().write(true).create_new(true).open(path)?;
     f.write_all(bytes)?;
     f.sync_all()?;
     Ok(())

@@ -308,7 +308,6 @@ pub(crate) async fn resolve_card(
             return Err(CardRefusal::Unavailable);
         }
     };
-    bookclerk_config::register_temporary_secret(token);
     let Some(user_id) = card.identity.user_id else {
         return Err(CardRefusal::SignedOut);
     };

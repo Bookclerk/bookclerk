@@ -123,7 +123,7 @@ fn apply_dotted_override(config: &mut Config, key: &str, value: &str) {
             if trimmed.is_empty() {
                 config.auth.password = None;
             } else {
-                crate::register_secret(trimmed);
+                crate::redact::register_secret(trimmed);
                 config.auth.password = Some(trimmed.to_string());
             }
         }

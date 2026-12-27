@@ -11,7 +11,6 @@ authors.workspace = true
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true
-bookclerk-archive.workspace = true
 bookclerk-config.workspace = true
 bookclerk-naming.workspace = true
 bookclerk-library.workspace = true
@@ -28,7 +27,6 @@ tar.workspace = true
 flate2.workspace = true
 
 [dev-dependencies]
-bookclerk-archive = { workspace = true, features = ["fixtures"] }
 bookclerk-db-testkit-store.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
