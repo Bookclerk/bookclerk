@@ -8,7 +8,8 @@ Source of truth:
 Derived:
   - crates/bookclerk-workerd/src/pin.rs (const API + include_str check)
   - author-contract compatibility date in Rust, TypeScript, and Python,
-    plus the pinned-date sentence in both plugin.toml JSON schemas
+    plus the pinned-date sentence in both plugin.toml JSON schemas and in
+    docs/plugins/manifest.md
   - packages/plugin-sdk/workerd-pin.json
   - packages/plugin-sdk-python/workerd-pin.json
   - packages/plugin-sdk-python/src/bookclerk_plugin_sdk/workerd-pin.json
@@ -63,6 +64,7 @@ CONTRACT_SCHEMAS = (
     ROOT / "crates/bookclerk-plugin-manifest/schema/plugin-toml.json",
     ROOT / "crates/bookclerk-plugin-abi/schema/plugin-toml.json",
 )
+CONTRACT_DOCS = ROOT / "docs/plugins/manifest.md"
 _CALENDAR_DATE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
 
 # Stable platform key order for generated Rust match arms.
@@ -402,7 +404,7 @@ def check_bridge_copies() -> list[str]:
 
 
 def contract_paths() -> tuple[Path, ...]:
-    return (CONTRACT_RUST, CONTRACT_TS, CONTRACT_PY, *CONTRACT_SCHEMAS)
+    return (CONTRACT_RUST, CONTRACT_TS, CONTRACT_PY, *CONTRACT_SCHEMAS, CONTRACT_DOCS)
 
 
 def _compat_ymd(compat: str) -> tuple[int, int, int]:
@@ -416,7 +418,8 @@ def render_contract_text(path: Path, text: str, compat: str) -> str:
     """Rewrite one contract file's pin date.
 
     Raises:
-        SystemExit: When the assignment or schema sentence is missing.
+        SystemExit: When the assignment, schema sentence or documentation
+            sentence is missing.
     """
     year, month, day = _compat_ymd(compat)
     rel = path.relative_to(ROOT)
@@ -471,11 +474,21 @@ def render_contract_text(path: Path, text: str, compat: str) -> str:
                 f"{rel}: missing pinned workerd compatibility date description"
             )
         return text
+    if path == CONTRACT_DOCS:
+        text, n = re.subn(
+            rf"this release's pin \(`{_CALENDAR_DATE}`\)",
+            f"this release's pin (`{compat}`)",
+            text,
+            count=1,
+        )
+        if n != 1:
+            raise SystemExit(f"{rel}: missing \"this release's pin\" date")
+        return text
     raise SystemExit(f"unexpected contract path {rel}")
 
 
 def write_contract_dates(compat: str) -> list[Path]:
-    """Write the author-contract date constants and schema sentences."""
+    """Write the author-contract date constants and the sentences that quote them."""
     written: list[Path] = []
     for path in contract_paths():
         if not path.is_file():

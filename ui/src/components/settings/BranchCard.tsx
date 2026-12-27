@@ -323,7 +323,15 @@ export function BranchCard({
             </div>
             {facts ? <p className="text-ink/70">{facts}</p> : null}
           </div>
-          {node ? <LiveState node={node} /> : null}
+          {node ? (
+            <LiveState
+              live={node.live}
+              heard={node.status?.heartbeat_at}
+              resting={!node.runtime.schedulable}
+            />
+          ) : books?.joined && books.live !== undefined ? (
+            <LiveState live={books.live} heard={books.last_heard_at} />
+          ) : null}
         </div>
         {node?.status ? (
           <BranchMeters status={node.status} live={node.live} />

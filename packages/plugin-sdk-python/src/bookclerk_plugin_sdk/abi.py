@@ -168,6 +168,7 @@ FetchedFileRole = Literal[
     "catalogRecord",
     "annotations",
     "archive",
+    "companionPdf",
 ]
 """What one fetched file is to the edition it belongs to."""
 
@@ -2675,7 +2676,10 @@ class Destination(Protocol):
 
     async def delete_if_match(self, key: str, etag: str) -> EmptyReply:
         """Remove only the named object identity, using a provider-enforced condition
-        or immutable version id (requires `storage.deleteIfMatch`).
+        or immutable version id (requires `storage.deleteIfMatch`). A
+        guest over a remote service never checks first and then deletes
+        unconditionally: where the service cannot enforce the identity, it answers
+        `unsupported` for every key, present or not, and removes nothing.
 
         Args:
             key: Object key.
@@ -5438,8 +5442,10 @@ class FetchOptions(TypedDict):
     Attributes:
         widevine: Prefer Widevine/CENC download when the store offers it.
         xheAac: Prefer xHE-AAC on the Widevine path when offered.
-        widevineCdmPath: Local Widevine `.wvd` path granted to the guest. Omitted when
-            absent (wire zero value).
+        widevineCdmPath: Retired: hosts never send it and guests ignore it. A guest
+            cannot read a path its jail does not hold; a plugin that takes a device file
+            of the operator's declares a `secret` setting. Omitted when absent (wire
+            zero value).
         widevineCdmProvider: The outside service that may hand out a Widevine device
             file for this account: `default` for the one the plugin knows, or the
             service's URL. Sent only once the account's owner allowed that service.
@@ -5448,7 +5454,8 @@ class FetchOptions(TypedDict):
             "cdm_service_not_allowed"`; the host then asks the owner. `off` means the
             operator turned it off. Omitted when absent (wire zero value).
         downloadCover: When true, download a cover image alongside audio.
-        downloadPdf: When true, download a companion PDF when the store exposes one.
+        downloadPdf: When true, hand back the title's companion PDF as a `companionPdf`
+            file when the store has one.
         coverSize: Cover image size request (`500`, `1215`, or `native`).
         chapterLayout: Preferred chapter API layout when fetching (`tree` or `flat`).
         stripAudibleBrandAudio: When true, trim Audible brand intro/outro from the remux
@@ -7777,12 +7784,20 @@ class MediaDownloadParams(TypedDict):
             sample (`CatalogHit.sampleUrl`). A fetcher sends a matching `Accept` header
             and refuses a body whose `Content-Type` names something else; the host
             checks and re-encodes either kind regardless.
+        rangeStart: First byte to fetch of each body, when `rangeLength` is not zero.
+        rangeLength: How many bytes to fetch of each body from `rangeStart` on; `0` (the
+            default) fetches whole bodies. At most `maxBytes`. A fetcher sends a `Range`
+            header and stores only a `206` for exactly these bytes, with
+            `DownloadResult.completeLength`; it stores nothing when the server answers
+            with the whole body. The host then does without the range.
     """
 
     urls: list[str]
     maxBytes: int
     conditions: list[DownloadCondition]
     media: RemoteMedia
+    rangeStart: int
+    rangeLength: int
 
 
 class DownloadCondition(TypedDict):
@@ -7829,6 +7844,10 @@ class DownloadResult(TypedDict):
             refused host, the size cap) or a body was stored. The host answers its own
             clients `404` for a `404` or `410` here instead of a gateway failure.
             Omitted when absent (wire zero value).
+        completeLength: Length of the complete body in bytes, from the `Content-Range`
+            of a stored range (`MediaDownloadParams.rangeLength`); absent for a whole
+            body. The host refuses a range of a body of another length than the one it
+            is reading. Omitted when absent (wire zero value).
     """
 
     url: str
@@ -7843,6 +7862,7 @@ class DownloadResult(TypedDict):
     date: NotRequired[str]
     age: NotRequired[str]
     status: NotRequired[int]
+    completeLength: NotRequired[int]
 
 
 class DownloadResults(TypedDict):
@@ -12377,10 +12397,12 @@ class PlainFetch(TypedDict):
         mediaKind: Carrier of what was fetched. Must be one of the storefront's declared
             `MediaSupport.fetches`; `unspecified` is refused.
         files: The title's files, streamed: the edition's ordered `part`s or one `whole`
-            file, plus an optional `cover`, at most `maxFetchedFiles`.
+            file, plus an optional `cover` and the other single files of
+            `FetchedFileRole`, at most `maxFetchedFiles`.
         chapters: Chapter markers; empty when unknown.
-        pdfUrl: Companion PDF download URL when the store exposes one; the host
-            downloads it itself. Omitted when absent (wire zero value).
+        pdfUrl: Retired: hosts ignore it and never fetch an address a guest names. Hand
+            the PDF back as a `companionPdf` file. Omitted when absent (wire zero
+            value).
         refreshedCredentials: The account's credentials as the guest holds them after
             refreshing them during the fetch, as in `ScanPage.refreshedCredentials`.
             Empty when nothing changed. Omitted when absent (wire zero value).

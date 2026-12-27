@@ -454,6 +454,20 @@ const PAGES: AppPage[] = [
   { name: "stats-hidden", viewer: "owner", path: "/stats", scenario: "stats-hidden" },
   { name: "account-menu", viewer: "owner", path: "/wishlist", prepare: openAccountMenu },
   { name: "account-menu-operator", viewer: "operator", path: "/library", prepare: openAccountMenu },
+  { name: "library-no-storage", viewer: "owner", path: "/library", scenario: "no-storage" },
+  {
+    name: "book-page-no-storage",
+    viewer: "owner",
+    path: "/books/w-hound?from=library",
+    scenario: "no-storage",
+  },
+  { name: "activity-no-storage", viewer: "owner", path: "/activity", scenario: "no-storage" },
+  {
+    name: "settings-account-no-storage",
+    viewer: "owner",
+    path: "/settings/account",
+    scenario: "no-storage",
+  },
   { name: "library-other-libraries", viewer: "owner", path: "/library", scenario: "window" },
   {
     name: "discover-search",
@@ -4196,6 +4210,91 @@ test("a search result beside another held edition opens its own recording", asyn
   await expect(main.getByRole("button", { name: "Add to shelf" })).toBeVisible();
 });
 
+test("a store search's names open their pages once the store's record is read", async ({
+  page,
+}) => {
+  await serveSamples(page, "owner");
+  const found = answer("owner", "GET", "/api/discover/search")!.json as { items: object[] };
+  const sample = answer("owner", "GET", "/api/store-books/echo/p-sign")!.json as { card: object };
+  const hit = {
+    ...found.items[0],
+    title: "A new voyage",
+    authors: "A.B. Newcomer",
+    narrators: "Theo Marsh",
+    in_library: null,
+    library_work_id: null,
+    work_id: null,
+    store_editions: [{ source: "echo", product_id: "p-new" }],
+  };
+  await page.route(/\/api\/discover\/search\?/, (route) =>
+    route.fulfill({ json: { ...found, items: [hit] } }),
+  );
+  let answerStore = () => {};
+  const asked = new Promise<void>((resolve) => (answerStore = resolve));
+  await page.route("**/api/store-books/echo/p-new", async (route) => {
+    await asked;
+    // The store spells the pressed name its own way.
+    const card = { ...sample.card, ...hit, narrators: "Théo Marsh", work_id: "w-new" };
+    await route.fulfill({ json: { held: false, recording_held: false, card } });
+  });
+  await page.route("**/api/works/w-new/entities", (route) =>
+    route.fulfill({
+      json: {
+        series: [],
+        authors: [{ id: "ctb-new", name: "A. B. Newcomer" }],
+        narrators: [{ id: "ctb-theo-marsh", name: "Theo Marsh" }],
+      },
+    }),
+  );
+  await page.goto(APP_ORIGIN + "/discover");
+  const search = page.getByRole("combobox", { name: "Search store catalogs" });
+  await search.fill("voyage");
+  await search.press("Enter");
+  await page.getByText("A new voyage").first().click();
+  const main = page.getByRole("main", { name: "A new voyage" });
+  // Pressed before the store answered, the name waits for its page.
+  await main.getByRole("button", { name: "Theo Marsh" }).first().click();
+  await expect(page).toHaveURL(/\/books\/echo\/p-new$/);
+  answerStore();
+  await expect(page).toHaveURL(/\/narrators\/ctb-theo-marsh$/);
+  // The page still leads to everything the stores have.
+  await page.getByRole("link", { name: "Search the stores for more read by Theo Marsh" }).click();
+  await expect(page).toHaveURL(/\/discover\?q=Theo\+Marsh&field=narrator&narrator=Theo\+Marsh$/);
+  await page.goBack();
+  await page.goBack();
+  await expect(main.getByRole("link", { name: "A.B. Newcomer" }).first()).toHaveAttribute(
+    "href",
+    "/authors/ctb-new",
+  );
+});
+
+test("a wish on the taste radar shows its cover and opens its page", async ({ page }) => {
+  await serveSamples(page, "owner");
+  type Radar = { axes: { examples: object[] }[] };
+  const radar = answer("owner", "POST", "/api/discover/taste/radar")!.json as Radar;
+  const card = answer("owner", "GET", "/api/works/w-s0/card")!.json as {
+    card: { cover_path: string };
+  };
+  const wish = {
+    work_id: "w-s0",
+    title: "Middlemarch",
+    cover_path: card.card.cover_path,
+    held: false,
+    evidence: ["wished"],
+  };
+  const axes = radar.axes.map((axis) => ({ ...axis, examples: [wish] }));
+  await page.route("**/api/discover/taste/radar", (route) =>
+    route.fulfill({ json: { ...radar, axes } }),
+  );
+  await page.goto(APP_ORIGIN + "/books/w-hound");
+  const taste = page.getByRole("region", { name: "How it fits your taste" });
+  const book = taste.getByRole("button", { name: "Middlemarch", exact: true });
+  await expect(book.locator("img").last()).toHaveAttribute("src", `${card.card.cover_path}/128`);
+  await book.click();
+  await expect(page).toHaveURL(/\/books\/w-s0$/);
+  await expect(page.getByRole("heading", { name: "Middlemarch", level: 1 })).toBeVisible();
+});
+
 test("a book's chapters are those of the edition that plays", async ({ page }) => {
   await serveSamples(page, "owner");
   type Detail = { editions: { id: string }[] };
@@ -4561,6 +4660,163 @@ test("a book nobody knows, and one that did not load, say so", async ({ page }) 
   broken = false;
   await page.getByRole("button", { name: "Try again" }).click();
   await expect(page.getByRole("heading", { name: /Baskervilles/, level: 1 })).toBeVisible();
+});
+
+test("a fill starts from Activity or a storage plugin's page, once confirmed", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  const { problems } = await serveSamples(page, "operator");
+  const sent: unknown[] = [];
+  let underWay = false;
+  await page.route("**/api/library/fill", async (route) => {
+    sent.push(route.request().postDataJSON());
+    await route.fulfill({
+      status: underWay ? 409 : 200,
+      json: {
+        ok: !underWay,
+        message: "fill",
+        job_id: "job-9",
+        ...(underWay ? { error: "conflict" } : {}),
+      },
+    });
+  });
+  const questions: string[] = [];
+  let agree = false;
+  page.on("dialog", async (dialog) => {
+    questions.push(dialog.message());
+    await (agree ? dialog.accept() : dialog.dismiss());
+  });
+
+  // A bookstore has nothing to fill, and neither has the way to it.
+  await page.goto(APP_ORIGIN + "/settings/plugins/libro");
+  await expect(page.getByRole("switch", { name: "On", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Copy them" })).toHaveCount(0);
+
+  // Neither has a drop folder, which no book is written to.
+  const dropFolder = "**/api/config/plugin-instances/local-default/intake";
+  await page.route(dropFolder, (route) =>
+    route.fulfill({
+      json: {
+        plugin_instance_id: "local-default",
+        revision: 1,
+        intake: {
+          settle_seconds: 60,
+          scan_interval_seconds: 300,
+          after_ingest: "move",
+          attribute_to: "subfolder",
+          ignore: [],
+        },
+      },
+    }),
+  );
+  const role = page.waitForResponse(dropFolder);
+  await page.goto(APP_ORIGIN + "/settings/plugins/local");
+  await role;
+  await expect(page.getByText("Changes made outside Bookclerk")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Copy them" })).toHaveCount(0);
+  await page.unroute(dropFolder);
+
+  // One that is still starting can be filled once it runs, without a reload.
+  let starting = true;
+  await page.route("**/api/settings", async (route) => {
+    const sample = answer("operator", "GET", "/api/settings")!.json as {
+      plugins: { id: string; deployment?: { status: string } | null }[];
+    };
+    const plugins = sample.plugins.map((one) =>
+      one.id === "local" && one.deployment && starting
+        ? { ...one, deployment: { ...one.deployment, status: "materialized" } }
+        : one,
+    );
+    await route.fulfill({ json: { ...sample, plugins } });
+  });
+  await page.goto(APP_ORIGIN + "/settings/plugins/local");
+  const copy = page.getByRole("button", { name: "Copy them" });
+  await expect(page.getByText("They can be copied here once it runs")).toBeVisible();
+  await expect(copy).toBeDisabled();
+  starting = false;
+  await copy.click();
+  await expect(copy).toBeEnabled();
+  expect(questions).toHaveLength(1);
+  expect(questions[0]).toContain("Nothing is downloaded from a store");
+  expect(sent).toEqual([]);
+
+  agree = true;
+  await copy.click();
+  await expect(
+    page.getByText("Copying stored books to the destinations missing them."),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "See it in Activity" }).click();
+  await expect(page).toHaveURL(/\/activity$/);
+
+  underWay = true;
+  await page.getByRole("button", { name: "Fill destinations" }).click();
+  await expect(page.getByText("Stored books are already being copied")).toBeAttached();
+  expect(sent).toEqual([{}, {}]);
+  expect(problems.filter((one) => !one.includes("409"))).toEqual([]);
+});
+
+test("a setting saved while a storage plugin starts is not undone by a late read", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  await serveSamples(page, "operator");
+  let folder = "/srv/audiobooks";
+  /** Resolves when its `open` is called. */
+  const gate = () => {
+    let open = () => {};
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    return { open, opened };
+  };
+  const saving = gate();
+  const saved = gate();
+  const late = gate();
+  let during = false;
+  await page.route("**/api/settings", async (route) => {
+    const sample = answer("operator", "GET", "/api/settings")!.json as {
+      plugins: { id: string; deployment?: object | null; settings: object[] }[];
+    };
+    const plugins = sample.plugins.map((one) =>
+      one.id === "local"
+        ? {
+            ...one,
+            deployment: { ...one.deployment, status: "materialized" },
+            settings: one.settings.map((option) => ({ ...option, value: folder })),
+          }
+        : one,
+    );
+    // The first read during the save answers last, with the old folder.
+    if (during) {
+      during = false;
+      saving.open();
+      await late.opened;
+    }
+    await route.fulfill({ json: { ...sample, plugins } });
+  });
+  await page.route("**/api/config/plugin-instances/local-default/config", async (route) => {
+    if (route.request().method() === "PUT") {
+      during = true;
+      await saved.opened;
+      folder = "/srv/books";
+    }
+    await route.fulfill({
+      json: { plugin_instance_id: "local-default", revision: 1, settings: {}, secrets: {} },
+    });
+  });
+  await page.goto(APP_ORIGIN + "/settings/plugins/local");
+  await expect(page.getByText("They can be copied here once it runs")).toBeVisible();
+  const row = page.locator("details").filter({ hasText: "Folder" });
+  await row.locator("summary").click();
+  await row.getByLabel("Folder", { exact: true }).fill("/srv/books");
+  await row.getByRole("button", { name: "Save" }).click();
+  await saving.opened;
+  saved.open();
+  await expect(row.locator("summary")).toContainText("/srv/books");
+  const answered = page.waitForResponse("**/api/settings");
+  late.open();
+  await answered;
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+  await expect(row.locator("summary")).toContainText("/srv/books", { timeout: 1 });
 });
 
 test("Activity repeats a failed download, answers a delivery and opens what failed", async ({

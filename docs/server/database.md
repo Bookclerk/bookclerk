@@ -813,7 +813,8 @@ Store credentials and other runtime secrets are stored in the
 
 - store credentials for Audible, Libro.fm, Chirp and GraphicAudio;
 - the Widevine device file of an Audible account, inside its store
-  credentials;
+  credentials, or [your own](stores.md#your-own-device-file) as the Audible
+  plugin's `widevine_device` setting;
 - S3 destination keys, which are `secret` settings of the `s3` plugin
   instance. With none set, the guest uses the AWS credentials the operator
   shares with it (see
@@ -944,13 +945,22 @@ The operator can also save a recovery copy from the web app:
   safety shows a reminder with the same form, for the desktop window and
   for a server with `key_store = "keychain"` or `"systemd-creds"`. An Owner sees the
   reminder in Your account, with a pointer to **Operator access**.
+- **Being signed in as the operator isn't enough to get the key.** The
+  daemon makes a copy only on the computer that holds the key: in the
+  desktop window, or in a browser there that opens Bookclerk at
+  `localhost`. Where `config.toml` names a reverse proxy
+  (`daemon.trusted_proxies` or a public origin), no browser counts, since a
+  proxy on that computer can pass for one. Then, and from anywhere else,
+  Settings shows the `master-key export` command to run on that computer. A key wrapped
+  with the auth password can be copied from anywhere, but only by sending
+  that password as well; wrong ones are throttled like sign-ins.
 - **The answer is per key.** It is kept in `master-key-recovery.json`
   beside `master.key`, with the key's fingerprint, so a restored or
   replaced key asks again. The file holds no secret.
 
 The routes behind it: `GET /api/config/master-key` (the operator or an
 Owner) reads the status; `POST /api/config/master-key/recovery-copy` (the
-password goes in the body) and `PUT
+passwords go in the body) and `PUT
 /api/config/master-key/recovery-copy/state` are the operator's. See the
 [Web API](api/README.md) reference.
 
@@ -967,7 +977,7 @@ can't be stored in it:
 - `BOOKCLERK_DATABASE_POSTGRES_URL` (or `database.credential` and the key
   store it points into, on a shared branch), the database connection;
 - `BOOKCLERK_OPERATOR_TOKEN`, an optional override for the durable
-  operator API token (otherwise it is sealed in `encrypted_secrets`; see
+  operator API token, at least 32 characters (otherwise it is sealed in `encrypted_secrets`; see
   `bookclerk daemon token`);
 - `config.toml` itself, which stays on disk.
 
@@ -1496,8 +1506,11 @@ library holds as works, expressions and editions:
 - `contributors` and `credits`, `series` and `series_entries`, with
   `contributor_identifiers` and `series_identifiers` (the store ids that
   join records into one person or series) and `entity_merges` (rows a
-  store id merged into another). A name alone never joins two records:
-  see [Series and contributor identity](../adr/entity-identity.md);
+  store id merged into another, and works an identifier joined into
+  another: an address that names the retired id opens the survivor). A
+  name alone never joins two records: see
+  [Series and contributor identity](../adr/entity-identity.md), and
+  [Library data model](../adr/library-data-model.md) for works;
 - `resolution_overrides` (an Administrator's pins and splits; a pin is
   made with `PUT /api/library/listings/{id}/pin`, which moves the listing
   to the edition in the same batch, and a split with

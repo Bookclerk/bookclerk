@@ -11,6 +11,22 @@ import { NO_PLUGIN_NAMES, namePluginKeys, type PluginNames } from "@/lib/pluginN
 /** The address parameter that lists the library's own upkeep under Done. */
 export const UPKEEP_PARAM = "upkeep";
 
+/**
+ * A length of time in the unit a person would say it in.
+ *
+ * @param ms - The length in milliseconds.
+ * @returns Such as `450 ms`, `3.2 s`, `45 s`, `12 min` or `3 h`.
+ */
+export function duration(ms: number): string {
+  if (Math.round(ms) < 1000) return `${Math.round(ms)} ms`;
+  const tenths = Math.round(ms / 100) / 10;
+  if (tenths < 10) return `${tenths} s`;
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 90) return `${seconds} s`;
+  const minutes = Math.round(seconds / 60);
+  return minutes < 90 ? `${minutes} min` : `${Math.round(minutes / 60)} h`;
+}
+
 /** What each kind of job does, as its row says it, by the part of the page. */
 interface JobWords {
   /** While it waits. */
@@ -183,6 +199,16 @@ function sentence(text: string): string {
 }
 
 /**
+ * The store account a fill keeps to, to follow the books it is about.
+ *
+ * @param job - The job.
+ * @returns Such as ` from the store account kit@example.com`, or empty.
+ */
+function ofAccount(job: JobInfo): string {
+  return job.account ? ` from the store account ${job.account}` : "";
+}
+
+/**
  * Words for a download, a companion PDF, a new copy of a book or a copy for
  * the destinations that lack it.
  *
@@ -197,7 +223,7 @@ function acquireWords(job: JobInfo): JobWords {
     return words(`Make ${copy}`, `Making ${copy}`, `Made ${copy}`, `Making ${copy}`);
   }
   if (job.copies_only) {
-    const books = book ?? "stored books";
+    const books = book ?? `stored books${ofAccount(job)}`;
     const where = "to the destinations missing " + (book ? "it" : "them");
     return words(
       `Copy ${books} ${where}`,
@@ -326,6 +352,29 @@ function downloaded(job: JobInfo): { stored: number; failed: number } | null {
 }
 
 /**
+ * What a fill that ended well came to: how many books it copied.
+ *
+ * @param job - The job.
+ * @returns The row's line, or `null` for another kind of job or one that
+ *   does not say.
+ */
+function filled(job: JobInfo): string | null {
+  const found = job.copies_only ? /\bfilled=(\d+)/.exec(job.progress ?? "") : null;
+  if (!found) return null;
+  const count = Number(found[1]);
+  const book = subject(job);
+  // Not that nothing is missing: a fill leaves copies whose files were
+  // deleted outside Bookclerk as the library's settings left them.
+  if (count === 0) {
+    return book ? `Found no copy of ${book} to make` : `Found no book to copy${ofAccount(job)}`;
+  }
+  if (book) return null;
+  return count === 1
+    ? `Copied 1 book${ofAccount(job)} to the destinations missing it`
+    : `Copied ${count} books${ofAccount(job)} to the destinations missing them`;
+}
+
+/**
  * A job's own line.
  *
  * @param job - The job.
@@ -345,6 +394,8 @@ export function jobTitle(job: JobInfo, names: PluginNames = NO_PLUGIN_NAMES): st
       return `Cancelled: ${says.waiting}`;
     default: {
       const came = downloaded(job);
+      const copied = filled(job);
+      if (copied) return copied;
       if (!came || (came.stored > 0 && came.failed === 0)) return says.done;
       if (came.stored > 0) {
         return `Downloaded ${came.stored} of ${came.stored + came.failed} books`;

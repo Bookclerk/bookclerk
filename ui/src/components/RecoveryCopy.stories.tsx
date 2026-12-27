@@ -25,6 +25,7 @@ function SetupStep() {
             store: "keychain",
             recovery_copy: "unrecorded",
             needs_recovery_copy: true,
+            recovery_copy_needs: "nothing",
           })
         }
       />

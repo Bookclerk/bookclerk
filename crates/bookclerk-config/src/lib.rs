@@ -55,6 +55,8 @@ mod relayed_log;
 mod report_history;
 mod report_lookup;
 pub mod report_telemetry;
+/// Secrets given in environment variables, and how they leave the environment.
+mod secret_env;
 mod settings;
 pub mod task;
 pub mod telemetry_tap;
@@ -78,8 +80,8 @@ pub use database::{
 };
 pub use desktop::graphical_session_available;
 pub use diagnostics::{
-    global as diagnostics_global, BufferedEvent, DiagnosticsHandle, ProcessRole, UploadPayload,
-    SLOW_TARGET,
+    global as diagnostics_global, BufferedEvent, DiagnosticsHandle, ProcessRole, UploadError,
+    UploadPayload, SLOW_TARGET,
 };
 pub use error::{ConfigError, Result};
 pub use events::EventsConfig;
@@ -119,7 +121,7 @@ pub use oidc_broker::{
 };
 pub use operator_auth::{
     generate_operator_token, read_operator_token_env, validate_operator_token,
-    ResolveOperatorTokenEnv,
+    ResolveOperatorTokenEnv, MIN_OPERATOR_TOKEN_BYTES,
 };
 pub use output::{
     normalize_storage_prefix, BadBookAction, DestinationId, DestinationNaming, MissingFileAction,
@@ -172,6 +174,10 @@ pub use report_lookup::{
     delete_report, fetch_report, parse_delete_reply, parse_lookup_reply, EventLevel, IssueState,
     LookupAnswer, LookupError, LookupEvent, LookupFix, LookupIssue, LookupReplyError, LookupReport,
     MAX_LOOKUP_REPLY_BYTES,
+};
+pub use secret_env::{
+    hand_secrets_to_restart, is_secret_variable, secret_var, secret_var_os,
+    take_environment_secrets,
 };
 pub use settings::{
     read_node_api_spki_pin, AudioQuality, AuthConfig, Config, DaemonAuthConfig, DaemonConfig,

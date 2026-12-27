@@ -58,7 +58,9 @@ import { rowOffersPlay } from "@/lib/playTarget";
 import { personSections } from "@/lib/personSections";
 import { languageName, recordingLabel, workForms } from "@/lib/recording";
 import type { EntityRoute } from "@/lib/routes";
+import { useServerCan } from "@/lib/serverCan";
 import { useSimilarEntities } from "@/lib/similarEntities";
+import { personSearch, writeStoreSearchAddress } from "@/lib/storeSearchAddress";
 import { titleDetailFromCatalog, type TitleDetail } from "@/lib/titleDetail";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import { playWork, usePlayerState } from "@/lib/webPlayer";
@@ -320,6 +322,7 @@ export function EntityPage({
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [state, setState] = useState<LoadState>("loading");
   const openBook = useOpenBook();
+  const serverCan = useServerCan();
   const [busy, setBusy] = useState(false);
   // The patron's wishes, on a person's page: they mark the stores' books the
   // patron wished for, on this visit or before.
@@ -529,7 +532,7 @@ export function EntityPage({
         listening={work.listening}
         onOpen={() => openBook({ work: work.id }, { title: titleFromWork(work) })}
       >
-        {library.canListen && rowOffersPlay(work) ? (
+        {library.canListen && serverCan.play && rowOffersPlay(work) ? (
           <PlayIconButton title={work.title} onPlay={() => void play(work)} />
         ) : null}
       </EntityBookCard>
@@ -644,7 +647,19 @@ export function EntityPage({
         {loaded.kind === "series" ? (
           <ol className={booksGridClass}>{books.map(({ card }) => card)}</ol>
         ) : (
-          <PersonBooks page={loaded.page} books={books} />
+          <>
+            <PersonBooks page={loaded.page} books={books} />
+            <p>
+              <a
+                href={`/discover${writeStoreSearchAddress("", personSearch(loaded.kind, loaded.page.name))}`}
+                onClick={openInApp}
+                className="font-semibold text-teal-text hover:underline focus-visible:outline-2 focus-visible:outline-teal"
+              >
+                Search the stores for more {loaded.kind === "authors" ? "by" : "read by"}{" "}
+                {loaded.page.name}
+              </a>
+            </p>
+          </>
         )}
       </>
     );

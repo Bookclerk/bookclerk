@@ -4,6 +4,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 
 use crate::error::{LibraryError, Result};
+use crate::key_purpose::KeyPurpose;
 use crate::master_key::MasterKey;
 
 /// SHA-256 hex digest of a raw ticket/session token for durable storage.
@@ -24,12 +25,6 @@ pub fn hash_token(raw: &str) -> String {
 
 /// Hex length of a browser-generated claim-redeem nonce (32 bytes).
 pub const CLAIM_REDEEM_NONCE_HEX_LEN: usize = 64;
-
-/// Domain-separated HMAC-SHA256 label for claim-ticket session derivation.
-const CLAIM_SESSION_MAC_DOMAIN: &[u8] = b"bookclerk-claim-session-v1:";
-
-/// Domain-separated HMAC-SHA256 label for the invite-password subkey.
-const CLAIM_PASSWORD_SUBKEY_DOMAIN: &[u8] = b"bookclerk-claim-password-subkey-v1";
 
 /// Accept a browser-generated claim-redeem nonce.
 ///
@@ -55,9 +50,9 @@ pub fn parse_claim_redeem_nonce(raw: &str) -> Result<&str> {
 
 /// Derive the portal session token for a claim ticket plus browser nonce.
 ///
-/// The raw session is
-/// `HMAC-SHA256(DEK, "bookclerk-claim-session-v1:" || ticket || 0x00 || nonce)`
-/// hex-encoded (64 characters). The same ticket, nonce, and process DEK always
+/// The raw session is `HMAC-SHA256(key, ticket || 0x00 || nonce)` hex-encoded
+/// (64 characters), where `key` is the DEK's [`KeyPurpose::ClaimSession`]
+/// subkey. The same ticket, nonce, and process DEK always
 /// yield the same session, so a browser retry after a lost atomic reply
 /// reuses `redeemClaimTicket:{token}:{session}`. A different nonce (another
 /// browser, or the magic link alone) cannot replay that receipt. The plaintext
@@ -72,13 +67,8 @@ pub fn parse_claim_redeem_nonce(raw: &str) -> Result<&str> {
 #[must_use]
 pub fn derive_claim_session_token(dek: &MasterKey, raw_ticket: &str, nonce: &str) -> String {
     hex::encode(hmac_sha256(
-        dek.as_bytes(),
-        &[
-            CLAIM_SESSION_MAC_DOMAIN,
-            raw_ticket.as_bytes(),
-            &[0],
-            nonce.as_bytes(),
-        ],
+        dek.subkey(KeyPurpose::ClaimSession).as_slice(),
+        &[raw_ticket.as_bytes(), &[0], nonce.as_bytes()],
     ))
 }
 
@@ -86,19 +76,18 @@ pub fn derive_claim_session_token(dek: &MasterKey, raw_ticket: &str, nonce: &str
 ///
 /// Argon2id storage hashes use a fresh salt on every POST, so they cannot be
 /// the atomic request hash. This value is
-/// `HMAC-SHA256(subkey, nonce || 0x00 || password)` where
-/// `subkey = HMAC-SHA256(DEK, "bookclerk-claim-password-subkey-v1")`.
+/// `HMAC-SHA256(key, nonce || 0x00 || password)`, where `key` is the DEK's
+/// [`KeyPurpose::ClaimPassword`] subkey.
 /// The randomized Argon2id hash is still what gets stored on the user row.
 #[must_use]
 pub fn derive_claim_password_fingerprint(dek: &MasterKey, nonce: &str, password: &str) -> String {
-    let subkey = hmac_sha256(dek.as_bytes(), &[CLAIM_PASSWORD_SUBKEY_DOMAIN]);
     hex::encode(hmac_sha256(
-        &subkey,
+        dek.subkey(KeyPurpose::ClaimPassword).as_slice(),
         &[nonce.as_bytes(), &[0], password.as_bytes()],
     ))
 }
 
-/// HMAC-SHA256 over concatenated `parts` with a 32-byte key (process DEK or derived subkey).
+/// HMAC-SHA256 over concatenated `parts` with a 32-byte key.
 fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     let mut mac = Hmac::<Sha256>::new_from_slice(key)
         .unwrap_or_else(|_| unreachable!("HMAC-SHA256 accepts a 32-byte key"));

@@ -12,7 +12,7 @@
 //! written copy reads back to the same rows and writes the same bytes again.
 //! The page check is held to the Parquet crate's own page reader: the
 //! pages of an accepted file decompress to no more than its headers
-//! declared, a page check held one byte short of its largest row group
+//! declared and hold no more rows than they declared, a page check held one byte short of its largest row group
 //! refuses it, and no accepted row group declares more than the fixed
 //! [`MAX_ROW_GROUP_DECODED_BYTES`]. A read with half the budget its rows
 //! take is refused, never overrun.
@@ -21,6 +21,7 @@ use bookclerk_plugin_observability_store::files::{
     declared_pages, filter_range, read_parquet, reader_page_bytes, write_parquet, FileError,
     MAX_ROW_GROUP_DECODED_BYTES,
 };
+use bookclerk_plugin_observability_store::pages::MAX_FILE_ROWS;
 use bookclerk_plugin_observability_store::schema::Table;
 use bytes::Bytes;
 
@@ -71,6 +72,12 @@ pub fn check(data: &[u8]) {
         declared.row_group_bytes <= MAX_ROW_GROUP_DECODED_BYTES,
         "an accepted row group declares {} bytes",
         declared.row_group_bytes
+    );
+    let rows: usize = batches.iter().map(|b| b.num_rows()).sum();
+    assert!(
+        rows <= declared.rows && declared.rows <= MAX_FILE_ROWS,
+        "{rows} rows read, {} declared",
+        declared.rows
     );
     if let Some(short) = declared.row_group_bytes.checked_sub(1) {
         assert!(

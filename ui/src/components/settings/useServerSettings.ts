@@ -7,6 +7,7 @@ import {
   type SettingsUpdate,
 } from "@/lib/api";
 import { useKeyChanged, useLatest, useLoadOn } from "@/lib/hooks";
+import { announceServerChange } from "@/lib/serverCan";
 
 /** How long the server may take to answer before the page says so. */
 const ANSWER_TIMEOUT_MS = 10_000;
@@ -27,6 +28,12 @@ export interface ServerSettings {
   notice: string | null;
   /** Reads everything again (Refresh, Try again). */
   refresh: () => Promise<void>;
+  /**
+   * Reads the settings again without a word, for a page that waits for
+   * something to change. What is shown stays when the read fails or a
+   * change overtakes it.
+   */
+  reread: () => Promise<void>;
   /**
    * Saves settings of the server.
    *
@@ -92,8 +99,10 @@ export function useServerSettings(enabled: boolean, onSessionExpired: () => void
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const expired = useLatest(onSessionExpired);
-  // Counts reads and changes. A read that something newer overtook says
-  // what the server had before it, so its answer is dropped.
+  // Counts reads, and changes both when they start and when they are done. A
+  // read that something newer overtook, or that began while a change was
+  // being saved, may say what the server had before it, so its answer is
+  // dropped.
   const turn = useRef(0);
 
   const read = useCallback(async () => {
@@ -126,6 +135,16 @@ export function useServerSettings(enabled: boolean, onSessionExpired: () => void
     return read();
   }, [read, start]);
 
+  const reread = useCallback(async () => {
+    const seen = turn.current;
+    try {
+      const answer = await readSettings();
+      if (turn.current === seen) setSettings(answer);
+    } catch (err) {
+      if (isApiError(err) && err.status === 401) expired.current();
+    }
+  }, [expired]);
+
   // A session that becomes the operator's reads the settings then.
   const enabledChanged = useKeyChanged(enabled);
   if (enabledChanged) start();
@@ -142,8 +161,10 @@ export function useServerSettings(enabled: boolean, onSessionExpired: () => void
           action(),
           "The server took too long to answer. Refresh to see whether the change was saved.",
         );
+        turn.current += 1;
         setSettings(answer);
         setNotice(done ?? null);
+        announceServerChange();
         return true;
       } catch (err) {
         if (isApiError(err) && err.status === 401) {
@@ -204,5 +225,17 @@ export function useServerSettings(enabled: boolean, onSessionExpired: () => void
     [change],
   );
 
-  return { settings, loading, loadError, busy, error, notice, refresh, save, run, setError };
+  return {
+    settings,
+    loading,
+    loadError,
+    busy,
+    error,
+    notice,
+    refresh,
+    reread,
+    save,
+    run,
+    setError,
+  };
 }

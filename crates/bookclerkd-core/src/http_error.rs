@@ -433,13 +433,17 @@ pub fn wants_json(headers: &HeaderMap, path: &str) -> bool {
     path_looks_like_api(path)
 }
 
-/// True for `/api/…`, `/health`, and legacy control-plane paths.
+/// True for `/api/…`, `/health`, legacy control-plane paths, and the OIDC
+/// provider's routes that an app calls rather than a browser.
 fn path_looks_like_api(path: &str) -> bool {
     path == "/status"
         || path == "/scan"
         || path == "/acquire"
         || path == "/jobs"
         || path == "/health"
+        || path == "/oidc/jwks"
+        || path == "/oidc/userinfo"
+        || path.starts_with("/.well-known/")
         || path.starts_with("/api/")
         || path.starts_with("/status/")
         || path.starts_with("/integrations/")
@@ -760,6 +764,19 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
+
+    /// Apps send `*/*` or no `Accept`, and expect the documented JSON.
+    #[test]
+    fn provider_routes_apps_call_answer_errors_as_json() {
+        for path in [
+            "/.well-known/openid-configuration",
+            "/oidc/jwks",
+            "/oidc/userinfo",
+        ] {
+            assert!(wants_json(&HeaderMap::new(), path), "{path}");
+        }
+        assert!(!wants_json(&HeaderMap::new(), "/oidc/authorize"));
+    }
 
     #[test]
     fn for_status_restates_the_middleware_body() {

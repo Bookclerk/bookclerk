@@ -47,10 +47,11 @@ through `ContentSource` /
 an alias) —
 DRM (Adrm/CENC) is decrypted inside the Audible plugin before the host sees
 media. Guest `fetchTitle` returns its files by role (`part`, `whole`,
-`cover`, `catalogRecord`, `annotations`, `archive`) as streamed bodies
-with stable keys, never paths, and carries an optional `pdfUrl`. The host
-drains each body into a folder only it names, so a guest cannot point the
-host at a host file, and expands an `archive` (a store's ZIP of parts) only
+`cover`, `catalogRecord`, `annotations`, `companionPdf`, `archive`) as
+streamed bodies with stable keys, never paths and never an address. The
+host drains each body into a folder only it names, so a guest cannot point
+the host at a host file, requests nothing on a guest's behalf, so a guest
+cannot reach past its network grant through the host, and expands an `archive` (a store's ZIP of parts) only
 in the confined media worker. Catalog methods are on the
 Workers RPC wire for external guests. When an account is removed (Accounts
 page or `bookclerk library revoke-account`), the host first calls the guest's
@@ -419,8 +420,11 @@ the path.
 > [!WARNING]
 > On macOS a guest can read the arguments and environment of every process of
 > the same user, the host's included (`KERN_PROCARGS2`). The kernel answers
-> without asking the sandbox, so no profile rule refuses it. Keep secrets out of
-> the host's environment there; see [Security](../server/security.md).
+> without asking the sandbox, so no profile rule refuses it. The host takes its
+> secrets out of its environment when it starts
+> (`bookclerk_config::take_environment_secrets`), but can't do so for a shell or
+> script that started it; see
+> [Security](../server/security.md#prefer-a-file-or-the-keychain-to-a-variable).
 
 ## Windows confinement
 

@@ -1504,7 +1504,10 @@ export interface Destination {
   translateKeys(keys: string[]): Promise<TranslateKeysReply>;
   /**
    * Remove only the named object identity, using a provider-enforced condition
-   * or immutable version id (requires `storage.deleteIfMatch`).
+   * or immutable version id (requires `storage.deleteIfMatch`). A
+   * guest over a remote service never checks first and then deletes
+   * unconditionally: where the service cannot enforce the identity, it answers
+   * `unsupported` for every key, present or not, and removes nothing.
    *
    * @param key - Object key.
    * @param etag - Nonempty identity from a previous listing or probe.
@@ -3700,7 +3703,9 @@ export interface FetchOptions {
   /** Prefer xHE-AAC on the Widevine path when offered. */
   xheAac: boolean;
   /**
-   * Local Widevine `.wvd` path granted to the guest.
+   * Retired: hosts never send it and guests ignore it. A guest cannot read a
+   * path its jail does not hold; a plugin that takes a device file of the
+   * operator's declares a `secret` setting.
    * Omitted when absent (wire zero value).
    */
   widevineCdmPath?: string;
@@ -3716,7 +3721,10 @@ export interface FetchOptions {
   widevineCdmProvider?: string;
   /** When true, download a cover image alongside audio. */
   downloadCover: boolean;
-  /** When true, download a companion PDF when the store exposes one. */
+  /**
+   * When true, hand back the title's companion PDF as a `companionPdf` file
+   * when the store has one.
+   */
   downloadPdf: boolean;
   /** Cover image size request (`500`, `1215`, or `native`). */
   coverSize: string;
@@ -5394,6 +5402,16 @@ export interface MediaDownloadParams {
    * the host checks and re-encodes either kind regardless.
    */
   media: RemoteMedia;
+  /** First byte to fetch of each body, when `rangeLength` is not zero. */
+  rangeStart: number;
+  /**
+   * How many bytes to fetch of each body from `rangeStart` on; `0` (the
+   * default) fetches whole bodies. At most `maxBytes`. A fetcher sends a
+   * `Range` header and stores only a `206` for exactly these bytes, with
+   * `DownloadResult.completeLength`; it stores nothing when the server
+   * answers with the whole body. The host then does without the range.
+   */
+  rangeLength: number;
 }
 
 /**
@@ -5477,6 +5495,14 @@ export interface DownloadResult {
    * Omitted when absent (wire zero value).
    */
   status?: number;
+  /**
+   * Length of the complete body in bytes, from the `Content-Range` of a
+   * stored range (`MediaDownloadParams.rangeLength`); absent for a whole
+   * body. The host refuses a range of a body of another length than the one
+   * it is reading.
+   * Omitted when absent (wire zero value).
+   */
+  completeLength?: number;
 }
 
 /** Success payload of `MediaDownloader.downloadMedia`. */
@@ -8382,14 +8408,15 @@ export interface PlainFetch {
   mediaKind: MediaKind;
   /**
    * The title's files, streamed: the edition's ordered `part`s or one
-   * `whole` file, plus an optional `cover`, at most `maxFetchedFiles`.
+   * `whole` file, plus an optional `cover` and the other single files of
+   * `FetchedFileRole`, at most `maxFetchedFiles`.
    */
   files: FetchedStream[];
   /** Chapter markers; empty when unknown. */
   chapters: ChapterMarker[];
   /**
-   * Companion PDF download URL when the store exposes one; the host
-   * downloads it itself.
+   * Retired: hosts ignore it and never fetch an address a guest names. Hand
+   * the PDF back as a `companionPdf` file.
    * Omitted when absent (wire zero value).
    */
   pdfUrl?: string;

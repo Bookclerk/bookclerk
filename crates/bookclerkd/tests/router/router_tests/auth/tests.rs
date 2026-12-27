@@ -147,6 +147,47 @@ async fn tray_handoff_prepare_then_get_sets_localhost_cookie() {
     assert_eq!(replay.status(), StatusCode::FORBIDDEN);
 }
 
+/// The code the tray opens this user's browser with is refused to a
+/// connection the kernel does not list as this user's, and stays usable.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_tray_code_works_only_for_the_daemons_own_user() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use bookclerkd_core::node_transport::LocalAddr;
+    use tower::ServiceExt;
+
+    let (state, app, _library) = phase2_harness("op-token-phase2").await;
+    let code = own_browser_sign_in(&state).await.expect("a code").code;
+    let ask = |peer: SocketAddr, local: Option<SocketAddr>| {
+        let mut request = with_peer(
+            Request::builder()
+                .uri(format!("/api/auth/tray-handoff?code={code}"))
+                .header(header::HOST, "localhost:8787")
+                .body(Body::empty())
+                .unwrap(),
+            peer,
+        );
+        if let Some(local) = local {
+            request.extensions_mut().insert(LocalAddr(local));
+        }
+        let app = app.clone();
+        async move { app.oneshot(request).await.unwrap().status() }
+    };
+
+    // Not a connection of this user's, as far as the kernel's list tells.
+    let nowhere = SocketAddr::from(([127, 0, 0, 1], 1));
+    assert_eq!(ask(nowhere, Some(nowhere)).await, StatusCode::FORBIDDEN);
+    assert_eq!(ask(nowhere, None).await, StatusCode::FORBIDDEN);
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let browser = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (accepted, peer) = listener.accept().unwrap();
+    let local = accepted.local_addr().unwrap();
+    assert_eq!(ask(peer, Some(local)).await, StatusCode::TEMPORARY_REDIRECT);
+    drop(browser);
+}
+
 #[tokio::test]
 async fn tray_handoff_prepare_honors_configured_ttl() {
     use axum::body::Body;
@@ -922,6 +963,52 @@ async fn an_unreadable_operator_session_is_retry_later_not_signed_out() {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+    }
+}
+
+/// The session check says whether books can be kept in the library and on
+/// this server, which the app offers Acquire and Play by.
+#[tokio::test]
+async fn me_says_whether_the_library_has_storage() {
+    use bookclerk_control_plane::{
+        create_plugin_instance, ensure_plugin_deployment, load_or_create_node_identity,
+        ConfigActor, DesiredState,
+    };
+    let token = "op-token-storage-facts";
+    let (state, app, library) = phase2_harness(token).await;
+    let files = tempfile::tempdir().unwrap();
+    state.config.write().await.paths = Some(bookclerk_config::Paths::from_files_dir(
+        files.path().to_path_buf(),
+    ));
+    let here = load_or_create_node_identity(files.path()).unwrap().node_id;
+    let bearer = format!("Bearer {token}");
+    let member = portal_cookie_for(&library, "test", "member-ext").await;
+    let operator = ConfigActor::Operator { id: "test".into() };
+    let instance = create_plugin_instance(&library, &operator, "local", "")
+        .await
+        .unwrap()
+        .id;
+    let steps = [
+        (None, (false, false)),
+        (Some("node-elsewhere"), (true, false)),
+        (Some(here.as_str()), (true, true)),
+    ];
+    for (deploy_on, (acquires, plays)) in steps {
+        if let Some(node) = deploy_on {
+            ensure_plugin_deployment(&library, &operator, &instance, node, DesiredState::Present)
+                .await
+                .unwrap();
+        }
+        for credential in [
+            (header::AUTHORIZATION, bearer.as_str()),
+            (header::COOKIE, member.as_str()),
+        ] {
+            let (status, _, body) = answer(&app, "GET", "/api/auth/me", &[credential], "").await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let me: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(me["acquires_books"], acquires, "{deploy_on:?}: {body}");
+            assert_eq!(me["plays_books"], plays, "{deploy_on:?}: {body}");
+        }
     }
 }
 
@@ -2174,6 +2261,7 @@ async fn bootstrap_once_then_conflict() {
             reload_lock: Mutex::new(()),
             listen_reload: Arc::new(Notify::new()),
             last_bound_listen: RwLock::new(None),
+            bound_addrs: RwLock::default(),
             tray: RwLock::new(None),
             tray_handoff: Mutex::new(None),
             deployment_runtime: std::sync::OnceLock::new(),
