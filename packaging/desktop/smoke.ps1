@@ -6,7 +6,8 @@
 # Installing puts the command on the user's PATH without touching the other
 # entries, the command opens a new library through the packaged, jailed
 # database plugin, and uninstalling takes it off the PATH again. The license
-# files are installed too.
+# files are installed too, and the app's id is registered for notifications
+# until it is uninstalled.
 param([Parameter(Mandatory = $true)] [string] $Installer)
 $ErrorActionPreference = 'Stop'
 
@@ -36,6 +37,20 @@ foreach ($file in 'LICENSE', 'TRADEMARK.md', 'THIRD-PARTY-NOTICES.txt') {
     if (-not $item -or $item.Length -eq 0) { throw "the package has no $file in $runtime" }
 }
 
+# The id alerts are sent under (crates/bookclerk-desktop/src/alert.rs): on the
+# Start menu shortcut, and registered with the app's name and icon.
+$conf = Join-Path $PSScriptRoot '..\..\crates\bookclerk-desktop\tauri.conf.json'
+$appId = (Get-Content $conf -Raw | ConvertFrom-Json).identifier
+$programs = (New-Object -ComObject Shell.Application).NameSpace([Environment]::GetFolderPath('Programs'))
+$shortcut = $programs.ParseName('Bookclerk.lnk')
+if (-not $shortcut) { throw 'the installer made no Start menu shortcut' }
+Assert-Equal 'the shortcut app id' $shortcut.ExtendedProperty('System.AppUserModel.ID') $appId
+$appKey = "HKCU:\Software\Classes\AppUserModelId\$appId"
+$registered = Get-ItemProperty $appKey
+Assert-Equal 'the registered app name' $registered.DisplayName 'Bookclerk'
+Assert-Equal 'the registered app icon' $registered.IconUri (Join-Path $runtime 'bookclerk.png')
+if (-not (Test-Path $registered.IconUri)) { throw "the package has no $($registered.IconUri)" }
+
 # A new terminal: this user's PATH as it is now, after the computer's.
 $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' +
     [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -51,4 +66,5 @@ if (-not (Test-Path (Join-Path $env:BOOKCLERK_FILES_DIR 'library.db'))) { throw 
 $run = Start-Process -FilePath (Join-Path $install 'uninstall.exe') -ArgumentList '/S', "_?=$install" -Wait -PassThru
 Assert-Equal 'the uninstaller exit code' $run.ExitCode 0
 Assert-Equal 'PATH after uninstalling' (Get-UserPath) $before
+if (Test-Path $appKey) { throw 'uninstalling left the app id registered' }
 Write-Output 'the packaged bookclerk command works'

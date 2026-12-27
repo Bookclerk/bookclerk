@@ -52,6 +52,7 @@ paths = [
 [[test_input]]
 package = "bookclerk-dev"
 paths = [
+    "assets/brand/png/mark/bookclerk-mark-256.png",
     "crates/bookclerk-desktop/Cargo.toml",
     "crates/bookclerk-desktop/tauri.packaging.json",
     "packaging/desktop/**",
