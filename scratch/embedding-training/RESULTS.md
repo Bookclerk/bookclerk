@@ -645,3 +645,51 @@ The last step, 200 to 436 books, adds 1.2 (0.1 to 2.1): still rising, ever more
 slowly. Modern text is what helps, though part of the gain may be the style of
 transcripts rather than the age of the books. Genre on the test books falls
 below the bar and has to be won back.
+
+## The last step on the owner's transcripts
+
+By the owner's decision (2026-12-27) a final model may train on their own
+transcripts. `own_split.py` fixed the split once: 109 of 545 books, whole authors
+and whole series, are held out for good; `final_tune.py` trains on the other 436
+and refuses a split that shares an author. The transcripts and the split are in
+the private bucket under the snapshot's `own-library-transcripts/`.
+
+Cross-validated from the million-book model (`final-q4h06-second-1m`, one seed,
+anchor weight 40): own book 43.1 to 52.8 (+9.7, 6.0 to 13.9), five-book 57.8 to
+56.2.
+
+Candidates from that model, 150 steps. Own book is on the 109 held-out books,
+where stock scores 47.7 and an interval is about 9 points either way:
+
+| Anchor, translated pairs, seed | own book | five-book | series | en-de titles | same work en→es |
+| --- | --- | --- | --- | --- | --- |
+| 40, 0, 0 | 55.0 | 56.3 | 81.0 | 76.1 | 96.2 (fails) |
+| 40, 1, 0 | 52.3 | 56.3 | | | 96.3 (fails) |
+| 100, 1, 0 | 51.4 | 56.6 | 81.3 | 76.1 | 96.7 |
+| 100, 1, 1 | 53.2 | 56.5 | 81.4 | 75.8 | 96.6 |
+| 100, 1, 2 | 52.3 | 56.3 | 81.2 | 75.5 (fails) | 96.4 |
+
+The bar is 75.6 for en-de titles and 96.4 for the same work. The setting was
+picked from four on the same tests, so this is on the line, not a pass. In 8 bits
+the seed 0 model has one check text at 0.9893; leaving `/layers.1/mlp/Wo/MatMul`
+unrounded too gives 0.9908 (+1.3 MB). With the standard rounding its same-work
+score is 96.2 against 98.4 for stock in 8 bits; the other recipe is not scored.
+
+## Search phrases
+
+`llm.py phrases` (Gemma 4 12B) writes three phrases a patron might type for a
+modern catalog description. `phrase_test.py`: 2,963 phrases for 997 validation
+books, whose authors no run trains on, against 29,491 books.
+
+| Model | first | first ten |
+| --- | --- | --- |
+| stock Bekko | 22.9 (21.2 to 24.6) | 48.6 (46.5 to 50.8) |
+| Harrier 0.6b | 27.3 (25.4 to 29.2) | 54.3 (52.2 to 56.5) |
+| `g-ws1-self3` | 23.8 (22.0 to 25.6) | 52.2 (50.1 to 54.5) |
+| the same with `--wq 0.3` | 27.2 (25.5 to 29.0) | 59.1 (56.9 to 61.2) |
+| the same with `--wq 1` | 27.7 (25.9 to 29.5) | 60.5 (58.3 to 62.5) |
+
+The phrases of the test and of the training come from the same writer, so part of
+the gain may be its style. `--wq 0.3`: five-book 56.0, series 79.7, same work
+98.2, library own book 46.8 (0.4 below the bar). `--wq 1`: five-book 56.0, series
+77.8. The million-book run uses 0.3.
