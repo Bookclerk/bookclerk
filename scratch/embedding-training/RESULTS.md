@@ -1126,3 +1126,31 @@ The 434,358 works took 162 s on six cores and 30 s on the card. For 42.1 million
 that is about 4.4 hours against about 50 minutes; the last Bekko pass took 64
 minutes. About 4.6% of works (1.9 million) have a description of 150 characters or
 more.
+
+## The language-links run was skipped
+
+A last run was planned for when the catalog's links were rebuilt. On 2026-12-27
+the rebuild gave the same 4,580 translation links as before, byte for byte; only
+the links to Gutenberg and LibriVox grew (12,634 to 13,953). So the run was
+cancelled, and the checkpoint is the final `bookclerk-a8m-1`.
+
+The checkpoint did **not** train on those 4,580 links. It trained on the catalog's
+own 55,667 title pairs and 4,631 description pairs (`data/pairs.jsonl`). Of the
+4,580, 1,914 pairs were new and usable, and a trial of two seeds each showed no
+clear gain ("More pairs", above). That trial scored German, Spanish and French.
+Japanese, the largest group of the new pairs, was not scored.
+
+`links_test.py` closes that gap: pairs the checkpoint never saw, 8-bit packs, share
+of titles whose translation is the nearest of all, both ways.
+
+| Titles | Pairs | stock | checkpoint | difference (95%) |
+| --- | --- | --- | --- | --- |
+| new Wikidata pairs, works not trained on | 1,154 | 66.4 | 65.8 | −0.6 (−2.0 to 0.9) |
+| of them English and Japanese | 446 | 86.5 | 85.3 | −1.2 (−3.7 to 0.8) |
+| of them English and Polish | 29 | 51.7 | 36.2 | −15.5 (−29.3 to −3.4) |
+| held-out catalog pairs | 3,872 | 57.2 | 59.8 | +2.6 (1.7 to 3.5) |
+| of them with Japanese | 184 | 17.9 | 37.2 | +19.3 (14.1 to 24.5) |
+
+Descriptions: +3.4 (−2.0 to 9.5) on 74 new pairs, +1.9 (−0.9 to 4.6) on 373
+held-out ones. Overall the checkpoint holds stock's level on links it never saw.
+Polish is worse, on 29 titles only, one of several languages looked at.
