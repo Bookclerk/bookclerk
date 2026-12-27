@@ -470,7 +470,7 @@ impl LibraryStore {
                 vec![
                     batch::text(&event.id),
                     batch::text(&event.event_type),
-                    batch::int(i64::from(event.schema_version)),
+                    batch::int(event.schema_version),
                     batch::text(&now),
                     batch::text(&event.account_id),
                     batch::text(&event.source),

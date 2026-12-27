@@ -218,7 +218,7 @@ fn check_response(json: &[u8]) {
 fn form_ok(form: &SignInForm) -> bool {
     let text = |t: &str| t.len() <= 1024 && t.chars().all(|c| !c.is_control());
     let label = |t: &str| text(t) && t.chars().any(|c| !c.is_whitespace());
-    let maybe = |t: &Option<String>| t.as_ref().map_or(true, |t| text(t));
+    let maybe = |t: &Option<String>| t.as_ref().is_none_or(|t| text(t));
     let names: BTreeSet<&str> = form.fields.iter().map(|f| f.name.as_str()).collect();
     form.action.len() <= MAX_SIGN_IN_TARGET_BYTES as usize
         && target_ok(&form.action)

@@ -1184,12 +1184,8 @@ impl LibraryStore {
             shared.add(index, state_write(user_id, title, pull))?;
             shared.add(index, review_write(user_id, title, pull, origin))?;
         }
-        let applied = shared.run().await;
         // What went in before an error is still told.
-        let (parts, failed) = match applied {
-            Ok(parts) => (parts, None),
-            Err((parts, err)) => (parts, Some(err)),
-        };
+        let (parts, failed) = shared.run().await;
         let mut moved = Vec::new();
         for (index, part) in parts {
             let (Some(fields), Some((title, pull))) = (written.get_mut(index), pulls.get(index))
@@ -1730,16 +1726,13 @@ impl<'a> GuardedWrites<'a> {
         self.open_len = 0;
     }
 
-    /// Runs the batches in order.
+    /// Runs the batches in order, up to the first that fails.
     ///
     /// # Returns
     ///
-    /// The parts that were written; one whose row had changed is left out.
-    ///
-    /// # Errors
-    ///
-    /// Returns the first batch's error, with what was written before it.
-    async fn run(mut self) -> std::result::Result<WrittenParts, (WrittenParts, LibraryError)> {
+    /// The parts that were written, leaving out one whose row had changed,
+    /// and the error that ended the run early.
+    async fn run(mut self) -> (WrittenParts, Option<LibraryError>) {
         self.close();
         let mut wrote = Vec::new();
         for (statements, groups) in self.closed {
@@ -1750,7 +1743,7 @@ impl<'a> GuardedWrites<'a> {
                 .await
             {
                 Ok(reply) => reply,
-                Err(err) => return Err((wrote, err)),
+                Err(err) => return (wrote, Some(err)),
             };
             for group in groups {
                 // A pulled review removal leaves no row: it wrote when its
@@ -1770,7 +1763,7 @@ impl<'a> GuardedWrites<'a> {
                 wrote.push((group.index, group.part));
             }
         }
-        Ok(wrote)
+        (wrote, None)
     }
 }
 

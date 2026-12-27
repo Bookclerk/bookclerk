@@ -816,7 +816,7 @@ async fn sign_in_with(
     let mut url = first.url().clone();
     let mut html = first.text().await?;
     // The email page, then the password page; or one page for both.
-    for _ in 0..2 {
+    for first in [true, false] {
         let form = {
             let page = Page::parse(&html);
             if Challenge::detect(&page).is_some() {
@@ -825,14 +825,21 @@ async fn sign_in_with(
                 page.form(None)
             }
         };
-        let Some(form) = form.filter(|form| form.inputs.contains_key("email")) else {
+        let Some(form) = form.filter(|form| {
+            form.inputs.contains_key("password") || first && form.inputs.contains_key("email")
+        }) else {
             break;
         };
+        // The email page has a password field too, for password managers.
+        let email_only = |name: &str, value: &str| {
+            form.inputs
+                .get(name)
+                .is_some_and(|held| held.eq_ignore_ascii_case(value))
+        };
         let asks_password = form.inputs.contains_key("password")
-            && !form
-                .inputs
-                .get("subPageType")
-                .is_some_and(|kind| kind == "SignInClaimCollect");
+            && !(first
+                && (email_only("appAction", "SIGNIN_PWD_COLLECT")
+                    || email_only("subPageType", "SignInClaimCollect")));
         let mut inputs = form.inputs;
         inputs.insert("email".to_owned(), email.to_owned());
         inputs.insert("metadata1".to_owned(), metadata.clone());

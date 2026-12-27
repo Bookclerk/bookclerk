@@ -174,9 +174,9 @@ describe("showAlert", () => {
         throw new Error("not allowed");
       }),
     } as unknown as TauriBridge;
-    await expect(
-      showAlert({ kind: "desktop", bridge }, entry("a"), () => undefined),
-    ).resolves.toBe(false);
+    await expect(showAlert({ kind: "desktop", bridge }, entry("a"), () => undefined)).resolves.toBe(
+      false,
+    );
   });
 
   it("shows a browser notification tagged with the id that follows its link", async () => {
@@ -221,9 +221,7 @@ describe("showAlert", () => {
         }
       },
     );
-    await expect(
-      showAlert({ kind: "browser" }, entry("a"), () => undefined),
-    ).resolves.toBe(false);
+    await expect(showAlert({ kind: "browser" }, entry("a"), () => undefined)).resolves.toBe(false);
     await expect(showAlert({ kind: "none" }, entry("a"), () => undefined)).resolves.toBe(false);
   });
 });
