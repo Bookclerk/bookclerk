@@ -215,7 +215,14 @@ pub fn read_role_notes<'a>(
         .zip(read)
         .map(|(&(name, role), read)| match role {
             CreditRole::Author => Some((without_role_note(name), role)),
-            _ => read,
+            CreditRole::Narrator
+            | CreditRole::Translator
+            | CreditRole::Editor
+            | CreditRole::Illustrator
+            | CreditRole::Publisher
+            | CreditRole::Host
+            | CreditRole::Cast
+            | CreditRole::Adaptor => read,
         })
         .collect()
 }
