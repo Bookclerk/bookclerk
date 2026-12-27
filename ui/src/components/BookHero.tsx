@@ -1,7 +1,8 @@
 import { useId, useState, type ReactNode } from "react";
 import { Bookmark, Check, Download, Library, Pause, Play, Plus } from "lucide-react";
 import { BookCover } from "@/components/BookCover";
-import { NameList, type MetaSearch } from "@/components/BookFacts";
+import { NameList } from "@/components/BookFacts";
+import type { NameLinks } from "@/components/useNameLinks";
 import { BookShelfPanel } from "@/components/BookShelfPanel";
 import { BranchRequestButtons } from "@/components/BranchRequestButtons";
 import { CoverBackdrop } from "@/components/CoverBackdrop";
@@ -12,7 +13,7 @@ import { WisherAvatars } from "@/components/WisherAvatars";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { OwnState } from "@/components/useOwnState";
-import type { AcquireStatus, WorkDetail, WorkEntities } from "@/lib/api";
+import type { AcquireStatus, WorkDetail } from "@/lib/api";
 import { canAcquireMore, detailIdentityKey, displayReasons } from "@/lib/bookDetail";
 import { countsLine, type CombinedRating } from "@/lib/bookRatings";
 import { splitMetaList } from "@/lib/catalogTitle";
@@ -106,13 +107,11 @@ function PlayButton({
 }
 
 /** Props of {@link BookHero}. */
-export interface BookHeroProps {
+export interface BookHeroProps extends NameLinks {
   /** The book. */
   detail: TitleDetail;
   /** The library's record, when it holds the book. */
   work: WorkDetail | null;
-  /** The names that have pages. */
-  names: WorkEntities | null;
   /** The score of everyone together. */
   rating: CombinedRating;
   /** The patron's own state, when they can keep one. */
@@ -139,8 +138,6 @@ export interface BookHeroProps {
   problem: string | null;
   /** Shows or clears a problem. */
   onProblem: (problem: string | null) => void;
-  /** Opens a search for a name. */
-  onSearch: MetaSearch;
   /** The Back button. */
   back: ReactNode;
 }
@@ -152,10 +149,10 @@ export interface BookHeroProps {
  * @param props - See {@link BookHeroProps}.
  */
 export function BookHero(props: BookHeroProps) {
-  const { detail, work, names, rating, own, manifest, busy, problem, onProblem, onSearch } = props;
+  const { detail, work, rating, own, manifest, busy, problem, onProblem } = props;
   const [shelfOpen, setShelfOpen] = useState(false);
   const shelfId = useId();
-  const link = { names, onSearch };
+  const link = { names: props.names, pressed: props.pressed, onPress: props.onPress };
   const by = splitMetaList(detail.authors).length > 0;
   const read = splitMetaList(detail.narrators).length > 0;
   const status = detail.acquire_status ? STATUS[detail.acquire_status] : null;
