@@ -13,7 +13,7 @@ use sea_orm::TransactionTrait as _;
 
 /// A PostgreSQL store whose named operations run as compiled plans on its
 /// own connection, as a host runs them through the database plugin.
-async fn planned_store() -> Arc<LibraryStore> {
+pub(crate) async fn planned_store() -> Arc<LibraryStore> {
     planned_store_with_default_isolation(None).await
 }
 

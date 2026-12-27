@@ -831,7 +831,7 @@ Discovery document: `GET /.well-known/openid-configuration`.
 | `/oidc/token` | `authorization_code` and `refresh_token`. Errors are RFC 6749 JSON (`{"error": "invalid_grant", "error_description": "…"}`) |
 | `/oidc/userinfo` | Takes a Bearer access token |
 | `/oidc/jwks` | The public key that checks the tokens' signatures, as a JSON Web Key Set |
-| `/oidc/revoke` | Revokes a refresh token |
+| `/oidc/revoke` | Revokes a refresh token, and with it every later token of the same sign-in |
 
 With operator auth off (`[daemon.auth] enabled = false`) the provider is off
 too: everyone who can reach Bookclerk is the operator then, so it cannot vouch
@@ -888,6 +888,23 @@ Set Audiobookshelf's OpenID issuer to:
 > `daemon.listen` (**8787** by default) and never binds 13378.
 
 ### Tokens
+
+**Refresh tokens** last 30 days and work once: each use returns a new one.
+
+- Using a replaced token again ends that sign-in, new token included,
+  because the app and somebody else must both hold its tokens. The person
+  signs in to the app again. The security audit log records it as
+  `oidc_refresh_token_reused`.
+- An app must therefore store the new token before it uses it, and must
+  not refresh one sign-in from two places at once.
+- Changing or resetting the person's password, disabling them, or signing
+  them out everywhere ends all their apps' sign-ins. Ending one browser
+  session, by signing out or from **Devices and apps**, ends the ones
+  approved in it. A browser session that only expires ends nothing.
+- Deleting an app's client ends every sign-in to that app.
+- An app that is still signing in when one of these happens cannot finish:
+  its one-time code stops working, and the person signs in again.
+- An access token already issued keeps working until it expires.
 
 Access and ID tokens are JWTs signed with RS256. The library has one
 signing key of its own, made the first time it is needed and sealed in
@@ -1005,9 +1022,15 @@ Apple's ID token.
 
 ### Elevation and sign-out
 
-- An Owner elevates with a provider step-up (`prompt=login` on a linked
-  provider), a passkey or a local password. Bookclerk never stores a
-  provider password.
+- An Owner elevates with a provider step-up on a linked provider, a
+  passkey or a local password. Bookclerk never stores a provider password.
+- A step-up asks the provider for a fresh sign-in (`prompt=login` and
+  `max_age=0`) and checks the answer: the ID token's `auth_time` must not
+  be earlier than the request, give or take a minute for clocks that
+  differ. Without a fresh `auth_time` the Owner is not elevated, and
+  **Settings → Your account** says to use a passkey or a password.
+- GitHub and Discord can't say when a person signed in, so they sign
+  people in but never elevate.
 - If a provider is down, passkeys are the way in for users. The operator
   token stays the host's break-glass.
 - Logging out (`POST /api/auth/logout`) is local; it doesn't end the
@@ -1023,7 +1046,7 @@ Apple's ID token.
 | `PUT`/`DELETE /api/auth/oidc/clients/{id}` | Operator: update or delete a client |
 | `POST /api/auth/oidc/clients/{id}/rotate-secret` | Operator: make a new confidential secret (returned once) |
 | `GET /api/auth/oidc/login?provider=` | Start SSO (PKCE and nonce; Apple uses `response_mode=form_post`) |
-| `GET /api/auth/oidc/elevate?provider=` | Owner step-up (`prompt=login`) |
+| `GET /api/auth/oidc/elevate?provider=` | Owner step-up (`prompt=login`, `max_age=0`); needs a provider that reports `auth_time` |
 | `GET`/`POST /api/auth/oidc/callback` | Token exchange, then create or link the user (Apple posts `form_post`) |
 | `GET /api/auth/oidc/identities` | The current user's linked providers |
 | `GET`/`POST`/`DELETE /api/auth/passkeys…` | Passkeys: register (optional `name`), sign in, elevate |

@@ -276,16 +276,20 @@ pub async fn post_enroll_oauth(State(state): State<Arc<AppState>>, request: Requ
     // exchange, and a retry after the code is spent redeems the link the
     // first attempt recorded.
     match library.peek_oidc_auth_code(&code_hash).await {
-        Ok(Some((client_id, user_id, redirect_uri, challenge, method, scope))) => {
+        Ok(Some(stored)) => {
+            let user_id = stored.user_id;
             // The scope holds the connection type and the branch name
             // chosen at consent: a code approved for a branch never redeems
             // as a shared branch (or the other way round).
-            let consented = consented_branch(&scope, connection);
-            let matches = client_id == BRANCH_CLIENT_ID
-                && redirect_uri == body.redirect_uri
-                && method == "S256"
+            let consented = consented_branch(&stored.scope, connection);
+            let matches = stored.client_id == BRANCH_CLIENT_ID
+                && stored.redirect_uri == body.redirect_uri
+                && stored.code_challenge_method == "S256"
                 && consented.is_some()
-                && constant_time_eq(pkce_challenge(verifier).as_bytes(), challenge.as_bytes());
+                && constant_time_eq(
+                    pkce_challenge(verifier).as_bytes(),
+                    stored.code_challenge.as_bytes(),
+                );
             let Some(Consented {
                 name: label,
                 choices,
@@ -1707,29 +1711,39 @@ pub async fn post_branch_consent(
         )
     };
     let expires = chrono::Utc::now() + chrono::Duration::seconds(BRANCH_CODE_TTL_SECS);
-    if let Err(err) = library
+    let stored = library
         .insert_oidc_auth_code(
             &hash_token(&code),
-            BRANCH_CLIENT_ID,
-            user.id,
-            &params.redirect_uri,
-            &params.code_challenge,
-            "S256",
-            &consented_scope(
-                connection,
-                params.branch_name.as_deref().unwrap_or("").trim(),
-                ConsentChoices {
-                    bring_connections: body.bring_connections,
-                    // `confirm_trusted_branch` took this user's second
-                    // factor for the same stored role.
-                    owner_confirmed: user.role.is_privileged(),
-                },
-            ),
+            bookclerk_library::OidcAuthCode {
+                client_id: BRANCH_CLIENT_ID.to_string(),
+                user_id: user.id,
+                redirect_uri: params.redirect_uri.clone(),
+                code_challenge: params.code_challenge.clone(),
+                code_challenge_method: String::from("S256"),
+                scope: consented_scope(
+                    connection,
+                    params.branch_name.as_deref().unwrap_or("").trim(),
+                    ConsentChoices {
+                        bring_connections: body.bring_connections,
+                        // `confirm_trusted_branch` took this user's second
+                        // factor for the same stored role.
+                        owner_confirmed: user.role.is_privileged(),
+                    },
+                ),
+                session_id: None,
+            },
+            bookclerk_library::OidcCodeClient::BuiltIn,
             expires,
         )
-        .await
-    {
-        tracing::warn!(error = %err, "branch consent could not store its code");
+        .await;
+    if !matches!(stored, Ok(true)) {
+        match stored {
+            Err(err) => {
+                tracing::warn!(error = %err, "branch consent could not store its code");
+            }
+            // The account was disabled while this request ran.
+            Ok(_) => tracing::info!("branch consent ended before its code was stored"),
+        }
         // Nobody was given the code, so nothing was approved even if the
         // write went through: the same second factor may try again.
         if let Some(time_step) = code_step {
