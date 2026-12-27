@@ -228,7 +228,7 @@ pub fn register_secrets_from_env() {
         "GITHUB_TOKEN",
     ];
     for key in KEYS {
-        if let Ok(v) = std::env::var(key) {
+        if let Some(v) = crate::secret_var(key) {
             register_secret(v);
         }
     }
