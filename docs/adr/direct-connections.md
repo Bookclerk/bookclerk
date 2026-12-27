@@ -184,8 +184,9 @@ cookie. That is a separate record, written after direct connections are measured
 
 A setting has three values: `off`, `prefer` (WebRTC, with the fallbacks
 in section 1) and `require`. With `require`, the public address serves
-only the web app's files, sign-in and the offer route, and the page
-says when it cannot connect. Apps and branches that do not speak WebRTC cannot use the library
+only the web app's files, sign-in and the two routes that open a
+connection (`GET /api/direct/servers` and `POST /api/direct/sessions`),
+and the page says when it cannot connect. Apps and branches that do not speak WebRTC cannot use the library
 from outside in that mode.
 
 ### 11. Measure before the rest is built

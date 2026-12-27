@@ -187,20 +187,6 @@ and everything a player app sends and plays. The clerk's copies are
 readable too. The setup screen and the account site say so, and nothing
 calls the service end-to-end encrypted.
 
-### 8. What the service keeps
-
-It keeps the account's email address, the subscription's state, each
-library's id, host name and secret hash, and monthly totals of requests
-and connected time.
-
-It never stores or logs request paths, bodies, cookies, titles, audio or
-client addresses. Invocation logs are off and responses are not cached.
-Rate limits count client addresses without storing them, as the sign-in
-relay does.
-
-A relay ends TLS, so it could read what it carries. The setup screen and
-the account site say so.
-
 ### 11. When a subscription ends
 
 The address keeps working to the end of the paid period, or for a grace
