@@ -118,7 +118,10 @@ use_library() {
     --url "http://127.0.0.1:$port" --state "$secrets/library.json" || return 1
   if [ "$1" = first ]; then
     book=$(stored)
-    [ "$(wc -l <<<"$book")" -eq 1 ] && [ -n "$book" ]
+    # The one file, with the bytes that were sent (their digest is in the
+    # state file).
+    [ "$(wc -l <<<"$book")" -eq 1 ] && [ -n "$book" ] \
+      && grep -qF "\"sha256\": \"${book%% *}\"" "$secrets/library.json"
   else
     [ "$(stored)" = "$book" ]
   fi

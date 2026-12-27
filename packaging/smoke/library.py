@@ -13,8 +13,9 @@ the book is stored and listed. It writes what it made to ``--state``.
 sign in with the same password and find the same book, stored as it was.
 
 The operator token is read from ``BOOKCLERK_SMOKE_TOKEN``; only ``first``
-needs it. With ``--books <folder>`` both runs also compare the stored audio
-file. It needs nothing but Python, so it runs on every system a package is
+needs it. With ``--books <folder>`` the stored audio file must hold the bytes
+that were sent, in both runs. A caller that reads the folder itself finds
+their digest as ``sha256`` in ``--state``. It needs nothing but Python, so it runs on every system a package is
 tested on. Use it on throwaway installs only.
 """
 
@@ -142,8 +143,8 @@ def create_owner(url: str, token: str, state: dict[str, str]) -> None:
     operator.json("POST", "/api/auth/bootstrap", owner)
 
 
-def add_book(client: Client) -> None:
-    """Uploads the audiobook and waits until it is stored."""
+def add_book(client: Client) -> str:
+    """Uploads the audiobook, waits until it is stored and returns its SHA-256."""
     book = audiobook()
     digest = hashlib.sha256(book).hexdigest()
     files = [{"path": f"{TITLE}/{TITLE}.mp3", "size": len(book), "sha256": digest}]
@@ -170,6 +171,7 @@ def add_book(client: Client) -> None:
     # Nothing names this book's edition, so it is stored for review.
     if batch["state"] != "done" or outcomes != [("needs_review", None)]:
         raise SmokeError(f"the book was not stored: {batch}")
+    return digest
 
 
 def check_book(client: Client) -> str:
@@ -190,13 +192,23 @@ def check_book(client: Client) -> str:
     return str(found[0]["id"])
 
 
-def stored_audio(books: Path) -> str:
-    """Returns the path in ``books`` and the digest of the one audio file there."""
+def stored_audio(books: Path, sent: str) -> str:
+    """Returns the path in ``books`` of the one audio file there.
+
+    # Arguments
+    * ``books``: the folder the library stores books in.
+    * ``sent``: SHA-256 of the file that was uploaded.
+
+    # Errors
+    ``SmokeError`` when there is not exactly one, or it holds other bytes.
+    """
     files = sorted(path for path in books.rglob("*") if path.suffix in (".mp3", ".m4b", ".m4a"))
     if len(files) != 1:
         raise SmokeError(f"{books} holds {len(files)} audio files: {files}")
     digest = hashlib.sha256(files[0].read_bytes()).hexdigest()
-    return f"{files[0].relative_to(books).as_posix()} {digest}"
+    if digest != sent:
+        raise SmokeError(f"{files[0]} does not hold the bytes that were sent")
+    return files[0].relative_to(books).as_posix()
 
 
 def run(args: argparse.Namespace) -> None:
@@ -207,10 +219,10 @@ def run(args: argparse.Namespace) -> None:
         state = {"login": "smoke", "password": f"smoke {secrets.token_hex(12)}"}
         create_owner(args.url, os.environ["BOOKCLERK_SMOKE_TOKEN"].strip(), state)
         sign_in(client, state)
-        add_book(client)
+        state["sha256"] = add_book(client)
         state["work"] = check_book(client)
         if args.books:
-            state["audio"] = stored_audio(args.books)
+            state["audio"] = stored_audio(args.books, state["sha256"])
         # Only this user may read the password.
         with open(os.open(args.state, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as file:
             json.dump(state, file)
@@ -219,8 +231,8 @@ def run(args: argparse.Namespace) -> None:
     sign_in(client, state)
     if check_book(client) != state["work"]:
         raise SmokeError("the book has another id than before")
-    if args.books and stored_audio(args.books) != state["audio"]:
-        raise SmokeError("the stored audio file is not the one from before")
+    if args.books and stored_audio(args.books, state["sha256"]) != state["audio"]:
+        raise SmokeError("the stored audio file is not where it was before")
 
 
 def main() -> int:

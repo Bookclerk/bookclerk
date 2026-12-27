@@ -100,6 +100,9 @@ BOOKCLERK_SMOKE_TOKEN=$(sudo bookclerk daemon token) python3 "$library" first \
   --url "$url" --state "$work/library.json" || fail "the library could not be used"
 book=$(stored)
 [[ -n "$book" ]] || fail "no book was stored"
+# The digest of what was uploaded is in the state file.
+grep -qF "\"sha256\": \"${book%% *}\"" "$work/library.json" \
+  || fail "the stored book does not hold the bytes that were sent"
 
 # The same programs under a higher version: what dpkg does with an update.
 # Uncompressed, since packing them well takes minutes.

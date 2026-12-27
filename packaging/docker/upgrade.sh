@@ -81,6 +81,9 @@ BOOKCLERK_SMOKE_TOKEN=$token python3 "$library" first \
   || fail "the older image could not be used"
 book=$(stored)
 [ -n "$book" ] || fail "the older image stored no book"
+# The digest of what was uploaded is in the state file.
+grep -qF "\"sha256\": \"${book%% *}\"" "$work/library.json" \
+  || fail "the older image did not store the bytes that were sent"
 stop
 
 if start "$newer"; then
