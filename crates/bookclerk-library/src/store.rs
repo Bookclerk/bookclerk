@@ -7964,6 +7964,7 @@ test_visible_mod! {
     mod edition_enrichment;
     mod edition_files;
     mod file_fingerprints;
+    mod transcripts;
     mod entity_pages;
     mod stream_expressions;
     mod follow_request;
