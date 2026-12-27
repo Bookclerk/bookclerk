@@ -128,7 +128,9 @@ async function path(conn) {
     stats.get(id) ??
     all.find((s) => s.type === "candidate-pair" && s.nominated && s.state === "succeeded");
   if (!pair) return "unknown";
-  return `${stats.get(pair.localCandidateId)?.candidateType} to ${stats.get(pair.remoteCandidateId)?.candidateType}`;
+  const [here, there] = [stats.get(pair.localCandidateId), stats.get(pair.remoteCandidateId)];
+  const family = (there?.address ?? there?.ip ?? "").includes(":") ? "IPv6" : "IPv4";
+  return `${here?.candidateType} to ${there?.candidateType}, ${family}`;
 }
 
 /** A promise with a time limit. */

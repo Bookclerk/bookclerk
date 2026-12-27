@@ -77,7 +77,6 @@ All are environment variables.
 | `LISTEN`                                        | `127.0.0.1:8790`           | Where the page is served                             |
 | `STUN`                                          | `stun.cloudflare.com:3478` | Finds the outside address; `off` for home Wi-Fi only |
 | `TURN_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL` | none                       | Short-lived TURN access, for **Use TURN only**       |
-| `UDP_PORT`                                      | none                       | A UDP port the router forwards here, same number     |
 | `RESULTS`                                       | `results.jsonl`            | Where results are added                              |
 | `LINK_KEY`                                      | random                     | The secret part of the link                          |
 

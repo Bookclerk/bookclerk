@@ -43,22 +43,33 @@ struct Send {
     at: usize,
 }
 
-/// The address this computer uses to reach the internet.
-fn local_ip() -> Result<IpAddr> {
-    let probe = std::net::UdpSocket::bind("0.0.0.0:0")?;
+/// The request part of a STUN message: its cookie and transaction id.
+const STUN_ID: [u8; 16] = *b"\x21\x12\xa4\x42bookclerktst";
+
+/// The address this computer uses to reach the internet, for one IP version.
+fn local_ip(v6: bool) -> Result<IpAddr> {
     // Connecting a UDP socket sends nothing; it only picks a route.
-    probe.connect("192.0.2.1:9")?;
+    let probe = if v6 {
+        let probe = std::net::UdpSocket::bind("[::]:0")?;
+        probe.connect("[2606:4700::1]:9")?;
+        probe
+    } else {
+        let probe = std::net::UdpSocket::bind("0.0.0.0:0")?;
+        probe.connect("192.0.2.1:9")?;
+        probe
+    };
     Ok(probe.local_addr()?.ip())
 }
 
 /// Asks a STUN server which address our packets come from.
 async fn outside_address(socket: &UdpSocket, server: &str) -> Result<SocketAddr> {
+    let v6 = socket.local_addr()?.is_ipv6();
     let server = tokio::net::lookup_host(server)
         .await?
-        .find(SocketAddr::is_ipv4)
-        .context("no IPv4 STUN server")?;
-    let mut ask = vec![0x00, 0x01, 0x00, 0x00, 0x21, 0x12, 0xa4, 0x42];
-    ask.extend_from_slice(b"bookclerktst");
+        .find(|a| a.is_ipv6() == v6)
+        .context("the STUN server has no address of this IP version")?;
+    let mut ask = vec![0x00, 0x01, 0x00, 0x00];
+    ask.extend_from_slice(&STUN_ID);
     let mut buf = [0u8; 512];
     for _ in 0..3 {
         socket.send_to(&ask, server).await?;
@@ -66,31 +77,62 @@ async fn outside_address(socket: &UdpSocket, server: &str) -> Result<SocketAddr>
         let Ok(Ok((n, from))) = wait.await else {
             continue;
         };
-        if from == server && buf[8..20] == ask[8..20] {
+        if from == server && buf[4..20] == STUN_ID {
             return parse_mapped(&buf[..n]).context("no XOR-MAPPED-ADDRESS");
         }
     }
     bail!("the STUN server did not answer")
 }
 
-/// Finds an IPv4 `XOR-MAPPED-ADDRESS` in a STUN answer.
+/// Finds an `XOR-MAPPED-ADDRESS` in a STUN answer.
 fn parse_mapped(msg: &[u8]) -> Option<SocketAddr> {
     let mut rest = msg.get(20..)?;
     loop {
         let kind = u16::from_be_bytes(rest.get(..2)?.try_into().ok()?);
         let len = usize::from(u16::from_be_bytes(rest.get(2..4)?.try_into().ok()?));
         let value = rest.get(4..4 + len)?;
-        if kind == 0x0020 && len == 8 && value[1] == 1 {
+        if kind == 0x0020 && len >= 4 {
             let port = u16::from_be_bytes([value[2] ^ 0x21, value[3] ^ 0x12]);
-            let ip = [
-                value[4] ^ 0x21,
-                value[5] ^ 0x12,
-                value[6] ^ 0xa4,
-                value[7] ^ 0x42,
-            ];
+            let mut ip: Vec<u8> = value[4..].to_vec();
+            for (byte, key) in ip.iter_mut().zip(STUN_ID) {
+                *byte ^= key;
+            }
+            let ip: IpAddr = match value[1] {
+                1 => <[u8; 4]>::try_from(ip).ok()?.into(),
+                2 => <[u8; 16]>::try_from(ip).ok()?.into(),
+                _ => return None,
+            };
             return Some((ip, port).into());
         }
         rest = rest.get(4 + len.next_multiple_of(4)..)?;
+    }
+}
+
+/// Opens a socket for one IP version and offers its addresses.
+async fn open(app: &App, rtc: &mut Rtc, v6: bool) -> Result<UdpSocket> {
+    let socket = UdpSocket::bind((local_ip(v6)?, 0)).await?;
+    let local = socket.local_addr()?;
+    rtc.add_local_candidate(Candidate::host(local, "udp")?);
+    if let Some(server) = &app.stun {
+        match outside_address(&socket, server).await {
+            Ok(outside) if outside != local => {
+                rtc.add_local_candidate(Candidate::server_reflexive(outside, local, "udp")?);
+            }
+            Ok(_) => {}
+            Err(e) => app.log("host", json!({ "stun_failed": e.to_string(), "v6": v6 })),
+        }
+    }
+    Ok(socket)
+}
+
+/// Waits for a packet, or forever when there is no socket.
+async fn receive(
+    socket: Option<&UdpSocket>,
+    buf: &mut [u8],
+) -> std::io::Result<(usize, SocketAddr)> {
+    match socket {
+        Some(socket) => socket.recv_from(buf).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -98,52 +140,35 @@ fn parse_mapped(msg: &[u8]) -> Option<SocketAddr> {
 pub async fn accept(app: Arc<App>, body: &[u8]) -> Result<Vec<u8>> {
     let offer: SdpOffer = serde_json::from_slice(body)?;
     let mut rtc = RtcConfig::new().build(Instant::now());
-    let mut holder = app.holder.lock().await;
-    if app.port.is_some() {
-        // The forwarded port serves one connection, so the newest one gets it.
-        if let Some(old) = holder.take() {
-            old.abort();
-            let _ = old.await;
+    let v4 = open(&app, &mut rtc, false).await?;
+    // Many homes have no IPv6, and the test goes on without it.
+    let v6 = match open(&app, &mut rtc, true).await {
+        Ok(socket) => Some(socket),
+        Err(e) => {
+            app.log("host", json!({ "no_ipv6": e.to_string() }));
+            None
         }
-    }
-    let socket = UdpSocket::bind((local_ip()?, app.port.unwrap_or(0))).await?;
-    let local = socket.local_addr()?;
-    rtc.add_local_candidate(Candidate::host(local, "udp")?);
-    if let Some(server) = &app.stun {
-        match outside_address(&socket, server).await {
-            Ok(mut outside) if outside != local => {
-                if let Some(port) = app.port {
-                    // The router's rule fixes the outside port; only the
-                    // address has to be learned.
-                    outside.set_port(port);
-                }
-                rtc.add_local_candidate(Candidate::server_reflexive(outside, local, "udp")?);
-            }
-            Ok(_) => {}
-            Err(e) => app.log("host", json!({ "stun_failed": e.to_string() })),
-        }
-    }
+    };
     let answer = rtc.sdp_api().accept_offer(offer)?;
     let answer = serde_json::to_vec(&answer)?;
-    let served = app.clone();
-    let task = tokio::spawn(async move {
-        let app = served;
-        let end = run(&app, rtc, socket, local).await;
+    tokio::spawn(async move {
+        let end = run(&app, rtc, v4, v6).await;
         app.log(
             "host",
             json!({ "connection_ended": end.err().map(|e| e.to_string()) }),
         );
     });
-    if app.port.is_some() {
-        *holder = Some(task);
-    }
     Ok(answer)
 }
 
 /// Drives one connection until it closes.
-async fn run(app: &App, mut rtc: Rtc, socket: UdpSocket, local: SocketAddr) -> Result<()> {
+async fn run(app: &App, mut rtc: Rtc, v4: UdpSocket, v6: Option<UdpSocket>) -> Result<()> {
+    let (local4, local6) = (
+        v4.local_addr()?,
+        v6.as_ref().map(UdpSocket::local_addr).transpose()?,
+    );
     let mut sends: HashMap<ChannelId, Send> = HashMap::new();
-    let mut buf = vec![0u8; 2000];
+    let (mut buf4, mut buf6) = (vec![0u8; 2000], vec![0u8; 2000]);
     // The ICE agent has no clock until its first input. Without this it waits
     // for the other side's packet, which a home router blocks.
     rtc.handle_input(Input::Timeout(Instant::now()))?;
@@ -154,7 +179,14 @@ async fn run(app: &App, mut rtc: Rtc, socket: UdpSocket, local: SocketAddr) -> R
                 Output::Timeout(at) => break at,
                 Output::Transmit(t) => {
                     // A lost packet is sent again, so a full socket is fine.
-                    let _ = socket.send_to(&t.contents, t.destination).await;
+                    let socket = if t.destination.is_ipv6() {
+                        v6.as_ref()
+                    } else {
+                        Some(&v4)
+                    };
+                    if let Some(socket) = socket {
+                        let _ = socket.send_to(&t.contents, t.destination).await;
+                    }
                 }
                 Output::Event(event) => {
                     if !on_event(app, &mut rtc, &mut sends, event)? {
@@ -168,12 +200,14 @@ async fn run(app: &App, mut rtc: Rtc, socket: UdpSocket, local: SocketAddr) -> R
             return Ok(());
         }
         tokio::select! {
-            got = socket.recv_from(&mut buf) => {
+            got = receive(Some(&v4), &mut buf4) => {
                 let (n, source) = got?;
-                if let Ok(contents) = buf[..n].try_into() {
-                    rtc.handle_input(Input::Receive(Instant::now(), Receive {
-                        proto: Protocol::Udp, source, destination: local, contents,
-                    }))?;
+                take(&mut rtc, source, local4, &buf4[..n])?;
+            }
+            got = receive(v6.as_ref(), &mut buf6) => {
+                let (n, source) = got?;
+                if let Some(local) = local6 {
+                    take(&mut rtc, source, local, &buf6[..n])?;
                 }
             }
             () = tokio::time::sleep_until(deadline.into()) => {
@@ -181,6 +215,22 @@ async fn run(app: &App, mut rtc: Rtc, socket: UdpSocket, local: SocketAddr) -> R
             }
         }
     }
+}
+
+/// Hands one packet to the connection.
+fn take(rtc: &mut Rtc, source: SocketAddr, destination: SocketAddr, packet: &[u8]) -> Result<()> {
+    if let Ok(contents) = packet.try_into() {
+        rtc.handle_input(Input::Receive(
+            Instant::now(),
+            Receive {
+                proto: Protocol::Udp,
+                source,
+                destination,
+                contents,
+            },
+        ))?;
+    }
+    Ok(())
 }
 
 /// Handles one event. Returns whether the connection goes on.
@@ -266,5 +316,13 @@ mod tests {
         for n in 0..msg.len() {
             assert_eq!(parse_mapped(&msg[..n]), None);
         }
+        let mut msg = vec![0u8; 20];
+        msg.extend_from_slice(&[0x00, 0x20, 0, 20, 0, 2, 0x21 ^ 0x1f, 0x12 ^ 0x90]);
+        let ip: std::net::Ipv6Addr = "2001:db8::7".parse().unwrap();
+        msg.extend(ip.octets().iter().zip(STUN_ID).map(|(a, b)| a ^ b));
+        assert_eq!(
+            parse_mapped(&msg),
+            Some("[2001:db8::7]:8080".parse().unwrap())
+        );
     }
 }
