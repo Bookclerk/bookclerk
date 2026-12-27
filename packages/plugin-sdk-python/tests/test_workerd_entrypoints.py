@@ -301,9 +301,39 @@ class SignInFinishedTests(unittest.TestCase):
         from bookclerk_plugin_sdk import _wire
 
         for finished in (False, True):
-            answer = {"status": 200, "headers": [], "body": b"done", "finished": finished}
+            answer = {
+                "status": 200,
+                "headers": [],
+                "body": b"done",
+                "finished": finished,
+                "form": [],
+            }
             sent = _wire._encode_message(_wire._sign_in_response_codec, answer)
             self.assertEqual(_wire._decode_message(_wire._sign_in_response_codec, sent), answer)
+
+    def test_a_form_keeps_its_fields_on_the_wire(self) -> None:
+        from bookclerk_plugin_sdk import _wire
+
+        def field(name: str, kind: str, options: list[dict[str, str]]) -> dict[str, object]:
+            built: dict[str, object] = {"name": name, "label": name, "kind": kind}
+            if options:
+                built["value"] = options[0]["value"]
+            return {**built, "options": options}
+
+        form = {
+            "action": "/api/portal/sign-in/token/start",
+            "error": "Your password is incorrect",
+            "fields": [
+                field("region", "choice", [{"value": "us", "label": "US"}]),
+                field("email", "username", []),
+                field("password", "password", []),
+            ],
+            "submitLabel": "Sign in",
+            "otherLabel": "Another way",
+        }
+        answer = {"status": 200, "headers": [], "body": b"", "finished": False, "form": [form]}
+        sent = _wire._encode_message(_wire._sign_in_response_codec, answer)
+        self.assertEqual(_wire._decode_message(_wire._sign_in_response_codec, sent), answer)
 
 
 class EntityListingDefaultTests(unittest.IsolatedAsyncioTestCase):
