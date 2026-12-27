@@ -66,13 +66,15 @@ import { BLOCK, blockFile, FooterCache, type BlockReader } from "./storage.ts";
 import { rng } from "./test-support/fuzz.ts";
 import { emptyIntake } from "./test-support/intake-db.ts";
 import { memoryBucket } from "./test-support/memory-bucket.ts";
-import {
+import worker, {
   FOLD_CRON,
   handle,
   MATCH_PATH,
   MCP_PATH,
+  MERGE_CRON,
   PRINT_LOOKUP_PATH,
   runFold,
+  runMerge,
   type Deps,
   type Env,
 } from "./worker.ts";
@@ -356,13 +358,22 @@ describe("fingerprint files", () => {
   });
 
   it("accepts the manifests it writes and refuses malformed ones", () => {
-    const layer: Layer = { name: layerName(0), printsSize: 10, prints: 1, bits: 1, shards: [0, 5] };
-    const good = { sequence: 1, layers: [layer] };
+    const layer: Layer = {
+      name: layerName(0),
+      printsSize: 10,
+      prints: 1,
+      bits: 1,
+      shards: [0, 5],
+      postings: 3,
+    };
+    const good = { sequence: 1, layers: [layer], merges: [], retired: [] };
     const text = new TextDecoder().decode(fingerprintManifestBytes(good));
     assert.deepEqual(parseFingerprintManifest(JSON.parse(text)), good);
     assert.deepEqual(parseFingerprintManifest({ version: 1, sequence: 0, layers: [] }), {
       sequence: 0,
       layers: [],
+      merges: [],
+      retired: [],
     });
     const bad: unknown[] = [
       null,
@@ -377,6 +388,10 @@ describe("fingerprint files", () => {
       { version: 1, sequence: 1, layers: [{ ...layer, printsSize: 0 }] },
       { version: 1, sequence: 1, layers: [{ ...layer, prints: 0 }] },
       { version: 1, sequence: 1, layers: [{ ...layer, bits: 0 }] },
+      { version: 1, sequence: 1, layers: [{ ...layer, postings: -1 }] },
+      { version: 1, sequence: 1, layers: [{ ...layer, apart: false }] },
+      { version: 1, sequence: 1, layers: [layer], merges: {} },
+      { version: 1, sequence: 1, layers: [layer], retired: null },
       { version: 1, sequence: 1, layers: [{ ...layer, bits: 13 }] },
       { version: 1, sequence: 1, layers: [{ ...layer, shards: [0] }] },
       { version: 1, sequence: 1, layers: [{ ...layer, shards: [0, -1] }] },
@@ -614,12 +629,21 @@ describe("the fold", () => {
   });
 
   it("adds no layer past the most a manifest may name", async () => {
-    const layer: Layer = { name: "x", printsSize: 1, prints: 1, bits: 1, shards: [0, 0] };
+    const layer: Layer = {
+      name: "x",
+      printsSize: 1,
+      prints: 1,
+      bits: 1,
+      shards: [0, 0],
+      postings: 0,
+    };
     objects.set(
       FINGERPRINT_MANIFEST_KEY,
       fingerprintManifestBytes({
         sequence: MAX_LAYERS,
         layers: Array.from({ length: MAX_LAYERS }, (_, i) => ({ ...layer, name: `l${i}` })),
+        merges: [],
+        retired: [],
       }),
     );
     await witness("isbn:1#0/1", await randomPrint(1), "k1", "k2");
@@ -1065,12 +1089,15 @@ describe("fingerprint routes", () => {
   });
 });
 
+/** A call of the claims object that takes or renews a lease. */
+type Lease = (key: string, holder: string, now: number, seconds: number) => Promise<boolean>;
+
 /**
  * A stand-in for the claims object, whose storage is a map.
  *
- * @returns The lease call.
+ * @returns The lease call, with the renew call as its `renew`.
  */
-function leases(): (key: string, holder: string, now: number, seconds: number) => Promise<boolean> {
+function leases(): Lease & { renew: Lease } {
   const stored = new Map<string, unknown>();
   const self = {
     ctx: {
@@ -1082,7 +1109,9 @@ function leases(): (key: string, holder: string, now: number, seconds: number) =
       },
     },
   };
-  return (...args) => CatalogClaims.prototype.lease.call(self as never, ...args);
+  const lease: Lease = (...args) => CatalogClaims.prototype.lease.call(self as never, ...args);
+  const renew: Lease = (...args) => CatalogClaims.prototype.renew.call(self as never, ...args);
+  return Object.assign(lease, { renew });
 }
 
 describe("the scheduled fold", () => {
@@ -1097,6 +1126,19 @@ describe("the scheduled fold", () => {
     assert.equal(await lease("leases/y", "a", 220, 60), true);
   });
 
+  it("renews a lease only for the holder that took it last", async () => {
+    const lease = leases();
+    assert.equal(await lease.renew("leases/x", "a", 100, 60), false);
+    assert.equal(await lease("leases/x", "a", 100, 60), true);
+    // The lease ended, but nobody else took it: the holder may go on.
+    assert.equal(await lease.renew("leases/x", "a", 500, 60), true);
+    assert.equal(await lease("leases/x", "b", 600, 60), true);
+    assert.equal(await lease.renew("leases/x", "a", 601, 60), false);
+    // Renewing for no time gives the lease up.
+    assert.equal(await lease.renew("leases/x", "b", 602, 0), true);
+    assert.equal(await lease("leases/x", "a", 602, 60), true);
+  });
+
   it("runs under the claims object's lease, and not without its bindings", async () => {
     // The cron the Worker folds on is one wrangler.toml schedules.
     const crons = JSON.parse((bindings as unknown as { CRONS: string }).CRONS) as string[];
@@ -1106,7 +1148,9 @@ describe("the scheduled fold", () => {
     assert.equal(await runFold(env(), deps, "run-1"), undefined);
     assert.equal(await runFold({ ...env(), INTAKE: db }, deps, "run-1"), undefined);
     const lease = leases();
-    const CLAIMS = { getByName: () => ({ lease }) } as unknown as NonNullable<Env["CLAIMS"]>;
+    const CLAIMS = {
+      getByName: () => ({ lease, renew: lease.renew }),
+    } as unknown as NonNullable<Env["CLAIMS"]>;
     await lease("leases/fingerprint-fold", "other", NOW - 10, 60);
     const busy = await runFold({ ...env(), INTAKE: db, CLAIMS }, deps, "run-1");
     assert.equal(busy?.stopped, "busy");
@@ -1116,5 +1160,49 @@ describe("the scheduled fold", () => {
       "run-1",
     );
     assert.equal(done?.layer, "l00000000");
+    // The run gave the lease up, so the next need not wait for it to end.
+    assert.equal(await lease("leases/fingerprint-fold", "other", NOW + 61, 60), true);
+  });
+
+  it("merges under the same lease, and gives it up after", async () => {
+    const crons = JSON.parse((bindings as unknown as { CRONS: string }).CRONS) as string[];
+    assert.ok(crons.includes(MERGE_CRON));
+    const deps = { bucket, now: () => NOW };
+    assert.equal(await runMerge(env(), deps, "run-1"), undefined);
+    const lease = leases();
+    const CLAIMS = {
+      getByName: () => ({ lease, renew: lease.renew }),
+    } as unknown as NonNullable<Env["CLAIMS"]>;
+    await lease("leases/fingerprint-fold", "fold", NOW - 10, 60);
+    assert.equal((await runMerge({ ...env(), CLAIMS }, deps, "run-1"))?.stopped, "busy");
+    // A run that never had the lease does not give up the holder's.
+    assert.equal(await lease("leases/fingerprint-fold", "other", NOW, 60), false);
+    // Four small layers are merged into one by a run that has the lease.
+    for (let i = 1; i <= 4; i++) {
+      await witness(`isbn:${i}#0/1`, await randomPrint(i), "k1", "k2");
+      const folded = await runFold(
+        { ...env(), INTAKE: db, CLAIMS },
+        { bucket, now: () => NOW + 60 * i },
+        `fold-${i}`,
+      );
+      assert.equal(folded?.layer, `l0000000${i - 1}`);
+    }
+    const late = { bucket, now: () => NOW + 600 };
+    const merged = await runMerge({ ...env(), CLAIMS }, late, "run-2");
+    assert.deepEqual(merged?.finished, ["m00000004"]);
+    assert.deepEqual(
+      (await manifest()).layers.map((layer) => layer.name),
+      ["m00000004"],
+    );
+    assert.equal(await lease("leases/fingerprint-fold", "other", NOW + 600, 60), true);
+    // A failed run gives the lease up too.
+    objects.set(FINGERPRINT_MANIFEST_KEY, new TextEncoder().encode("{"));
+    await assert.rejects(runMerge({ ...env(), CLAIMS }, { bucket, now: () => NOW + 700 }, "run-3"));
+    assert.equal(await lease("leases/fingerprint-fold", "other", NOW + 700, 60), true);
+  });
+
+  it("does nothing on its crons while the bindings are missing", async () => {
+    for (const cron of [FOLD_CRON, MERGE_CRON])
+      await worker.scheduled({ cron } as ScheduledController, env());
   });
 });

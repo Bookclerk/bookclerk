@@ -37,6 +37,7 @@ on:
       - "crates/bookclerk-secrets/**"
       - "crates/bookclerk-intake/**"
       - "crates/bookclerk-integrations/**"
+      - "crates/bookclerk-storage/**"
       - "crates/bookclerk-storefront/**"
       - "crates/bookclerk-audible-catalog/**"
       - "crates/bookclerk-library/**"
