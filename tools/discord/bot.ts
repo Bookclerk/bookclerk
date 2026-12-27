@@ -2,69 +2,16 @@
 // at once: either the whole answer, when the routing database has it, or a
 // note that the bot is working, which the library's object later replaces.
 
+import { replace, RESPONSE, say, type Context, type FirstAnswer } from "./answers.ts";
+import { onClubButton, onClubCommand } from "./club.ts";
 import { editAnswer } from "./discord.ts";
 import { allowed, type Env } from "./env.ts";
 import type { CodeKind, Question } from "./frames.ts";
 import type { Button, Command, Origin } from "./interactions.ts";
 import { sha256 } from "./library-key.ts";
 import type { LibrarySocket } from "./library.ts";
-import {
-  confirmMessage,
-  EPHEMERAL,
-  librariesMessage,
-  message,
-  TEXT,
-  type Message,
-} from "./render.ts";
+import { confirmMessage, EPHEMERAL, librariesMessage, message, TEXT } from "./render.ts";
 import { MAX_SERVERS, type LibraryRow, type Routing } from "./routing.ts";
-
-/** Discord's interaction response types this bot uses. */
-const RESPONSE = {
-  /** A new message. */
-  message: 4,
-  /** "Thinking", replaced later. */
-  deferred: 5,
-  /** Replace the button's message. */
-  update: 7,
-} as const;
-
-/** The first answer to an interaction. */
-export interface FirstAnswer {
-  /** Response type. */
-  readonly type: number;
-  /** The message, or the flags of the note. */
-  readonly data?: Message | { /** Flag bits. */ readonly flags: number };
-}
-
-/** What a command works with. */
-export interface Context {
-  /** Bindings. */
-  readonly env: Env;
-  /** The routing database. */
-  readonly routing: Routing;
-  /** Keeps work going after the first answer was sent. */
-  readonly later: (work: Promise<unknown>) => void;
-}
-
-/**
- * A private message as the first answer.
- *
- * @param content - Safe text.
- * @returns The answer.
- */
-function say(content: string): FirstAnswer {
-  return { type: RESPONSE.message, data: message(content, EPHEMERAL) };
-}
-
-/**
- * Replaces the message a button was on.
- *
- * @param content - Safe text.
- * @returns The answer.
- */
-function replace(content: string): FirstAnswer {
-  return { type: RESPONSE.update, data: message(content) };
-}
 
 /**
  * The object of a library.
@@ -289,6 +236,7 @@ export async function onCommand(
     case "unlink":
       return unlink(context, user, command.library);
     case "forget":
+      await context.clubs.forget(user);
       for (const id of await routing.forget(user))
         context.later(objectOf(env, id).tell(id, { type: "unlinked", user }));
       return say(TEXT.forgotten);
@@ -305,6 +253,14 @@ export async function onCommand(
       context.later(objectOf(env, library).tell(library, { type: "unpaired", guild }));
       return say(TEXT.unpaired);
     }
+    case "nominate":
+    case "nominations":
+    case "withdraw":
+    case "vote":
+    case "pick":
+    case "picks":
+    case "clearclub":
+      return onClubCommand(context, origin, command);
     case "search":
     case "recommend": {
       const library = await route(routing, origin);
@@ -332,5 +288,15 @@ export async function onButton(
   origin: Origin,
   button: Button,
 ): Promise<FirstAnswer> {
-  return button.name === "cancel" ? replace(TEXT.cancelled) : confirm(context, origin, button);
+  switch (button.name) {
+    case "cancel":
+      return replace(TEXT.cancelled);
+    case "link":
+    case "pair":
+      return confirm(context, origin, button);
+    case "vote":
+    case "pick":
+    case "clearclub":
+      return onClubButton(context, origin, button);
+  }
 }

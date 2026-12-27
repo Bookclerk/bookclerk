@@ -1,6 +1,7 @@
 // The few calls the bot makes to Discord's HTTP API, and the sans-IO
 // reading of Discord's replies. No reply text is ever logged or passed on.
 
+import { isSnowflake } from "./interactions.ts";
 import { isObject } from "./library-key.ts";
 import type { Message } from "./render.ts";
 
@@ -51,8 +52,54 @@ export function readOutcome(status: number, body: string): Outcome {
   }
 }
 
+/** What Discord replied. */
+interface Reply {
+  /** HTTP status; 503 when no reply came. */
+  readonly status: number;
+  /** Its text. */
+  readonly body: string;
+}
+
 /**
  * Sends one request to Discord.
+ *
+ * @param method - HTTP method.
+ * @param path - Path under {@link API}, already encoded.
+ * @param options - What to send with it.
+ * @param options.body - JSON body, for a method that has one.
+ * @param options.botToken - The bot token, for calls that need it.
+ * @returns The reply.
+ */
+async function send(
+  method: "GET" | "PATCH" | "POST",
+  path: string,
+  options: { body?: unknown; botToken?: string },
+): Promise<Reply> {
+  const { body, botToken } = options;
+  // Discord asks bots to name themselves in this form.
+  const headers: Record<string, string> = {
+    "User-Agent": "DiscordBot (https://bookclerk.app, 1)",
+  };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (botToken !== undefined) headers["Authorization"] = `Bot ${botToken}`;
+  try {
+    const response = await fetch(API + path, {
+      method,
+      headers,
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      redirect: "manual",
+      signal: AbortSignal.timeout(10_000),
+    });
+    return { status: response.status, body: await response.text() };
+  } catch {
+    // The network, or the time limit. The error may name the URL, which
+    // holds the interaction token, so it goes no further.
+    return { status: 503, body: "" };
+  }
+}
+
+/**
+ * Sends one request and reads how it ended.
  *
  * @param method - HTTP method.
  * @param path - Path under {@link API}, already encoded.
@@ -66,26 +113,136 @@ async function call(
   body: unknown,
   botToken?: string,
 ): Promise<Outcome> {
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    // Discord asks bots to name themselves in this form.
-    "User-Agent": "DiscordBot (https://bookclerk.app, 1)",
-  };
-  if (botToken !== undefined) headers["Authorization"] = `Bot ${botToken}`;
+  const reply = await send(method, path, { body, ...(botToken === undefined ? {} : { botToken }) });
+  return readOutcome(reply.status, reply.body);
+}
+
+/**
+ * Reads a JSON object from a reply.
+ *
+ * @param reply - The reply.
+ * @returns The object, or undefined for a failure or anything else.
+ */
+function readObject(reply: Reply): Record<string, unknown> | undefined {
+  if (readOutcome(reply.status, reply.body) !== "ok" || reply.body.length > MAX_REPLY)
+    return undefined;
   try {
-    const response = await fetch(API + path, {
-      method,
-      headers,
-      body: JSON.stringify(body),
-      redirect: "manual",
-      signal: AbortSignal.timeout(10_000),
-    });
-    return readOutcome(response.status, await response.text());
+    const json: unknown = JSON.parse(reply.body);
+    return isObject(json) ? json : undefined;
   } catch {
-    // The network, or the time limit. The error may name the URL, which
-    // holds the interaction token, so it goes no further.
-    return "later";
+    return undefined;
   }
+}
+
+/** How a poll stands. */
+export interface Tally {
+  /** Whether it has ended and every vote is counted. */
+  readonly final: boolean;
+  /** Votes for each answer, in the poll's order. */
+  readonly votes: readonly number[];
+}
+
+/**
+ * Reads how a poll stands from its message.
+ *
+ * @param json - The message.
+ * @param answers - The poll's answers as they were posted.
+ * @returns The tally, or undefined when the message has no poll with exactly
+ *   these answers, or Discord left the votes out.
+ */
+export function parseTally(json: unknown, answers: readonly string[]): Tally | undefined {
+  const poll = isObject(json) ? json["poll"] : undefined;
+  if (!isObject(poll) || !Array.isArray(poll["answers"]) || !isObject(poll["results"]))
+    return undefined;
+  const listed = poll["answers"] as unknown[];
+  const counts: unknown = poll["results"]["answer_counts"];
+  if (listed.length !== answers.length || !Array.isArray(counts)) return undefined;
+  const votes: number[] = [];
+  for (const [at, answer] of listed.entries()) {
+    const media = isObject(answer) ? answer["poll_media"] : undefined;
+    if (!isObject(answer) || !isObject(media) || media["text"] !== answers[at]) return undefined;
+    // An answer nobody chose is left out of the counts.
+    const row = (counts as unknown[])
+      .filter(isObject)
+      .find((entry) => entry["id"] === answer["answer_id"]);
+    const count = row === undefined ? 0 : row["count"];
+    if (!Number.isSafeInteger(count) || Number(count) < 0) return undefined;
+    votes.push(Number(count));
+  }
+  return { final: poll["results"]["is_finalized"] === true, votes };
+}
+
+/**
+ * Asks Discord how a poll of the bot stands.
+ *
+ * @param botToken - The bot token.
+ * @param channel - Channel id.
+ * @param id - Message id.
+ * @param answers - The poll's answers as they were posted.
+ * @returns The tally, or undefined when it cannot be read.
+ */
+export async function readTally(
+  botToken: string,
+  channel: string,
+  id: string,
+  answers: readonly string[],
+): Promise<Tally | undefined> {
+  const path = `/channels/${encodeURIComponent(channel)}/messages/${encodeURIComponent(id)}`;
+  return parseTally(readObject(await send("GET", path, { botToken })), answers);
+}
+
+/**
+ * Whether the bot is still in a server.
+ *
+ * @param botToken - The bot token.
+ * @param guild - Server id.
+ * @returns The answer, or undefined when Discord gave none.
+ */
+export async function stillIn(botToken: string, guild: string): Promise<boolean | undefined> {
+  const reply = await send("GET", `/guilds/${encodeURIComponent(guild)}`, { botToken });
+  switch (readOutcome(reply.status, reply.body)) {
+    case "ok":
+      return true;
+    case "gone":
+    case "forbidden":
+      return false;
+    case "missing":
+    case "later":
+    case "failed":
+      return undefined;
+  }
+}
+
+/**
+ * The path of an interaction's own webhook.
+ *
+ * @param application - Application id.
+ * @param token - The interaction's token.
+ * @returns The path of its first answer.
+ */
+function answerPath(application: string, token: string): string {
+  return `/webhooks/${encodeURIComponent(application)}/${encodeURIComponent(token)}/messages/@original`;
+}
+
+/**
+ * Where Discord put the first answer to an interaction. It is asked again
+ * when Discord has not taken the answer in yet.
+ *
+ * @param application - Application id.
+ * @param token - The interaction's token.
+ * @returns The message, or undefined when Discord does not say.
+ */
+export async function answeredMessage(
+  application: string,
+  token: string,
+): Promise<{ channel: string; message: string } | undefined> {
+  for (const wait of [...EDIT_RETRY_MS, 0]) {
+    const json = readObject(await send("GET", answerPath(application, token), {}));
+    const { id, channel_id: channel } = json ?? {};
+    if (isSnowflake(id) && isSnowflake(channel)) return { channel, message: id };
+    await new Promise((done) => setTimeout(done, wait));
+  }
+  return undefined;
 }
 
 /**
@@ -105,8 +262,7 @@ export async function editAnswer(
   token: string,
   message: Message,
 ): Promise<Outcome> {
-  const path = `/webhooks/${encodeURIComponent(application)}/${encodeURIComponent(token)}`;
-  const edit = (): Promise<Outcome> => call("PATCH", `${path}/messages/@original`, message);
+  const edit = (): Promise<Outcome> => call("PATCH", answerPath(application, token), message);
   let outcome = await edit();
   for (const wait of EDIT_RETRY_MS) {
     if (outcome !== "missing" && outcome !== "later") break;

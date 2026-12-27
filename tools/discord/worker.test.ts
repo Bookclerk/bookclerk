@@ -138,7 +138,11 @@ describe("interactions", () => {
   it("defines each command so that Discord's own form of it is understood", () => {
     for (const command of COMMANDS) {
       assert.ok(command.description.length <= 100, command.name);
-      const options = (command.options ?? []).map((o) => ({ type: 3, name: o.name, value: "abc" }));
+      const options = (command.options ?? []).map(({ type: kind, name }) => ({
+        type: kind,
+        name,
+        value: kind === 4 ? 2 : "abc",
+      }));
       const parsed = parseInteraction(
         JSON.stringify({
           type: 2,
@@ -151,13 +155,19 @@ describe("interactions", () => {
       assert.equal(parsed?.kind, "command", command.name);
     }
     assert.equal(new Set(COMMANDS.map((c) => c.name)).size, COMMANDS.length);
-    // Pairing needs the bot in the server. The rest also works for someone
-    // who added the bot to their own account, in any conversation.
+    // The rest also works for someone who added the bot to their own
+    // account, in any conversation.
+    const servers = /^(un)?pair$|^(nominat|withdraw|vote|picks?$|clearclub)/;
     for (const { name, contexts, integration_types: installs } of COMMANDS) {
-      const pairing = name === "pair" || name === "unpair";
-      assert.deepEqual(contexts, pairing ? [0] : [0, 1, 2], name);
-      assert.deepEqual(installs, pairing ? [0] : [0, 1], name);
+      assert.deepEqual(contexts, servers.test(name) ? [0] : [0, 1, 2], name);
+      assert.deepEqual(installs, servers.test(name) ? [0] : [0, 1], name);
     }
+    const managed = COMMANDS.filter((c) => c.default_member_permissions !== undefined);
+    const names = ["pair", "unpair", "vote", "pick", "clearclub"];
+    assert.deepEqual(
+      managed.map((c) => c.name),
+      names,
+    );
   });
 });
 

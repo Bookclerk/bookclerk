@@ -303,12 +303,30 @@ author, narrator and length, and the rest as a number. Everyone in the
 channel sees them, also the books you hide from some patrons, so think about
 who is in it. A post names no patron.
 
+### Run a book club
+
+A server can choose its next read with the bot, also when most members have
+no Bookclerk library. Nothing has to be linked or paired for it.
+
+1. Members type `/nominate` and choose a book from the suggestions. For a book
+   that is not suggested they give its title and author. `/nominations` shows
+   the list, and `/withdraw` takes a book back. One person can have up to 3
+   books on it.
+2. Someone with **Manage Server** types `/vote`. The list closes and the bot
+   posts a Discord poll. It needs **Create Polls** in that channel.
+3. The same person types `/pick` to see how the poll stands and to announce
+   the next read. Nominations then open again. `/picks` shows earlier reads.
+
+`/clearclub` deletes the list and the earlier reads.
+
 ### What the bot sees
 
 Searches, answers and posts pass through the bot, which the Bookclerk project
 runs. It keeps which Discord accounts and servers belong to which library,
 and the library's name. It does not keep or log what is searched, answered or
-posted. The [Discord bot ADR](../adr/discord-bot.md) has the details.
+posted. For a book club it keeps the server's list and its earlier reads, and
+until the vote starts who nominated each book. `/forget` deletes what it keeps
+about you. The [Discord bot ADR](../adr/discord-bot.md) has the details.
 
 ## Open Library, Audnexus and Hardcover
 

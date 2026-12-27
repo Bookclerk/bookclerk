@@ -18,10 +18,13 @@ the [Discord bot ADR](../../docs/adr/discord-bot.md).
 | `signature.ts` | Checks Discord's Ed25519 signature and its age |
 | `interactions.ts` | Sans-IO parser for commands and buttons |
 | `bot.ts` | What each command and button does |
+| `answers.ts` | The first answer to an interaction, shared by the commands |
+| `club.ts`, `clubs.ts` | The commands for book clubs, and their tables |
+| `catalog.ts` | Questions to the global catalog, and the limits on them |
 | `commands.ts` | The slash commands as Discord takes them |
 | `frames.ts` | The protocol with libraries, and the sans-IO parser for their messages |
 | `library.ts` | The Durable Object that holds one library's sockets and waiting questions |
-| `routing.ts`, `migrations/` | The D1 database: libraries, links, pairings and codes |
+| `routing.ts`, `migrations/` | The D1 database: libraries, links, pairings, codes and book clubs |
 | `render.ts` | Every message the bot writes, and the escaping of outside text |
 | `discord.ts` | The calls to Discord's API |
 | `scripts/setup.ts` | Checks the application's secrets, and registers the commands and the address with Discord |
@@ -63,6 +66,28 @@ An `added` message can be sent again with the same `id`, also hours later: it
 is posted once. Each book has a `title` and `authors`, and may have
 `narrators`, a `series`, its `minutes` and the address of its `cover`. A cover
 is shown only from the image servers in `COVER_HOSTS`.
+
+## Book clubs
+
+These commands work in any server the bot was added to. Nobody has to link a
+library, and the server needs no pairing.
+
+| Command | Who | What it does |
+| --- | --- | --- |
+| `/nominate` | Everyone | Puts a book on the server's list. Suggests books of the global catalog while typing; an ISBN or ASIN works too, and so does a title with its author |
+| `/nominations` | Everyone | Shows the list |
+| `/withdraw` | Everyone | Takes back one's own book. Someone who manages the server can take off any |
+| `/picks` | Everyone | Shows what the server picked before |
+| `/vote` | Manage Server | Closes the list and posts a Discord poll for 1 to 32 days, 3 by default |
+| `/pick` | Manage Server | Shows how the poll stands, then announces the book that is chosen and opens nominations again |
+| `/clearclub` | Manage Server | Deletes the list and the past picks |
+
+A list holds 25 books, at most 3 from one person. A poll holds 10, so with
+more on the list `/vote` asks which ones to use. The others leave the list.
+
+The catalog is reached through the `CATALOG` binding, which is commented out
+in `wrangler.toml` until the catalog is deployed. Without it nothing is
+suggested and books are nominated by title and author.
 
 ## Develop
 

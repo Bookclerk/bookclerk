@@ -57,6 +57,8 @@ export function testEnv(extra: Partial<Env> = {}): Env {
     LIMIT_REGISTER: OPEN,
     LIMIT_CODES: OPEN,
     LIMIT_COMMANDS: OPEN,
+    LIMIT_SUGGEST: OPEN,
+    LIMIT_CLUB: OPEN,
     ...extra,
   };
 }
@@ -81,6 +83,8 @@ export async function emptyRouting(now?: () => number): Promise<Routing> {
   }
   // Links, pairings and codes go with their library.
   await ROUTING.prepare("DELETE FROM libraries").run();
+  await ROUTING.prepare("DELETE FROM clubs").run();
+  await ROUTING.prepare("DELETE FROM catalog_calls").run();
   return new Routing(ROUTING, now);
 }
 
@@ -137,6 +141,8 @@ export interface From {
   readonly permissions?: string;
   /** Permission bits of the bot there; all it needs by default. */
   readonly bot?: string;
+  /** Server id; the test server by default. */
+  readonly guild?: string;
 }
 
 /** The first answer to an interaction, as the tests read it. */
@@ -150,21 +156,30 @@ export interface Answered {
     /** Flag bits. */
     readonly flags: number;
     /** Button rows. */
-    readonly components?: { components: { custom_id: string }[] }[];
+    readonly components?: {
+      components: { custom_id: string; options?: { label: string; value: string }[] }[];
+    }[];
+    /** A poll. */
+    readonly poll?: {
+      answers: { poll_media: { text: string } }[];
+      duration: number;
+    };
+    /** Suggestions. */
+    readonly choices?: { name: string; value: string }[];
   };
 }
 
 /**
  * Sends a signed interaction.
  *
- * @param type - 2 for a command, 3 for a button.
+ * @param type - 2 for a command, 3 for a button, 4 for typing.
  * @param data - Its data.
  * @param from - Who sends it.
  * @param env - Bindings.
  * @returns The first answer.
  */
 export async function interact(
-  type: 2 | 3,
+  type: 2 | 3 | 4,
   data: Record<string, unknown>,
   from: From = {},
   env: Env = testEnv(),
@@ -178,11 +193,11 @@ export async function interact(
     ...(from.permissions === undefined
       ? { user }
       : {
-          guild_id: ID.guild,
+          guild_id: from.guild ?? ID.guild,
           channel_id: ID.channel,
           member: { user, permissions: from.permissions },
-          // View Channel, Send Messages, Embed Links.
-          app_permissions: from.bot ?? "19456",
+          // View Channel, Send Messages, Embed Links, Create Polls.
+          app_permissions: from.bot ?? "562949953440768",
         }),
   });
   const response = await call(
@@ -230,16 +245,17 @@ export interface DiscordCall {
  * @returns The calls it gets.
  */
 export function fakeDiscord(
-  answer: () => Response | Promise<Response> = () => new Response("{}"),
+  answer: (line: string) => Response | Promise<Response> = () => new Response("{}"),
 ): DiscordCall[] {
   const calls: DiscordCall[] = [];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit): Promise<Response> => {
+    const line = `${String(init.method)} ${url.replace("https://discord.com/api/v10", "")}`;
     calls.push({
-      line: `${String(init.method)} ${url.replace("https://discord.com/api/v10", "")}`,
+      line,
       authorization: new Headers(init.headers).get("Authorization"),
-      body: JSON.parse(String(init.body)) as DiscordCall["body"],
+      body: JSON.parse(String(init.body ?? "{}")) as DiscordCall["body"],
     });
-    return answer();
+    return answer(line);
   });
   return calls;
 }

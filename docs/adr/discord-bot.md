@@ -72,8 +72,8 @@ learn it, and posting it in a server must be the patron's own choice.
    interaction's token, for at most 20 seconds, and the answer is edited in.
    A silent or offline library is reported as such.
 9. **Little is kept, nothing is logged.** The database holds ids, library
-   names and code hashes. Searches, books and messages pass through and are
-   never stored or logged. `/unlink` ends a link, `/forget` deletes a
+   names and code hashes. Searches, a library's books and messages pass
+   through and are never stored or logged. `/unlink` ends a link, `/forget` deletes a
    person's rows, also a link whose library has not agreed yet, a library can delete itself, and one that has not
    connected for 180 days is deleted. A registration that never connects is
    deleted after a day.
@@ -106,10 +106,39 @@ learn it, and posting it in a server must be the patron's own choice.
 15. **It works without a server.** The commands can also be installed to a
     person's own Discord account and used in a direct message. Connecting a
     server stays a server command.
+16. **It serves book clubs without a library.** In a club's server most
+    members run no library, and those who do belong to different ones. The
+    club commands therefore answer every member, need no pairing, and take
+    their books from the [global catalog](global-catalog.md). Members
+    nominate, a manager starts the vote and settles it, and Discord's own
+    poll holds the votes. A book the catalog lacks is nominated by title and
+    author.
+17. **A club's list is the one exception to decision 9.** The database keeps
+    a server's current nominations and its last 200 picks. Who nominated a
+    book is needed for the limit per person and for taking it back, so it is
+    kept until the vote starts and then deleted. `/forget` takes a person's
+    nominations off every list. `/clearclub` deletes everything of a server,
+    and so does the daily clean-up once Discord says the bot is no longer in
+    it. A nomination is deleted after 180 days in any case.
+18. **The bot limits what it asks the catalog.** It calls the catalog's
+    Worker over a private binding, past the public sign-in and its limits.
+    The bot counts instead: 120 suggestions a minute per person, 300
+    questions a minute per server, and 50,000 a day in all, of which
+    suggestions may use 40,000. Past a limit nothing is suggested, and
+    nominating by title and author still works.
+19. **Linking is the choice to help a club choose.** Once recommendations
+    for a club are built, a linked member's taste may count toward them in a
+    server where they use the bot. That is the one use decision 10 does not
+    ask about again, so the page that links an account has to say it first.
+    The library compares the books itself and answers only likely, neutral
+    or unlikely. The bot never says whose taste counted, how many people's
+    did, or that any did, and uses it only when at least three members
+    answer.
 
-Built so far: the Worker, linking by code in the plugin ABI, and the plugin,
+Built so far: the Worker, linking by code in the plugin ABI, the plugin,
 with linking, pairing, `/search`, `/recommend` and posts of recently added
-books. Joining from Discord and achievements follow in that order.
+books, and club rounds (decisions 16 to 18). Recommendations for a club wait
+for the catalog's search by theme. Joining from Discord and achievements follow in that order.
 
 ## Consequences
 
@@ -128,6 +157,9 @@ books. Joining from Discord and achievements follow in that order.
   linked patron and post in paired channels. They could not sign in to a
   library, change its settings or make an administrator, because the
   protocol has no such message.
+- Discord tells a bot without a gateway connection neither that a poll ended
+  nor that it was removed from a server. A manager therefore asks for the
+  result with `/pick`, and a server's list can outlive the bot there by days.
 - One bot shares one rate limit and one reputation with Discord. The Worker
   limits each library's posts and stops trying a channel for an hour after
   Discord refused it.

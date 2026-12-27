@@ -1,0 +1,529 @@
+// Book clubs end to end: signed commands in, a stand-in for the catalog and
+// one for Discord's API, over the Workers runtime's own database.
+
+import assert from "node:assert/strict";
+import { env as bindings } from "cloudflare:test";
+import { afterEach, beforeEach, describe, it, vi } from "vitest";
+
+import { DAILY_CALLS, DAILY_SUGGESTIONS, type CatalogBooks } from "./catalog.ts";
+import { Clubs, MAX_NOMINATIONS, MAX_PER_PERSON, MAX_PICKS, MAX_POLL, STALE_MS } from "./clubs.ts";
+import type { Env } from "./env.ts";
+import {
+  bookLabel,
+  CLUB_TEXT,
+  MAX_ANSWER,
+  MAX_CONTENT,
+  nominationsMessage,
+  picksMessage,
+  pickMessage,
+  pollMessage,
+  TEXT,
+} from "./render.ts";
+import {
+  emptyRouting,
+  fakeDiscord,
+  ID,
+  interact,
+  SHUT,
+  testEnv,
+  type,
+  type Answered,
+  type DiscordCall,
+  type From,
+} from "./test-support/bot.ts";
+import { purge } from "./worker.ts";
+
+/** Someone who manages the server. */
+const MANAGER: From = { permissions: "32", user: "200000000000000009" };
+
+/** A member of the server. */
+const MEMBER: From = { permissions: "2048" };
+
+/** Another member. */
+const OTHER: From = { permissions: "2048", user: ID.other };
+
+/** Another server. */
+const ELSEWHERE = "300000000000000002";
+
+/** Where Discord put the poll. */
+const POLL_MESSAGE = "700000000000000001";
+
+/** The catalog id of the one book the stand-in knows. */
+const DUNE = "W0123456789ABCDEFGHJKMNPQRS";
+
+/** The clock of the store the tests use directly. */
+let now = 0;
+
+/** That store. */
+let clubs: Clubs;
+
+/** What the bot asked Discord. */
+let discord: DiscordCall[];
+
+/** What Discord answers. */
+let reply: (line: string) => Response;
+
+/** What the catalog was asked. */
+let asked: string[];
+
+/** A stand-in for the catalog. */
+const CATALOG: CatalogBooks = {
+  suggest: async (text, limit) => {
+    asked.push(`suggest ${text} ${String(limit)}`);
+    return { ok: true, value: [{ id: DUNE, title: "Dune", authors: ["Frank Herbert"] }] };
+  },
+  find: async (text) => {
+    asked.push(`find ${text}`);
+    if (text === DUNE || text === "9780441172719")
+      return { ok: true, value: [{ id: DUNE, title: "Dune", authors: ["Frank Herbert"] }] };
+    return text.startsWith("W") ? { ok: true, value: [] } : { ok: false, reason: "invalid" };
+  },
+};
+
+beforeEach(async () => {
+  await emptyRouting();
+  now = Date.now();
+  clubs = new Clubs(bindings.ROUTING, () => now);
+  asked = [];
+  reply = () => Response.json({ id: POLL_MESSAGE, channel_id: ID.channel });
+  discord = fakeDiscord((line) => reply(line));
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+/**
+ * The bindings with the catalog.
+ *
+ * @param extra - Bindings to replace.
+ * @returns The bindings.
+ */
+function withCatalog(extra: Partial<Env> = {}): Env {
+  return testEnv({ CATALOG, ...extra });
+}
+
+/**
+ * Nominates books by hand, each as another person.
+ *
+ * @param count - How many.
+ * @param guild - Server id.
+ */
+async function fill(count: number, guild: string = ID.guild): Promise<void> {
+  for (let i = 1; i <= count; i++) {
+    const book = { title: `Book ${String(i)}`, authors: `Writer ${String(i)}` };
+    const user = String(210_000_000_000_000_000n + BigInt(i));
+    assert.equal((await clubs.nominate(guild, user, book)).kind, "added");
+  }
+}
+
+/**
+ * The text of an answer.
+ *
+ * @param answer - The answer.
+ * @returns Its content.
+ */
+function textOf(answer: Answered): string | undefined {
+  return answer.data?.content;
+}
+
+/**
+ * Chooses entries of a menu.
+ *
+ * @param id - The menu.
+ * @param values - What was chosen.
+ * @param from - Who chose.
+ * @returns The first answer.
+ */
+function choose(id: string, values: number[], from: From = MANAGER): Promise<Answered> {
+  return interact(3, { custom_id: id, values: values.map(String) }, from);
+}
+
+/**
+ * The titles on the test server's list.
+ *
+ * @returns The titles, oldest first.
+ */
+async function titles(): Promise<string[]> {
+  return (await clubs.round(ID.guild)).nominations.map((book) => book.title);
+}
+
+describe("nominating", () => {
+  it("works for someone with no linked library, and shows everyone the book", async () => {
+    const answer = await type("nominate", { book: DUNE }, MEMBER, withCatalog());
+    assert.equal(answer.type, 4);
+    // Not private.
+    assert.equal((answer.data?.flags ?? 64) & 64, 0);
+    assert.equal(
+      textOf(answer),
+      "Nominated **Dune** by Frank Herbert. It is the first on the list.",
+    );
+    assert.deepEqual(asked, [`find ${DUNE}`]);
+    const isbn = await type("nominate", { book: "9780441172719" }, OTHER, withCatalog());
+    assert.equal(textOf(isbn), CLUB_TEXT.again);
+    const list = await type("nominations", {}, OTHER);
+    assert.equal(list.data?.flags, 64 | 4);
+    assert.match(textOf(list) ?? "", /\(1 of at most 25\):\n- \*\*Dune\*\* by Frank Herbert$/);
+  });
+
+  it("takes a book the catalog lacks by title and author, as plain text", async () => {
+    const typed = { book: "My *Zine*", author: "@everyone" };
+    const answer = await type("nominate", typed, MEMBER, withCatalog());
+    assert.match(textOf(answer) ?? "", /Nominated \*\*My \\\*Zine\\\*\*\* by \\@everyone\./);
+    assert.deepEqual(asked, []);
+    const same = { book: "my *zine*", author: "@EVERYONE" };
+    assert.equal(textOf(await type("nominate", same, OTHER)), CLUB_TEXT.again);
+    const bare = await type("nominate", { book: "Dune" }, MEMBER, withCatalog());
+    assert.equal(textOf(bare), CLUB_TEXT.needsAuthor);
+    const blank = { book: "\u202e", author: "X" };
+    assert.equal(textOf(await type("nominate", blank, MEMBER)), CLUB_TEXT.needsAuthor);
+  });
+
+  it("says so when the catalog is away or the id is gone", async () => {
+    assert.equal(textOf(await type("nominate", { book: DUNE }, MEMBER)), CLUB_TEXT.catalogAway);
+    const broken = withCatalog({
+      CATALOG: { ...CATALOG, find: () => Promise.reject(new Error("down")) },
+    });
+    const away = await type("nominate", { book: DUNE }, MEMBER, broken);
+    assert.equal(textOf(away), CLUB_TEXT.catalogAway);
+    const gone = `W${"0".repeat(26)}`;
+    const unknown = await type("nominate", { book: gone }, MEMBER, withCatalog());
+    assert.equal(textOf(unknown), CLUB_TEXT.unknownBook);
+    const limited = withCatalog({ LIMIT_CLUB: SHUT });
+    const busy = await type("nominate", { book: DUNE }, MEMBER, limited);
+    assert.equal(textOf(busy), CLUB_TEXT.catalogAway);
+  });
+
+  it("limits each person and the list, and only works in a server", async () => {
+    assert.equal(textOf(await type("nominate", { book: "x", author: "y" })), CLUB_TEXT.serverOnly);
+    for (let i = 0; i < MAX_PER_PERSON; i++)
+      await type("nominate", { book: `Mine ${String(i)}`, author: "Me" }, MEMBER);
+    const more = await type("nominate", { book: "One more", author: "Me" }, MEMBER);
+    assert.equal(textOf(more), CLUB_TEXT.limit);
+    await fill(MAX_NOMINATIONS - MAX_PER_PERSON);
+    const full = await type("nominate", { book: "Too late", author: "Me" }, OTHER);
+    assert.equal(textOf(full), CLUB_TEXT.full);
+    // Another server's list is its own.
+    const there = { ...MEMBER, guild: ELSEWHERE };
+    const other = await type("nominate", { book: "One more", author: "Me" }, there);
+    assert.match(textOf(other) ?? "", /^Nominated/);
+  });
+
+  it("takes back only one's own book, unless a manager does it", async () => {
+    await type("nominate", { book: "Mine", author: "Me" }, MEMBER);
+    await type("nominate", { book: "Yours", author: "You" }, OTHER);
+    const typing = (from: From): Promise<Answered> =>
+      interact(
+        4,
+        { name: "withdraw", options: [{ type: 3, name: "book", value: "", focused: true }] },
+        from,
+      );
+    const [mine] = (await typing(MEMBER)).data?.choices ?? [];
+    assert.equal(mine?.name, "Mine by Me");
+    assert.equal((await typing(MANAGER)).data?.choices?.length, 2);
+    assert.equal(textOf(await type("withdraw", { book: "yours" }, MEMBER)), CLUB_TEXT.notYours);
+    const stolen = await type("withdraw", { book: mine.value }, OTHER);
+    assert.equal(textOf(stolen), CLUB_TEXT.notYours);
+    const taken = await type("withdraw", { book: mine.value }, MEMBER);
+    assert.equal(textOf(taken), CLUB_TEXT.withdrawn);
+    assert.equal(textOf(await type("withdraw", { book: "YOURS" }, MANAGER)), CLUB_TEXT.withdrawn);
+    assert.equal(textOf(await type("nominations", {}, MEMBER)), CLUB_TEXT.empty);
+  });
+
+  it("is forgotten with the person, in every server", async () => {
+    await type("nominate", { book: "Mine", author: "Me" }, MEMBER);
+    await type("nominate", { book: "Mine", author: "Me" }, { ...MEMBER, guild: ELSEWHERE });
+    await type("nominate", { book: "Yours", author: "You" }, OTHER);
+    assert.equal(textOf(await type("forget", {}, MEMBER)), TEXT.forgotten);
+    assert.deepEqual(await titles(), ["Yours"]);
+    assert.deepEqual((await clubs.round(ELSEWHERE)).nominations, []);
+  });
+});
+
+describe("suggestions", () => {
+  /**
+   * Types into `/nominate`.
+   *
+   * @param text - The text so far.
+   * @param env - Bindings.
+   * @param from - Who types.
+   * @returns The suggestions.
+   */
+  async function typing(
+    text: string,
+    env: Env = withCatalog(),
+    from: From = MEMBER,
+  ): Promise<{ name: string; value: string }[] | undefined> {
+    const options = [{ type: 3, name: "book", value: text, focused: true }];
+    const answer = await interact(4, { name: "nominate", options }, from, env);
+    assert.equal(answer.type, 8);
+    return answer.data?.choices;
+  }
+
+  it("offers the catalog's books by id", async () => {
+    assert.deepEqual(await typing("dun"), [{ name: "Dune by Frank Herbert", value: DUNE }]);
+    assert.deepEqual(asked, ["suggest dun 10"]);
+  });
+
+  it("offers nothing, and asks nothing, when it should not", async () => {
+    assert.deepEqual(await typing("d"), []);
+    assert.deepEqual(await typing("dune", testEnv()), []);
+    assert.deepEqual(await typing("dune", withCatalog({ LIMIT_SUGGEST: SHUT })), []);
+    assert.deepEqual(await typing("dune", withCatalog({ LIMIT_CLUB: SHUT })), []);
+    assert.deepEqual(await typing("dune", withCatalog(), {}), []);
+    assert.deepEqual(asked, []);
+  });
+
+  it("stops at the day's limit, before the commands do", async () => {
+    await clubs.countCall(1);
+    const set = (calls: number): Promise<unknown> =>
+      bindings.ROUTING.prepare("UPDATE catalog_calls SET calls = ?").bind(calls).run();
+    await set(DAILY_SUGGESTIONS - 1);
+    assert.equal((await typing("dune"))?.length, 1);
+    assert.deepEqual(await typing("dune"), []);
+    assert.match(
+      textOf(await type("nominate", { book: DUNE }, MEMBER, withCatalog())) ?? "",
+      /^Nominated/,
+    );
+    await set(DAILY_CALLS);
+    const spent = await type("nominate", { book: DUNE }, OTHER, withCatalog());
+    assert.equal(textOf(spent), CLUB_TEXT.catalogAway);
+  });
+
+  it("does not wait for a slow catalog", async () => {
+    const slow: CatalogBooks = { ...CATALOG, suggest: () => new Promise(() => undefined) };
+    assert.deepEqual(await typing("dune", withCatalog({ CATALOG: slow })), []);
+  });
+});
+
+describe("a vote", () => {
+  it("is a manager's, in a channel where the bot may post polls", async () => {
+    await fill(2);
+    for (const command of ["vote", "pick", "clearclub"])
+      assert.equal(textOf(await type(command, {}, MEMBER)), TEXT.managersOnly);
+    assert.equal(textOf(await choose("vote:3", [1, 2], MEMBER)), TEXT.managersOnly);
+    assert.equal(textOf(await choose("pick", [1], MEMBER)), TEXT.managersOnly);
+    assert.equal(textOf(await choose("pick", [1], {})), CLUB_TEXT.serverOnly);
+    const mute = { ...MANAGER, bot: "19456" };
+    assert.equal(textOf(await type("vote", {}, mute)), CLUB_TEXT.cannotPoll);
+    assert.equal(textOf(await choose("vote:3", [1, 2], mute)), CLUB_TEXT.cannotPoll);
+    assert.equal((await titles()).length, 2);
+  });
+
+  it("posts the shortlist with a poll and forgets who nominated", async () => {
+    await fill(1);
+    assert.equal(textOf(await type("vote", {}, MANAGER)), CLUB_TEXT.tooFew);
+    await type("nominate", { book: "Mine", author: "Me" }, MEMBER);
+    const answer = await type("vote", {}, MANAGER);
+    assert.equal(answer.type, 4);
+    assert.equal((answer.data?.flags ?? 64) & 64, 0);
+    assert.match(textOf(answer) ?? "", /shortlist:\n- \*\*Book 1\*\* by Writer 1\n- \*\*Mine\*\*/);
+    assert.equal(answer.data?.poll?.duration, 72);
+    assert.deepEqual(
+      answer.data.poll.answers.map((one) => one.poll_media.text),
+      ["Book 1 by Writer 1", "Mine by Me"],
+    );
+    const users = await bindings.ROUTING.prepare(
+      "SELECT COUNT(user_id) AS n FROM nominations",
+    ).first("n");
+    assert.equal(users, 0);
+    assert.deepEqual((await clubs.round(ID.guild)).poll, {
+      channel: ID.channel,
+      message: POLL_MESSAGE,
+    });
+    assert.equal(discord[0]?.authorization, null);
+
+    const late = await type("nominate", { book: "Late", author: "Me" }, OTHER);
+    assert.equal(textOf(late), CLUB_TEXT.voting);
+    assert.equal(textOf(await type("withdraw", { book: "Mine" }, MANAGER)), CLUB_TEXT.notYours);
+    assert.match(textOf(await type("nominations", {}, MEMBER)) ?? "", /^The vote is on/);
+  });
+
+  it("lets the manager choose when the list is longer than a poll", async () => {
+    await fill(MAX_POLL + 2);
+    const asks = await type("vote", {}, MANAGER);
+    const [menu] = asks.data?.components?.[0]?.components ?? [];
+    assert.equal(menu?.custom_id, "vote:3");
+    assert.equal(menu.options?.length, MAX_POLL + 2);
+    assert.equal((await titles()).length, MAX_POLL + 2);
+    const ids = menu.options.map((one) => Number(one.value));
+    const posted = await choose("vote:3", ids.slice(1, 4));
+    assert.equal(posted.data?.poll?.answers.length, 3);
+    assert.deepEqual(await titles(), ["Book 2", "Book 3", "Book 4"]);
+    // The menu still names books that have left the list.
+    assert.equal(textOf(await choose("vote:3", ids.slice(0, 3))), CLUB_TEXT.changed);
+    assert.equal((await titles()).length, 3);
+  });
+
+  it("works on when Discord does not say where the poll is", async () => {
+    await fill(2);
+    reply = () => new Response("", { status: 404 });
+    await type("vote", {}, MANAGER);
+    assert.equal((await clubs.round(ID.guild)).voting, true);
+    assert.ok((textOf(await type("pick", {}, MANAGER)) ?? "").startsWith(CLUB_TEXT.noTally));
+  });
+});
+
+describe("picking", () => {
+  /**
+   * Starts a vote between two books and answers with its votes.
+   *
+   * @param votes - Votes for each.
+   * @param final - Whether it has ended.
+   * @returns What `/pick` shows then.
+   */
+  async function afterVote(votes: number[], final = true): Promise<DiscordCall> {
+    await fill(2);
+    const posted = await type("vote", {}, MANAGER);
+    discord.length = 0;
+    const answers = (posted.data?.poll?.answers ?? []).map((one, at) => ({
+      ...one,
+      answer_id: at + 1,
+    }));
+    const answer_counts = votes.map((count, at) => ({ id: at + 1, count, me_voted: false }));
+    const results = { is_finalized: final, answer_counts };
+    reply = () => Response.json({ poll: { answers, results } });
+    assert.deepEqual(await type("pick", {}, MANAGER), { type: 5, data: { flags: 64 } });
+    const [read, edit] = discord;
+    assert.equal(read?.line, `GET /channels/${ID.channel}/messages/${POLL_MESSAGE}`);
+    assert.equal(read.authorization, "Bot test-bot-token");
+    assert.ok(edit);
+    return edit;
+  }
+
+  it("counts the votes and leaves the choice to the manager", async () => {
+    const edit = await afterVote([2, 5]);
+    assert.match(edit.body.content, /^The poll has ended\. \*\*Book 2\*\* .* with 5 votes\./);
+    const rows = edit.body["components"] as {
+      components: { options: { label: string; value: string }[] }[];
+    }[];
+    const options = rows[0]?.components[0]?.options ?? [];
+    assert.deepEqual(
+      options.map((one) => one.label),
+      ["Book 2", "Book 1"],
+    );
+    const id = Number(options[0]?.value);
+    // A menu of one server names nothing in another.
+    const there = await choose("pick", [id], { ...MANAGER, guild: ELSEWHERE });
+    assert.equal(textOf(there), CLUB_TEXT.changed);
+    const picked = await choose("pick", [id]);
+    assert.equal(picked.type, 4);
+    assert.match(textOf(picked) ?? "", /^The next read is \*\*Book 2\*\* by Writer 2\./);
+    assert.equal(textOf(await choose("pick", [id])), CLUB_TEXT.changed);
+    assert.deepEqual(await clubs.round(ID.guild), { voting: false, nominations: [] });
+
+    const picks = textOf(await type("picks", {}, MEMBER)) ?? "";
+    assert.match(picks, /^This server's picks\n- \*\*Book 2\*\* by Writer 2, <t:[0-9]+:D>$/);
+    const again = await type("nominate", { book: "Book 2", author: "Writer 2" }, MEMBER);
+    assert.match(textOf(again) ?? "", /picked it before, <t:/);
+  });
+
+  it("says when books are level, when nobody voted and when the poll is open", async () => {
+    const level = (await afterVote([1, 1])).body.content;
+    assert.match(level, /2 books are level, with 1 vote each:\n- \*\*Book 1/);
+    await clubs.clear(ID.guild);
+    reply = () => Response.json({ id: POLL_MESSAGE, channel_id: ID.channel });
+    assert.match((await afterVote([], false)).body.content, /still open\. Nobody has voted/);
+  });
+
+  it("can do without a vote, but not without a book", async () => {
+    assert.equal(textOf(await type("pick", {}, MANAGER)), CLUB_TEXT.empty);
+    assert.equal(textOf(await type("picks", {}, MEMBER)), CLUB_TEXT.noPicks);
+    await fill(1);
+    const asks = await type("pick", {}, MANAGER);
+    assert.equal(asks.data?.components?.[0]?.components[0]?.options?.length, 1);
+  });
+
+  it("keeps a bounded number of picks", async () => {
+    for (let i = 0; i <= MAX_PICKS; i++) {
+      await clubs.nominate(ID.guild, ID.user, { title: `P${String(i)}`, authors: "" });
+      const [book] = (await clubs.round(ID.guild)).nominations;
+      assert.ok(book);
+      await clubs.pick(ID.guild, book.id);
+    }
+    const picks = await clubs.picks(ID.guild);
+    assert.equal(picks.length, MAX_PICKS);
+    assert.equal(picks[0]?.title, `P${String(MAX_PICKS)}`);
+    assert.match(textOf(await type("picks", {}, MEMBER)) ?? "", /latest picks/);
+  });
+});
+
+describe("what is kept", () => {
+  it("is deleted when a manager confirms", async () => {
+    await fill(2);
+    const asks = await type("clearclub", {}, MANAGER);
+    assert.equal(asks.data?.components?.[0]?.components[0]?.custom_id, "clearclub");
+    assert.equal((await titles()).length, 2);
+    const done = await interact(3, { custom_id: "clearclub" }, MANAGER);
+    assert.equal(textOf(done), CLUB_TEXT.cleared);
+    assert.deepEqual(await titles(), []);
+  });
+
+  it("goes with the bot, once Discord says it left", async () => {
+    await fill(1);
+    await fill(1, ELSEWHERE);
+    await bindings.ROUTING.prepare("UPDATE clubs SET checked_at = 0").run();
+    reply = () => new Response("", { status: 500 });
+    await purge(testEnv());
+    assert.equal((await clubs.unchecked(10)).length, 2);
+    // One answer is enough to see that Discord is unwell.
+    assert.equal(discord.length, 1);
+    reply = (line) =>
+      line.endsWith(ID.guild) ? Response.json({}) : Response.json({ code: 10004 }, { status: 404 });
+    await purge(testEnv());
+    assert.deepEqual(await titles(), ["Book 1"]);
+    assert.deepEqual((await clubs.round(ELSEWHERE)).nominations, []);
+    assert.deepEqual(await clubs.unchecked(10), []);
+  });
+
+  it("does not grow old on a list nobody finishes", async () => {
+    now -= STALE_MS + 1000;
+    await fill(2);
+    await clubs.countCall(1);
+    await type("vote", {}, MANAGER);
+    await purge(testEnv());
+    assert.deepEqual(await clubs.round(ID.guild), { voting: false, nominations: [] });
+    const days = await bindings.ROUTING.prepare("SELECT COUNT(*) AS n FROM catalog_calls").first(
+      "n",
+    );
+    assert.equal(days, 0);
+  });
+});
+
+describe("club messages", () => {
+  it("fit Discord's limits however long the words are", () => {
+    const long = (
+      id: number,
+    ): { id: number; title: string; authors: string; pickedAt: number } => ({
+      id,
+      title: "*".repeat(200),
+      authors: "📚".repeat(100),
+      pickedAt: 1e12,
+    });
+    const books = Array.from({ length: MAX_NOMINATIONS }, (_, i) => long(i + 1));
+    const ten = books.slice(0, MAX_POLL);
+    const tally = { final: true, votes: ten.map(() => 7) };
+    const poll = pollMessage(ten, 32);
+    for (const { content } of [
+      nominationsMessage({ voting: false, nominations: books }),
+      picksMessage(books),
+      pickMessage(ten, tally),
+      poll,
+    ]) {
+      assert.ok(content.length <= MAX_CONTENT, String(content.length));
+      assert.match(content, /\nand [0-9]+ more(\n|$)/);
+    }
+    for (const answer of poll.poll?.answers ?? []) {
+      assert.ok(answer.poll_media.text.length <= MAX_ANSWER);
+      assert.doesNotMatch(answer.poll_media.text, /\p{Cs}/u);
+    }
+  });
+
+  it("name the author only where there is room for it", () => {
+    const book = { title: "T".repeat(40), authors: "A Long Name Indeed" };
+    assert.equal(bookLabel(book, 100), `${book.title} by A Long Name Indeed`);
+    assert.equal(bookLabel(book, 50), book.title);
+    assert.equal(bookLabel(book, 57), `${book.title} by A Long Name…`);
+    assert.equal(bookLabel({ title: "T", authors: "" }, 100), "T");
+  });
+});

@@ -1,4 +1,5 @@
-// Parser for what Discord posts when someone uses a command or a button.
+// Parser for what Discord posts when someone uses or types a command, or uses
+// a button or a menu.
 // Sans-IO: the signed body in, a typed interaction out. Unknown fields are
 // ignored, because Discord adds them; every field that is used is checked.
 //
@@ -25,6 +26,18 @@ const ADMINISTRATOR = 0x8n;
 /** What the bot needs in a channel: View Channel, Send Messages, Embed Links. */
 export const POSTING = 0x400n | 0x800n | 0x4000n;
 
+/** Permission bit for posting a poll. */
+const POLLS = 1n << 49n;
+
+/** Most days Discord keeps a poll open. */
+export const MAX_POLL_DAYS = 32;
+
+/** How long a poll runs when nobody says. */
+export const DEFAULT_POLL_DAYS = 3;
+
+/** Most books one menu may choose. */
+const MAX_CHOSEN = 10;
+
 /** A Discord id: a 64-bit number as decimal text. */
 const SNOWFLAKE = /^[1-9][0-9]{14,19}$/;
 
@@ -49,7 +62,15 @@ export interface ServerChannel {
    * of a message without saying so when it may not.
    */
   readonly canPost: boolean;
+  /** Whether the bot may post a poll in the channel. */
+  readonly canPoll: boolean;
 }
+
+/** Commands without options. */
+const BARE = ["libraries", "recommend", "unpair", "forget", "help"] as const;
+
+/** Commands for a server's book club without options. */
+const BARE_CLUB = ["nominations", "picks", "pick", "clearclub"] as const;
 
 /** A command a person typed. */
 export type Command =
@@ -72,11 +93,43 @@ export type Command =
       readonly query: string;
     }
   | {
+      /** Put a book on the server's list. */
+      readonly name: "nominate";
+      /** A catalog id, an ISBN, an ASIN or a title. */
+      readonly book: string;
+      /** Who wrote it, for a book the catalog does not have. */
+      readonly author: string | undefined;
+    }
+  | {
+      /** Take a book off the server's list. */
+      readonly name: "withdraw";
+      /** A suggestion's value, or its title. */
+      readonly book: string;
+    }
+  | {
+      /** Close the list and post a poll. */
+      readonly name: "vote";
+      /** How long it runs, 1 to {@link MAX_POLL_DAYS}. */
+      readonly days: number;
+    }
+  | {
       /** Commands without options. */
-      readonly name: "libraries" | "recommend" | "unpair" | "forget" | "help";
+      readonly name: (typeof BARE)[number];
+    }
+  | {
+      /** Commands for a server's book club without options. */
+      readonly name: (typeof BARE_CLUB)[number];
     };
 
-/** A button a person pressed on one of the bot's own messages. */
+/** Text a person is typing into a command, before they send it. */
+export interface Suggest {
+  /** The command. */
+  readonly name: "nominate" | "withdraw";
+  /** Its book so far, perhaps empty. */
+  readonly text: string;
+}
+
+/** A button or a menu a person used on one of the bot's own messages. */
 export type Button =
   | {
       /** Confirm a link or a pairing. */
@@ -87,6 +140,24 @@ export type Button =
   | {
       /** Change nothing. */
       readonly name: "cancel";
+    }
+  | {
+      /** Delete everything kept for the server's club. */
+      readonly name: "clearclub";
+    }
+  | {
+      /** Post a poll with these books. */
+      readonly name: "vote";
+      /** How long it runs, 1 to {@link MAX_POLL_DAYS}. */
+      readonly days: number;
+      /** The nominations chosen, each once. */
+      readonly books: readonly number[];
+    }
+  | {
+      /** Pick a book. */
+      readonly name: "pick";
+      /** The nomination. */
+      readonly book: number;
     };
 
 /** What every command and button carries. */
@@ -122,6 +193,14 @@ export type Interaction =
       readonly origin: Origin;
       /** Which button. */
       readonly button: Button;
+    }
+  | {
+      /** Someone is typing. */
+      readonly kind: "suggest";
+      /** Who and where. */
+      readonly origin: Origin;
+      /** What they typed so far. */
+      readonly suggest: Suggest;
     };
 
 /**
@@ -196,9 +275,24 @@ function parseOrigin(json: Record<string, unknown>): Origin | undefined {
   const ours = parsePermissions(json["app_permissions"]);
   if (user === undefined || theirs === undefined) return undefined;
   const canManage = (theirs & MANAGE) !== 0n;
-  const canPost =
-    ours !== undefined && ((ours & ADMINISTRATOR) !== 0n || (ours & POSTING) === POSTING);
-  return { application, token, user, server: { guild, channel, canManage, canPost } };
+  const may = (bits: bigint): boolean =>
+    ours !== undefined && ((ours & ADMINISTRATOR) !== 0n || (ours & bits) === bits);
+  const canPost = may(POSTING);
+  const canPoll = may(POLLS);
+  return { application, token, user, server: { guild, channel, canManage, canPost, canPoll } };
+}
+
+/**
+ * One option of a command.
+ *
+ * @param data - The command's data.
+ * @param name - Option name.
+ * @returns The first option with that name, or undefined.
+ */
+function find(data: Record<string, unknown>, name: string): Record<string, unknown> | undefined {
+  const options: unknown = data["options"];
+  if (!Array.isArray(options)) return undefined;
+  return (options as unknown[]).filter(isObject).find((entry) => entry["name"] === name);
 }
 
 /**
@@ -209,14 +303,19 @@ function parseOrigin(json: Record<string, unknown>): Origin | undefined {
  * @returns Its trimmed text, or undefined when absent or empty.
  */
 function option(data: Record<string, unknown>, name: string): string | undefined {
-  const options: unknown = data["options"];
-  if (!Array.isArray(options)) return undefined;
-  for (const entry of options as unknown[]) {
-    if (!isObject(entry) || entry["name"] !== name) continue;
-    const text = typeof entry["value"] === "string" ? entry["value"].trim() : "";
-    return text === "" ? undefined : text;
-  }
-  return undefined;
+  const value = find(data, name)?.["value"];
+  const text = typeof value === "string" ? value.trim() : "";
+  return text === "" ? undefined : text;
+}
+
+/**
+ * Whether a value is a number of days a poll may run.
+ *
+ * @param value - Candidate.
+ * @returns True for a whole number from 1 to {@link MAX_POLL_DAYS}.
+ */
+function isDays(value: unknown): value is number {
+  return Number.isInteger(value) && Number(value) >= 1 && Number(value) <= MAX_POLL_DAYS;
 }
 
 /**
@@ -240,19 +339,61 @@ function parseCommand(data: Record<string, unknown>): Command | undefined {
       const query = option(data, "query");
       return query === undefined ? undefined : { name, query: query.slice(0, MAX_QUERY) };
     }
-    case "libraries":
-    case "recommend":
-    case "unpair":
-    case "forget":
-    case "help":
-      return { name };
-    default:
-      return undefined;
+    case "nominate":
+    case "withdraw": {
+      const book = option(data, "book")?.slice(0, MAX_QUERY);
+      if (book === undefined) return undefined;
+      if (name === "withdraw") return { name, book };
+      return { name, book, author: option(data, "author")?.slice(0, MAX_QUERY) };
+    }
+    case "vote": {
+      const days = find(data, "days")?.["value"] ?? DEFAULT_POLL_DAYS;
+      return isDays(days) ? { name, days } : undefined;
+    }
+    default: {
+      const bare = BARE.find((one) => one === name);
+      if (bare !== undefined) return { name: bare };
+      const club = BARE_CLUB.find((one) => one === name);
+      return club === undefined ? undefined : { name: club };
+    }
   }
 }
 
 /**
- * Reads a button.
+ * Reads the option a person is typing.
+ *
+ * @param data - The interaction's data.
+ * @returns The command and the text, or undefined when nothing is suggested
+ *   for it.
+ */
+function parseSuggest(data: Record<string, unknown>): Suggest | undefined {
+  const name = data["name"];
+  if (name !== "nominate" && name !== "withdraw") return undefined;
+  const typing = find(data, "book");
+  if (typing?.["focused"] !== true || typeof typing["value"] !== "string") return undefined;
+  return { name, text: typing["value"].trim().slice(0, MAX_QUERY) };
+}
+
+/**
+ * Reads which nominations were chosen in a menu.
+ *
+ * @param data - The interaction's data.
+ * @returns Their numbers, each once, or undefined when there are none, too
+ *   many, or something else among them.
+ */
+function parseChosen(data: Record<string, unknown>): number[] | undefined {
+  const values: unknown = data["values"];
+  if (!Array.isArray(values) || values.length === 0 || values.length > MAX_CHOSEN) return undefined;
+  const chosen: number[] = [];
+  for (const value of values as unknown[]) {
+    if (typeof value !== "string" || !/^[1-9][0-9]{0,14}$/.test(value)) return undefined;
+    chosen.push(Number(value));
+  }
+  return new Set(chosen).size === chosen.length ? chosen : undefined;
+}
+
+/**
+ * Reads a button or a menu.
  *
  * @param data - The interaction's data.
  * @returns The button, or undefined for one this Worker does not know.
@@ -260,11 +401,20 @@ function parseCommand(data: Record<string, unknown>): Command | undefined {
 function parseButton(data: Record<string, unknown>): Button | undefined {
   const id = data["custom_id"];
   if (typeof id !== "string") return undefined;
-  if (id === "cancel") return { name: "cancel" };
-  const [name, codeHash, rest] = id.split(":");
-  if ((name !== "link" && name !== "pair") || codeHash === undefined || rest !== undefined)
-    return undefined;
-  return isBase64Url(codeHash, 32) ? { name, codeHash } : undefined;
+  if (id === "cancel" || id === "clearclub") return { name: id };
+  if (id === "pick") {
+    const [book, more] = parseChosen(data) ?? [];
+    return book === undefined || more !== undefined ? undefined : { name: "pick", book };
+  }
+  const [name, rest, extra] = id.split(":");
+  if (rest === undefined || extra !== undefined) return undefined;
+  if (name === "vote") {
+    const days = /^[1-9][0-9]?$/.test(rest) ? Number(rest) : 0;
+    const books = parseChosen(data);
+    return isDays(days) && books !== undefined ? { name, days, books } : undefined;
+  }
+  if (name !== "link" && name !== "pair") return undefined;
+  return isBase64Url(rest, 32) ? { name, codeHash: rest } : undefined;
 }
 
 /**
@@ -292,6 +442,10 @@ export function parseInteraction(body: string): Interaction | undefined {
   if (json["type"] === 3) {
     const button = parseButton(data);
     return button === undefined ? undefined : { kind: "button", origin, button };
+  }
+  if (json["type"] === 4) {
+    const suggest = parseSuggest(data);
+    return suggest === undefined ? undefined : { kind: "suggest", origin, suggest };
   }
   return undefined;
 }

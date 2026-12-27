@@ -4173,6 +4173,16 @@ The tests and corpora live in `tools/discord/` (see the
   - Corpus: `corpus/interaction/`.
   - Oracle: an independent reading that says who did what and where, with
     the permission bits taken by division. The result matches it exactly.
+- **Poll votes** (`parseTally` in `discord.ts`). It reads the message of a
+  club's poll.
+  - Corpus: `corpus/tally/`.
+  - Oracle: an independent reading. Votes are counted only for a poll whose
+    answers are exactly the ones that were posted.
+- **Catalog books** (`readBooks` in `catalog.ts`). It reads what the global
+  catalog's Worker answers.
+  - Corpus: `corpus/catalog/`.
+  - Oracle: an independent choice of the entries with a work id and a title.
+    Every kept text is one line without control characters.
 - **Library message** (`parseFrame` in `frames.ts`). It reads what a
   library sends over its WebSocket.
   - Corpus: `corpus/frame/`.

@@ -2,6 +2,9 @@
 // through `plain`, so it can only ever show up as plain text: no links, no
 // mentions, no formatting, no second line.
 
+import { MAX_NOMINATIONS, MAX_PER_PERSON, MAX_POLL, MIN_POLL } from "./clubs.ts";
+import type { ClubBook, Nomination, PastPick, Round } from "./clubs.ts";
+import type { Tally } from "./discord.ts";
 import type { AnswerRefusal, Book, BookList, CodeKind } from "./frames.ts";
 
 /** Longest message Discord accepts, in characters. */
@@ -17,12 +20,50 @@ export const SUPPRESS_EMBEDS = 4;
 interface ButtonComponent {
   /** Component type: button. */
   readonly type: 2;
-  /** 1 primary, 2 secondary. */
-  readonly style: 1 | 2;
+  /** 1 primary, 2 secondary, 4 destructive. */
+  readonly style: 1 | 2 | 4;
   /** What it says. */
   readonly label: string;
   /** What Discord sends back when it is pressed. */
   readonly custom_id: string;
+}
+
+/** A menu under a message. */
+interface MenuComponent {
+  /** Component type: a menu with fixed entries. */
+  readonly type: 3;
+  /** What Discord sends back when something was chosen. */
+  readonly custom_id: string;
+  /** What it says before. */
+  readonly placeholder: string;
+  /** Fewest entries to choose. */
+  readonly min_values: number;
+  /** Most entries to choose. */
+  readonly max_values: number;
+  /** The entries, 1 to 25. */
+  readonly options: readonly {
+    /** What the entry says, at most 100 characters. */
+    readonly label: string;
+    /** What it stands for. */
+    readonly value: string;
+    /** A second line. */
+    readonly description?: string;
+  }[];
+}
+
+/** A poll, as it is created. */
+interface Poll {
+  /** What it asks. */
+  readonly question: { /** At most 300 characters. */ readonly text: string };
+  /** The answers, at most {@link MAX_POLL}. */
+  readonly answers: readonly {
+    /** What the answer shows. */
+    readonly poll_media: { /** At most {@link MAX_ANSWER} characters. */ readonly text: string };
+  }[];
+  /** How long it runs, in hours. */
+  readonly duration: number;
+  /** Whether a person may choose several. */
+  readonly allow_multiselect: boolean;
 }
 
 /** One book of a post, as a card beside the text. */
@@ -51,15 +92,35 @@ export interface Message {
   readonly components: readonly {
     /** Component type: a row. */
     readonly type: 1;
-    /** The row's buttons. */
-    readonly components: readonly ButtonComponent[];
+    /** The row's buttons, or its one menu. */
+    readonly components: readonly (ButtonComponent | MenuComponent)[];
   }[];
+  /** A poll under the text. Only a new message can have one. */
+  readonly poll?: Poll;
 }
 
 /** A library as the person sees it in a list. */
 export interface ListedLibrary {
   /** Its name. */
   readonly name: string;
+}
+
+/**
+ * Outside text in one line, for a place where Discord reads no formatting.
+ *
+ * @param text - Untrusted text.
+ * @param max - Longest result, in UTF-16 code units.
+ * @returns The text without control characters, cut between characters.
+ */
+export function oneLine(text: string, max: number): string {
+  const line = text.replaceAll(/[\p{Cc}\p{Cf}\p{Cs}\p{Z}]+/gu, " ").trim();
+  if (line.length <= max) return line;
+  let cut = "";
+  for (const char of line) {
+    if (cut.length + char.length > max - 1) break;
+    cut += char;
+  }
+  return `${cut.trimEnd()}…`;
 }
 
 /**
@@ -319,6 +380,8 @@ export const TEXT = {
     "`/libraries` and `/default` list your libraries and choose one",
     "`/unlink` ends a link, `/forget` deletes everything the bot keeps about you",
     "`/pair` and `/unpair` choose where a server's new books are posted",
+    "`/nominate`, `/nominations` and `/withdraw` fill a server's list for its next read",
+    "`/vote` and `/pick` settle it, `/picks` shows earlier ones",
   ].join("\n"),
 } as const;
 
@@ -340,3 +403,291 @@ export function refusedMessage(reason: AnswerRefusal): Message {
       return message("Something went wrong in that library. Try again later.");
   }
 }
+
+/** Longest answer in a poll. */
+export const MAX_ANSWER = 55;
+
+/** Longest entry of a menu, and longest second line of one. */
+const MAX_LABEL = 100;
+
+/** Most books `/picks` lists, so that their lines always fit in a message. */
+const PICKS_SHOWN = 15;
+
+/**
+ * A book in one line, for a place where Discord reads no formatting.
+ *
+ * @param book - The book.
+ * @param max - Longest result.
+ * @returns Its title, and its authors when they fit after it.
+ */
+export function bookLabel(book: Pick<ClubBook, "title" | "authors">, max: number): string {
+  const title = oneLine(book.title, max);
+  const room = max - title.length - " by ".length;
+  // A name cut to a few letters says nothing.
+  return book.authors === "" || room < Math.min(12, book.authors.length)
+    ? title
+    : `${title} by ${oneLine(book.authors, room)}`;
+}
+
+/**
+ * A book as an answer of a poll.
+ *
+ * @param book - The book.
+ * @returns At most {@link MAX_ANSWER} characters.
+ */
+export function pollAnswer(book: Nomination): string {
+  return bookLabel(book, MAX_ANSWER);
+}
+
+/**
+ * A book in the text of a message.
+ *
+ * @param book - The book.
+ * @returns Safe text.
+ */
+function named(book: Pick<ClubBook, "title" | "authors">): string {
+  const by = book.authors === "" ? "" : ` by ${plain(book.authors, 60)}`;
+  return `**${plain(book.title, 100)}**${by}`;
+}
+
+/**
+ * A menu of books.
+ *
+ * @param id - What it sends back.
+ * @param placeholder - What it says before.
+ * @param books - The books, 1 to 25.
+ * @param choose - Fewest and most to choose.
+ * @returns The rows of the message.
+ */
+function menu(
+  id: string,
+  placeholder: string,
+  books: readonly Nomination[],
+  choose: readonly [number, number],
+): Message["components"] {
+  const options = books.map((book) => {
+    const authors = oneLine(book.authors, MAX_LABEL);
+    return {
+      label: oneLine(book.title, MAX_LABEL),
+      value: String(book.id),
+      ...(authors === "" ? {} : { description: authors }),
+    };
+  });
+  const [min_values, max_values] = choose;
+  const component = {
+    type: 3,
+    custom_id: id,
+    placeholder,
+    min_values,
+    max_values,
+    options,
+  } as const;
+  return [{ type: 1, components: [component] }];
+}
+
+/**
+ * Says that a book was nominated, for everyone.
+ *
+ * @param book - The book.
+ * @param count - How many are on the list now.
+ * @param pickedAt - When the server picked it before, Unix milliseconds.
+ * @returns The message.
+ */
+export function nominatedMessage(book: ClubBook, count: number, pickedAt?: number): Message {
+  const list =
+    count === 1 ? "It is the first on the list." : `${String(count)} books are on the list.`;
+  const before = pickedAt === undefined ? "" : ` This server picked it before, ${date(pickedAt)}.`;
+  return message(`Nominated ${named(book)}. ${list}${before}`);
+}
+
+/**
+ * A day, which Discord shows in each reader's own language.
+ *
+ * @param time - Unix milliseconds.
+ * @returns Discord's Markdown for it.
+ */
+function date(time: number): string {
+  return `<t:${String(Math.floor(time / 1000))}:D>`;
+}
+
+/**
+ * Lines of text, cut to what one message holds.
+ *
+ * @param heading - Safe text.
+ * @param lines - Safe lines.
+ * @param max - Most characters.
+ * @returns The text, at most `max` characters.
+ */
+function listText(heading: string, lines: readonly string[], max = MAX_CONTENT): string {
+  let text = heading;
+  for (const [at, line] of lines.entries()) {
+    // Leaves room for the closing line.
+    if (text.length + line.length + 1 > max - 40)
+      return `${text}\nand ${String(lines.length - at)} more`;
+    text += `\n${line}`;
+  }
+  return text;
+}
+
+/**
+ * The books on a server's list.
+ *
+ * @param round - Where the round stands.
+ * @returns The message, for the person who asked.
+ */
+export function nominationsMessage(round: Round): Message {
+  if (round.nominations.length === 0) return message(CLUB_TEXT.empty, EPHEMERAL);
+  const heading = round.voting
+    ? "The vote is on, between these books:"
+    : `Nominated so far (${String(round.nominations.length)} of at most ${String(MAX_NOMINATIONS)}):`;
+  const lines = round.nominations.map((book) => `- ${named(book)}`);
+  return message(listText(heading, lines), EPHEMERAL);
+}
+
+/**
+ * What a server picked before.
+ *
+ * @param picks - The picks, newest first.
+ * @returns The message, for the person who asked.
+ */
+export function picksMessage(picks: readonly PastPick[]): Message {
+  if (picks.length === 0) return message(CLUB_TEXT.noPicks, EPHEMERAL);
+  const heading = picks.length > PICKS_SHOWN ? "This server's latest picks" : "This server's picks";
+  const lines = picks
+    .slice(0, PICKS_SHOWN)
+    .map((book) => `- ${named(book)}, ${date(book.pickedAt)}`);
+  return message(listText(heading, lines), EPHEMERAL);
+}
+
+/**
+ * Asks which books go in the poll.
+ *
+ * @param books - The list, more than {@link MAX_POLL}.
+ * @param days - How long the poll will run.
+ * @returns The message, for the manager who asked.
+ */
+export function voteMessage(books: readonly Nomination[], days: number): Message {
+  const content = `A poll holds at most ${String(MAX_POLL)} of the ${String(books.length)} books. Choose which. The others leave the list.`;
+  return {
+    ...message(content, EPHEMERAL),
+    components: menu(`vote:${String(days)}`, "Choose the books", books, [MIN_POLL, MAX_POLL]),
+  };
+}
+
+/**
+ * The shortlist with its poll, for everyone.
+ *
+ * @param books - The poll's books, {@link MIN_POLL} to {@link MAX_POLL}.
+ * @param days - How long it runs.
+ * @returns The message.
+ */
+export function pollMessage(books: readonly Nomination[], days: number): Message {
+  const lines = books.map((book) => `- ${named(book)}`);
+  return {
+    ...message(listText("Nominations are closed. The shortlist:", lines)),
+    poll: {
+      question: { text: "What should we read next?" },
+      answers: books.map((book) => ({ poll_media: { text: pollAnswer(book) } })),
+      duration: days * 24,
+      allow_multiselect: false,
+    },
+  };
+}
+
+/**
+ * How a vote stands, in a sentence.
+ *
+ * @param books - The poll's books.
+ * @param tally - Their votes.
+ * @returns Safe text.
+ */
+function standing(books: readonly Nomination[], tally: Tally): string {
+  const most = Math.max(...tally.votes);
+  const state = tally.final ? "The poll has ended." : "The poll is still open.";
+  if (most <= 0) return `${state} Nobody has voted.`;
+  const first = books.filter((_, at) => tally.votes[at] === most);
+  const votes = most === 1 ? "1 vote" : `${String(most)} votes`;
+  const [leader, second] = first;
+  if (leader !== undefined && second === undefined)
+    return `${state} ${named(leader)} has the most, with ${votes}.`;
+  return listText(
+    `${state} ${String(first.length)} books are level, with ${votes} each:`,
+    first.map((book) => `- ${named(book)}`),
+    MAX_CONTENT - 100,
+  );
+}
+
+/**
+ * Lets a manager settle the round.
+ *
+ * @param books - The list.
+ * @param tally - Its votes, in the same order; undefined when there is no
+ *   poll or it could not be read.
+ * @returns The message, for the manager who asked.
+ */
+export function pickMessage(books: readonly Nomination[], tally?: Tally): Message {
+  const state = tally === undefined ? CLUB_TEXT.noTally : standing(books, tally);
+  // The book with the most votes comes first in the menu.
+  const order = books
+    .map((book, at) => ({ book, votes: tally?.votes[at] ?? 0 }))
+    .toSorted((a, b) => b.votes - a.votes)
+    .map((entry) => entry.book);
+  return {
+    ...message(`${state}\nYour choice is announced here and ends the round.`, EPHEMERAL),
+    components: menu("pick", "Choose the next read", order, [1, 1]),
+  };
+}
+
+/**
+ * Announces a server's next read, for everyone.
+ *
+ * @param book - The book.
+ * @returns The message.
+ */
+export function pickedMessage(book: PastPick): Message {
+  return message(`The next read is ${named(book)}. Nominations are open again.`);
+}
+
+/**
+ * Asks whether to delete everything kept for a server's club.
+ *
+ * @returns The message, with buttons.
+ */
+export function clearMessage(): Message {
+  return {
+    ...message(CLUB_TEXT.clear, EPHEMERAL),
+    components: [
+      {
+        type: 1,
+        components: [
+          { type: 2, style: 4, label: "Delete", custom_id: "clearclub" },
+          { type: 2, style: 2, label: "Cancel", custom_id: "cancel" },
+        ],
+      },
+    ],
+  };
+}
+
+/** The fixed sentences of the club commands. */
+export const CLUB_TEXT = {
+  serverOnly: "Use this in a server.",
+  needsAuthor:
+    "I don't know that book. Choose one of the suggestions while you type, or give its title and its author.",
+  unknownBook: "The catalog no longer has that book. Give its title and its author instead.",
+  catalogAway:
+    "The catalog can't be reached right now. Try again later, or give the book's title and its author.",
+  voting: "The vote is on. Nominations open again once the next read is picked.",
+  full: `The list is full, with ${String(MAX_NOMINATIONS)} books. Someone has to withdraw one first.`,
+  limit: `You have ${String(MAX_PER_PERSON)} books on the list, which is the most for one person. \`/withdraw\` one first.`,
+  again: "That book is already on the list.",
+  empty: "Nothing is nominated yet. `/nominate` adds a book.",
+  withdrawn: "The book is off the list.",
+  notYours: "No book you can take off the list matches. During a vote, none can be.",
+  tooFew: `A vote needs at least ${String(MIN_POLL)} books. \`/nominate\` adds one.`,
+  cannotPoll: "I can't post a poll in this channel. Give me Create Polls here, then try again.",
+  changed: "The list has changed since. Use the command again.",
+  noTally: "I have no votes to count, so the choice is yours.",
+  noPicks: "This server has picked nothing yet.",
+  clear: "Delete this server's nominations, its running vote and its past picks?",
+  cleared: "Done. Everything the bot kept for this server's club is deleted.",
+} as const;
