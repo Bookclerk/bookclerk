@@ -17,7 +17,9 @@ const NAME_SUFFIXES: &[&str] = &[
 /// Splits a display string of contributor names into one name per entry.
 ///
 /// Splits on `,`, `;`, `&` and the word `and`, and keeps a name suffix such
-/// as `Jr.` with the name before it. The caller decodes HTML entities first.
+/// as `Jr.` with the name before it. A role note that joins several (`Jane
+/// Doe - editor and foreword`) stays with its name too. The caller decodes
+/// HTML entities first.
 ///
 /// # Arguments
 ///
@@ -40,7 +42,7 @@ pub fn split_display_names(display: &str) -> Vec<String> {
             }
             let is_suffix = NAME_SUFFIXES.contains(&piece.to_ascii_lowercase().as_str());
             match names.last_mut() {
-                Some(previous) if is_suffix => {
+                Some(previous) if is_suffix || continues_note(previous, piece) => {
                     previous.push_str(NAME_SEPARATOR);
                     previous.push_str(piece);
                 }
@@ -49,6 +51,26 @@ pub fn split_display_names(display: &str) -> Vec<String> {
         }
     }
     names
+}
+
+/// Whether `piece` goes on with the role note that ends `previous`, as
+/// `foreword` does after `Jane Doe - editor` and `foreword)` after `Jane Doe
+/// (editor`.
+fn continues_note(previous: &str, piece: &str) -> bool {
+    NOTE_MARKS.iter().any(|mark| {
+        let Some((person, note)) = previous.split_once(mark) else {
+            return false;
+        };
+        let close = match *mark {
+            " (" => Some(')'),
+            " [" => Some(']'),
+            _ => None,
+        };
+        // A bracket that is closed has said all.
+        let open = close.is_none_or(|close| !note.contains(close));
+        let piece = close.map_or(piece, |close| piece.strip_suffix(close).unwrap_or(piece));
+        open && !person.trim().is_empty() && read_note(note).is_some() && read_note(piece).is_some()
+    })
 }
 
 /// Splits on the standalone word `and`, matched without regard to case.
@@ -87,7 +109,9 @@ const ROLE_NOTES: &[(&str, RoleNote)] = &[
     ("reader", RoleNote::Role(CreditRole::Narrator)),
     ("translator", RoleNote::Role(CreditRole::Translator)),
     ("translation", RoleNote::Role(CreditRole::Translator)),
+    ("translated by", RoleNote::Role(CreditRole::Translator)),
     ("editor", RoleNote::Role(CreditRole::Editor)),
+    ("edited by", RoleNote::Role(CreditRole::Editor)),
     ("illustrator", RoleNote::Role(CreditRole::Illustrator)),
     ("adaptor", RoleNote::Role(CreditRole::Adaptor)),
     ("adapter", RoleNote::Role(CreditRole::Adaptor)),
@@ -95,10 +119,13 @@ const ROLE_NOTES: &[(&str, RoleNote)] = &[
     ("foreword", RoleNote::Beside),
     ("foreword by", RoleNote::Beside),
     ("introduction", RoleNote::Beside),
+    ("introductions", RoleNote::Beside),
+    ("introduction by", RoleNote::Beside),
     ("preface", RoleNote::Beside),
     ("prologue", RoleNote::Beside),
     ("epilogue", RoleNote::Beside),
     ("afterword", RoleNote::Beside),
+    ("afterword by", RoleNote::Beside),
     ("übersetzer", RoleNote::Role(CreditRole::Translator)),
     ("übersetzerin", RoleNote::Role(CreditRole::Translator)),
     ("traducteur", RoleNote::Role(CreditRole::Translator)),
@@ -241,6 +268,8 @@ mod tests {
                 ("Aylmer Maude \u{2013} Translator", Author),
                 ("Jane Doe (editor and foreword)", Author),
                 ("Ann Poe - introduction", Author),
+                ("Stephen Fry - introductions", Author),
+                ("Cy Dee (translated by)", Author),
                 ("Bo Li [Übersetzer]", Author),
                 ("Ty Cee - narrator", Narrator),
                 ("Penguin - editor", Publisher),
@@ -251,6 +280,8 @@ mod tests {
                 Some(("Aylmer Maude", Translator)),
                 Some(("Jane Doe", Editor)),
                 None,
+                None,
+                Some(("Cy Dee", Translator)),
                 Some(("Bo Li", Translator)),
                 Some(("Ty Cee", Narrator)),
                 Some(("Penguin - editor", Publisher)),
@@ -289,6 +320,44 @@ mod tests {
                 Some(("Kyle Maddock", CreditRole::Author)),
                 Some(("Ray Porter", CreditRole::Narrator)),
             ]
+        );
+    }
+
+    #[test]
+    fn a_note_that_joins_several_stays_with_its_name() {
+        for (display, first) in [
+            (
+                "Jane Doe - editor and foreword, John Roe",
+                "Jane Doe - editor, foreword",
+            ),
+            (
+                "Jane Doe (editor and foreword) & John Roe",
+                "Jane Doe (editor, foreword)",
+            ),
+            (
+                "Jane Doe [editor, translator and foreword]; John Roe",
+                "Jane Doe [editor, translator, foreword]",
+            ),
+        ] {
+            let names = split_display_names(display);
+            assert_eq!(names, [first, "John Roe"], "{display}");
+            let given: Vec<_> = names
+                .iter()
+                .map(|name| (name.as_str(), CreditRole::Author))
+                .collect();
+            assert_eq!(
+                read_role_notes(&given),
+                [
+                    Some(("Jane Doe", CreditRole::Editor)),
+                    Some(("John Roe", CreditRole::Author)),
+                ],
+                "{display}"
+            );
+        }
+        // A person is no note, nor is a note after a bracket that closed.
+        assert_eq!(
+            split_display_names("Jane Doe (editor) and Ann Poe - foreword"),
+            ["Jane Doe (editor)", "Ann Poe - foreword"]
         );
     }
 

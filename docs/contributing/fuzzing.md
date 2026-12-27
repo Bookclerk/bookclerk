@@ -1430,8 +1430,9 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   name one book does not depend on their order; a box set (its phrases are
   restated in the oracle) is never one book with anything; a title is never
   one book with itself marked as a part (with a Roman number or none that
-  can be read as well), another part, a box set or a dramatisation; two
-  different notes in parentheses make two books; two ASCII titles that are
+  can be read as well), another part, a box set or a dramatisation; two parts
+  of it, or two volumes of a dramatisation, are two books whatever else the
+  title says; two different notes in parentheses make two books; two ASCII titles that are
   one book share a word; and a position is a number the label spells, or
   several, with a range only where the label has a mark or word for one. The shared oracle is `fuzz/oracles/book_title.rs`, replayed
   from `bookclerk-resolve`.

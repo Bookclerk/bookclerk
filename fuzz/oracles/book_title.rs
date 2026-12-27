@@ -14,15 +14,17 @@
 //! - a dramatisation and a title that says nothing of one are two books;
 //! - two titles of plain ASCII that are one book share a word;
 //! - a title and the same title marked as a part, another part, a box set
-//!   (by a phrase or by the numbers of its books) or a dramatisation are two books, also when the part has a Roman
-//!   number or none that can be read;
+//!   (by a phrase or by the numbers of its books) or a dramatisation are two
+//!   books, also when the part has a Roman number or none that can be read;
+//! - two parts of a title are two books whatever parts the title names
+//!   itself, and so are two volumes of a dramatisation;
 //! - a title with one note in parentheses and with another are two books;
 //! - a plain title with one more subtitle and with another are two books;
 //! - a position is a finite number of at least zero that the label spells,
 //!   or several of those, which are a run only when the label has a mark or
 //!   word for one.
 
-use bookclerk_resolve::labels::names_dramatisation;
+use bookclerk_resolve::labels::{names_dramatisation, series_key};
 use bookclerk_resolve::{BookTitle, Place};
 
 /// Largest input worth decoding: titles are bounded far below it.
@@ -42,18 +44,25 @@ const BOX_SETS: [&str; 10] = [
     " trilogy collection ",
 ];
 
-/// The lower-cased words of a title with one space around each.
+/// The lower-cased words of a title with one space around each. A point is
+/// part of one only between two digits.
 fn spaced(title: &str) -> String {
+    let lower: Vec<char> = title.to_lowercase().chars().collect();
+    let digit = |at: Option<usize>| {
+        at.and_then(|at| lower.get(at))
+            .is_some_and(|c| c.is_ascii_digit())
+    };
     let mut out = String::from(" ");
-    for word in title
-        .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric() && c != '.')
-    {
-        let word = word.trim_matches('.');
-        if !word.is_empty() {
-            out.push_str(word);
+    for (at, c) in lower.iter().enumerate() {
+        if c.is_alphanumeric() || *c == '.' && digit(at.checked_sub(1)) && digit(at.checked_add(1))
+        {
+            out.push(*c);
+        } else if !out.ends_with(' ') {
             out.push(' ');
         }
+    }
+    if !out.ends_with(' ') {
+        out.push(' ');
     }
     out
 }
@@ -113,12 +122,20 @@ fn check_variants(title: &str, series: &str) {
     };
     differs(format!("{title} Box Set"));
     differs(format!("{title} Omnibus"));
-    for books in ["Books 1-3", "Books I\u{2013}III", "Volumes I & II"] {
+    for books in [
+        "Books 1-3",
+        "Books I\u{2013}III",
+        "Volumes I & II",
+        "Book 1-3",
+        "Vol. 1 & 2",
+    ] {
         differs(format!("{title}: {books}"));
     }
     if !names_dramatisation(title) {
         differs(format!("{title} [Dramatized Adaptation]"));
     }
+    // A piece that is the series' name is a label, however it is accented.
+    let label = series_key(series);
     // Marks other than a colon can end the title before the subtitle.
     let plain_text = |text: &str| {
         text.chars()
@@ -126,7 +143,7 @@ fn check_variants(title: &str, series: &str) {
     };
     if plain_text(title)
         && title.contains(|c: char| c.is_ascii_alphanumeric())
-        && !series.to_lowercase().contains("ending")
+        && !label.contains("ending")
     {
         let ends = |end: &str| BookTitle::read(&format!("{title}: {end} Ending"), series);
         assert!(
@@ -135,18 +152,38 @@ fn check_variants(title: &str, series: &str) {
         );
     }
     let noted = |note: &str| BookTitle::read(&format!("{title} ({note})"), series);
-    if !title.contains('(') && !series.to_lowercase().contains("disc") {
+    if !title.contains('(') && !label.contains("disc") {
         assert!(
             !noted("Disc A").same_book(&noted("Disc B")),
             "two discs of {title:?} are one book"
         );
     }
-    // A title that names a part already is told by that one.
+    // Numbers the title does not say itself tell two parts or volumes apart,
+    // whatever else it says.
+    if !["71", "72"].iter().any(|n| title.contains(n)) {
+        assert!(
+            !noted("Part 71").same_book(&noted("Part 72")),
+            "two parts of {title:?} are one book"
+        );
+        if !title.contains(['(', '[']) {
+            assert!(
+                !noted("Full Cast, Volume 71").same_book(&noted("Full Cast, Volume 72")),
+                "two dramatised volumes of {title:?} are one book"
+            );
+        }
+    }
+    // A title that names a part already may name the same one.
     let words = spaced(title);
-    if words.contains(" of ") || words.contains(" part ") || words.contains(" pt ") {
+    if title.contains('/')
+        || [" of ", " part ", " pt "]
+            .iter()
+            .any(|word| words.contains(word))
+    {
         return;
     }
     differs(format!("{title} (1 of 2)"));
+    differs(format!("{title} (1/2)"));
+    differs(format!("{title} (Pt.1)"));
     differs(format!("{title}, Part 1"));
     let part = |n: u8| BookTitle::read(&format!("{title} ({n} of 3)"), series);
     assert!(

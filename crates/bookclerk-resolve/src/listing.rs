@@ -447,7 +447,10 @@ impl Listing {
             if credit.name_key().is_empty() {
                 continue;
             }
-            credit.store_id = store_id(StoreEntityKind::Contributor, &credit.name_key());
+            // The ids' names are read without their role notes; a name given
+            // with another role than author keeps its own.
+            let id_key = clean_author(crate::names::without_role_note(&credit.name));
+            credit.store_id = store_id(StoreEntityKind::Contributor, &id_key);
             if seen_credits.insert((credit.name_key(), credit.role, credit.level)) {
                 credits.push(credit);
             }
