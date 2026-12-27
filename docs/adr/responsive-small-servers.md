@@ -41,6 +41,14 @@ make pages faster. More CPU did.
    often than a multiple of how long that took last time. A fast host notices
    nothing; a slow one is not asked faster than it can answer.
 5. **Every plugin process carries one copy of the SDK, minified.**
+6. **A plugin the host already knows is not started at launch.** What a
+   plugin answered to `describe` is kept on disk. While its files, the host
+   build, its configuration and its grant are unchanged, a later launch
+   registers it asleep, and its first call starts it (see
+   [decision 14](event-delivery-model.md#decision)).
+7. **Events are handled in batches.** The host's own event consumers read,
+   lease and acknowledge up to 64 events with a fixed number of statements,
+   so a large scan does not keep the database busy for minutes.
 
 These apply to every install. None is specific to the hosted demo.
 
@@ -61,6 +69,9 @@ These apply to every install. None is specific to the hosted demo.
   finish. Scans and downloads do not wait.
 - A request that itself waits for a slow store counts as being answered, so
   background jobs run at half speed meanwhile although the core is idle.
+- A plugin that broke while the host was stopped, with nothing about it
+  changed, is reported healthy until something calls it. The failed start
+  then drops what was kept, and the next launch starts it and reports why.
 - New background job kinds must say whether they give way
   (`JobKind::is_background()`), and work a job shares with requests must be
   marked, or a request could wait for a job that waits for it.

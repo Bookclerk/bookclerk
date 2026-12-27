@@ -1,9 +1,10 @@
 # ADR: Event delivery follows the Workers model
 
-- **Status:** Accepted (decisions 1 to 13); later phases proposed.
+- **Status:** Accepted (decisions 1 to 14); later phases proposed.
   Amended 2026-11-18: decision 7 covers every storage-only plugin, not
   only `local` and `s3`. Amended 2026-12-22: decision 8 adds heartbeats
-  the host sends on a timer
+  the host sends on a timer. Amended 2026-12-27: decision 14 leaves
+  known plugins asleep at launch
 - **Date:** 2026-11-11
 
 ## Context
@@ -208,6 +209,24 @@ callers await a promise, and long work is a durable job.
     10,000 books (12,001 folders) about 3 MiB, and a full journal (16,384
     unread changes) about 3 MiB more. The kernel also keeps roughly 1 KiB
     per watched folder for inotify, outside the guest.
+14. **A launch leaves known plugins asleep.** The proxies of decisions 5, 6
+    and 9 took their sleep-time answers from a guest the deployment had
+    just started, so every launch started every plugin once, one after
+    another, before the server listened. The host now keeps the guest's
+    `describe` answer under `cache/plugin-describe/`, stamped with a digest
+    of the installed files' names, sizes and times, the manifest's text,
+    the host build, the configuration revision and the approved grant. A
+    launch that finds a record with the current stamp registers the
+    integration or storefront asleep, with the answers a running guest
+    would give, and its first call or trigger starts it. Without one, or
+    when anything in the stamp changed, the plugin is started and
+    health-checked first, as before. A start that fails drops the record.
+    Every check that guards running a guest is made at each start, so the
+    record only decides what a sleeping plugin says about itself. Guests
+    that must run to do their work are still started at launch: storage
+    destinations, plugins with `[sockets]` (they open their sockets when
+    they start), plugins in several families and those that keep state in
+    their process.
 
 The following phases are proposed and get their own pull requests and
 updates to this record:

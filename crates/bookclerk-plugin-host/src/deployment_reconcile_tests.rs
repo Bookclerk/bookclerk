@@ -1711,6 +1711,12 @@ async fn a_killed_storefront_guest_is_replaced_on_its_next_call() {
         .unwrap()
         .unwrap();
     assert_eq!(obs.status, DeploymentStatus::Healthy, "{}", obs.detail);
+    a_relaunched_host_leaves_the_storefront_asleep(
+        (&store, &config, &session.node.node_id),
+        instance.id.as_str(),
+        source.as_ref(),
+    )
+    .await;
     // Removing the deployment retires the proxy, so a job still holding it
     // in a registry snapshot cannot start the removed guest again.
     runtime.retire_plugin_instance(instance.id.as_str()).await;
@@ -1738,6 +1744,62 @@ async fn a_killed_storefront_guest_is_replaced_on_its_next_call() {
         None
     );
     assert_eq!(proxy.wakes(), 1);
+}
+
+/// Launches the host again twice over the same library: once with nothing
+/// changed, where the storefront registers asleep with the answers `running`
+/// gave, and once with a changed install, where it is started and checked.
+async fn a_relaunched_host_leaves_the_storefront_asleep(
+    (store, config, node_id): (&LibraryStore, &Config, &str),
+    instance_id: &str,
+    running: &dyn bookclerk_source::ContentSource,
+) {
+    let relaunched = live_runtime(store, config);
+    reconcile_live(store, config, node_id, &relaunched).await;
+    let proxy = relaunched.on_demand(instance_id).expect("registered");
+    assert!(!proxy.is_awake(), "the launch started no guest");
+    assert_eq!(relaunched.tracked_guest_pid(instance_id), None);
+    let asleep = relaunched
+        .sources
+        .read()
+        .await
+        .get(instance_id)
+        .expect("registered asleep");
+    assert_eq!(asleep.id(), running.id());
+    assert_eq!(asleep.plugin_key(), running.plugin_key());
+    assert_eq!(asleep.display_name(), running.display_name());
+    assert_eq!(asleep.aliases(), running.aliases());
+    assert_eq!(asleep.sort_key(), running.sort_key());
+    assert_eq!(asleep.portal_auth_mode(), running.portal_auth_mode());
+    assert_eq!(asleep.portal_brand().bg, running.portal_brand().bg);
+    assert_eq!(asleep.answers_feeds(), running.answers_feeds());
+    assert_eq!(
+        asleep.answers_related_listing(),
+        running.answers_related_listing()
+    );
+    assert_eq!(
+        asleep.answers_price_by_asin(),
+        running.answers_price_by_asin()
+    );
+    assert_eq!(
+        format!("{:?}", asleep.personal_state_support()),
+        format!("{:?}", running.personal_state_support())
+    );
+    let scope = store.scope(asleep.plugin_key(), asleep.id());
+    let _ = asleep.revoke_credentials(&scope, "no-such-account").await;
+    assert_eq!(proxy.wakes(), 1, "the first call starts the guest");
+    assert!(proxy.is_awake());
+    relaunched.retire_plugin_instance(instance_id).await;
+
+    let manifest = config.paths().files_dir.join("plugins/audible/plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, format!("{text}\n# rebuilt\n")).unwrap();
+    let upgraded = live_runtime(store, config);
+    reconcile_live(store, config, node_id, &upgraded).await;
+    let proxy = upgraded.on_demand(instance_id).expect("registered");
+    assert!(proxy.is_awake(), "a changed install is started and checked");
+    assert_eq!(proxy.wakes(), 0);
+    upgraded.retire_plugin_instance(instance_id).await;
 }
 
 #[tokio::test]
@@ -2306,6 +2368,62 @@ async fn live_event_only_integration_sleeps_when_idle_and_wakes_on_delivery() {
     assert!(registered.health().await.expect("awake health").ok);
     DeploymentRuntime::retire_instance(&runtime, instance_id).await;
     assert!(proxy.is_retired());
+
+    // The host launches again: the plugin is known, so it is registered with
+    // its subscriptions but not started until something is delivered.
+    let relaunched = live_runtime(&store, &config);
+    reconcile_live(&store, &config, &session.node.node_id, &relaunched).await;
+    let proxy = relaunched.on_demand(instance_id).expect("registered");
+    assert!(!proxy.is_awake(), "the launch started no guest");
+    let asleep = relaunched
+        .integrations
+        .read()
+        .await
+        .all()
+        .iter()
+        .find(|integration| integration.plugin_instance_id() == Some(instance_id))
+        .cloned()
+        .expect("registered asleep");
+    assert_eq!(asleep.id(), registered.id());
+    assert_eq!(asleep.display_name(), registered.display_name());
+    assert_eq!(
+        format!("{:?}", asleep.event_subscriptions()),
+        format!("{:?}", registered.event_subscriptions())
+    );
+    let result = asleep
+        .deliver_domain_event(bookclerk_plugin_abi::DomainEvent {
+            event_id: "evt-2".into(),
+            event_type: "book_acquired".into(),
+            schema_version: 1,
+            delivery_attempt: 1,
+            ..bookclerk_plugin_abi::DomainEvent::default()
+        })
+        .await
+        .expect("delivery starts the guest");
+    assert_eq!(result, bookclerk_plugin_abi::EventResult::Ack);
+    assert_eq!(proxy.wakes(), 1);
+    DeploymentRuntime::retire_instance(&relaunched, instance_id).await;
+
+    // A guest that cannot start drops its record, so the next launch starts
+    // it and reports what is wrong instead of calling it healthy.
+    let relaunched = live_runtime(&store, &config);
+    reconcile_live(&store, &config, &session.node.node_id, &relaunched).await;
+    let binary = files.join("plugins/echo_native_rust").join(format!(
+        "bookclerk-plugin-echo-native-rust{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    let asleep = relaunched.integrations.read().await.all()[0].clone();
+    std::fs::remove_file(&binary).unwrap();
+    asleep
+        .deliver_domain_event(bookclerk_plugin_abi::DomainEvent {
+            event_type: "book_acquired".into(),
+            schema_version: 1,
+            ..bookclerk_plugin_abi::DomainEvent::default()
+        })
+        .await
+        .expect_err("the guest is gone");
+    let records = files.join("cache/plugin-describe");
+    assert_eq!(std::fs::read_dir(records).unwrap().count(), 0);
 }
 
 /// Stages the real first-party `local` destination guest as a host-stamped

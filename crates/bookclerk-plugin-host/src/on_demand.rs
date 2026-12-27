@@ -270,6 +270,40 @@ impl Identity {
             portal_brand: guest.portal_brand(),
         }
     }
+
+    /// Works out every sleep-time answer without a guest, from what the
+    /// guest described the last time it ran; the same values
+    /// [`crate::ExternalIntegration`] gives while it runs.
+    fn described(
+        plugin: &crate::DiscoveredPlugin,
+        describe: &bookclerk_plugin_abi::PluginDescribe,
+        grant: &crate::PluginGrant,
+        allow_credential_login: bool,
+        plugin_instance_id: &str,
+    ) -> Self {
+        let facts =
+            crate::host::integration::IntegrationFacts::derive(&plugin.manifest, describe, grant);
+        let remote_library = describe.has_entrypoint(crate::Entrypoint::RemoteLibrary);
+        Self {
+            id: plugin.alias().to_string(),
+            plugin_key: plugin.plugin_key().canonical().to_string(),
+            plugin_instance_id: plugin_instance_id.to_string(),
+            display_name: facts.display_name,
+            event_subscriptions: facts.event_subscriptions,
+            queue_subscriptions: facts.queue_subscriptions,
+            cron_schedules: facts.cron_schedules,
+            supports_metadata: describe.has_entrypoint(crate::Entrypoint::Metadata),
+            supports_media_download: describe.has_entrypoint(crate::Entrypoint::MediaDownload),
+            supports_ai: describe.has_entrypoint(crate::Entrypoint::Ai),
+            supports_notifier: describe.has_entrypoint(crate::Entrypoint::Notifier),
+            observability: facts.observability,
+            supports_credential_login: allow_credential_login
+                && describe.has_entrypoint(crate::Entrypoint::Oidc),
+            supports_library_scan: remote_library,
+            supports_listening_sync: remote_library,
+            portal_brand: facts.brand,
+        }
+    }
 }
 
 /// Integration registry entry that starts its guest on the first call and
@@ -327,6 +361,47 @@ impl OnDemandIntegration {
             me: me.clone(),
             user_poll: PollGeneration::default(),
             poll_interval,
+            oidc_clients: tokio::sync::OnceCell::new(),
+        })
+    }
+
+    /// A proxy that starts out asleep: `describe` answers for the guest
+    /// until the first call or trigger starts it.
+    ///
+    /// # Arguments
+    ///
+    /// * `described` - the plugin, its last `describe` answer and its grant.
+    /// * `allow_credential_login` - whether the guest may run credential login.
+    /// * `plugin_instance_id` - deployment instance the guest serves.
+    /// * `starter` - spawns the guest on each wake, reading `context`.
+    /// * `context` - lifecycle context, shared with `starter`.
+    /// * `idle_timeout` - idle time before the guest is stopped.
+    pub(crate) fn asleep(
+        described: (
+            &crate::DiscoveredPlugin,
+            &bookclerk_plugin_abi::PluginDescribe,
+            &crate::PluginGrant,
+        ),
+        allow_credential_login: bool,
+        plugin_instance_id: &str,
+        starter: Box<dyn GuestStarter<dyn AwakeGuest>>,
+        context: SharedContext,
+        idle_timeout: Duration,
+    ) -> Arc<Self> {
+        let (plugin, describe, grant) = described;
+        Arc::new_cyclic(|me| Self {
+            identity: Identity::described(
+                plugin,
+                describe,
+                grant,
+                allow_credential_login,
+                plugin_instance_id,
+            ),
+            activation: Activation::asleep(plugin_instance_id, starter, idle_timeout),
+            context,
+            me: me.clone(),
+            user_poll: PollGeneration::default(),
+            poll_interval: crate::ON_DEMAND_USER_POLL_INTERVAL,
             oidc_clients: tokio::sync::OnceCell::new(),
         })
     }

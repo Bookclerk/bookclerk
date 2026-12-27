@@ -1957,13 +1957,60 @@ async fn spawn_storefront(
     } else {
         None
     };
+    let record = if crate::storefront_activates_on_demand(&plugin.manifest) {
+        crate::describe_record::DescribeRecord::plan(
+            plugin,
+            config,
+            &request.plugin_instance_id,
+            request.config_revision,
+        )
+        .await
+        .map(|(record, _)| record)
+    } else {
+        None
+    };
     let starter = crate::storefront_activates_on_demand(&plugin.manifest).then(|| SourceStarter {
         plugin: plugin.clone(),
         config: config.clone(),
         services: services.clone(),
         prepared: prepared.clone(),
         plugin_instance_id: request.plugin_instance_id.clone(),
+        record: record.clone(),
     });
+    // Known from an earlier start: register it asleep, and let the first
+    // call start it.
+    if let (Some(starter), Some(record)) = (&starter, &record) {
+        if let Some(describe) = record.read().await {
+            let proxy = crate::OnDemandSource::asleep(
+                plugin,
+                &describe,
+                &request.plugin_instance_id,
+                Box::new(starter.clone()),
+                runtime.storefront_idle,
+            );
+            drop(take_integrations(runtime, &request.plugin_instance_id).await);
+            runtime
+                .destinations
+                .write()
+                .await
+                .remove_deployed(&request.plugin_instance_id);
+            tracing::debug!(
+                plugin_instance_id = %request.plugin_instance_id,
+                "storefront registered asleep; its first call starts it"
+            );
+            let guest = TrackedGuest {
+                process: GuestProcess::OnDemand(proxy.clone()),
+                root: request.plugin_root.clone(),
+                grant_revision: request.grant_revision.clone(),
+                version: request.installed_version(),
+                config: prepared.bindings.config.clone(),
+                secrets: prepared.bindings.secrets.clone(),
+                webhooks: Arc::new(request.approved_webhooks(&plugin.manifest)),
+            };
+            publish_storefront(runtime, request, guest, proxy).await;
+            return SpawnHealth::Healthy;
+        }
+    }
     let allow_credential_login =
         crate::host_control_plane::allow_credential_login(&prepared.granted_config);
     let broker = deployment_socket_broker(plugin, config);
@@ -1985,6 +2032,7 @@ async fn spawn_storefront(
     let opened_config = source.opened_config().clone();
     let opened_secrets = source.opened_secrets().clone();
     let resident_session = Arc::clone(source.session());
+    let describe = resident_session.describe_snapshot().clone();
     match source.check_health().await {
         Ok(()) => {
             let replaced = match register_integration_side(
@@ -2041,38 +2089,48 @@ async fn spawn_storefront(
                     }
                     None => (Arc::new(source), GuestProcess::Resident(resident_session)),
                 };
-            runtime
-                .remember(
-                    &request.plugin_instance_id,
-                    TrackedGuest {
-                        process,
-                        root,
-                        grant_revision: request.grant_revision.clone(),
-                        version: request.installed_version(),
-                        config: opened_config,
-                        secrets: opened_secrets,
-                        webhooks: Arc::new(request.approved_webhooks(&plugin.manifest)),
-                    },
-                )
-                .await;
-            let default_instance = {
-                let store = runtime.store.read().await.clone();
-                default_instance_for_key(&store, &request.plugin_key)
-                    .await
-                    .ok()
-                    .flatten()
-                    .map(|instance| instance.id.to_string())
-            };
-            let mut sources = runtime.sources.write().await;
-            sources.register(registered);
-            if let Some(default_instance) = default_instance {
-                sources.set_default_instance(&request.plugin_key, &default_instance);
+            if let Some(record) = &record {
+                record.keep(&describe).await;
             }
+            let guest = TrackedGuest {
+                process,
+                root,
+                grant_revision: request.grant_revision.clone(),
+                version: request.installed_version(),
+                config: opened_config,
+                secrets: opened_secrets,
+                webhooks: Arc::new(request.approved_webhooks(&plugin.manifest)),
+            };
+            publish_storefront(runtime, request, guest, registered).await;
             SpawnHealth::Healthy
         }
         Err(err) => SpawnHealth::HealthFailed {
             detail: err.to_string(),
         },
+    }
+}
+
+/// Tracks a storefront's guest and gives it its place in the source
+/// registry, as the default for its plugin key when the library says so.
+async fn publish_storefront(
+    runtime: &LiveDeploymentRuntime,
+    request: &DeploymentSpawn,
+    guest: TrackedGuest,
+    registered: Arc<dyn bookclerk_source::ContentSource>,
+) {
+    runtime.remember(&request.plugin_instance_id, guest).await;
+    let default_instance = {
+        let store = runtime.store.read().await.clone();
+        default_instance_for_key(&store, &request.plugin_key)
+            .await
+            .ok()
+            .flatten()
+            .map(|instance| instance.id.to_string())
+    };
+    let mut sources = runtime.sources.write().await;
+    sources.register(registered);
+    if let Some(default_instance) = default_instance {
+        sources.set_default_instance(&request.plugin_key, &default_instance);
     }
 }
 
@@ -2095,6 +2153,21 @@ async fn spawn_integration(
         services.sockets = Some(crate::SocketBroker::new(plugin.clone(), config.clone()));
     }
     let broker = services.sockets.clone();
+    // A guest that holds sockets opens them when it starts, so it starts with
+    // the host; so does one that keeps what it knows in its process.
+    let record =
+        if crate::activates_on_demand(&plugin.manifest) && plugin.manifest.sockets.is_none() {
+            crate::describe_record::DescribeRecord::plan(
+                plugin,
+                config,
+                &request.plugin_instance_id,
+                request.config_revision,
+            )
+            .await
+            .filter(|(_, grant)| crate::on_demand::state_survives_sleep(&plugin.manifest, grant))
+        } else {
+            None
+        };
     let starter = crate::activates_on_demand(&plugin.manifest).then(|| ExternalStarter {
         plugin: plugin.clone(),
         config: config.clone(),
@@ -2105,7 +2178,36 @@ async fn spawn_integration(
         context: Arc::new(std::sync::Mutex::new(
             bookclerk_integrations::IntegrationContext::default(),
         )),
+        record: record.as_ref().map(|(record, _)| record.clone()),
     });
+    // Known from an earlier start: register it asleep, and let the first
+    // call or trigger start it.
+    if let (Some(starter), Some((record, grant))) = (&starter, &record) {
+        if let Some(describe) = record.read().await {
+            let proxy = crate::OnDemandIntegration::asleep(
+                (plugin, &describe, grant),
+                allow_credential_login,
+                &request.plugin_instance_id,
+                Box::new(starter.clone()),
+                Arc::clone(&starter.context),
+                runtime.on_demand_idle,
+            );
+            let guest = TrackedGuest {
+                process: GuestProcess::OnDemand(proxy.clone()),
+                root: request.plugin_root.clone(),
+                grant_revision: request.grant_revision.clone(),
+                version: request.installed_version(),
+                config: prepared.bindings.config.clone(),
+                secrets: prepared.bindings.secrets.clone(),
+                webhooks: Arc::new(request.approved_webhooks(&plugin.manifest)),
+            };
+            tracing::debug!(
+                plugin_instance_id = %request.plugin_instance_id,
+                "integration registered asleep; its first call starts it"
+            );
+            return publish_integration(runtime, request, guest, proxy).await;
+        }
+    }
     let mut integration = match crate::ExternalIntegration::spawn_prepared(
         plugin,
         config,
@@ -2132,24 +2234,9 @@ async fn spawn_integration(
     let opened_config = integration.opened_config().clone();
     let opened_secrets = integration.opened_secrets().clone();
     let resident_session = Arc::clone(integration.session());
+    let describe = resident_session.describe_snapshot().clone();
     match integration.check_health().await {
         Ok(()) => {
-            let context = runtime.integration_context();
-            let retired = runtime
-                .integrations
-                .write()
-                .await
-                .take_instance(&request.plugin_instance_id);
-            for previous in &retired {
-                if let Err(err) = bookclerk_integrations::Integration::stop(previous.as_ref()).await
-                {
-                    tracing::warn!(
-                        plugin_instance_id = %request.plugin_instance_id,
-                        error = %err,
-                        "retired integration stop failed"
-                    );
-                }
-            }
             // A plugin that may sleep is registered behind a proxy that
             // keeps its place in the registry while the guest sleeps.
             let (registered, process): (
@@ -2181,61 +2268,87 @@ async fn spawn_integration(
                     (integration, GuestProcess::Resident(resident_session))
                 }
             };
-            if let Err(err) = registered.start(context.clone()).await {
-                for previous in retired {
-                    if let Err(restart) = bookclerk_integrations::Integration::start(
-                        previous.as_ref(),
-                        context.clone(),
-                    )
-                    .await
-                    {
-                        tracing::warn!(
-                            plugin_instance_id = %request.plugin_instance_id,
-                            error = %restart,
-                            "could not restart the previous integration"
-                        );
-                    }
-                    runtime.integrations.write().await.register(previous);
-                }
-                return SpawnHealth::HealthFailed {
-                    detail: err.to_string(),
-                };
+            let guest = TrackedGuest {
+                process,
+                root,
+                grant_revision: request.grant_revision.clone(),
+                version: request.installed_version(),
+                config: opened_config,
+                secrets: opened_secrets,
+                webhooks: Arc::new(request.approved_webhooks(&plugin.manifest)),
+            };
+            let health = publish_integration(runtime, request, guest, registered).await;
+            if let (SpawnHealth::Healthy, Some((record, _))) = (&health, &record) {
+                record.keep(&describe).await;
             }
-            runtime.integrations.write().await.register(registered);
-            // This spawn is reached only by a manifest without a storefront,
-            // storage or ingress entrypoint, so a version that dropped one
-            // of those leaves nothing behind once its replacement is up.
-            runtime.stop_ingress(&request.plugin_instance_id).await;
-            runtime
-                .destinations
-                .write()
-                .await
-                .remove_deployed(&request.plugin_instance_id);
-            runtime
-                .sources
-                .write()
-                .await
-                .remove_instance(&request.plugin_instance_id);
-            runtime
-                .remember(
-                    &request.plugin_instance_id,
-                    TrackedGuest {
-                        process,
-                        root,
-                        grant_revision: request.grant_revision.clone(),
-                        version: request.installed_version(),
-                        config: opened_config,
-                        secrets: opened_secrets,
-                        webhooks: Arc::new(request.approved_webhooks(&plugin.manifest)),
-                    },
-                )
-                .await;
-            SpawnHealth::Healthy
+            health
         }
         Err(err) => SpawnHealth::HealthFailed {
             detail: err.to_string(),
         },
     }
+}
+
+/// Starts `registered` in place of whatever integration served its
+/// instance and tracks its guest.
+///
+/// The one it replaces is stopped first, so two never hold the same
+/// resources, and is started and registered again when the new one fails.
+async fn publish_integration(
+    runtime: &LiveDeploymentRuntime,
+    request: &DeploymentSpawn,
+    guest: TrackedGuest,
+    registered: Arc<dyn bookclerk_integrations::Integration>,
+) -> SpawnHealth {
+    let context = runtime.integration_context();
+    let retired = runtime
+        .integrations
+        .write()
+        .await
+        .take_instance(&request.plugin_instance_id);
+    for previous in &retired {
+        if let Err(err) = bookclerk_integrations::Integration::stop(previous.as_ref()).await {
+            tracing::warn!(
+                plugin_instance_id = %request.plugin_instance_id,
+                error = %err,
+                "retired integration stop failed"
+            );
+        }
+    }
+    if let Err(err) = registered.start(context.clone()).await {
+        for previous in retired {
+            if let Err(restart) =
+                bookclerk_integrations::Integration::start(previous.as_ref(), context.clone()).await
+            {
+                tracing::warn!(
+                    plugin_instance_id = %request.plugin_instance_id,
+                    error = %restart,
+                    "could not restart the previous integration"
+                );
+            }
+            runtime.integrations.write().await.register(previous);
+        }
+        return SpawnHealth::HealthFailed {
+            detail: err.to_string(),
+        };
+    }
+    runtime.integrations.write().await.register(registered);
+    // This spawn is reached only by a manifest without a storefront,
+    // storage or ingress entrypoint, so a version that dropped one
+    // of those leaves nothing behind once its replacement is up.
+    runtime.stop_ingress(&request.plugin_instance_id).await;
+    runtime
+        .destinations
+        .write()
+        .await
+        .remove_deployed(&request.plugin_instance_id);
+    runtime
+        .sources
+        .write()
+        .await
+        .remove_instance(&request.plugin_instance_id);
+    runtime.remember(&request.plugin_instance_id, guest).await;
+    SpawnHealth::Healthy
 }
 
 /// Spawns the library's active ingress: refuses an instance the daemon does
@@ -2390,6 +2503,7 @@ pub(crate) async fn serve_ingress(
 
 /// Everything a woken on-demand integration needs to start again exactly as
 /// the deployment first started it.
+#[derive(Clone)]
 struct ExternalStarter {
     /// Discovered plugin the deployment spawned.
     plugin: crate::DiscoveredPlugin,
@@ -2406,13 +2520,17 @@ struct ExternalStarter {
     plugin_instance_id: String,
     /// Lifecycle context the proxy last received from the daemon.
     context: crate::on_demand::SharedContext,
+    /// What the guest describes, kept for the next launch.
+    record: Option<crate::describe_record::DescribeRecord>,
 }
 
-#[async_trait]
-impl crate::activation::GuestStarter<dyn crate::on_demand::AwakeGuest> for ExternalStarter {
-    async fn start_guest(
-        &self,
-    ) -> std::result::Result<Arc<dyn crate::on_demand::AwakeGuest>, String> {
+impl ExternalStarter {
+    /// Spawns, health-checks and starts one guest.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure of any of the three as text.
+    async fn spawn(&self) -> std::result::Result<crate::ExternalIntegration, String> {
         let ctx = self.context.lock().expect("on-demand context").clone();
         let mut integration = crate::ExternalIntegration::spawn_prepared(
             &self.plugin,
@@ -2431,12 +2549,31 @@ impl crate::activation::GuestStarter<dyn crate::on_demand::AwakeGuest> for Exter
         bookclerk_integrations::Integration::start(&integration, ctx)
             .await
             .map_err(|err| err.to_string())?;
-        Ok(Arc::new(integration))
+        Ok(integration)
+    }
+}
+
+#[async_trait]
+impl crate::activation::GuestStarter<dyn crate::on_demand::AwakeGuest> for ExternalStarter {
+    async fn start_guest(
+        &self,
+    ) -> std::result::Result<Arc<dyn crate::on_demand::AwakeGuest>, String> {
+        let started = self.spawn().await;
+        note_start(
+            self.record.as_ref(),
+            started
+                .as_ref()
+                .ok()
+                .map(|guest| guest.session().describe_snapshot()),
+        )
+        .await;
+        Ok(Arc::new(started?))
     }
 }
 
 /// Everything a woken on-demand storefront needs to start again exactly as
 /// the deployment first started it.
+#[derive(Clone)]
 struct SourceStarter {
     /// Discovered plugin the deployment spawned.
     plugin: crate::DiscoveredPlugin,
@@ -2449,13 +2586,17 @@ struct SourceStarter {
     prepared: crate::PreparedOpen,
     /// Deployment instance the guest serves.
     plugin_instance_id: String,
+    /// What the guest describes, kept for the next launch.
+    record: Option<crate::describe_record::DescribeRecord>,
 }
 
-#[async_trait]
-impl crate::activation::GuestStarter<dyn crate::on_demand_source::AwakeSource> for SourceStarter {
-    async fn start_guest(
-        &self,
-    ) -> std::result::Result<Arc<dyn crate::on_demand_source::AwakeSource>, String> {
+impl SourceStarter {
+    /// Spawns and health-checks one guest.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure of either as text.
+    async fn spawn(&self) -> std::result::Result<crate::ExternalSource, String> {
         let mut source = crate::ExternalSource::spawn_prepared(
             &self.plugin,
             &self.config,
@@ -2466,7 +2607,40 @@ impl crate::activation::GuestStarter<dyn crate::on_demand_source::AwakeSource> f
         .map_err(|err| err.to_string())?;
         source.bind_plugin_instance(&self.plugin_instance_id);
         source.check_health().await.map_err(|err| err.to_string())?;
-        Ok(Arc::new(source))
+        Ok(source)
+    }
+}
+
+/// Keeps what a woken guest described for the next launch, or drops the
+/// record when it did not start, so that launch starts it and reports why.
+async fn note_start(
+    record: Option<&crate::describe_record::DescribeRecord>,
+    describe: Option<&bookclerk_plugin_abi::PluginDescribe>,
+) {
+    let Some(record) = record else {
+        return;
+    };
+    match describe {
+        Some(describe) => record.keep(describe).await,
+        None => record.forget().await,
+    }
+}
+
+#[async_trait]
+impl crate::activation::GuestStarter<dyn crate::on_demand_source::AwakeSource> for SourceStarter {
+    async fn start_guest(
+        &self,
+    ) -> std::result::Result<Arc<dyn crate::on_demand_source::AwakeSource>, String> {
+        let started = self.spawn().await;
+        note_start(
+            self.record.as_ref(),
+            started
+                .as_ref()
+                .ok()
+                .map(|guest| guest.session().describe_snapshot()),
+        )
+        .await;
+        Ok(Arc::new(started?))
     }
 }
 
