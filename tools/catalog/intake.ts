@@ -204,13 +204,17 @@ async function peers(
  * @param db - The intake database.
  * @param known - Who has witnessed which print.
  * @param keyId - The key that asks for a place.
- * @returns The keys' registration days and the published pairs of the full
- *   subjects; empty when no subject is full.
+ * @returns The keys' registration days and the published pairs of the
+ *   subjects that are full or that the key's own prints can fill before
+ *   the request is answered; empty when there is none.
  */
 async function seats(db: D1Database, known: Witnessed, keyId: string): Promise<Seats> {
   const days = new Map<string, number>();
   const folded = new Set<string>();
-  const full = [...known].filter(([, prints]) => prints.size >= MAX_SUBJECT_PRINTS);
+  // Also the subjects this key's own offers can fill within one request.
+  const full = [...known].filter(
+    ([, prints]) => prints.size >= MAX_SUBJECT_PRINTS - MAX_KEY_PRINTS,
+  );
   if (full.length === 0) return { days, folded };
   const keys = new Set([keyId]);
   for (const [, prints] of full)

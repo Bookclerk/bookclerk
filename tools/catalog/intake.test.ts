@@ -373,6 +373,22 @@ describe("intake store", () => {
     // Now every place is an older key's or published: nobody else gets in.
     await registerKey(db, "mid", "mid", NOW - 15 * DAY);
     assert.equal(await give("mid", await randomPrint(38), "88"), "full");
+    // A subject the key's own first offer fills gives way to its second
+    // offer of the same request.
+    const three = await Promise.all([50, 51, 52].map((s) => randomPrint(s)));
+    for (const [i, print] of three.entries())
+      assert.equal(await give(`y${i}`, print, "91"), "send");
+    const fresh = await randomPrint(53);
+    assert.deepEqual(
+      await answerOffers(
+        db,
+        bucket,
+        "oldest",
+        [offerOf(elsewhere, "91"), offerOf(fresh, "91")],
+        NOW,
+      ),
+      ["counted", "send"],
+    );
     // A key at its full weight keeps its place whoever asks.
     const grown = await Promise.all([40, 41, 42, 43].map((s) => randomPrint(s)));
     for (const [i, print] of grown.entries()) {
