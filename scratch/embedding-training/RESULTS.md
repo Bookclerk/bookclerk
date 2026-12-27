@@ -708,3 +708,7 @@ learned from Harrier alone, otherwise as `--wq 0.3` above, 100,000 books:
 | Harrier alone | 49.0 (44.8 to 53.0) | 32.9 | 54.1 | 57.6 | 97.8 |
 
 A trade, and genre falls below the bar: both teachers stay.
+
+Second descriptions at three times the weight (`--ws 3 --wq 0.3`) gain nothing
+either: own book on the library 46.6 (42.6 to 50.6), five-book 55.9, series 79.3,
+phrases 59.0 in the first ten, same work 97.2. `--ws 1` stays.
