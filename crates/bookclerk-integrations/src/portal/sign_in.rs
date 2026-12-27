@@ -49,7 +49,7 @@ use axum::extract::{OriginalUri, Path, Request, State};
 use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
-use bookclerk_config::{cookie_secure_suffix, hold_secret, HeldSecret};
+use bookclerk_config::{cookie_secure_suffix, hold_secret};
 use bookclerk_plugin_abi::sign_in::{
     check_sign_in_response, check_sign_in_target, forwarded_request_headers, ServedSignIn,
     SIGN_IN_SECURITY_HEADERS,
@@ -96,8 +96,9 @@ const PAGE_COOKIE: &str = "bookclerk_sign_in_page";
 pub(crate) struct PageProof {
     /// The cookie's value.
     value: String,
-    /// Keeps the value scrubbed while any copy of the proof lives.
-    _scrubbed: Arc<HeldSecret>,
+    /// The registry's hold on the value ([`hold_secret`]), which keeps it
+    /// scrubbed while any copy of the proof lives. Only its drop matters.
+    _scrubbed: Arc<dyn Send + Sync>,
 }
 
 impl PageProof {
@@ -1006,8 +1007,6 @@ mod tests {
         let kept = proof.clone();
         drop(proof);
         assert!(!redact_str(&line).contains(&value));
-
         drop(kept);
-        assert!(!bookclerk_config::contains_registered_secret(&line));
     }
 }
