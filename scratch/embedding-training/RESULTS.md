@@ -814,3 +814,19 @@ Most of the gain was there after 500 steps.
 (−1.1 to 1.1). Phrases 27.2 to 26.4, five-book 56.0 to 55.95. The student only sees how
 a teacher compares catalog descriptions with each other, never a description with a
 book's text. `kd_cv.py` tests giving it that.
+
+`kd_cv.py`, one seed, five folds of whole authors and series inside the 436 training
+books, from `final-q4h06-phrases-1m`. "Copy" is the tuned teacher's similarities among
+40 descriptions and 120 passages; the old books are 2,500 of Gutenberg's.
+
+| last step | own book | first five | five-book |
+| --- | --- | --- | --- |
+| none | 47.0 (41.5 to 53.9) | 71.1 | |
+| contrast on own books, 150 steps (the checkpoint's) | 55.5, +8.5 (5.3 to 12.5) | 81.2 | 56.0 |
+| the same and copy on own books, 150 | 54.1, +7.1 (3.7 to 11.2) | 80.3 | 55.7 |
+| the same and copy on own and old books, 400 | 55.3, +8.3 (5.0 to 12.1) | 80.7 | 55.4 |
+| copy on old books only, 400 | 51.6, +4.6 (1.8 to 7.9) | 75.7 | 56.2 |
+
+Copying adds nothing to the own books' text: the student is already near the tuned
+teacher. Old books alone, through the tuned teacher, give about half of the gain
+with nothing private in it; plain contrast on them gave +1.9 earlier, in another run.
