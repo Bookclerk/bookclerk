@@ -31,7 +31,7 @@ make pages faster. More CPU did.
    full speed, so a job runs at half speed at worst and never starves. The
    host does this in process; it needs no operating system priorities, which
    a container or an unprivileged install may not be allowed to set.
-2. **The daemon always has at least two worker threads.** The operating
+2. **The daemon and the desktop app have at least two worker threads.** The operating
    system then shares one core between a long computation and a request.
 3. **A read is made once.** Within a request that only reads, the caller's
    session and user row are read once. What cannot change under its key (a
