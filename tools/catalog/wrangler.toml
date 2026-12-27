@@ -82,9 +82,11 @@ class_name = "OpenLibraryImport"
 #
 # The second cron runs the fingerprint fold (fingerprint-fold.ts) every
 # hour, at 17 past; worker.ts tells the two apart by their text. The fold
-# does nothing until the intake database is bound.
+# does nothing until the intake database is bound. The third merges the
+# layers the fold publishes (fingerprint-merge.ts), a few shards a run,
+# every ten minutes from 2 past; the fold's own run merges too.
 [triggers]
-crons = ["0 4 2 1,5,9 *", "17 * * * *"]
+crons = ["0 4 2 1,5,9 *", "17 * * * *", "2-52/10 * * * *"]
 
 [[containers]]
 class_name = "WikidataImport"

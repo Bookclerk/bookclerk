@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   deliveryNote,
+  duration,
   deliveryState,
   groupJobs,
   jobNote,
@@ -77,6 +78,24 @@ function delivery(more: Partial<EventDeliveryInfo> = {}): EventDeliveryInfo {
     ...more,
   };
 }
+
+describe("duration", () => {
+  it("uses the unit a person would", () => {
+    expect(duration(0)).toBe("0 ms");
+    expect(duration(849.6)).toBe("850 ms");
+    expect(duration(3_240)).toBe("3.2 s");
+    expect(duration(15_389)).toBe("15 s");
+    expect(duration(89_000)).toBe("89 s");
+    expect(duration(12 * 60_000)).toBe("12 min");
+    expect(duration(3 * 3_600_000)).toBe("3 h");
+  });
+
+  it("never rounds up to a value the next unit would say", () => {
+    expect(duration(999.7)).toBe("1 s");
+    expect(duration(9_980)).toBe("10 s");
+    expect(duration(89_700)).toBe("2 min");
+  });
+});
 
 describe("jobTitle", () => {
   it("names the book in every state", () => {

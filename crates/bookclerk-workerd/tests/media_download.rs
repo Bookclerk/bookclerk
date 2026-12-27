@@ -175,6 +175,7 @@ async fn workerd_media_downloader_streams_bodies_into_the_host_sink() {
                         max_bytes: 64,
                         conditions: Vec::new(),
                         media: bookclerk_plugin_abi::RemoteMedia::Image,
+                        ..MediaDownloadParams::default()
                     },
                     Box::new(MemSink {
                         max: 64,

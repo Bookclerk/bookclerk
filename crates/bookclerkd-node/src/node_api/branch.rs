@@ -62,11 +62,11 @@ use bookclerk_config::DatabasePluginKind;
 use bookclerk_config::NodeApiMode;
 use bookclerk_control_plane::{
     accounts_to_carry_where, authorized_enrollment_link, branch_title_counts, check_redeem_request,
-    enrollment_link_brings_accounts, library_ancestry, list_nodes, load_branch_enrollment,
-    load_library_row, load_node_credential, member_accounts, record_accounts_sent,
-    record_authorized_enrollment_link, redeem_enrollment_link_as, remove_detached_branch_titles,
-    set_branch_enrollment_enabled, set_branch_members_books, verify_library_owner, ConfigActor,
-    EnrolledNode, NodeKind, RedeemRequest,
+    enrollment_link_brings_accounts, library_ancestry, list_node_statuses, list_nodes,
+    load_branch_enrollment, load_library_row, load_node_credential, member_accounts,
+    record_accounts_sent, record_authorized_enrollment_link, redeem_enrollment_link_as,
+    remove_detached_branch_titles, set_branch_enrollment_enabled, set_branch_members_books,
+    verify_library_owner, ConfigActor, EnrolledNode, NodeKind, NodeStatus, RedeemRequest,
 };
 use bookclerk_library::{hash_token, LibraryError, UserStatus};
 use bookclerk_node_proto::{
@@ -1131,6 +1131,12 @@ pub struct BranchView {
     /// Whether its credential is still valid (it has not left or been revoked).
     #[schema(example = true)]
     pub joined: bool,
+    /// Whether it is online: it reported within the last few heartbeats.
+    #[schema(example = false)]
+    pub live: bool,
+    /// RFC 3339 time it was last heard from; `null` when it never was.
+    #[schema(example = "2026-11-02T18:40:07Z")]
+    pub last_heard_at: Option<String>,
     /// "Share this branch's books" as it last reported it; `null` until its first catalog sync.
     #[schema(example = true)]
     pub share_books: Option<bool>,
@@ -1974,9 +1980,9 @@ pub async fn get_branches(
 }
 
 /// Every branch (branch node) of this library, newest first: its owner,
-/// whether it is still joined, its two sharing settings as it last
-/// reported them (`null` until its first catalog sync), and counts of the
-/// titles it shared.
+/// whether it is still joined, whether it is online and when it was last
+/// heard from, its two sharing settings as it last reported them (`null`
+/// until its first catalog sync), and counts of the titles it shared.
 async fn branches_json(
     library: &bookclerk_library::LibraryStore,
 ) -> bookclerk_library::Result<Vec<BranchView>> {
@@ -1986,8 +1992,20 @@ async fn branches_json(
         .filter(|node| node.kind == NodeKind::Branch)
         .collect();
     nodes.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    let mut reports: std::collections::BTreeMap<String, NodeStatus> = list_node_statuses(library)
+        .await?
+        .into_iter()
+        .map(|status| (status.node_id.clone(), status))
+        .collect();
+    let now_ms = chrono::Utc::now().timestamp_millis();
     let mut out = Vec::with_capacity(nodes.len());
     for node in nodes {
+        // A branch that has not reported how it does was still heard from
+        // when it joined or last started.
+        let report = reports.remove(&node.node_id);
+        let live = report.as_ref().is_some_and(|status| status.is_live(now_ms));
+        let last_heard_at = Some(report.map_or(node.heartbeat_at, |status| status.heartbeat_at))
+            .filter(|at| !at.is_empty());
         let owner = match node.owner_user_id {
             Some(id) => library.get_user(id).await?,
             None => None,
@@ -2002,6 +2020,8 @@ async fn branches_json(
             owner_user_id: node.owner_user_id,
             owner_name: owner.and_then(|user| user.display_name.or(user.login_name)),
             joined,
+            live,
+            last_heard_at,
             share_books: node.share_books,
             include_branches: node.include_branches,
             acquire_members_books: node.acquire_members_books,

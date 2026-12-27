@@ -45,7 +45,14 @@ and metrics, which the Observability page reads. It sets the store to
 `memory_only`, with 8 MiB of rows per signal, no read cache and 32 MiB per
 query (see [observability](../../docs/server/observability.md)): the store
 keeps the newest rows in memory, writes no files and needs no files
-destination, so the image still ships none and acquire fails closed.
+destination, so the image still ships none and acquire fails closed. The
+library reports that it has no storage (`acquires_books` and `plays_books` in
+`GET /api/auth/me`), and the web app then shows no Acquire and no Play.
+
+Both people have listened (`crates/bookclerk-demo-seed/src/listening.rs`):
+the seed writes the sittings, the books they finished and the one each is in
+the middle of, up to the day before the image was built, so Stats has
+something to show. No book is heard before it was bought.
 The accounts hold no tokens. It writes through the library code of the same
 commit, never raw SQL, and its test runs against a fresh database in CI, so
 a schema change that breaks it fails there.
@@ -85,7 +92,9 @@ make for itself, and the build fails if any of it is left:
 
 - `master.key`, and the fingerprint of it the library keeps;
 - the URL-signing keys of the covers and samples caches;
-- library leases, node heartbeats, plugin sessions and logs.
+- library leases, node heartbeats, plugin sessions and logs;
+- how long plugin deliveries took during the build, which Activity would
+  otherwise average into the container's own.
 
 `--bake-finish` refuses a library that holds any sealed secret, sign-in
 session or claim ticket. The node identity (`node-identity.json`) is baked,

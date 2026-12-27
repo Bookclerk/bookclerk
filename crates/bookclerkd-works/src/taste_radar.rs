@@ -114,14 +114,14 @@ pub(crate) struct RadarExample {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "An Ambiguous Utopia")]
     subtitle: Option<String>,
-    /// Same-origin path of the work's cover, when the caller may see the
-    /// work in the library and it has one.
+    /// Same-origin path of the work's cover, when it has one: the
+    /// library's, or for a book it does not hold the wish's or a store's.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ")]
     cover_path: Option<String>,
-    /// Whether the library holds the work where the caller may see it, so
-    /// its details can be opened; a wish for a book the library does not
-    /// have is not.
+    /// Whether the library holds the work where the caller may see it. A
+    /// wish for a book the library does not have is not held; its page
+    /// (`/books/{work_id}`) shows what the stores say of it.
     #[schema(example = true)]
     held: bool,
     /// Why the work is part of the caller's taste. `household` alone
@@ -158,13 +158,15 @@ fn title_proper<'a>(title: &'a str, subtitle: &str) -> Option<&'a str> {
 
 /// Gives each axis's examples their title proper, cover and whether they
 /// are held, from what the library shows the caller of each work: a work
-/// their `scope` hides, or a wish for a book the library does not hold,
-/// keeps its title, has no cover and is not held.
+/// their `scope` hides keeps its title, has no cover and is not held. A
+/// wish for a book the library does not hold is not held either, and has
+/// the cover [`unheld_covers`] finds.
 ///
 /// # Arguments
 ///
 /// * `state` - Where cover paths are made.
 /// * `library` - The library store.
+/// * `headers` - The request, whose caller's languages choose a store's cover.
 /// * `scope` - The works the caller may see.
 /// * `axes` - The radar's axes, their examples filled in place.
 ///
@@ -174,6 +176,7 @@ fn title_proper<'a>(title: &'a str, subtitle: &str) -> Option<&'a str> {
 async fn decorate_examples(
     state: &AppState,
     library: &LibraryStore,
+    headers: &HeaderMap,
     scope: Option<&WorkScope>,
     axes: &mut [RadarAxis],
 ) -> Result<(), Response> {
@@ -206,9 +209,18 @@ async fn decorate_examples(
             .into_iter()
             .map(|summary| (summary.id.clone(), summary.cover_path().map(str::to_string)))
             .collect();
+    let unlisted: Vec<String> = ids
+        .into_iter()
+        .filter(|id| !covers.contains_key(id))
+        .collect();
+    let wished = unheld_covers(state, library, headers, unlisted).await?;
     for example in axes.iter_mut().flat_map(|axis| axis.examples.iter_mut()) {
         example.held = covers.contains_key(&example.work_id);
-        example.cover_path = covers.get(&example.work_id).cloned().flatten();
+        example.cover_path = covers
+            .get(&example.work_id)
+            .cloned()
+            .flatten()
+            .or_else(|| wished.get(&example.work_id).cloned());
         let subtitle = cover_editions
             .get(&example.work_id)
             .and_then(|edition| subtitles.get(edition));
@@ -220,6 +232,83 @@ async fn decorate_examples(
         }
     }
     Ok(())
+}
+
+/// The covers of works the library does not hold: the one an open wish for
+/// the work carries, as the Wishlist shows it, else its store listings'.
+///
+/// # Arguments
+///
+/// * `state` - Where cover paths are made.
+/// * `library` - The library store.
+/// * `headers` - The request: a store's cover is of a recording in a
+///   language its caller reads, where the work is sold in one, as on the
+///   page the book opens.
+/// * `ids` - The works a caller's own read of the library left out. One
+///   the library holds after all is one their scope hides, and is skipped.
+///
+/// # Returns
+///
+/// Same-origin cover paths by work id; a work without one is left out.
+///
+/// # Errors
+///
+/// A 500 when the library cannot be read.
+async fn unheld_covers(
+    state: &AppState,
+    library: &LibraryStore,
+    headers: &HeaderMap,
+    mut ids: Vec<String>,
+) -> Result<HashMap<String, String>, Response> {
+    let failed = |err| read_failed(ROUTE, &err).into_response();
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let held = library.held_works(&ids).await.map_err(failed)?;
+    ids.retain(|id| !held.contains(id));
+    let mut urls: HashMap<String, String> = HashMap::new();
+    for wish in library
+        .request_queue_for_works(&ids)
+        .await
+        .map_err(failed)?
+    {
+        if let Some(url) = wish.cover_url.filter(|url| !url.trim().is_empty()) {
+            urls.entry(wish.work_id).or_insert(url);
+        }
+    }
+    ids.retain(|id| !urls.contains_key(id));
+    if !ids.is_empty() {
+        let languages = crate::entity_pages::caller_languages(state, library, headers, ROUTE).await;
+        let cards = bookclerk_discover::work_cards(
+            library,
+            &ids,
+            &crate::entity_pages::storefront_ids(state).await,
+            chrono::Utc::now(),
+            Some(&languages),
+        )
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, route = ROUTE, "store cards could not be read");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorMessage::new("the library could not be read")),
+            )
+                .into_response()
+        })?;
+        urls.extend(
+            cards
+                .into_iter()
+                .filter_map(|(work, card)| Some((work, card.cover_url?))),
+        );
+    }
+    Ok(urls
+        .into_iter()
+        .filter_map(|(work, url)| {
+            let mut path = None;
+            state.covers.decorate(Some(&url), &mut path);
+            Some((work, path?))
+        })
+        .collect())
 }
 
 /// Whose works make an axis.
@@ -2107,7 +2196,7 @@ pub(crate) async fn taste_radar(
     if axes.is_empty() {
         return Ok(TasteRadar::empty(RadarState::NoTaste));
     }
-    decorate_examples(&state, &library, scope.as_ref(), &mut axes).await?;
+    decorate_examples(&state, &library, &headers, scope.as_ref(), &mut axes).await?;
     Ok(Json(TasteRadar {
         state: RadarState::Ready,
         profile_revision: Some(kept.profile.revision.clone()),
@@ -3159,7 +3248,7 @@ pub(crate) mod tests {
                 notes: None,
                 status: bookclerk_library::RequestStatus::Open,
                 resolved_edition_id: None,
-                cover_url: None,
+                cover_url: Some("https://images.example.com/rider.jpg".into()),
             })
             .await
             .unwrap();
@@ -3187,6 +3276,85 @@ pub(crate) mod tests {
             examples(fantasy),
             ["A Dragon Tale", "Dragon Rider", "The Dragon Returns"]
         );
+        // Not the library's, and still shown with the wish's own cover.
+        let rider = fantasy.examples.iter().find(|e| e.work_id == wish.work_id);
+        let rider = rider.expect("the wish");
+        assert!(!rider.held);
+        let cover = state
+            .covers
+            .path_for("https://images.example.com/rider.jpg");
+        assert!(cover.is_some());
+        assert_eq!(rider.cover_path, cover);
+    }
+
+    #[tokio::test]
+    async fn a_book_nobody_holds_shows_its_wishs_cover_else_its_stores() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let (state, library) = library(&files, Some(&model)).await;
+        let listed = bookclerk_resolve::ListingDraft {
+            plugin_key: "audible".into(),
+            marketplace: Some("us".into()),
+            product_id: "B0LISTED01".into(),
+            work_kind: Some(bookclerk_resolve::WorkKind::Book),
+            expression_kind: Some(bookclerk_resolve::ExpressionKind::Narration),
+            media_kind: Some(bookclerk_resolve::MediaKind::Audio),
+            title: "Dragon Rider".into(),
+            ..bookclerk_resolve::ListingDraft::default()
+        };
+        let store = "https://images.example.com/store.jpg";
+        let recorded = library
+            .record_catalog_listings(&[bookclerk_library::CatalogListing {
+                draft: listed,
+                detail: bookclerk_library::ListingDetail {
+                    cover_url: Some(store.into()),
+                    ..bookclerk_library::ListingDetail::default()
+                },
+                offers: Vec::new(),
+            }])
+            .await
+            .unwrap();
+        let ids: Vec<String> = recorded.ids.into_iter().flatten().collect();
+        let rider = library.catalog_listings(&ids).await.unwrap()[0]
+            .work_id
+            .clone()
+            .expect("a work");
+        let held = work(&library, "Dragon Song").await.work_id.unwrap();
+        let asked = vec![rider.clone(), held.clone()];
+        let covers = unheld_covers(&state, &library, &HeaderMap::new(), asked.clone())
+            .await
+            .unwrap();
+        assert_eq!(covers.get(&rider), state.covers.path_for(store).as_ref());
+        // A held book left out of the caller's own read is one hidden from them.
+        assert!(!covers.contains_key(&held));
+        let own = "https://images.example.com/wish.jpg";
+        let wish = library
+            .create_title_request_for(
+                &bookclerk_library::NewTitleRequest {
+                    uuid: None,
+                    identity_id: None,
+                    title: "Dragon Rider".into(),
+                    authors: None,
+                    asin: Some("B0LISTED01".into()),
+                    isbn: None,
+                    notes: None,
+                    status: bookclerk_library::RequestStatus::Open,
+                    resolved_edition_id: None,
+                    cover_url: Some(own.into()),
+                },
+                Some(&bookclerk_library::WishWork {
+                    work_id: rider.clone(),
+                    edition_id: None,
+                }),
+                bookclerk_library::ChangeOrigin::Import,
+            )
+            .await
+            .unwrap();
+        assert_eq!(wish.work_id, rider);
+        let covers = unheld_covers(&state, &library, &HeaderMap::new(), asked)
+            .await
+            .unwrap();
+        assert_eq!(covers.get(&rider), state.covers.path_for(own).as_ref());
     }
 
     #[tokio::test]

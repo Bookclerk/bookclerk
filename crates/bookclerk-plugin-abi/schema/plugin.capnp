@@ -486,7 +486,9 @@ const featureStorageCopy :Text = "storage.copy";
 const featureStorageMove :Text = "storage.move";
 # Guest implements `Destination.moveMany` (`storage.moveMany`).
 const featureStorageMoveMany :Text = "storage.moveMany";
-# Guest enforces object identity in the provider delete operation.
+# Guest enforces object identity in the provider delete operation. One that
+# cannot tell until it asks the instance's service declares it and answers
+# `deleteIfMatch` with `unsupported` where the service does not enforce it.
 const featureStorageDeleteIfMatch :Text = "storage.deleteIfMatch";
 # Guest implements `Destination.deleteMany` (`storage.deleteMany`).
 const featureStorageDeleteMany :Text = "storage.deleteMany";
@@ -1749,7 +1751,10 @@ interface Destination {
       keys :List(Text)  # Host keys to translate.
   ) -> (result :TranslateKeysReply);
   # Remove only the named object identity, using a provider-enforced condition
-  # or immutable version id (requires `storage.deleteIfMatch`).
+  # or immutable version id (requires `storage.deleteIfMatch`). A
+  # guest over a remote service never checks first and then deletes
+  # unconditionally: where the service cannot enforce the identity, it answers
+  # `unsupported` for every key, present or not, and removes nothing.
   deleteIfMatch @14 (
       key :Text,  # Object key.
       etag :Text  # Nonempty identity from a previous listing or probe.
@@ -5148,6 +5153,14 @@ struct MediaDownloadParams {
   # header and refuses a body whose `Content-Type` names something else;
   # the host checks and re-encodes either kind regardless.
   media @3 :RemoteMedia;
+  # First byte to fetch of each body, when `rangeLength` is not zero.
+  rangeStart @4 :UInt64;
+  # How many bytes to fetch of each body from `rangeStart` on; `0` (the
+  # default) fetches whole bodies. At most `maxBytes`. A fetcher sends a
+  # `Range` header and stores only a `206` for exactly these bytes, with
+  # `DownloadResult.completeLength`; it stores nothing when the server
+  # answers with the whole body. The host then does without the range.
+  rangeLength @5 :UInt32;
 }
 
 # The kind of public media `MediaDownloader.downloadMedia` downloads.
@@ -5202,6 +5215,11 @@ struct DownloadResult {
   # answers its own clients `404` for a `404` or `410` here instead of a
   # gateway failure.
   status @11 :UInt16 $optional;
+  # Length of the complete body in bytes, from the `Content-Range` of a
+  # stored range (`MediaDownloadParams.rangeLength`); absent for a whole
+  # body. The host refuses a range of a body of another length than the one
+  # it is reading.
+  completeLength @12 :UInt64 $optional;
 }
 
 # Success payload of `MediaDownloader.downloadMedia`.

@@ -173,6 +173,7 @@ export const NAV: NavSpec[] = [
       "plugins/capabilities",
       "plugins/abi",
       "plugins/themes",
+      "plugins/compatibility",
       "plugins/registry",
       "plugins/sql-contract/README",
       "plugins/sql-contract/v1",

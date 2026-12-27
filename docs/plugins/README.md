@@ -29,6 +29,8 @@ through `bookclerk-workerd`. There is no in-process fallback.
   events, KV, queues and every capability's methods.
 - [Themes](themes.md): a plugin without code that changes how the web app
   and email look.
+- [Workers compatibility](compatibility.md): which Workers features work on
+  the pinned `workerd`, and which are clamped or refused.
 - [Plugin registry](registry.md): crate naming, release assets and the
   planned registry.
 - [SQL contract](sql-contract/README.md): what a database adapter must
