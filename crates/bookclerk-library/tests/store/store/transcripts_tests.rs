@@ -1,6 +1,8 @@
-//! Stored transcripts, under every database profile.
+//! Stored transcripts, under every database profile and on PostgreSQL
+//! (the `postgres_` tests, which CI runs against a disposable database).
 
 use super::*;
+use crate::store::tests::postgres_test_store;
 use crate::test_support::{sqlite::memory, Profile};
 use bookclerk_transcript::plan::Mode;
 use sea_orm::{ActiveModelTrait, EntityTrait, Set};
@@ -96,336 +98,411 @@ async fn untranscribed(store: &LibraryStore) -> Vec<String> {
 #[tokio::test]
 async fn a_transcript_names_every_file_of_its_copy() {
     for profile in Profile::ALL {
-        let store = memory(profile).await.into_store();
-        let first = edition(&store, "Emma").await;
-        let second = edition(&store, "Persuasion").await;
-        // More files than one write batch carries.
-        let mut files = Vec::new();
-        for part in 0..20_u64 {
-            let key = format!("Emma/part {part:02}.m4b");
-            let written_at = probed_file(&store, &first, &key).await;
-            files.push(heard(&key, &written_at, part * 60_000));
-        }
-        probed_file(&store, &second, "Persuasion/Persuasion.m4b").await;
-        let mut both = [first.clone(), second.clone()];
-        both.sort();
-        assert_eq!(untranscribed(&store).await, both);
-        // A page, and the page after it.
-        let page = store
-            .untranscribed_editions(&["local".to_string()], LATER, None, 1)
-            .await
-            .unwrap();
-        assert_eq!(page, both[..1]);
-        let next = store
-            .untranscribed_editions(&["local".to_string()], LATER, Some(&page[0]), 1)
-            .await
-            .unwrap();
-        assert_eq!(next, both[1..]);
-        // Nothing on a destination the caller cannot read, nor of audio
-        // still settling.
-        assert!(store
-            .untranscribed_editions(&[], LATER, None, 10)
-            .await
-            .unwrap()
-            .is_empty());
-        assert!(store
-            .untranscribed_editions(&["s3".to_string()], LATER, None, 10)
-            .await
-            .unwrap()
-            .is_empty());
-        assert!(store
-            .untranscribed_editions(&["local".to_string()], "2000-01-01T00:00:00Z", None, 10)
-            .await
-            .unwrap()
-            .is_empty());
-        assert!(store.edition_transcript(&first).await.unwrap().is_empty());
+        a_transcript_names_every_file_of_its_copy_on(
+            memory(profile).await.into_store(),
+            &format!("{profile:?}"),
+        )
+        .await;
+    }
+}
 
-        assert!(store
-            .store_copy_transcript(&of(&first, Mode::Sample, &files))
-            .await
-            .unwrap());
-        assert_eq!(untranscribed(&store).await, std::slice::from_ref(&second));
-        let read = store.edition_transcript(&first).await.unwrap();
-        assert_eq!(read.len(), 20, "{profile:?}");
-        assert!(read
-            .windows(2)
-            .all(|pair| pair[0].offset_ms < pair[1].offset_ms));
-        let one = &read[3];
-        assert_eq!(one.storage_key, "Emma/part 03.m4b");
-        assert_eq!(
-            one.transcript_key.as_deref(),
-            Some("Emma/part 03.m4b.transcript.jsonl")
-        );
-        assert_eq!(one.mode, Mode::Sample);
-        assert!(one.readable);
-        assert_eq!(one.model, MODEL);
-        assert_eq!(one.revision, "sha256:0a1b");
-        assert_eq!(
-            (one.offset_ms, one.duration_ms, one.covered_ms, one.words),
-            (180_000, 60_000, 30_000, 75)
-        );
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_a_transcript_names_every_file_of_its_copy() {
+    a_transcript_names_every_file_of_its_copy_on(postgres_test_store().await, "postgres").await;
+}
 
-        // A second transcript replaces the first, also with fewer files.
-        let whole = [NewFileTranscript {
-            transcript_key: String::new(),
-            covered_ms: 60_000,
-            words: 0,
-            ..files[0].clone()
-        }];
-        assert!(store
-            .store_copy_transcript(&of(&first, Mode::Full, &whole))
-            .await
-            .unwrap());
-        let read = store.edition_transcript(&first).await.unwrap();
-        assert_eq!(read.len(), 1);
-        assert_eq!(read[0].mode, Mode::Full);
-        assert_eq!(read[0].transcript_key, None);
-
-        // A job that could not finish writing the files forgets the rows.
-        store.forget_copy_transcript(&first).await.unwrap();
-        assert!(store.edition_transcript(&first).await.unwrap().is_empty());
-        assert_eq!(untranscribed(&store).await, both);
-        assert!(store
-            .store_copy_transcript(&of(&first, Mode::Full, &whole))
-            .await
-            .unwrap());
-
-        // The rows leave with their audio file.
-        crate::entities::edition_files::Entity::delete_by_id((
-            "local".to_owned(),
-            "Emma/part 00.m4b".to_owned(),
-        ))
-        .exec(store.db())
+/// Stores, reads, replaces and forgets a transcript on `store`. `on` names the database in a failure.
+async fn a_transcript_names_every_file_of_its_copy_on(store: LibraryStore, on: &str) {
+    let first = edition(&store, "Emma").await;
+    let second = edition(&store, "Persuasion").await;
+    // More files than one write batch carries.
+    let mut files = Vec::new();
+    for part in 0..20_u64 {
+        let key = format!("Emma/part {part:02}.m4b");
+        let written_at = probed_file(&store, &first, &key).await;
+        files.push(heard(&key, &written_at, part * 60_000));
+    }
+    probed_file(&store, &second, "Persuasion/Persuasion.m4b").await;
+    let mut both = [first.clone(), second.clone()];
+    both.sort();
+    assert_eq!(untranscribed(&store).await, both);
+    // A page, and the page after it.
+    let page = store
+        .untranscribed_editions(&["local".to_string()], LATER, None, 1)
         .await
         .unwrap();
-        assert!(store.edition_transcript(&first).await.unwrap().is_empty());
-        assert_eq!(untranscribed(&store).await, both);
-    }
+    assert_eq!(page, both[..1]);
+    let next = store
+        .untranscribed_editions(&["local".to_string()], LATER, Some(&page[0]), 1)
+        .await
+        .unwrap();
+    assert_eq!(next, both[1..]);
+    // Nothing on a destination the caller cannot read, nor of audio
+    // still settling.
+    assert!(store
+        .untranscribed_editions(&[], LATER, None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .untranscribed_editions(&["s3".to_string()], LATER, None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .untranscribed_editions(&["local".to_string()], "2000-01-01T00:00:00Z", None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(store.edition_transcript(&first).await.unwrap().is_empty());
+
+    assert!(store
+        .store_copy_transcript(&of(&first, Mode::Sample, &files))
+        .await
+        .unwrap());
+    assert_eq!(untranscribed(&store).await, std::slice::from_ref(&second));
+    let read = store.edition_transcript(&first).await.unwrap();
+    assert_eq!(read.len(), 20, "{on}");
+    assert!(read
+        .windows(2)
+        .all(|pair| pair[0].offset_ms < pair[1].offset_ms));
+    let one = &read[3];
+    assert_eq!(one.storage_key, "Emma/part 03.m4b");
+    assert_eq!(
+        one.transcript_key.as_deref(),
+        Some("Emma/part 03.m4b.transcript.jsonl")
+    );
+    assert_eq!(one.mode, Mode::Sample);
+    assert!(one.readable);
+    assert_eq!(one.model, MODEL);
+    assert_eq!(one.revision, "sha256:0a1b");
+    assert_eq!(
+        (one.offset_ms, one.duration_ms, one.covered_ms, one.words),
+        (180_000, 60_000, 30_000, 75)
+    );
+
+    // A second transcript replaces the first, also with fewer files.
+    let whole = [NewFileTranscript {
+        transcript_key: String::new(),
+        covered_ms: 60_000,
+        words: 0,
+        ..files[0].clone()
+    }];
+    assert!(store
+        .store_copy_transcript(&of(&first, Mode::Full, &whole))
+        .await
+        .unwrap());
+    let read = store.edition_transcript(&first).await.unwrap();
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].mode, Mode::Full);
+    assert_eq!(read[0].transcript_key, None);
+
+    // A job that could not finish writing the files forgets the rows.
+    store.forget_copy_transcript(&first).await.unwrap();
+    assert!(store.edition_transcript(&first).await.unwrap().is_empty());
+    assert_eq!(untranscribed(&store).await, both);
+    assert!(store
+        .store_copy_transcript(&of(&first, Mode::Full, &whole))
+        .await
+        .unwrap());
+
+    // The rows leave with their audio file.
+    crate::entities::edition_files::Entity::delete_by_id((
+        "local".to_owned(),
+        "Emma/part 00.m4b".to_owned(),
+    ))
+    .exec(store.db())
+    .await
+    .unwrap();
+    assert!(store.edition_transcript(&first).await.unwrap().is_empty());
+    assert_eq!(untranscribed(&store).await, both);
 }
 
 #[tokio::test]
 async fn two_writers_leave_one_transcript() {
     for profile in Profile::ALL {
-        let store = memory(profile).await.into_store();
-        let emma = edition(&store, "Emma").await;
-        let first_at = probed_file(&store, &emma, "Emma/Emma.m4b").await;
-        let second_at = probed_file(&store, &emma, "Emma/part 2.m4b").await;
-        let first = [heard("Emma/Emma.m4b", &first_at, 0)];
-        let second = [heard("Emma/part 2.m4b", &second_at, 0)];
+        two_writers_leave_one_transcript_on(
+            memory(profile).await.into_store(),
+            &format!("{profile:?}"),
+        )
+        .await;
+    }
+}
 
-        // Two nodes describe two copies at once: whichever publishes
-        // last is the transcript, and nothing of the other stays.
-        for _ in 0..8 {
-            let (sampled, whole) = (
-                of(&emma, Mode::Sample, &first),
-                of(&emma, Mode::Full, &second),
-            );
-            let (one, other) = tokio::join!(
-                store.store_copy_transcript(&sampled),
-                store.store_copy_transcript(&whole),
-            );
-            assert!(one.unwrap() || other.unwrap(), "{profile:?}");
-            let read = store.edition_transcript(&emma).await.unwrap();
-            assert_eq!(read.len(), 1, "{profile:?}");
-        }
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_two_writers_leave_one_transcript() {
+    two_writers_leave_one_transcript_on(postgres_test_store().await, "postgres").await;
+}
+
+/// Publishes two writes of one edition at once on `store`. `on` names the database in a failure.
+async fn two_writers_leave_one_transcript_on(store: LibraryStore, on: &str) {
+    let emma = edition(&store, "Emma").await;
+    let first_at = probed_file(&store, &emma, "Emma/Emma.m4b").await;
+    let second_at = probed_file(&store, &emma, "Emma/part 2.m4b").await;
+    let first = [heard("Emma/Emma.m4b", &first_at, 0)];
+    let second = [heard("Emma/part 2.m4b", &second_at, 0)];
+
+    // Two nodes describe two copies at once: whichever publishes
+    // last is the transcript, and nothing of the other stays.
+    for _ in 0..8 {
+        let (sampled, whole) = (
+            of(&emma, Mode::Sample, &first),
+            of(&emma, Mode::Full, &second),
+        );
+        let (one, other) = tokio::join!(
+            store.store_copy_transcript(&sampled),
+            store.store_copy_transcript(&whole),
+        );
+        assert!(one.unwrap() || other.unwrap(), "{on}");
+        let read = store.edition_transcript(&emma).await.unwrap();
+        assert_eq!(read.len(), 1, "{on}");
     }
 }
 
 #[tokio::test]
 async fn a_copy_that_changed_keeps_no_transcript() {
     for profile in Profile::ALL {
-        let store = memory(profile).await.into_store();
-        let emma = edition(&store, "Emma").await;
-        let other = edition(&store, "Persuasion").await;
-        let written_at = probed_file(&store, &emma, "Emma/Emma.m4b").await;
-        let second_at = probed_file(&store, &emma, "Emma/part 2.m4b").await;
-        let files = [
-            heard("Emma/Emma.m4b", &written_at, 0),
-            heard("Emma/part 2.m4b", &second_at, 60_000),
-        ];
-
-        // One file was written again since the job read it.
-        let row = crate::entities::edition_files::Entity::find_by_id((
-            "local".to_owned(),
-            "Emma/part 2.m4b".to_owned(),
-        ))
-        .one(store.db())
-        .await
-        .unwrap()
-        .unwrap();
-        let mut row: crate::entities::edition_files::ActiveModel = row.into();
-        row.written_at = Set("2031-01-01T00:00:00+00:00".to_owned());
-        row.update(store.db()).await.unwrap();
-        assert!(!store
-            .store_copy_transcript(&of(&emma, Mode::Sample, &files))
-            .await
-            .unwrap());
-        assert!(store.edition_transcript(&emma).await.unwrap().is_empty());
-        assert_eq!(
-            untranscribed(&store).await,
-            std::slice::from_ref(&emma),
-            "{profile:?}"
-        );
-
-        // Audio of another edition is not this one's to describe.
-        assert!(!store
-            .store_copy_transcript(&of(&other, Mode::Sample, &files[..1]))
-            .await
-            .unwrap());
-        assert!(store.edition_transcript(&other).await.unwrap().is_empty());
-
-        // An unreadable copy is remembered, so the walk passes it by.
-        let unreadable = NewCopyTranscript {
-            readable: false,
-            model: "",
-            revision: "",
-            ..of(&emma, Mode::Sample, &files[..1])
-        };
-        assert!(store.store_copy_transcript(&unreadable).await.unwrap());
-        let read = store.edition_transcript(&emma).await.unwrap();
-        assert_eq!(read.len(), 1);
-        assert!(!read[0].readable);
-        assert!(untranscribed(&store).await.is_empty());
-
-        // Written again, the copy may be readable now: the walk tries it.
-        let row = crate::entities::edition_files::Entity::find_by_id((
-            "local".to_owned(),
-            "Emma/Emma.m4b".to_owned(),
-        ))
-        .one(store.db())
-        .await
-        .unwrap()
-        .unwrap();
-        let mut row: crate::entities::edition_files::ActiveModel = row.into();
-        row.written_at = Set("2031-02-01T00:00:00+00:00".to_owned());
-        row.update(store.db()).await.unwrap();
-        assert_eq!(
-            untranscribed(&store).await,
-            std::slice::from_ref(&emma),
-            "{profile:?}"
-        );
+        a_copy_that_changed_keeps_no_transcript_on(
+            memory(profile).await.into_store(),
+            &format!("{profile:?}"),
+        )
+        .await;
     }
+}
+
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_a_copy_that_changed_keeps_no_transcript() {
+    a_copy_that_changed_keeps_no_transcript_on(postgres_test_store().await, "postgres").await;
+}
+
+/// Refuses the transcript of a copy that changed on `store`. `on` names the database in a failure.
+async fn a_copy_that_changed_keeps_no_transcript_on(store: LibraryStore, on: &str) {
+    let emma = edition(&store, "Emma").await;
+    let other = edition(&store, "Persuasion").await;
+    let written_at = probed_file(&store, &emma, "Emma/Emma.m4b").await;
+    let second_at = probed_file(&store, &emma, "Emma/part 2.m4b").await;
+    let files = [
+        heard("Emma/Emma.m4b", &written_at, 0),
+        heard("Emma/part 2.m4b", &second_at, 60_000),
+    ];
+
+    // One file was written again since the job read it.
+    let row = crate::entities::edition_files::Entity::find_by_id((
+        "local".to_owned(),
+        "Emma/part 2.m4b".to_owned(),
+    ))
+    .one(store.db())
+    .await
+    .unwrap()
+    .unwrap();
+    let mut row: crate::entities::edition_files::ActiveModel = row.into();
+    row.written_at = Set("2031-01-01T00:00:00+00:00".to_owned());
+    row.update(store.db()).await.unwrap();
+    assert!(!store
+        .store_copy_transcript(&of(&emma, Mode::Sample, &files))
+        .await
+        .unwrap());
+    assert!(store.edition_transcript(&emma).await.unwrap().is_empty());
+    assert_eq!(
+        untranscribed(&store).await,
+        std::slice::from_ref(&emma),
+        "{on}"
+    );
+
+    // Audio of another edition is not this one's to describe.
+    assert!(!store
+        .store_copy_transcript(&of(&other, Mode::Sample, &files[..1]))
+        .await
+        .unwrap());
+    assert!(store.edition_transcript(&other).await.unwrap().is_empty());
+
+    // An unreadable copy is remembered, so the walk passes it by.
+    let unreadable = NewCopyTranscript {
+        readable: false,
+        model: "",
+        revision: "",
+        ..of(&emma, Mode::Sample, &files[..1])
+    };
+    assert!(store.store_copy_transcript(&unreadable).await.unwrap());
+    let read = store.edition_transcript(&emma).await.unwrap();
+    assert_eq!(read.len(), 1);
+    assert!(!read[0].readable);
+    assert!(untranscribed(&store).await.is_empty());
+
+    // Written again, the copy may be readable now: the walk tries it.
+    let row = crate::entities::edition_files::Entity::find_by_id((
+        "local".to_owned(),
+        "Emma/Emma.m4b".to_owned(),
+    ))
+    .one(store.db())
+    .await
+    .unwrap()
+    .unwrap();
+    let mut row: crate::entities::edition_files::ActiveModel = row.into();
+    row.written_at = Set("2031-02-01T00:00:00+00:00".to_owned());
+    row.update(store.db()).await.unwrap();
+    assert_eq!(
+        untranscribed(&store).await,
+        std::slice::from_ref(&emma),
+        "{on}"
+    );
 }
 
 #[tokio::test]
 async fn an_unreadable_copy_is_tried_again_when_any_file_changes() {
     for profile in Profile::ALL {
-        let store = memory(profile).await.into_store();
-        let emma = edition(&store, "Emma").await;
-        let first_at = probed_file(&store, &emma, "Emma/Emma.m4b").await;
-        let second_at = probed_file(&store, &emma, "Emma/part 2.m4b").await;
-        let files = [
-            heard("Emma/Emma.m4b", &first_at, 0),
-            heard("Emma/part 2.m4b", &second_at, 60_000),
-        ];
-        let unreadable = NewCopyTranscript {
-            readable: false,
-            model: "",
-            revision: "",
-            ..of(&emma, Mode::Sample, &files)
-        };
-        assert!(store.store_copy_transcript(&unreadable).await.unwrap());
-        assert!(untranscribed(&store).await.is_empty(), "{profile:?}");
-
-        // "Could not be read" was said of the whole copy: one file of
-        // it written again is reason to listen again, though the row of
-        // the other still matches its file.
-        let row = crate::entities::edition_files::Entity::find_by_id((
-            "local".to_owned(),
-            "Emma/part 2.m4b".to_owned(),
-        ))
-        .one(store.db())
-        .await
-        .unwrap()
-        .unwrap();
-        let mut row: crate::entities::edition_files::ActiveModel = row.into();
-        row.written_at = Set("2031-02-01T00:00:00+00:00".to_owned());
-        row.update(store.db()).await.unwrap();
-        assert_eq!(
-            untranscribed(&store).await,
-            std::slice::from_ref(&emma),
-            "{profile:?}"
-        );
+        an_unreadable_copy_is_tried_again_when_any_file_changes_on(
+            memory(profile).await.into_store(),
+            &format!("{profile:?}"),
+        )
+        .await;
     }
+}
+
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_an_unreadable_copy_is_tried_again_when_any_file_changes() {
+    an_unreadable_copy_is_tried_again_when_any_file_changes_on(
+        postgres_test_store().await,
+        "postgres",
+    )
+    .await;
+}
+
+/// Lists an unreadable copy again once one of its files changed on `store`. `on` names the database in a failure.
+async fn an_unreadable_copy_is_tried_again_when_any_file_changes_on(store: LibraryStore, on: &str) {
+    let emma = edition(&store, "Emma").await;
+    let first_at = probed_file(&store, &emma, "Emma/Emma.m4b").await;
+    let second_at = probed_file(&store, &emma, "Emma/part 2.m4b").await;
+    let files = [
+        heard("Emma/Emma.m4b", &first_at, 0),
+        heard("Emma/part 2.m4b", &second_at, 60_000),
+    ];
+    let unreadable = NewCopyTranscript {
+        readable: false,
+        model: "",
+        revision: "",
+        ..of(&emma, Mode::Sample, &files)
+    };
+    assert!(store.store_copy_transcript(&unreadable).await.unwrap());
+    assert!(untranscribed(&store).await.is_empty(), "{on}");
+
+    // "Could not be read" was said of the whole copy: one file of
+    // it written again is reason to listen again, though the row of
+    // the other still matches its file.
+    let row = crate::entities::edition_files::Entity::find_by_id((
+        "local".to_owned(),
+        "Emma/part 2.m4b".to_owned(),
+    ))
+    .one(store.db())
+    .await
+    .unwrap()
+    .unwrap();
+    let mut row: crate::entities::edition_files::ActiveModel = row.into();
+    row.written_at = Set("2031-02-01T00:00:00+00:00".to_owned());
+    row.update(store.db()).await.unwrap();
+    assert_eq!(
+        untranscribed(&store).await,
+        std::slice::from_ref(&emma),
+        "{on}"
+    );
 }
 
 #[tokio::test]
 async fn a_full_transcript_is_wanted_until_one_is_stored() {
     for profile in Profile::ALL {
-        let store = memory(profile).await.into_store();
-        let emma = edition(&store, "Emma").await;
-        let written_at = probed_file(&store, &emma, "Emma/Emma.m4b").await;
-        let files = [heard("Emma/Emma.m4b", &written_at, 0)];
-        let here = ["local".to_string()];
-        assert_eq!(
-            store.edition_audio_stamps(&emma, "local").await.unwrap(),
-            [("Emma/Emma.m4b".to_string(), written_at.clone())]
-        );
-        assert!(store
-            .edition_audio_stamps(&emma, "s3")
-            .await
-            .unwrap()
-            .is_empty());
-        assert!(!store
-            .request_full_transcript("no-such-edition")
-            .await
-            .unwrap());
-        assert!(!store.full_transcript_requested(&emma).await.unwrap());
-        assert!(store
-            .full_transcripts_wanted(&here, None, 10)
-            .await
-            .unwrap()
-            .is_empty());
-        // Asking twice is asking once.
-        assert!(store.request_full_transcript(&emma).await.unwrap());
-        assert!(store.request_full_transcript(&emma).await.unwrap());
-        assert!(store.full_transcript_requested(&emma).await.unwrap());
-        assert_eq!(
-            store
-                .full_transcripts_wanted(&here, None, 10)
-                .await
-                .unwrap(),
-            std::slice::from_ref(&emma),
-            "{profile:?}"
-        );
-        assert!(store
-            .full_transcripts_wanted(&here, Some(&emma), 10)
-            .await
-            .unwrap()
-            .is_empty());
-        // Nothing is wanted of a node that holds none of its audio.
-        assert!(store
-            .full_transcripts_wanted(&[], None, 10)
-            .await
-            .unwrap()
-            .is_empty());
-        assert!(store
-            .full_transcripts_wanted(&["s3".to_string()], None, 10)
-            .await
-            .unwrap()
-            .is_empty());
-        // A sample does not answer it; a full transcript does.
-        assert!(store
-            .store_copy_transcript(&of(&emma, Mode::Sample, &files))
-            .await
-            .unwrap());
-        assert_eq!(
-            store
-                .full_transcripts_wanted(&here, None, 10)
-                .await
-                .unwrap(),
-            std::slice::from_ref(&emma)
-        );
-        assert!(store
-            .store_copy_transcript(&of(&emma, Mode::Full, &files))
-            .await
-            .unwrap());
-        assert!(store
-            .full_transcripts_wanted(&here, None, 10)
-            .await
-            .unwrap()
-            .is_empty());
+        a_full_transcript_is_wanted_until_one_is_stored_on(
+            memory(profile).await.into_store(),
+            &format!("{profile:?}"),
+        )
+        .await;
     }
+}
+
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_a_full_transcript_is_wanted_until_one_is_stored() {
+    a_full_transcript_is_wanted_until_one_is_stored_on(postgres_test_store().await, "postgres")
+        .await;
+}
+
+/// Follows a request for a full transcript on `store`. `on` names the database in a failure.
+async fn a_full_transcript_is_wanted_until_one_is_stored_on(store: LibraryStore, on: &str) {
+    let emma = edition(&store, "Emma").await;
+    let written_at = probed_file(&store, &emma, "Emma/Emma.m4b").await;
+    let files = [heard("Emma/Emma.m4b", &written_at, 0)];
+    let here = ["local".to_string()];
+    assert_eq!(
+        store.edition_audio_stamps(&emma, "local").await.unwrap(),
+        [("Emma/Emma.m4b".to_string(), written_at.clone())]
+    );
+    assert!(store
+        .edition_audio_stamps(&emma, "s3")
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(!store
+        .request_full_transcript("no-such-edition")
+        .await
+        .unwrap());
+    assert!(!store.full_transcript_requested(&emma).await.unwrap());
+    assert!(store
+        .full_transcripts_wanted(&here, None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    // Asking twice is asking once.
+    assert!(store.request_full_transcript(&emma).await.unwrap());
+    assert!(store.request_full_transcript(&emma).await.unwrap());
+    assert!(store.full_transcript_requested(&emma).await.unwrap());
+    assert_eq!(
+        store
+            .full_transcripts_wanted(&here, None, 10)
+            .await
+            .unwrap(),
+        std::slice::from_ref(&emma),
+        "{on}"
+    );
+    assert!(store
+        .full_transcripts_wanted(&here, Some(&emma), 10)
+        .await
+        .unwrap()
+        .is_empty());
+    // Nothing is wanted of a node that holds none of its audio.
+    assert!(store
+        .full_transcripts_wanted(&[], None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .full_transcripts_wanted(&["s3".to_string()], None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    // A sample does not answer it; a full transcript does.
+    assert!(store
+        .store_copy_transcript(&of(&emma, Mode::Sample, &files))
+        .await
+        .unwrap());
+    assert_eq!(
+        store
+            .full_transcripts_wanted(&here, None, 10)
+            .await
+            .unwrap(),
+        std::slice::from_ref(&emma)
+    );
+    assert!(store
+        .store_copy_transcript(&of(&emma, Mode::Full, &files))
+        .await
+        .unwrap());
+    assert!(store
+        .full_transcripts_wanted(&here, None, 10)
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]

@@ -294,6 +294,17 @@ async fn the_walk_transcribes_stored_books() {
     assert!(summary.ends_with("no speech-to-text model"), "{summary}");
     assert!(idle());
     set_idle_until(None);
+    // A walk someone asked for finds no model either, and leaves the
+    // scheduled walk's wait alone.
+    let asked_walk = Walk {
+        fresh: true,
+        ..walk_with(&no_worker, None, None)
+    };
+    let summary = walk_transcripts(&state, None, &asked_walk)
+        .await
+        .expect("walk");
+    assert!(summary.ends_with("no speech-to-text model"), "{summary}");
+    assert!(!idle());
 
     let model = FakeSpeech::new();
     state

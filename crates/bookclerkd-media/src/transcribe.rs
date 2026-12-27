@@ -1244,47 +1244,23 @@ impl Job<'_> {
     /// Writes the transcript files of a copy that was heard to its end,
     /// or none for an unreadable one, and records the copy's rows.
     ///
-    /// A transcript made again writes over the files of the one before.
-    /// When it cannot be finished, whatever the reason, the earlier rows
-    /// would name a mixture of old and new text, so they are forgotten
-    /// and a later walk makes the transcript again.
+    /// A transcript made again writes over the files of the one before,
+    /// so the earlier rows are forgotten before the first file is
+    /// touched: were the write to stop halfway, they would name a
+    /// mixture of old and new text. A later walk then makes the
+    /// transcript again.
     ///
     /// # Errors
     ///
-    /// Returns the library error of a failed write.
+    /// Returns the library error of a failed write; when the earlier rows
+    /// cannot be forgotten, no transcript file has been written over.
     async fn store(
         &self,
         checkpoint: &Checkpoint,
         spans: &[FileSpan],
         readable: bool,
     ) -> bookclerk_library::Result<Heard> {
-        let mut written = false;
-        let stored = self.write(checkpoint, spans, readable, &mut written).await;
-        if written && !matches!(stored, Ok(Heard::Stored | Heard::Unreadable)) {
-            let forgotten = self
-                .library
-                .forget_copy_transcript(&checkpoint.plan.edition_id)
-                .await;
-            if let (Ok(_), Err(error)) = (&stored, forgotten) {
-                return Err(error);
-            }
-        }
-        stored
-    }
-
-    /// [`Self::store`] without the clearing up, setting `written` once a
-    /// transcript file may have been written over.
-    ///
-    /// # Errors
-    ///
-    /// Returns the library error of a failed write.
-    async fn write(
-        &self,
-        checkpoint: &Checkpoint,
-        spans: &[FileSpan],
-        readable: bool,
-        written: &mut bool,
-    ) -> bookclerk_library::Result<Heard> {
+        let mut forgotten = false;
         let plan = &checkpoint.plan;
         let Some(destination) = self.destinations.iter().find(|d| d.id == plan.destination) else {
             return Ok(Heard::Skipped);
@@ -1341,7 +1317,12 @@ impl Job<'_> {
                 {
                     return Ok(Heard::Moved);
                 }
-                *written = true;
+                if !forgotten {
+                    self.library
+                        .forget_copy_transcript(&plan.edition_id)
+                        .await?;
+                    forgotten = true;
+                }
                 let meta = ObjectMeta {
                     content_type: Some("application/x-ndjson".to_owned()),
                     content_length: u64::try_from(bytes.len()).ok(),
@@ -1546,7 +1527,9 @@ async fn walk_transcripts(
     let ids = destination_ids(&destinations);
     let router = Arc::clone(&state.deployment_runtime().ai);
     let Some(speech) = Speech::current(&router).await else {
-        set_idle_until(Some(Instant::now() + IDLE_INTERVAL));
+        if !walk.fresh {
+            set_idle_until(Some(Instant::now() + IDLE_INTERVAL));
+        }
         return Ok(Totals::default().summary("no speech-to-text model"));
     };
     drop_old_checkpoints(walk.checkpoints).await;
