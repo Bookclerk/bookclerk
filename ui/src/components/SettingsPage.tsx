@@ -352,6 +352,7 @@ export function SettingsPage({
             server={server}
             plugins={plugins}
             onOpenPlugins={() => onOpen({ page: "plugins" })}
+            onOpenActivity={() => nav.onNavigate("activity")}
             onSessionExpired={onSessionExpired}
           />
         );
