@@ -31,6 +31,7 @@
     clippy::unwrap_used
 )]
 
+mod adopt;
 mod archive;
 pub mod capabilities;
 mod chapter_align;
@@ -46,6 +47,7 @@ mod pcm_stream;
 pub mod pcm_wire;
 mod pool;
 mod probe;
+mod reply;
 pub mod sample;
 mod stream_view;
 mod tag_worker;
@@ -53,14 +55,12 @@ mod worker_pipe;
 
 pub use archive::{check_report as check_archive_report, extract_archive};
 pub use bookclerk_cover::{CoverSet, CoverSize};
+/// The trim window of [`remux_trimmed_async`]. The parser itself is not
+/// re-exported: a file nobody vouches for is parsed in the worker.
+pub use bookclerk_mp4::TrimRange;
 pub use bookclerk_mp4::{
     brand_durations_from_chapter_info, brand_trim_range, rebase_chapters_after_brand_trim,
     runtime_length_ms_from_chapter_info, BrandDurations,
-};
-/// Container plumbing lives in [`bookclerk_mp4`]; these are re-exported so
-/// callers of this crate do not need a second dependency to read an M4B.
-pub use bookclerk_mp4::{
-    extract_mp4a_config, parse_mp4, track_duration_ms, Mp4aConfig, SampleEntryKind, TrimRange,
 };
 pub use bookclerk_tags::{ByteSpan, TagRecord};
 pub use chapter_align::{scale_chapters_to_duration, ChapterAlignOptions};
@@ -78,6 +78,7 @@ pub use pool::{
     WORKER_ENFORCEMENT_ENV,
 };
 pub use probe::{AudioProbe, FileRange};
+pub use reply::{parse_reply, ReplyError, ReplyRules, MAX_MESSAGE_CHARS, MAX_REPLY_BYTES};
 pub use sample::{source_bitrate, SampleCodec, SampleEncoding, SampleLayout};
 pub use stream_view::{header_boxes, ViewRange, MAX_STREAM_VIEW_INPUT_BYTES};
 pub use tag_worker::{RangeSource, TAG_WORKER_ARG};
@@ -221,3 +222,6 @@ pub async fn align_chapter_starts_async(
         }
     }
 }
+
+#[cfg(all(test, unix))]
+mod adopt_tests;

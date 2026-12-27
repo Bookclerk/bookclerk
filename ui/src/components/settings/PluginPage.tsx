@@ -3,6 +3,7 @@ import { NotifierMessagesGroup } from "@/components/DeliveryLog";
 import { DeliverabilityPanel } from "@/components/DeliverabilityPanel";
 import { GuidedSetupPanel } from "@/components/GuidedSetupPanel";
 import { PlacementPanel } from "@/components/PlacementPanel";
+import { FillRow } from "@/components/settings/FillRow";
 import { PluginLogo } from "@/components/settings/PluginLogo";
 import { PluginOptionRow } from "@/components/settings/PluginOptionRow";
 import {
@@ -29,6 +30,7 @@ import {
   pluginOn,
   pluginPermissions,
   pluginRef,
+  pluginRuns,
   pluginState,
   pluginVersionLine,
   type PluginPermission,
@@ -133,16 +135,19 @@ function PluginDetail({
   settings,
   server,
   plugins,
+  onOpenActivity,
   onSessionExpired,
 }: {
   plugin: PluginSettingsGroup;
   settings: SettingsResponse;
   server: ServerSettings;
   plugins: Plugins;
+  onOpenActivity: () => void;
   onSessionExpired: () => void;
 }) {
   const consent = plugins.consents[pluginConsentKey(plugin)];
   const on = pluginOn(plugin);
+  const runs = pluginRuns(plugin);
   const state = pluginState(plugin, consent, pluginLoaded(settings.effective, plugin));
   const instance = Boolean(plugin.plugin_instance_id);
   const enabled = enabledOption(plugin);
@@ -214,6 +219,16 @@ function PluginDetail({
             </ul>
           </div>
         ) : null}
+        {(on || runs) && plugin.plugin_instance_id && pluginKind(plugin) === "storage" ? (
+          <FillRow
+            instanceId={plugin.plugin_instance_id}
+            running={runs}
+            onWait={server.reread}
+            disabled={server.busy}
+            onOpenActivity={onOpenActivity}
+            onSessionExpired={onSessionExpired}
+          />
+        ) : null}
       </Group>
       {options.length > 0 ? (
         <Group title="Settings">
@@ -256,19 +271,22 @@ function PluginDetail({
  * One plugin's page: whether it runs and where, its settings, its guided
  * setup and checks, and what it may do.
  *
- * @param props - `pluginId` is its reference from the address.
+ * @param props - `pluginId` is its reference from the address;
+ *   `onOpenActivity` opens Activity, where a storage plugin's copying shows.
  */
 export function PluginPage({
   pluginId,
   server,
   plugins,
   onOpenPlugins,
+  onOpenActivity,
   onSessionExpired,
 }: {
   pluginId: string;
   server: ServerSettings;
   plugins: Plugins;
   onOpenPlugins: () => void;
+  onOpenActivity: () => void;
   onSessionExpired: () => void;
 }) {
   const { settings } = server;
@@ -314,6 +332,7 @@ export function PluginPage({
         settings={settings}
         server={server}
         plugins={plugins}
+        onOpenActivity={onOpenActivity}
         onSessionExpired={onSessionExpired}
       />
     </>

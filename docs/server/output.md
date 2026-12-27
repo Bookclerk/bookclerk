@@ -750,8 +750,8 @@ when a player scans the whole destination, so it doesn't see the book
 twice.
 
 With companion PDFs on (`output.download_pdf`), each destination gets
-one PDF. The setting is per destination: the acquire fetches the PDF
-when any destination keeps it, and writes it only to the destinations
+one PDF. The setting is per destination: the store's plugin downloads the PDF
+when any destination keeps it, and the acquire writes it only to the destinations
 that do. A destination that takes the main output keeps it beside the
 main output, at the usual name. A destination that takes only extra
 copies gets it beside the first of them, in that copy's folder:
@@ -1091,7 +1091,17 @@ delivery to wait for.
 
 A destination added after books were delivered, or one whose filter now
 takes more books, starts without them. An administrator can fill it from
-the books other destinations hold, without a download:
+the books other destinations hold, without a download. A fill never starts
+by itself.
+
+In the web app, choose **Fill destinations** in **Activity**, or **Copy
+them** on a storage plugin's page in **Settings → Plugins**. Both ask first,
+fill every destination of the library, and show the copying in
+**Activity**. **Copy them** waits until the plugin runs, and a drop folder
+has none. An Administrator whose **Scan and acquire library-wide** switch is
+off fills only from their own store accounts.
+
+From the command line:
 
 ```sh
 bookclerk library fill
