@@ -941,6 +941,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "bookclerk-acquire"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bookclerk-config",
+ "bookclerk-control-plane",
+ "bookclerk-cover",
+ "bookclerk-enrich",
+ "bookclerk-library",
+ "bookclerk-media",
+ "bookclerk-naming",
+ "bookclerk-plugin-abi",
+ "bookclerk-plugin-manifest",
+ "bookclerk-resolve",
+ "bookclerk-source",
+ "bookclerk-storage",
+ "bookclerk-tags",
+ "bytes",
+ "chrono",
+ "futures",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "bookclerk-archive"
 version = "0.1.0"
 dependencies = [
@@ -1177,6 +1210,7 @@ dependencies = [
  "bookclerk-library",
  "bookclerk-library-schema",
  "bookclerk-media",
+ "bookclerk-migrate",
  "bookclerk-model-pack",
  "bookclerk-mp4",
  "bookclerk-node-proto",
@@ -1383,6 +1417,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "bookclerk-migrate"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bookclerk-archive",
+ "bookclerk-config",
+ "bookclerk-control-plane",
+ "bookclerk-library",
+ "bookclerk-naming",
+ "bookclerk-plugin-host",
+ "chrono",
+ "flate2",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "bookclerk-model-pack"
 version = "0.1.0"
 dependencies = [
@@ -1556,6 +1613,52 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "bookclerk-plugin-host"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "bookclerk-acquire",
+ "bookclerk-archive",
+ "bookclerk-config",
+ "bookclerk-control-plane",
+ "bookclerk-db-exec",
+ "bookclerk-integrations",
+ "bookclerk-library",
+ "bookclerk-media",
+ "bookclerk-plugin-abi",
+ "bookclerk-plugin-catalog",
+ "bookclerk-plugin-manifest",
+ "bookclerk-plugin-sdk",
+ "bookclerk-sandbox",
+ "bookclerk-source",
+ "bookclerk-storage",
+ "bookclerk-tls",
+ "bookclerk-workerd",
+ "bytes",
+ "chrono",
+ "directories",
+ "dunce",
+ "fs4 1.1.1",
+ "hex",
+ "libc",
+ "rustix 1.1.6",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "tracing",
+ "url",
+ "uuid",
+ "windows-sys 0.101.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -1744,6 +1847,30 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "bookclerk-storage"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bookclerk-config",
+ "bookclerk-plugin-sdk",
+ "bytes",
+ "fs4 1.1.1",
+ "hex",
+ "libc",
+ "same-file",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "uuid",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

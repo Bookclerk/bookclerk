@@ -53,6 +53,8 @@ boundary extends it.
 | `artifact_url` | The address a registry's package manifest names for its archive, and the recorded package coordinate that says whether a file on this host may be named instead | `bookclerk-plugin-catalog::check_remote_url`, `ArtifactSource::of_coordinate` |
 | `model_fetch`                | What the host parses while it downloads a model for a model plugin: the registry's token reply and the plugin package's model list (`models.json`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `bookclerk-plugin-catalog::parse_token_reply`, `ModelOffers::parse`                                                                                                                                                                                                                                                                                                                                         |
 | `archive_extract`            | Archives people upload (ZIP, tar and gzip tar): entry names, links, sizes and compression ratios, walked by the media worker's extract job; and plugin packages, walked by the installer                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `bookclerk-archive::extract`                                                                                                                                                                                                                                                                                                                                                                                |
+| `native_backup`              | Backups given to `bookclerk import native` (gzip tar): which names, entry types and sizes may reach the files folder                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `bookclerk-archive::read_backup`                                                                                                                                                                                                                                                                                                                                                                            |
+| `libation_db`                | A Libation `LibationContext.db` given to `bookclerk import libation`: a SQLite file whose own schema could name views, triggers and virtual tables                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `bookclerk-migrate::read_libation_db`                                                                                                                                                                                                                                                                                                                                                                       |
 | `archive_report`             | The media worker's extract report, read by the host: written paths, sizes and totals                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `bookclerk-archive::ExtractReport::validate`                                                                                                                                                                                                                                                                                                                                                                |
 | `chapter_write` | M4B files the media worker writes a chapter list into (store downloads, and what a remux made of them): track ids, chapter references and chunk offsets in `moov`, and the boxes around the media | `bookclerk-media::write_audiobook_chapters` |
 | `media_keep_codec`           | Audio parts the media worker copies into an M4B without re-encoding them (`output.keep_codec_in_m4b`): MP4 sample entries and tables, Ogg and FLAC headers and packets                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `bookclerk-media::package_keeping_codec`                                                                                                                                                                                                                                                                                                                                                                    |
@@ -571,6 +573,19 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   same rule, never where a file is and never in a second spelling. The shared oracle is
   `fuzz/oracles/archive_extract.rs`,
   replayed from `bookclerk-archive`.
+- **`native_backup`**: the input is a backup, tried as it is and as the tar
+  inside a whole gzip stream. Two reads agree, every file handed over has a
+  name on a list written apart from the crate's (never `master.key`,
+  `node-identity.json` or a plugin's program), no two names differ only by
+  case, and sizes match the headers and stay under the caps. The shared
+  oracle is `fuzz/oracles/native_backup.rs`, replayed from
+  `bookclerk-archive`.
+- **`libation_db`**: the input is a SQLite file, read from disk under small
+  caps. The read keeps to its deadline and leaves the file as it was. A file
+  it accepts has an ordinary table by each name the query reads, asked of
+  SQLite's `table_list` rather than of the schema text the reader checks.
+  The shared oracle is `fuzz/oracles/libation_db.rs`, replayed from
+  `bookclerk-migrate`.
 - **`archive_report`**: the input is a worker's JSON report. A report the
   host accepts names only paths that stay inside the folder by the same
   independent rule, in canonical form and none folding to another, with
@@ -3565,8 +3580,8 @@ and redirect URI checks belong to `@cloudflare/workers-oauth-provider`.
 ### Sign-in relay Worker
 
 The tests and corpora live in `tools/link/` (see the
-[sign-in relay ADR](../adr/sign-in-relay.md)). All three run in
-`requests.fuzz.test.ts`.
+[sign-in relay ADR](../adr/sign-in-relay.md)). The client address runs in
+`client-network.fuzz.test.ts`, the others in `requests.fuzz.test.ts`.
 
 - **Registration** (`parseRegistration` in `requests.ts`). It reads a
   library's `POST /v1/sessions` body.
@@ -3588,6 +3603,13 @@ The tests and corpora live in `tools/link/` (see the
     exactly when no key repeats, the state is a session id, and it is
     either a success with exactly `code`, `state` and `iss` or an error
     with only the error fields, every value printable ASCII.
+- **Client address** (`clientNetwork` in `client-network.ts`). It turns
+  `CF-Connecting-IP` into the network the rate limits count.
+  - Corpus: `corpus/client_address/`.
+  - Oracle: an address reader that expands IPv6 to one 128-bit number. The
+    key is the IPv4 address, the first 64 bits of an IPv6 address, or
+    `unknown`; random hosts of one `/64` share a key and a neighboring
+    `/64` never does.
 
 ### Discord bot Worker
 
@@ -3734,6 +3756,10 @@ fuzzing in `npm test`.
 inputs live in `tools/demo/src/routes.ts`, `src/inputs.ts`,
 `src/sign-in-pages.ts`, `src/live.ts` and `src/alerts.ts`.
 
+- **Client address** (`clientNetwork` in `src/client-network.ts`) picks the
+  network the visitor limits count. Corpus `client_address/`, run by
+  `test/client-network.fuzz.test.ts`. Oracle: the same as the
+  [sign-in relay](#sign-in-relay-worker)'s.
 - **Route check** (`classify`) decides whether a visitor's request may
   reach their container. Corpus `route/`. Oracle: a forwarded path decodes
   to clean segments and matches no refused operation, a write matches a

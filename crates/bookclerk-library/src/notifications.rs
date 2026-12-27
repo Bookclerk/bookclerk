@@ -305,7 +305,7 @@ impl MintedToken {
     /// Wraps a raw token the store just minted, registering it with log
     /// redaction first, since the token leaves the store for a message.
     pub(crate) fn new(raw: String) -> Self {
-        bookclerk_config::register_secret(&raw);
+        bookclerk_config::register_temporary_secret(&raw);
         Self(raw)
     }
 }

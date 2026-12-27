@@ -259,16 +259,18 @@ pub fn run(
                     "diagnostics upload not configured (set diagnostics.share_reports=true and collector URL)"
                 );
             }
-            diag.upload_blocking(&trigger);
+            let report_id = diag.upload_now(&trigger)?;
+            let report_id = report_id.as_ref().map(bookclerk_config::ReportId::as_str);
             let payload = json!({
                 "uploaded": true,
+                "report_id": report_id,
                 "trigger": trigger,
                 "uploads_attempted": diag.uploads_attempted(),
             });
             emit(format, &payload, || {
                 println!(
-                    "upload requested trigger={trigger} attempts={}",
-                    diag.uploads_attempted()
+                    "uploaded report {}",
+                    report_id.unwrap_or("(the collector named no ID)")
                 );
             })
         }

@@ -362,7 +362,7 @@ pub async fn post_clerk_consent(
         Err(refused) => return refused.into_response(),
     };
     let code = random_token();
-    bookclerk_config::register_secret(code.as_str());
+    bookclerk_config::register_temporary_secret(code.as_str());
     let expires = chrono::Utc::now() + chrono::Duration::seconds(CLERK_CODE_TTL_SECS);
     if let Err(err) = library
         .insert_oidc_auth_code(
@@ -551,7 +551,7 @@ pub async fn post_clerk_token(State(state): State<Arc<AppState>>, request: Reque
     };
     // Registered only once it has proven itself, so a stranger's guesses
     // never grow the redaction registry.
-    bookclerk_config::register_secret(verifier);
+    bookclerk_config::register_temporary_secret(verifier);
     let user = match library.get_user(user_id).await {
         Ok(Some(user)) if user.status == bookclerk_library::UserStatus::Active => user,
         Ok(_) => return token_error(StatusCode::FORBIDDEN, "sign_in_refused"),
@@ -572,7 +572,7 @@ pub async fn post_clerk_token(State(state): State<Arc<AppState>>, request: Reque
         }
     };
     let token = random_token();
-    bookclerk_config::register_secret(token.as_str());
+    bookclerk_config::register_temporary_secret(token.as_str());
     let idle = chrono::Duration::days(CLERK_IDLE_DAYS);
     if let Err(err) = library
         .insert_clerk_session(

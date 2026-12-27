@@ -88,6 +88,11 @@ bookclerk diagnostics reports
 
 The API is `GET /api/diagnostics/reports` (operator only), newest first.
 
+`bookclerk diagnostics upload` sends a report now and prints the ID the
+collector stored it under. When the collector refuses it, for example
+because it has reached its limit, or can't be reached, the command says why
+and exits with an error.
+
 ### Reading a report back
 
 The access code is the credential for one report. The ID alone opens
@@ -422,6 +427,18 @@ Reports are redacted before they leave the machine:
 
 - Secrets are redacted by exact value, and an upload is aborted if a
   registered secret remains. The Worker applies its own heuristics too.
+  Bookclerk knows the secrets in its configuration and environment, each
+  sealed secret it stores or opens, codes, links and tokens it hands out
+  (for a week, and a token for a week after each use) and what people type
+  to sign in (while the attempt runs, and a minute after).
+- A secret is also found percent-encoded, escaped as in JSON, in
+  hexadecimal and in base64 (alone or inside a longer value), and a PEM key
+  also line by line. Secrets shorter than 6 characters are not
+  looked for: they would match ordinary words. For the same reason a
+  database password that is such a word, or the same as the URL's user or
+  database name, is redacted only inside a URL.
+- `Authorization: Basic` values, and a user name and password in any URL,
+  are redacted by shape, whether or not Bookclerk knows them.
 - Titles, paths, account ids and secrets are fully redacted. A field whose
   name looks like a secret's (`password`, `*_token`, `*_key` and similar)
   is redacted by name, except `plugin_key`, which is a public plugin
