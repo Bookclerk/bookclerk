@@ -92,6 +92,12 @@ Environment variables win over `config.toml`. Settings the database owns
 | `BOOKCLERK_WORKERD_BIN` | Path to the pinned Cloudflare `workerd` (default: beside `bookclerk-workerd`) |
 | `BOOKCLERK_DIAGNOSTICS_COLLECTOR_URL` | The diagnostics collector (at build time or run time) |
 
+> [!NOTE]
+> Bookclerk takes variables that hold a secret out of its own environment when
+> it starts. They still work, but `/proc/<pid>/environ` and `ps` no longer show
+> their values for Bookclerk's own processes. See [Prefer a file or the
+> keychain to a variable](security.md#prefer-a-file-or-the-keychain-to-a-variable).
+
 > [!IMPORTANT]
 > Plugin settings and enablement have no environment overrides. The old
 > `BOOKCLERK_SOURCE_<ID>_ENABLED`, `BOOKCLERK_OUTPUT_*`, `BOOKCLERK_S3_*`,

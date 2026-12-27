@@ -694,9 +694,11 @@ gh attestation verify oci://ghcr.io/bookclerk/bookclerk:edge --owner bookclerk
 ### Run it
 
 Hand the auth password to the container as a file, not an environment
-variable. Anyone who can run `docker inspect`, or read
-`/proc/<pid>/environ` inside the container, sees a variable's value; a
-file mounted under `/run/secrets/` shows up only as its path.
+variable. Anyone who can run `docker inspect` sees a variable's value, and
+so does anyone in the container who can read `/proc/<pid>/environ` of a
+process other than Bookclerk's own, such as an init program (`--init`) or a
+`docker exec` session. A file mounted under `/run/secrets/` shows up only as
+its path.
 
 1. Write the password to a file in a directory only you can read. The
    file must be readable by the container's `bookclerk` user:

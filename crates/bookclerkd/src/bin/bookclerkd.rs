@@ -7,5 +7,6 @@
 use clap::Parser as _;
 
 fn main() -> anyhow::Result<()> {
+    bookclerk_config::take_environment_secrets();
     bookclerkd::run_on_daemon_thread(bookclerkd::Args::parse())
 }

@@ -80,7 +80,7 @@ pub async fn install_problem(store: &LibraryStore) -> Result<Option<String>, Joi
             contents.reasons().join(", ")
         )));
     }
-    if let Some(name) = active_database_override(|name| std::env::var(name).ok()) {
+    if let Some(name) = active_database_override(bookclerk_config::secret_var) {
         return Ok(Some(format!(
             "{name} is set here and would override the library's database; unset it to join as a shared branch"
         )));

@@ -541,8 +541,11 @@ async fn end_for_restart(app: AppHandle) {
 /// Starts this app again as its host stops, with its window in view: the
 /// person was just using it to join a library.
 fn start_again(app: &AppHandle) {
-    let started = tauri::process::current_binary(&app.env())
-        .and_then(|binary| std::process::Command::new(binary).spawn());
+    let started = tauri::process::current_binary(&app.env()).and_then(|binary| {
+        let mut command = std::process::Command::new(binary);
+        bookclerk_config::hand_secrets_to_restart(&mut command);
+        command.spawn()
+    });
     match started {
         Ok(_) => tracing::info!("starting again on the library's files"),
         Err(err) => tracing::error!(error = %err, "could not start again; open the app again"),

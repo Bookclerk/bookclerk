@@ -19,11 +19,13 @@ import fixtureWorks from "../../crates/bookclerk-plugins/optional/metadata-catal
 import { importSecret, verifyToken } from "./access.ts";
 import {
   compareBytes,
-  indexKey,
   INDEX_SHARDS,
+  indexKey,
   indexShard,
   normalize,
+  rowCode,
   SCHEMES,
+  SOURCE_CODES,
 } from "./identifiers.ts";
 import { formatId, openLibraryPersonId, openLibraryWorkId, parseId } from "./ids.ts";
 import { MAX_LOOKUPS } from "./lookup-request.ts";
@@ -346,7 +348,8 @@ describe("the catalog plugin's client", () => {
     assert.ok(librivox !== undefined);
     const ours = plugin.normalizeSource("librivox: 47");
     assert.equal(ours, `librivox:${librivox.value}`);
-    assert.equal(plugin.SOURCE_SCHEMES.edition, SCHEMES.librivox);
+    assert.deepEqual(plugin.SOURCE_SCHEMES, SOURCE_CODES);
+    assert.equal(rowCode(librivox), SOURCE_CODES.edition);
     assert.equal(
       await plugin.indexKey({ scheme: "source", level: "edition", value: ours }),
       recordKey(await indexKey(librivox)),

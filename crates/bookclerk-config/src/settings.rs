@@ -879,7 +879,7 @@ impl Config {
                 self.database.sqlite.path = Some(PathBuf::from(v));
             }
         }
-        if let Ok(v) = std::env::var("BOOKCLERK_DATABASE_POSTGRES_URL") {
+        if let Some(v) = crate::secret_var("BOOKCLERK_DATABASE_POSTGRES_URL") {
             if !v.trim().is_empty() {
                 self.database.postgres.url = Some(v.trim().to_string());
             }
@@ -1209,7 +1209,7 @@ impl Config {
                 crate::oidc_client_secret_env_key(&provider.id),
                 crate::oidc_apple_private_key_env_key(&provider.id),
             ] {
-                if let Ok(v) = std::env::var(&env_key) {
+                if let Some(v) = crate::secret_var(&env_key) {
                     let trimmed = v.trim();
                     if !trimmed.is_empty() {
                         crate::redact::register_secret(trimmed);
@@ -1222,7 +1222,7 @@ impl Config {
             "AWS_SECRET_ACCESS_KEY",
             "AWS_SESSION_TOKEN",
         ] {
-            if let Ok(v) = std::env::var(env_key) {
+            if let Some(v) = crate::secret_var(env_key) {
                 let trimmed = v.trim();
                 if !trimmed.is_empty() {
                     crate::redact::register_secret(trimmed);
@@ -1232,7 +1232,7 @@ impl Config {
         // Operators commonly keep a Cloudflare token in the environment for
         // other tools; keep it out of logs even though no first-party
         // database reads it any more.
-        if let Ok(v) = std::env::var("CLOUDFLARE_API_TOKEN") {
+        if let Some(v) = crate::secret_var("CLOUDFLARE_API_TOKEN") {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
                 crate::redact::register_secret(trimmed);
@@ -1245,7 +1245,7 @@ impl Config {
                 crate::redact::register_secret(trimmed);
             }
         }
-        if let Ok(v) = std::env::var("BOOKCLERK_DATABASE_POSTGRES_URL") {
+        if let Some(v) = crate::secret_var("BOOKCLERK_DATABASE_POSTGRES_URL") {
             let trimmed = v.trim().to_string();
             if !trimmed.is_empty() {
                 crate::redact::register_secret(&trimmed);

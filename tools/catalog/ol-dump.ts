@@ -60,6 +60,8 @@ export interface EditionRecord {
   readonly covers: readonly number[];
   /** Normalized identifiers, its own Open Library id included. */
   readonly identifiers: readonly Identifier[];
+  /** Codes of the languages it was translated from, when it is a translation. */
+  readonly translatedFrom?: readonly string[];
   /** Description (description()), when it has one. */
   readonly description?: string;
 }
@@ -253,8 +255,9 @@ export function mediaKind(format: string | undefined): MediaKind | undefined {
 }
 
 /**
- * Identifiers of an edition from its isbn_13, isbn_10, oclc_numbers, lccn
- * and identifiers.amazon fields, normalized, plus its own Open Library id.
+ * Identifiers of an edition, normalized: its own Open Library id, then its
+ * isbn_13, isbn_10, oclc_numbers and lccn fields, then the other sites' ids
+ * OTHER_IDENTIFIERS reads from its identifiers field.
  *
  * @param json - The edition's JSON object.
  * @param olid - Its Open Library id.
@@ -276,11 +279,20 @@ function editionIdentifiers(json: Record<string, unknown>, olid: string): Identi
   add("lccn", json["lccn"]);
   const ids = json["identifiers"];
   if (typeof ids === "object" && ids !== null) {
-    add("asin", (ids as Record<string, unknown>)["amazon"]);
-    add("librivox", (ids as Record<string, unknown>)["librivox"]);
+    for (const [scheme, field] of OTHER_IDENTIFIERS)
+      if (Object.hasOwn(ids, field)) add(scheme, (ids as Record<string, unknown>)[field]);
   }
   return out;
 }
+
+/** Schemes read from an edition's identifiers field, with Open Library's name for each. */
+const OTHER_IDENTIFIERS: readonly (readonly [Scheme, string])[] = [
+  ["asin", "amazon"],
+  ["librivox", "librivox"],
+  ["gutenberg", "project_gutenberg"],
+  ["goodreads", "goodreads"],
+  ["librarything", "librarything"],
+];
 
 /**
  * A record's description field, for spreading into the record.
@@ -364,6 +376,7 @@ export function parseDumpLine(line: string): ParseResult {
       const publishDate = text(json["publish_date"]);
       const physicalFormat = text(json["physical_format"]);
       const media = mediaKind(physicalFormat);
+      const translatedFrom = list(json["translated_from"], (l) => ref(l, "/languages/", "M"));
       const pagesValue = json["number_of_pages"];
       const pages =
         Number.isInteger(pagesValue) &&
@@ -392,6 +405,7 @@ export function parseDumpLine(line: string): ParseResult {
             Number.isInteger(c) && (c as number) > 0 ? (c as number) : undefined,
           ),
           identifiers: editionIdentifiers(json, olid),
+          ...(translatedFrom.length === 0 ? {} : { translatedFrom }),
           ...withDescription(json),
         },
       };

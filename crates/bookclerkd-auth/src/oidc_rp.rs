@@ -467,9 +467,8 @@ pub fn parse_public_origin_input(raw: &str) -> Result<Option<String>, String> {
 /// True when the provider's `BOOKCLERK_OIDC_*` env var is a non-empty secret.
 #[doc(hidden)]
 pub fn env_has_client_secret(provider_id: &str) -> bool {
-    std::env::var(oidc_client_secret_env_key(provider_id))
-        .map(|v| !v.trim().is_empty())
-        .unwrap_or(false)
+    bookclerk_config::secret_var(&oidc_client_secret_env_key(provider_id))
+        .is_some_and(|v| !v.trim().is_empty())
 }
 
 /// True when config.toml still embeds a non-empty client secret (legacy).
@@ -589,9 +588,8 @@ pub fn apple_key_secret_name(provider_id: &str) -> String {
 /// True when the provider's Apple PEM env var is non-empty.
 #[doc(hidden)]
 pub fn env_has_apple_private_key(provider_id: &str) -> bool {
-    std::env::var(oidc_apple_private_key_env_key(provider_id))
-        .map(|v| !v.trim().is_empty())
-        .unwrap_or(false)
+    bookclerk_config::secret_var(&oidc_apple_private_key_env_key(provider_id))
+        .is_some_and(|v| !v.trim().is_empty())
 }
 
 /// True when config.toml still embeds a non-empty Apple PEM (legacy).
@@ -2236,7 +2234,7 @@ pub async fn client_secret(state: &AppState, provider: &OidcProviderConfig) -> O
     if provider.social_preset() == Some("apple") {
         return apple_client_secret(state, provider).await;
     }
-    if let Ok(v) = std::env::var(oidc_client_secret_env_key(&provider.id)) {
+    if let Some(v) = bookclerk_config::secret_var(&oidc_client_secret_env_key(&provider.id)) {
         let trimmed = v.trim().to_string();
         if !trimmed.is_empty() {
             return Some(trimmed);
@@ -2304,7 +2302,7 @@ pub async fn apple_private_key_pem(
     state: &AppState,
     provider: &OidcProviderConfig,
 ) -> Option<String> {
-    if let Ok(v) = std::env::var(oidc_apple_private_key_env_key(&provider.id)) {
+    if let Some(v) = bookclerk_config::secret_var(&oidc_apple_private_key_env_key(&provider.id)) {
         let trimmed = v.trim().to_string();
         if !trimmed.is_empty() {
             return Some(trimmed);
