@@ -15,6 +15,7 @@ provider. The design is in the
 | File                    | What it does                                                                     |
 | ----------------------- | -------------------------------------------------------------------------------- |
 | `worker.ts`             | The routes, security headers, rate limits and browser cookie                      |
+| `client-network.ts`     | The network the rate limits count: an IPv4 address, or an IPv6 address's `/64`   |
 | `requests.ts`           | Sans-IO parsers for registrations, callbacks, finish codes and pickup secrets    |
 | `session.ts`            | The `LinkSession` Durable Object: one sign-in, ended by its finish code, five wrong ones or ten minutes |
 | `seal.ts`               | ECDH P-384, HKDF-SHA256 and AES-256-GCM sealing of a callback for pickup         |
