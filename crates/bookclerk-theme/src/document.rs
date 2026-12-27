@@ -20,7 +20,7 @@ pub const SCHEMA_VERSION: u64 = 1;
 /// Longest `theme.json`, in bytes.
 pub const MAX_THEME_BYTES: usize = 16 * 1024;
 /// Longest theme name and logo description, in characters.
-pub const MAX_THEME_NAME_CHARS: usize = 80;
+pub const MAX_THEME_NAME_CHARS: usize = 64;
 /// Longest logo path, in bytes.
 const MAX_LOGO_PATH_BYTES: usize = 200;
 
@@ -548,19 +548,37 @@ fn text<'a>(value: &'a Value, path: &str) -> Result<&'a str, ThemeError> {
         .ok_or_else(|| ThemeError::at(path, ThemeProblem::Type("text")))
 }
 
-/// Checks a name or description people read: one line, not blank.
+/// Checks a name or description people read: one line, not blank, and
+/// without marks that would show it other than as written. An email takes
+/// every label this accepts: the longest is 256 bytes.
 fn check_label(label: &str, path: &str) -> Result<(), ThemeError> {
     let fits = !label.trim().is_empty()
         && label.chars().count() <= MAX_THEME_NAME_CHARS
-        && !label.chars().any(char::is_control);
+        && !label.chars().any(|c| c.is_control() || is_layout_char(c));
     if fits {
         Ok(())
     } else {
         Err(ThemeError::at(
             path,
-            ThemeProblem::Value("one line of 1 to 80 characters"),
+            ThemeProblem::Value(
+                "one line of 1 to 64 characters, without marks that change the direction of text",
+            ),
         ))
     }
+}
+
+/// Whether `c` breaks a line or changes the direction of text without being
+/// a control character. The same characters as the plugin ABI's
+/// `is_layout_char`, which this crate does not depend on.
+fn is_layout_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+    )
 }
 
 /// Reads one colour, or its fallback when absent.

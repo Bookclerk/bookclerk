@@ -418,9 +418,9 @@ pub async fn reconcile_deployment_catalog(
 }
 
 /// Removes cached version digests no present deployment on this node
-/// still runs and no owner approval still covers (after
-/// [`crate::VERSION_CACHE_GRACE`]). A digest list that cannot be read
-/// sweeps nothing.
+/// still runs, no installed theme needs and no owner approval still covers
+/// (after [`crate::VERSION_CACHE_GRACE`]). A digest list that cannot be
+/// read sweeps nothing.
 async fn sweep_unreferenced_versions(
     store: &LibraryStore,
     config: &Config,
@@ -439,6 +439,13 @@ async fn sweep_unreferenced_versions(
             return;
         }
     };
+    match crate::themes::installed_theme_digests(store).await {
+        Ok(digests) => keep.extend(digests),
+        Err(err) => {
+            tracing::warn!(error = %err, "installed themes unreadable; skipping the version cache sweep");
+            return;
+        }
+    }
     for instance_id in present {
         let Ok(id) = bookclerk_control_plane::PluginInstanceId::parse(instance_id) else {
             continue;

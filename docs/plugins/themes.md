@@ -187,7 +187,7 @@ classic `accentText` still reads on it.
 | --- | --- |
 | `theme.json` | 16 KiB |
 | Each logo | 32 KiB |
-| Name, and `alt` | One line of 80 characters |
+| Name, and `alt` | One line of 64 characters, without marks that change the direction of text |
 
 ## Publish and update
 

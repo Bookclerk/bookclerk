@@ -165,41 +165,61 @@ function readStored(): LibraryTheme | null {
   }
 }
 
+/** The style sheet being loaded, if any. */
+let loading: HTMLLinkElement | null = null;
+
 /**
  * Loads the look's style sheet again. The old one stays until the new one is
- * ready, so the page never shows without either.
+ * ready, so the page never shows without either. A sheet still loading for
+ * an earlier change is given up.
  *
  * @param revision - The look to load, to get past any cached copy.
  */
 function swapSheet(revision: string): void {
+  loading?.remove();
   const old = document.getElementById(SHEET_ID);
   const next = document.createElement("link");
   next.rel = "stylesheet";
   next.href = `/api/theme.css?revision=${encodeURIComponent(revision)}`;
+  loading = next;
   next.addEventListener("load", () => {
+    if (loading !== next) return;
+    loading = null;
     old?.remove();
     next.id = SHEET_ID;
     colorBrowserChrome();
   });
   // The look on show stays; the next change or page load tries again.
-  next.addEventListener("error", () => next.remove());
+  next.addEventListener("error", () => {
+    if (loading === next) loading = null;
+    next.remove();
+  });
   (old ?? document.head.lastElementChild)?.after(next);
 }
 
 /** The look the page's style sheet belongs to; `null` for the one it opened with. */
 let sheetRevision: string | null = null;
 
+/** Reads of the look started so far. */
+let reads = 0;
+
+/** The newest read that was applied; an older answer that comes late is not. */
+let applied = 0;
+
 /**
  * Reads the library's look and, when it changed while the page was open,
  * applies it. A failed read keeps the look on show.
  */
 export async function refreshLibraryTheme(): Promise<void> {
+  const read = ++reads;
   let theme: LibraryTheme;
   try {
     theme = await request<LibraryTheme>("/api/theme");
   } catch {
     return;
   }
+  if (read < applied) return;
+  applied = read;
   if (sheetRevision !== null && sheetRevision !== theme.revision) swapSheet(theme.revision);
   sheetRevision = theme.revision;
   if (theme.revision === current?.revision) return;

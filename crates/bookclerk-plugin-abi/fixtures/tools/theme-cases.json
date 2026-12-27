@@ -330,7 +330,12 @@
     {
       "name": "description with two lines",
       "document": "{\"schemaVersion\": 1, \"logos\": {\"light\": \"logo.png\", \"alt\": \"a\\nb\"}}",
-      "error": "logos.alt: must be one line of 1 to 80 characters"
+      "error": "logos.alt: must be one line of 1 to 64 characters, without marks that change the direction of text"
+    },
+    {
+      "name": "description with a line separator",
+      "document": "{\"schemaVersion\": 1, \"logos\": {\"light\": \"logo.png\", \"alt\": \"a\\u2028b\"}}",
+      "error": "logos.alt: must be one line of 1 to 64 characters, without marks that change the direction of text"
     },
     {
       "name": "no light logo",
@@ -489,20 +494,26 @@
     {
       "name": "plugin with no usable name",
       "document": "{\"schemaVersion\": 1}",
-      "error": "name: must be one line of 1 to 80 characters",
+      "error": "name: must be one line of 1 to 64 characters, without marks that change the direction of text",
       "plugin_name": "  "
     },
     {
       "name": "plugin with a long name",
       "document": "{\"schemaVersion\": 1}",
-      "error": "name: must be one line of 1 to 80 characters",
-      "plugin_name": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+      "error": "name: must be one line of 1 to 64 characters, without marks that change the direction of text",
+      "plugin_name": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+    },
+    {
+      "name": "plugin name with a direction mark",
+      "document": "{\"schemaVersion\": 1}",
+      "error": "name: must be one line of 1 to 64 characters, without marks that change the direction of text",
+      "plugin_name": "Reading ‮room"
     },
     {
       "name": "plugin name at the limit",
       "document": "{\"schemaVersion\": 1}",
       "error": null,
-      "plugin_name": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+      "plugin_name": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
     }
   ]
 }

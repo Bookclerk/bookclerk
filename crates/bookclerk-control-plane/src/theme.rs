@@ -12,6 +12,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bookclerk_library::StoredTheme;
+use bookclerk_plugin_abi::notifications::check_message_theme;
 use bookclerk_plugin_abi::{MessageTheme, MessageThemeLogo};
 use bookclerk_theme::{EmailRole, LogoSlot, Theme, ThemeRevision};
 use serde::{Deserialize, Serialize};
@@ -143,7 +144,8 @@ fn slot_name(slot: LogoSlot) -> &'static str {
     }
 }
 
-/// Freezes `theme` and makes it the library's look.
+/// Freezes `theme` and makes it the library's look. Choosing the theme in use
+/// again repairs its stored copy.
 ///
 /// # Arguments
 ///
@@ -155,7 +157,7 @@ fn slot_name(slot: LogoSlot) -> &'static str {
 ///
 /// # Returns
 ///
-/// Whether the look changed.
+/// Whether the look changed, a repair included.
 ///
 /// # Errors
 ///
@@ -169,6 +171,7 @@ pub async fn select_theme(
     version: &str,
 ) -> Result<bool> {
     let revision = theme.revision().as_str().to_string();
+    let readable = matches!(frozen_theme(store, &theme.revision()).await, Ok(Some(_)));
     let logos = theme.logos().map_or_else(Vec::new, |logos| {
         [LogoSlot::Light, LogoSlot::Dark]
             .into_iter()
@@ -197,6 +200,7 @@ pub async fn select_theme(
             plugin_key: plugin_key.to_string(),
             version: version.to_string(),
         }),
+        !readable,
     )
     .await
 }
@@ -211,7 +215,7 @@ pub async fn select_theme(
 ///
 /// As [`select_theme`].
 pub async fn reset_theme(store: &LibraryStore, actor: &ConfigActor) -> Result<bool> {
-    choose(store, actor, None).await
+    choose(store, actor, None, false).await
 }
 
 /// Goes back to the classic look when the library uses a theme of
@@ -233,10 +237,13 @@ pub(crate) async fn reset_theme_of(
 }
 
 /// Writes the choice, then starts the retention of the theme it replaced.
+/// With `repaired` it is written even when it is the choice already, so open
+/// pages hear that the theme can be shown.
 async fn choose(
     store: &LibraryStore,
     actor: &ConfigActor,
     theme: Option<ThemeSelection>,
+    repaired: bool,
 ) -> Result<bool> {
     let key = DocumentKey::library(THEME_NAMESPACE);
     let wanted = ThemeDocument { theme };
@@ -256,7 +263,7 @@ async fn choose(
             }
         };
         let replaced = parse(&current)?;
-        if replaced == wanted {
+        if replaced == wanted && !repaired {
             return Ok(false);
         }
         let operation_id = format!(
@@ -339,9 +346,17 @@ pub fn message_theme(theme: &Theme) -> MessageTheme {
 }
 
 /// What a message sent now is laid out with: [`message_theme`] of
-/// [`current_theme`].
+/// [`current_theme`], or of the classic theme should the send checks refuse
+/// it, so that a theme never keeps mail from going out.
 pub async fn current_message_theme(store: &LibraryStore) -> MessageTheme {
-    message_theme(&*current_theme(store).await)
+    let theme = message_theme(&*current_theme(store).await);
+    match check_message_theme(&theme) {
+        Ok(()) => theme,
+        Err(err) => {
+            tracing::warn!(error = %err, "the library's theme can't be used in email; sending the classic look");
+            message_theme(&Theme::classic())
+        }
+    }
 }
 
 /// Reads a stored document, failing closed on an unknown schema.
@@ -370,7 +385,7 @@ fn invalid(err: &serde_json::Error) -> LibraryError {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use bookclerk_plugin_abi::notifications::check_message_theme;
+    use bookclerk_plugin_abi::notifications::is_layout_char;
     use bookclerk_theme::ThemeSource;
 
     /// The operator, who may choose.
@@ -469,8 +484,47 @@ mod tests {
                 stored.document_json = document;
                 store.store_theme(&stored).await.unwrap();
             }
-            choose(store, &operator(), choice(&revision)).await.unwrap();
+            choose(store, &operator(), choice(&revision), false)
+                .await
+                .unwrap();
             assert_eq!(*current_theme(store).await, Theme::classic());
+        }
+    }
+
+    /// Choosing a theme again repairs a damaged copy and says so.
+    #[tokio::test]
+    async fn choosing_a_damaged_theme_again_repairs_it() {
+        for profile in crate::test_support::Profile::ALL {
+            let kit = crate::test_support::sqlite::memory(profile).await;
+            let store = kit.store();
+            let name = format!("Damaged {profile:?}");
+            let png = include_bytes!("../../../packages/email/assets/mark-64.png");
+            let good = theme(&name[..name.len().min(60)], Some(png));
+            let key = "path:/t#damaged";
+            store
+                .store_theme(&StoredTheme {
+                    revision: good.revision().as_str().into(),
+                    plugin_key: key.into(),
+                    plugin_version: "1.0.0".into(),
+                    document_json: "{}".into(),
+                    logos: Vec::new(),
+                })
+                .await
+                .unwrap();
+            let selection = ThemeSelection {
+                revision: good.revision().as_str().into(),
+                plugin_key: key.into(),
+                version: "1.0.0".into(),
+            };
+            choose(store, &operator(), Some(selection), false)
+                .await
+                .unwrap();
+            assert_eq!(*current_theme(store).await, Theme::classic());
+            for repaired in [true, false] {
+                let changed = select_theme(store, &operator(), &good, key, "1.0.0").await;
+                assert_eq!(changed.unwrap(), repaired);
+                assert_eq!(*current_theme(store).await, good);
+            }
         }
     }
 
@@ -486,5 +540,15 @@ mod tests {
         check_message_theme(&with_logo).unwrap();
         assert_eq!((with_logo.logo.width, with_logo.logo.height), (64, 64));
         assert_eq!(with_logo.logo.alt, "Reading room");
+
+        // The longest name, in the widest characters.
+        check_message_theme(&message_theme(&theme(&"\u{1F4DA}".repeat(64), None))).unwrap();
+        let freeze = |name: &str| {
+            let source = ThemeSource::parse(br#"{"schemaVersion":1}"#).unwrap();
+            source.freeze(name, |_| None).is_ok()
+        };
+        for c in ('\0'..=char::MAX).filter(|c| c.is_control() || is_layout_char(*c)) {
+            assert!(!freeze(&format!("a{c}b")), "{c:?}");
+        }
     }
 }

@@ -98,6 +98,36 @@ describe("refreshLibraryTheme", () => {
     expect(made[0]!.id).toBe("library-theme");
   });
 
+  it("shows the newest of two quick changes", async () => {
+    const { refreshLibraryTheme } = await import("@/lib/libraryTheme");
+    answer = () => Response.json(look);
+    await refreshLibraryTheme();
+    answer = () => Response.json({ ...look, revision: "cd" });
+    await refreshLibraryTheme();
+    answer = () => Response.json({ ...look, revision: "ef" });
+    await refreshLibraryTheme();
+    expect(made[0]!.removed).toBe(true);
+    made[0]!.fire("load");
+    expect(sheet.removed).toBe(false);
+    made[1]!.fire("load");
+    expect(sheet.removed).toBe(true);
+    expect(made.map((link) => link.id)).toEqual(["", "library-theme"]);
+  });
+
+  it("ignores an older answer that comes late", async () => {
+    const { refreshLibraryTheme } = await import("@/lib/libraryTheme");
+    answer = () => Response.json(look);
+    await refreshLibraryTheme();
+    let late: (response: Response) => void = () => undefined;
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise((resolve) => (late = resolve)));
+    const older = refreshLibraryTheme();
+    answer = () => Response.json({ ...look, revision: "ef" });
+    await refreshLibraryTheme();
+    late(Response.json({ ...look, revision: "cd" }));
+    await older;
+    expect(made.map((link) => link.href)).toEqual(["/api/theme.css?revision=ef"]);
+  });
+
   it("keeps the look on show when the server does not answer or the sheet fails", async () => {
     const { refreshLibraryTheme } = await import("@/lib/libraryTheme");
     answer = () => Response.json(look);

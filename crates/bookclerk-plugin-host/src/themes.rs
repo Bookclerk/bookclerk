@@ -16,8 +16,8 @@ use bookclerk_theme::Theme;
 
 use crate::install::lib;
 use crate::{
-    discover_themes, materialize_version, packaged_theme, version_runs_guest, DiscoveredTheme,
-    PluginError, PluginManifest, Result,
+    discover_themes, host_artifact, materialize_version, packaged_theme, version_runs_guest,
+    DiscoveredTheme, PluginError, PluginManifest, Result,
 };
 
 /// One theme package the library can choose.
@@ -91,6 +91,29 @@ pub async fn available_themes(
     let mut themes: Vec<_> = found.into_values().collect();
     themes.sort_by(|a, b| (&a.name, &a.plugin_key).cmp(&(&b.name, &b.plugin_key)));
     Ok(themes)
+}
+
+/// Digests of the installed theme packages. A theme has no deployment row,
+/// so its unpacked copy is kept for as long as it is installed: the library
+/// can then be shown it, and choose it, without a download.
+///
+/// # Errors
+///
+/// Returns the read error.
+pub(crate) async fn installed_theme_digests(
+    store: &LibraryStore,
+) -> bookclerk_library::Result<Vec<String>> {
+    let mut digests = Vec::new();
+    for install in list_installs(store).await? {
+        let version = load_version(store, &install.plugin_key, &install.version).await?;
+        let Some(version) = version else { continue };
+        if version_runs_guest(&version).is_ok_and(|runs| !runs) {
+            if let Ok(artifact) = host_artifact(&version) {
+                digests.push(artifact.payload_root_sha256.clone());
+            }
+        }
+    }
+    Ok(digests)
 }
 
 /// The active version of an installed plugin, or `None` when it is not a
@@ -167,4 +190,65 @@ pub async fn use_theme(
     select_theme(store, actor, checked, &theme.plugin_key, &theme.version)
         .await
         .map_err(lib)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bookclerk_control_plane::{
+        activate_version, add_plugin_version, PluginArtifact, PluginVersion,
+    };
+
+    /// Only installed themes are kept without a deployment; a plugin that
+    /// runs is kept by its deployment instead.
+    #[tokio::test]
+    async fn an_installed_theme_keeps_its_unpacked_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
+            .await
+            .unwrap();
+        bookclerk_library::apply_host_schema(&db).await.unwrap();
+        let store = LibraryStore::from_connection(db);
+        let operator = ConfigActor::Operator {
+            id: "operator".into(),
+        };
+        let theme = include_str!("../../../examples/plugins-theme-harbor/plugin.toml");
+        for (key, digest, manifest) in [
+            ("path:/t#installed", "a", theme),
+            ("path:/t#only-added", "b", theme),
+        ] {
+            let version = PluginVersion {
+                plugin_key: key.into(),
+                version: "1.0.0".into(),
+                manifest_id: key.into(),
+                manifest_toml: manifest.into(),
+                settings: Default::default(),
+                artifacts: vec![PluginArtifact {
+                    target: "any".into(),
+                    url: "https://example.com/theme.tar.gz".into(),
+                    format: "tar.gz".into(),
+                    archive_root: String::new(),
+                    archive_sha256: digest.repeat(64),
+                    payload_root_sha256: digest.repeat(64),
+                    executable: String::new(),
+                }],
+                publisher_verified: false,
+                grant_json: String::new(),
+                coordinate: String::new(),
+                installed_at: String::new(),
+                installed_by: String::new(),
+            };
+            add_plugin_version(&store, &operator, version)
+                .await
+                .unwrap();
+        }
+        assert!(installed_theme_digests(&store).await.unwrap().is_empty());
+        activate_version(&store, &operator, "path:/t#installed", "1.0.0", "node")
+            .await
+            .unwrap();
+        assert_eq!(
+            installed_theme_digests(&store).await.unwrap(),
+            ["a".repeat(64)]
+        );
+    }
 }

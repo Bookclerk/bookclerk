@@ -246,12 +246,17 @@ function checkChoice(
  *
  * @param label - The text.
  * @param at - Its path.
- * @throws {Error} When it is blank, longer than 80 characters or has a
- *   control character.
+ * @throws {Error} When it is blank, longer than 64 characters or has a
+ *   control character or a mark that breaks a line or changes the direction
+ *   of text.
  */
 function checkLabel(label: string, at: string): void {
-  if (label.trim() === "" || [...label].length > 80 || /\p{Cc}/u.test(label)) {
-    throw refuse(at, "must be one line of 1 to 80 characters");
+  const marks = /[\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
+  if (label.trim() === "" || [...label].length > 64 || marks.test(label)) {
+    throw refuse(
+      at,
+      "must be one line of 1 to 64 characters, without marks that change the direction of text",
+    );
   }
 }
 

@@ -34,8 +34,8 @@ pub struct StoredTheme {
 }
 
 impl LibraryStore {
-    /// Stores a frozen theme and marks it as in use now. Storing one that
-    /// is there already only marks it.
+    /// Stores a frozen theme and marks it as in use now. A copy that is
+    /// there already is written again, which repairs a damaged one.
     ///
     /// # Errors
     ///
@@ -54,11 +54,25 @@ impl LibraryStore {
                     batch::text(&now_str()),
                 ],
             ),
-            Self::touch_theme(&theme.revision),
+            batch::exec(
+                "UPDATE theme_revisions SET plugin_key = ?, plugin_version = ?, \
+                 document_json = ?, last_used_at = ? WHERE revision = ?",
+                vec![
+                    batch::text(&theme.plugin_key),
+                    batch::text(&theme.plugin_version),
+                    batch::text(&theme.document_json),
+                    batch::text(&now_str()),
+                    batch::text(&theme.revision),
+                ],
+            ),
+            batch::exec(
+                "DELETE FROM theme_logos WHERE revision = ?",
+                vec![batch::text(&theme.revision)],
+            ),
         ];
         statements.extend(theme.logos.iter().map(|(slot, png)| {
             batch::exec(
-                "INSERT OR IGNORE INTO theme_logos (revision, slot, png) VALUES (?, ?, ?)",
+                "INSERT INTO theme_logos (revision, slot, png) VALUES (?, ?, ?)",
                 vec![
                     batch::text(&theme.revision),
                     batch::text(slot),
@@ -191,6 +205,15 @@ mod tests {
             assert_eq!(store.stored_theme("a").await.unwrap(), None);
             for revision in ["a", "b", "c"] {
                 store.store_theme(&theme(revision)).await.unwrap();
+                store.store_theme(&theme(revision)).await.unwrap();
+                assert_eq!(
+                    store.stored_theme(revision).await.unwrap(),
+                    Some(theme(revision))
+                );
+                let mut damaged = theme(revision);
+                damaged.document_json = "damaged".into();
+                damaged.logos.pop();
+                store.store_theme(&damaged).await.unwrap();
                 store.store_theme(&theme(revision)).await.unwrap();
                 assert_eq!(
                     store.stored_theme(revision).await.unwrap(),

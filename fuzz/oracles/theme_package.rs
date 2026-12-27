@@ -98,6 +98,18 @@ fn frozen(bytes: &[u8]) {
 /// Checks what every accepted theme promises.
 fn finished(theme: &Theme) {
     let revision = theme.revision();
+    // An email takes labels of up to 256 bytes on one line, left to right.
+    let alt = theme.logos().map_or("a", |logos| logos.alt());
+    for label in [theme.name(), alt] {
+        assert!(label.len() <= 256, "a label an email refuses: {label:?}");
+        assert!(
+            !label
+                .chars()
+                .any(|c| c.is_control()
+                    || ['\u{2028}', '\u{2029}', '\u{202E}', '\u{2066}'].contains(&c)),
+            "a label shown other than as written: {label:?}"
+        );
+    }
     let stored = theme.to_json();
     let logo = |slot: LogoSlot| theme.logos().map(|logos| logos.get(slot).bytes().to_vec());
     assert_eq!(

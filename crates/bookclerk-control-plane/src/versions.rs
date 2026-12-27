@@ -500,7 +500,8 @@ pub async fn activate_version(
 ///
 /// # Errors
 ///
-/// Returns an error when the actor may not write or the delete fails.
+/// Returns an error when the actor may not write, or when the delete or
+/// going back to the classic look fails.
 pub async fn clear_install(
     store: &LibraryStore,
     actor: &ConfigActor,
@@ -511,7 +512,6 @@ pub async fn clear_install(
         .exec(store.db())
         .await
         .map_err(LibraryError::Orm)?;
-    crate::theme::reset_theme_of(store, actor, plugin_key).await?;
     if result.rows_affected > 0 {
         notify_all_nodes(
             store,
@@ -523,6 +523,9 @@ pub async fn clear_install(
         )
         .await;
     }
+    // After the other nodes know: the uninstall stands whatever happens
+    // here, and uninstalling again tries this again.
+    crate::theme::reset_theme_of(store, actor, plugin_key).await?;
     Ok(result.rows_affected > 0)
 }
 

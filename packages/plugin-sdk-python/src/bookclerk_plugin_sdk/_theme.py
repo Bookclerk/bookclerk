@@ -263,6 +263,13 @@ def _check_choice(
         raise _error(key, f"must be {expected}")
 
 
+#: Characters that break a line or change the direction of text without being
+#: control characters.
+_LAYOUT_CHARS = frozenset(
+    "\u061c\u200e\u200f\u2028\u2029\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+)
+
+
 def _check_label(label: str, at: str) -> None:
     """Check a name or description people read.
 
@@ -271,15 +278,20 @@ def _check_label(label: str, at: str) -> None:
         at: Its path.
 
     Raises:
-        ValueError: If it is blank, longer than 80 characters or has a control
-            character.
+        ValueError: If it is blank, longer than 64 characters or has a control
+            character or a mark that breaks a line or changes the direction of
+            text.
     """
     if (
         not label.strip()
-        or len(label) > 80
-        or any(unicodedata.category(char) == "Cc" for char in label)
+        or len(label) > 64
+        or any(unicodedata.category(char) == "Cc" or char in _LAYOUT_CHARS for char in label)
     ):
-        raise _error(at, "must be one line of 1 to 80 characters")
+        raise _error(
+            at,
+            "must be one line of 1 to 64 characters, "
+            "without marks that change the direction of text",
+        )
 
 
 def _channels(color: str) -> tuple[float, float, float]:
