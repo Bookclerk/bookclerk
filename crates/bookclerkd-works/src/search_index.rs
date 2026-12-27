@@ -37,6 +37,7 @@ use serde::Deserialize;
 use tracing::{debug, warn};
 
 use crate::api::AppState;
+use crate::index_changes::{changed_works, Change};
 use crate::job_handler::JobExecCtx;
 use crate::jobs::{admit, job_cancelled, queue_limits, AdmitJob};
 
@@ -137,16 +138,6 @@ pub async fn upsert_catalog_row(library: &LibraryStore, node_id: &str) {
     }
 }
 
-/// What an event changed, in the terms the index refreshes by.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Change {
-    /// An edition's metadata or listings (`edition_linked`,
-    /// `edition_updated`): every listing that sells it.
-    Edition(String),
-    /// One listing's holders (`holding_added`, `holding_removed`).
-    Listing(String),
-}
-
 /// The edition events' payload.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -222,18 +213,12 @@ async fn apply_changes(
 ) -> (Vec<Lookup>, bookclerk_search::Result<usize>) {
     let mut touched = std::collections::BTreeSet::new();
     let mut lookups = Vec::with_capacity(changes.len());
-    for change in changes {
-        let work = match change {
-            Change::Edition(edition_id) => library
-                .work_of_edition(edition_id)
-                .await
-                .map_err(SearchError::from),
-            Change::Listing(listing_id) => match library.work_of_listing(listing_id).await {
-                // The listing is gone, so the work it belonged to is
-                // unknown: rebuild instead.
-                Ok(None) => works.mark_incomplete().map(|()| None),
-                found => found.map_err(SearchError::from),
-            },
+    for (change, found) in changes.iter().zip(changed_works(library, changes).await) {
+        let work = match (change, found) {
+            // The listing is gone, so the work it belonged to is unknown:
+            // rebuild instead.
+            (Change::Listing(_), Ok(None)) => works.mark_incomplete().map(|()| None),
+            (Change::Edition(_) | Change::Listing(_), found) => found.map_err(SearchError::from),
         };
         match work {
             Ok(Some(work)) => {
@@ -271,17 +256,9 @@ async fn refresh_touched(
     works.refresh_works(library, &touched).await
 }
 
-/// Most deliveries a search index consumer handles together: the claimed
-/// one and up to this many minus one more it claims while they are ready.
-const DRAIN_BATCH: u32 = 64;
-
-/// Lease length of the deliveries the consumer claims for a batch, as the
-/// delivery workers lease theirs.
-const DRAIN_LEASE_SECS: u64 = 60;
-
 /// Handles a claimed delivery for this node's search index consumer,
 /// together with the consumer's other deliveries that are ready now (up to
-/// `DRAIN_BATCH`): refreshes the documents they touched, each work once,
+/// [`crate::event_worker::HOST_BATCH`]): refreshes the documents they touched, each work once,
 /// then acks them; retries them shortly when the index is busy;
 /// dead-letters a body this consumer cannot read.
 ///
@@ -303,47 +280,7 @@ pub async fn run_search_deliveries(
     event: DomainEventRecord,
     delivery: EventDeliveryRecord,
 ) {
-    let consumer = [delivery.plugin_id.clone()];
-    let mut batch = vec![(event, delivery)];
-    let owner = format!("search-index-{}", uuid::Uuid::new_v4());
-    while batch.len() < usize::try_from(DRAIN_BATCH).unwrap_or(usize::MAX) {
-        let claimed = library
-            .lease_next_event_delivery(
-                &owner,
-                DRAIN_LEASE_SECS,
-                &uuid::Uuid::new_v4().to_string(),
-                &consumer,
-                DRAIN_BATCH,
-                node_id,
-            )
-            .await;
-        let delivery = match claimed {
-            Ok(Some(delivery)) => {
-                crate::event_worker::note_batched_delivery(&delivery);
-                delivery
-            }
-            Ok(None) => break,
-            Err(err) => {
-                debug!(error = %err, "search index consumer stopped claiming more deliveries");
-                break;
-            }
-        };
-        match library.get_domain_event(&delivery.event_id).await {
-            Ok(Some(event)) => batch.push((event, delivery)),
-            Ok(None) => {
-                let _ = library
-                    .dead_letter_event_delivery(&delivery.fence(), "parent event missing")
-                    .await;
-            }
-            Err(err) => {
-                // Let the lease lapse; the delivery comes back.
-                crate::event_worker::delivery_span(&delivery).in_scope(|| {
-                    warn!(delivery_id = %delivery.id, error = %err, "could not read a delivery's event");
-                });
-                break;
-            }
-        }
-    }
+    let batch = crate::event_worker::claim_host_batch(library, node_id, event, delivery).await;
     run_search_batch(state, library, &batch).await;
 }
 
@@ -389,48 +326,55 @@ pub(crate) async fn run_search_batch(
             Err(err) => (Vec::new(), Err(err)),
         },
     };
+    let mut done = Vec::with_capacity(readable.len());
     for (i, (event, delivery, change)) in readable.iter().enumerate() {
-        async {
         let fence = delivery.fence();
+        let span = crate::event_worker::delivery_span(delivery);
         // No lookup ran when the index could not be opened for writing:
         // the refresh outcome decides every delivery.
         let lookup = lookups.get(i).unwrap_or(&Lookup::Work);
-        let result = match (lookup, &outcome) {
-            (Lookup::Failed(err), _) => {
-                warn!(event_id = %event.id, error = %err, "search index lookup failed");
-                library.fail_event_delivery(&fence, err).await
+        async {
+            let result = match (lookup, &outcome) {
+                (Lookup::Failed(err), _) => {
+                    warn!(event_id = %event.id, error = %err, "search index lookup failed");
+                    library.fail_event_delivery(&fence, err).await
+                }
+                (Lookup::Settled, _) => {
+                    debug!(event_id = %event.id, ?change, "search index change left nothing to refresh");
+                    done.push(fence);
+                    return;
+                }
+                (Lookup::Work, Ok(written)) => {
+                    debug!(event_id = %event.id, ?change, written, "search index refreshed");
+                    done.push(fence);
+                    return;
+                }
+                (Lookup::Work, Err(SearchError::Busy)) => {
+                    let run_after = chrono::Duration::from_std(BUSY_RETRY)
+                        .map(|d| Utc::now() + d)
+                        .unwrap_or_else(|_| Utc::now());
+                    library
+                        .retry_event_delivery(
+                            &fence,
+                            run_after,
+                            "search index busy with another writer",
+                        )
+                        .await
+                }
+                (Lookup::Work, Err(err)) => {
+                    warn!(event_id = %event.id, error = %err, "search index refresh failed");
+                    library.fail_event_delivery(&fence, &err.to_string()).await
+                }
+            };
+            if let Err(err) = result {
+                warn!(delivery_id = %delivery.id, error = %err, "search index delivery update failed");
             }
-            (Lookup::Settled, _) => {
-                debug!(event_id = %event.id, ?change, "search index change left nothing to refresh");
-                library.ack_event_delivery(&fence).await
-            }
-            (Lookup::Work, Ok(written)) => {
-                debug!(event_id = %event.id, ?change, written, "search index refreshed");
-                library.ack_event_delivery(&fence).await
-            }
-            (Lookup::Work, Err(SearchError::Busy)) => {
-                let run_after = chrono::Duration::from_std(BUSY_RETRY)
-                    .map(|d| Utc::now() + d)
-                    .unwrap_or_else(|_| Utc::now());
-                library
-                    .retry_event_delivery(
-                        &fence,
-                        run_after,
-                        "search index busy with another writer",
-                    )
-                    .await
-            }
-            (Lookup::Work, Err(err)) => {
-                warn!(event_id = %event.id, error = %err, "search index refresh failed");
-                library.fail_event_delivery(&fence, &err.to_string()).await
-            }
-        };
-        if let Err(err) = result {
-            warn!(delivery_id = %delivery.id, error = %err, "search index delivery update failed");
         }
-        }
-        .instrument(crate::event_worker::delivery_span(delivery))
+        .instrument(span)
         .await;
+    }
+    if let Err(err) = library.ack_event_deliveries(&done).await {
+        warn!(deliveries = done.len(), error = %err, "search index deliveries could not be acked");
     }
 }
 

@@ -40,6 +40,12 @@ use crate::store_support::{
     batch, bump_if_stamped, bump_on, exec_bumped_via, sea_probe, Bump, LiveTopic,
 };
 
+mod batches;
+pub use batches::UndispatchedEvent;
+use batches::{
+    delivery_matches_catalog, wake_lease_free, FifoBarriers, NodeCatalog, WakeCandidate,
+};
+
 /// Whether `event` is a node message whose records were cleared (handled,
 /// or an observability ask or answer past its ten minutes). Reconciliation
 /// gives it no late first delivery: a handler would only read `{}`. One
@@ -645,6 +651,9 @@ impl LibraryStore {
 
     /// Claim up to `limit` `wake_pending` events and process one delivery page each.
     ///
+    /// Events of a type no suspended delivery waits for are finished together,
+    /// without a claim of their own; they count as claimed.
+    ///
     /// Each claimed event is leased with a unique UUID token so two processors
     /// cannot own the same slice (process `node_id` is not the fence — it is ABA
     /// across restarts). Cursor release and finish require that token.
@@ -664,21 +673,21 @@ impl LibraryStore {
         let lease_expires =
             (now + Duration::seconds(i64::try_from(lease_secs).unwrap_or(60))).to_rfc3339();
         let candidates = domain_events::Entity::find()
+            .select_only()
+            .column(domain_events::Column::Id)
+            .column(domain_events::Column::EventType)
             .filter(domain_events::Column::WakePending.eq(1i64))
-            .filter(
-                Condition::any()
-                    .add(domain_events::Column::WakeLeaseExpiresAt.is_null())
-                    .add(domain_events::Column::WakeLeaseExpiresAt.eq(""))
-                    .add(domain_events::Column::WakeLeaseExpiresAt.lte(now_s.clone())),
-            )
+            .filter(wake_lease_free(&now_s))
             .order_by_asc(domain_events::Column::CreatedAt)
             .order_by_asc(domain_events::Column::Id)
             .limit(page)
+            .into_model::<WakeCandidate>()
             .all(&self.db)
             .await
             .map_err(LibraryError::Orm)?;
         let mut still_pending = u64::try_from(candidates.len()).unwrap_or(0) >= page;
-        let mut claimed = 0u32;
+        let (candidates, finished) = self.finish_unawaited_wakes(candidates, &now_s).await?;
+        let mut claimed = u32::try_from(finished).unwrap_or(u32::MAX);
         for row in candidates {
             let token = Uuid::new_v4().to_string();
             let cas = domain_events::Entity::update_many()
@@ -692,12 +701,7 @@ impl LibraryStore {
                 )
                 .filter(domain_events::Column::Id.eq(&row.id))
                 .filter(domain_events::Column::WakePending.eq(1i64))
-                .filter(
-                    Condition::any()
-                        .add(domain_events::Column::WakeLeaseExpiresAt.is_null())
-                        .add(domain_events::Column::WakeLeaseExpiresAt.eq(""))
-                        .add(domain_events::Column::WakeLeaseExpiresAt.lte(now_s.clone())),
-                )
+                .filter(wake_lease_free(&now_s))
                 .exec(&self.db)
                 .await
                 .map_err(LibraryError::Orm)?;
@@ -980,6 +984,7 @@ impl LibraryStore {
         let due_s = due_by.min(Utc::now()).to_rfc3339();
         sanitize_unknown_event_resource_class_on(&self.db, Some(self), &now_s).await?;
         let mut cursor: Option<(String, String)> = None;
+        let mut catalog = NodeCatalog::default();
         loop {
             let mut query = event_deliveries::Entity::find()
                 .filter(event_deliveries::Column::State.eq(STATE_PENDING))
@@ -1006,12 +1011,13 @@ impl LibraryStore {
             cursor = candidates
                 .last()
                 .map(|m| (m.created_at.clone(), m.id.clone()));
+            let barriers = FifoBarriers::read(&self.db, &candidates, None).await?;
             for model in candidates {
-                if fifo_blocked(&self.db, &model).await? {
+                if barriers.blocks(&model) {
                     continue;
                 }
                 if !node_id.trim().is_empty()
-                    && !delivery_model_matches_node_catalog(&self.db, node_id, &model).await?
+                    && !delivery_matches_catalog(&self.db, &mut catalog, node_id, &model).await?
                 {
                     continue;
                 }
@@ -4097,6 +4103,7 @@ where
     sanitize_unknown_event_resource_class_on(db, None, &now_s).await?;
     let lease_expires =
         (now + Duration::seconds(i64::try_from(lease_secs).unwrap_or(60))).to_rfc3339();
+    let mut catalog = NodeCatalog::default();
     let mut cursor: Option<(String, String)> = None;
     loop {
         let mut query = event_deliveries::Entity::find()
@@ -4120,12 +4127,13 @@ where
         cursor = candidates
             .last()
             .map(|m| (m.created_at.clone(), m.id.clone()));
+        let barriers = FifoBarriers::read(db, &candidates, None).await?;
         for model in candidates {
-            if fifo_blocked(db, &model).await? {
+            if barriers.blocks(&model) {
                 continue;
             }
             if !node_id.trim().is_empty()
-                && !delivery_model_matches_node_catalog(db, node_id, &model).await?
+                && !delivery_matches_catalog(db, &mut catalog, node_id, &model).await?
             {
                 continue;
             }
@@ -4191,24 +4199,6 @@ where
             return Ok(Some(map_delivery(updated)?));
         }
     }
-}
-
-async fn fifo_blocked<C: ConnectionTrait>(
-    db: &C,
-    candidate: &event_deliveries::Model,
-) -> Result<bool> {
-    if candidate.ordering_key.is_empty() {
-        return Ok(false);
-    }
-    let n = event_deliveries::Entity::find()
-        .filter(event_deliveries::Column::PluginId.eq(&candidate.plugin_id))
-        .filter(event_deliveries::Column::OrderingKey.eq(&candidate.ordering_key))
-        .filter(event_deliveries::Column::CreatedAt.lt(&candidate.created_at))
-        .filter(event_deliveries::Column::State.is_in([STATE_PENDING, STATE_RUNNING]))
-        .count(db)
-        .await
-        .map_err(LibraryError::Orm)?;
-    Ok(n > 0)
 }
 
 async fn finalize_delivery(
@@ -4482,25 +4472,6 @@ async fn node_plugin_subscriptions<C: ConnectionTrait>(
     Ok(Some(
         serde_json::from_str(&row.subscriptions_json).unwrap_or_default(),
     ))
-}
-
-async fn delivery_model_matches_node_catalog<C: ConnectionTrait>(
-    db: &C,
-    node_id: &str,
-    model: &event_deliveries::Model,
-) -> Result<bool> {
-    let Some(event_row) = domain_events::Entity::find_by_id(&model.event_id)
-        .one(db)
-        .await
-        .map_err(LibraryError::Orm)?
-    else {
-        return Ok(false);
-    };
-    let event = map_event(event_row)?;
-    let Some(subs) = node_plugin_subscriptions(db, node_id, &model.plugin_id).await? else {
-        return Ok(false);
-    };
-    Ok(subs.iter().any(|s| subscription_matches_event(s, &event)))
 }
 
 async fn ensure_event_outbox_stats<C: ConnectionTrait>(

@@ -254,7 +254,7 @@ pub use sql_plan::{
     GuestReadRelay, RelayedFrame, RECEIPT_PRUNE_BATCH, RECEIPT_REPLAY_HOURS,
 };
 pub use store::event_outbox::{
-    cleared_node_message, EVENT_STREAM_SCAN_FACTOR, EVENT_STREAM_SETTLE_SECS,
+    cleared_node_message, UndispatchedEvent, EVENT_STREAM_SCAN_FACTOR, EVENT_STREAM_SETTLE_SECS,
 };
 pub use store::library_index::{
     facet_filter_keys, facet_key, genre_facet_values, genre_label_keys, genre_labels,

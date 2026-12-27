@@ -1,0 +1,313 @@
+//! Dispatching, leasing and acking deliveries in batches: what each batch
+//! holds, and that its cost does not grow with the backlog.
+
+use super::{UndispatchedEvent, CORE_EVENTS_QUEUE};
+use crate::models::{
+    EventCatalogSubscription, EventDeliveryRecord, EventSubscriber, PublishDomainEventOutcome,
+    PublishDomainEventSpec,
+};
+use crate::test_support::{sqlite::memory, Profile, ProfileStore};
+use crate::LibraryStore;
+
+/// The consumer the tests lease for.
+const CONSUMER: &str = "host:test-index";
+
+/// Another subscriber of the same events.
+const OTHER: &str = "host:other";
+
+/// The node whose catalog holds both subscribers.
+const NODE: &str = "node-a";
+
+/// A library whose node subscribes `CONSUMER` and `OTHER` to
+/// `edition_updated`, and `CONSUMER` to `holding_added` as well.
+async fn library(profile: Profile) -> ProfileStore {
+    let library = memory(profile).await;
+    let subs = |types: &[&str]| -> Vec<EventCatalogSubscription> {
+        types
+            .iter()
+            .map(|event_type| EventCatalogSubscription::new(*event_type, vec![1]))
+            .collect()
+    };
+    for (consumer, types) in [
+        (CONSUMER, &["edition_updated", "holding_added"][..]),
+        (OTHER, &["edition_updated"][..]),
+    ] {
+        library
+            .store()
+            .upsert_event_subscriber(NODE, consumer, &subs(types), true)
+            .await
+            .unwrap();
+    }
+    library
+}
+
+/// Publishes one event of `event_type` on `ordering_key`; answers its id.
+async fn publish(
+    store: &LibraryStore,
+    event_type: &str,
+    ordering_key: &str,
+    dedup: &str,
+) -> String {
+    let outcome = store
+        .publish_domain_event(PublishDomainEventSpec {
+            id: String::new(),
+            event_type: event_type.into(),
+            schema_version: 1,
+            account_id: String::new(),
+            source: String::new(),
+            correlation_id: String::new(),
+            causation_id: String::new(),
+            dedup_key: dedup.into(),
+            payload: "{}".into(),
+            ordering_key: ordering_key.into(),
+            queue_name: CORE_EVENTS_QUEUE.into(),
+            ..PublishDomainEventSpec::default()
+        })
+        .await
+        .unwrap();
+    match outcome {
+        PublishDomainEventOutcome::Created { id } => id,
+        PublishDomainEventOutcome::Duplicate { existing_id } => panic!("duplicate {existing_id}"),
+    }
+}
+
+/// Dispatches everything undispatched to its catalog subscribers in
+/// batches; answers how many deliveries were created.
+async fn dispatch(store: &LibraryStore) -> u64 {
+    let catalog = store.list_live_event_subscribers().await.unwrap();
+    let mut created = 0;
+    loop {
+        let (events, more) = store.undispatched_events(32).await.unwrap();
+        let events: Vec<(UndispatchedEvent, Vec<EventSubscriber>)> = events
+            .into_iter()
+            .map(|pending| {
+                let subs = crate::models::catalog_subscribers_for_event(&catalog, &pending.event);
+                (pending, subs)
+            })
+            .collect();
+        created += store.dispatch_events(&events).await.unwrap();
+        if !more {
+            return created;
+        }
+    }
+}
+
+/// Leases up to `limit` ready deliveries of `CONSUMER` as `owner`.
+async fn lease(
+    store: &LibraryStore,
+    owner: &str,
+    held: Option<&str>,
+    limit: usize,
+) -> Vec<EventDeliveryRecord> {
+    store
+        .lease_ready_event_deliveries(owner, 60, CONSUMER, NODE, held, limit)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(event, delivery)| {
+            assert_eq!(event.id, delivery.event_id);
+            delivery
+        })
+        .collect()
+}
+
+/// The event ids of `deliveries`, in order.
+fn events_of(deliveries: &[EventDeliveryRecord]) -> Vec<String> {
+    deliveries.iter().map(|d| d.event_id.clone()).collect()
+}
+
+/// A batch dispatch gives each event its own subscribers and keeps the
+/// order of one ordering key, for single claims as well; running it again
+/// adds nothing.
+#[tokio::test]
+async fn a_dispatched_batch_keeps_subscribers_and_order() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let library = library(profile).await;
+        let store = library.store();
+        let mut published = Vec::new();
+        for n in 0..40 {
+            // `holding_added` has one subscriber, `edition_updated` two.
+            let event_type = if n % 4 == 0 {
+                "holding_added"
+            } else {
+                "edition_updated"
+            };
+            published.push(publish(store, event_type, "one-lane", &format!("d{n}")).await);
+        }
+        let (stale, _) = store.undispatched_events(4).await.unwrap();
+        assert_eq!(dispatch(store).await, 40 + 30, "{name}");
+        assert!(store.next_undispatched_event().await.unwrap().is_none());
+        // A second dispatcher that read the events before writes nothing.
+        let again: Vec<_> = stale
+            .into_iter()
+            .map(|pending| (pending, vec![EventSubscriber::plugin("host:late")]))
+            .collect();
+        assert_eq!(store.dispatch_events(&again).await.unwrap(), 0, "{name}");
+
+        for expected in &published {
+            let claimed = store
+                .lease_next_event_delivery(
+                    "single",
+                    60,
+                    &uuid::Uuid::new_v4().to_string(),
+                    &[CONSUMER.to_string()],
+                    8,
+                    NODE,
+                )
+                .await
+                .unwrap()
+                .expect("a ready delivery");
+            assert_eq!(&claimed.event_id, expected, "{name}: lane order");
+            assert_eq!(claimed.attempt_count, 1, "{name}");
+            // The lane is held back while its head runs.
+            assert!(
+                store
+                    .lease_next_event_delivery(
+                        "second",
+                        60,
+                        &uuid::Uuid::new_v4().to_string(),
+                        &[CONSUMER.to_string()],
+                        8,
+                        NODE,
+                    )
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{name}: the lane's head is running"
+            );
+            assert!(store.ack_event_delivery(&claimed.fence()).await.unwrap());
+        }
+        let metrics = store.event_delivery_metrics().await.unwrap();
+        assert_eq!(metrics.pending, 30, "{name}: the other subscriber's");
+    }
+}
+
+/// A batch takes a whole lane in order, leaves lanes behind a running or
+/// waiting delivery alone, and joins the one its caller already holds.
+#[tokio::test]
+async fn a_leased_batch_respects_what_holds_a_lane_back() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let library = library(profile).await;
+        let store = library.store();
+        let mut ids = Vec::new();
+        for (n, lane) in ["a", "b", "a", "", "b", "a", ""].into_iter().enumerate() {
+            ids.push(publish(store, "holding_added", lane, &format!("l{n}")).await);
+        }
+        assert_eq!(dispatch(store).await, 7, "{name}");
+
+        // The first of lane `a` alone; without naming it, the rest of the
+        // lane waits.
+        let first = lease(store, "first", None, 1).await;
+        assert_eq!(events_of(&first), [ids[0].clone()], "{name}");
+        // Lane `b`'s head fails and waits for its retry.
+        let failing = lease(store, "failing", None, 1).await;
+        assert_eq!(events_of(&failing), [ids[1].clone()], "{name}");
+        store
+            .retry_event_delivery(
+                &failing[0].fence(),
+                chrono::Utc::now() + chrono::Duration::hours(1),
+                "later",
+            )
+            .await
+            .unwrap();
+        let free = lease(store, "free", None, 64).await;
+        assert_eq!(events_of(&free), [ids[3].clone(), ids[6].clone()], "{name}");
+        // The caller that holds the head takes the rest of the lane with it.
+        let rest = lease(store, "rest", Some(&first[0].id), 64).await;
+        assert_eq!(events_of(&rest), [ids[2].clone(), ids[5].clone()], "{name}");
+
+        // One write acks deliveries leased by different owners, and leaves a
+        // delivery whose lease was lost alone.
+        let mut fences: Vec<_> = first.iter().chain(&free).map(|d| d.fence()).collect();
+        let mut lost = rest[0].fence();
+        lost.generation += 1;
+        fences.push(lost);
+        fences.push(rest[1].fence());
+        assert_eq!(store.ack_event_deliveries(&fences).await.unwrap(), 4);
+        for (delivery, state) in [
+            (&first[0], "acked"),
+            (&free[1], "acked"),
+            (&rest[0], "running"),
+            (&rest[1], "acked"),
+        ] {
+            let row = store
+                .get_event_delivery(&delivery.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.state, state, "{name}");
+            assert_eq!(row.lease_owner.is_none(), state == "acked", "{name}");
+        }
+        assert_eq!(store.ack_event_deliveries(&[]).await.unwrap(), 0);
+        // A disabled consumer's deliveries stay where they are.
+        publish(store, "holding_added", "", "disabled").await;
+        dispatch(store).await;
+        store
+            .upsert_event_subscriber(NODE, CONSUMER, &[], false)
+            .await
+            .unwrap();
+        assert!(lease(store, "off", None, 64).await.is_empty(), "{name}");
+    }
+}
+
+/// A lost reply to the lease write does not lose the batch.
+#[tokio::test]
+async fn a_batch_whose_lease_reply_is_lost_is_still_answered() {
+    let library = library(Profile::FirstParty).await;
+    let store = library.store();
+    for n in 0..3 {
+        publish(store, "holding_added", "", &format!("r{n}")).await;
+    }
+    dispatch(store).await;
+    library.aim_faults_at(Some("live."));
+    library.lose_next_replies(1);
+    let batch = lease(store, "lossy", None, 64).await;
+    library.aim_faults_at(None);
+    assert_eq!(batch.len(), 3);
+    assert!(batch.iter().all(|d| d.lease_generation == 1));
+}
+
+/// Dispatching, leasing and acking 64 events of a few lanes costs a few
+/// statements, however many there are.
+#[tokio::test]
+async fn a_backlog_costs_a_few_requests() {
+    let mut costs = Vec::new();
+    for count in [16usize, 64] {
+        let library = library(Profile::FirstParty).await;
+        let store = library.store();
+        for n in 0..count {
+            let lane = format!("lane-{}", n % 5);
+            publish(store, "edition_updated", &lane, &format!("c{n}")).await;
+        }
+        let catalog = store.list_live_event_subscribers().await.unwrap();
+        let reads = library.read_tally();
+        let batches = library.batch_sizes().len();
+        let (events, _) = store.undispatched_events(64).await.unwrap();
+        let events: Vec<_> = events
+            .into_iter()
+            .map(|pending| {
+                let subs = crate::models::catalog_subscribers_for_event(&catalog, &pending.event);
+                (pending, subs)
+            })
+            .collect();
+        store.dispatch_events(&events).await.unwrap();
+        let deliveries = lease(store, "cost", None, 64).await;
+        assert_eq!(deliveries.len(), count);
+        let fences: Vec<_> = deliveries.iter().map(|d| d.fence()).collect();
+        store.ack_event_deliveries(&fences).await.unwrap();
+        // Nobody waits for these events, so the wake pass settles them
+        // together.
+        let wakes = store.process_pending_wakes(64, "", 60).await.unwrap();
+        assert_eq!(usize::try_from(wakes.claimed).unwrap(), count);
+        costs.push((
+            library.read_tally().since(&reads).statements,
+            library.batch_sizes().len() - batches,
+        ));
+    }
+    assert_eq!(costs[0], costs[1], "the cost grew with the backlog");
+    let (reads, batches) = costs[1];
+    assert!(reads <= 10, "{reads} reads");
+    assert!(batches <= 5, "{batches} batches");
+}
