@@ -278,7 +278,7 @@ async fn series_track(
     route: &str,
 ) -> Result<Option<(String, Vec<String>)>, Response> {
     let works = &visible.followed.work_ids;
-    let groups = bookclerk_library::group_by_track(
+    let groups = visible.followed.tracks(
         &library
             .work_recordings(works)
             .await
@@ -928,8 +928,7 @@ async fn check_followed(
     let mut made = 0usize;
     if let Some(backlog) = &row.backlog {
         // A follow route's wishes stopped part way: the rest is made here.
-        let groups =
-            bookclerk_library::group_by_track(&library.work_recordings(&followed.work_ids).await?);
+        let groups = followed.tracks(&library.work_recordings(&followed.work_ids).await?);
         // A series with nothing in the track now still owes it.
         if let Some(group) = groups.iter().find(|g| g.track.key() == backlog.track) {
             let works = admitted(
@@ -954,8 +953,7 @@ async fn check_followed(
         // holds of it: the seen time moves past them all, so one left out
         // would never be wished for, and the wish checks holdings in its
         // own track.
-        let groups =
-            bookclerk_library::group_by_track(&library.work_recordings(&followed.work_ids).await?);
+        let groups = followed.tracks(&library.work_recordings(&followed.work_ids).await?);
         if let Some(group) = groups.iter().find(|g| g.track.key() == track) {
             let only: BTreeSet<String> = admitted(
                 state,
