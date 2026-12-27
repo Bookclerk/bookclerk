@@ -274,9 +274,10 @@ pub struct AcquireResult {
     pub from_library: bool,
     /// How many times this acquire asked the store for the title, its
     /// companion PDF or its records alone (the clips a taken copy lacks):
-    /// 0 for a copy matched in storage or taken from a joined library, 1 for a store download (even one a better copy from
-    /// a joined library replaced afterwards), 2 when that library copy then
-    /// failed packaging and the store was asked again. Download pacing
+    /// 0 for a copy matched in storage or taken from a joined library, 1 for
+    /// a store download (even one a better copy from a joined library
+    /// replaced afterwards), 2 when that library copy then failed packaging
+    /// and the store was asked again. Download pacing
     /// counts each against the account (`bookclerk_library::pacing`).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub store_fetches: u32,
