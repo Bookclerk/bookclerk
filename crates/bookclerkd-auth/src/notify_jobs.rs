@@ -1419,11 +1419,15 @@ mod tests {
         let err = run_notify_send(&state, &payload, None)
             .await
             .expect_err("refused");
-        assert!(!err.to_string().contains(token), "{err}");
+        // A failure here must not print what it found: it may be the token.
+        assert!(
+            !err.to_string().contains(token),
+            "the error names the token"
+        );
         let log = library.account_mail_log(None, 1).await.unwrap();
         let reason = log.items[0].mail.reason.clone().expect("reason");
-        assert!(reason.contains("554 refused"), "{reason}");
-        assert!(!reason.contains(token), "{reason}");
+        assert!(reason.contains("554 refused"), "the refusal is not named");
+        assert!(!reason.contains(token), "the log names the token");
     }
 
     #[tokio::test]
