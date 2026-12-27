@@ -32,6 +32,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import unittest.mock as mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -1046,6 +1047,47 @@ class RegistryTest(unittest.TestCase):
         result = mp.publish(self.spec, self.built, self.registry)
         self.assertEqual(self.fake.manifests, {result["tag"]: self.manifest})
 
+    def source_spec(self, body: bytes) -> Any:
+        """The tiny model with its graph pinned to a registry blob holding `body`."""
+        document = pins_document()
+        document["models"]["tiny"]["graph"] = {**registry_source(), "bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+        return mp.parse_pins(json.dumps(document)).models["tiny"]
+
+    def test_source_files_are_pushed_to_the_repository_that_pins_them(self) -> None:
+        spec = self.source_spec(b"weights")
+        (self.out / "model.onnx").write_bytes(b"weights")
+        opened: list[str] = []
+
+        def connect(reference: str) -> mp.Registry:
+            opened.append(reference)
+            return mp.Registry(reference, "user", "secret", self.fake)
+
+        results = mp.publish_sources(spec, "https://github.com/example/repo", self.out, connect)
+        self.assertEqual(opened, ["registry.example/owner/models/tiny-weights"])
+        manifest = mp.source_manifest(spec, "https://github.com/example/repo", [spec.upstream])
+        digest = "sha256:" + hashlib.sha256(manifest).hexdigest()
+        self.assertEqual(results, [{"name": opened[0], "digest": digest, "tag": "sha256-" + digest[7:19], "uploaded": 2}])
+        self.assertEqual(sorted(self.fake.blobs.values()), [b"weights", b"{}"])
+        self.assertEqual(self.fake.manifests, {results[0]["tag"]: manifest})
+        layers = json.loads(manifest)["layers"]
+        self.assertEqual([layer["annotations"]["org.opencontainers.image.title"] for layer in layers], ["model.onnx"])
+        self.assertEqual(json.loads(manifest)["artifactType"], mp.OCI_SOURCE_ARTIFACT_TYPE)
+        self.assertEqual(mp.publish_sources(spec, "https://github.com/example/repo", self.out, connect)[0]["uploaded"], 0)
+
+    def test_source_files_that_are_not_the_pinned_ones_are_not_pushed(self) -> None:
+        spec = self.source_spec(b"weights")
+
+        def connect(reference: str) -> mp.Registry:
+            raise AssertionError(reference)
+
+        with self.assertRaises(mp.PackError):
+            mp.publish_sources(spec, "s", self.out, connect)
+        (self.out / "model.onnx").write_bytes(b"other")
+        with self.assertRaises(mp.PackError):
+            mp.publish_sources(spec, "s", self.out, connect)
+        with self.assertRaisesRegex(mp.PackError, "no source file pinned to a registry"):
+            mp.publish_sources(self.spec, "s", self.out, connect)
+
     def test_publishing_again_sends_no_blob(self) -> None:
         mp.publish(self.spec, self.built, self.registry)
         again = mp.publish(self.spec, self.built, self.registry)
@@ -1353,6 +1395,16 @@ class CommandLineTest(unittest.TestCase):
         status, output = self.run_main("publish", "--model", "tiny")
         self.assertEqual(status, 1)
         self.assertIn("REGISTRY_USERNAME", output)
+
+    def test_publish_sources_needs_credentials_and_a_registry_pin(self) -> None:
+        status, output = self.run_main("publish-sources", "--model", "tiny")
+        self.assertEqual(status, 1)
+        self.assertIn("REGISTRY_USERNAME", output)
+        with mock.patch.dict(os.environ, {"REGISTRY_USERNAME": "user", "REGISTRY_PASSWORD": "secret"}):
+            status, output = self.run_main("publish-sources", "--model", "tiny")
+        self.assertEqual(status, 1)
+        self.assertIn("no source file pinned to a registry", output)
+        self.assertNotIn("secret", output)
 
     def test_a_build_without_its_upstream_files_fails(self) -> None:
         status, output = self.run_main("build", "--model", "tiny", "--spm-to-fb", "/nonexistent")

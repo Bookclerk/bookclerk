@@ -312,6 +312,30 @@ The digests a node will trust are the ones in `models.json`, in the
 repository it was built from. The attestation lets anyone else check
 where an artifact came from.
 
+### Source files kept in the registry
+
+A model trained for Bookclerk has no upstream repository, so its pin in
+`models.json` names a registry blob instead: `registry` (the `host/path`
+of an OCI repository), `path` (the file's name), `bytes` and `sha256`.
+`fetch` downloads that blob by digest, without an account, and measures it
+like any other file.
+
+A registry keeps a blob only while a manifest names it, so the files are
+stored as an artifact of their own (`artifactType`
+`application/vnd.bookclerk.model-source.v1`, one layer per file). A
+maintainer pushes it once, after the pins are written, with the files
+under their pinned names in the work directory:
+
+```bash
+REGISTRY_USERNAME=<account> REGISTRY_PASSWORD=<token> \
+  python3 scripts/model_packs.py publish-sources --model <model id>
+```
+
+`publish-sources` measures each file against its pin first and refuses any
+other bytes. The token needs `write:packages`, is read from the environment
+only, and is never printed. The package must be public before the workflow
+can build from it.
+
 ## How a node gets a model
 
 The plugin has no network, so the host downloads the model for it. Each

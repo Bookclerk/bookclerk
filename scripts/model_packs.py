@@ -88,6 +88,9 @@ OCI_MANIFEST_TYPE = "application/vnd.oci.image.manifest.v1+json"
 OCI_EMPTY_TYPE = "application/vnd.oci.empty.v1+json"
 OCI_ARTIFACT_TYPE = "application/vnd.bookclerk.model-pack.v1"
 OCI_FILE_TYPE = "application/vnd.bookclerk.model-pack.file.v1"
+#: OCI media types of the artifact that holds a model's own source files.
+OCI_SOURCE_ARTIFACT_TYPE = "application/vnd.bookclerk.model-source.v1"
+OCI_SOURCE_FILE_TYPE = "application/vnd.bookclerk.model-source.file.v1"
 #: The empty JSON object every artifact manifest names as its config.
 OCI_EMPTY_BLOB = b"{}"
 
@@ -2141,6 +2144,83 @@ def publish(spec: AnySpec, built: Built, registry: Registry) -> dict[str, Any]:
     return {"name": f"{registry.host}/{registry.repository}", "digest": digest, "tag": tag, "uploaded": uploaded}
 
 
+def source_manifest(spec: AnySpec, source: str, pins: Sequence[SourcePin]) -> bytes:
+    """Writes the OCI manifest of the source files one registry repository holds.
+
+    A registry keeps a blob only while a manifest names it, so the files a
+    pack is built from are stored as an artifact of their own: one layer per
+    file, named by its `org.opencontainers.image.title` annotation. It
+    carries no time stamp, so the same files always have the same digest.
+
+    Args:
+        spec: The model the files belong to.
+        source: Repository the model's packs are built in.
+        pins: The files, in layer order.
+
+    Returns:
+        The manifest's bytes.
+    """
+    document = {
+        "schemaVersion": 2,
+        "mediaType": OCI_MANIFEST_TYPE,
+        "artifactType": OCI_SOURCE_ARTIFACT_TYPE,
+        "config": oci_descriptor(OCI_EMPTY_TYPE, sha256_bytes(OCI_EMPTY_BLOB)),
+        "layers": [oci_descriptor(OCI_SOURCE_FILE_TYPE, pin.pin, pin.local_name) for pin in pins],
+        "annotations": {
+            "org.opencontainers.image.title": f"{spec.model_id} source",
+            "org.opencontainers.image.source": source,
+            "org.opencontainers.image.licenses": spec.license,
+            "org.opencontainers.image.description": f"Files the Bookclerk model pack {spec.model_id} is built from",
+        },
+    }
+    return json.dumps(document, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def publish_sources(spec: AnySpec, source: str, work: Path, connect: Callable[[str], Registry]) -> list[dict[str, Any]]:
+    """Pushes a model's registry-pinned source files to their repositories.
+
+    Each file is measured against its pin first, so what `fetch` later
+    downloads by digest is what was pushed. Files pinned to a Hugging Face
+    revision are not sent anywhere.
+
+    Args:
+        spec: The model.
+        source: Repository the model's packs are built in.
+        work: Directory holding the files under their pinned names.
+        connect: Opens the client for a `host/path` repository.
+
+    Returns:
+        For each repository, its name, the artifact's digest and tag, and
+        how many blobs were sent.
+
+    Raises:
+        PackError: The model has no registry-pinned file, a file is missing
+            or is not the pinned one, or a registry refused an upload.
+    """
+    by_repository: dict[str, list[SourcePin]] = {}
+    for pin in spec.sources():
+        if pin.registry:
+            by_repository.setdefault(pin.registry, []).append(pin)
+    if not by_repository:
+        raise PackError(f"{spec.model_id} has no source file pinned to a registry")
+    for pins in by_repository.values():
+        for pin in pins:
+            path = work / pin.local_name
+            if not path.is_file() or sha256_file(path) != pin.pin:
+                raise PackError(f"{path} is missing or does not match its pin")
+    results = []
+    for reference, pins in by_repository.items():
+        registry = connect(reference)
+        uploaded = int(registry.push_blob(sha256_bytes(OCI_EMPTY_BLOB), OCI_EMPTY_BLOB))
+        for pin in pins:
+            uploaded += int(registry.push_blob(pin.pin, work / pin.local_name))
+        manifest = source_manifest(spec, source, pins)
+        tag = f"sha256-{sha256_bytes(manifest).sha256[:12]}"
+        digest = registry.push_manifest(manifest, tag)
+        results.append({"name": reference, "digest": digest, "tag": tag, "uploaded": uploaded})
+    return results
+
+
 # ---------------------------------------------------------------------------
 # Command line
 # ---------------------------------------------------------------------------
@@ -2150,6 +2230,22 @@ def _write_output(values: dict[str, Any]) -> None:
     """Prints `key=value` lines, the form a workflow appends to its outputs."""
     for key, value in values.items():
         print(f"{key}={value}")
+
+
+def _registry_account() -> tuple[str, str]:
+    """Reads the account a push signs in with from the environment.
+
+    Returns:
+        The user name and its token. The token is never printed.
+
+    Raises:
+        PackError: Either variable is unset or empty.
+    """
+    password = os.environ.get("REGISTRY_PASSWORD", "")
+    username = os.environ.get("REGISTRY_USERNAME", "")
+    if not password or not username:
+        raise PackError("publish reads REGISTRY_USERNAME and REGISTRY_PASSWORD from the environment")
+    return username, password
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -2162,7 +2258,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         The process exit status.
     """
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    parser.add_argument("command", choices=["fetch", "sources-digest", "kind", "build", "check", "pin", "publish", "list"])
+    parser.add_argument("command", choices=["fetch", "sources-digest", "kind", "build", "check", "pin", "publish", "publish-sources", "list"])
     parser.add_argument("--model", help="model id from models.json")
     parser.add_argument("--work", type=Path, default=Path("target/model-packs/work"), help="directory for upstream files")
     parser.add_argument("--out", type=Path, default=Path("target/model-packs/out"), help="directory for built packs")
@@ -2215,15 +2311,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise PackError("the build is not the pinned one: " + "; ".join(problems))
             else:
                 print(f"{spec.model_id} matches its pins")
+        elif args.command == "publish-sources":
+            username, password = _registry_account()
+            for result in publish_sources(spec, pins.source, work, lambda reference: Registry(reference, username, password)):
+                _write_output(result)
         else:
             built = read_built(spec, args.out)
             problems = pin_report(spec, built)
             if problems:
                 raise PackError("refusing to publish a build that is not the pinned one: " + "; ".join(problems))
-            password = os.environ.get("REGISTRY_PASSWORD", "")
-            username = os.environ.get("REGISTRY_USERNAME", "")
-            if not password or not username:
-                raise PackError("publish reads REGISTRY_USERNAME and REGISTRY_PASSWORD from the environment")
+            username, password = _registry_account()
             reference = f"{args.registry or pins.registry}/{spec.model_id}"
             _write_output(publish(spec, built, Registry(reference, username, password)))
     except PackError as error:
