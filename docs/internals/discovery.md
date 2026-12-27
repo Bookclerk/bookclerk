@@ -2100,10 +2100,10 @@ after one ("Like *title*") is shown as "From the library's shelves".
 
 Profiles are kept in memory with their works' titles, by viewer,
 weighing, profile revision and index (32 entries), until the viewer's
-taste is stored again or the index is rebuilt. After a rebuild of the index only the
-works whose vectors changed are read again, and when several lists of a page
-ask for the same profile at once, one of them reads it. The stored taste is
-kept as decoded by its generation, so a request reads only which generation
+taste is stored again or the index is rebuilt. After a rebuild of the index
+only the works whose vectors changed are read again; after a new taste, all of
+them. When several lists of a page ask for the same profile at once, one of
+them reads it. The stored taste is kept as decoded by its generation, so a request reads only which generation
 is active. The radar keeps the
 profile as stored; a search keeps it weighed by the viewer's choices
 (`SemanticProfile::weighing_choices`), so its order follows what they

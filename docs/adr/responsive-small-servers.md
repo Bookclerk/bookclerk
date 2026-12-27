@@ -47,13 +47,16 @@ These apply to every install. None is specific to the hosted demo.
 ## Consequences
 
 - Measured on the demo library while it was being embedded, before and after:
-  seven page loads in a row took 62 s and 40 s with a quarter of a core (mean
-  of two runs each), 19 s and 14 s with a full core. The slowest requests of
-  a first page load on a quarter of a core did not get faster. The whole
-  install used about 110 MB less private memory. In a 512 MB container the
-  plugin settings timed out at start before (three runs of three); after, the
-  same page loads took 44 s and 51 s. With nothing running in the
-  background, pages gained little: 36 s and 33 s, one run each.
+  seven page loads in a row took 62 s and 38 s with a quarter of a core (mean
+  of two and three runs), 16 s and 16 s with a full core (three and four
+  runs). In the full-core runs the test machine could not reach the stores,
+  and waiting for them filled the first Discover page and some Wishlist loads;
+  the other five pages took 7.3 s and 5.6 s. The slowest requests of a first
+  page load on a quarter of a core did not get faster. The whole install used
+  about 110 MB less private memory. In a 512 MB container the plugin settings
+  timed out at start before (three runs of three); after, the same page loads
+  took 41 s. With nothing running in the background, pages gained little:
+  36 s and 33 s, one run each.
 - On a busy small server, Discover, embedding and enrichment take longer to
   finish. Scans and downloads do not wait.
 - A request that itself waits for a slow store counts as being answered, so
