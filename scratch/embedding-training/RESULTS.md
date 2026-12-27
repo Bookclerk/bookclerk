@@ -1011,3 +1011,85 @@ Every text of the bar embedded by the plugin's code (`rust_score.py`): it passes
 | titles en-de / en-es / en-fr | 75.6 / 80.6 / 76.5 | 76.7 / 84.4 / 78.7 | 77.0 / 84.0 / 78.3 |
 | same work en-es | 96.4 | 97.6 | 97.6 |
 | exact volume, 109 (shown only) | | 51.4 | 49.5 |
+
+### Discover's taste evaluation, both models
+
+Main 3fa961b04, both packs, every text embedded by the plugin's code; all tables
+side by side in `taste-tables.md`. Nothing was retuned. The committed fixtures hold
+no descriptions, so they cannot be made again exactly. `taste/small.py` rebuilt them
+for both models: same books, text format 4, all 384 numbers, with a description for
+405 of the 969 rows (store listings, then Open Library's dump), and only title and
+genres for the rest. The Open Library fixtures (2,817 books of 7 kinds, 7,269 of 20
+close kinds) come from the repository's own script and its December fetch.
+
+| Product's method | Bekko | new |
+| --- | --- | --- |
+| Rebuilt fixture, 71 tastes: NDCG@10 | 0.972 | 0.987 |
+| own kinds / other kinds read as similar | 0.51 / 0.03 | 0.46 / 0.01 |
+| small interest on the row (row shared) | 0.96 | 0.92 |
+| Open Library, 129 tastes: NDCG@10 | 0.992 | 0.999 |
+| own / other read as similar | 0.50 / 0.02 | 0.55 / 0.00 |
+| other kinds with any fit | 0.15 | 0.03 |
+| Close kinds, 363 tastes: NDCG@10 | 1.000 | 1.000 |
+| own / other read as similar | 0.77 / 0.01 | 0.80 / 0.01 |
+| small interest in top 10 | 0.71 | 0.68 |
+| New interest found, 7 kinds / close kinds | 0.90 / 0.98 | 0.95 / 0.95 |
+| Within one kind, 15 tastes: NDCG@10 | 0.904 | 0.854 |
+| One author's kind, not their others, 9 tastes | 0.947 | 0.902 |
+| 40 judged queries (37 with a book): NDCG@10 by meaning | 0.796 | 0.861 |
+| blended with words, as the app does | 0.792 | 0.845 |
+| described book in the first ten, 9 queries | 0.67 | 0.89 |
+| other language, 7 queries: NDCG@10 | 0.761 | 0.807 |
+
+The committed Bekko fixture passes every guard rail on this machine. On the rebuilt one Bekko
+misses three (own kinds 0.513 where 0.53 is asked; a large household's smallest
+kind; a described book in the first ten, 0.67 where 0.7 is asked), the new model one
+(own kinds 0.463).
+
+Settings that hang on the vectors' scale (`taste/scale.py`, `taste/alike.py`). Books of
+the same kind stand as close as before (median cosine 0.46 and 0.47), other kinds much
+further (0.29 and 0.15).
+
+| Setting | With the new model |
+| --- | --- |
+| fit floor 0.25, band 0.20 (`SEED_AXIS_BAND`), halfway 3/4 | works; stricter on the small fixture, better on both large ones |
+| grouping, warm start, new interests | works; fewer, steadier groups (12.9 against 20.6 after 140 works) |
+| `VARIETY_SHARE` 0.75 | works; the mix is a little better |
+| standing 1 / 2 / 4 in search | works; 86 / 26 / 0 books a query against 84 / 22 / 0 |
+| `LEAST_ALIKE` 0.2, similar authors and series | looser: 6.4% of author pairs of other kinds pass (4.2%), 17.8% among close kinds (12.9%); 82% of the same kind (64%). About 0.27 would restore the old share. Not tested |
+| `LEAST_ALIKE_FEW_BOOKS` 0.65, under 20 books | stricter: 35% of the same kind pass (42%), 0.6% of others (3.1%) |
+
+### The search thread's scoring form
+
+`share_form.py`; definitions in its header. 545 of the owner's descriptions without the title line, in full (98
+over 1,600 characters), book vectors from passages. No book's names held every word
+of any query, so the form applied to all. Right series first / exact volume first:
+
+| Text field | Scoring | Bekko 109 | Bekko 545 | new 109 | new 545 |
+| --- | --- | --- | --- | --- | --- |
+| none | vectors alone | 74.3 / 42.2 | 74.5 / 46.1 | 88.1 / 52.3 | 95.8 / 62.9 |
+| passages | half and half | 89.9 / 53.2 | 88.4 / 58.9 | 93.6 / 60.6 | 93.2 / 63.5 |
+| passages | the form | 90.8 / 53.2 | 87.0 / 55.4 | 92.7 / 56.0 | 96.9 / 67.0 |
+| names, passages | half and half | 89.0 / 58.7 | 91.6 / 64.0 | 97.2 / 65.1 | 97.8 / 71.6 |
+| names, passages | the form | 92.7 / 54.1 | 90.5 / 59.1 | 92.7 / 54.1 | 97.2 / 69.4 |
+| names, description, passages | half and half | 100 / 95.4 | 100 / 97.6 | 100 / 97.2 | 100 / 98.7 |
+| names, description, passages | the form | 100 / 91.7 | 99.8 / 95.8 | 100 / 93.6 | 100 / 97.2 |
+
+In the last two rows a description finds itself in the text, so they say nothing
+about other wordings. Fairer: the second half of a description asks, the first half
+stands in the text (descriptions cut to 1,600 characters first).
+
+| Text field | Scoring | Bekko 109 | Bekko 545 | new 109 | new 545 |
+| --- | --- | --- | --- | --- | --- |
+| none | vectors alone | 63.3 / 34.9 | 63.1 / 39.3 | 68.8 / 42.2 | 77.8 / 49.2 |
+| passages | half and half | 67.0 / 38.5 | 74.3 / 48.1 | 69.7 / 41.3 | 79.8 / 51.2 |
+| passages | the form | 71.6 / 37.6 | 75.2 / 47.5 | 73.4 / 44.0 | 83.1 / 54.7 |
+| names, passages | half and half | 76.1 / 50.5 | 82.0 / 56.5 | 80.7 / 52.3 | 86.6 / 59.3 |
+| names, passages | the form | 77.1 / 42.2 | 79.1 / 51.7 | 78.0 / 46.8 | 85.0 / 56.3 |
+| names, half, passages | half and half | 84.4 / 50.5 | 85.5 / 58.2 | 87.2 / 50.5 | 87.5 / 58.7 |
+| names, half, passages | the form | 75.2 / 40.4 | 80.2 / 53.0 | 78.9 / 48.6 | 87.3 / 58.7 |
+
+The 109's intervals are about 5 to 9 points wide each way. The 545 include the
+books the new model trained on. The mean of 1,600-character pieces did slightly worse
+than the first 1,600 characters alone (vectors, 109: 74.3 against 80.7 for Bekko,
+88.1 against 89.9 for the new model).
