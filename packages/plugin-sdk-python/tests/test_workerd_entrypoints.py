@@ -1126,7 +1126,14 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
             def __getattr__(self, method: str) -> Any:
                 async def call(argument: Any) -> dict:
                     self.calls.append((method, argument))
-                    return {"method": method, "outcome": "queued", "shelves": [method]}
+                    return {
+                        "method": method,
+                        "outcome": "queued",
+                        "shelves": [method],
+                        # As the adapter hands them over: any bytes-like object.
+                        "bytes": bytearray(b"\x01\x00"),
+                        "size": 9,
+                    }
 
                 return call
 
@@ -1147,6 +1154,8 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 seen.append((await library.downloads.list(work_id="w1"))["method"])
                 seen.append(await library.downloads.request(book))
                 seen.append((await library.holdings.list(patron_id="7"))["method"])
+                seen.append((await library.fingerprints.list(limit=3))["method"])
+                seen.append(await library.fingerprints.get("ab", 4))
                 seen.append((await discover.search("wolf", cursor="c"))["method"])
                 seen.append(await discover.shelves.list("7"))
                 seen.append((await discover.shelves.get("7", "new"))["method"])
@@ -1157,6 +1166,7 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
             "library.books:read",
             "library.downloads:write",
             "library.holdings:read",
+            "library.fingerprints:read",
             "discover.search:read",
             "discover.shelves:read",
         ]
@@ -1172,6 +1182,8 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 "downloads",
                 "queued",
                 "holdings",
+                "fingerprints",
+                {"bytes": b"\x01\x00", "size": 9},
                 "stores",
                 ["shelves"],
                 "shelf",
@@ -1188,6 +1200,8 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 ("downloads", {"state": "all", "workId": "w1"}),
                 ("requestDownload", {"book": book}),
                 ("holdings", {"patronId": "7"}),
+                ("fingerprints", {"limit": 3}),
+                ("fingerprint", {"digest": "ab", "offset": 4}),
                 ("stores", {"query": "wolf", "cursor": "c"}),
                 ("shelves", "7"),
                 ("shelf", {"patronId": "7", "shelfId": "new"}),

@@ -1,0 +1,452 @@
+//! The audio fingerprints plugins read through `env.LIBRARY`, under every
+//! database profile.
+
+use bookclerk_plugin_abi::library::CheckedPage;
+use bookclerk_plugin_abi::{
+    FingerprintedCopy, IdentifierScheme, PluginErrorCode, MAX_FINGERPRINT_FILES,
+};
+use sea_orm::{ActiveModelTrait as _, ActiveValue::Set, EntityTrait as _};
+
+use crate::entities::{edition_file_fingerprints, edition_files};
+use crate::test_support::{sqlite::memory, Profile};
+use crate::{FileOwner, FileRole, LibraryStore, NewBook, NewFilePrint, UnprintedFile};
+
+/// How the tests' prints were made.
+const ALGORITHM: &str = "chromaprint-1";
+
+/// A lowercase hex digest that ends in `n`.
+fn digest(n: usize) -> String {
+    format!("{n:064x}")
+}
+
+/// A library with `titles` books and their editions, by edition id.
+async fn library(profile: Profile, titles: usize) -> (LibraryStore, Vec<String>) {
+    let store = memory(profile).await.into_store();
+    store
+        .upsert_account("audible", "acct", "us", None, true, "audible")
+        .await
+        .unwrap();
+    let mut editions = Vec::new();
+    for n in 0..titles {
+        let book = NewBook::minimal(format!("B0PRINT{n:03}"), "acct", "us", format!("Book {n}"));
+        let book = store.upsert_book(&book).await.unwrap();
+        editions.push(
+            store
+                .edition_of_holding(&book.holding_id)
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+    }
+    editions.sort();
+    (store, editions)
+}
+
+/// An audio file to record.
+#[derive(Clone, Copy)]
+struct Recorded<'a> {
+    /// Where it is stored.
+    destination: &'a str,
+    /// Its key there.
+    key: &'a str,
+    /// What it is.
+    role: FileRole,
+    /// Where it plays, from 1.
+    order: Option<i64>,
+    /// The copy it is of, as its format and quality.
+    copy: Option<(&'a str, &'a str)>,
+    /// The language a copy per language wrote it in.
+    language: Option<&'a str>,
+    /// The store it came from.
+    store: Option<&'a str>,
+    /// Which print it has; `None` for none yet.
+    print: Option<usize>,
+}
+
+impl<'a> Recorded<'a> {
+    /// The one audio file of a copy at `key`, with print `print`.
+    fn whole(key: &'a str, print: usize) -> Self {
+        Self {
+            destination: "local",
+            key,
+            role: FileRole::Audio,
+            order: None,
+            copy: None,
+            language: None,
+            store: None,
+            print: Some(print),
+        }
+    }
+
+    /// Records it for `edition`.
+    async fn of(self, store: &LibraryStore, edition: &str) {
+        let owner = FileOwner::Edition(edition.to_owned());
+        assert!(store
+            .record_edition_file(self.destination, self.key, &owner, self.role)
+            .await
+            .unwrap());
+        let row =
+            edition_files::Entity::find_by_id((self.destination.to_owned(), self.key.to_owned()))
+                .one(store.db())
+                .await
+                .unwrap()
+                .unwrap();
+        let written_at = row.written_at.clone();
+        let mut row: edition_files::ActiveModel = row.into();
+        row.play_order = Set(self.order);
+        row.copy_format = Set(self.copy.map(|(format, _)| format.to_owned()));
+        row.copy_quality = Set(self.copy.map(|(_, quality)| quality.to_owned()));
+        row.copy_language = Set(self.language.map(ToOwned::to_owned));
+        row.source_store = Set(self.store.map(ToOwned::to_owned));
+        row.update(store.db()).await.unwrap();
+        let Some(print) = self.print else {
+            return;
+        };
+        let file = UnprintedFile {
+            destination: self.destination.to_owned(),
+            storage_key: self.key.to_owned(),
+            owner,
+            written_at,
+        };
+        let segments: Vec<Vec<u8>> = (0..5u8).map(|part| vec![part + 1; 20_000]).collect();
+        let stored = store
+            .store_file_fingerprint(
+                &file,
+                &NewFilePrint {
+                    algorithm: ALGORITHM,
+                    hashes: 9_000,
+                    duration_ms: 1_114_290,
+                    digest: &digest(print),
+                    segments: &segments,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(stored);
+    }
+}
+
+/// Every copy listed, read `limit` at a time.
+async fn listed(store: &LibraryStore, limit: u32) -> Vec<FingerprintedCopy> {
+    let mut copies = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..40 {
+        let page = CheckedPage {
+            cursor: cursor.as_deref(),
+            limit,
+        };
+        let page = store.plugin_fingerprints(page).await.unwrap();
+        assert!(page.copies.len() <= usize::try_from(limit).unwrap());
+        copies.extend(page.copies);
+        cursor = page.cursor;
+        if cursor.is_none() {
+            return copies;
+        }
+    }
+    panic!("the walk does not end");
+}
+
+/// The prints of each copy, by number.
+fn prints_of(copies: &[FingerprintedCopy]) -> Vec<Vec<usize>> {
+    let number = |digest: &String| usize::from_str_radix(digest, 16).unwrap();
+    copies
+        .iter()
+        .map(|copy| copy.files.iter().map(|file| number(&file.digest)).collect())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_copy_says_what_it_is_and_nothing_about_where() {
+    for profile in Profile::ALL {
+        let (store, editions) = library(profile, 1).await;
+        let [edition] = editions.as_slice() else {
+            panic!("one edition");
+        };
+        Recorded {
+            store: Some("audible"),
+            copy: Some(("m4b", "original")),
+            ..Recorded::whole("A/A.m4b", 7)
+        }
+        .of(&store, edition)
+        .await;
+        // A file of no library copy may be an upload, so it names no store.
+        Recorded {
+            store: Some("audible"),
+            ..Recorded::whole("A/upload.m4b", 8)
+        }
+        .of(&store, edition)
+        .await;
+        let copies = listed(&store, 10).await;
+        let [copy, upload] = copies.as_slice() else {
+            panic!("two copies under {profile:?}: {copies:?}");
+        };
+        assert_eq!(prints_of(&copies), [vec![7], vec![8]]);
+        assert_eq!(upload.store, None);
+        let work = store
+            .works_of_editions([edition.clone()].into())
+            .await
+            .unwrap()
+            .remove(edition);
+        assert!(work.is_some());
+        assert_eq!(copy.work_id, work);
+        assert_eq!(&copy.edition_id, edition);
+        assert_eq!(copy.store.as_deref(), Some("audible"));
+        let [asin] = copy.identifiers.as_slice() else {
+            panic!("one identifier: {copy:?}");
+        };
+        assert_eq!(asin.scheme, IdentifierScheme::Asin);
+        assert_eq!(asin.value, "B0PRINT000");
+        assert_eq!(asin.marketplace.as_deref(), Some("us"));
+        let [file] = copy.files.as_slice() else {
+            panic!("one file: {copy:?}");
+        };
+        assert_eq!(file.algorithm, ALGORITHM);
+        assert_eq!(file.digest, digest(7));
+        assert_eq!((file.hashes, file.duration_ms), (9_000, 1_114_290));
+    }
+}
+
+#[tokio::test]
+async fn a_copy_is_listed_only_while_all_of_it_has_prints() {
+    for profile in Profile::ALL {
+        let (store, editions) = library(profile, 1).await;
+        let edition = &editions[0];
+        let part = |key, order, print| Recorded {
+            role: FileRole::Part,
+            order: Some(order),
+            print,
+            ..Recorded::whole(key, 0)
+        };
+        // The order they play in is not the order of their names.
+        part("A/b.mp3", 1, Some(1)).of(&store, edition).await;
+        part("A/a.mp3", 2, None).of(&store, edition).await;
+        assert!(listed(&store, 10).await.is_empty(), "{profile:?}");
+        part("A/a.mp3", 2, Some(2)).of(&store, edition).await;
+        assert_eq!(prints_of(&listed(&store, 10).await), [[1, 2]]);
+
+        // A rewritten file's print is of bytes no longer there.
+        let row = edition_files::Entity::find_by_id(("local".to_owned(), "A/b.mp3".to_owned()))
+            .one(store.db())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut row: edition_files::ActiveModel = row.into();
+        row.written_at = Set("2099-01-01T00:00:00Z".into());
+        row.update(store.db()).await.unwrap();
+        assert!(listed(&store, 10).await.is_empty(), "{profile:?}");
+        assert_eq!(
+            store.fingerprint_segments(&digest(1), 0, 1).await.unwrap(),
+            None
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_editions_copies_are_told_apart() {
+    for profile in Profile::ALL {
+        let (store, editions) = library(profile, 2).await;
+        let edition = &editions[0];
+        let copy = |key, copy, print| Recorded {
+            copy: Some(copy),
+            ..Recorded::whole(key, print)
+        };
+        copy("A/A.m4b", ("m4b", "original"), 1)
+            .of(&store, edition)
+            .await;
+        copy("A/A.mp3", ("mp3", "original"), 2)
+            .of(&store, edition)
+            .await;
+        // The same sound elsewhere is the same copy; this one's row knows
+        // the store.
+        Recorded {
+            destination: "s3",
+            store: Some("libro"),
+            ..copy("A/A.m4b", ("m4b", "original"), 1)
+        }
+        .of(&store, edition)
+        .await;
+        // Another language's recording is no part of the copy it was
+        // delivered with.
+        Recorded {
+            role: FileRole::Part,
+            language: Some("de"),
+            ..copy("A/A.de.mp3", ("mp3", "original"), 3)
+        }
+        .of(&store, edition)
+        .await;
+        let mp3 = edition_files::Entity::find_by_id(("local".to_owned(), "A/A.mp3".to_owned()))
+            .one(store.db())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut mp3: edition_files::ActiveModel = mp3.into();
+        mp3.copy_language = Set(Some("en".into()));
+        mp3.update(store.db()).await.unwrap();
+        // Two whole files recorded together are two of something, not one
+        // copy.
+        Recorded::whole("B/one.m4b", 4)
+            .of(&store, &editions[1])
+            .await;
+        Recorded::whole("B/two.m4b", 5)
+            .of(&store, &editions[1])
+            .await;
+
+        for limit in [1, 10] {
+            let copies = listed(&store, limit).await;
+            assert_eq!(prints_of(&copies), [[1], [2]], "{profile:?} by {limit}");
+            assert_eq!(copies[0].store.as_deref(), Some("libro"));
+            assert_eq!(copies[1].store, None);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_walk_reads_every_copy_once() {
+    for profile in Profile::ALL {
+        let (store, editions) = library(profile, 11).await;
+        let mut expected = Vec::new();
+        for (n, edition) in editions.iter().enumerate() {
+            // Every third book has no print, or only one that cannot be
+            // listed.
+            if n % 3 == 1 {
+                continue;
+            }
+            let key = format!("{n}/book.m4b");
+            Recorded::whole(&key, n + 1).of(&store, edition).await;
+            if n % 3 == 2 {
+                let other = format!("{n}/other.m4b");
+                Recorded {
+                    print: None,
+                    ..Recorded::whole(&other, 0)
+                }
+                .of(&store, edition)
+                .await;
+                continue;
+            }
+            expected.push(vec![n + 1]);
+        }
+        for limit in [1, 2, 3, 100] {
+            assert_eq!(
+                prints_of(&listed(&store, limit).await),
+                expected,
+                "{profile:?} by {limit}"
+            );
+        }
+        let page = CheckedPage {
+            cursor: Some("nonsense"),
+            limit: 5,
+        };
+        let refused = store.plugin_fingerprints(page).await.unwrap_err();
+        assert_eq!(refused.code, PluginErrorCode::InvalidCursor);
+    }
+}
+
+#[tokio::test]
+async fn a_page_ends_before_it_names_too_many_files() {
+    let (store, editions) = library(Profile::FirstParty, 3).await;
+    let most = usize::try_from(MAX_FINGERPRINT_FILES).unwrap();
+    // The first book is in more files than a copy may have, and the other
+    // two do not fit one page together.
+    for (edition, files) in editions.iter().zip([most + 1, most / 2 + 1, most / 2]) {
+        for n in 0..files {
+            let key = format!("{edition}/{n:05}.mp3");
+            let now = "2026-12-26T00:00:00Z";
+            edition_files::ActiveModel {
+                destination: Set("local".into()),
+                storage_key: Set(key.clone()),
+                owner_kind: Set("edition".into()),
+                owner_id: Set(edition.clone()),
+                role: Set("chapter".into()),
+                lossless: Set(0),
+                writer: Set("test".into()),
+                written_at: Set(now.into()),
+                write_complete: Set(1),
+                ..Default::default()
+            }
+            .insert(store.db())
+            .await
+            .unwrap();
+            edition_file_fingerprints::ActiveModel {
+                destination: Set("local".into()),
+                storage_key: Set(key),
+                stream_index: Set(0),
+                written_at: Set(now.into()),
+                algorithm: Set(ALGORITHM.into()),
+                status: Set("ok".into()),
+                hashes: Set(10),
+                segments: Set(1),
+                duration_ms: Set(1_000),
+                digest: Set(digest(n)),
+                computed_at: Set(now.into()),
+            }
+            .insert(store.db())
+            .await
+            .unwrap();
+        }
+    }
+    let mut pages = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let page = CheckedPage {
+            cursor: cursor.as_deref(),
+            limit: 100,
+        };
+        let page = store.plugin_fingerprints(page).await.unwrap();
+        pages.push(
+            page.copies
+                .iter()
+                .map(|copy| copy.files.len())
+                .collect::<Vec<_>>(),
+        );
+        cursor = page.cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(pages, [vec![most / 2 + 1], vec![most / 2]]);
+}
+
+#[tokio::test]
+async fn a_print_is_read_by_its_name_a_run_at_a_time() {
+    for profile in Profile::ALL {
+        let (store, editions) = library(profile, 1).await;
+        Recorded::whole("A/A.m4b", 1).of(&store, &editions[0]).await;
+        let run = |first, count| {
+            let store = &store;
+            async move {
+                store
+                    .fingerprint_segments(&digest(1), first, count)
+                    .await
+                    .unwrap()
+                    .map(|print| {
+                        assert_eq!((print.algorithm.as_str(), print.hashes), (ALGORITHM, 9_000));
+                        let firsts: Vec<u8> = print.segments.iter().map(|part| part[0]).collect();
+                        firsts
+                    })
+            }
+        };
+        assert_eq!(run(0, 9).await, Some(vec![1, 2, 3, 4, 5]), "{profile:?}");
+        assert_eq!(run(1, 3).await, Some(vec![2, 3, 4]));
+        assert_eq!(run(4, 1).await, Some(vec![5]));
+        assert_eq!(run(5, 1).await, Some(Vec::new()));
+        assert_eq!(run(u32::MAX, u32::MAX).await, Some(Vec::new()));
+        assert_eq!(
+            store.fingerprint_segments(&digest(2), 0, 1).await.unwrap(),
+            None
+        );
+
+        // A print that lost a segment answers nothing where it is missing.
+        crate::entities::edition_file_fingerprint_segments::Entity::delete_by_id((
+            "local".to_owned(),
+            "A/A.m4b".to_owned(),
+            0,
+            2,
+        ))
+        .exec(store.db())
+        .await
+        .unwrap();
+        assert_eq!(run(0, 2).await, Some(vec![1, 2]));
+        assert_eq!(run(2, 1).await, None);
+        assert_eq!(run(1, 3).await, None);
+    }
+}
