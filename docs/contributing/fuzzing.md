@@ -4968,6 +4968,10 @@ and uploaded an empty report. So:
 
 - The build image installs the toolchain's own `llvm-tools`, and `build.sh`
   packages the two tools with a coverage build.
+- `build.sh` measures only the Rust code. The image's clang and the compiler
+  also disagree on the format inside a binary: a target that linked C code
+  with coverage crashed on exit and lost its whole profile, which left 104 of
+  180 targets without coverage.
 - `fuzz-crash-triage.py run` puts them first on the path. It fails the job,
   and uploads nothing, when no target has coverage. The job log says how
   many targets have coverage; a target without it is fuzzed on every pull

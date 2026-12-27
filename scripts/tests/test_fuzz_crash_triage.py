@@ -9,6 +9,7 @@ import importlib.util
 import json
 import random
 import re
+import subprocess
 import sys
 import tempfile
 import threading
@@ -560,6 +561,25 @@ class WorkflowTest(unittest.TestCase):
         for name in ("bin/llvm-profdata", "bin/llvm-cov", "lib/libLLVM.so.*"):
             self.assertIn(name, build)
         self.assertIn('"$OUT/llvm-tools/bin/"', build)
+
+    def test_coverage_leaves_c_code_unmeasured(self) -> None:
+        """The image's clang and the compiler write different profile formats."""
+        build = (ROOT / ".clusterfuzzlite" / "build.sh").read_text(encoding="utf-8")
+        coverage = build.split('if [ "$SANITIZER" = coverage ]; then', 1)[1].split("\nelse\n", 1)[0]
+        strip = re.search(r"  for flag in .*?\n  done\n", coverage, re.DOTALL)
+        assert strip is not None
+        flags = "-O1 -fprofile-instr-generate -fcoverage-mapping -pthread"
+        result = subprocess.run(
+            ["bash", "-euc", strip.group(0) + 'printf "%s|%s" "$CFLAGS" "$CXXFLAGS"'],
+            env={**os.environ, "CFLAGS": flags, "CXXFLAGS": f"{flags} -stdlib=libc++"},
+            capture_output=True,
+            check=True,
+            text=True,
+        )
+        c, cxx = result.stdout.split("|")
+        self.assertEqual(c.split(), ["-O1", "-pthread"])
+        self.assertEqual(cxx.split(), ["-O1", "-pthread", "-stdlib=libc++"])
+        self.assertLess(coverage.index("export CFLAGS CXXFLAGS"), coverage.index("cargo build --bins"))
 
     def test_timeout_inputs_are_kept(self) -> None:
         """ClusterFuzzLite drops timeout inputs unless told to keep them."""

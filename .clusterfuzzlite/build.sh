@@ -38,6 +38,15 @@ if [ "$SANITIZER" = coverage ]; then
     RUSTFLAGS="$RUSTFLAGS --remap-path-prefix $dir=$PWD/$dir"
   done
   export RUSTFLAGS="$RUSTFLAGS -C debug-assertions=no -C debuginfo=0"
+  # Only the Rust code is measured. The image's clang writes C coverage in an
+  # older format than this compiler's profile runtime reads, and a target that
+  # linked both crashed on exit and lost its whole profile
+  # (docs/contributing/fuzzing.md#coverage-tools).
+  for flag in -fprofile-instr-generate -fcoverage-mapping; do
+    CFLAGS="${CFLAGS//$flag/}"
+    CXXFLAGS="${CXXFLAGS//$flag/}"
+  done
+  export CFLAGS CXXFLAGS
   CARGO_INCREMENTAL=0 cargo build --bins
   built="$CARGO_TARGET_DIR/debug"
   # The report must be made with this toolchain's own LLVM tools: the runner
