@@ -101,6 +101,17 @@ pub(crate) async fn writes_done() {
     let _ = tokio::time::timeout(WRITES_WAIT, writes.wait_for(|count| *count == 0)).await;
 }
 
+/// The terms a member's offer is stored with. A listing's sale and credit
+/// terms stand on everyone's offer; where the store named no price for
+/// everyone, that offer is not kept and the member's carries them.
+pub(crate) fn member_terms(everyone: &ListingOffer, terms: &OfferTerms) -> OfferTerms {
+    if everyone.is_empty() {
+        terms.clone()
+    } else {
+        OfferTerms::default()
+    }
+}
+
 /// The offers a store's answer about one listing makes, quoted `now`: what
 /// someone without an account pays, with the listing's sale and credit
 /// terms, and what a member pays when the store says that apart. A price
@@ -128,7 +139,7 @@ pub(crate) fn offers_of_hint(hint: &SourcePurchaseHint, now: DateTime<Utc>) -> V
         price_cents: hint.member_price_cents,
         price_label: hint.member_price_label.clone(),
         currency: hint.currency.clone(),
-        terms: OfferTerms::default(),
+        terms: member_terms(&non_member, &hint.terms),
         observed_at: now,
     };
     [non_member, member]
@@ -318,6 +329,22 @@ impl PurchaseHint {
     pub(crate) fn sale_ended_since(&self, now: DateTime<Utc>) -> bool {
         self.sale_ends_at
             .is_some_and(|end| end <= now && self.priced_at.is_none_or(|at| at < end))
+    }
+
+    /// What the hint says about a sale and about credits, as
+    /// [`Self::set_terms`] took it.
+    pub(crate) fn terms(&self) -> OfferTerms {
+        OfferTerms {
+            regular_price_cents: self.regular_price_cents,
+            regular_price_label: self.regular_price_label.clone(),
+            sale_ends_at: self.sale_ends_at,
+            credit_price: self.credit_price,
+            credit_sale: match self.credits_accepted {
+                None => CreditSale::Unknown,
+                Some(true) => CreditSale::Accepted,
+                Some(false) => CreditSale::Refused,
+            },
+        }
     }
 
     /// Sets what the hint says about a sale and about credits.
@@ -511,6 +538,36 @@ mod tests {
         let mut over = listing("1", 1, now);
         over.offers[0].terms.sale_ends_at = Some(now - Duration::minutes(1));
         assert!(hint(over, true).is_none());
+    }
+
+    /// The credits of a listing nobody else has a price for stay with the
+    /// member's price, and read back.
+    #[test]
+    fn a_members_only_price_keeps_its_credits() {
+        let now = Utc::now();
+        let terms = OfferTerms {
+            credit_price: Some(1),
+            credit_sale: CreditSale::Accepted,
+            ..OfferTerms::default()
+        };
+        let quote = |list| SourcePurchaseHint {
+            list_price_cents: list,
+            member_price_cents: Some(749),
+            terms: terms.clone(),
+            ..SourcePurchaseHint::default()
+        };
+        let mut alone = listing("1", 0, now);
+        alone.offers = offers_of_hint(&quote(None), now);
+        assert_eq!(alone.offers.len(), 1);
+        let hint = stored(vec![alone], &[])
+            .price_of(0, "libro", "libro-key", true, fresh_for(1), now)
+            .unwrap()
+            .hint;
+        assert_eq!(hint.credit_price, Some(1));
+        assert_eq!(hint.terms(), terms);
+        let both = offers_of_hint(&quote(Some(999)), now);
+        assert_eq!(both[0].terms, terms);
+        assert_eq!(both[1].terms, OfferTerms::default());
     }
 
     #[test]

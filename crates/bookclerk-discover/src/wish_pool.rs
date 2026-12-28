@@ -221,7 +221,12 @@ fn member_offer(hints: &[PurchaseHint], source: &str, product_id: &str) -> Optio
         price_cents: hint.member_price_cents,
         price_label: hint.member_price_label.clone(),
         currency: hint.currency.clone(),
-        terms: bookclerk_library::OfferTerms::default(),
+        // The listing's own price carries them when the store named one.
+        terms: if hint.list_price_cents.is_none() && hint.list_price_label.is_none() {
+            hint.terms()
+        } else {
+            bookclerk_library::OfferTerms::default()
+        },
         // A hint read from a stored price is as old as that price.
         observed_at: hint.priced_at.unwrap_or_else(Utc::now),
     };
@@ -538,9 +543,15 @@ mod tests {
             product_id: String::from("L1"),
             member_price_cents: Some(1299),
             priced_at: Some(quoted),
+            credit_price: Some(1),
             ..PurchaseHint::default()
         }];
         let offer = member_offer(&hints, "libro", "L1").unwrap();
         assert_eq!(offer.observed_at, quoted);
+        assert_eq!(offer.terms.credit_price, Some(1), "no price for everyone");
+        let mut listed = hints;
+        listed[0].list_price_cents = Some(1999);
+        let offer = member_offer(&listed, "libro", "L1").unwrap();
+        assert_eq!(offer.terms.credit_price, None);
     }
 }

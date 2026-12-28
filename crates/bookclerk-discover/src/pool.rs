@@ -14,7 +14,7 @@ use bookclerk_source::CatalogHit;
 use chrono::{DateTime, Utc};
 
 use crate::candidates::StorefrontCandidate;
-use crate::stored_prices::{is_current, OFFER_MAX_AGE};
+use crate::stored_prices::{is_current, member_terms, OFFER_MAX_AGE};
 
 /// A candidate together with the pool listing it was read from.
 #[derive(Debug, Clone)]
@@ -47,24 +47,23 @@ pub fn catalog_listing(
     let hit = hit.clone().decode_html_entities();
     let mut draft = bookclerk_source::listing::catalog_hit_draft(&hit, marketplace);
     draft.plugin_key = plugin_key.to_string();
-    let offers = [
-        ListingOffer {
-            audience: OfferAudience::NonMember,
-            price_cents: hit.price_cents,
-            price_label: hit.price_label.clone(),
-            currency: hit.currency.clone(),
-            terms: hit.terms.clone(),
-            observed_at: now,
-        },
-        ListingOffer {
-            audience: OfferAudience::Member,
-            price_cents: hit.member_price_cents,
-            price_label: hit.member_price_label.clone(),
-            currency: hit.currency.clone(),
-            terms: bookclerk_library::OfferTerms::default(),
-            observed_at: now,
-        },
-    ];
+    let everyone = ListingOffer {
+        audience: OfferAudience::NonMember,
+        price_cents: hit.price_cents,
+        price_label: hit.price_label.clone(),
+        currency: hit.currency.clone(),
+        terms: hit.terms.clone(),
+        observed_at: now,
+    };
+    let member = ListingOffer {
+        audience: OfferAudience::Member,
+        price_cents: hit.member_price_cents,
+        price_label: hit.member_price_label.clone(),
+        currency: hit.currency.clone(),
+        terms: member_terms(&everyone, &hit.terms),
+        observed_at: now,
+    };
+    let offers = [everyone, member];
     CatalogListing {
         draft,
         detail: ListingDetail::of_catalog_hit(&hit),
@@ -250,6 +249,20 @@ mod tests {
         assert_eq!(offers[0].price_cents, Some(1499));
         assert_eq!(offers[1].audience, OfferAudience::Member);
         assert_eq!(offers[1].price_cents, Some(999));
+        // With no price for everyone the member's keeps the credits.
+        let credits = OfferTerms {
+            credit_price: Some(1),
+            ..OfferTerms::default()
+        };
+        let alone = CatalogHit {
+            price_cents: None,
+            price_label: None,
+            terms: credits.clone(),
+            ..member
+        };
+        let offers = catalog_listing("audible", "us", &alone, Utc::now()).offers;
+        assert_eq!(offers.len(), 1);
+        assert_eq!(offers[0].terms, credits);
         let unpriced = CatalogHit {
             product_id: "B1".into(),
             title: "X".into(),
