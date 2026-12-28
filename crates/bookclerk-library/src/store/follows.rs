@@ -16,10 +16,11 @@ use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::entity_pages::{EntityRef, PersonRole};
+use super::entity_pages::{EntityRef, PersonRole, SeriesEntryRow};
 use super::library_model::find_chunked_paged;
 use super::personal_events::ChangeOrigin;
 use super::person_records::{follow_ref, subject_change};
+use super::recording_tracks::{TrackGroup, WorkRecording};
 use super::store_entities::StoreEntityKey;
 use super::{DiscoverSubject, LibraryStore};
 use crate::entities::{entity_merges, patron_follows, store_listings, title_requests, works};
@@ -245,14 +246,35 @@ pub(super) fn follow_seen_statement(row: &FollowRow, at: DateTime<Utc>) -> Typed
 }
 
 /// The works of a followed series or person, with its store ids.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FollowedWorks {
     /// The series or person (the survivor of a merge).
     pub entity: EntityRef,
     /// Its works: a series' entries in reading order, a person's by id.
     pub work_ids: Vec<String>,
+    /// A series' entries, which say what recordings of each work it lists;
+    /// empty for a person.
+    pub entries: Vec<SeriesEntryRow>,
     /// Its store ids, which a catalog fill lists for new titles.
     pub keys: Vec<StoreEntityKey>,
+}
+
+impl FollowedWorks {
+    /// The kinds of recording the works exist in; of a series, only the
+    /// recordings it lists.
+    ///
+    /// # Arguments
+    ///
+    /// * `recordings` - The works' recordings
+    ///   ([`LibraryStore::work_recordings`]).
+    #[must_use]
+    pub fn tracks(&self, recordings: &BTreeMap<String, Vec<WorkRecording>>) -> Vec<TrackGroup> {
+        if self.entries.is_empty() {
+            super::group_by_track(recordings)
+        } else {
+            super::series_tracks(&self.entries, recordings)
+        }
+    }
 }
 
 /// The current time in the stored RFC 3339 form.
@@ -844,7 +866,8 @@ impl LibraryStore {
         Ok(match kind.person_role() {
             None => self.series_page_rows(id).await?.map(|rows| FollowedWorks {
                 entity: rows.series,
-                work_ids: rows.entries.into_iter().map(|e| e.work_id).collect(),
+                work_ids: rows.entries.iter().map(|e| e.work_id.clone()).collect(),
+                entries: rows.entries,
                 keys: rows.store.keys,
             }),
             Some(role) => self
@@ -853,6 +876,7 @@ impl LibraryStore {
                 .map(|rows| FollowedWorks {
                     entity: rows.person,
                     work_ids: rows.work_ids,
+                    entries: Vec::new(),
                     keys: rows.store.keys,
                 }),
         })

@@ -461,14 +461,18 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_entity_merges_survivor ON entity_merges(kind, survivor_id)",
     ),
+    // `language` is that of the recordings the series belongs to: the
+    // series a publisher gives its translations is not the original's.
+    // '' when the store named none.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS series_entries (
         series_id TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
         work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+        language TEXT NOT NULL DEFAULT '',
         position TEXT,
         sort_position REAL,
         created_at TEXT NOT NULL,
-        PRIMARY KEY (series_id, work_id)
+        PRIMARY KEY (series_id, work_id, language)
     )",
     ),
     MigrationOp::Schema(

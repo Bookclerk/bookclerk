@@ -17,7 +17,6 @@ additional_cargo_test_args = ["-E", "not (binary_id(bookclerk-plugin-catalog::pl
 exclude_globs = [
   # The staged-plugin conformance harness: its tests need plugins installed
   # and staged, which CI's `e2e` check prepares and this workflow does not.
-  # A failing baseline would stop every other package's mutants too.
   "crates/bookclerk-plugin-e2e/**",
   # Generated files: tests exercise their generator, not each line it
   # writes. The same Rust files as `generated` in
