@@ -72,7 +72,9 @@ function PlayVersion({
   onProblem: (problem: string | null) => void;
 }) {
   const player = usePlayerState();
-  const mine = player.target?.editionId === edition.id && player.status !== "error";
+  const playingId = player.target?.editionId;
+  // Whichever of its editions plays, the version does.
+  const mine = player.status !== "error" && version.editions.some((e) => e.id === playingId);
   const playing = mine && (player.status === "playing" || player.status === "loading");
   return (
     <Button

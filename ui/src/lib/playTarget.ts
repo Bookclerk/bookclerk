@@ -4,7 +4,7 @@
  *
  * @module
  */
-import type { Edition, WorkDetail, WorkSummary } from "@/lib/api";
+import type { Edition, WorkDetail, WorkFormat, WorkSummary } from "@/lib/api";
 import { isAudioFormat } from "@/lib/formats";
 import type { PlaybackProgress, ProgressPage } from "@/lib/playback";
 import type { PlayTarget } from "@/lib/player";
@@ -101,35 +101,48 @@ export interface ShelfItem {
 /** Most books the Continue listening shelf shows. */
 export const SHELF_SIZE = 6;
 
+/** Most progress rows one format's shelf looks through for its books. */
+export const SHELF_REACH = 24;
+
 /**
  * Reads the Continue listening shelf: the unfinished editions the listener
  * was most recently in, with the titles and covers of their works.
  *
  * A row whose work cannot be read (removed, or out of the listener's
- * scope since) is left off instead of failing the shelf.
+ * scope since) is left off instead of failing the shelf. A row does not say
+ * its format, so one format's shelf reads the works of a few rows at a time
+ * until it is full.
  *
  * @param fetchProgress - Reads a progress page (`fetchPlaybackProgress`).
  * @param fetchWork - Reads a work's detail (`fetchWork`).
+ * @param format - The only format to show; `null` for every one.
  * @returns The shelf, most recent first.
  */
 export async function readShelf(
   fetchProgress: (options: { limit: number }) => Promise<ProgressPage>,
   fetchWork: (id: string) => Promise<WorkDetail>,
+  format: WorkFormat | null,
 ): Promise<ShelfItem[]> {
-  const page = await fetchProgress({ limit: SHELF_SIZE });
-  const items = await Promise.all(
-    page.items.slice(0, SHELF_SIZE).map(async (progress): Promise<ShelfItem | null> => {
-      if (!progress.work_id || progress.is_finished) return null;
-      try {
-        const work = await fetchWork(progress.work_id);
-        const edition = work.editions.find((candidate) => candidate.id === progress.edition_id);
-        return edition ? { target: targetFor(work, edition), progress } : null;
-      } catch {
-        return null;
-      }
-    }),
-  );
-  return items.filter((item): item is ShelfItem => item !== null);
+  const reach = format === null ? SHELF_SIZE : SHELF_REACH;
+  const page = await fetchProgress({ limit: reach });
+  const rows = page.items.slice(0, reach).filter((row) => row.work_id && !row.is_finished);
+  const read = async (progress: PlaybackProgress): Promise<ShelfItem | null> => {
+    if (!progress.work_id) return null;
+    try {
+      const work = await fetchWork(progress.work_id);
+      const edition = work.editions.find((candidate) => candidate.id === progress.edition_id);
+      if (!edition || (format !== null && edition.format !== format)) return null;
+      return { target: targetFor(work, edition), progress };
+    } catch {
+      return null;
+    }
+  };
+  const shelf: ShelfItem[] = [];
+  for (let from = 0; from < rows.length && shelf.length < SHELF_SIZE; from += SHELF_SIZE) {
+    const items = await Promise.all(rows.slice(from, from + SHELF_SIZE).map(read));
+    shelf.push(...items.filter((item): item is ShelfItem => item !== null));
+  }
+  return shelf.slice(0, SHELF_SIZE);
 }
 
 /**

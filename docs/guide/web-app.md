@@ -73,12 +73,14 @@ Bookclerk remembers your choice on every device you sign in on.
 - **Covers**: every book as a cover. The slider beside the count makes the
   covers larger or smaller in this browser.
 - **List**: one book a line, with its narrator, series, length, formats,
-  store and status. Press the format icons to see the book's versions.
+  store and status. Open a book to see its versions, or press the format
+  icons, which show where the list is wide enough for columns.
 
 **Titles**, **Series**, **Authors** and **Narrators** browse the library, or
 the format you picked, by each of those; a tile opens its
 [page](discover.md#series-author-and-narrator-pages). Formats you read have no
-**Narrators**. On a phone they are one menu, beside **Filters**.
+**Narrators**, comics have **Creators** in place of **Authors**, and podcasts
+have only **Shows** and **Hosts**. On a phone they are one menu, beside **Filters**.
 
 ### Find a book
 

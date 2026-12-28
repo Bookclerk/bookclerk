@@ -28,6 +28,10 @@ describe("the format tabs", () => {
     expect(formatTabs(["audiobook"], "ebook")).toEqual(["audiobook", "ebook"]);
   });
 
+  it("keeps the tab of the only format while it is chosen, for the way back to all", () => {
+    expect(formatTabs(["audiobook"], "audiobook")).toEqual(["audiobook"]);
+  });
+
   it("reads only the formats there are", () => {
     for (const format of WORK_FORMATS) expect(parseFormat(format)).toBe(format);
     expect(parseFormat("audio")).toBeNull();

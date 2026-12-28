@@ -7,6 +7,7 @@ import {
   audioEditions,
   playableEdition,
   readShelf,
+  SHELF_REACH,
   rowOffersAcquire,
   rowOffersPlay,
   targetFor,
@@ -168,6 +169,7 @@ describe("readShelf", () => {
         if (id === "w-gone") throw new Error("404");
         return work(id, [edition(id === "w1" ? "a" : "b")]);
       },
+      null,
     );
     expect(asked).toEqual([SHELF_SIZE]);
     expect(shelf.map((item) => [item.target.workId, item.target.editionId])).toEqual([
@@ -175,6 +177,30 @@ describe("readShelf", () => {
       ["w2", "b"],
     ]);
     expect(shelf[0].progress.position_ms).toBe(30_000);
+  });
+
+  it("looks past other formats for one format's books, and stops when full", async () => {
+    const rows = Array.from({ length: SHELF_REACH + 4 }, (_, i) =>
+      progress(`e${i}`, { work_id: `w${i}` }),
+    );
+    const read: string[] = [];
+    const shelfOf = (podcasts: (i: number) => boolean) =>
+      readShelf(
+        async () => ({ items: rows }),
+        async (id) => {
+          read.push(id);
+          const i = Number(id.slice(1));
+          return work(id, [edition(`e${i}`, { format: podcasts(i) ? "podcast" : "audiobook" })]);
+        },
+        "podcast",
+      );
+    const few = await shelfOf((i) => i === 7 || i === 26);
+    expect(few.map((item) => item.target.editionId)).toEqual(["e7"]);
+    expect(read).toHaveLength(SHELF_REACH);
+
+    read.length = 0;
+    expect(await shelfOf(() => true)).toHaveLength(SHELF_SIZE);
+    expect(read).toHaveLength(SHELF_SIZE);
   });
 });
 

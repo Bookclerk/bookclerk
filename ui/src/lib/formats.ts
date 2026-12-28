@@ -85,8 +85,9 @@ export function isAudioFormat(format: WorkFormat): boolean {
 
 /**
  * The tabs a page shows: a format is one while the library has a title in
- * it, or while it is the one chosen. With a single format there is nothing
- * to choose, so there are none.
+ * it, or while it is the one chosen. With a single format and none chosen
+ * there is nothing to choose, so there are none; one chosen keeps its tab, so
+ * All can be chosen again.
  *
  * @param held - The formats the library has titles in, in any order.
  * @param chosen - The format chosen now; `null` for all of them.
@@ -94,7 +95,7 @@ export function isAudioFormat(format: WorkFormat): boolean {
  */
 export function formatTabs(held: readonly WorkFormat[], chosen: WorkFormat | null): WorkFormat[] {
   const tabs = WORK_FORMATS.filter((format) => held.includes(format) || format === chosen);
-  return tabs.length > 1 ? tabs : [];
+  return tabs.length > 1 || chosen !== null ? tabs : [];
 }
 
 /** One format of a work, and whether the library has the work in it. */

@@ -16,8 +16,14 @@ const EMPTY: Record<EntityKind, (format: WorkFormat | null) => string> = {
     format
       ? `None of the library's ${titlesNoun(format, 2)} are in a series.`
       : "No series in the library yet.",
-  authors: () => "No authors in the library yet.",
-  narrators: () => "No narrators in the library yet.",
+  authors: (format) =>
+    format
+      ? `None of the library's ${titlesNoun(format, 2)} name who made them.`
+      : "No authors in the library yet.",
+  narrators: (format) =>
+    format
+      ? `None of the library's ${titlesNoun(format, 2)} name a narrator.`
+      : "No narrators in the library yet.",
 };
 
 /**

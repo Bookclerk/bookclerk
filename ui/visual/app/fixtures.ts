@@ -947,7 +947,8 @@ function otherEditions(b: Book): Record<string, unknown>[] {
     title: b.title,
     published_at: "2019-10-08",
     duration_minutes: null,
-    acquire_status: isHeld ? "acquired" : "not_acquired",
+    // Acquired before the recording is, it would hide that the book failed.
+    acquire_status: isHeld && b.status === "acquired" ? "acquired" : "not_acquired",
     identifiers: [],
     languages: [],
     listings: [
@@ -1682,7 +1683,8 @@ function workSummary(b: Book): Record<string, unknown> {
     acquire_status: b.status,
     edition_count: 1,
     holding_count: b.status === "acquired" ? 1 : 0,
-    acquirable_editions: b.status === "not_acquired" || b.status === "error" ? 1 : 0,
+    acquirable_editions:
+      b.status === "not_acquired" || b.status === "error" ? formatsOf(b).held.length : 0,
     added_at: ago(b.boughtDaysAgo * DAY),
     length_minutes: b.minutes,
     purchased_at: ago(b.boughtDaysAgo * DAY),

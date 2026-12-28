@@ -65,7 +65,7 @@ import {
   type WindowBooks,
   type WindowEntryView,
 } from "@/lib/join";
-import { browseChoices, formatTabs, isAudioFormat, titlesNoun } from "@/lib/formats";
+import { browseChoices, formatTab, formatTabs, isAudioFormat, titlesNoun } from "@/lib/formats";
 import {
   comparePageEnds,
   mergeLibraryList,
@@ -188,7 +188,8 @@ export function LibraryPage({
   const sortKey = pickedSort === "for_you" && !canListen ? "title" : pickedSort;
   // Bumped by Refresh to read the filters' values again.
   const [facetReads, setFacetReads] = useState(0);
-  const formats = formatTabs(useLibraryFormats(facetReads), format);
+  const heldFormats = useLibraryFormats(facetReads);
+  const formats = formatTabs(heldFormats, format);
   const openBook = useOpenBook();
   const [error, setError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -204,7 +205,8 @@ export function LibraryPage({
   // Works shown and the cursor after them, kept in step with every write
   // so the next load reads from the right place before React re-renders.
   const worksRef = useRef<WorkSummary[]>(works);
-  const worksQuery = useRef("");
+  // The search and format of the works shown.
+  const worksQuery = useRef<{ q: string; format: WorkFormat | null }>({ q: "", format });
   const revisionRef = useRef<string | undefined>(undefined);
   const livePageRevisionRef = useRef<string | undefined>(undefined);
   const cursorRef = useRef<string | null>(null);
@@ -432,10 +434,12 @@ export function LibraryPage({
    */
   const loadWorks = useCallback(
     async (kind: LoadKind) => {
-      if (kind === "replace" && worksQuery.current !== debouncedQ) {
+      const { q: shownQ, format: shownFormat } = worksQuery.current;
+      if (kind === "replace" && (shownQ !== debouncedQ || shownFormat !== format)) {
         // A linked search may finish before the local one. Never recheck
-        // the previous search's candidates against the new linked view.
-        worksQuery.current = debouncedQ;
+        // the previous search's candidates against the new linked view. A
+        // read of another format that fails leaves none of this one's titles.
+        worksQuery.current = { q: debouncedQ, format };
         clearWorks();
         setLoaded(false);
       }
@@ -756,8 +760,8 @@ export function LibraryPage({
   const searching = Boolean(debouncedQ);
   const filtersOn = filterCount(filters) + (shownPlace === "all" ? 0 : 1);
   const results = searching || filtersOn > 0 || everything;
-  // What the shelves of what to listen to hold; null in a tab with nothing to.
-  const audio = format === null ? "audiobook" : isAudioFormat(format) ? format : null;
+  // The formats to listen to here, a shelf of what is not started for each.
+  const listened = (format === null ? heldFormats : [format]).filter(isAudioFormat);
   const shownAs: ShownAs = layout === "shelves" && results ? "covers" : layout;
   const clearFilters = () => {
     setFilters(NO_FILTERS);
@@ -1008,8 +1012,11 @@ export function LibraryPage({
                 <div className="min-w-0 flex-1">
                   {shownAs === "shelves" ? (
                     <div className="mb-6 flex flex-col gap-6">
-                      {canPlay && audio ? <ContinueListening /> : null}
+                      {canPlay && (format === null || isAudioFormat(format)) ? (
+                        <ContinueListening key={format ?? "all"} format={format} />
+                      ) : null}
                       <LibraryShelf
+                        key={`added-${format ?? "all"}`}
                         id="shelf-added"
                         title="Recently added"
                         sort="added"
@@ -1021,24 +1028,33 @@ export function LibraryPage({
                       >
                         {tile}
                       </LibraryShelf>
-                      {canListen && audio ? (
-                        <LibraryShelf
-                          id="shelf-not-started"
-                          title="Not started"
-                          sort="added"
-                          format={audio}
-                          filters={NOT_STARTED}
-                          onSeeAll={() => {
-                            setFormat(audio);
-                            setSortKey("added");
-                            setFilters(NOT_STARTED);
-                          }}
-                        >
-                          {tile}
-                        </LibraryShelf>
-                      ) : null}
+                      {canListen
+                        ? listened.map((audio) => (
+                            <LibraryShelf
+                              key={`not-started-${audio}`}
+                              id={`shelf-not-started-${audio}`}
+                              title={
+                                listened.length > 1
+                                  ? `${formatTab(audio)} not started`
+                                  : "Not started"
+                              }
+                              sort="added"
+                              format={audio}
+                              filters={NOT_STARTED}
+                              onSeeAll={() => {
+                                // Alone in the library, a format needs no tab.
+                                if (heldFormats.length > 1) setFormat(audio);
+                                setSortKey("added");
+                                setFilters(NOT_STARTED);
+                              }}
+                            >
+                              {tile}
+                            </LibraryShelf>
+                          ))
+                        : null}
                       {acquires ? (
                         <LibraryShelf
+                          key={`waiting-${format ?? "all"}`}
                           id="shelf-waiting"
                           title="Waiting to be acquired"
                           sort="added"

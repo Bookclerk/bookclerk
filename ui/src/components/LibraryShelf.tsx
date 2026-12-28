@@ -59,7 +59,8 @@ export function ShelfHeading({
  * @param props - The shelf's id and name, which works it holds (`format`
  *   is `null` for every one, and `filters` must keep its identity between
  *   renders), how each one is shown, and
- *   what See all does.
+ *   what See all does. Give it a `key` with its format, so another format
+ *   starts empty.
  */
 export function LibraryShelf({
   id,
