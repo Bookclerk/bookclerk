@@ -1178,7 +1178,8 @@ async fn throttled_upload() -> (
 /// wait to the match of the library, which parks for as long as it asked.
 #[tokio::test]
 async fn a_throttled_provider_parks_one_match() {
-    use bookclerk_library::{JobKind, JobResourceClass};
+    use bookclerk_library::{JobKind, JobResourceClass, JobState};
+    use sea_orm::ConnectionTrait as _;
     let (state, _dirs, library) = throttled_upload().await;
 
     let mut summaries = Vec::new();
@@ -1200,11 +1201,27 @@ async fn a_throttled_provider_parks_one_match() {
                 .complete_job(&ctx.fence, Some(&summary))
                 .await
                 .unwrap());
-        } else {
-            let parked = library.get_job(&job.id).await.unwrap().unwrap();
-            let wait = parked.run_after - chrono::Utc::now();
-            assert!(wait > chrono::Duration::minutes(9), "{wait}");
         }
+        // The library's match is not due before the pause is over, neither
+        // when the batch queues it nor when it parks itself.
+        let waiting = library
+            .list_jobs_in(&[JobState::Pending], 50)
+            .await
+            .unwrap();
+        let of_library = waiting
+            .iter()
+            .find(|job| job.kind == JobKind::EditionMatch && job.payload.ingest_batch.is_none())
+            .expect("the library's match waits");
+        let wait = of_library.run_after - chrono::Utc::now();
+        assert!(wait > chrono::Duration::minutes(9), "{wait}");
+        library
+            .db()
+            .execute_unprepared(
+                "UPDATE jobs SET run_after = '2000-01-01T00:00:00+00:00' \
+                 WHERE kind = 'edition_match'",
+            )
+            .await
+            .unwrap();
         summaries.push(summary);
     }
     assert!(

@@ -19,7 +19,7 @@ use bookclerk_control_plane::{
 use bookclerk_discover::{match_editions, EditionMatchOptions, EditionMatchScope, MatchedEdition};
 use bookclerk_enrich::MetadataProviders as _;
 use bookclerk_library::{EnqueueJobSpec, JobKind, JobPayload, JobTrigger, LibraryStore};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
@@ -126,7 +126,8 @@ async fn has_provider(state: &AppState, library: &LibraryStore) -> bool {
         })
 }
 
-/// Admits a match of the editions `batch` stored, or of the whole library.
+/// Admits a match of the editions `batch` stored, or of the whole library,
+/// to run at `not_before` or, without one, as soon as a node is free.
 ///
 /// # Errors
 ///
@@ -134,6 +135,7 @@ async fn has_provider(state: &AppState, library: &LibraryStore) -> bool {
 async fn enqueue_edition_match(
     state: &AppState,
     batch: Option<&IngestBatchId>,
+    not_before: Option<DateTime<Utc>>,
 ) -> anyhow::Result<AdmitJob> {
     let (max_pending, max_attempts) = queue_limits(state).await;
     admit(
@@ -148,7 +150,7 @@ async fn enqueue_edition_match(
             priority: 0,
             max_attempts,
             max_pending,
-            run_after: None,
+            run_after: not_before,
         },
     )
     .await
@@ -198,7 +200,7 @@ pub(crate) async fn queue_batch_match(
     }
     let queued = match batch_editions(library, batch).await {
         Ok(editions) if editions.is_empty() => return,
-        Ok(_) => enqueue_edition_match(state, Some(batch)).await,
+        Ok(_) => enqueue_edition_match(state, Some(batch), None).await,
         Err(err) => Err(err.into()),
     };
     log_unqueued(queued);
@@ -210,7 +212,7 @@ pub(crate) async fn queue_batch_match(
 #[doc(hidden)]
 pub async fn queue_library_match(state: &AppState) {
     if has_provider(state, &state.library_snapshot().await).await {
-        log_unqueued(enqueue_edition_match(state, None).await);
+        log_unqueued(enqueue_edition_match(state, None, None).await);
     }
 }
 
@@ -263,7 +265,7 @@ impl MatchSweep {
         if current {
             return Ok(false);
         }
-        match enqueue_edition_match(state, None).await? {
+        match enqueue_edition_match(state, None, None).await? {
             AdmitJob::Created(_) => {
                 self.last = Some((providers, now));
                 Ok(true)
@@ -408,13 +410,14 @@ pub async fn run_edition_match(
                         place.summary()
                     ));
                 }
+                wait = wait.max(chrono::Duration::from_std(pause).unwrap_or(wait));
                 // One job waits for the library, rather than one per batch,
                 // each holding a place in the queue. One that is past these
                 // books makes another pass at its end, except when it runs
                 // now: that may be its last turn. Then, and when the queue
                 // has no room, the batch waits for itself.
                 if payload.ingest_batch.is_some() {
-                    match enqueue_edition_match(state, None).await {
+                    match enqueue_edition_match(state, None, Some(Utc::now() + wait)).await {
                         Ok(queued) if !starts_too_soon(&library, &queued).await? => {
                             return Ok(format!(
                                 "{}; a metadata provider asked for a pause, so the match of \
@@ -425,7 +428,6 @@ pub async fn run_edition_match(
                         queued => log_unqueued(queued),
                     }
                 }
-                wait = wait.max(chrono::Duration::from_std(pause).unwrap_or(wait));
             }
             None => place.pauses = 0,
         }

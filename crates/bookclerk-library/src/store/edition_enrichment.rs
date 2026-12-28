@@ -42,6 +42,9 @@ pub struct EnrichCandidate {
     /// The authors as the first listing of the edition that names any prints
     /// them, else the credited ones (an upload's listing names none).
     pub authors: Option<String>,
+    /// The credited authors one by one, when `authors` holds those. Empty
+    /// for authors a listing prints, whose commas may mean anything.
+    pub credited_authors: Vec<String>,
     /// The narrators as the first listing of the edition that names any
     /// prints them, else the credited ones.
     pub narrators: Option<String>,
@@ -363,7 +366,7 @@ impl LibraryStore {
                 let work = expression.and_then(|x| works.get(&x.work_id));
                 // The names credited in a role, from the first level that
                 // credits any.
-                let from_credits = |role: resolve::CreditRole| {
+                let credited = |role: resolve::CreditRole| {
                     [
                         (resolve::Level::Work, work.map(|w| &w.id)),
                         (resolve::Level::Expression, Some(&edition.expression_id)),
@@ -373,8 +376,13 @@ impl LibraryStore {
                     .find_map(|(level, id)| {
                         names
                             .get(&(level.as_str().into(), id?.clone(), role.as_str().into()))
-                            .map(|names| names.join(", "))
+                            .cloned()
                     })
+                };
+                let printed_authors = from_listing(|l| l.authors.clone());
+                let credited_authors = match printed_authors {
+                    Some(_) => Vec::new(),
+                    None => credited(resolve::CreditRole::Author).unwrap_or_default(),
                 };
                 EnrichCandidate {
                     edition_id: edition.id.clone(),
@@ -382,10 +390,14 @@ impl LibraryStore {
                     title: edition.title.clone(),
                     subtitle: present(edition.subtitle.clone())
                         .or_else(|| from_listing(|l| l.subtitle.clone())),
-                    authors: from_listing(|l| l.authors.clone())
-                        .or_else(|| from_credits(resolve::CreditRole::Author)),
+                    authors: printed_authors.or_else(|| {
+                        (!credited_authors.is_empty()).then(|| credited_authors.join(", "))
+                    }),
+                    credited_authors,
                     narrators: from_listing(|l| l.narrators.clone())
-                        .or_else(|| from_credits(resolve::CreditRole::Narrator)),
+                        .or_else(|| {
+                            credited(resolve::CreditRole::Narrator).map(|names| names.join(", "))
+                        }),
                     duration_minutes: edition
                         .duration_minutes
                         .or_else(|| listings.iter().find_map(|l| l.length_minutes)),

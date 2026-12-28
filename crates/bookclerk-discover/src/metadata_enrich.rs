@@ -417,7 +417,13 @@ fn first_title_match(
 
 /// Whether `record` credits one of `book`'s authors.
 fn shares_an_author(book: &EnrichCandidate, record: &MetadataRecord) -> bool {
-    let ours = author_keys(book.authors.as_deref().unwrap_or_default());
+    let ours: HashSet<_> = if book.credited_authors.is_empty() {
+        author_keys(book.authors.as_deref().unwrap_or_default())
+    } else {
+        // One by one: joined, `Dan Piepenbring, Prince` reads as one name.
+        let names = book.credited_authors.iter();
+        names.flat_map(|name| author_keys(name)).collect()
+    };
     record
         .credits
         .iter()
@@ -924,6 +930,29 @@ mod tests {
         ] {
             assert!(!same(ours, theirs), "{ours} is not {theirs}");
         }
+    }
+
+    #[test]
+    fn credited_authors_are_compared_one_by_one() {
+        let credited = |names: &[&str]| EnrichCandidate {
+            authors: Some(names.join(", ")),
+            credited_authors: names.iter().map(ToString::to_string).collect(),
+            ..EnrichCandidate::default()
+        };
+        let by = |name: &str| MetadataRecord {
+            credits: vec![author(name)],
+            ..MetadataRecord::default()
+        };
+        for names in [["Prince", "Dan Piepenbring"], ["Dan Piepenbring", "Prince"]] {
+            let book = credited(&names);
+            assert!(shares_an_author(&book, &by("Dan Piepenbring")), "{names:?}");
+            assert!(shares_an_author(&book, &by("Prince")), "{names:?}");
+            assert!(!shares_an_author(&book, &by("Dan Prince")), "{names:?}");
+        }
+        assert!(!shares_an_author(
+            &credited(&["Le Guin, Ursula K."]),
+            &by("Larry Guin")
+        ));
     }
 
     #[tokio::test]
