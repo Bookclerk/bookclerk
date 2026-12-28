@@ -170,7 +170,10 @@ transcript files.
   transcript covers is cut into windows from its start, so a sampled
   book has a window for each of its samples and a book heard whole has
   one for every two minutes. An end shorter than 30 seconds joins the
-  window before it. A window in which nothing was said has no vector.
+  window before it. A window in which nothing was said has no vector. A
+  file heard whole in which nothing was said has no transcript file and
+  still counts as listened to, so the windows after it start where
+  they would if it held speech.
 - **A window's text is read whole.** A model reads only so many tokens
   of a text, and two minutes of speech can be more, so the text is cut
   between stretches into pieces: three characters for each token the

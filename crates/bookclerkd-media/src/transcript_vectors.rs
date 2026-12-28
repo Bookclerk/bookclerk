@@ -81,6 +81,23 @@ async fn read_files(
     Some(files)
 }
 
+/// The spans of the copy's running time that were listened to whole and
+/// hold no speech: the files of `rows` with no transcript file.
+///
+/// A file heard in part with nothing said in those parts is not among
+/// them: its row says how much was listened to and not where.
+pub(crate) fn silent_spans(rows: &[bookclerk_library::FileTranscript]) -> Vec<(u64, u64)> {
+    rows.iter()
+        .filter(|row| {
+            row.transcript_key.is_none()
+                && row.readable
+                && row.duration_ms > 0
+                && row.covered_ms >= row.duration_ms
+        })
+        .map(|row| (row.offset_ms, row.offset_ms.saturating_add(row.duration_ms)))
+        .collect()
+}
+
 /// Embeds `texts` a batch at a time.
 ///
 /// # Returns
@@ -180,7 +197,7 @@ pub(crate) async fn embed_edition(
             transcript,
         })
         .collect();
-    let windows = passages::windows(&copy, piece_chars);
+    let windows = passages::windows_with(&copy, &silent_spans(&rows), piece_chars);
     let targets: Vec<String> = windows
         .iter()
         .map(|window| section_target(edition_id, &write_id, window.start_ms))

@@ -85,8 +85,9 @@ pub struct Window {
 
 /// The spans of the copy that were listened to, in order, with spans that
 /// touch or overlap joined (a span that ends where the next file starts
-/// continues in it).
-fn listened(files: &[CopyFile<'_>]) -> Vec<(u64, u64)> {
+/// continues in it). `silent` are spans of the copy's running time that
+/// were listened to and are in no transcript.
+fn listened(files: &[CopyFile<'_>], silent: &[(u64, u64)]) -> Vec<(u64, u64)> {
     let mut spans: Vec<(u64, u64)> = files
         .iter()
         .flat_map(|file| {
@@ -97,6 +98,7 @@ fn listened(files: &[CopyFile<'_>]) -> Vec<(u64, u64)> {
                 )
             })
         })
+        .chain(silent.iter().copied())
         .filter(|(start, end)| end > start)
         .collect();
     spans.sort_unstable();
@@ -177,9 +179,35 @@ fn add(pieces: &mut Vec<String>, last_chars: &mut usize, text: &str, limit: usiz
 ///   ([`piece_chars`]); at least 1 is used.
 #[must_use]
 pub fn windows(files: &[CopyFile<'_>], piece_chars: usize) -> Vec<Window> {
+    windows_with(files, &[], piece_chars)
+}
+
+/// [`windows`] of a copy some of whose files were listened to and hold
+/// no speech.
+///
+/// Such a file has no transcript, but it was listened to all the same:
+/// were it left out, the span around it would start elsewhere, and the
+/// windows after it would hold other text than in a copy whose every
+/// file has speech.
+///
+/// # Arguments
+///
+/// * `files` - The copy's transcripts, each with where its file starts.
+///   Any order.
+/// * `silent` - Spans of the copy's running time, in milliseconds, that
+///   were listened to and are in no transcript. Any order; a span that
+///   does not end after it starts is left out.
+/// * `piece_chars` - Most characters in one piece of a window's text
+///   ([`piece_chars`]); at least 1 is used.
+#[must_use]
+pub fn windows_with(
+    files: &[CopyFile<'_>],
+    silent: &[(u64, u64)],
+    piece_chars: usize,
+) -> Vec<Window> {
     let piece_chars = piece_chars.max(1);
     let mut bounds = Vec::new();
-    for span in listened(files) {
+    for span in listened(files, silent) {
         cut(span, &mut bounds);
     }
     let mut stretches: Vec<(u64, &str)> = files
@@ -335,6 +363,36 @@ mod tests {
                 (0, 120_000, vec!["one two"]),
                 (120_000, 240_000, vec!["three"]),
                 (240_000, 300_000, vec!["four"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_silent_file_is_listened_to_all_the_same() {
+        // A silent minute, then a file of three minutes with speech.
+        let heard = transcript(
+            180_000,
+            &[(0, 180_000)],
+            &[(1_000, "one"), (61_000, "two"), (179_000, "three")],
+        );
+        let spoken = [CopyFile {
+            offset_ms: 60_000,
+            transcript: &heard,
+        }];
+        let windows = windows_with(&spoken, &[(0, 60_000), (9, 9)], PIECE_CHARS);
+        assert_eq!(
+            plain(&windows),
+            vec![
+                (0, 120_000, vec!["one"]),
+                (120_000, 240_000, vec!["two three"]),
+            ]
+        );
+        // Without the silent file the windows start where speech does.
+        assert_eq!(
+            plain(&super::windows(&spoken, PIECE_CHARS)),
+            vec![
+                (60_000, 180_000, vec!["one two"]),
+                (180_000, 240_000, vec!["three"]),
             ]
         );
     }

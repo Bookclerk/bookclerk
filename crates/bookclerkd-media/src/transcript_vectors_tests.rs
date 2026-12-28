@@ -757,3 +757,37 @@ async fn a_new_transcript_is_embedded_at_once() {
     set_idle_until(None);
     keep_pass(Pass::default());
 }
+
+/// A file listened to whole with nothing said counts as listened to; one
+/// heard in part, one that could not be decoded and one with a
+/// transcript file do not add a span.
+#[test]
+fn a_silent_file_heard_whole_is_a_listened_span() {
+    let row =
+        |offset_ms, covered_ms, key: Option<&str>, readable| bookclerk_library::FileTranscript {
+            destination: "local".to_owned(),
+            storage_key: "a.wav".to_owned(),
+            transcript_key: key.map(str::to_owned),
+            mode: Mode::Full,
+            readable,
+            model: "@transcriber/m".to_owned(),
+            revision: "r1".to_owned(),
+            offset_ms,
+            duration_ms: 60_000,
+            covered_ms,
+            words: 0,
+            write_id: "w".to_owned(),
+            computed_at: "2026-01-01T00:00:00Z".to_owned(),
+        };
+    let rows = [
+        row(0, 60_000, None, true),
+        row(60_000, 60_000, Some("b.wav.transcript.jsonl"), true),
+        row(120_000, 30_000, None, true),
+        row(180_000, 0, None, false),
+        row(240_000, 60_000, None, true),
+    ];
+    assert_eq!(
+        crate::transcript_vectors::silent_spans(&rows),
+        vec![(0, 60_000), (240_000, 300_000)]
+    );
+}
