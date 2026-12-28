@@ -19,6 +19,7 @@ import { parquetReadObjects, type AsyncBuffer, type FileMetaData } from "hyparqu
 import { parquetWriteBuffer } from "hyparquet-writer";
 
 import { prefixRowGroups, type NameFile, type ReadBudget } from "./name-files.ts";
+import { BOUNDED } from "./snappy.ts";
 
 /** Bucket key of the vector manifest. */
 export const VECTOR_MANIFEST_KEY = "vectors/manifest.json";
@@ -195,6 +196,7 @@ export async function readVectorPrefix(
       file,
       metadata,
       utf8: false,
+      compressors: BOUNDED,
       rowStart: start,
       rowEnd: start + Number(metadata.row_groups[g]?.num_rows ?? 0),
     });
