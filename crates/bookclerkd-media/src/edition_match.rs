@@ -365,7 +365,13 @@ pub async fn run_edition_match(
         place.asked += turn.asked;
         place.matched += turn.matched.len();
         place.filled += turn.filled;
-        place.answered += turn.asked.saturating_sub(turn.unanswered);
+        // An edition a pause ended is not in `asked`, even when one provider
+        // answered about it.
+        place.answered += turn
+            .asked
+            .saturating_sub(turn.unanswered)
+            .max(turn.matched.len())
+            .max(turn.filled);
         align_matched(state, &turn.matched).await;
         if let Some(err) = turn.failure {
             return Err(err.into());

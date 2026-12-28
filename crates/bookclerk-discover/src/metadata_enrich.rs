@@ -434,8 +434,9 @@ const NAME_SUFFIXES: [&str; 9] = ["jr", "sr", "ii", "iii", "iv", "phd", "md", "d
 ///
 /// A name of one word has no initial, so the `King` of `King, Stephen` is not
 /// `Karen King`. A comma may separate two authors or a last name from a first
-/// one: two names with a single word on either side are read as one inverted
-/// name, and in a longer list both readings give a key. Suffixes such as
+/// one: two names with a single word besides initials on either side are read
+/// as one inverted name. In a longer list, and beside a name such as
+/// `B. Other`, both readings give a key. Suffixes such as
 /// `Jr.` are left out.
 fn author_keys(authors: &str) -> HashSet<(Option<char>, String)> {
     let mut keys = HashSet::new();
@@ -461,7 +462,15 @@ fn author_keys(authors: &str) -> HashSet<(Option<char>, String)> {
         // Initials aside: `Le Guin, Ursula K.` is one person.
         let single = |name: &[String]| name.iter().filter(|w| w.chars().count() > 1).count() <= 1;
         let inverted = |pair: &&[Vec<String>]| single(&pair[0]) || single(&pair[1]);
-        let one_inverted = names.len() == 2 && names.windows(2).any(|pair| inverted(&pair));
+        // `B. Other` is a whole name beside another author, unlike `J.R.R.`
+        // or `Ursula K.`.
+        let initial = |word: &String| word.chars().count() == 1;
+        let whole = |name: &Vec<String>| {
+            name.first().is_some_and(initial) && !name.last().is_some_and(initial)
+        };
+        let one_inverted = names.len() == 2
+            && !names.iter().any(whole)
+            && names.windows(2).any(|pair| inverted(&pair));
         for name in names.iter().filter(|name| name.len() == 1 || !one_inverted) {
             add(name);
         }
@@ -900,6 +909,8 @@ mod tests {
             ("Tolkien, J.R.R.", "John Ronald Reuel Tolkien"),
             ("Ann Author, Bob Other", "Bob Other"),
             ("Ann Author, Bob Other, Voltaire", "Bob Other"),
+            ("Ann Author, B. Other", "Ann Author"),
+            ("Ann Author, B. Other", "Bob Other"),
             ("Plato, Homer", "Homer"),
             ("Vonnegut Jr., Kurt", "Kurt Vonnegut"),
         ] {
