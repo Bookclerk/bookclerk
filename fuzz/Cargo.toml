@@ -69,7 +69,8 @@ bookclerk-config = { path = "../crates/bookclerk-config" }
 bookclerk-intake = { path = "../crates/bookclerk-intake" }
 bookclerk-audible-catalog = { path = "../crates/bookclerk-audible-catalog" }
 # audible_decrypt drives the Audible plugin's progressive decrypt passes,
-# widevine_device its check of provisioned Widevine device files.
+# widevine_device its check of provisioned Widevine device files,
+# audible_library_item its reading of a library item.
 bookclerk-plugin-source-audible = { path = "../crates/bookclerk-plugins/optional/source-audible" }
 bookclerk-library = { path = "../crates/bookclerk-library" }
 # local_identity makes a library key from known bytes.
@@ -1043,6 +1044,13 @@ bench = false
 [[bin]]
 name = "audible_decrypt"
 path = "fuzz_targets/audible_decrypt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "audible_library_item"
+path = "fuzz_targets/audible_library_item.rs"
 test = false
 doc = false
 bench = false

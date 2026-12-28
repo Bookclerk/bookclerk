@@ -1163,6 +1163,13 @@ input_from = "store"
 side = "guest"
 artifacts = ["bookclerk"]
 
+[targets.audible_library_item]
+crate = "bookclerk-plugin-source-audible"
+boundary = "One item of an Audible library answer, read into a scanned book with its people and their Audible ids"
+input_from = "store"
+side = "guest"
+artifacts = ["bookclerk"]
+
 [targets.widevine_device]
 crate = "bookclerk-plugin-source-audible"
 boundary = "A Widevine device file (.wvd) as the provisioning service answers it, which is sealed with the account and used for its later Widevine downloads; and the base64 text of an operator's own file in the plugin's widevine_device setting"

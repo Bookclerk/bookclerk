@@ -3005,7 +3005,10 @@ picture, each from the first source that has one, with its credit.
    one.
 2. What a store says ([store text](#series-author-and-narrator-pages)):
    Audible, for an author. Its page is linked only for a patron who may
-   see store links.
+   see store links. Audible lists some authors under two ids and keeps the
+   biography and photo with one of them. When the id a book names has
+   neither, the Audible plugin reads the author's other id: the same name on
+   a book of a series that both ids are credited in.
 3. What the metadata providers answered `MetadataProvider.person` with
    (`person_profiles`), in plugin key order: `audnexus` for authors,
    `wikipedia` for both.

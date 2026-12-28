@@ -205,6 +205,48 @@ pub async fn run_plugin_copy(
     }
 }
 
+/// How long a scan runs before the people, series and books it has brought so
+/// far are first joined, and the least time between two such passes.
+const JOIN_WHILE_SCANNING: Duration = Duration::from_secs(30);
+
+/// Joins the rows `scan` shows to be one while it runs, and waits for it.
+///
+/// A large account takes many minutes to scan, and a store without ids for
+/// its narrators starts one on every book. The pages of a patron looking on
+/// would name each of them several times until the scan ends.
+///
+/// A pass waits at least `every`, and ten times as long as the last one
+/// took, so passes over a large library on a small machine take little from
+/// the scan itself. A pass that has begun is finished, also when the scan
+/// ends meanwhile; one that fails is logged, and the next tries again.
+///
+/// # Returns
+///
+/// What `scan` returned.
+async fn joining_as_it_goes<T>(
+    library: &bookclerk_library::LibraryStore,
+    every: Duration,
+    scan: impl std::future::Future<Output = T>,
+) -> T {
+    let ended = tokio_util::sync::CancellationToken::new();
+    let scan = async {
+        let result = scan.await;
+        ended.cancel();
+        result
+    };
+    let join = async {
+        let mut wait = every;
+        while tokio::time::timeout(wait, ended.cancelled()).await.is_err() {
+            let began = tokio::time::Instant::now();
+            if let Err(err) = library.reconcile_entities().await {
+                warn!(error = %err, "people and books held twice could not be joined during a scan");
+            }
+            wait = every.max(began.elapsed().saturating_mul(10));
+        }
+    };
+    tokio::join!(scan, join).0
+}
+
 /// Run a scan synchronously (worker / tests).
 ///
 /// Cancel is checked between sources. An in-flight source page fetch finishes
@@ -238,13 +280,16 @@ pub async fn run_scan(
         import_plus_titles: cfg.library.import_plus_titles,
         cancel: ctx.map(|c| c.cancel.clone()),
     };
-    let summary = match plugin_instance_id {
-        Some(instance) => {
-            let source = registry.require_routed(instance, Some(instance))?;
-            registry.scan_one(&library, source, options).await?
+    let scan = async {
+        match plugin_instance_id {
+            Some(instance) => {
+                let source = registry.require_routed(instance, Some(instance))?;
+                registry.scan_one(&library, source, options).await
+            }
+            None => registry.scan_all(&library, options).await,
         }
-        None => registry.scan_all(&library, options).await?,
     };
+    let summary = joining_as_it_goes(&library, JOIN_WHILE_SCANNING, scan).await?;
     info!(
         account = account.unwrap_or("*"),
         accounts = summary.accounts,
@@ -275,7 +320,8 @@ pub async fn run_scan(
         }
     }
     // New titles can show that people or books held in several rows are one.
-    // Maintenance looks hourly; after a scan nobody should have to wait.
+    // Maintenance looks hourly; after a scan nobody should have to wait, and
+    // the passes made during it may have missed the last pages.
     if summary.books_upserted > 0 {
         if let Err(err) = library.reconcile_entities().await {
             warn!(error = %err, "people and books held twice could not be joined");
@@ -2338,6 +2384,50 @@ mod tests {
                 "edition_changed",
             ]
         );
+    }
+
+    /// A narrator a store lists without an id is one person on the pages of a
+    /// series while the scan that brings its books still runs.
+    #[tokio::test]
+    async fn people_are_joined_before_a_long_scan_ends() {
+        let files = tempfile::tempdir().expect("dir");
+        let (_state, library) = crate::test_support::test_state(&files).await;
+        library
+            .upsert_account("audible", "acct", "us", None, true, "audible")
+            .await
+            .expect("account");
+        let scan = async {
+            let mut works = Vec::new();
+            for (asin, title, place) in [
+                ("B000000001", "The Fellowship of the Ring", "1"),
+                ("B000000002", "The Two Towers", "2"),
+                ("B000000003", "The Return of the King", "3"),
+            ] {
+                let mut book = NewBook::minimal(asin, "acct", "us", title);
+                book.authors = Some("J. R. R. Tolkien".into());
+                book.narrators = Some("Andy Serkis".into());
+                book.series = Some("The Lord of the Rings".into());
+                book.series_index = Some(place.into());
+                let saved = library.upsert_book(&book).await.expect("book");
+                let work = library.work_of_holding(&saved.holding_id).await;
+                works.push(work.expect("read").expect("work"));
+            }
+            loop {
+                let narrators = library
+                    .people_of_works(&works, bookclerk_library::PersonRole::Narrator)
+                    .await
+                    .expect("narrators");
+                if narrators.len() == 1 {
+                    return narrators[0].work_ids.len();
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let joined = joining_as_it_goes(&library, Duration::from_millis(20), scan);
+        let books = tokio::time::timeout(Duration::from_secs(60), joined)
+            .await
+            .expect("joined while the scan runs");
+        assert_eq!(books, 3, "one narrator of all three books");
     }
 
     /// Only room that other work holds is worth waiting for: a copy that
