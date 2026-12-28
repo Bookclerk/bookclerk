@@ -42,6 +42,7 @@ pub mod stats;
 pub mod stored_files;
 pub mod stream_views;
 pub mod transcribe;
+pub(crate) mod transcript_vectors;
 pub mod up_next;
 pub mod uploads;
 
