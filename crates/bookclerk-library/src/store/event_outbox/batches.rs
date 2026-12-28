@@ -394,21 +394,34 @@ impl LibraryStore {
              ) SELECT 1, 0, 0, 0, 0, 0, 0, 0 WHERE TRUE",
             vec![],
         ));
+        // Another dispatcher may have taken some of these events since they
+        // were read, so only the ones still pending count, each with its
+        // share of the group's latency.
+        let ids = vec!["?"; group.len()].join(", ");
+        let still_pending = format!(
+            "(SELECT COUNT(*) FROM domain_events \
+              WHERE id IN ({ids}) AND dispatch_state = 'pending')"
+        );
+        let event_ids = || group.iter().map(|event| batch::text(&event.id));
+        let mut counted: Vec<_> = event_ids().collect();
+        counted.extend(event_ids());
+        counted.push(batch::int(latency_ms));
+        counted.push(batch::int(i64::try_from(group.len()).unwrap_or(i64::MAX)));
         statements.push(batch::exec(
-            "UPDATE event_outbox_stats SET dispatch_count = dispatch_count + ?, \
-                dispatch_latency_ms_sum = dispatch_latency_ms_sum + ? WHERE id = 1",
-            vec![
-                batch::int(i64::try_from(group.len()).unwrap_or(i64::MAX)),
-                batch::int(latency_ms),
-            ],
+            &format!(
+                "UPDATE event_outbox_stats SET \
+                    dispatch_count = dispatch_count + {still_pending}, \
+                    dispatch_latency_ms_sum = dispatch_latency_ms_sum + {still_pending} * ? / ? \
+                 WHERE id = 1"
+            ),
+            counted,
         ));
         statements.push(batch::exec(
             &format!(
                 "UPDATE domain_events SET dispatch_state = 'dispatched' \
-                 WHERE id IN ({}) AND dispatch_state = 'pending'",
-                vec!["?"; group.len()].join(", ")
+                 WHERE id IN ({ids}) AND dispatch_state = 'pending'"
             ),
-            group.iter().map(|event| batch::text(&event.id)).collect(),
+            event_ids().collect(),
         ));
         // The counter row last, as every batch locks it.
         if !inserts.is_empty() {

@@ -1,6 +1,8 @@
 //! Dispatching, leasing and acking deliveries in batches: what each batch
 //! holds, and that its cost does not grow with the backlog.
 
+use sea_orm::EntityTrait as _;
+
 use super::{UndispatchedEvent, CORE_EVENTS_QUEUE};
 use crate::models::{
     EventCatalogSubscription, EventDeliveryRecord, EventSubscriber, PublishDomainEventOutcome,
@@ -22,6 +24,12 @@ const NODE: &str = "node-a";
 /// `edition_updated`, and `CONSUMER` to `holding_added` as well.
 async fn library(profile: Profile) -> ProfileStore {
     let library = memory(profile).await;
+    subscribe(library.store()).await;
+    library
+}
+
+/// Subscribes both consumers on [`NODE`], as [`library`] says.
+async fn subscribe(store: &LibraryStore) {
     let subs = |types: &[&str]| -> Vec<EventCatalogSubscription> {
         types
             .iter()
@@ -32,13 +40,11 @@ async fn library(profile: Profile) -> ProfileStore {
         (CONSUMER, &["edition_updated", "holding_added"][..]),
         (OTHER, &["edition_updated"][..]),
     ] {
-        library
-            .store()
+        store
             .upsert_event_subscriber(NODE, consumer, &subs(types), true)
             .await
             .unwrap();
     }
-    library
 }
 
 /// Publishes one event of `event_type` on `ordering_key`; answers its id.
@@ -139,11 +145,19 @@ async fn a_dispatched_batch_keeps_subscribers_and_order() {
         assert_eq!(dispatch(store).await, 40 + 30, "{name}");
         assert!(store.next_undispatched_event().await.unwrap().is_none());
         // A second dispatcher that read the events before writes nothing.
+        // It counts nothing either.
         let again: Vec<_> = stale
             .into_iter()
             .map(|pending| (pending, vec![EventSubscriber::plugin("host:late")]))
             .collect();
         assert_eq!(store.dispatch_events(&again).await.unwrap(), 0, "{name}");
+        let stats = crate::entities::event_outbox_stats::Entity::find_by_id(1i64)
+            .one(store.db())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stats.dispatch_count, 40, "{name}");
+        assert!(stats.dispatch_latency_ms_sum >= 0, "{name}");
 
         for expected in &published {
             let claimed = store
@@ -347,4 +361,41 @@ async fn a_backlog_costs_a_few_requests() {
     let (reads, batches) = costs[1];
     assert!(reads <= 10, "{reads} reads");
     assert!(batches <= 5, "{batches} batches");
+}
+
+/// The batch statements on PostgreSQL: dispatched once, leased in order,
+/// acked together and settled by one wake pass.
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_a_batch_goes_out_and_comes_back() {
+    let store = crate::store::tests::postgres_test_store().await;
+    subscribe(&store).await;
+    let mut ids = Vec::new();
+    for n in 0..6 {
+        let lane = if n % 3 == 0 { "" } else { "lane" };
+        ids.push(publish(&store, "edition_updated", lane, &format!("pg{n}")).await);
+    }
+    let catalog = store.list_live_event_subscribers().await.unwrap();
+    let (events, _) = store.undispatched_events(64).await.unwrap();
+    let events: Vec<_> = events
+        .into_iter()
+        .map(|pending| {
+            let subs = crate::models::catalog_subscribers_for_event(&catalog, &pending.event);
+            (pending, subs)
+        })
+        .collect();
+    assert_eq!(store.dispatch_events(&events).await.unwrap(), 12);
+    assert_eq!(store.dispatch_events(&events).await.unwrap(), 0);
+    let stats = crate::entities::event_outbox_stats::Entity::find_by_id(1i64)
+        .one(store.db())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stats.dispatch_count, 6);
+    let batch = lease(&store, "pg", None, 64).await;
+    assert_eq!(events_of(&batch), ids);
+    let fences: Vec<_> = batch.iter().map(|d| d.fence()).collect();
+    assert_eq!(store.ack_event_deliveries(&fences).await.unwrap(), 6);
+    let wakes = store.process_pending_wakes(64, "", 60).await.unwrap();
+    assert_eq!(wakes.claimed, 6);
 }
